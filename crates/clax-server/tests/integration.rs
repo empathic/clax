@@ -54,8 +54,18 @@ mod api_canary;
 mod api_changelog;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot"))]
 mod api_claxbot;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_payment_contract"))]
+mod api_claxbot_packs;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_payment_contract"))]
+mod api_claxbot_pay_states;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_payment_contract"))]
+mod api_claxbot_payment_contract;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_purchase"))]
+mod api_claxbot_purchase;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot_run"))]
 mod api_claxbot_run;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_usage_seed"))]
+mod api_claxbot_usage_seed;
 #[cfg(any(not(clax_split), clax_split = "api_client_imports"))]
 mod api_client_imports;
 #[cfg(any(not(clax_split), clax_split = "api_confirmations"))]
@@ -212,7 +222,9 @@ mod api_working_auto;
 mod app_push_pull_e2e;
 #[cfg(any(not(clax_split), clax_split = "bridge_dev"))]
 mod bridge_dev;
-#[cfg(any(not(clax_split), clax_split = "core_start"))]
+mod common;
+// In every test target too: `common` takes `cfg` from it, and it gates its
+// own tests.
 mod core_start;
 #[cfg(any(not(clax_split), clax_split = "daemon"))]
 mod daemon;

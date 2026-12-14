@@ -1281,6 +1281,10 @@ pub fn driver_with_web(
             let hub: Arc<dyn clax_http::bot_joins::JoinedSurfaces> = state.bot_surfaces.clone();
             hub
         }),
+        // What the host set on the state before the driver is installed.
+        payments: state.bot.payments.clone(),
+        webhook_secret: state.bot.webhook_secret.clone(),
+        packs: state.bot.packs.clone(),
     });
     driver
 }

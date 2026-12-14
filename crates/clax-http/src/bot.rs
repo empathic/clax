@@ -123,6 +123,65 @@ pub struct Bot {
     /// daemon's and the Worker's): no run is made with a join, and
     /// nothing is read for one.
     pub joins: Option<Arc<dyn crate::bot_joins::JoinedSurfaces>>,
+    /// Where credits are bought ([`Payments`]). `None` (the default): the
+    /// instance sells none, and the purchase routes answer 503
+    /// `payments_not_configured`.
+    pub payments: Option<Payments>,
+    /// The signing secret of the provider's webhook endpoint
+    /// (`POST /_clax/stripe/webhook`). `None` (the default): the endpoint
+    /// answers 503 `payments_not_configured`. Never shown or logged.
+    pub webhook_secret: Option<String>,
+    /// The packs sold, in their order; never empty ([`packs_of`]).
+    pub packs: Vec<Pack>,
+}
+
+/// The provider an instance sells credits through.
+pub type Payments = Arc<dyn crate::payments::PaymentProvider + Send + Sync>;
+
+/// One purchase: a pack of credits at a price.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pack {
+    /// What the buy page sends to choose it: its whole credits, in
+    /// decimal (`"5000"`), as no two packs sell the same number.
+    pub id: String,
+    /// The credits it grants, in milli-credits.
+    pub credits_milli: i64,
+    /// The price, in the currency's minor unit.
+    pub amount_minor: i64,
+    /// The ISO 4217 code, lowercase.
+    pub currency: String,
+    /// The line the provider's page shows.
+    pub label: String,
+}
+
+/// What `[bot.payments]` sells, in order ([`clax_core::config::BotPayments::packs_sold`]);
+/// every number is at most a billion
+/// ([`clax_core::config::bot_payments_problem`]).
+#[must_use]
+pub fn packs_of(p: &clax_core::config::BotPayments) -> Vec<Pack> {
+    p.packs_sold()
+        .into_iter()
+        .map(|k| Pack {
+            id: k.credits.to_string(),
+            credits_milli: i64::try_from(k.credits.saturating_mul(1000)).unwrap_or(i64::MAX),
+            amount_minor: i64::try_from(k.amount_minor).unwrap_or(i64::MAX),
+            currency: p.currency.clone(),
+            label: k.label,
+        })
+        .collect()
+}
+
+impl Default for Pack {
+    /// 1,000 credits for 10 USD.
+    fn default() -> Self {
+        Pack {
+            id: "1000".into(),
+            credits_milli: 1_000_000,
+            amount_minor: 1_000,
+            currency: "usd".into(),
+            label: "1,000 ClaxBot tokens".into(),
+        }
+    }
 }
 
 /// The host's check of its web source for the admin's view of the web
@@ -165,6 +224,9 @@ impl Default for Bot {
             web_check: Arc::default(),
             admin_web_check: None,
             joins: None,
+            payments: None,
+            webhook_secret: None,
+            packs: vec![Pack::default()],
         }
     }
 }

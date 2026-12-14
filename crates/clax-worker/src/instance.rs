@@ -728,6 +728,10 @@ fn worker_bot(
     // A run's end may start a follow-up: it goes to the driver as the
     // routes' wakes do, and wants the alarm.
     server_host.set_runs(kicks.clone());
+    let sells = crate::payments::config_of(&var(env, "CLAX_BOT_PAYMENTS")).unwrap_or_else(|e| {
+        worker::console_error!("CLAX_BOT_PAYMENTS is refused, ClaxBot sells no credits: {e}");
+        clax_core::config::BotPayments::default()
+    });
     app.bot = Arc::new(clax_http::bot::Bot {
         kek: keys.kek,
         env_key: None,
@@ -748,6 +752,18 @@ fn worker_bot(
                 as Arc<dyn clax_http::bot::AdminWebCheck>
         }),
         joins: None,
+        // The provider's webhook signing secret, a Worker secret like
+        // CLAX_KEK; unset, the webhook answers 503.
+        webhook_secret: Some(secret(env, "STRIPE_WEBHOOK_SECRET")).filter(|s| !s.is_empty()),
+        payments: crate::payments::provider(
+            &sells,
+            |name| secret(env, name),
+            crate::payments::test_base(
+                &var(env, "CLAX_TEST_STRIPE_BASE"),
+                var(env, "CLAX_TEST_ROUTES") == "1",
+            ),
+        ),
+        packs: clax_http::bot::packs_of(&sells),
     });
     (bot, web)
 }

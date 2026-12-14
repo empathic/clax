@@ -1,0 +1,333 @@
+{
+  "about": [
+    "Buying ClaxBot credits as state machines, declared once. Each edge is: from | event | answer | to | the tests that take it.",
+    "order, journey, instant and access are checked by crates/clax-server/tests/api_claxbot_pay_states.rs; page, banner and usage by web/shell/src/purchase-states.test.ts.",
+    "A test fails when a state or an edge here is reached by no test, when a test takes one that is not here, or when the tests named are not the ones that took it."
+  ],
+  "out_of_scope": [
+    "Any currency but USD, for now.",
+    "A subscription: not now, possibly later.",
+    "Auto refill."
+  ],
+  "flows": {
+    "what": "The flows built today and the design's IDs for their steps, each step its own ID: V1 leave, V2 return, V3 come back unpaid. V4 mount and V5 submit are the embedded flow's and T8 is proposed, so none is here. The simulated provider never refuses, never fails to answer and has no page, so instant has no T4, T5, V1 or V3.",
+    "hosted": {
+      "T1": "journey: nothing | buy | 200 | at_stripe",
+      "T2": "journey: at_stripe | buy | 200 | at_stripe",
+      "T3": "journey: asked | buy | 200 | at_stripe",
+      "T4": "journey: nothing | buy, provider says 500 | 502 payment_provider_error | refused",
+      "T5": "journey: nothing | buy, no answer | 502 payment_provider_error | asked",
+      "T6": "journey: paid_waiting | confirm | 200 recorded | added",
+      "T7": "journey: added | confirm | 200 already recorded | added",
+      "V1": "page: making | answered | - | at_provider",
+      "V2": "journey: paid_waiting | come back | 200 to /settings/buy?purchase= | paid_waiting",
+      "V3": "journey: at_stripe | come back without paying | 200 to /settings/buy?cancelled | at_stripe"
+    },
+    "instant": {
+      "T1": "instant: nothing | buy | 200 | paid_waiting",
+      "T2": "instant: paid_waiting | buy | 200 | paid_waiting",
+      "T3": "order: new | answered | taken | open",
+      "T6": "instant: paid_waiting | confirm | 200 recorded | added",
+      "T7": "instant: added | confirm | 200 already recorded | added",
+      "V2": "instant: paid_waiting | come back | 200 | paid_waiting"
+    }
+  },
+  "known_gaps": {
+    "a": {
+      "what": "Confirm asks the provider the instance sells with now, not the order's: changing it while someone pays strands the payment until it is changed back.",
+      "steps": ["journey: paid_waiting | confirm, another provider sells now | 502 payment_provider_error | paid_waiting", "journey: paid_waiting | confirm, nothing is sold now | 503 payments_not_configured | paid_waiting"]
+    },
+    "b": {
+      "what": "The store opens a refused order (order_opened looks at no state), and the database itself keeps only a paid order's state. No route does either.",
+      "steps": ["order: refused | answered | taken | open", "order: write new | not refused | open, refused", "order: write refused | not refused | new, open"]
+    },
+    "c": {
+      "what": "On a local daemon nothing but a confirm records a payment: no webhook secret is set there, and nothing asks the provider by itself. Someone who pays and never comes back gets nothing.",
+      "steps": ["journey: paid_waiting | a day passes | nothing | paid_waiting", "journey: paid_waiting | webhook, none set up | 503 payments_not_configured | paid_waiting", "instant: paid_waiting | a day passes | nothing | paid_waiting"]
+    }
+  },
+  "order": {
+    "what": "One order's row in the database (credit_orders). Stored. The only purchase state Clax keeps.",
+    "states": {
+      "none": "There is no such order.",
+      "new": "Written before the provider was asked; no answer yet.",
+      "open": "The provider holds a checkout for it. Clax does not know whether it was paid, left or has expired.",
+      "refused": "The provider refused to make a checkout.",
+      "paid": "Its purchase is recorded and its credits are added. Final."
+    },
+    "edges": [
+      "none | asked for | a new order | new | every_order_event",
+      "none | answered | not found | none | every_order_event",
+      "none | refused | nothing | none | every_order_event",
+      "none | paid | unknown_order | none | every_order_event",
+      "none | paid, other terms | unknown_order | none | every_order_event",
+      "new | asked for | the same order | new | every_order_event",
+      "new | asked for after 10 minutes | another order | new | every_order_event",
+      "new | answered | taken | open | every_order_event",
+      "new | refused | nothing | refused | every_order_event",
+      "new | paid | recorded | paid | every_order_event",
+      "new | paid, other terms | order_mismatch | new | every_order_event",
+      "open | asked for | the same order | open | every_order_event",
+      "open | asked for after 10 minutes | another order | open | every_order_event",
+      "open | answered | taken | open | every_order_event",
+      "open | answered, another checkout | order_mismatch | open | every_order_event",
+      "open | refused | nothing | open | every_order_event",
+      "open | paid | recorded | paid | every_order_event",
+      "open | paid, other terms | order_mismatch | open | every_order_event",
+      "refused | asked for | another order | refused | every_order_event",
+      "refused | asked for after 10 minutes | another order | refused | every_order_event",
+      "refused | answered | taken | open | every_order_event",
+      "refused | refused | nothing | refused | every_order_event",
+      "refused | paid | recorded | paid | every_order_event",
+      "refused | paid, other terms | order_mismatch | refused | every_order_event",
+      "paid | asked for | another order | paid | every_order_event",
+      "paid | asked for after 10 minutes | another order | paid | every_order_event",
+      "paid | answered | taken | paid | every_order_event",
+      "paid | answered, another checkout | order_mismatch | paid | every_order_event",
+      "paid | refused | nothing | paid | every_order_event",
+      "paid | paid | already recorded | paid | every_order_event",
+      "paid | paid, other terms | order_mismatch | paid | every_order_event"
+    ],
+    "illegal": [
+      "change the ID | an order keeps its terms, its checkout and its payment | new, open, refused, paid",
+      "change the person | an order keeps its terms, its checkout and its payment | new, open, refused, paid",
+      "change the provider | an order keeps its terms, its checkout and its payment | new, open, refused, paid",
+      "change the credits | an order keeps its terms, its checkout and its payment | new, open, refused, paid",
+      "change the amount | an order keeps its terms, its checkout and its payment | new, open, refused, paid",
+      "change the currency | an order keeps its terms, its checkout and its payment | new, open, refused, paid",
+      "change the label | an order keeps its terms, its checkout and its payment | new, open, refused, paid",
+      "change the time | an order keeps its terms, its checkout and its payment | new, open, refused, paid",
+      "change the checkout | an order keeps its terms, its checkout and its payment | open, paid",
+      "remove it | an order is not removed | new, open, refused, paid",
+      "make it again | an order is made once | new, open, refused, paid",
+      "write a state there is none of | CHECK constraint failed | new, open, refused",
+      "write a state there is none of | an order keeps its terms, its checkout and its payment | paid",
+      "write new | not refused | open, refused",
+      "write new | an order keeps its terms, its checkout and its payment | paid",
+      "write refused | not refused | new, open",
+      "write refused | an order keeps its terms, its checkout and its payment | paid",
+      "write open with no checkout | CHECK constraint failed | new, refused",
+      "write open with no checkout | an order keeps its terms, its checkout and its payment | open, paid",
+      "paid, of another provider | order_mismatch | new, open, refused, paid",
+      "paid, for another person | order_mismatch | new, open, refused, paid",
+      "paid, under another checkout | order_mismatch | open, paid"
+    ]
+  },
+  "journey": {
+    "what": "A purchase as the server sees it: the person's newest order, with what the provider holds. Only the order is stored; at_stripe and paid_waiting are both an open order here, told apart only by asking the provider.",
+    "states": {
+      "nothing": "No order.",
+      "asked": "An order, and no answer from the provider.",
+      "refused": "The provider refused, or its answer was not a test-mode checkout.",
+      "at_stripe": "A checkout is open and not paid. The person may be on the provider's page, have left it, or never come back.",
+      "paid_waiting": "The provider holds the payment and Clax has not been told. Without a webhook only the browser coming back, or the person checking the payment again, leaves this state: nothing on the daemon does.",
+      "added": "Recorded: the credits are in the balance."
+    },
+    "edges": [
+      "nothing | buy | 200 | at_stripe | paid_and_returned, left_without_paying, webhook_before_the_return, never_returned, not_what_was_ordered, known_gap_a_the_provider_changed",
+      "nothing | buy, no answer | 502 payment_provider_error | asked | no_answer_then_the_same_checkout",
+      "nothing | buy, provider says 429 | 502 payment_provider_error | asked | no_answer_then_the_same_checkout",
+      "nothing | buy, provider says 409 | 502 payment_provider_error | asked | no_answer_then_the_same_checkout",
+      "nothing | buy, provider says 500 | 502 payment_provider_error | refused | refused_then_another",
+      "nothing | buy, answer not a checkout | 502 payment_provider_error | refused | refused_then_another",
+      "nothing | buy, live-mode answer | 502 payment_provider_error | refused | refused_then_another",
+      "asked | buy | 200 | at_stripe | no_answer_then_the_same_checkout",
+      "asked | buy, no answer | 502 payment_provider_error | asked | no_answer_then_the_same_checkout",
+      "asked | buy, provider says 500 | 502 payment_provider_error | refused | no_answer_then_the_same_checkout",
+      "asked | buy after 10 minutes | 200 | at_stripe | no_answer_then_the_same_checkout",
+      "refused | buy | 200 | at_stripe | refused_then_another",
+      "at_stripe | buy | 200 | at_stripe | left_without_paying",
+      "at_stripe | buy, no answer | 502 payment_provider_error | at_stripe | left_without_paying",
+      "at_stripe | buy, provider says 500 | 502 payment_provider_error | at_stripe | left_without_paying",
+      "at_stripe | buy after 10 minutes | 200 | at_stripe | left_without_paying",
+      "at_stripe | come back without paying | 200 to /settings/buy?cancelled | at_stripe | left_without_paying",
+      "at_stripe | confirm | 402 not_paid | at_stripe | left_without_paying",
+      "at_stripe | webhook, not paid | 200 ignored | at_stripe | left_without_paying",
+      "at_stripe | a day passes | nothing | at_stripe | left_without_paying",
+      "at_stripe | pay | at the provider | paid_waiting | paid_and_returned, webhook_before_the_return, never_returned, not_what_was_ordered, known_gap_a_the_provider_changed",
+      "paid_waiting | come back | 200 to /settings/buy?purchase= | paid_waiting | paid_and_returned",
+      "paid_waiting | come back straight to the buy page | 401 | paid_waiting | paid_and_returned",
+      "paid_waiting | open the buy page from here | 200 | paid_waiting | paid_and_returned",
+      "paid_waiting | confirm | 200 recorded | added | paid_and_returned, not_what_was_ordered, known_gap_a_the_provider_changed",
+      "paid_waiting | confirm, another provider sells now | 502 payment_provider_error | paid_waiting | known_gap_a_the_provider_changed",
+      "paid_waiting | confirm, nothing is sold now | 503 payments_not_configured | paid_waiting | known_gap_a_the_provider_changed",
+      "paid_waiting | confirm, after buying again | 200 recorded | at_stripe | never_returned",
+      "paid_waiting | webhook | 200 recorded | added | webhook_before_the_return",
+      "paid_waiting | webhook, another event | 200 ignored | paid_waiting | webhook_before_the_return",
+      "paid_waiting | webhook, wrongly signed | 400 bad_signature | paid_waiting | webhook_before_the_return",
+      "paid_waiting | webhook, no session | 400 bad_event | paid_waiting | webhook_before_the_return",
+      "paid_waiting | webhook, none set up | 503 payments_not_configured | paid_waiting | never_returned",
+      "paid_waiting | a day passes | nothing | paid_waiting | never_returned",
+      "paid_waiting | buy | 200 | paid_waiting | never_returned",
+      "paid_waiting | buy after 10 minutes | 200 | paid_waiting | never_returned",
+      "paid_waiting | confirm, signed out | 401 no_credential | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, made for another person | 403 not_yours | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, unknown checkout | 502 payment_provider_error | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, of no order here | 400 unknown_order | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, other amount | 400 order_mismatch | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, other currency | 400 order_mismatch | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, other credits | 400 order_mismatch | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, no amount told | 502 payment_provider_error | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, live-mode answer | 502 payment_provider_error | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, answer not a checkout | 502 payment_provider_error | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, no answer | 502 payment_provider_error | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, provider says 429 | 502 payment_provider_error | paid_waiting | not_what_was_ordered",
+      "paid_waiting | confirm, provider says 500 | 502 payment_provider_error | paid_waiting | not_what_was_ordered",
+      "added | come back | 200 to /settings/buy?purchase= | added | paid_and_returned",
+      "added | confirm | 200 already recorded | added | paid_and_returned, webhook_before_the_return",
+      "added | webhook | 200 already recorded | added | paid_and_returned, webhook_before_the_return",
+      "added | webhook, other amount | 400 order_mismatch | added | webhook_before_the_return",
+      "added | buy | 200 | at_stripe | paid_and_returned"
+    ]
+  },
+  "instant": {
+    "what": "The same purchase with the simulated provider, which has no page of its own and pays as it makes a checkout. The order is stored; paid_waiting is an open order.",
+    "states": {
+      "nothing": "No order.",
+      "paid_waiting": "Paid, and Clax not told: the browser is on its way straight back.",
+      "added": "Recorded: the credits are in the balance."
+    },
+    "edges": [
+      "nothing | buy | 200 | paid_waiting | every_step_of_an_instant_purchase",
+      "paid_waiting | buy | 200 | paid_waiting | every_step_of_an_instant_purchase",
+      "paid_waiting | come back | 200 | paid_waiting | every_step_of_an_instant_purchase",
+      "paid_waiting | come back straight to the buy page | 401 | paid_waiting | every_step_of_an_instant_purchase",
+      "paid_waiting | confirm, unknown checkout | 502 payment_provider_error | paid_waiting | every_step_of_an_instant_purchase",
+      "paid_waiting | a day passes | nothing | paid_waiting | every_step_of_an_instant_purchase",
+      "paid_waiting | confirm | 200 recorded | added | every_step_of_an_instant_purchase",
+      "added | confirm | 200 already recorded | added | every_step_of_an_instant_purchase",
+      "added | come back | 200 | added | every_step_of_an_instant_purchase",
+      "added | buy | 200 | paid_waiting | every_step_of_an_instant_purchase"
+    ]
+  },
+  "access": {
+    "what": "Who is asking, and whether this Clax sells. Not stored with a purchase: decided at each request.",
+    "states": {
+      "signed_in_selling": "The owner's signed-in browser, where credits are sold.",
+      "signed_in_not_selling": "The same where none are sold (no payment provider).",
+      "signed_out": "No session, where credits are sold."
+    },
+    "edges": [
+      "signed_in_selling | read | 200 sells | signed_in_selling | who_may_buy",
+      "signed_in_selling | open the buy page | 200 | signed_in_selling | who_may_buy",
+      "signed_in_selling | sign out | nothing | signed_out | who_may_buy",
+      "signed_in_selling | selling is turned off | nothing | signed_in_not_selling | who_may_buy",
+      "signed_in_not_selling | read | 200 sells nothing | signed_in_not_selling | who_may_buy",
+      "signed_in_not_selling | buy | 503 payments_not_configured | signed_in_not_selling | who_may_buy",
+      "signed_in_not_selling | confirm | 503 payments_not_configured | signed_in_not_selling | who_may_buy",
+      "signed_in_not_selling | selling is turned on | nothing | signed_in_selling | who_may_buy",
+      "signed_out | read | 401 no_credential | signed_out | who_may_buy",
+      "signed_out | buy | 401 no_credential | signed_out | who_may_buy",
+      "signed_out | confirm | 401 no_credential | signed_out | who_may_buy",
+      "signed_out | open the buy page | 401 | signed_out | who_may_buy",
+      "signed_out | open the return page | 200 | signed_out | who_may_buy",
+      "signed_out | sign in | nothing | signed_in_selling | who_may_buy"
+    ]
+  },
+  "page": {
+    "what": "Settings, Buy ClaxBot credits, in the browser. Shown only, never stored: the address keeps the checkout until it is settled. What was said of a return stays on screen while another is bought.",
+    "states": {
+      "loading": "The page is being read; nothing is said yet.",
+      "selling": "What a pack is, its price, and Continue to payment.",
+      "not_selling": "This Clax sells none.",
+      "unreadable": "Your ClaxBot could not be read.",
+      "making": "Continue to payment was pressed; the checkout is being made.",
+      "make_failed": "It could not be made; why, and Continue to payment.",
+      "at_provider": "The browser is on its way to the provider's page.",
+      "cancelled": "Came back without paying; said once.",
+      "returned": "Came back with a checkout, not asked about yet.",
+      "confirming": "Checking your payment.",
+      "added": "Payment complete: the credits added and the new balance.",
+      "already_added": "Those credits were already added.",
+      "not_complete": "Not complete yet, with Check the payment again.",
+      "confirm_failed": "It could not be confirmed; why, and Check the payment again."
+    },
+    "edges": [
+      "loading | read, sells | - | selling | buys",
+      "loading | read, sells nothing | - | not_selling | has_nothing_to_sell",
+      "loading | read fails | - | unreadable | cannot_be_read",
+      "loading | read, back without paying | - | cancelled | comes_back_without_paying",
+      "selling | Continue to payment | - | making | buys, cannot_make_a_checkout",
+      "making | Continue to payment | asks nothing | making | buys",
+      "making | answered | - | at_provider | buys, comes_back_without_paying",
+      "making | refused | payment_provider_error | make_failed | cannot_make_a_checkout",
+      "make_failed | Continue to payment | - | making | cannot_make_a_checkout",
+      "at_provider | browser's Back | - | selling | buys",
+      "cancelled | Continue to payment | - | making | comes_back_without_paying",
+      "returned | read | - | confirming | comes_back_paid, comes_back_again, is_not_paid_yet, cannot_confirm",
+      "returned | read fails | - | confirming | cannot_confirm",
+      "confirming | answered, recorded | 200 | added | comes_back_paid, is_not_paid_yet, cannot_confirm",
+      "confirming | answered, already recorded | 200 | already_added | comes_back_again",
+      "confirming | answered, not paid | 402 not_paid | not_complete | is_not_paid_yet",
+      "confirming | refused | payment_provider_error | confirm_failed | cannot_confirm",
+      "confirming | refused | not_yours | confirm_failed | cannot_confirm",
+      "confirming | refused | order_mismatch | confirm_failed | cannot_confirm",
+      "confirming | refused | unknown_order | confirm_failed | cannot_confirm",
+      "confirming | refused | payments_not_configured | confirm_failed | cannot_confirm",
+      "confirming | refused | no_credential | confirm_failed | cannot_confirm",
+      "not_complete | Check the payment again | - | confirming | is_not_paid_yet",
+      "confirm_failed | Check the payment again | - | confirming | cannot_confirm",
+      "added | Continue to payment | - | making | comes_back_paid",
+      "already_added | Continue to payment | - | making | comes_back_again",
+      "confirm_failed | reload | - | returned | cannot_confirm",
+      "not_complete | reload | - | returned | is_not_paid_yet"
+    ]
+  },
+  "banner": {
+    "what": "The usage banner above a page. Shown only, worked out from the week and what is sold. Not shown on Your ClaxBot or the buy page.",
+    "states": {
+      "none": "Nothing to say.",
+      "warned": "80 percent or more used and no bought credits.",
+      "warned_unenforced": "The same for a person whose limit is not enforced, used up or not.",
+      "out_buy": "Used up, with Buy credits.",
+      "out_ask": "Used up where none are sold, with Ask an admin for a lift.",
+      "asking": "How to ask, opened.",
+      "no_weekly_buy": "This Clax gives no weekly credits, with Buy credits.",
+      "no_weekly_ask": "The same where none are sold."
+    },
+    "edges": [
+      "none | 80 percent used | - | warned | banner_follows_the_week",
+      "none | 80 percent used, not enforced | - | warned_unenforced | banner_follows_the_week",
+      "warned | all used, sells | - | out_buy | banner_follows_the_week",
+      "warned | all used, sells nothing | - | out_ask | banner_follows_the_week",
+      "warned | credits bought | - | none | banner_follows_the_week",
+      "out_buy | credits bought | - | none | banner_follows_the_week",
+      "none | the bought credits are used too | - | out_buy | banner_follows_the_week",
+      "out_ask | an admin raises the limit | - | none | banner_follows_the_week",
+      "out_buy | the week resets | - | none | banner_follows_the_week",
+      "none | no weekly credits, sells | - | no_weekly_buy | banner_follows_the_week",
+      "no_weekly_buy | credits bought | - | none | banner_follows_the_week",
+      "none | no weekly credits, sells nothing | - | no_weekly_ask | banner_follows_the_week",
+      "out_ask | Ask an admin | - | asking | banner_asks",
+      "asking | Ask an admin | - | out_ask | banner_asks"
+    ]
+  },
+  "usage": {
+    "what": "The sentence Your ClaxBot, Usage leads with. Shown only, worked out from the same answer.",
+    "states": {
+      "off": "ClaxBot is not turned on for you.",
+      "fresh": "None of the weekly credits used.",
+      "partly": "Some used.",
+      "warned": "80 percent or more used.",
+      "paused_buy": "Used up, no bought credits, and they are sold.",
+      "paused_ask": "Used up where none are sold.",
+      "drawing": "Weekly credits used; the bought credits are being used.",
+      "unenforced": "The limit is not enforced.",
+      "no_weekly_paused": "No weekly credits and none bought.",
+      "no_weekly_bought": "No weekly credits; runs on bought credits."
+    },
+    "edges": [
+      "off | turned on | - | fresh | usage_follows_the_week",
+      "fresh | a run | - | partly | usage_follows_the_week",
+      "partly | 80 percent used | - | warned | usage_follows_the_week",
+      "warned | all used, sells | - | paused_buy | usage_follows_the_week",
+      "paused_buy | credits bought | - | drawing | usage_follows_the_week",
+      "drawing | the bought credits are used too | - | paused_buy | usage_follows_the_week",
+      "paused_buy | the week resets | - | fresh | usage_follows_the_week",
+      "warned | all used, sells nothing | - | paused_ask | usage_follows_the_week",
+      "paused_ask | not enforced | - | unenforced | usage_follows_the_week",
+      "fresh | no weekly credits | - | no_weekly_paused | usage_follows_the_week",
+      "no_weekly_paused | credits bought | - | no_weekly_bought | usage_follows_the_week"
+    ]
+  }
+}
