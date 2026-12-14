@@ -696,18 +696,6 @@ fn approve_line(origin: &str, code: &str) -> String {
     format!("Approve on {host}: its page shows the code {code}.")
 }
 
-/// The line an agent writes in chat while its connection request is open:
-/// the request's page (`url`) and, when its sign-in has one, the code the
-/// instance `name`'s approval page will show, for the person to compare.
-fn connect_line(name: &str, code: Option<&str>, url: &str) -> String {
-    match code {
-        Some(c) => format!(
-            "Asked in Clax to connect {name}, whose approval page will show the code {c}: {url}"
-        ),
-        None => format!("Asked in Clax to connect {name}: {url}"),
-    }
-}
-
 /// What `ask`'s `approval` asks to see (spec §9.2).
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -4395,23 +4383,12 @@ impl ClaxTools {
             .await
     }
 
-    /// Adds to `out`, an open request's result, its page's `url` and the
-    /// line to write in chat (`tell_terminal`, [`connect_line`]).
-    fn open_request_line(&self, out: &mut Value, id: &str) {
-        let url = format!("{}/inbox?connect={id}", self.browser_base());
-        out["tell_terminal"] = json!(connect_line(
-            out["name"].as_str().unwrap_or("the instance"),
-            out["user_code"].as_str(),
-            &url
-        ));
-        out["url"] = json!(url);
-    }
-
-    /// `connect_instance` (spec 2026-10-29-remote-instances §3): asks the
-    /// person to connect the Clax instance `url_or_origin` is on, and
-    /// answers at once with the open request; a call with its `request_id`,
-    /// or a second with the same address, waits for their answer up to
-    /// `timeout_s` ([`DaemonClient::remote_request_wait_up_to`]).
+    /// `connect_instance` (spec 2026-10-29-remote-instances §3): signs in
+    /// to a hosted Clax on its own approval page ([`Self::connect_direct`]).
+    /// For any other instance it asks the person to connect the one
+    /// `url_or_origin` is on (or keeps waiting on `request_id`), then waits
+    /// for their answer up to `timeout_s`
+    /// ([`DaemonClient::remote_request_wait_up_to`]).
     async fn do_connect_instance(&self, a: ConnectInstanceArgs) -> Outcome {
         // A hosted Clax answers on its own approval page. Any other
         // address is the person's to connect, in their own Clax.
@@ -4444,6 +4421,7 @@ impl ClaxTools {
             .timeout_s
             .unwrap_or_else(|| default_ask_wait(&session.harness))
             .clamp(MIN_WAIT_S, max_ask_wait(&session.harness));
+        let mut opened = None;
         let id = match (a.url_or_origin.as_deref(), a.request_id) {
             (Some(url), None) => {
                 let v = self
@@ -4461,38 +4439,20 @@ impl ClaxTools {
                     return Ok(out);
                 }
                 let id = v["request"]["id"].as_str().unwrap_or_default().to_string();
-                let asked_before = {
+                {
                     let mut pages = self.connect_pages.lock().expect("connect_pages lock");
-                    let before = pages.insert(id.clone(), url.to_string()).is_some();
+                    pages.insert(id.clone(), url.to_string());
                     while pages.len() > ASK_SURFACE_CAP {
                         pages.pop_first();
                     }
-                    before
-                };
-                if !asked_before {
-                    // The request's own page opens in the person's browser,
-                    // signed in to this Clax, when it is made: no terminal
-                    // step. The call ends here, so the agent can write the
-                    // code in chat; its next call waits.
-                    let card = format!("/inbox?connect={id}");
-                    let opened = self
-                        .open_url(&format!("{}{card}", self.browser_base()), Some(&card))
-                        .await;
-                    let mut out = json!({
-                        "request_id": id,
-                        "status": "open",
-                        "origin": v["request"]["origin"],
-                        "name": v["request"]["name"],
-                        "call_again": true,
-                        "waited_s": 0,
-                        "opened": opened,
-                    });
-                    if let Some(code) = v["user_code"].as_str() {
-                        out["user_code"] = json!(code);
-                    }
-                    self.open_request_line(&mut out, &id);
-                    return Ok(out);
                 }
+                // The card opens in the person's browser, signed in to this
+                // Clax, when the request is made: no terminal step.
+                let card = format!("/inbox?remote_request={id}");
+                opened = Some(
+                    self.open_url(&format!("{}{card}", self.browser_base()), Some(&card))
+                        .await,
+                );
                 id
             }
             (None, Some(id)) if clax_core::is_ulid(&id) => id,
@@ -4515,8 +4475,16 @@ impl ClaxTools {
             })?;
         let mut out = v.clone();
         out["waited_s"] = json!(started.elapsed().as_secs());
+        if let Some(opened) = opened {
+            out["opened"] = json!(opened);
+        }
         if v["status"] == "open" {
-            self.open_request_line(&mut out, &id);
+            let url = format!("{}/inbox?remote_request={id}", self.browser_base());
+            out["tell_terminal"] = json!(format!(
+                "Asked in Clax to connect {}: {url}",
+                v["name"].as_str().unwrap_or("the instance")
+            ));
+            out["url"] = json!(url);
         } else {
             let page = self
                 .connect_pages
@@ -5797,7 +5765,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. The call that asks returns at once, `status` `open` with `call_again`: write its `tell_terminal` line in chat (it links the request and names the code the instance's approval page will show, for the person to compare), then call again with `request_id`, which waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` again. When `open` has no `request_id`, the person is answering on the instance's own approval page and no card is shown here (a hosted Clax these tools reach directly): its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). When `open` has no `request_id`, the person is answering on the instance's own approval page and no card is shown here (a hosted Clax these tools reach directly): its `tell_terminal` line names the code that page shows, for the person to compare; write it in chat, then call again with the same arguments. You never see a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

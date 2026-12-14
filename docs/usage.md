@@ -395,10 +395,10 @@ clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to work on the
 ```
 
 The person sees one card in the inbox (and in the agent's thread when it
-was working in one): "<agent> wants to work on <name>", with the page it
-asked for, and **Continue to <name>** (this Clax's device sign-in, approved
-on the other instance, where approving opens that page), **Not now** (no new request for a day) and **Never
-for this Clax** (muted until unmuted in Settings, Remotes).
+was working in one): "<agent> wants to connect to <name> (<origin>) to
+read <url>", with **Connect** (this Clax's device sign-in, approved on the
+other instance in a new tab), **Not now** (no new request for a day) and
+**Never for this instance** (muted until unmuted in Settings, Remotes).
 The command asks as the agent's own Clax session, which it finds from the
 harness (its session variable, else its process), or `--session`; it waits
 (600 s, 50 s under Codex, or `--wait`) and prints the answer: `connected`,
@@ -433,23 +433,11 @@ opens in your browser and the agent tells you the code that page shows:
 check that they match and approve, and the page you gave the agent opens.
 A sign-in you deny is not offered again for a day (`clax remote add`
 still works); one you leave unanswered runs out after 10 minutes, and the
-agent can ask again. For any other address the agent asks with `connect_instance`:
+agent can ask again.
 
-1. Your browser opens on the request: "Let <agent> work on <name>?", with
-   the agent's reason, the page, and the code the other instance will
-   show, which the agent tells you too. It also waits in your inbox.
-2. You press **Continue to <name>**. While any agent of yours is live, the daemon
-   token alone cannot answer it: it is your browser's decision (and, with
-   passkeys turned on in Settings, your passkey's). Nothing connects
-   before you do, even if you approve there first.
-3. The same tab goes to the other instance's device sign-in. Signed in
-   there as the person to work as, check that it shows the same code,
-   and press **Approve**. (When that code ran out, after 10 minutes, your
-   Clax shows the new one before it sends you there.)
-4. Approving opens the page there. For a request without a page on that
-   instance, the tab comes back instead, and once connected goes on.
-   `connect_instance` answers `connected` and watches the page, so the
-   agent shows there.
+Pi has no such tools of its own: it works through this machine's Clax,
+which asks you first. The request appears as a card in your inbox; press
+**Connect**, then approve on the other instance in the tab that opens.
 
 Revoking this machine's token in Settings, Agents & machines there signs
 it out: the next call says to sign in again, and the token is not sent

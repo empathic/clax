@@ -1639,21 +1639,12 @@ hosted one):
   an origin that is not `https`, nor `http` on loopback). An ask answered
   `connected`, `muted`, `not_now` or 429 is answered before discovery is
   fetched: nothing is asked of that origin. Answers:
-  - 201 `{status: "open", request, user_code?}`: a new request. The
-    person hears once: a `remote_request` item in the gallery's inbox,
-    placed in the asking agent's thread when `where_to_ask` would place a
-    question there (the item's `remote_request` carries `user_code` while
-    the request is open and its sign-in lives).
-  - 200 `{status: "open", request, user_code?}`: the origin's open
-    request, which the ask joined (one open request per origin; each
-    asking session is kept with the URL it wanted).
-  - `user_code` is the code the instance's approval page will show, for
-    the agent to tell the person. An open request's ask starts the device
-    sign-in there when none of the request's lives (10 minutes by this
-    daemon's clock); nothing polls it before the person's Connect, so
-    nothing connects before Connect, even once it is approved there. It
-    is kept in the daemon's memory alone. Absent when the instance
-    started none.
+  - 201 `{status: "open", request}`: a new request. The person hears once:
+    a `remote_request` item in the gallery's inbox, placed in the asking
+    agent's thread when `where_to_ask` would place a question there.
+  - 200 `{status: "open", request}`: the origin's open request, which the
+    ask joined (one open request per origin; each asking session is kept
+    with the URL it wanted).
   - 200 `{status: "connected", remote}`: connected already (`remote` its
     ID); 200 `{status: "muted"}`: the person answered Never for it; 200
     `{status: "not_now", until}`: within a day of a Not now, or of a
@@ -1666,9 +1657,8 @@ hosted one):
   `request` is `{id, origin, name, status, created_at, expires_at,
   answered_at, askers}` (`askers`: how many sessions asked).
 - `GET /api/remotes/requests/<id>?wait=<s>` (the owner or the owner's
-  agents) → `{request_id, status, origin, name, remote?, user_code?,
-  waited_s, call_again}` (`user_code` while it is `open` and its sign-in
-  lives) as soon as the request is not `open`, or after `wait`
+  agents) → `{request_id, status, origin, name, remote?, waited_s,
+  call_again}` as soon as the request is not `open`, or after `wait`
   seconds (at most 50), or when the daemon stops. A poll that finds four
   polls waiting on the request already answers at once, with
   `retry_after_s` (5), rather than 429. `status`: `open`,
@@ -1677,32 +1667,21 @@ hosted one):
   expires 24 hours after it opened).
 - `POST /api/remotes/requests/<id>/answer {answer}`: the owner's browser
   session alone (403 `browser_required` for the token, an agent, or a
-  browser on another origin). `connect` takes the sign-in the ask
-  started, while it lives, else runs `POST /api/remotes`'s device sign-in
-  for the request's origin, and answers `{request, verification_url,
-  user_code, expires_at, interval, remote, return_to_kept}`: the shell
-  takes the same tab to `verification_url`, where the person approves as
-  themselves (at once when `user_code` is the code it showed, else after
-  showing the new code). When the page the request
-  named is on the connected origin, the shell adds its path there as
-  `next`, and the approval page opens it after Approve. Otherwise, and on
-  Deny, the approval page sends them back to the request's own page
-  (`/inbox?connect=<id>` at the daemon's browser address for the ask's
-  sign-in, else on the origin the answer came to, as `POST
-  /api/remotes`'s `return_to`), which goes on to the page the request
-  named once it is connected, when that page is on the connected origin
-  (`return_to_kept` false: the shell links
-  the approval page and waits; false too for a Connect pressed again while
-  its sign-in waits). The daemon then polls the sign-in
+  browser on another origin). `connect` runs `POST /api/remotes`'s device
+  sign-in for the request's origin and answers `{request,
+  verification_url, user_code, expires_at, interval, remote,
+  return_to_kept}`: the shell opens `verification_url` in a new tab, where
+  the person approves as themselves, and the approval page then sends
+  them back to the card (`/inbox?remote_request=<id>` on the origin the
+  answer came to, as `POST /api/remotes`'s `return_to`). The daemon then polls the sign-in
   itself, every `interval`, and settles the request `connected` when it
   is approved, `dismissed` when it is denied (holding the origin off as a
   Not now) or expires; the waiting agents are woken. A Connect pressed
   again, at once or while its sign-in waits, answers that sign-in again
   (one sign-in per request; a daemon started again drives the sign-ins
-  a Connect left waiting, never the ask's, and Connect then starts a new
-  one). `GET /api/remotes` shows an agent a waiting
+  its requests still wait on). `GET /api/remotes` shows an agent a waiting
   remote without its `user_code` and `verification_url`. `not_now` and
-  `never` answer `{request}` and drop the ask's sign-in. 409 `request_closed` (with `request`) for a
+  `never` answer `{request}`. 409 `request_closed` (with `request`) for a
   request no longer open; 400 `invalid_args` for another answer.
   Every ask, answer and settling is recorded in the audit journal
   (`remote_request.ask`, `remote_request.answer`, `remote_request.close`).
@@ -1721,17 +1700,14 @@ naming the code it shows; call again with the same arguments),
 `dismissed`, `expired` or `not_now` (with `until`). A sign-in that could
 not be started or polled is the error `sign_in_failed`, with `origin`.
 
-For any other address, the MCP tool `connect_instance {url_or_origin |
-request_id, reason?, timeout_s?}` posts the request and returns at once,
-`open` with `request_id`, so the agent can write its `tell_terminal` line
-in chat. A call with that `request_id`, or the same address again,
-waits for its answer in polls of at
+For any other instance, the MCP tool `connect_instance {url_or_origin |
+request_id, reason?, timeout_s?}` posts the request and waits for its
+answer in polls of at
 most 50 s (up to `timeout_s`: 600 by default, 50 under Codex), returning
 the route's answer with `waited_s` and `call_again`; while it is open,
-`url` (`/inbox?connect=<id>`, the request's own page) and
-`tell_terminal` (the line linking that page and naming `user_code`, the
-code the instance's approval page will show); with `retry_after_s` it returns at once to be called
-again. The call that posts the request also opens that page in the
+`url` (`/inbox?remote_request=<id>`, which focuses the card) and
+`tell_terminal`; with `retry_after_s` it returns at once to be called
+again. The call that posts the request also opens the card in the
 person's browser, as `open` opens an artifact (on a local daemon through a
 one-use login link, so a browser not yet the owner's becomes one, never
 named in the result), and says whether it did (`opened`), so they answer

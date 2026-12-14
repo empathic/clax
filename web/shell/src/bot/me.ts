@@ -72,4 +72,3 @@ export const isAdmin = (role: Role | null | undefined): boolean => role === "own
 export function hosted(): Promise<boolean> {
   return fetch("/api/hosted/me").then(r => r.ok, () => false);
 }
-
