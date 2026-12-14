@@ -1,21 +1,24 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
-  // Settings, Your ClaxBot (spec 2026-10-21-claxbot D11, §7, §11.7): this person's ClaxBot
-  // this week (credits against their allowance, by cost line), the model key
+  // Settings, Your ClaxBot (spec 2026-10-21-claxbot D11, §7, §11.7), in two
+  // tabs. Usage (the default): where this person's credits stand, in a
+  // sentence; buying more, where the instance sells them; the week's meter;
+  // the bought credits; and what used them, by cost line and by run, each
+  // run linking to its artifact with its run panel open. Key and web
+  // (`?tab=key`, or an address naming one of its headings): the model key
   // their runs use (their own Anthropic key, set, replaced or removed here,
   // write-only, and the switch to use it; off, the instance's; under it,
   // its last failed request and what the provider said, until one goes
-  // through or the key is set again), and their
-  // runs, each linking to its artifact with its run panel open. Shown to
-  // anyone the daemon answers `GET /api/me/bot` for; elsewhere it says
-  // ClaxBot is not on this Clax.
+  // through or the key is set again), and whether ClaxBot may use the web
+  // for them. Shown to anyone the daemon answers `GET /api/me/bot` for;
+  // elsewhere it says ClaxBot is not on this Clax.
   import { onMount } from "svelte";
   import { refusal } from "../people/refusal";
   import { type MeBot, type MeUsage, clearOwnKey, meUsage, setOwnKey, setWebChoice, useOwnKey } from "./api";
   import { refresh } from "./me";
   import { relativeTime } from "../format";
-  import { UNITS, credits, meter, resetDay, runStatus, tokens } from "./model";
+  import { BASE_UNITS, ORDER_OF_USE, UNITS, buyLink, credits, meter, resetDay, runStatus, tokens, usageState } from "./model";
   import BotPage from "./BotPage.svelte";
   import KeyField from "./KeyField.svelte";
   import Meter from "./Meter.svelte";
@@ -53,6 +56,11 @@
     busy = true; err = null;
     try { await fn(); take(await refresh()); } catch (e) { err = refusal(e); } finally { busy = false; }
   }
+  const pack = $derived(me?.purchase?.available ? me.purchase : null);
+  const bought = $derived(me?.week.purchased_milli ?? 0);
+  const TABS = [{ id: "usage", label: "Usage", href: "/settings/claxbot" }, { id: "key", label: "Key and web", href: "/settings/claxbot?tab=key" }];
+  // Settings mounts the page afresh for another query, so the tab is the one it opened at.
+  const tab = new URLSearchParams(location.search).get("tab") === "key" || /^#me-(k|web)$/.test(location.hash) ? "key" : "usage";
   onMount(() => {
     document.title = "Your ClaxBot · Settings · Clax";
     void refresh().then(take, e => { err = refusal(e); }).finally(bot);
@@ -60,25 +68,62 @@
   });
 </script>
 
-<BotPage title="Your ClaxBot" lede="Your ClaxBot this week and the key it uses for you. A credit is one unit of spend: script compute always, and model tokens on the instance's key.">
+<BotPage title="Your ClaxBot" tabs={TABS} current={tab}>
   {#if err}<p class="err" role="alert">{err}</p>{/if}
   {#if none}
     <p class="note">ClaxBot is not on this Clax.</p>
-  {:else if me && m}
+  {:else if me && m && tab === "usage"}
+    <p class="me-state">{usageState(me)}</p>
+    {#if pack}<p class="me-buy-p"><a class="buy" href="/settings/buy">{buyLink(pack)}</a></p>{/if}
     <section class="bcard" aria-labelledby="me-w">
       <h3 id="me-w">This week</h3>
-      {#if !me.enabled}<p>ClaxBot is not turned on for you. An admin can turn it on.</p>{/if}
       <div class="mew">
-        <b>{credits(m.spent)} <span class="note">of {credits(m.total)} credits</span></b>
-        <Meter {m} label="Your credits this week" />
-        <span class="note">Resets {resetDay(me.week.end)}{me.week.lift_milli ? ` · includes a lift of ${credits(me.week.lift_milli)}` : ""}{me.unenforced ? " · not enforced" : ""}</span>
+        {#if m.total}
+          <b>{credits(m.spent)} <span class="note">of {credits(m.total)} credits</span></b>
+          <Meter {m} label="Your credits this week" />
+          <span class="note">Resets {resetDay(me.week.end)}{me.week.lift_milli ? ` · includes a lift of ${credits(me.week.lift_milli)}` : ""}{me.unenforced ? " · not enforced" : ""}</span>
+        {:else}
+          <span class="note">No weekly credits.</span>
+        {/if}
       </div>
-      {#if usage?.totals.length}
-        <div class="stats">
-          {#each usage.totals as t (t.line)}<div class="stat"><b>{credits(t.credits_milli)}</b><span>{t.label ?? t.line} · {t.qty.toLocaleString("en-US")} {t.unit ? UNITS[t.unit as keyof typeof UNITS] ?? t.unit : ""}</span></div>{/each}
-        </div>
-      {/if}
     </section>
+    {#if pack || bought > 0}
+      <section class="bcard" aria-labelledby="me-buy">
+        <h3 id="me-buy">Bought credits</h3>
+        <p>{`You have ${bought ? credits(bought) : "no"} bought credits${bought ? " left" : ""}.${me.week.purchased_spent_milli ? ` ${credits(me.week.purchased_spent_milli)} were used this week.` : ""}`}</p>
+        <p>{ORDER_OF_USE}</p>
+      </section>
+    {/if}
+    <section class="bcard" aria-labelledby="me-r">
+      <h3 id="me-r">What used it</h3>
+      {#if usage?.totals.length}
+        <ul class="stats me-lines">
+          {#each usage.totals as t (t.line)}<li class="stat"><b>{credits(t.credits_milli)} credits</b><span>{t.label ?? t.line} · {t.qty.toLocaleString("en-US")} {t.unit ? BASE_UNITS[t.unit as keyof typeof BASE_UNITS] ?? t.unit : ""}</span></li>{/each}
+        </ul>
+      {/if}
+      <div class="scroll">
+        <table class="mer">
+          <caption>This week's runs</caption>
+          <thead><tr><th>Run</th><th>Artifact</th><th>Status</th><th class="num">Scripts</th><th class="num">Compute</th><th class="num">Tokens</th><th>Key</th><th class="num">Credits</th></tr></thead>
+          <tbody>
+            {#each usage?.runs ?? [] as r (r.id)}
+              <tr>
+                <td>{at(r.started_at)}</td>
+                <td>{#if r.artifact_id}<a href={`/a/${encodeURIComponent(r.artifact_id)}#run=${encodeURIComponent(r.id)}`}>{r.artifact_title ?? r.artifact_id}</a>{:else}—{/if}</td>
+                <td>{runStatus({ status: r.status })}</td>
+                <td class="num">{r.scripts}</td>
+                <td class="num">{(r.cpu_gb_s ?? 0).toLocaleString("en-US", { maximumFractionDigits: 1 })} CPU·GB-s</td>
+                <td class="num">{tokens(r.tokens)}</td>
+                <td>{r.key_source === "own" ? "Yours" : "Instance"}</td>
+                <td class="num">{credits(r.credits_milli)}</td>
+              </tr>
+            {:else}<tr><td colspan="8" class="note">{usage ? "No runs this week." : "Loading…"}</td></tr>{/each}
+          </tbody>
+        </table>
+      </div>
+      <p class="note"><a href="/settings/audit?actor=claxbot">Everything ClaxBot did for you</a>, in the audit log.</p>
+    </section>
+  {:else if me}
     <section class="bcard" aria-labelledby="me-k">
       <h3 id="me-k">Model key</h3>
       <p>Your own Anthropic key pays for your tokens; script compute still spends credits. Off, ClaxBot uses the instance's key and tokens spend credits too.</p>
@@ -100,29 +145,6 @@
         </div>
       </section>
     {/if}
-    <section class="bcard" aria-labelledby="me-r">
-      <h3 id="me-r">Runs</h3>
-      <div class="scroll">
-        <table class="mer">
-          <thead><tr><th>Run</th><th>Artifact</th><th>Status</th><th class="num">Scripts</th><th class="num">Compute</th><th class="num">Tokens</th><th>Key</th><th class="num">Credits</th></tr></thead>
-          <tbody>
-            {#each usage?.runs ?? [] as r (r.id)}
-              <tr>
-                <td>{at(r.started_at)}</td>
-                <td>{#if r.artifact_id}<a href={`/a/${encodeURIComponent(r.artifact_id)}#run=${encodeURIComponent(r.id)}`}>{r.artifact_title ?? r.artifact_id}</a>{:else}—{/if}</td>
-                <td>{runStatus({ status: r.status })}</td>
-                <td class="num">{r.scripts}</td>
-                <td class="num">{(r.cpu_gb_s ?? 0).toLocaleString("en-US", { maximumFractionDigits: 1 })} CPU·GB-s</td>
-                <td class="num">{tokens(r.tokens)}</td>
-                <td>{r.key_source === "own" ? "Yours" : "Instance"}</td>
-                <td class="num">{credits(r.credits_milli)}</td>
-              </tr>
-            {:else}<tr><td colspan="8" class="note">{usage ? "No runs this week." : "Loading…"}</td></tr>{/each}
-          </tbody>
-        </table>
-      </div>
-      <p class="note"><a href="/settings/audit?actor=claxbot">Everything ClaxBot did for you</a>, in the audit log.</p>
-    </section>
   {:else if !err}
     <p class="note" role="status">Loading…</p>
   {/if}
@@ -130,6 +152,11 @@
 
 <style>
   :global {
+    .bpg .me-state { margin: 0; font-size: 15px; line-height: 1.5; max-width: 72ch; }
+    .bpg .me-buy-p { margin: 0; }
+    .bpg .me-buy-p a { text-decoration: underline; text-underline-offset: 2px; font-weight: 600; }
+    .bpg .me-lines { list-style: none; margin: 0 0 12px; padding: 0; }
+    .bpg .mer caption { text-align: start; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 0 8px 6px; }
     .mew { display: grid; gap: 6px; max-width: 520px; margin-bottom: 12px; }
     .mew b { font-size: 20px; font-variant-numeric: tabular-nums; }
     .mek { display: grid; gap: 10px; max-width: 560px; }
