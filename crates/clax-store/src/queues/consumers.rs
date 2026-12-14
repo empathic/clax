@@ -259,7 +259,11 @@ impl Store {
                 else {
                     continue;
                 };
-                let aid = report_artifact_in(tx, qid, &tid)?;
+                let aid: String = tx.query_row(
+                    "SELECT artifact_id FROM threads WHERE id = ?1",
+                    params![tid],
+                    |r| r.get(0),
+                )?;
                 let mut rec = cur
                     .on(queue_record(AuditKind::QueueRelease, &now, qid)
                         .with("thread_id", tid.as_str()))

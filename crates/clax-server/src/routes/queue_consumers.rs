@@ -54,6 +54,7 @@ use clax_http::audit::DeferredAudit;
 use clax_http::auth::Caller;
 use clax_http::error::ApiError;
 use clax_http::state::AppState;
+use clax_http::viewer::SameOrigin;
 use clax_store::queues::{ReportWriter, Visibility, member_key};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -112,7 +113,10 @@ impl<N: Need> FromRequestParts<AppState> for ConsumerCall<N> {
                 .unwrap_or_default()
         };
         let (qid, kid) = (param("qid"), param("kid"));
-        if let Some(token) = clax_http::reporter::consumer_token(&parts.headers) {
+        if clax_http::reporter::carries_consumer_token(&parts.headers) {
+            let Some(token) = clax_http::reporter::consumer_token(&parts.headers) else {
+                return Err(invalid_token());
+            };
             if parts.headers.contains_key(header::ORIGIN)
                 || parts.headers.contains_key(header::COOKIE)
             {
@@ -349,6 +353,7 @@ pub async fn diagnostics(
 pub async fn claim(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerClaim>,
+    _o: SameOrigin,
     audit: DeferredAudit,
     p: Result<Path<(String, String, String)>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -385,6 +390,7 @@ fn optional_body<T: serde::de::DeserializeOwned + Default>(
 pub async fn renew(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerRenew>,
+    _o: SameOrigin,
     p: Result<Path<(String, String, String)>, PathRejection>,
     raw: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
@@ -417,6 +423,7 @@ pub struct ReleaseBody {
 pub async fn release(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerRelease>,
+    _o: SameOrigin,
     audit: DeferredAudit,
     p: Result<Path<(String, String, String)>, PathRejection>,
     raw: axum::body::Bytes,
@@ -452,6 +459,7 @@ pub struct ReplyBody {
 pub async fn reply(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerReply>,
+    _o: SameOrigin,
     audit: DeferredAudit,
     p: Result<Path<(String, String, String)>, PathRejection>,
     req: Result<Json<ReplyBody>, JsonRejection>,
@@ -503,6 +511,7 @@ pub struct FixBody {
 pub async fn fix(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerFix>,
+    _o: SameOrigin,
     audit: DeferredAudit,
     p: Result<Path<(String, String, String)>, PathRejection>,
     req: Result<Json<FixBody>, JsonRejection>,
@@ -547,6 +556,7 @@ pub struct ResolveBody {
 pub async fn resolve(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerResolve>,
+    _o: SameOrigin,
     audit: DeferredAudit,
     p: Result<Path<(String, String, String)>, PathRejection>,
     raw: axum::body::Bytes,

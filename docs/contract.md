@@ -5201,7 +5201,9 @@ queue with their own credentials (the owner's token or browser, a
 connected person's grant, an agent token of a hosted Clax; 404
 `not_a_member` for anyone else). The token is shown once, kept as its
 SHA-256, and stands for its consumer on these calls alone: anywhere else,
-or on another consumer's, it is 401 `invalid_token`. A consumer reads the
+on another consumer's, or sent with another `Authorization` header, it is
+401 `invalid_token`. A member's browser writes only from the shell's own
+origin (403 `forbidden_origin` otherwise). A consumer reads the
 reports it is offered or has claimed (404 `not_found` for any other),
 claims only one offered to it now that no live lease holds, its own
 included (409 `thread_taken`, so two processes of one consumer never

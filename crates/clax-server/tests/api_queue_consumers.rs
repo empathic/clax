@@ -554,3 +554,52 @@ async fn a_consumers_write_names_its_lease_by_fence() {
     let (s, v) = call("POST", q.report(&kid, "/release"), json!({"fence": fence})).await;
     assert_eq!((s, &v["report"]["state"]), (200, &json!("open")), "{v}");
 }
+
+#[tokio::test]
+async fn a_request_with_a_consumer_token_among_other_credentials_is_refused() {
+    let q = setup().await;
+    let (kid, token) = q.consumer("ci", "auto").await;
+    let r =
+        q.ts.client
+            .get(format!("{}{}", q.ts.base, q.at(&kid, "/next")))
+            .header("authorization", format!("Bearer {}", q.ts.token))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+    let (s, v) = answer(r).await;
+    assert_eq!((s, code(&v)), (401, "invalid_token"), "{v}");
+}
+
+#[tokio::test]
+async fn a_members_browser_writes_as_a_consumer_from_the_shells_origin_alone() {
+    let q = setup().await;
+    let (kid, _) = q.consumer("ci", "auto").await;
+    let ana = q.ts.person("Ana").await;
+    q.ts.store
+        .set_member(
+            &AuditCtx::DAEMON,
+            &q.qid,
+            &ana.public_id,
+            Some(Role::Triage),
+        )
+        .unwrap();
+    let r =
+        q.ts.client
+            .post(format!("{}{}", q.ts.base, q.report(&kid, "/claim")))
+            .header("cookie", format!("clax_viewer={}", ana.cookie))
+            .header("origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+    let (s, v) = answer(r).await;
+    assert_eq!((s, code(&v)), (403, "forbidden_origin"), "{v}");
+    let r =
+        q.ts.client
+            .post(format!("{}{}", q.ts.base, q.report(&kid, "/claim")))
+            .header("cookie", format!("clax_viewer={}", ana.cookie))
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(r.status(), 200);
+}
