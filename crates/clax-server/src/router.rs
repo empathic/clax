@@ -5,13 +5,13 @@
 
 use crate::integrations::feedback as feedback_integration;
 use crate::routes::{
-    admin, analytics, app_bundles, app_drafts, approvals, artifacts, assets, audit_trail, bot,
-    client_imports, confirmations, connect, content, discovery, docs, drafts, extension, feedback,
-    git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, passkeys, people,
-    perf, permissions, questions, queue_agent, queue_reporter, queue_requests, queues, remote_apps,
-    remote_artifacts, remote_requests, remotes, resolve, room, sample, sessions, settings,
-    site_signin, sites, snapshot, stream, surface, tags, threads, token, toolpath, viewers,
-    watches, working,
+    access, admin, analytics, app_bundles, app_drafts, approvals, artifacts, assets, audit_trail,
+    bot, client_imports, confirmations, connect, content, discovery, docs, drafts, extension,
+    feedback, git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, passkeys,
+    people, perf, permissions, questions, queue_agent, queue_reporter, queue_requests, queues,
+    remote_apps, remote_artifacts, remote_requests, remotes, resolve, room, sample, sessions,
+    settings, site_signin, sites, snapshot, stream, surface, tags, threads, token, toolpath,
+    viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::routes::{bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net};
@@ -100,6 +100,8 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             get(login::state).post(login::create).delete(login::end_all),
         )
         .route("/api/browser-login/retire", post(login::retire))
+        .route("/api/access/grants", get(access::list))
+        .route("/api/access/grants/{id}", delete(access::revoke))
         .route("/api/confirmations", get(confirmations::list))
         .route(
             "/api/passkeys",
@@ -1305,18 +1307,12 @@ fn wrap(state: AppState, inner: axum::Router) -> axum::Router {
             state.clone(),
             clax_http::local_trust::gate,
         ))
-        // Around the gate: a page load it refuses a browser that holds a
-        // session's cookie is answered with the app's own page
-        // (`shell::app_for_known_browser`). Outside that, each request
-        // is left only a session mark that counts
-        // (`local_trust::bind_session`).
+        // Around the gate: a page load it refuses for want of a credential
+        // is answered with the app's own page, which anyone may have
+        // (`shell::app_for_the_refused`).
         .layer(axum::middleware::from_fn_with_state(
             shell::bare_pages(shell_pages(), &state),
-            shell::app_for_known_browser,
-        ))
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            clax_http::local_trust::bind_session,
+            shell::app_for_the_refused,
         ));
     let r = if hosted {
         r.layer(axum::middleware::from_fn_with_state(

@@ -6907,13 +6907,13 @@
                   "redacted": "unclassified",
                   "sha256": "sha256:6029078b7cc9d131ccf96e5a5020858dcabd1452ad60b3ebf626e5ed31134634"
                 },
-                "grantee": {
-                  "redacted": "unclassified",
-                  "sha256": "sha256:8e33784d159a90df196fe338d56b07663f747304a415620184937a5222c1f4a6"
-                },
                 "granter": {
                   "redacted": "unclassified",
                   "sha256": "sha256:4c1029697ee358715d3a14a2add817c4b01651440de808371f78165ac90dc581"
+                },
+                "receiver": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:8e33784d159a90df196fe338d56b07663f747304a415620184937a5222c1f4a6"
                 },
                 "type": "clax.grant.issue"
               }

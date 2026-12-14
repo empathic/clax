@@ -309,16 +309,11 @@ fn artifact_entry(
     unframeable(res)
 }
 
-/// The answer of [`bare_pages`]' fallback: the address is no page of the
-/// shell's.
-#[derive(Clone, Copy)]
-struct NoShellPage;
-
 /// `pages` (the router's own list of the shell's pages) as a router that
 /// answers each with its entry and no data, reading no store: the app's
-/// own page, the same for everyone ([`app_for_known_browser`]). No page's
+/// own page, the same for everyone ([`app_for_the_refused`]). No page's
 /// handler runs: [`bare_page`] answers in its place. Any other address is
-/// answered [`NoShellPage`].
+/// answered 404.
 pub fn bare_pages(
     pages: axum::Router<clax_http::state::AppState>,
     state: &clax_http::state::AppState,
@@ -328,11 +323,7 @@ pub fn bare_pages(
             state.clone(),
             bare_page,
         ))
-        .fallback(|| async {
-            let mut res = StatusCode::NOT_FOUND.into_response();
-            res.extensions_mut().insert(NoShellPage);
-            res
-        })
+        .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(state.clone())
 }
 
@@ -368,17 +359,19 @@ async fn bare_page(
     res.unwrap_or_else(IntoResponse::into_response)
 }
 
-/// Middleware of a local daemon, around its gate: what a browser sees when
-/// the gate refuses its page load for want of a credential
-/// ([`clax_http::local_trust::NoCredential`]). A browser that holds a live
-/// session's cookie ([`clax_http::local_trust::KnownBrowser`]) gets the
-/// app's own page for an address of the shell's (`bare`, [`bare_pages`]):
-/// the same file for everyone, with nothing read from the store, which
-/// then asks with the session's proof (`web/shell/src/owner-proof.ts`).
+/// Middleware of a local daemon, around its gate: a page load the gate
+/// refuses for want of a credential
+/// ([`clax_http::local_trust::NoCredential`]) is answered with the app's
+/// own page when its address is one of the shell's (`bare`,
+/// [`bare_pages`]): the same file for everyone, with nothing read from the
+/// store, as its scripts and styles are served to anyone already. The app
+/// then asks with what the browser holds (an owner browser session's proof,
+/// `web/shell/src/owner-proof.ts`) and shows what it is given, or how to
+/// open Clax when it holds nothing (`web/shell/src/cold-browser.ts`).
 /// Every navigation of a local owner's browser is such a load: it carries
-/// the owner cookie and never the proof. It admits nothing: the request
-/// was refused, and the answer is a page anyone's browser may hold.
-pub async fn app_for_known_browser(
+/// the session's cookie and never its proof. It admits nothing: the
+/// request stays refused, and the answer is a page anyone may hold.
+pub async fn app_for_the_refused(
     axum::extract::State(bare): axum::extract::State<axum::Router>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -386,18 +379,14 @@ pub async fn app_for_known_browser(
     use tower::ServiceExt as _;
     // Only a page load is answered with a page: a refused write or fetch
     // keeps its refusal.
-    let known = req
-        .extensions()
-        .get::<clax_http::local_trust::KnownBrowser>()
-        .is_some()
-        && clax_http::local_trust::page_load(req.method(), req.uri().path(), req.headers());
-    let again = known.then(|| {
-        let mut again = axum::extract::Request::new(axum::body::Body::empty());
-        *again.method_mut() = req.method().clone();
-        *again.uri_mut() = req.uri().clone();
-        *again.headers_mut() = req.headers().clone();
-        again
-    });
+    let again = clax_http::local_trust::page_load(req.method(), req.uri().path(), req.headers())
+        .then(|| {
+            let mut again = axum::extract::Request::new(axum::body::Body::empty());
+            *again.method_mut() = req.method().clone();
+            *again.uri_mut() = req.uri().clone();
+            *again.headers_mut() = req.headers().clone();
+            again
+        });
     let res = next.run(req).await;
     let Some(again) = again else {
         return res;
@@ -409,11 +398,14 @@ pub async fn app_for_known_browser(
     {
         return res;
     }
+    // The app's page when there is one to give: not for an address that
+    // is no page of the shell's, nor on a daemon with no web UI built,
+    // which keep the refusal.
     let Ok(page) = bare.oneshot(again).await;
-    if page.extensions().get::<NoShellPage>().is_some() {
-        res
-    } else {
+    if page.status().is_success() || page.status() == StatusCode::NOT_MODIFIED {
         page
+    } else {
+        res
     }
 }
 

@@ -1316,7 +1316,7 @@ impl Event<'_> {
             Some(K::GrantIssue) => format!(
                 "Granted {} to {} (grant {}, at {})",
                 self.show("access"),
-                self.show("grantee"),
+                self.show("receiver"),
                 self.show("grant_id"),
                 self.show("event")
             ),

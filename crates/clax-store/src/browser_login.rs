@@ -19,10 +19,10 @@
 //! these: its browsers sign in through [`crate::hosted`].
 
 use super::Store;
-use crate::access_grants::{END_HOLDER_ENDED, EVENT_SIGNIN};
+use crate::access_grants::{END_RECEIVER_ENDED, EVENT_SIGNIN};
 use clax_core::Result;
 use clax_core::audit::{AuditCtx, Via};
-use clax_core::grants::{Caps, Party};
+use clax_core::grants::{Capabilities, Party};
 use clax_core::secret::{self, Secret, sha256_hex};
 use rusqlite::{OptionalExtension, params};
 
@@ -142,7 +142,7 @@ impl Store {
                 &ctx,
                 &Party::Owner,
                 &Party::Browser(live.sha256.clone()),
-                &Caps::All,
+                &Capabilities::All,
                 EVENT_SIGNIN,
                 Some(&live.expires_at),
             )?;
@@ -186,7 +186,7 @@ impl Store {
     /// The store's.
     pub fn end_owner_session(&self, ctx: &AuditCtx, sha256: &str) -> Result<bool> {
         self.with_tx(|tx| {
-            self.end_grants_of_in(tx, ctx, &Party::Browser(sha256.into()), END_HOLDER_ENDED)?;
+            self.end_grants_of_in(tx, ctx, &Party::Browser(sha256.into()), END_RECEIVER_ENDED)?;
             Ok(tx.execute(
                 "UPDATE owner_browser_sessions SET ended_at = ?2 WHERE sha256 = ?1 AND ended_at IS NULL",
                 params![sha256, self.now()],
@@ -201,7 +201,7 @@ impl Store {
     /// The store's.
     pub fn end_all_owner_sessions(&self, ctx: &AuditCtx) -> Result<usize> {
         self.with_tx(|tx| {
-            self.end_browser_grants_in(tx, ctx, END_HOLDER_ENDED)?;
+            self.end_browser_grants_in(tx, ctx, END_RECEIVER_ENDED)?;
             Ok(tx.execute(
                 "UPDATE owner_browser_sessions SET ended_at = ?1
                  WHERE ended_at IS NULL AND expires_at > ?1",

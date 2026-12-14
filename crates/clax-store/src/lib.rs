@@ -218,6 +218,10 @@ type RequestListener = Arc<dyn Fn(Vec<i64>) + Send + Sync>;
 /// The installed agents listener, cloned out of its lock.
 type AgentsListener = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
+/// The installed grants listener ([`Store::set_grants_listener`]), cloned
+/// out of its lock.
+type GrantsListener = Arc<dyn Fn(&Store) + Send + Sync>;
+
 /// The installed pushed versions listener, cloned out of its lock.
 pub(crate) type PushedListener =
     Arc<dyn Fn(&clax_core::model::Artifact, &clax_core::model::Version, bool) + Send + Sync>;
@@ -261,7 +265,7 @@ pub struct Store {
     /// grants listener hears of it once the write commits
     /// ([`Store::set_grants_listener`]).
     grants_changed: std::sync::atomic::AtomicBool,
-    grants_listener: RwLock<Option<Arc<dyn Fn(&Store) + Send + Sync>>>,
+    grants_listener: RwLock<Option<GrantsListener>>,
     /// Told of each version recorded from a pushed commit
     /// ([`Store::set_pushed_listener`]).
     pushed_listener: RwLock<Option<PushedListener>>,

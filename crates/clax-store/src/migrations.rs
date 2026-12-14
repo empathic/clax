@@ -2678,7 +2678,7 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE INDEX inbox_by_question ON inbox_items(question_id) WHERE question_id IS NOT NULL;
     CREATE INDEX inbox_by_request ON inbox_items(request_id) WHERE request_id IS NOT NULL;",
     // 73 (`ACCESS_GRANTS_MIGRATION`): the grant graph (`crate::access_grants`):
-    // every permission a recorded edge from a granter to a grantee, with
+    // every permission a recorded edge from a granter to a receiver, with
     // the access it carries, the grant it derives from, the event that
     // issued it, and when it expires. A grant that ends leaves the table;
     // the journal keeps that it was. A party holds what the live grants
@@ -2691,14 +2691,14 @@ pub const MIGRATIONS: &[&str] = &[
     "CREATE TABLE access_grants (
         id TEXT PRIMARY KEY,
         granter TEXT NOT NULL CHECK (granter <> ''),
-        grantee TEXT NOT NULL CHECK (grantee <> '' AND grantee <> 'instance'),
+        receiver TEXT NOT NULL CHECK (receiver <> '' AND receiver <> 'instance'),
         access_json TEXT NOT NULL,
         parent TEXT REFERENCES access_grants(id),
         event TEXT NOT NULL,
         issued_at TEXT NOT NULL,
         expires_at TEXT
     );
-    CREATE INDEX access_grants_by_grantee ON access_grants(grantee);
+    CREATE INDEX access_grants_by_receiver ON access_grants(receiver);
     CREATE INDEX access_grants_by_parent ON access_grants(parent) WHERE parent IS NOT NULL;",
 ];
 

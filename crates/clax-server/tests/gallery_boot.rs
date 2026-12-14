@@ -405,32 +405,39 @@ async fn a_page_another_sites_link_opens_is_the_page_a_typed_address_opens() {
     assert_eq!(framed.status(), 200);
     assert_eq!(framed.headers()["x-frame-options"], "DENY");
     assert!(block(&framed.text().await.unwrap()).is_none());
-    // Nothing but a page load is answered with a page: a posted form and
-    // a request of the API are refused, wherever they start.
-    for (path, method) in [
-        (page.as_str(), reqwest::Method::POST),
-        ("/api/artifacts", get.clone()),
-    ] {
-        for site in ["cross-site", "same-site"] {
-            let res = load(path, method.clone(), site, "document").await;
-            assert_eq!(res.status(), 401, "{method} {path} from {site}");
-        }
-    }
-    // An address that is no page of the shell's has no page to show.
-    let res = load("/no/such/page", get.clone(), "cross-site", "document").await;
-    assert_eq!(res.status(), 401);
-    // And only with a session: no cookie is no credential.
+    // A request that names another origin is no session's, whatever
+    // cookie it carries: the API refuses it.
     let res = ts
         .client
-        .get(format!("{}{page}", ts.base))
-        .header("accept", "text/html")
-        .header("sec-fetch-site", "cross-site")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-dest", "document")
+        .get(format!("{}/api/artifacts", ts.base))
+        .header(COOKIE, &cookie)
+        .header("origin", "http://evil.example")
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), 401);
+    // An address that is no page of the shell's has no page to show.
+    let res = load("/no/such/page", get.clone(), "cross-site", "document").await;
+    assert_eq!(res.status(), 401);
+    // With no cookie at all the answer is the same page: it is anyone's,
+    // and holds nothing. The API still refuses.
+    let none = |path: &str| {
+        ts.client
+            .get(format!("{}{path}", ts.base))
+            .header("accept", "text/html")
+            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+    };
+    let res = none(&page).await.unwrap();
+    assert_eq!(res.status(), 200);
+    let html = res.text().await.unwrap();
+    assert!(
+        !html.contains("Secret plans") && block(&html).is_none(),
+        "{html}"
+    );
+    assert_eq!(none("/api/artifacts").await.unwrap().status(), 401);
 }
 
 #[tokio::test]

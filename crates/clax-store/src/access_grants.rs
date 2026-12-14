@@ -1,17 +1,17 @@
 //! The grant graph, as the store keeps it: every permission a recorded
-//! edge from a granter to a grantee ([`clax_core::grants`] has the rule
+//! edge from a granter to a receiver ([`clax_core::grants`] has the rule
 //! that reads them).
 //!
 //! - A **grant** is a row of `access_grants`: who gave it, to whom
-//!   ([`Party`], by its name), the access it carries ([`Caps`], as
-//!   [`Caps::to_json`]), the grant it is derived from when it has one, the
+//!   ([`Party`], by its name), the access it carries ([`Capabilities`], as
+//!   [`Capabilities::to_json`]), the grant it is derived from when it has one, the
 //!   event that issued it, and when it expires. It is **live** while it is
 //!   not past its expiry; a grant that ends leaves the table, and the
 //!   journal keeps that it was.
 //! - Nothing holds anything but through these rows: a holder no live
-//!   grant reaches holds nothing ([`Store::holder_caps`]).
+//!   grant reaches holds nothing ([`Store::capabilities_of`]).
 //! - Every grant issued is journaled `grant.issue` (`grant_id`, `granter`,
-//!   `grantee`, `access`, `event`, and `expires_at` when it has one) and
+//!   `receiver`, `access`, `event`, and `expires_at` when it has one) and
 //!   every one ended `grant.revoke` (`grant_id`, and `by`: why it ended),
 //!   in the transaction that changes it.
 //! - Whoever keeps what holders hold in memory hears of every committed
@@ -26,7 +26,7 @@
 use super::Store;
 use clax_core::Result;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord, SystemReason};
-use clax_core::grants::{Caps, Grant, Party};
+use clax_core::grants::{Capabilities, Grant, Party};
 use rusqlite::{Transaction, params};
 use std::sync::atomic::Ordering;
 
@@ -38,7 +38,7 @@ pub const EVENT_SIGNIN: &str = "signin";
 pub const EVENT_MIGRATION: &str = "migration";
 
 /// Why a grant ended: its holder did (a sign-out, `clax logout`).
-pub const END_HOLDER_ENDED: &str = "holder_ended";
+pub const END_RECEIVER_ENDED: &str = "receiver_ended";
 /// Why a grant ended: whoever may revoke it did.
 pub const END_REVOKED: &str = "revoked";
 /// Why a grant ended: it passed its expiry.
@@ -65,20 +65,20 @@ impl Store {
         tx: &Transaction<'_>,
         ctx: &AuditCtx,
         granter: &Party,
-        grantee: &Party,
-        access: &Caps,
+        receiver: &Party,
+        access: &Capabilities,
         event: &str,
         expires_at: Option<&str>,
     ) -> Result<String> {
         let id = format!("acg_{}", clax_core::new_ulid());
-        let (granter, grantee) = (granter.name(), grantee.name());
+        let (granter, receiver) = (granter.name(), receiver.name());
         tx.execute(
-            "INSERT INTO access_grants (id, granter, grantee, access_json, event, issued_at, expires_at)
+            "INSERT INTO access_grants (id, granter, receiver, access_json, event, issued_at, expires_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
                 granter,
-                grantee,
+                receiver,
                 access.to_json().to_string(),
                 event,
                 self.now(),
@@ -88,7 +88,7 @@ impl Store {
         let mut rec = AuditRecord::new(AuditKind::GrantIssue, self.now())
             .with("grant_id", id.as_str())
             .with("granter", granter)
-            .with("grantee", grantee)
+            .with("receiver", receiver)
             .with("access", access.to_json())
             .with("event", event);
         if let Some(at) = expires_at {
@@ -102,6 +102,10 @@ impl Store {
     /// Issues the install's grant of everything to the owner, unless one
     /// stands: true when it issued one. A local daemon calls it as it
     /// starts, so the grant is issued when a home is first served.
+    ///
+    /// With it the owner grants everything to this machine's own programs
+    /// ([`Party::Machine`], the daemon token's) and to the Clax app's own
+    /// frame ([`Party::AppFrame`]).
     ///
     /// On a home an earlier build made (one that holds a session, an
     /// artifact or a viewer already) its event is [`EVENT_MIGRATION`], and
@@ -120,7 +124,7 @@ impl Store {
     /// [`Store::ensure_root_grant`] in `tx`.
     pub(crate) fn ensure_root_grant_in(&self, tx: &Transaction<'_>) -> Result<bool> {
         let stands: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM access_grants WHERE granter = ?1 AND grantee = ?2)",
+            "SELECT EXISTS (SELECT 1 FROM access_grants WHERE granter = ?1 AND receiver = ?2)",
             params![Party::Instance.name(), Party::Owner.name()],
             |r| r.get(0),
         )?;
@@ -144,10 +148,24 @@ impl Store {
             &AuditCtx::DAEMON,
             &Party::Instance,
             &Party::Owner,
-            &Caps::All,
+            &Capabilities::All,
             event,
             None,
         )?;
+        // The owner's grants to what is the owner's by being on this
+        // machine: its own programs, which hold the daemon token, and the
+        // Clax app's own frame. Each holds all the owner does.
+        for receiver in [Party::Machine, Party::AppFrame] {
+            self.issue_grant_in(
+                tx,
+                &AuditCtx::DAEMON,
+                &Party::Owner,
+                &receiver,
+                &Capabilities::All,
+                event,
+                None,
+            )?;
+        }
         // What an earlier build's sessions implied: each live one that no
         // grant names holds all the owner does.
         let ungranted: Vec<(String, String)> = {
@@ -155,7 +173,7 @@ impl Store {
                 "SELECT s.sha256, s.expires_at FROM owner_browser_sessions s
                  WHERE s.ended_at IS NULL AND s.expires_at > ?1
                    AND NOT EXISTS (SELECT 1 FROM access_grants g
-                                   WHERE g.grantee = ?2 || s.sha256)",
+                                   WHERE g.receiver = ?2 || s.sha256)",
             )?;
             stmt.query_map(params![self.now(), Party::BROWSER_PREFIX], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -168,7 +186,7 @@ impl Store {
                 &AuditCtx::DAEMON,
                 &Party::Owner,
                 &Party::Browser(sha256.clone()),
-                &Caps::All,
+                &Capabilities::All,
                 EVENT_MIGRATION,
                 Some(expires_at),
             )?;
@@ -269,13 +287,14 @@ impl Store {
         self.end_grants_in(tx, &EXPIRY, Which::Expired, &self.now(), END_EXPIRED)
     }
 
-    /// Revokes grant `id`, as `ctx`: true when one ended. What its grantee
+    /// Revokes grant `id`, as `ctx`: true when one ended. What its receiver
     /// holds, and every holder after it, is less before this returns
     /// ([`Store::set_grants_listener`]).
     ///
     /// # Errors
     /// The store's; `root_grant` (400) for the install's grant to the
-    /// owner, which no request ends: everything else hangs from it.
+    /// owner, which no request ends: everything else hangs from it; and
+    /// `machine_grant` (400) for this machine's own.
     pub fn revoke_access_grant(&self, ctx: &AuditCtx, id: &str) -> Result<bool> {
         self.with_tx(|tx| {
             let root: bool = tx.query_row(
@@ -289,6 +308,19 @@ impl Store {
                     "the install's grant to the owner is not revoked by request",
                 ));
             }
+            // Nothing can issue this machine's own grant again yet, and
+            // without it no `clax` command reaches the daemon.
+            let machine: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM access_grants WHERE id = ?1 AND receiver = ?2)",
+                params![id, Party::Machine.name()],
+                |r| r.get(0),
+            )?;
+            if machine {
+                return Err(clax_core::CoreError::invalid(
+                    "machine_grant",
+                    "this machine's own grant is not revoked by request: nothing could grant it again",
+                ));
+            }
             Ok(self.end_grants_in(tx, ctx, Which::Id, id, END_REVOKED)? > 0)
         })
     }
@@ -300,7 +332,7 @@ impl Store {
     pub fn live_grants(&self) -> Result<Vec<Grant>> {
         let rows: Vec<(String, String, String, String, Option<String>)> = self.with_read(|c| {
             let mut stmt = c.prepare(
-                "SELECT id, granter, grantee, access_json, parent FROM access_grants
+                "SELECT id, granter, receiver, access_json, parent FROM access_grants
                  WHERE expires_at IS NULL OR expires_at > ?1
                  ORDER BY issued_at, id",
             )?;
@@ -312,7 +344,7 @@ impl Store {
             Ok(rows)
         })?;
         rows.into_iter()
-            .map(|(id, granter, grantee, access, parent)| {
+            .map(|(id, granter, receiver, access, parent)| {
                 let access = serde_json::from_str(&access)
                     .map_err(|_| {
                         clax_core::CoreError::invalid(
@@ -320,11 +352,11 @@ impl Store {
                             "a stored grant's access does not parse",
                         )
                     })
-                    .and_then(|v| Caps::parse(&v))?;
+                    .and_then(|v| Capabilities::parse(&v))?;
                 Ok(Grant {
                     id,
                     granter: Party::parse(&granter),
-                    grantee: Party::parse(&grantee),
+                    receiver: Party::parse(&receiver),
                     access,
                     parent,
                 })
@@ -332,14 +364,66 @@ impl Store {
             .collect()
     }
 
-    /// What `holder` holds now: the union of what the live grants reaching
-    /// it convey ([`clax_core::grants::caps`]).
+    /// Every live grant as it is listed: with the event that issued it,
+    /// when, and its expiry.
     ///
     /// # Errors
     /// [`Store::live_grants`]'s.
-    pub fn holder_caps(&self, holder: &Party) -> Result<Caps> {
-        Ok(clax_core::grants::caps(holder, &self.live_grants()?))
+    pub fn access_grants(&self) -> Result<Vec<ListedGrant>> {
+        let about: std::collections::HashMap<String, (String, String, Option<String>)> = self
+            .with_read(|c| {
+                let mut stmt =
+                    c.prepare("SELECT id, event, issued_at, expires_at FROM access_grants")?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok(rows)
+            })?;
+        Ok(self
+            .live_grants()?
+            .into_iter()
+            .filter_map(|g| {
+                let (event, issued_at, expires_at) = about.get(&g.id)?.clone();
+                Some(ListedGrant {
+                    id: g.id,
+                    granter: g.granter,
+                    receiver: g.receiver,
+                    access: g.access,
+                    parent: g.parent,
+                    event,
+                    issued_at,
+                    expires_at,
+                })
+            })
+            .collect())
     }
+
+    /// What `holder` holds now: the union of what the live grants reaching
+    /// it convey ([`clax_core::grants::capabilities`]).
+    ///
+    /// # Errors
+    /// [`Store::live_grants`]'s.
+    pub fn capabilities_of(&self, holder: &Party) -> Result<Capabilities> {
+        Ok(clax_core::grants::capabilities(
+            holder,
+            &self.live_grants()?,
+        ))
+    }
+}
+
+/// A live grant as [`Store::access_grants`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedGrant {
+    pub id: String,
+    pub granter: Party,
+    pub receiver: Party,
+    pub access: Capabilities,
+    pub parent: Option<String>,
+    /// The event that issued it ([`EVENT_INSTALL`], [`EVENT_SIGNIN`],
+    /// [`EVENT_MIGRATION`]).
+    pub event: String,
+    pub issued_at: String,
+    pub expires_at: Option<String>,
 }
 
 /// Which grants [`Store::end_grants_in`] ends, by its one argument.
@@ -359,9 +443,9 @@ impl Which {
     fn sql(self) -> &'static str {
         match self {
             Which::Id => "id = ?1",
-            Which::Of => "grantee = ?1 OR granter = ?1",
+            Which::Of => "receiver = ?1 OR granter = ?1",
             Which::Named => {
-                "substr(grantee, 1, length(?1)) = ?1 OR substr(granter, 1, length(?1)) = ?1"
+                "substr(receiver, 1, length(?1)) = ?1 OR substr(granter, 1, length(?1)) = ?1"
             }
             Which::Expired => "expires_at IS NOT NULL AND expires_at <= ?1",
         }
@@ -414,12 +498,12 @@ mod tests {
         assert!(st.live_grants().unwrap().is_empty(), "nothing is implied");
         // A session with no grant behind the owner holds nothing.
         let browser = sign_in(&st);
-        assert!(st.holder_caps(&browser).unwrap().is_none());
-        assert!(st.holder_caps(&Party::Owner).unwrap().is_none());
+        assert!(st.capabilities_of(&browser).unwrap().is_none());
+        assert!(st.capabilities_of(&Party::Owner).unwrap().is_none());
         // The install's grant, issued once, on a new home.
         assert!(st.ensure_root_grant().unwrap());
         assert!(!st.ensure_root_grant().unwrap());
-        assert!(st.holder_caps(&browser).unwrap().is_all());
+        assert!(st.capabilities_of(&browser).unwrap().is_all());
         assert_eq!(
             journal(&st)[1].1["event"],
             EVENT_MIGRATION,
@@ -432,27 +516,27 @@ mod tests {
         let clock = Arc::new(ManualClock::at("2026-10-29T10:00:00Z"));
         let (_d, st) = store(clock.clone());
         let (a, b) = (sign_in(&st), sign_in(&st));
-        // One grant from the install to the owner, one from the owner to
-        // each browser.
+        // One grant from the install to the owner; from the owner, one to
+        // this machine, one to the app's frame and one to each browser.
         let live = st.live_grants().unwrap();
-        assert_eq!(live.len(), 3);
+        assert_eq!(live.len(), 5);
         assert_eq!(
-            (&live[0].granter, &live[0].grantee),
+            (&live[0].granter, &live[0].receiver),
             (&Party::Instance, &Party::Owner)
         );
-        assert!(st.holder_caps(&a).unwrap().is_all());
+        assert!(st.capabilities_of(&a).unwrap().is_all());
         let never = Party::Browser("never-signed-in".into());
-        assert!(st.holder_caps(&never).unwrap().is_none());
+        assert!(st.capabilities_of(&never).unwrap().is_none());
         // Signed out: its grant ended, the other browser's stands.
         let Party::Browser(sha256) = &a else {
             unreachable!()
         };
         assert!(st.end_owner_session(&AuditCtx::DAEMON, sha256).unwrap());
-        assert!(st.holder_caps(&a).unwrap().is_none());
-        assert!(st.holder_caps(&b).unwrap().is_all());
+        assert!(st.capabilities_of(&a).unwrap().is_none());
+        assert!(st.capabilities_of(&b).unwrap().is_all());
         clock.advance(OWNER_SESSION_TTL_SECS);
-        assert!(st.holder_caps(&b).unwrap().is_none(), "past its expiry");
-        assert!(st.holder_caps(&Party::Owner).unwrap().is_all());
+        assert!(st.capabilities_of(&b).unwrap().is_none(), "past its expiry");
+        assert!(st.capabilities_of(&Party::Owner).unwrap().is_all());
     }
 
     #[test]
@@ -461,16 +545,20 @@ mod tests {
         let (_d, st) = store(clock.clone());
         sign_in(&st);
         clock.advance(OWNER_SESSION_TTL_SECS);
-        assert_eq!(st.live_grants().unwrap().len(), 1, "the owner's own");
+        assert_eq!(
+            st.live_grants().unwrap().len(),
+            3,
+            "the owner's, the machine's and the frame's"
+        );
         let rows = |st: &Store| -> i64 {
             st.with_read(|c| {
                 Ok(c.query_row("SELECT count(*) FROM access_grants", [], |r| r.get(0))?)
             })
             .unwrap()
         };
-        assert_eq!(rows(&st), 2, "not yet swept");
+        assert_eq!(rows(&st), 4, "not yet swept");
         sign_in(&st);
-        assert_eq!(rows(&st), 2, "the expired one left as the new one came");
+        assert_eq!(rows(&st), 4, "the expired one left as the new one came");
         let ended: Vec<_> = journal(&st)
             .into_iter()
             .filter(|(k, _)| k == "grant.revoke")
@@ -485,18 +573,25 @@ mod tests {
         let (_d, st) = store(clock);
         let (a, b) = (sign_in(&st), sign_in(&st));
         let live = st.live_grants().unwrap();
-        let to_a = live.iter().find(|g| g.grantee == a).unwrap();
+        let to_a = live.iter().find(|g| g.receiver == a).unwrap();
         assert!(st.revoke_access_grant(&AuditCtx::DAEMON, &to_a.id).unwrap());
         assert!(!st.revoke_access_grant(&AuditCtx::DAEMON, &to_a.id).unwrap());
-        assert!(st.holder_caps(&a).unwrap().is_none());
-        assert!(st.holder_caps(&b).unwrap().is_all());
+        assert!(st.capabilities_of(&a).unwrap().is_none());
+        assert!(st.capabilities_of(&b).unwrap().is_all());
         let root = live.iter().find(|g| g.granter == Party::Instance).unwrap();
         let refused = st.revoke_access_grant(&AuditCtx::DAEMON, &root.id);
         assert!(
             matches!(&refused, Err(clax_core::CoreError::Invalid { code, .. }) if *code == "root_grant"),
             "{refused:?}"
         );
-        assert!(st.holder_caps(&b).unwrap().is_all());
+        assert!(st.capabilities_of(&b).unwrap().is_all());
+        let machine = live.iter().find(|g| g.receiver == Party::Machine).unwrap();
+        let refused = st.revoke_access_grant(&AuditCtx::DAEMON, &machine.id);
+        assert!(
+            matches!(&refused, Err(clax_core::CoreError::Invalid { code, .. }) if *code == "machine_grant"),
+            "{refused:?}"
+        );
+        assert!(st.capabilities_of(&Party::Machine).unwrap().is_all());
     }
 
     #[test]
@@ -508,7 +603,7 @@ mod tests {
             .live_grants()
             .unwrap()
             .into_iter()
-            .find(|g| g.grantee == browser)
+            .find(|g| g.receiver == browser)
             .unwrap();
         let shell = Party::Other("shell:1".into());
         st.with_tx(|tx| {
@@ -517,7 +612,7 @@ mod tests {
                 &AuditCtx::DAEMON,
                 &browser,
                 &shell,
-                &Caps::All,
+                &Capabilities::All,
                 EVENT_SIGNIN,
                 None,
             )?;
@@ -528,13 +623,17 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(st.holder_caps(&shell).unwrap().is_all());
+        assert!(st.capabilities_of(&shell).unwrap().is_all());
         assert!(
             st.revoke_access_grant(&AuditCtx::DAEMON, &to_browser.id)
                 .unwrap()
         );
-        assert!(st.holder_caps(&shell).unwrap().is_none());
-        assert_eq!(st.live_grants().unwrap().len(), 1, "the owner's own");
+        assert!(st.capabilities_of(&shell).unwrap().is_none());
+        assert_eq!(
+            st.live_grants().unwrap().len(),
+            3,
+            "the owner's, the machine's and the frame's"
+        );
         let ended: Vec<_> = journal(&st)
             .into_iter()
             .filter(|(k, _)| k == "grant.revoke")
@@ -550,9 +649,13 @@ mod tests {
         let a = sign_in(&st);
         sign_in(&st);
         assert_eq!(st.end_all_owner_sessions(&AuditCtx::DAEMON).unwrap(), 2);
-        assert!(st.holder_caps(&a).unwrap().is_none());
+        assert!(st.capabilities_of(&a).unwrap().is_none());
         let live = st.live_grants().unwrap();
-        assert_eq!(live.len(), 1, "the owner's own: {live:?}");
+        assert_eq!(
+            live.len(),
+            3,
+            "the owner's, the machine's and the frame's: {live:?}"
+        );
     }
 
     #[test]
@@ -564,10 +667,10 @@ mod tests {
         // As an earlier build left it: the sessions, and no grant.
         st.with_tx(|tx| Ok(tx.execute("DELETE FROM access_grants", [])?))
             .unwrap();
-        assert!(st.holder_caps(&a).unwrap().is_none());
+        assert!(st.capabilities_of(&a).unwrap().is_none());
         // The daemon's first start on the home.
         assert!(st.ensure_root_grant().unwrap());
-        assert!(st.holder_caps(&a).unwrap().is_all());
+        assert!(st.capabilities_of(&a).unwrap().is_all());
         let events: Vec<_> = journal(&st)
             .into_iter()
             .rev()
@@ -576,19 +679,19 @@ mod tests {
             .collect();
         assert_eq!(
             events, [EVENT_MIGRATION; 3],
-            "the owner's and each session's"
+            "the frame's and each session's, after the owner's and the machine's"
         );
         // A grant revoked after that is not issued again by a restart.
         let to_a = st
             .live_grants()
             .unwrap()
             .into_iter()
-            .find(|g| g.grantee == a)
+            .find(|g| g.receiver == a)
             .unwrap();
         assert!(st.revoke_access_grant(&AuditCtx::DAEMON, &to_a.id).unwrap());
         assert!(!st.ensure_root_grant().unwrap());
-        assert!(st.holder_caps(&a).unwrap().is_none());
-        assert!(st.holder_caps(&b).unwrap().is_all());
+        assert!(st.capabilities_of(&a).unwrap().is_none());
+        assert!(st.capabilities_of(&b).unwrap().is_all());
     }
 
     #[test]
@@ -597,23 +700,25 @@ mod tests {
         let (_d, st) = store(clock);
         let browser = sign_in(&st);
         let issued = journal(&st);
-        assert_eq!(issued.len(), 2, "{issued:?}");
+        assert_eq!(issued.len(), 4, "{issued:?}");
         assert_eq!(issued[0].0, "grant.issue");
         assert_eq!(issued[0].1["granter"], Party::Instance.name());
         assert_eq!(issued[0].1["event"], EVENT_INSTALL, "a new home");
-        assert_eq!(issued[1].1["grantee"], browser.name());
-        assert_eq!(issued[1].1["access"], "*");
-        assert_eq!(issued[1].1["event"], EVENT_SIGNIN);
-        assert!(issued[1].1["expires_at"].is_string());
+        assert_eq!(issued[1].1["receiver"], Party::Machine.name());
+        assert_eq!(issued[2].1["receiver"], Party::AppFrame.name());
+        assert_eq!(issued[3].1["receiver"], browser.name());
+        assert_eq!(issued[3].1["access"], "*");
+        assert_eq!(issued[3].1["event"], EVENT_SIGNIN);
+        assert!(issued[3].1["expires_at"].is_string());
         let Party::Browser(sha256) = &browser else {
             unreachable!()
         };
         assert!(st.end_owner_session(&AuditCtx::DAEMON, sha256).unwrap());
         let after = journal(&st);
-        assert_eq!(after.len(), 3, "{after:?}");
-        assert_eq!(after[2].0, "grant.revoke");
-        assert_eq!(after[2].1["grant_id"], issued[1].1["grant_id"]);
-        assert_eq!(after[2].1["by"], END_HOLDER_ENDED);
+        assert_eq!(after.len(), 5, "{after:?}");
+        assert_eq!(after[4].0, "grant.revoke");
+        assert_eq!(after[4].1["grant_id"], issued[3].1["grant_id"]);
+        assert_eq!(after[4].1["by"], END_RECEIVER_ENDED);
     }
 
     #[test]
@@ -633,6 +738,6 @@ mod tests {
         };
         st.end_owner_session(&AuditCtx::DAEMON, sha256).unwrap();
         // Each time with the graph as the change left it.
-        assert_eq!(*heard.lock().unwrap(), [2, 1]);
+        assert_eq!(*heard.lock().unwrap(), [4, 3]);
     }
 }

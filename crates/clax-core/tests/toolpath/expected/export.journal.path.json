@@ -6439,8 +6439,8 @@
                 "event": "signin",
                 "expires_at": "2027-11-10T14:09:47.132Z",
                 "grant_id": "acg_01JBQR00000000000000000003",
-                "grantee": "browser:5f2d7c1e9a4b3d8f6e0c2a7b9d4e1f3a5c8b6d0e2f4a7c9b1d3e5f7a9c0b2d4e",
                 "granter": "owner",
+                "receiver": "browser:5f2d7c1e9a4b3d8f6e0c2a7b9d4e1f3a5c8b6d0e2f4a7c9b1d3e5f7a9c0b2d4e",
                 "type": "clax.grant.issue"
               }
             }

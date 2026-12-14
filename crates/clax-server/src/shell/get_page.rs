@@ -369,7 +369,7 @@ return r.text().then(function(t){var d=new DOMParser().parseFromString(t,"text/h
 
 /// The Get in Clax page a local owner's browser gets for a page load: a
 /// navigation carries the owner cookie but never the proof, and the
-/// cookie alone ([`clax_http::local_trust::KnownBrowser`]) is no
+/// cookie alone ([`clax_http::local_trust::NoCredential`]) is no
 /// credential to read an app's title, icon or byline, nor whether the
 /// artifact exists. The page names nothing of the artifact; its script
 /// ([`bare_script`]) loads the app's page with the proof.
@@ -401,9 +401,9 @@ fn bare_script() -> String {
 /// `GET /a/<id>/get` (anyone who may read the artifact; on a hosted Clax
 /// the gate decides, as for `/a/<id>`): the Get in Clax page of the app
 /// (see the module docs). An agent is refused 403 `not_for_agents`: the
-/// page is for people. On a local daemon, a page load the gate refuses a
-/// browser that holds a session's cookie is answered with the bare page
-/// ([`bare_page`], [`super::app_for_known_browser`]), read from no store,
+/// page is for people. On a local daemon, a page load the gate refuses
+/// for want of a credential is answered with the bare page
+/// ([`bare_page`], [`super::app_for_the_refused`]), read from no store,
 /// as `/a/<id>` is with the bare shell.
 pub async fn page(
     State(s): State<AppState>,

@@ -79,7 +79,7 @@
 //! gets them). A navigation of a local owner's browser never reaches the
 //! page's handler: it carries the session's cookie and not its proof, the
 //! gate refuses it, and it is answered with the entry alone
-//! ([`super::app_for_known_browser`]).
+//! ([`super::app_for_the_refused`]).
 //!
 //! A cookie a route sets in its answer (`GET /api/viewers/me` reissuing a
 //! legacy viewer cookie) is set by the page.
