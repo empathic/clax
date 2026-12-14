@@ -390,6 +390,12 @@ fn body_class(kind: &str, field: &str) -> Class {
         ("admin.flag", "person" | "flag" | "value") => Safe,
         ("admin.credits", "person" | "lift_from" | "lift_to") => Safe,
         ("admin.credits", "reason") => Text,
+        // A purchase names the provider's own reference for it (a checkout
+        // session's ID), never a card or a secret.
+        (
+            "credits.purchase",
+            "person" | "provider" | "provider_ref" | "credits_milli" | "amount_minor" | "currency",
+        ) => Safe,
         // The provider settings' new values: a URL without query or
         // fragment, model IDs and numbers (never a key).
         ("admin.provider", "fields" | "values") => Safe,
@@ -421,6 +427,10 @@ fn body_class(kind: &str, field: &str) -> Class {
             "queue_id" | "origins" | "reporters_see" | "op" | "member" | "role" | "grant_id"
             | "grant_origins",
         ) => Safe,
+        // A responders change made on a signed chitin intent: the intent's
+        // 12-hex id, and the chitin seat that queued it.
+        ("queue.update", "intent") => Safe,
+        ("queue.update", "requester") => Name,
         (
             "queue.claim" | "queue.release",
             "queue_id" | "thread_id" | "session" | "lease_id" | "fence" | "expires_at" | "reason",
