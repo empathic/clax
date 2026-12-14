@@ -180,10 +180,12 @@ These come from the tool layer itself, not the daemon:
   this machine signed in to a hosted Clax and started, or waited on,
   its device sign-in (**Hosted artifacts, directly**). Extra fields
   `origin` and `call_again` (true for `sign_in_pending`: the person has
-  not decided yet), `tell_terminal` for `sign_in_pending` once the
-  approval page was opened (the line naming the code it shows, for the
-  agent to write in chat), and `until` for `sign_in_held_off`. None names
-  the approval page's address or a token.
+  not decided yet), `tell_terminal` for `sign_in_pending` (the line
+  naming the code the approval page shows, for the agent to write in
+  chat; when the page could not be opened in a browser, it says to open
+  `<origin>/device` and enter the code), and `until` for
+  `sign_in_held_off`. None names the approval page's address with its
+  code, or a token.
 - `invalid_token` (MCP tools): a hosted Clax refused this machine's
   sign-in (revoked there). The message says to sign in again; the token is
   not sent again.
@@ -1472,7 +1474,8 @@ the local daemon. Pi's tools do not: they use **Remote artifacts**, below.
   in its file and no client sends the token again; the daemon signs the
   remote out when it next looks. A new sign-in replaces it.
 - *Signing in.* A call that names an address on a hosted Clax (one whose
-  `GET /.well-known/clax` says `kind: "hosted"`, asked once a session)
+  `GET /.well-known/clax` says `kind: "hosted"`; its answer is kept for
+  the session, a 429 or 5xx is not)
   while this machine is not signed in there starts a device sign-in
   (`POST /api/hosted/device/code {client_name}`), opens the approval page
   in the person's browser, and answers `sign_in_pending` at once, with the
@@ -1693,8 +1696,9 @@ MCP tool `connect_instance` makes no connection request: the tools sign
 in themselves (**Hosted artifacts, directly**), and its result is
 `{origin, status, call_again}` with `status` `connected` (and `watch`, or
 `watch_error` when the page could not be watched), `open` (with `opened`,
-a `note`, and once the approval page was opened `tell_terminal`, the line
-naming the code it shows; call again with the same arguments),
+a `note`, and `tell_terminal`, the line naming the code the approval
+page shows, or where to enter it when no page could be opened; call again
+with the same arguments),
 `dismissed`, `expired` or `not_now` (with `until`). A sign-in that could
 not be started or polled is the error `sign_in_failed`, with `origin`.
 

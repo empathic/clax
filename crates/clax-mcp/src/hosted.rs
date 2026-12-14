@@ -65,7 +65,8 @@ impl Hosted {
 
     /// Whether `origin` says it is a hosted Clax (`GET /.well-known/clax`):
     /// one the tools sign this machine in to. Its answer is kept for the
-    /// session; an origin that could not be reached is asked again.
+    /// session; an origin that could not be reached, or was too busy to
+    /// say (429, 5xx), is asked again.
     pub async fn is_hosted_clax(&self, origin: &str) -> bool {
         if let Some(known) = self.state().claxes.get(origin) {
             return *known;
@@ -73,6 +74,9 @@ impl Hosted {
         let Ok((status, v)) = get(origin, "/.well-known/clax").await else {
             return false;
         };
+        if status == 429 || status >= 500 {
+            return false;
+        }
         let hosted = status == 200
             && serde_json::from_value::<clax_core::discovery::Discovery>(v)
                 .is_ok_and(|d| d.is_clax() && d.kind == "hosted");

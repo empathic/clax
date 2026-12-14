@@ -689,11 +689,18 @@ fn approval_url(verification: &str, page: Option<&str>) -> String {
     v.into()
 }
 
-/// The line an agent writes in chat while a sign-in waits: where the person
-/// approves, and the code that page shows, for them to compare.
-fn approve_line(origin: &str, code: &str) -> String {
+/// The line an agent writes in chat while a sign-in to `origin` waits,
+/// with the code its approval page shows. `opened`: whether this call
+/// opened that page in the person's browser; when it could not, the line
+/// says where to enter the code; `None` when an earlier call did the
+/// opening.
+fn approve_line(origin: &str, opened: Option<bool>, code: &str) -> String {
     let host = origin.split_once("://").map_or(origin, |(_, host)| host);
-    format!("Approve on {host}: its page shows the code {code}.")
+    match opened {
+        Some(true) => format!("Approve on {host}: its page shows the code {code}."),
+        Some(false) => format!("Open {origin}/device and enter the code {code} to approve."),
+        None => format!("Waiting for your approval on {host}, code {code}."),
+    }
 }
 
 /// What `ask`'s `approval` asks to see (spec §9.2).
@@ -1556,25 +1563,19 @@ impl SignedIn {
         let by_hand = format!("The person can sign in themselves with `clax remote add {origin}`.");
         let (code, message, more) = match self {
             SignedIn::Done(_) | SignedIn::Waiting { .. } => {
-                let (unopened, code) = match self {
-                    SignedIn::Waiting { opened, code } => (*opened == Some(false), code.clone()),
-                    _ => (false, None),
-                };
                 let mut more = json!({"call_again": true});
-                if let (false, Some(code)) = (unopened, &code) {
-                    more["tell_terminal"] = json!(approve_line(origin, code));
+                if let SignedIn::Waiting {
+                    opened,
+                    code: Some(code),
+                } = self
+                {
+                    more["tell_terminal"] = json!(approve_line(origin, *opened, code));
                 }
                 (
                     "sign_in_pending",
-                    if unopened {
-                        format!(
-                            "{origin} needs the person's sign-in, and its approval page could not be opened here. {by_hand} Then call this tool again."
-                        )
-                    } else {
-                        format!(
-                            "Waiting for the person to approve this machine on {origin}: its approval page is open in their browser. Write the `tell_terminal` line in chat, then call this tool again."
-                        )
-                    },
+                    format!(
+                        "Waiting for the person to approve this machine on {origin}. Write the `tell_terminal` line in chat, then call this tool again."
+                    ),
                     more,
                 )
             }
@@ -4528,18 +4529,12 @@ impl ClaxTools {
                 if let Some(opened) = opened {
                     out["opened"] = json!(opened);
                 }
-                if let (true, Some(code)) = (opened != Some(false), &code) {
-                    out["tell_terminal"] = json!(approve_line(origin, code));
+                if let Some(code) = &code {
+                    out["tell_terminal"] = json!(approve_line(origin, opened, code));
                 }
-                out["note"] = json!(if opened == Some(false) {
-                    format!(
-                        "The approval page of {origin} could not be opened here. The person can sign in with `clax remote add {origin}`; then call again with the same arguments."
-                    )
-                } else {
-                    format!(
-                        "The person approves on {origin}, whose approval page is open in their browser. Write the `tell_terminal` line in chat, then call again with the same arguments."
-                    )
-                });
+                out["note"] = json!(format!(
+                    "The person approves on {origin}. Write the `tell_terminal` line in chat, then call again with the same arguments."
+                ));
             }
             SignedIn::Denied => out["status"] = json!("dismissed"),
             SignedIn::Expired => out["status"] = json!("expired"),

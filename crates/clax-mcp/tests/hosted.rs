@@ -538,7 +538,6 @@ fn names_no_secret(result: &Value, home: &clax_core::Home, origin: &str) {
     assert!(!text.contains("device?code"), "{text}");
     if let Some(p) = clax_core::hosted::PendingSignIn::load(home, origin) {
         assert!(!text.contains(p.device_code.expose()), "{text}");
-        assert!(!text.contains(&user_code(home, origin)), "{text}");
     }
     if let Some(s) = clax_core::hosted::SignIn::load(home, origin) {
         assert!(!text.contains(s.token.expose()), "{text}");
@@ -673,6 +672,16 @@ async fn a_hosted_clax_is_signed_in_to_on_its_own_approval_page_once() {
         "{asked}"
     );
     names_no_secret(&asked, &local.home, &public.origin);
+    // No browser opened here: the line says where to enter the code.
+    let code = user_code(&local.home, &public.origin);
+    assert_eq!(
+        asked["tell_terminal"],
+        json!(format!(
+            "Open {}/device and enter the code {code} to approve.",
+            public.origin
+        )),
+        "{asked}"
+    );
     #[cfg(unix)]
     assert_eq!(
         mode_of(
@@ -683,8 +692,8 @@ async fn a_hosted_clax_is_signed_in_to_on_its_own_approval_page_once() {
         ),
         0o600
     );
-    // A second ask waits on the same sign-in: no second approval page.
-    let code = user_code(&local.home, &public.origin);
+    // A second ask waits on the same sign-in: no second approval page,
+    // and no word that one is open.
     public.clock.advance(6);
     let again = ok(
         &t,
@@ -695,6 +704,14 @@ async fn a_hosted_clax_is_signed_in_to_on_its_own_approval_page_once() {
     assert_eq!(again["status"], "open", "{again}");
     assert!(again.get("opened").is_none(), "{again}");
     assert_eq!(user_code(&local.home, &public.origin), code);
+    assert!(
+        again["tell_terminal"]
+            .as_str()
+            .unwrap()
+            .starts_with("Waiting for your approval on ")
+            && !again.to_string().contains("is open"),
+        "{again}"
+    );
 
     let (s, v) = public
         .browser(
@@ -939,6 +956,45 @@ async fn an_agent_signs_in_only_where_the_address_says_it_is_a_hosted_clax() {
         seen.iter().all(|r| !r.contains("/api/hosted/device/")),
         "no sign-in was started there: {seen:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clax_too_busy_to_say_what_it_is_is_asked_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let busy = std::sync::Arc::new(AtomicBool::new(true));
+    let b = busy.clone();
+    let clax = Fake::start(move |origin, head, _| {
+        if head.starts_with("GET /.well-known/clax ") {
+            if b.load(Ordering::SeqCst) {
+                return (503, String::new(), json!({}));
+            }
+            return (
+                200,
+                String::new(),
+                json!({"kind": "hosted", "contract_version": "1", "api": "/api"}),
+            );
+        }
+        if head.starts_with("POST /api/hosted/device/code ") {
+            return (
+                200,
+                String::new(),
+                json!({"device_code": "cxd_fake", "user_code": "AAAA-1111",
+                    "verification_uri_complete": format!("{origin}/device?code=AAAA-1111"),
+                    "expires_at": "2099-01-01T00:00:00Z", "interval": 5}),
+            );
+        }
+        (404, String::new(), json!({}))
+    })
+    .await;
+    let local = TestServer::spawn().await;
+    let hosted = Hosted::new(local.home.clone());
+    assert!(!hosted.is_hosted_clax(&clax.origin).await);
+    busy.store(false, Ordering::SeqCst);
+    assert!(hosted.is_hosted_clax(&clax.origin).await);
+    // What it said is kept: it is not asked again.
+    let asked = clax.seen().len();
+    assert!(hosted.is_hosted_clax(&clax.origin).await);
+    assert_eq!(clax.seen().len(), asked);
 }
 
 #[tokio::test(flavor = "multi_thread")]
