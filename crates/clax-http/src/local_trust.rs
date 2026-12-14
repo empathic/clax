@@ -966,12 +966,12 @@ pub fn page_load(method: &Method, path: &str, headers: &HeaderMap) -> bool {
             .is_some_and(|a| a.contains("text/html"))
 }
 
-/// Marks the response [`refuse`] answers: the request carried no
+/// On the response [`refuse`] answers: the request carried no
 /// credential.
 #[derive(Clone, Copy, Debug)]
 pub struct NoCredential;
 
-/// The refusal [`gate`] answers a request with no credential, marked
+/// The refusal [`gate`] answers a request with no credential, carrying
 /// [`NoCredential`]: 401 `no_credential`; for a browser's page load,
 /// [`COLD_BROWSER_PAGE`].
 fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {

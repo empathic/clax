@@ -1,13 +1,22 @@
-//! Where a request was started, read once from what the browser says of it.
+//! Which page started a request, as the browser reports it, for the
+//! routes where a cookie alone is the credential.
 //!
-//! A browser marks every request with the relation of the page that
-//! started it to the origin it goes to (`Sec-Fetch-Site`, a header no
-//! page's script can set), and names that page's origin on the requests
-//! that could change something (`Origin`). [`Initiator`] is the first as a
-//! type, so no rule compares the header's text itself, and
-//! [`from_shells_origin`] is the rule the viewer routes and the stream
-//! share. What an owner browser session is worth on a request so read is
-//! [`crate::local_trust::session_counts`]'s to say.
+//! A browser sends, with every request, how the page that started it
+//! relates to the origin it goes to (`Sec-Fetch-Site`, a header no page's
+//! script can set), and names that page's origin on the requests that
+//! could change something (`Origin`). [`Initiator`] is the first as a
+//! type, so no rule compares the header's text itself.
+//!
+//! Who reads it: the viewer routes and the stream socket
+//! ([`from_shells_origin`]), the `clax connect` link, a site's API, the
+//! extension's check, and the first-load data a page embeds. Each trusts a
+//! cookie (or nothing) with no second secret beside it, so where the
+//! request came from is what keeps another site's page from using it.
+//!
+//! Who does not: an owner browser session
+//! ([`crate::local_trust::session_counts`]). It needs its proof, which
+//! only the daemon's own pages hold, so `Sec-Fetch-Site` is no part of
+//! its rule.
 
 use axum::http::{HeaderMap, header};
 
