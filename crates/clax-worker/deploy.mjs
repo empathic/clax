@@ -146,7 +146,8 @@ import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { dirname, join, resolve } from "node:path";
 import { cloudflare, expiryRule, hasRule } from "./cloudflare-api.mjs";
-import { PREVIEW_ASSET_DAYS, buildId, builtCommitOf, builtFromRefusal, checkCiOptions, checkStaging, ciSecretsRefusal, doneText, envOf, healthOf, kekPlan, liveBuildOf, partialTriggerUpdate, prodTipOf, productionGate, reelVars, secretsToMake, siteZoneOf, versionIdOf, wildcardRecordOf, wranglerError } from "./deploy-lib.mjs";
+const stripePlanOf = (o) => stripeStagingPlan({ staging: o.staging, key: process.env.STRIPE_TEST_KEY, webhook: process.env.STRIPE_WEBHOOK_SECRET });
+import { PREVIEW_ASSET_DAYS, buildId, builtCommitOf, builtFromRefusal, checkCiOptions, checkStaging, ciSecretsRefusal, doneText, envOf, healthOf, kekPlan, liveBuildOf, partialTriggerUpdate, previewVars, prodTipOf, productionGate, reelVars, secretsToMake, siteZoneOf, stripeStagingPlan, versionIdOf, wildcardRecordOf, wranglerError } from "./deploy-lib.mjs";
 import { BUILD, BUILT_FROM, HERE, baseConfig, embedsWebUi } from "./harness.mjs";
 
 const WRANGLER = join(HERE, "node_modules/.bin/wrangler");
@@ -534,6 +535,8 @@ function deployConfig(o, pub, site, zone, account, github, legal, out, retired, 
     ...(legal.legal ? { LEGAL: legal.legal } : {}),
     ...(legal.terms_url ? { TERMS_URL: legal.terms_url, PRIVACY_URL: legal.privacy_url, LEGAL_VERSION: legal.legal_version } : {}),
     ...reelVars(o),
+    ...previewVars(o),
+    ...stripePlanOf(o).vars,
   };
   // The environment's own bucket, namespace and queue (deploy-lib.mjs envOf).
   for (const b of c.r2_buckets ?? []) if (b.binding === "ASSETS") b.bucket_name = o.res.bucket;
@@ -881,6 +884,15 @@ async function main() {
   const oldBackup = oldKekBackup(pub, record);
   if (oldBackup) info(`notice: an old CLAX_KEK backup is at ${oldBackup}: keep it with the instance's backups, check its fingerprint in Admin, Provider, then delete it here (docs/prod.md, "CLAX_KEK")`);
   if (kek.upload) secrets = { ...(secrets ?? {}), CLAX_KEK: kek.upload };
+  // Staging's test payments: both Stripe secrets or neither (deploy-lib.mjs
+  // stripeStagingPlan); never on prod, never a live key.
+  const stripe = stripePlanOf(o);
+  if (stripe.error && !o.dryRun) throw new Error(stripe.error);
+  if (stripe.error) info(`a deploy would refuse: ${stripe.error}`);
+  else if (Object.keys(stripe.secrets).length) {
+    if (!o.dryRun) secrets = { ...(secrets ?? {}), ...stripe.secrets };
+    info(`${o.dryRun ? "would upload" : "uploaded"} STRIPE_TEST_KEY and STRIPE_WEBHOOK_SECRET with the deploy: staging sells test credits (CLAX_BOT_PAYMENTS, stripe_test)`);
+  } else if (o.staging) info("no STRIPE_TEST_KEY and STRIPE_WEBHOOK_SECRET: staging sells no credits");
   if (github.client_id) {
     let gh = process.env.GITHUB_CLIENT_SECRET?.trim();
     const missing = who && !have.includes("GITHUB_CLIENT_SECRET");

@@ -54,6 +54,10 @@ mod api_canary;
 mod api_changelog;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot"))]
 mod api_claxbot;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_payment_contract"))]
+mod api_claxbot_packs;
+#[cfg(any(not(clax_split), clax_split = "api_claxbot_payment_contract"))]
+mod api_claxbot_payment_contract;
 #[cfg(any(not(clax_split), clax_split = "api_claxbot_run"))]
 mod api_claxbot_run;
 #[cfg(any(not(clax_split), clax_split = "api_client_imports"))]

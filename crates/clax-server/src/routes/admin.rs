@@ -1726,3 +1726,226 @@ pub async fn usage(
         .await?;
     Ok(Json(v))
 }
+
+/// `GET /api/admin/payments` (see the module documentation).
+pub async fn payments(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    who: Identity,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (caller, _) = admin(&s, &d).await?;
+    let bot = s.bot.clone();
+    let v = s
+        .store_call(move |st| {
+            let orders = st.recent_orders(100)?;
+            let events = st.recent_payment_events(100)?;
+            let purchases = st.recent_purchases(100)?;
+            let balances = st.purchased_balances()?;
+            viewed(st, &bot, &who, &caller, "payments", None)?;
+            Ok(json!({
+                "orders": orders.iter().map(|o| json!({
+                    "id": o.id, "person": o.person, "provider": o.provider,
+                    "credits_milli": o.credits_milli, "amount_minor": o.amount_minor,
+                    "currency": o.currency, "label": o.label,
+                    "state": match o.state {
+                        clax_store::orders::OrderState::New => "new",
+                        clax_store::orders::OrderState::Open => "open",
+                        clax_store::orders::OrderState::Refused => "refused",
+                        clax_store::orders::OrderState::Paid => "paid",
+                    },
+                    "provider_ref": o.provider_ref, "at": o.at,
+                })).collect::<Vec<_>>(),
+                "events": events.iter().map(|e| json!({
+                    "provider": e.provider, "event_id": e.event_id, "kind": e.kind,
+                    "provider_ref": e.provider_ref, "at": e.at,
+                })).collect::<Vec<_>>(),
+                "purchases": purchases.iter().map(|p| json!({
+                    "provider": p.provider, "provider_ref": p.provider_ref, "person": p.person,
+                    "credits_milli": p.credits_milli, "amount_minor": p.amount_minor,
+                    "currency": p.currency, "at": p.at,
+                })).collect::<Vec<_>>(),
+                "balances": balances.iter().map(|(person, purchased_milli, used_milli, balance_milli)| json!({
+                    "person": person, "purchased_milli": purchased_milli,
+                    "used_milli": used_milli, "balance_milli": balance_milli,
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+// ---------------------------------------------------------------------------
+// Pack catalog
+// ---------------------------------------------------------------------------
+
+fn catalog_pack_json(p: &clax_store::pack_catalog::CatalogPack) -> Value {
+    json!({
+        "id": p.id, "credits_milli": p.credits_milli, "amount_minor": p.amount_minor,
+        "currency": p.currency, "label": p.label, "enabled": p.enabled,
+    })
+}
+
+fn catalog_json(c: &clax_store::pack_catalog::Catalog) -> Value {
+    json!({
+        "version": c.version, "published": c.published,
+        "created_by": c.created_by, "created_at": c.created_at,
+        "published_by": c.published_by, "published_at": c.published_at,
+        "note": c.note,
+        "packs": c.packs.iter().map(catalog_pack_json).collect::<Vec<_>>(),
+    })
+}
+
+/// `GET /api/admin/packs` (see the module documentation).
+pub async fn packs(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    who: Identity,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (caller, _) = admin(&s, &d).await?;
+    let bot = s.bot.clone();
+    let v = s
+        .store_call(move |st| {
+            let published = st.published_catalog()?;
+            let draft = st.draft()?;
+            let history = st.catalog_history(50)?;
+            viewed(st, &bot, &who, &caller, "packs", None)?;
+            Ok(json!({
+                "published": published.as_ref().map(catalog_json),
+                "draft": draft.as_ref().map(catalog_json),
+                "history": history.iter().map(|m| json!({
+                    "version": m.version, "published_by": m.published_by,
+                    "published_at": m.published_at, "note": m.note,
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogPackBody {
+    id: String,
+    credits_milli: i64,
+    amount_minor: i64,
+    currency: String,
+    label: String,
+    #[serde(default)]
+    enabled: bool,
+}
+
+impl From<CatalogPackBody> for clax_store::pack_catalog::CatalogPack {
+    fn from(b: CatalogPackBody) -> Self {
+        clax_store::pack_catalog::CatalogPack {
+            id: b.id,
+            credits_milli: b.credits_milli,
+            amount_minor: b.amount_minor,
+            currency: b.currency,
+            label: b.label,
+            enabled: b.enabled,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveDraftBody {
+    packs: Vec<CatalogPackBody>,
+    #[serde(default)]
+    note: String,
+}
+
+/// `PUT /api/admin/packs/draft {packs, note?}` (see the module
+/// documentation): replaces the open draft's packs, creating it if none
+/// is open.
+pub async fn save_packs_draft(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    audit: DeferredAudit,
+    req: Result<Json<SaveDraftBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    admin(&s, &d).await?;
+    let b = body(req)?;
+    let bot = s.bot.clone();
+    let v = s
+        .store_call(move |st| {
+            let ctx = audit.resolve(st)?;
+            let packs: Vec<clax_store::pack_catalog::CatalogPack> =
+                b.packs.into_iter().map(Into::into).collect();
+            let draft = st.save_draft(&ctx, &packs, &b.note, bot.min_minor_per_credit)?;
+            Ok(catalog_json(&draft))
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+/// `DELETE /api/admin/packs/draft` (see the module documentation).
+/// Idempotent: no open draft is not an error.
+pub async fn discard_packs_draft(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    audit: DeferredAudit,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    admin(&s, &d).await?;
+    s.store_call(move |st| {
+        let ctx = audit.resolve(st)?;
+        st.discard_draft(&ctx)
+    })
+    .await?;
+    Ok(Json(json!({"discarded": true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishPacksBody {
+    version: i64,
+    #[serde(default)]
+    confirm_large: bool,
+}
+
+/// `POST /api/admin/packs/publish {version, confirm_large?}` (see the
+/// module documentation). 409 `confirm_large_change` with `{changes:
+/// [{pack_id, reason}]}` when a large change was not confirmed.
+pub async fn publish_packs(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    _o: SameOrigin,
+    audit: DeferredAudit,
+    req: Result<Json<PublishPacksBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    admin(&s, &d).await?;
+    let b = body(req)?;
+    let outcome = s
+        .store_call(move |st| {
+            let ctx = audit.resolve(st)?;
+            st.publish(&ctx, b.version, b.confirm_large)
+        })
+        .await?;
+    match outcome {
+        clax_store::pack_catalog::PublishOutcome::Published(c) => Ok(Json(catalog_json(&c))),
+        clax_store::pack_catalog::PublishOutcome::NeedsConfirm(changes) => {
+            let mut err = ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "confirm_large_change",
+                "this changes prices or drops a pack with open orders by a lot; send confirm_large to publish anyway",
+            );
+            err.extra.insert(
+                "changes".into(),
+                json!(
+                    changes
+                        .iter()
+                        .map(|c| json!({"pack_id": c.pack_id, "reason": c.reason.as_str()}))
+                        .collect::<Vec<_>>()
+                ),
+            );
+            Err(err)
+        }
+    }
+}

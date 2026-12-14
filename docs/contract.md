@@ -7017,6 +7017,9 @@ router), and a test fails when it differs:
 | `GET /_blob/{aid}/{asset_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /_blob/{asset_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /_clax/blob/{asset_id}` | Denied | yes: 403 `not_for_agents` |
+| `GET /_clax/buy/return` | Denied | no |
+| `GET /_clax/containers/{id}/{file}` | Denied | no |
+| `POST /_clax/stripe/webhook` | Denied | no |
 | `GET /_clax/{*path}` | Denied | no |
 | `GET /a/{aid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /a/{aid}/` | Denied | yes: 403 `not_for_agents` |
@@ -9894,7 +9897,7 @@ answers 404, as it has no `config.toml` to show.
 
 An admin who is not the owner gets every field but may set only `bot.*`
 and `questions.*`; the rest (`bin`, every `*_env` field, `serve.*`,
-`sample.*`, `hosted.*`, `toolpath.*`) reads `editable: false` for them and
+`sample.*`, `hosted.*`, `toolpath.*`, `bot.payments.*`) reads `editable: false` for them and
 a `PUT` naming one is 403 `owner_only`, nothing written; `bot.base_url`
 is among them, as the environment's instance key goes to a configured
 base URL. A `PUT` that
@@ -10924,6 +10927,9 @@ handle, `*system` as "Clax".
 | Route | Who | Records |
 |---|---|---|
 | `GET /api/me/bot`, `PUT /api/me/bot {use_own?, web?}`, `PUT`/`DELETE /api/me/bot/key` | the owner and connected people, their own; the answer's `web` is `{on, offered, operations, why_off, prices}`: `on` the person's own choice (default true), `offered` when the admin turned on search or fetch and the host's source can perform it (a daemon fetches without a Cloudflare account and searches only with one), `operations` `{search, fetch}` which, `why_off` `admin_off`, `person_off`, `not_configured` or `null` (web use is on), `prices` `{search_milli, fetch_milli}` the milli-credits one request costs them at their key source, a search on the active provider's `web.search.<provider>` line (each `null` for a line that does not exist); `PUT /api/me/bot` with neither field is 400 `empty_request`, and a request any field of which is refused (`use_own` without an own key: 404) changes nothing; `web` is recorded as `me.web {person, value}` | `admin.key` (scope `own`) |
+| `POST /api/me/bot/purchase` | the same, for themselves; writes an order of one pack (`[bot.payments]`), makes a checkout for it at the payment provider and answers `{id, url}`: the browser goes to `url` and comes back to `/settings/buy?purchase=<id>`, or to `/settings/buy?cancelled` when the person leaves without paying (on a local daemon by way of `GET /_clax/buy/return`, a page that holds no data and goes on to `/settings/buy`, since a page load another site makes carries no owner session). 503 `payments_not_configured` while the instance sells none; 403 `no_flag` while the caller's `claxbot_buy` flag is off (either way `purchase.available` in `GET /api/me/bot` is false); 502 `payment_provider_error`. Asked again within ten minutes, before that order is paid or refused, it is the same order and checkout | — |
+| `POST /api/me/bot/purchase/confirm {id}` | the same; reads checkout `id` back from the provider and, once paid, records the purchase against its order (the same person, provider, credits, amount and currency), once however often it is asked; answers the `GET /api/me/bot` view with `recorded` and `granted_milli`, the credits its order grants (added now, or before when `recorded` is false). 402 `not_paid`, 403 `not_yours` (another person's checkout), 400 `unknown_order`, `order_mismatch` (a checkout that is not its order's), 502 `payment_provider_error` | `credits.purchase` |
+| `POST /_clax/stripe/webhook` | the payment provider, by its signature over the raw body (`Stripe-Signature`, at most five minutes old); a paid `checkout.session.completed` or `checkout.session.async_payment_succeeded` records its purchase against its order once, with the event's ID, and answers `{recorded}`, `false` for an event delivered again or a second one about the same payment; an event that is refused is not kept, so it is read anew when delivered again; any other event is acknowledged. The event's `api_version` is not checked: an event is read by its fields, and one without them grants nothing. 400 `bad_signature`, `bad_event` (an event that cannot be read, or has no ID), `unknown_order`, `order_mismatch`, `event_mismatch` (an event recorded about another checkout or as another kind), 503 `payments_not_configured` without a signing secret | `credits.purchase` |
 | `GET /api/me/usage?week=` | the same; on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay) | `view.usage` |
 | `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |

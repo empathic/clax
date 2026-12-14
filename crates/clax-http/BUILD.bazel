@@ -1,3 +1,10 @@
 load("//bazel:cargo.bzl", "cargo_package")
 
 cargo_package()
+
+# Stripe's published example, for the Worker's payments test.
+copy_to_bin(
+    name = "checkout_session",
+    srcs = ["src/payments/checkout.session.json"],
+    visibility = ["//crates/clax-worker:__pkg__"],
+)

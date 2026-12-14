@@ -212,6 +212,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GITHUB_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+          # Optional: both, or staging sells no credits. Test keys only
+          # (deploy-lib.mjs stripeStagingPlan refuses any other).
+          STRIPE_TEST_KEY: ${{ secrets.STRIPE_TEST_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
           # The deploy record, with the owner token, stays in the runner's
           # temporary directory, never uploaded.
           CLAX_DEPLOY_HOME: ${{ runner.temp }}/clax-deploy

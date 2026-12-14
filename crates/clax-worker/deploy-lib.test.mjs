@@ -22,7 +22,9 @@ import {
   prodTipOf,
   productionGate,
   reelVars,
+  previewVars,
   secretsToMake,
+  stripeStagingPlan,
   siteZoneOf,
   smokeCannot,
   smokeCredential,
@@ -240,6 +242,48 @@ test("--ci refuses a first deploy: the Worker lacks a secret, or the list failed
   assert.match(ciSecretsRefusal(["SETUP_SECRET", "CLAX_TOKEN"], {}), /no CLAX_KEK/);
 });
 
+const SK = "sk_test_abc";
+const WH = "whsec_abc";
+
+test("staging sells test credits when given a test key and a webhook secret", () => {
+  for (const key of [SK, "rk_test_abc"]) {
+    const p = stripeStagingPlan({ staging: true, key, webhook: WH });
+    assert.equal(p.error, null);
+    assert.deepEqual(p.secrets, { STRIPE_TEST_KEY: key, STRIPE_WEBHOOK_SECRET: WH });
+    assert.equal(JSON.parse(p.vars.CLAX_BOT_PAYMENTS).provider, "stripe_test");
+  }
+});
+
+test("staging stays off when neither Stripe secret is given", () => {
+  for (const given of [{}, { key: "", webhook: "  " }]) {
+    assert.deepEqual(stripeStagingPlan({ staging: true, ...given }), { error: null, secrets: {}, vars: {} });
+  }
+});
+
+test("staging refuses a key that is not a test key", () => {
+  for (const key of ["sk_live_abc", "rk_live_abc", "pk_test_abc", "whsec_abc"]) {
+    const p = stripeStagingPlan({ staging: true, key, webhook: WH });
+    assert.match(p.error, /not a Stripe test key/);
+    assert.deepEqual(p.secrets, {});
+    assert.deepEqual(p.vars, {});
+    assert.ok(!p.error.includes(key), "never prints the key");
+  }
+});
+
+test("staging refuses a secret that is not a webhook signing secret", () => {
+  assert.match(stripeStagingPlan({ staging: true, key: SK, webhook: "sk_test_abc" }).error, /must start with whsec_/);
+});
+
+test("staging refuses one Stripe secret without the other", () => {
+  assert.match(stripeStagingPlan({ staging: true, key: SK }).error, /need both .* only STRIPE_TEST_KEY/);
+  assert.match(stripeStagingPlan({ staging: true, webhook: WH }).error, /only STRIPE_WEBHOOK_SECRET/);
+});
+
+test("prod and previews never take the Stripe secrets", () => {
+  assert.deepEqual(stripeStagingPlan({ staging: false, key: SK, webhook: WH }), { error: null, secrets: {}, vars: {} });
+  assert.deepEqual(stripeStagingPlan({ key: "sk_live_x", webhook: "x" }), { error: null, secrets: {}, vars: {} });
+});
+
 test("--ci refuses to turn GitHub sign-in off, or to leave it without its secret", () => {
   assert.match(ciSecretsRefusal([...ALL, "GITHUB_CLIENT_SECRET"], {}), /would turn GitHub sign-in off/);
   assert.match(ciSecretsRefusal(ALL, { githubClientId: "Iv1" }), /neither the Worker nor GITHUB_CLIENT_SECRET/);
@@ -449,6 +493,18 @@ test("the reel's addresses become the Worker's REEL_URL and REEL_POSTER_URL, htt
   assert.throws(() => reelVars({ "reel-poster-url": poster }), /--reel-poster-url needs --reel-url/);
   assert.throws(() => reelVars({ "reel-url": "http://videos.example/r.mp4" }), /--reel-url takes an https:\/\/ URL/);
   assert.throws(() => reelVars({ "reel-url": video, "reel-poster-url": "nope" }), /--reel-poster-url takes an https:\/\/ URL/);
+});
+
+test("CLAX_PREVIEW_SEED is a pr-<N> preview's var alone: never prod, dev, a named env, staging or production", () => {
+  const seeded = { CLAX_PREVIEW_SEED: "1" };
+  assert.deepEqual(previewVars({ res: envOf("pr-255") }), seeded);
+  assert.deepEqual(previewVars({ res: envOf("pr-1") }), seeded);
+  for (const name of ["prod", "dev", "pr-0", "pr-12x", "preview", "staging-pr-12"]) {
+    assert.deepEqual(previewVars({ res: envOf(name) }), {}, name);
+  }
+  assert.deepEqual(previewVars({ res: envOf("pr-255"), staging: true }), {});
+  assert.deepEqual(previewVars({ res: envOf("pr-255"), production: true }), {});
+  assert.deepEqual(previewVars({}), {});
 });
 
 // What `wrangler r2 bucket create` printed on an account without R2: the

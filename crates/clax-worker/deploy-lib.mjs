@@ -259,6 +259,33 @@ export function ciSecretsRefusal(have, { githubClientId, githubSecretGiven, ephe
   return null;
 }
 
+/** Staging's test payments: the Stripe test key and webhook signing secret
+ * a staging deploy is given (`key`, `webhook`: the deploy's
+ * STRIPE_TEST_KEY and STRIPE_WEBHOOK_SECRET, empty or unset when the
+ * environment has none). Staging only: a prod deploy never reads either,
+ * and answers no upload and no var. Both absent, staging stays off; one of
+ * the two is a refusal, as is a key that is not a test key (`sk_test_` or
+ * `rk_test_`) or a secret that is not a webhook secret (`whsec_`). Answers
+ * `error` (why, or null; never the value), `secrets` (what to upload) and
+ * `vars` (CLAX_BOT_PAYMENTS, provider `stripe_test`). */
+export const STAGING_PACK = { pack_credits: 250, amount_minor: 300, currency: "usd", label: "250 test credits" };
+
+export function stripeStagingPlan({ staging = false, key, webhook }) {
+  const off = { error: null, secrets: {}, vars: {} };
+  if (!staging) return off;
+  const k = (key ?? "").trim();
+  const w = (webhook ?? "").trim();
+  if (!k && !w) return off;
+  if (!k || !w) return { ...off, error: `staging payments need both STRIPE_TEST_KEY and STRIPE_WEBHOOK_SECRET, and only ${k ? "STRIPE_TEST_KEY" : "STRIPE_WEBHOOK_SECRET"} is set` };
+  if (!/^[sr]k_test_/.test(k)) return { ...off, error: "STRIPE_TEST_KEY is not a Stripe test key (it must start with sk_test_ or rk_test_): staging never takes a live key" };
+  if (!w.startsWith("whsec_")) return { ...off, error: "STRIPE_WEBHOOK_SECRET is not a Stripe webhook signing secret (it must start with whsec_)" };
+  return {
+    error: null,
+    secrets: { STRIPE_TEST_KEY: k, STRIPE_WEBHOOK_SECRET: w },
+    vars: { CLAX_BOT_PAYMENTS: JSON.stringify({ provider: "stripe_test", ...STAGING_PACK }) },
+  };
+}
+
 const KEK_HEX = /^[0-9a-f]{64}$/i;
 
 /** Where to read about CLAX_KEK's backup. */
@@ -404,6 +431,17 @@ export function reelVars(o) {
     if (!ok) throw new Error(`${flag} takes an https:// URL, not ${v}`);
   }
   return { REEL_URL: video, ...(poster ? { REEL_POSTER_URL: poster } : {}) };
+}
+
+/** The Worker var that makes an instance a pull request's preview
+ * (src/instance.rs: CLAX_PREVIEW_SEED=1 turns ClaxBot on for everyone and
+ * swaps Stripe for the in-process fake provider). Only an ordinary preview
+ * gets it: an environment named `pr-<N>`, never `--production` or
+ * `--staging` (a release pull request's instance, configured as production).
+ * It is a deploy var, so no request can set it. */
+export function previewVars(o) {
+  const preview = /^pr-[1-9][0-9]*$/.test(o.res?.env ?? "") && !o.production && !o.staging;
+  return preview ? { CLAX_PREVIEW_SEED: "1" } : {};
 }
 
 /** What a failed wrangler run `r` ({code, out, err}) says went wrong, on

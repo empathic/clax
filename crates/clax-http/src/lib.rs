@@ -59,6 +59,7 @@ pub mod settings;
 pub mod site_access;
 pub mod socket_caps;
 pub mod state;
+pub mod stripe_webhook;
 pub mod surface;
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
@@ -66,5 +67,7 @@ mod test_util;
 pub mod viewer;
 pub mod views;
 pub mod wrap_cache;
+
+pub mod payments;
 
 pub use state::AppState;

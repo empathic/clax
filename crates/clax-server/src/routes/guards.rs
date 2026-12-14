@@ -127,6 +127,9 @@ mod l10 {
         ("bot::me_put", Bot),
         ("bot::key_put", Bot),
         ("bot::key_delete", Bot),
+        ("bot::purchase_start", Bot),
+        ("bot::purchase_confirm", Bot),
+        ("bot::stripe_webhook", NoArtifact),
         ("bot::usage", Bot),
         ("bot::me_flags", Bot),
         ("feedback_integration::token", NoArtifact),
@@ -160,6 +163,11 @@ mod l10 {
         ("admin::delete_model_rates", Bot),
         ("admin::refresh_catalog", Bot),
         ("admin::usage", Bot),
+        ("admin::payments", Bot),
+        ("admin::packs", Bot),
+        ("admin::save_packs_draft", Bot),
+        ("admin::discard_packs_draft", Bot),
+        ("admin::publish_packs", Bot),
         ("audit_trail::list", Bot),
         ("audit_trail::get", Bot),
         ("artifacts::list", Filtered),
@@ -618,6 +626,14 @@ mod l10 {
     /// ([`AuditCtx`](clax_core::audit::AuditCtx) or
     /// [`DeferredAudit`](clax_http::audit::DeferredAudit)), and why.
     const UNAUDITED: &[(&str, &str)] = &[
+        (
+            "bot::purchase_start",
+            "writes an order and makes a checkout at the payment provider; nothing is granted until it is paid, recorded as credits.purchase",
+        ),
+        (
+            "bot::stripe_webhook",
+            "the payment provider's signed event, of no caller: the purchase is recorded as credits.purchase by system:daemon",
+        ),
         (
             "bot_surfaces::serve",
             "a host's long-poll: each answer it brings is journaled as its run's call",

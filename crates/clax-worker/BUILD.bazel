@@ -85,9 +85,11 @@ ENTRIES = [
     "e2e.mjs",
     "e2e-github.mjs",
     "e2e-hosted.mjs",
+    "fake-stripe.test.mjs",
     "test-bot.mjs",
     "test-deploy-config.mjs",
     "test-feedback.mjs",
+    "test-payments.mjs",
     "test-sandbox.mjs",
     "test-smoke-minted.mjs",
     "test-teardown.mjs",
@@ -108,7 +110,10 @@ copy_to_bin(
     srcs = glob(
         ["*.mjs"],
         exclude = ENTRIES,
-    ) + ["wrangler.jsonc"],
+    ) + [
+        "stripe-checkout-sessions.json",
+        "wrangler.jsonc",
+    ],
 )
 
 # The Worker's scripts, for the web lint's test-timing rules
@@ -158,6 +163,38 @@ js_test(
         "//web:dist",
     ],
     entry_point = ":test-smoke-minted_mjs",
+    env = {"CLAX_WORKER_BUNDLE": "$(rootpath :bundle)"},
+    patch_node_fs = False,
+    tags = ["cpu:2"],
+    timeout = "long",
+)
+
+# The stand-in for Stripe the next test buys from (fake-stripe.mjs):
+# node --test crates/clax-worker/fake-stripe.test.mjs, as a Bazel test.
+js_test(
+    name = "fake_stripe_test",
+    data = [
+        ":scripts",
+        "//crates/clax-http:checkout_session",
+    ],
+    entry_point = ":fake-stripe.test_mjs",
+    node_options = ["--test"],
+    patch_node_fs = False,
+)
+
+# ClaxBot's credits bought through that stand-in, which answers with Stripe's
+# published example (test-payments.mjs).
+js_test(
+    name = "payments_test",
+    args = ["--no-build"],
+    data = [
+        ":bundle",
+        ":node_modules",
+        ":scripts",
+        "//crates/clax-http:checkout_session",
+        "//web:dist",
+    ],
+    entry_point = ":test-payments_mjs",
     env = {"CLAX_WORKER_BUNDLE": "$(rootpath :bundle)"},
     patch_node_fs = False,
     tags = ["cpu:2"],

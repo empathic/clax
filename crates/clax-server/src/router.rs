@@ -997,6 +997,13 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
     };
     // A ClaxBot run's events, for as long as the run and its reader last.
     let r = r.route("/api/bot/runs/{id}/events", get(bot::events));
+    // Buying credits: a checkout at the payment provider, and its
+    // confirmation on return.
+    let r = r
+        .route("/api/me/bot/purchase", post(bot::purchase_start))
+        .route("/api/me/bot/purchase/confirm", post(bot::purchase_confirm));
+    // The payment provider's signed webhook; on the Worker too.
+    let r = r.route("/_clax/stripe/webhook", post(bot::stripe_webhook));
     // A hosted server sends ClaxBot's instance key only to a public https
     // host (a hosted mode set after the state was assembled, as the
     // testkit's, is caught here; a test's own looser policy is kept).
