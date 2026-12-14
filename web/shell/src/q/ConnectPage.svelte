@@ -45,8 +45,6 @@
   let approval = $state<Approval | null>(null);
   // Its code is the one shown here: the tab goes at once.
   let straight = $state(false);
-  // The page this tab is about to go on to.
-  let going = $state<string | null>(null);
   let busy = $state(false);
   let err = $state<string | null>(null);
   let waiting = $state<{ answer: RemoteAnswer; held: Held } | null>(null);
@@ -70,7 +68,7 @@
   }
 
   function goOn() {
-    going = status === "connected" ? onward : null;
+    if (status === "connected" && onward) nav.assign(onward);
   }
 
   async function answer(a: RemoteAnswer) {
@@ -105,7 +103,8 @@
     try { item = await remoteRequestItem(id); } catch (x) { err = refusal(x); return; }
     if (!item) return;
     status = item.remote_request?.status ?? null;
-    if (came && status === "open") {
+    // Back before Continue was pressed here: the question still stands.
+    if (came && status === "open" && item.remote_request?.remote_id) {
       status = "connecting";
       await settle(came === "approved").catch(x => { err = refusal(x); });
     } else if (came === "approved") goOn();
@@ -148,12 +147,8 @@
       {:else if status === "connecting"}
         <p class="outcome" role="status">{came === "approved" ? `Connecting to ${name}…` : came === "denied" ? "Telling the agent…" : `Taking you to ${name} to approve…`}</p>
       {:else if status === "connected"}
-        {#if going}
-          <Leaving to={going} what={`Connected. Opening the page on ${name}`} stay={() => { going = null; }} />
-        {:else}
-          <p class="outcome" role="status">Connected: the agent can work on it now.</p>
-          {#if target}<p><a class="go" href={target}>{r.url ? "Open the page" : `Open ${name}`}</a></p>{/if}
-        {/if}
+        <p class="outcome" role="status">Connected: the agent can work on it now.</p>
+        {#if target}<p><a class="go" href={target}>{r.url ? "Open the page" : `Open ${name}`}</a></p>{/if}
       {:else if status === "dismissed"}
         <p class="outcome" role="status">{came === "denied" ? `You denied it on ${name}. The agent is told, and asks for ${name} wait a day.` : `Not connected. Asks for ${name} wait a day.`}</p>
       {:else if status === "muted"}

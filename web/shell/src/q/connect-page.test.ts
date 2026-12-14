@@ -129,47 +129,37 @@ describe("ConnectPage", () => {
     expect(m.root.querySelector<HTMLAnchorElement>(".outcome a[target=_blank]")!.href).toBe("https://clax.example/device?code=ABCD-1234");
     expect(assign).not.toHaveBeenCalled();
     approve();
-    await counting();
-    countOut();
-    expect(assign).toHaveBeenCalledWith(PAGE);
+    await vi.waitFor(() => { flush(); expect(assign).toHaveBeenCalledWith(PAGE); });
     expect(assign).toHaveBeenCalledTimes(1);
   });
 
-  it("back from an approval, waits for the connection, counts down and goes on to the page", async () => {
+  it("back from an approval, waits for the connection and goes on to the page at once", async () => {
     at(`?connect=${ID}&clax_signin=approved`);
-    const calls = stubFetch({ [LIST]: listed(), [POLL]: { status: "connected" } });
+    const calls = stubFetch({ [LIST]: listed({ remote_id: "r1" }), [POLL]: { status: "connected" } });
     mount(ConnectPage, {});
-    const l = await counting();
-    expect(l.querySelector("p")!.textContent).toBe("Connected. Opening the page on Acme Clax in 3…");
-    expect(l.querySelector<HTMLAnchorElement>("a.go")!.href).toBe(PAGE);
-    flush(() => { vi.advanceTimersByTime(1000); });
-    expect(l.querySelector("p")!.textContent).toBe("Connected. Opening the page on Acme Clax in 2…");
-    expect(assign).not.toHaveBeenCalled();
-    countOut();
-    expect(assign).toHaveBeenCalledWith(PAGE);
+    await vi.waitFor(() => { flush(); expect(assign).toHaveBeenCalledWith(PAGE); });
+    expect(document.querySelector(".leaving")).toBeNull();
     expect(calls.map(c => c.url)).toContain(`/api/remotes/requests/${ID}?wait=50`);
     expect(location.search).toBe(`?connect=${ID}`);
   });
 
-  it("Stay here stops the count and leaves the page linked", async () => {
+  it("back from an approval made before Continue was pressed, still asks", async () => {
     at(`?connect=${ID}&clax_signin=approved`);
-    stubFetch({ [LIST]: listed(), [POLL]: { status: "connected" } });
+    const calls = stubFetch({ [LIST]: listed({ user_code: "ABCD-1234" }) });
     const m = mount(ConnectPage, {});
-    click(button(await counting(), "Stay here")!);
-    countOut();
+    await settle();
+    expect(m.root.querySelector(".cncard")!.getAttribute("data-status")).toBe("open");
+    expect(button(m.root, "Continue to Acme Clax")).not.toBeNull();
+    expect(calls.map(c => c.url)).not.toContain(`/api/remotes/requests/${ID}?wait=50`);
     expect(assign).not.toHaveBeenCalled();
-    expect(m.root.querySelector(".outcome")!.textContent).toBe("Connected: the agent can work on it now.");
-    expect(m.root.querySelector<HTMLAnchorElement>("a.go")!.href).toBe(PAGE);
   });
 
   it("asks again when every wait on the request is taken", async () => {
     at(`?connect=${ID}&clax_signin=approved`);
     let n = 0;
-    stubFetch({ [LIST]: listed(), [POLL]: () => (++n === 1 ? { status: "open", retry_after_s: 0 } : { status: "connected" }) });
+    stubFetch({ [LIST]: listed({ remote_id: "r1" }), [POLL]: () => (++n === 1 ? { status: "open", retry_after_s: 0 } : { status: "connected" }) });
     mount(ConnectPage, {});
-    await counting();
-    countOut();
-    expect(assign).toHaveBeenCalledWith(PAGE);
+    await vi.waitFor(() => { flush(); expect(assign).toHaveBeenCalledWith(PAGE); });
     expect(n).toBe(2);
   });
 
@@ -194,7 +184,7 @@ describe("ConnectPage", () => {
 
   it("a denial there comes back to the question saying so", async () => {
     at(`?connect=${ID}&clax_signin=denied`);
-    stubFetch({ [LIST]: listed(), [POLL]: { status: "dismissed" } });
+    stubFetch({ [LIST]: listed({ remote_id: "r1" }), [POLL]: { status: "dismissed" } });
     const m = mount(ConnectPage, {});
     await vi.waitFor(() => { flush(); expect(m.root.querySelector(".cncard")!.getAttribute("data-status")).toBe("dismissed"); });
     expect(m.root.querySelector("h2")!.textContent).toBe("Let Claude Code work on Acme Clax?");
