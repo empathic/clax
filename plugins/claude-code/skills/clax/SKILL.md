@@ -25,7 +25,8 @@ This is Clax plugin 0.9.0. It provides 43 tools as the `clax` MCP server:
 Installed as a plugin the tools are named `mcp__plugin_clax_clax__<tool>`,
 for example `mcp__plugin_clax_clax__publish`. The plugin's commands
 `/clax:comments`, `/clax:watch` and `/clax:wait` drive the comment
-loop below.
+loop below; `/clax:steward` watches artifacts and has subagents do the
+work each comment asks for.
 
 Grok Build also loads this plugin when it is enabled there; in Grok it does
 nothing, and Clax runs from the clax-grok plugin instead. The same holds in
