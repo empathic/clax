@@ -150,6 +150,25 @@ describe("the Send menu", () => {
     expect(m.root.querySelector('[role="menu"]')).not.toBeNull();
   });
 
+  it("links to buying credits under ClaxBot while it lacks them, reached by the arrow keys", async () => {
+    stubFirsts([]);
+    const buy = { text: "Buy credits", href: "/settings/buy" };
+    const bot = (live: boolean): A => ({ handle: "claxbot", harness: "claxbot", live, name: "ClaxBot", builtin: true, line: "", buy });
+    const open = async (live: boolean) => {
+      const m = mount(SendButton, { label: "Send to clax-claude", agents: [bot(live), AGENTS[1]], names, target: "a_cl", me: "u_alex", onSend: vi.fn(), onChoose: vi.fn() });
+      flush(() => m.root.querySelector<HTMLButtonElement>('[aria-label="Choose the agent"]')!.click());
+      await settle();
+      return m.root.querySelector('[role="menu"]')!;
+    };
+    expect((await open(true)).querySelector('[role="menuitem"]')).toBeNull();
+    const menu = await open(false);
+    const link = menu.querySelector<HTMLAnchorElement>('[role="menuitem"]')!;
+    expect([link.textContent, link.getAttribute("href")]).toEqual([buy.text, buy.href]);
+    flush(() => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    flush(() => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(document.activeElement).toBe(link);
+  });
+
   it("sends at once with no target when no agent is live", () => {
     const onSend = vi.fn();
     const m = mount(SendButton, { label: "Send to claude", agents: [AGENTS[4]], names, target: null, me: "u_alex", onSend, onChoose: vi.fn() });

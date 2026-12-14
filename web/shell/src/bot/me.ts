@@ -49,10 +49,16 @@ export function forget(): void {
   try { sessionStorage.removeItem(KEY); } catch { /* none */ }
 }
 
-/** Asks again; the next `myBot` answers with it. */
-export function refresh(): Promise<MeBot | null> {
-  asked = null;
-  return myBot();
+/** The window event `refresh` sends with the new answer (`detail`), for the gallery's header and banner. */
+export const CHANGED = "clax:bot-changed";
+
+/** Asks again; the next `myBot` answers with it, and the page's header and
+ * banner take it (a failed request leaves them as they were). */
+export async function refresh(): Promise<MeBot | null> {
+  const mine = asked = meBot().catch(() => null).then(remember);
+  const b = await mine;
+  if (b && asked === mine) dispatchEvent(new CustomEvent(CHANGED, { detail: b }));
+  return b;
 }
 
 /** The caller's role: the daemon's word for it, else the owner's in the

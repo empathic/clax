@@ -162,13 +162,16 @@ describe("the inline clax-shape script", () => {
   });
 
   it("holds the usage banner's place as the banner decides it, on every page", () => {
-    for (const w of [week(), week({ spent_milli: 1_600_000 }), week({ spent_milli: 2_100_000 }), week({ warn: true }), week({ weekly_milli: 0, spent_milli: 1 }), week({ weekly_milli: 0, spent_milli: 0 })]) {
-      for (const kind of ["gallery", "page"]) {
-        const me = meBot({ week: w });
+    const weeks = [week(), week({ spent_milli: 1_600_000 }), week({ spent_milli: 2_100_000 }), week({ warn: true }), week({ weekly_milli: 0, spent_milli: 1 }), week({ weekly_milli: 0, spent_milli: 0 }), week({ weekly_milli: 0, spent_milli: 0, exhausted: true }), week({ spent_milli: 2_000_000, purchased_milli: 1_000 }), week({ weekly_milli: 0, spent_milli: 5, purchased_milli: 1_000 })];
+    for (const w of weeks) {
+      for (const [kind, unenforced] of [["gallery", false], ["page", false], ["page", true]] as const) {
+        const me = meBot({ week: w, unenforced });
         expect(run({ kind, path: kind === "page" ? "/tags" : "/", block: block([art("a")], {}, { bot: me as never }) }).sk.includes("ban"), JSON.stringify(w)).toBe(banner(me) !== null);
       }
     }
     expect(run({ block: block([art("a")], {}, { bot: meBot({ enabled: false, week: week({ spent_milli: 2_100_000 }) }) as never }) }).sk).not.toContain("ban");
+    // Your ClaxBot and buying say it themselves, whatever another Settings screen kept.
+    for (const path of ["/settings/claxbot", "/settings/buy"]) expect(run({ kind: "page", path, kept: { "/settings": { w: 1280, links: 120, ban: 62, sum: 0, tb: 0 } } }).sk, path).not.toContain("ban");
   });
 
   it("uses the shape kept for the page where there is no block, its heights only at the width it was measured", () => {
