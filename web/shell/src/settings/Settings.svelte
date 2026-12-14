@@ -52,6 +52,7 @@
     config: { load: () => import("../bot/SettingsPage.svelte") },
     "report-queues": { load: () => import("./QueuePolicy.svelte") },
     remotes: { load: () => import("./Remotes.svelte") },
+    payments: { load: () => import("../bot/AdminPaymentsPage.svelte") },
     audit: { load: () => import("../bot/AuditPage.svelte") },
   };
 

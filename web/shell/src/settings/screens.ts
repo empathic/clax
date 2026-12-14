@@ -183,6 +183,16 @@ export const SCREENS: Screen[] = [
     items: [{ title: "Muted instances", at: "#sec-remotes", words: "unmute never for this instance connect" }],
   },
   {
+    // Listed under ClaxBot: groups keep the order of their first screen.
+    id: "payments", group: "ClaxBot", title: "Payments", line: "Orders, payment events and bought credits, newest first.", when: c => c.admin,
+    items: [
+      { title: "Orders", at: "#pay-o", words: "checkout stripe paid refunded order" },
+      { title: "Payment events", at: "#pay-e", words: "webhook stripe event" },
+      { title: "Purchases", at: "#pay-p", words: "bought credits purchase" },
+      { title: "Balances", at: "#pay-b", words: "bought credits left balance" },
+    ],
+  },
+  {
     id: "audit", group: "System", title: "Audit log", line: "What happened here, newest first: views, changes, ClaxBot runs, credits and admin changes.", when: c => c.member,
     items: [
       { title: "Search the audit log", words: "history events who acted kind artifact when" },
