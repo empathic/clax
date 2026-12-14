@@ -191,10 +191,11 @@ fn posts(e: &Ended) -> Vec<(&'static str, Value)> {
             verify_url,
         }) => {
             let mut b = json!({"summary": summary});
-            if let Some(u) = url {
+            let given = |u: &Option<String>| u.clone().filter(|u| !u.trim().is_empty());
+            if let Some(u) = given(url) {
                 b["url"] = json!(u);
             }
-            if let Some(u) = verify_url {
+            if let Some(u) = given(verify_url) {
                 b["verify_url"] = json!(u);
             }
             vec![("/fix", b)]
@@ -520,25 +521,17 @@ fn run_on(
         }
     };
     let pid = child.id();
-    let stop = || {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(pid as i32),
-            nix::sys::signal::Signal::SIGTERM,
-        );
-    };
     let (tx, heard) = mpsc::channel();
     let exited = tx.clone();
     std::thread::spawn(move || {
         let _ = exited.send(Heard::Exited(child.wait()));
     });
     *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-    let wait_exit = || while !matches!(heard.recv(), Ok(Heard::Exited(_)) | Err(_)) {};
     let status = loop {
         match heard.recv_timeout(w.renew_every) {
             Ok(Heard::Exited(s)) => break s.map_err(|e| e.to_string()),
             Ok(Heard::Interrupted) => {
-                stop();
-                wait_exit();
+                stop_group(pid, &heard);
                 *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let _ = release(true);
                 return Err(Interrupted.into());
@@ -547,8 +540,7 @@ fn run_on(
                 match c.post(&k.report(tid, "/renew"), &json!({"fence": fence})) {
                     Ok(_) => {}
                     Err(e) if gone(&e) => {
-                        stop();
-                        wait_exit();
+                        stop_group(pid, &heard);
                         *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         return Ok(Worked::Lost(format!("{e:#}")));
                     }
@@ -564,9 +556,45 @@ fn run_on(
     let file = std::fs::read_to_string(dir.join("outcome.json")).ok();
     let e = ended(status, file);
     for (tail, body) in calls(&e, fence) {
-        c.post(&k.report(tid, tail), &body)?;
+        match c.post(&k.report(tid, tail), &body) {
+            Ok(_) => {}
+            Err(err)
+                if err
+                    .downcast_ref::<Refused>()
+                    .is_some_and(|r| r.status == 400) =>
+            {
+                let why = format!("the instance refused the outcome: {err:#}");
+                for (tail, body) in calls(&Ended::Failed(why.clone()), fence) {
+                    c.post(&k.report(tid, tail), &body)?;
+                }
+                return Ok(Worked::Posted(Ended::Failed(why)));
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok(Worked::Posted(e))
+}
+
+/// How long `claude`'s process group has to end after SIGTERM before
+/// SIGKILL.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// Stops the process group `claude` (process `pid`) leads: SIGTERM, then
+/// SIGKILL after [`STOP_GRACE`] or at another Ctrl-C; returns once
+/// `claude` has exited.
+fn stop_group(pid: u32, heard: &mpsc::Receiver<Heard>) {
+    use nix::sys::signal::{Signal, killpg};
+    let group = nix::unistd::Pid::from_raw(pid as i32);
+    let _ = killpg(group, Signal::SIGTERM);
+    loop {
+        match heard.recv_timeout(STOP_GRACE) {
+            Ok(Heard::Exited(_)) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Heard::Interrupted) | Err(RecvTimeoutError::Timeout) => {
+                let _ = killpg(group, Signal::SIGKILL);
+            }
+        }
+    }
+    let _ = killpg(group, Signal::SIGKILL);
 }
 
 fn read_file(p: &Path) -> anyhow::Result<String> {
@@ -815,6 +843,18 @@ mod tests {
         for status in [401, 404, 409] {
             assert!(gone(&refused(status)), "{status}");
         }
+        for (status, code) in [
+            (404, "not_found"),
+            (409, "thread_taken"),
+            (409, "not_claimable"),
+        ] {
+            let e = anyhow::Error::from(Refused {
+                status,
+                code: code.into(),
+                message: "refused".into(),
+            });
+            assert!(gone(&e), "a claim refused {code} is passed over");
+        }
         assert!(!gone(&refused(503)));
         assert!(!gone(&anyhow!("connection reset")));
     }
@@ -826,6 +866,18 @@ mod tests {
         assert!(!runnable(std::ffi::OsStr::new(
             "no-such-program-for-clax-tests"
         )));
+    }
+
+    #[test]
+    fn blank_links_are_left_out_of_a_fix() {
+        let fix = ended(
+            ok(),
+            Some(r#"{"outcome":"fix","summary":"S","url":"","verify_url":"  "}"#.into()),
+        );
+        assert_eq!(
+            calls(&fix, 1),
+            [("/fix", json!({"summary": "S", "fence": 1}))]
+        );
     }
 
     #[test]
