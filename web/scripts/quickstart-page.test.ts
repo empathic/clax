@@ -285,6 +285,11 @@ describe("bringing your own agent", () => {
     expect(panel()).toContain("it publishes a new version of this page and replies");
     // Moving on with a harness chosen checks its install.
     expect(document.getElementById("progress-text")!.textContent).toBe("1 of 6 steps");
+    // Pi works through the reader's own Clax, which asks first, and does not publish here.
+    open("attach", { have: "new", agent: "pi", done: { signin: true, install: true } });
+    expect(panel()).toContain("The first time, your browser asks if your agent can work on clax.dev. Check that its code matches the one your agent gives you, press Continue, then press Approve.");
+    expect(panel()).toContain("and it replies. Pi cannot publish new versions of this page yet.");
+    expect(panel()).not.toContain("publishes a new version");
     // No step asks where the pages live.
     for (const id of ["where", "hosted", "local"]) expect(document.querySelector(`[data-id="${id}"]`), id).toBeNull();
   });
