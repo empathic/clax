@@ -160,7 +160,7 @@ const SELF = page("Self", `<button id="save">Save</button><p id="status">waiting
   const self = await window.claude.use("self");
   const status = document.getElementById("status");
   if (!self) { status.textContent = "no self"; return; }
-  document.getElementById("save").onclick = () => self.publish("<!doctype html><html><body><p id=\"status\">saved</p></body></html>").then(() => { status.textContent = "saved"; }, e => { status.textContent = e.code; });
+  document.getElementById("save").onclick = () => self.publish("<!doctype html><html><body><p id='status'>saved</p></body></html>").then(() => { status.textContent = "saved"; }, e => { status.textContent = e.code; });
   status.textContent = "ready";`);
 
 test("self: a legacy page's own publish saves a new version, which stays on the legacy root", async ({ page: p }) => {
