@@ -11,8 +11,10 @@ import { browserCall as call } from "../held";
 export type RemoteAnswer = "connect" | "not_now" | "never";
 
 /** What answering says: the request after it, and for `connect` the
- * sign-in to approve on the other instance (`verification_url`). */
-export type Answered = { request: { status: InboxRemoteRequest["status"] }; verification_url?: string; user_code?: string };
+ * sign-in to approve on the other instance (`verification_url`) and
+ * whether that instance sends the person back here once they decide
+ * (`return_to_kept`). */
+export type Answered = { request: { status: InboxRemoteRequest["status"] }; verification_url?: string; user_code?: string; return_to_kept?: boolean };
 
 /** Answers connection request `id`, presenting confirmation `confirm` when the answer was held for one. */
 export const answerRemote = (id: string, answer: RemoteAnswer, confirm?: string) =>
