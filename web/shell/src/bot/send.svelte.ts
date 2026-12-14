@@ -6,7 +6,7 @@
 // artifact as any agent is (`rememberTarget`), and a Send to it starts a
 // run of the threads sent (`POST /api/bot/runs`), whose panel then opens.
 import type { MeBot } from "./api";
-import { availability } from "./model";
+import { availability, buyEntry } from "./model";
 import { refusal } from "../people/refusal";
 import { rememberTarget } from "../view/send-target";
 import type { AgentView } from "../view/working-model";
@@ -35,7 +35,8 @@ class BotView {
   /** Lists ClaxBot (`live`, else unavailable for `reason`) and reads the choice remembered for `aid`. */
   list(aid: string, live: boolean, reason: MeBot["unavailable_reason"], me: MeBot | null): void {
     this.me = me;
-    this.agent = { handle: BOT, harness: BOT, name: "ClaxBot", live, builtin: true, line: availability(live, reason, me) };
+    const buy = !live && (reason ?? me?.unavailable_reason) === "no_credits" ? buyEntry(me) : null;
+    this.agent = { handle: BOT, harness: BOT, name: "ClaxBot", live, builtin: true, line: availability(live, reason, me), ...(buy ? { buy } : {}) };
     let last: string | null = null;
     try { last = localStorage.getItem(`clax.sendTo.${aid}`); } catch { /* none */ }
     this.chosen = live && last === BOT;

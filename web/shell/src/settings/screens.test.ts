@@ -12,7 +12,7 @@ describe("Settings' screens", () => {
     expect(ids(LOCAL_OWNER)).toEqual([
       ["You", ["agents", "claxbot", "confirmations"]],
       ["People", ["people", "roles"]],
-      ["ClaxBot", ["provider", "web", "pricing", "usage"]],
+      ["ClaxBot", ["provider", "web", "pricing", "usage", "payments", "packs"]],
       ["System", ["config", "report-queues", "remotes", "audit"]],
     ]);
   });
@@ -32,6 +32,16 @@ describe("Settings' screens", () => {
       ["You", ["account", "agents", "sharing", "claxbot"]],
       ["System", ["audit"]],
     ]);
+  });
+
+  it("shows buying ClaxBot credits where they are sold, a step of Your ClaxBot it never lists, and Your ClaxBot for it elsewhere", () => {
+    const sells = { ...LOCAL_OWNER, sells: true };
+    expect(ids(sells)).toEqual(ids(LOCAL_OWNER));
+    expect(search("bought credits", sells).map(h => h.href)).toContain("/settings/claxbot#me-buy");
+    expect(search("bought credits", LOCAL_OWNER)).toEqual([]);
+    expect(screenFor("buy", sells)?.id).toBe("buy");
+    expect(screenFor("buy", LOCAL_OWNER)?.id).toBe("claxbot");
+    expect(search("buy", LOCAL_OWNER)).toEqual([]);
   });
 
   it("lists nothing to a browser that is no member's", () => {

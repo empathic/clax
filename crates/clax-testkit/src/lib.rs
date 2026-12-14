@@ -10,6 +10,7 @@
 //! (`scripts/bazel-derive.py` refuses that).
 #![warn(clippy::disallowed_methods)]
 
+pub mod claxbot_usage;
 mod client;
 pub mod clients;
 mod clock;

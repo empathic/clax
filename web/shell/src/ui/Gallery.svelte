@@ -144,7 +144,15 @@
   // ClaxBot's usage banner (from 80 % of the week's credits), from the header's answer.
   // Its own chunk, loaded only for a banner to show, which the content's
   // first render waits for: it is never inserted above content on screen.
-  const ban = $derived(hdr?.bot ? banner(hdr.bot as unknown as MeBot) : null);
+  // A later answer (`clax:bot-changed`, bot/me.ts `refresh`: a purchase
+  // confirmed, a key set) takes the header's place.
+  let botNow = $state<MeBot | null>(null);
+  const bot = $derived(botNow ?? (hdr?.bot as unknown as MeBot | null | undefined));
+  const botChanged = (e: Event) => { botNow = (e as CustomEvent<MeBot>).detail; };
+  // Where the page is: Settings moves between its screens in place, and two of them say what the banner would.
+  let at = $state(location.pathname);
+  const moved = () => { at = location.pathname; };
+  const ban = $derived(bot && !saysUsage(at) ? banner(bot) : null);
   let Banner = $state<Component<{ me: MeBot }> | null>(null);
   // The banner's chunk is in, or none is needed: a page beside the gallery may show.
   let bannerIn = $state(false);

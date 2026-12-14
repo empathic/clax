@@ -35,7 +35,7 @@ export type ErrorDetail = { class: string; status: number | null; type: string |
 /** A key's last failed request (`at`, RFC 3339), until a later one goes through or the key is set again. */
 export type KeyProblem = ErrorDetail & { at: string };
 /** One week of credits (§7.4): `start` and `end` are RFC 3339 (Monday 00:00 UTC to the next). */
-export type Week = { start: string; end: string; weekly_milli: number; lift_milli: number; spent_milli: number; warn: boolean; exhausted: boolean };
+export type Week = { start: string; end: string; weekly_milli: number; lift_milli: number; spent_milli: number; warn: boolean; exhausted: boolean; purchased_milli?: number; purchased_spent_milli?: number };
 /** Whose model key a run, a turn or a person's runs use: `instance` or `own`, never null. */
 export type KeySource = "instance" | "own";
 /** A person key: a connected person's public ID, or `*owner` for the owner
@@ -64,7 +64,12 @@ export type MeBot = {
   can_export?: boolean;
   provider_host?: string | null;
   web?: MeWeb;
+  purchase?: MePurchase;
 };
+/** What this instance sells (`GET /api/me/bot`): `available` whether it sells at all, through `provider` ("stripe", or "fake" for a simulated payment); one pack is `credits_milli` for `amount_minor` of `currency` (minor unit, lowercase ISO 4217). */
+export type MePurchase = { available: boolean; provider?: string | null; credits_milli: number; amount_minor: number; currency: string; label: string; packs?: MePack[] };
+/** One pack on sale: `id` is what a purchase names to buy it. The first pack's fields are also `MePurchase`'s own. */
+export type MePack = { id: string; credits_milli: number; amount_minor: number; currency: string; label: string };
 /** Whether ClaxBot may search and read the web for this person (`GET
  * /api/me/bot`): `on` their own choice (on by default), `offered` whether
  * the admin turned on a web operation the host's source can perform, and
@@ -177,7 +182,8 @@ export type RunEvent =
  * artifact refused before any model call. */
 export type AdminPerson = {
   person: PersonKey; name: string | null; role: Role;
-  flags: { claxbot: boolean; claxbot_unenforced: boolean };
+  /** `claxbot_buy`: they may buy credits while the instance sells them. */
+  flags: { claxbot: boolean; claxbot_unenforced: boolean; claxbot_buy: boolean };
   /** The key their next run would use (their own while set and turned on, else the instance's). */
   key_source: KeySource;
   week: { weekly_milli: number; lift_milli: number; spent_milli: number };
@@ -351,6 +357,10 @@ export async function meBot(): Promise<MeBot | null> {
 export const setOwnKey = (key: string) => call<MeBot>("/api/me/bot/key", "PUT", { key });
 export const clearOwnKey = () => call<MeBot>("/api/me/bot/key", "DELETE");
 export const useOwnKey = (use_own: boolean) => call<MeBot>("/api/me/bot", "PUT", { use_own });
+/** Makes a checkout for pack `pack` (its `id`; left out, the only pack sold): the browser goes to `url`. */
+export const startPurchase = (pack?: string) => call<{ id: string; url: string }>("/api/me/bot/purchase", "POST", pack == null ? {} : { pack });
+/** Confirms checkout `id` on return; `recorded` is whether this call recorded it. 402 `not_paid` while unpaid. */
+export const confirmPurchase = (id: string) => call<MeBot & { recorded: boolean; granted_milli?: number }>("/api/me/bot/purchase/confirm", "POST", { id });
 /** Lets ClaxBot's runs for this person search and read the web, or not. */
 export const setWebChoice = (web: boolean) => call<MeBot>("/api/me/bot", "PUT", { web });
 export const meUsage = (week?: string) => call<MeUsage>(`/api/me/usage${query({ week })}`);
@@ -453,6 +463,14 @@ export const deleteModelRates = (model: string) => call<Pricing>(`/api/admin/pri
 /** Fetches the price catalog now (502 `tokenulator_error` when it cannot be read; the cache is kept). */
 export const refreshCatalog = () => call<Pricing>("/api/admin/pricing/catalog/refresh", "POST", {});
 export const adminUsage = (week?: string) => call<AdminUsage>(`/api/admin/usage${query({ week })}`);
+
+export type AdminPayments = {
+  orders: { id: string; person: string; provider: string; credits_milli: number; amount_minor: number; currency: string; state: string; provider_ref: string | null; at: string }[];
+  events: { provider: string; id: string; kind: string; provider_ref: string; at: string }[];
+  balances: { person: string; granted_milli: number; spent_milli: number; balance_milli: number }[];
+  more: boolean;
+};
+export const adminPayments = (offset: number) => call<AdminPayments>(`/api/admin/payments${query({ offset })}`);
 
 /** The daemon's settings, or null on a daemon that has none to show (404: a hosted one). */
 export async function settings(): Promise<Settings | null> {

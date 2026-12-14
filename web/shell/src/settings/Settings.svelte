@@ -45,11 +45,13 @@
   const BODY: Record<string, { load: () => Promise<{ default: unknown }>; part?: string; tab?: string }> = {
     account: people("account"), agents: people("agents"), sharing: people("sharing"), people: people("people"),
     claxbot: { load: () => import("../bot/MePage.svelte") },
+    buy: { load: () => import("../bot/BuyPage.svelte") },
     confirmations: { load: () => import("./Confirmations.svelte") },
     roles: admin("people"), provider: admin("provider"), web: admin("web"), pricing: admin("pricing"), usage: admin("usage"),
     config: { load: () => import("../bot/SettingsPage.svelte") },
     "report-queues": { load: () => import("./QueuePolicy.svelte") },
     remotes: { load: () => import("./Remotes.svelte") },
+    payments: { load: () => import("../bot/AdminPaymentsPage.svelte") },
     audit: { load: () => import("../bot/AuditPage.svelte") },
   };
 

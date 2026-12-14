@@ -414,6 +414,18 @@ describe("a Send to ClaxBot", () => {
     botView.list("7q3k9mzx2b4t", false, "no_flag", meBot());
     expect(botView.chosen).toBe(false);
   });
+
+  it("lists where to buy credits only while it lacks them on an instance that sells them", () => {
+    const purchase = { available: true, credits_milli: 1_000_000, amount_minor: 1_000, currency: "usd", label: "1,000 ClaxBot credits" };
+    botView.list("7q3k9mzx2b4t", false, "no_credits", meBot({ purchase }));
+    expect(botView.agent!.buy).toEqual({ text: "Buy credits", href: "/settings/buy" });
+    botView.list("7q3k9mzx2b4t", false, "no_credits", meBot({ purchase: { ...purchase, available: false } }));
+    expect(botView.agent!.buy).toBeUndefined();
+    botView.list("7q3k9mzx2b4t", false, "no_flag", meBot({ purchase }));
+    expect(botView.agent!.buy).toBeUndefined();
+    botView.list("7q3k9mzx2b4t", true, null, meBot({ purchase }));
+    expect(botView.agent!.buy).toBeUndefined();
+  });
 });
 
 describe("a run stopped by a failed model call", () => {

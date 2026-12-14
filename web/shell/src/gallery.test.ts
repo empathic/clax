@@ -569,6 +569,25 @@ describe("the gallery's pending states", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(document.querySelector(".gbar .bot-meter.warn")).not.toBeNull();
   });
 
+  it("takes the banner away and shows bought credits in the header once ClaxBot's answer changes", async () => {
+    stubApi(403);
+    const plain = globalThis.fetch as (u: string, i?: RequestInit) => Promise<Response>;
+    const { meBot, week } = await import("./bot/fixtures");
+    let now = meBot({ week: week({ spent_milli: 0, weekly_milli: 0, exhausted: true }) });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (url === "/api/me/bot" ? new Response(JSON.stringify(now)) : plain(url, init))));
+    const { main } = await mountAt("/");
+    await waitFor(() => main.querySelector(".bbanner.out"), "the banner");
+    const meter = () => document.querySelector(".gbar .bot-meter")!;
+    expect(meter().className).toBe("bot-meter out");
+    now = meBot({ week: week({ spent_milli: 0, weekly_milli: 0, purchased_milli: 1_000_000 }) });
+    const { refresh } = await import("./bot/me");
+    await refresh();
+    await waitFor(() => !main.querySelector(".bbanner"), "the banner to go");
+    expect(meter().className).toBe("bot-meter");
+    expect(meter().querySelector(".long")!.textContent).toBe("ClaxBot · 1,000 bought · no weekly credits");
+    expect(meter().getAttribute("aria-label")).toBe("ClaxBot: 1,000 bought credits left, no weekly credits");
+  });
+
   it("brings Inbox into the header, and not the summary over the cards, when the owner's browser is known only after them", async () => {
     stubApi(500, "ok", { summary: { unread: 2, questions: [], latest: [] }, questions: [] });
     const real = globalThis.fetch as (url: string, init?: RequestInit) => Promise<Response>;
