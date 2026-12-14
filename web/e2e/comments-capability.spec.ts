@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type Frame, type Page } from "@playwright/test";
-import { test, expect, type Daemon, reach, contentFrame, openArtifact, publishWith, nameField } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, reach, contentFrame, openArtifact, publishWith, nameField } from "./fixtures";
 import { advance, pauseTime } from "./time";
 
 let d: Daemon;
@@ -22,7 +22,7 @@ async function viewerDoes(page: Page, f: Frame, install: (arg: any) => void, arg
     b.textContent = "act";
     b.style.cssText = "position:fixed;left:8px;top:8px;z-index:9";
     b.onclick = async () => {
-      const c = await w.claude.use("comments");
+      const c = w.clax.comments;
       w.viewerOut = await w.viewerAct(c).then((v: unknown) => ({ ok: v }), (e: { code: string }) => ({ err: e.code }));
     };
     document.body.append(b);
@@ -37,7 +37,7 @@ async function viewerDoes(page: Page, f: Frame, install: (arg: any) => void, arg
 }
 
 test(`a page button opens the composer anchored on its element`, async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, `Board`, BOARD, { comments: { composer_only: true } });
+  const { artifact } = await publishWith(d.base, d.token, `Board`, BOARD, { comments: { composer_only: true } }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await expect(f.locator("#status")).not.toHaveText("waiting");
   await f.locator(".comment").click();
@@ -58,8 +58,8 @@ test(`a page button opens the composer anchored on its element`, async ({ page }
 
 test(`a page cannot open the composer without the viewer's gesture`, async ({ page }) => {
   const onLoad = `<!doctype html><html><head><title>On load</title></head><body><h2 id="t">Title</h2><p id="status">waiting</p>
-<script>(async () => { const c = await claude.use("comments"); document.getElementById("status").textContent = JSON.stringify(await c.openComposer({ element: document.getElementById("t") })); })();</script></body></html>`;
-  const { artifact } = await publishWith(d.base, d.token, `On load`, onLoad, { comments: { composer_only: true } });
+<script>(async () => { const c = clax.comments; document.getElementById("status").textContent = JSON.stringify(await c.openComposer({ element: document.getElementById("t") })); })();</script></body></html>`;
+  const { artifact } = await publishWith(d.base, d.token, `On load`, onLoad, { comments: { composer_only: true } }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await expect(f.locator("#status")).toHaveText(JSON.stringify({ opened: false }));
   await expect(page.locator(".composer")).toHaveCount(0);
@@ -67,9 +67,9 @@ test(`a page cannot open the composer without the viewer's gesture`, async ({ pa
 
 test(`a page polling on a timer cannot ride the viewer's input to the shell`, async ({ page }) => {
   const poller = `<!doctype html><html><head><title>Poller</title></head><body><h2 id="t">Title</h2><p id="status">0</p>
-<script>(async () => { const c = await claude.use("comments"); let n = 0; const s = document.getElementById("status");
+<script>(async () => { const c = clax.comments; let n = 0; const s = document.getElementById("status");
 setInterval(async () => { const r = await c.openComposer({ element: document.getElementById("t") }).catch(e => ({ code: e.code })); n++; s.textContent = n + " " + JSON.stringify(r); }, 150); })();</script></body></html>`;
-  const { artifact } = await publishWith(d.base, d.token, `Poller`, poller, { comments: { composer_only: true } });
+  const { artifact } = await publishWith(d.base, d.token, `Poller`, poller, { comments: { composer_only: true } }, CONTRACT);
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await expect(f.locator("#status")).toContainText("opened");
   // The viewer types in the shell while the page polls.
@@ -85,7 +85,7 @@ test(`create asks once, then posts as the viewer`, async ({ page, freshDaemon })
   // A daemon of its own: the owner is one viewer per daemon, and this test
   // needs it unnamed.
   d = freshDaemon;
-  const { artifact } = await publishWith(d.base, d.token, `Notes`, BOARD, { comments: {} });
+  const { artifact } = await publishWith(d.base, d.token, `Notes`, BOARD, { comments: {} }, CONTRACT);
   await page.clock.install();
   const f = await openArtifact(page, d.base, artifact.id, 1);
   // The page's script has set up its buttons.
@@ -170,7 +170,7 @@ test(`create asks once, then posts as the viewer`, async ({ page, freshDaemon })
 
 test(`a custom anchor thread survives a republish`, async ({ page }) => {
   const caps = { comments: { customAnchors: true } };
-  const { artifact } = await publishWith(d.base, d.token, `Canvas`, BOARD, caps);
+  const { artifact } = await publishWith(d.base, d.token, `Canvas`, BOARD, caps, CONTRACT);
   let f = await openArtifact(page, d.base, artifact.id, 1);
   await page.getByRole("button", { name: "Comment", exact: true }).click();
   await expect(f.locator("#status")).toHaveText("mode true");

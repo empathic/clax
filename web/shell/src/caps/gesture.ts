@@ -174,7 +174,7 @@
 // no message from the frame calls it; only script in the shell's own
 // document, which the app's host runs by `runJavaScript`, can.
 
-import { after, now } from "../clock";
+import { after, closeAfter, now } from "../clock";
 
 /** Chromium's transient user activation lasts 5 s from the input that
  * granted it; half a second more so a shell input's activation has surely
@@ -183,7 +183,9 @@ export const SHELL_QUIET_MS = 5_500;
 /** How long the gesture hint stays on screen. */
 export const HINT_MS = 2_500;
 /** How long a Tab press may take to move focus into the frame; a Tab that
- * moves focus to a shell element ends the wait at once. */
+ * moves focus to a shell element ends the wait at once. It runs on the
+ * shell's clock (`closeAfter`), so the browser tests' build closes it only
+ * when a test advances that clock. */
 const TAB_MS = 500;
 /** Farther than this from the input position, in CSS pixels, is a real move. */
 const MOVE_PX = 2;
@@ -285,7 +287,7 @@ export function noteShellInput(tab = false): void {
   lastShellInputAt = now();
   inputPos = lastPos && { ...lastPos };
   tabAt = tab ? at : -1;
-  if (tab) setTimeout(() => { if (tabAt === at) tabAt = -1; }, TAB_MS);
+  if (tab) closeAfter(TAB_MS, () => { if (tabAt === at) tabAt = -1; }, "tab-window");
 }
 
 /** Records trusted shell input that `frameGesture` does not count (a key the

@@ -26,6 +26,7 @@ Map<String, Object?> resultJson() => {
   'removed': <Object?>[],
   'db': <Object?>[],
   'capabilities_json': '{"db":{}}',
+  'contract': null,
   'resolve': true,
 };
 

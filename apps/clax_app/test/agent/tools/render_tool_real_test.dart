@@ -36,6 +36,7 @@ void main() {
       };
       final created = await api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Runs',
           capabilities: {'db': <String, Object?>{}},
           files: files,

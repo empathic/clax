@@ -1,12 +1,13 @@
 import { type Browser, type BrowserContext, type CDPSession, type Page } from "@playwright/test";
 import { asLocalViewer, test, expect, type Daemon, fence, publish, registerSession, setName, signInTo, startDaemon, until } from "./fixtures";
+import { withChromiumLog } from "./crashes";
 import { ask } from "./questions-helpers";
 import { advance, quietEval } from "./time";
 import { backoff } from "../shell/src/lifecycle";
 
 // As in Chrome: the new headless mode, with the back/forward cache on
 // (Playwright turns it off by default).
-test.use({ channel: "chromium", launchOptions: { ignoreDefaultArgs: ["--disable-back-forward-cache"] } });
+test.use({ channel: "chromium", launchOptions: withChromiumLog({ ignoreDefaultArgs: ["--disable-back-forward-cache"] }) });
 
 // These tests count the daemon's open streams: each has a daemon of its own.
 let d: Daemon;
@@ -250,6 +251,8 @@ test("one tab moving between the gallery and two artifacts holds at most one str
   });
   const counts: number[] = [];
   const times: number[] = [];
+  let crashed = false;
+  page.on("crash", () => { crashed = true; });
 
   /** Runs `go`; the view it leads to must come up, and the daemon must hold
    * at most one stream once the step settles. Each step's time is logged,
@@ -257,7 +260,10 @@ test("one tab moving between the gallery and two artifacts holds at most one str
   const step = async (label: string, go: () => Promise<unknown>, ready: () => Promise<void>) => {
     const t0 = Date.now();
     await go();
-    await ready().catch(e => { throw new Error(`${label} never became ready (streams open after each step: ${[...counts, "?"].join(",")})\n${e}`); });
+    await ready().catch(e => {
+      const why = crashed ? "the page crashed (chromium-crash.txt in the test's results says how)" : "never became ready";
+      throw new Error(`${label}: ${why} (streams open after each step: ${[...counts, "?"].join(",")})\n${e}`);
+    });
     const ms = Date.now() - t0;
     // The daemon sees a closed stream go once the connection closes.
     let open = (await streams()).open;

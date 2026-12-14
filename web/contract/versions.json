@@ -1,0 +1,20 @@
+{
+  "clax": ["1.0"],
+  "artifact": ["1.0"],
+  "assets": ["1.0"],
+  "camera": ["1.0"],
+  "comments": ["1.0"],
+  "db": ["1.0"],
+  "downloads": ["1.0"],
+  "file": ["1.0"],
+  "home": ["1.0"],
+  "location": ["1.0"],
+  "net": ["1.0"],
+  "notify": ["1.0"],
+  "permissions": ["1.0"],
+  "room": ["1.0"],
+  "sample": ["1.0"],
+  "share": ["1.0"],
+  "shell": ["1.0"],
+  "user": ["1.0"]
+}

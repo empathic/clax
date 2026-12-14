@@ -270,7 +270,7 @@ mod tests {
     }
 
     fn draft(st: &Store, of: Option<&ArtifactId>, caps: Value) -> ArtifactId {
-        let req = serde_json::from_value(json!({
+        let req = serde_json::from_value(json!({"contract": "clax@1.0",
             "title": "Draft",
             "capabilities": caps,
             "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}
@@ -347,7 +347,7 @@ mod tests {
         st.grant_net(DAEMON, &app, &hosts(&["a.example.com"]))
             .unwrap();
         let caps = json!({"net": {"hosts": ["a.example.com"]}});
-        let req = serde_json::from_value(json!({
+        let req = serde_json::from_value(json!({"contract": "clax@1.0",
             "title": "Check",
             "capabilities": caps,
             "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}

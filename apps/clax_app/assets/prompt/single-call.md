@@ -39,11 +39,11 @@ change, and it lands in place with their data kept.
 
 ## Keeping the person's data
 
-- Persist everything the person enters with
-  `const db = await window.claude.use("db")`, and declare `{"db": {}}` in
-  `capabilities_json`. Never use `localStorage` for data that matters.
-- `use` resolves `null` outside the viewer: the page must still render and
-  work for the session when it does.
+- Persist everything the person enters with `clax.db`, and declare
+  `{"db": {}}` in `capabilities_json`. Never use `localStorage` for data
+  that matters.
+- `await clax.db.available` is false outside the viewer: the page must
+  still render and work for the session when it is.
 - Subscribe with `onSnapshot` so the page shows what is stored, including
   after a reload or a new version.
 - Use `db` operations in the result only to seed data a new app needs from
@@ -78,13 +78,13 @@ change, and it lands in place with their data kept.
 ## The home screen
 
 - One app declares `{"home": {}}`: Clax's home screen, reached with
-  `await window.claude.use("home")` (`apps()`, `makes()`, `unread()`,
+  `clax.home` (`apps()`, `makes()`, `unread()`,
   `needsKey()`, the actions `open`, `openMake`, `newApp`,
   `menu(id, {x, y, w, h}, {items})`, `openInbox`, `openSettings`,
   `importApp`, `shown`, `chrome` (the window's form and the pointer in
   use: "Click" for `mouse`, "Tap" for `touch`), and `on(name, fn)`;
-  types in `ClaxExtensions.Home` below).
-- Keep its `home.shown()` call, made once per load right after the grid
+  types in `home.d.ts` below).
+- Keep its `clax.home.shown()` call, made once per load right after the grid
   (or the empty state, or the load error) is drawn: without it Clax treats
   the page as broken after 10 s and shows its built-in home screen.
 - It is a launcher first: keep opening an app by its tile, New app, the

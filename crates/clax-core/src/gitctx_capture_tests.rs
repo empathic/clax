@@ -884,12 +884,17 @@ fn every_command_runs_with_the_pins_and_a_cleared_environment() {
     let (d, root) = repo();
     let bin = d.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    // A run whose environment is not recorded fails, so none goes
-    // uncounted; the directory is taken from `$0` without a subshell.
+    // The spy starts no process of its own: the shell's builtin `export
+    // -p` records the environment, `exec` becomes git, and the directory
+    // is taken from `$0` without a subshell. A run that fails to record
+    // fails, but the capture shrugs off a failure of most of its commands
+    // (the branch, the remotes, the filter scan), so a recording that
+    // forked (`env`) and found no process to fork, as on a machine at its
+    // process limit, went uncounted while the capture was `ok`.
     let spy = clax_fake_exe::install(
         &bin.join("git"),
         &format!(
-            "#!/bin/sh\nenv > \"${{0%/*}}/env.$$\" || exit 97\nexec {} \"$@\"\n",
+            "#!/bin/sh\nexport -p > \"${{0%/*}}/env.$$\" || exit 97\nexec {} \"$@\"\n",
             git_bin().to_str().unwrap()
         ),
     );
@@ -927,8 +932,21 @@ fn every_command_runs_with_the_pins_and_a_cleared_environment() {
         "OLDPWD",
     ];
     for run in &runs {
-        let vars: std::collections::HashMap<&str, &str> =
-            run.lines().filter_map(|l| l.split_once('=')).collect();
+        // `export NAME='value'` (or `"value"`; bash as `sh` may write
+        // `declare -x`), or `export NAME` for a variable with no value.
+        let vars: std::collections::HashMap<&str, &str> = run
+            .lines()
+            .filter_map(|l| l.strip_prefix("export ").or(l.strip_prefix("declare -x ")))
+            .map(|l| {
+                let (k, v) = l.split_once('=').unwrap_or((l, ""));
+                let v = v
+                    .strip_prefix('\'')
+                    .and_then(|v| v.strip_suffix('\''))
+                    .or(v.strip_prefix('"').and_then(|v| v.strip_suffix('"')))
+                    .unwrap_or(v);
+                (k, v)
+            })
+            .collect();
         for k in vars.keys() {
             assert!(
                 allowed.contains(k)

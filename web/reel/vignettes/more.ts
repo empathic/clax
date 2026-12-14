@@ -135,7 +135,7 @@ export default {
     const { d, origin } = await stage.hostedDaemon();
     const html = readFileSync(new URL("../fixtures/more/standup.html", import.meta.url), "utf8");
     const signups = readFileSync(new URL("../fixtures/more/signups.json", import.meta.url), "utf8");
-    const { artifact } = await publishWith(d.base, d.token, "Northwind Standup", html, CAPABILITIES);
+    const { artifact } = await publishWith(d.base, d.token, "Northwind Standup", html, CAPABILITIES, "clax@1.0");
     const aid = artifact.id;
 
     // The signups answer goes into the net cache while the daemon is down,
@@ -153,7 +153,7 @@ export default {
     const seed = await openAt(owner, origin, aid, 1);
     await seed.evaluate(async ([updates, votes]) => {
       type Db = { doc(p: string): { set(v: unknown): Promise<unknown> } };
-      const db = await (window as unknown as { claude: { use(n: string): Promise<Db> } }).claude.use("db");
+      const db = (window as unknown as { clax: { db: Db } }).clax.db;
       for (const { id, ...u } of updates) await db.doc(`updates/${id}`).set(u);
       for (const v of votes) await db.doc(`votes/${v.update}~${v.by}`).set(v);
     }, [UPDATES, VOTES] as const);

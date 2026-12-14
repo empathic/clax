@@ -1,26 +1,26 @@
 import { type Frame, type Page } from "@playwright/test";
-import { test, expect, type Daemon, commentModeIn, contentFrame, frameAt, openArtifact, publish, publishWith, streamLive } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, MANIFEST, commentModeIn, contentFrame, frameAt, openArtifact, publish, publishWith, streamLive } from "./fixtures";
 import { advance, settle } from "./time";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
 
 const EARLY = `<!doctype html><html lang="en"><head><title>Early</title><script>
-  window.seen = typeof (window.claude && window.claude.use);
+  window.seen = typeof (window.clax && window.clax.assetUrl);
 </script></head><body><p id="out"></p><script>document.getElementById("out").textContent = window.seen;</script></body></html>`;
 
 // No <head> tag: the head is implied, and its script runs before <body>.
 const EARLY_NO_HEAD = `<!doctype html><html lang="fr"><meta charset="utf-8"><title>Early</title><script>
-  window.seen = typeof (window.claude && window.claude.use);
+  window.seen = typeof (window.clax && window.clax.assetUrl);
 </script><body><p id="out"></p><script>document.getElementById("out").textContent = window.seen;</script></body></html>`;
 
 // Republishes its served DOM on a click.
 const ROUND_TRIP = `<!doctype html><html lang="en"><head><title>Round trip</title><script>
-  window.seen = typeof (window.claude && window.claude.use);
+  window.seen = typeof (window.clax && window.clax.assetUrl);
 </script></head><body><p id="out"></p><button id="go">Republish</button><script>
   document.getElementById("out").textContent = window.seen;
   document.getElementById("go").onclick = async () => {
-    const artifact = await claude.use("artifact");
+    const artifact = clax.artifact;
     await artifact.publish("<!doctype html>\\n" + document.documentElement.outerHTML);
   };
 </script></body></html>`;
@@ -44,8 +44,8 @@ function fileFrame(page: Page, id: string, file: string): Promise<Frame> {
 }
 
 {
-  test(`a <head> script sees window.claude.use`, async ({ page }) => {
-    const { artifact } = await publishWith(d.base, d.token, `Early`, EARLY, {});
+  test(`a <head> script sees window.clax`, async ({ page }) => {
+    const { artifact } = await publishWith(d.base, d.token, `Early`, EARLY, {}, CONTRACT);
     const f = await openArtifact(page, d.base, artifact.id, 1);
     await expect(f.locator("#out")).toHaveText("function");
     // Exactly one bridge runs in the served document, first in the head the
@@ -55,8 +55,8 @@ function fileFrame(page: Page, id: string, file: string): Promise<Frame> {
     expect(await f.evaluate(() => document.documentElement.lang)).toBe("en");
   });
 
-  test(`a script in an implied <head> sees window.claude.use`, async ({ page }) => {
-    const { artifact } = await publishWith(d.base, d.token, `Early no head`, EARLY_NO_HEAD, {});
+  test(`a script in an implied <head> sees window.clax`, async ({ page }) => {
+    const { artifact } = await publishWith(d.base, d.token, `Early no head`, EARLY_NO_HEAD, {}, CONTRACT);
     const f = await openArtifact(page, d.base, artifact.id, 1);
     await expect(f.locator("#out")).toHaveText("function");
     expect(await bridges(f)).toEqual([{ first: true, version: "1" }]);
@@ -64,7 +64,7 @@ function fileFrame(page: Page, id: string, file: string): Promise<Frame> {
   });
 
   test(`a page republished from its served DOM runs one bridge, for the new version`, async ({ page }) => {
-    const { artifact } = await publishWith(d.base, d.token, `Round trip`, ROUND_TRIP, { artifact: {} });
+    const { artifact } = await publishWith(d.base, d.token, `Round trip`, ROUND_TRIP, { artifact: {} }, CONTRACT);
     const f = await openArtifact(page, d.base, artifact.id, 1);
     await expect(f.locator("#out")).toHaveText("function");
     const headOf = (fr: Frame) => fr.evaluate(() => {
@@ -97,9 +97,9 @@ function fileFrame(page: Page, id: string, file: string): Promise<Frame> {
     }
   });
 
-  test(`a sub page's <head> script sees window.claude.use`, async ({ page }) => {
+  test(`a sub page's <head> script sees window.clax`, async ({ page }) => {
     const index = `<main><a id="go" href="early.html">Early</a></main>`;
-    const { artifact } = await publish(d.base, d.token, `Early sub`, { "index.html": index, "early.html": EARLY });
+    const { artifact } = await publish(d.base, d.token, `Early sub`, { "index.html": index, "early.html": EARLY, "clax.json": MANIFEST });
     const home = await openArtifact(page, d.base, artifact.id, 1);
     await home.locator("#go").click();
     const f = await fileFrame(page, artifact.id, "early.html");

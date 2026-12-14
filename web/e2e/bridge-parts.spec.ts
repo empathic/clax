@@ -1,4 +1,4 @@
-import { test, expect, type Daemon, openArtifact, publish, publishWith } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, openArtifact, publish, publishWith } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -39,8 +39,8 @@ const partsLoaded = (frame: import("@playwright/test").Frame) =>
 
   test(`recovers from a comment part that failed once: capabilities load, and a later need loads comment mode again`, async ({ page }) => {
     const html = `<!doctype html><html><head><title>Flaky</title></head><body><h1 id="t">Flaky</h1><button id="use">Use</button><p id="out">waiting</p>
-<script>document.getElementById("use").onclick = async () => { const c = await claude.use("comments"); document.getElementById("out").textContent = c ? "ready" : "null"; };</script></body></html>`;
-    const { artifact } = await publishWith(d.base, d.token, "Flaky", html, { comments: {} });
+<script>document.getElementById("use").onclick = async () => { const ok = await clax.comments.available; document.getElementById("out").textContent = ok ? "ready" : "unavailable"; };</script></body></html>`;
+    const { artifact } = await publishWith(d.base, d.token, "Flaky", html, { comments: {} }, CONTRACT);
     // The comment part's first request fails (a daemon restarted under the
     // tab, say); its retry, and every other part, load.
     const seen: string[] = [];
@@ -72,9 +72,9 @@ const partsLoaded = (frame: import("@playwright/test").Frame) =>
     const parts: string[] = [];
     page.on("request", r => { const m = new URL(r.url()).pathname.match(/^\/_clax\/bridge\/([a-z]+)[-.][^/]*$/); if (m) parts.push(m[1]); });
     const pageFor = (name: string) => `<!doctype html><html><head><title>${name}</title></head><body><button id="use">Use</button><p id="out">waiting</p>
-<script>document.getElementById("use").onclick = async () => { const c = await claude.use(${JSON.stringify(name)}); document.getElementById("out").textContent = c ? "ready" : "null"; };</script></body></html>`;
+<script>document.getElementById("use").onclick = async () => { const ok = await clax[${JSON.stringify(name)}].available; document.getElementById("out").textContent = ok ? "ready" : "unavailable"; };</script></body></html>`;
 
-    const db = await publishWith(d.base, d.token, "Db part", pageFor("db"), { db: {} });
+    const db = await publishWith(d.base, d.token, "Db part", pageFor("db"), { db: {} }, CONTRACT);
     let frame = await openArtifact(page, d.base, db.artifact.id, 1);
     await frame.locator("#use").click();
     await expect(frame.locator("#out")).toHaveText("ready");
@@ -83,7 +83,7 @@ const partsLoaded = (frame: import("@playwright/test").Frame) =>
     expect(parts).not.toContain("room");
 
     parts.length = 0;
-    const room = await publishWith(d.base, d.token, "Room part", pageFor("room"), { room: {} });
+    const room = await publishWith(d.base, d.token, "Room part", pageFor("room"), { room: {} }, CONTRACT);
     frame = await openArtifact(page, d.base, room.artifact.id, 1);
     await frame.locator("#use").click();
     // A granted room loads the room part, and never the caps part.

@@ -96,7 +96,7 @@ void main() {
     await tester.runAsync(() async {
       await me.ready();
       aid = (await me.api.createArtifact(
-        PublishRequest(title: 'Plant log', files: {'index.html': '<p>hi</p>'}),
+        PublishRequest(contract: appContract, title: 'Plant log', files: {'index.html': '<p>hi</p>'}),
       )).artifact.id;
     });
     await run(
@@ -133,7 +133,7 @@ void main() {
     await tester.runAsync(() async {
       await me.ready();
       aid = (await me.api.createArtifact(
-        PublishRequest(title: 'Plant log', files: {'index.html': '<p>hi</p>'}),
+        PublishRequest(contract: appContract, title: 'Plant log', files: {'index.html': '<p>hi</p>'}),
       )).artifact.id;
     });
     const button = ValueKey('share-button');
@@ -182,7 +182,7 @@ void main() {
     await tester.runAsync(() async {
       await me.ready();
       aid = (await me.api.createArtifact(
-        PublishRequest(title: 'Plant log', files: {'index.html': '<p>hi</p>'}),
+        PublishRequest(contract: appContract, title: 'Plant log', files: {'index.html': '<p>hi</p>'}),
       )).artifact.id;
     });
     final mac = BundleFlows(

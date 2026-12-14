@@ -26,11 +26,11 @@ function render(n) {
   return "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Lunch Poll</title>\n<style>" + STYLE + "</style>\n</head>\n<body data-votes=\"" + n + "\">\n<h1>Lunch poll</h1>\n<p>Tacos: <span id=\"count\"></span> votes</p>\n<button id=\"vote\" disabled>Vote for tacos</button>\n<p id=\"status\" role=\"status\"></p>\n<script>" + SOURCE + "</scr" + "ipt>\n</body>\n</html>\n";
 }
 (async () => {
-  const artifact = await claude.use("artifact");
+  const artifact = clax.artifact;
   // The button stays disabled until its handler is set: a click before
   // the capability is ready would do nothing.
   const button = document.getElementById("vote");
-  if (!artifact) return;
+  if (!(await artifact.available)) return;
   button.onclick = async () => {
     button.disabled = true;
     try {

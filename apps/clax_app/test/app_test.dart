@@ -1016,7 +1016,7 @@ void main() {
     tester,
   ) async {
     final r = _Rig(key: 'sk-ant-x');
-    await r.api.createDraft(title: 'Draft', files: {'index.html': _page});
+    await r.api.createDraft(contract: appContract, title: 'Draft', files: {'index.html': _page});
     await pumpApp(tester, r);
     await up(tester);
     for (var i = 0; i < 20 && (await r.api.listDrafts()).isNotEmpty; i++) {

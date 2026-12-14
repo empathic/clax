@@ -528,7 +528,7 @@ async fn page_artifact(ts: &TestServer) -> String {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Board", "capabilities": {"db": {}, "room": {"topics": {"reaction": "interact"}}},
+            json!({"contract": "clax@1.0", "title": "Board", "capabilities": {"db": {}, "room": {"topics": {"reaction": "interact"}}},
                    "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await;

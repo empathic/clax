@@ -335,7 +335,7 @@ async function main() {
     w = await start(dir, config, 1, port);
     const { artifact } = await api(origin, "/api/artifacts", {
       method: "POST",
-      body: JSON.stringify({ title: "Tide tables", files: { "index.html": { content: PAGE, encoding: "utf8" } } }),
+      body: JSON.stringify({ contract: "clax@1.0", title: "Tide tables", files: { "index.html": { content: PAGE, encoding: "utf8" } } }),
     });
     const id = artifact.id;
     check(artifact.current_version === 1, "the owner token publishes on a hosted instance", artifact);
@@ -427,13 +427,13 @@ async function main() {
     check(init.result?.serverInfo, "the agent token initializes /mcp", init);
     const listed = await mcp(origin, token, "tools/list", {}, 2);
     check((listed.result?.tools ?? []).some((t) => t.name === "publish"), "the agent lists the tools", listed.result?.tools?.length);
-    const pub = await tool(origin, token, "publish", { html: "<title>Sam's notes</title><h1>Sam's notes</h1>" });
+    const pub = await tool(origin, token, "publish", { contract: "clax@1.0", html: "<title>Sam's notes</title><h1>Sam's notes</h1>" });
     const agentAid = pub.json?.id ?? pub.json?.artifact?.id ?? /\b([0-9a-z]{12})\b/.exec(pub.text)?.[1];
     check(!pub.error && agentAid, "the agent publishes with Sam's token", pub.text.slice(0, 300));
     await laptop.goto(`${origin}/`);
     await laptop.locator("a.card", { hasText: "Sam's notes" }).waitFor({ timeout: HANG_MS });
     check(true, "Sam sees the agent's page in the gallery");
-    const local = await tool(origin, token, "publish", { file_path: "/etc/hosts", title: "Hosts" });
+    const local = await tool(origin, token, "publish", { contract: "clax@1.0", file_path: "/etc/hosts", title: "Hosts" });
     check(local.error && local.text.includes("invalid_args"), "the agent's tools read no file of the Worker's machine", local.text.slice(0, 300));
     const del = await tool(origin, token, "delete", { id });
     check(del.error, "the agent may not delete the owner's page (Sam's rights do not allow it)", del.text.slice(0, 300));
@@ -449,7 +449,7 @@ async function main() {
     // An approval, from the member's inbox, for their agent.
     const { artifact: harbour } = await api(origin, "/api/artifacts", {
       method: "POST",
-      body: JSON.stringify({ title: "Harbour log", files: { "index.html": { content: "<title>Harbour log</title><main><h2>Harbour log</h2></main>", encoding: "utf8" } } }),
+      body: JSON.stringify({ contract: "clax@1.0", title: "Harbour log", files: { "index.html": { content: "<title>Harbour log</title><main><h2>Harbour log</h2></main>", encoding: "utf8" } } }),
     });
     // Ada shares it with Sam from the artifact's Share dialog, Can edit;
     // it reaches Sam's gallery.
@@ -574,7 +574,7 @@ async function main() {
     // A db document lives in its artifact's own object, not the instance.
     const { artifact: notes } = await api(origin, "/api/artifacts", {
       method: "POST",
-      body: JSON.stringify({ title: "Tide notes", capabilities: { db: {}, assets: {} }, files: { "index.html": { content: "<title>Tide notes</title><main><h2>Tide notes</h2></main>", encoding: "utf8" } } }),
+      body: JSON.stringify({ contract: "clax@1.0", title: "Tide notes", capabilities: { db: {}, assets: {} }, files: { "index.html": { content: "<title>Tide notes</title><main><h2>Tide notes</h2></main>", encoding: "utf8" } } }),
     });
     const put = await api(origin, `/api/artifacts/${notes.id}/docs/tasks/t1`, { method: "PUT", body: JSON.stringify({ data: { title: "Ship" } }) });
     check(put.doc?.data?.title === "Ship", "a db document is written through the API", put);
@@ -621,6 +621,7 @@ async function main() {
     const openSite = (await api(origin, "/api/artifacts", {
       method: "POST",
       body: JSON.stringify({
+        contract: "clax@1.0",
         title: "Unrestricted site",
         files: {
           "index.html": { content: "<title>Unrestricted site</title><h1>Unrestricted site</h1>", encoding: "utf8" },
@@ -764,7 +765,7 @@ async function main() {
     // the wake below, and Sam's closes once the share is removed.
     const { artifact: board } = await api(origin, "/api/artifacts", {
       method: "POST",
-      body: JSON.stringify({ title: "Tide board", capabilities: { room: {} }, files: { "index.html": { content: "<title>Tide board</title><main><h2>Tide board</h2></main>", encoding: "utf8" } } }),
+      body: JSON.stringify({ contract: "clax@1.0", title: "Tide board", capabilities: { room: {} }, files: { "index.html": { content: "<title>Tide board</title><main><h2>Tide board</h2></main>", encoding: "utf8" } } }),
     });
     const samMe = await call(laptop, "GET", "/api/hosted/me");
     const shared = await call(ada, "PUT", `/api/hosted/artifacts/${board.id}/shares`, { person: samMe.body?.person?.public_id, access: "viewer" });

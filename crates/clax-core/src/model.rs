@@ -166,7 +166,11 @@ pub struct Session {
     pub name_source: Option<String>,
 }
 
-pub const CONTRACT_VERSION: &str = "0.3.0";
+/// The root contract stored for an artifact that declares none, and the
+/// `data-contract` such a page is served with: the claude.ai contract as
+/// Clax extended it (`web/contract/0.3.0/`). A declared root is stored as
+/// `clax@<major>.<minor>` ([`crate::contract`]).
+pub const LEGACY_CONTRACT: &str = "0.3.0";
 
 /// A comment thread anchored to one version of an artifact. `status` is `open`
 /// or `resolved`; `comments` are oldest first.

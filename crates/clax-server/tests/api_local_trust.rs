@@ -279,7 +279,13 @@ async fn an_owner_session_survives_a_restart_and_ends_when_revoked() {
     let proof = ts.owner_proof();
     assert_eq!(token_status(&again, &cookie, Some(&proof)).await, 200);
     let hash = clax_core::secret::sha256_hex(&value);
-    assert!(again.state.owner_sessions.end(&again.store, &hash).unwrap());
+    assert!(
+        again
+            .state
+            .owner_sessions
+            .end(&again.store, &clax_core::audit::AuditCtx::DAEMON, &hash)
+            .unwrap()
+    );
     assert_eq!(token_status(&again, &cookie, Some(&proof)).await, 401);
 }
 
@@ -317,7 +323,10 @@ async fn a_token_holder_reads_whether_a_browser_is_signed_in() {
         401,
         "a browser session alone"
     );
-    ts.state.owner_sessions.end_all(&ts.store).unwrap();
+    ts.state
+        .owner_sessions
+        .end_all(&ts.store, &clax_core::audit::AuditCtx::DAEMON)
+        .unwrap();
     assert!(!signed_in().await, "every session ended");
     let browser = unfollowed();
     let path = login_path(&ts, "/").await;
@@ -407,14 +416,15 @@ async fn an_owner_session_fetched_by_another_site_is_no_credential() {
     };
     let before = viewers();
     // An artifact's `<id>.localhost` page or another localhost port is the
-    // same site, so the browser sends the Lax owner cookie with its fetches.
-    for site in ["same-site", "cross-site"] {
+    // same site, so the browser sends the Lax owner cookie with its
+    // fetches, and names its own origin on them.
+    for site in ["http://7q3k9mzx2b4t.localhost:7480", "http://evil.example"] {
         for path in ["/api/viewers/me", "/api/artifacts", "/api/token"] {
             let res = ts
                 .client
                 .get(format!("{}{path}", ts.base))
                 .header("cookie", ts.owner_cookie())
-                .header("sec-fetch-site", site)
+                .header("origin", site)
                 .send()
                 .await
                 .unwrap();
@@ -881,15 +891,25 @@ async fn a_cold_browser_gets_the_open_from_your_terminal_page() {
         .unwrap()
         .to_string();
     let html = "text/html,application/xhtml+xml";
-    for path in ["/".to_string(), format!("/a/{aid}"), "/inbox".to_string()] {
-        let res = ts
-            .client
+    let cold = |path: String| {
+        ts.client
             .get(format!("{}{path}", ts.base))
             .header("accept", html)
             .header("sec-fetch-site", "none")
             .send()
-            .await
-            .unwrap();
+    };
+    // An address of the shell's: the app's own page, which anyone may
+    // have and which holds nothing of the daemon's. The app says how to
+    // open Clax once its own requests are refused.
+    for path in ["/".to_string(), format!("/a/{aid}"), "/inbox".to_string()] {
+        let res = cold(path.clone()).await.unwrap();
+        assert_eq!(res.status(), 200, "{path}");
+        let page = res.text().await.unwrap();
+        assert!(!page.contains("Roadmap"), "{path}: nothing of the daemon's");
+    }
+    // Any other address: the page that says how.
+    for path in ["/no/such/page".to_string(), "/site-signin".to_string()] {
+        let res = cold(path.clone()).await.unwrap();
         assert_eq!(res.status(), 401, "{path}");
         assert!(
             res.headers()["content-type"]
@@ -947,6 +967,7 @@ async fn the_daemons_own_mcp_open_hands_the_opener_a_login_link() {
     let published = text(
         tools
             .publish(Parameters(PublishArgs {
+                contract: Some("clax@1.0".into()),
                 html: Some("<title>Open me</title>".into()),
                 ..Default::default()
             }))
@@ -1156,7 +1177,7 @@ async fn logging_out_ends_the_streams_and_sockets_opened_with_a_session() {
     let aid = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Room", "capabilities": {"room": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "Room", "capabilities": {"room": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await
         .json::<Value>()

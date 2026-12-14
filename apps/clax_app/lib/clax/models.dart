@@ -16,6 +16,17 @@ List<Object?> _list(Object? v) => v == null ? const [] : v as List<Object?>;
 int _int(Object? v) => (v as num).toInt();
 int? _intOr(Object? v) => v == null ? null : (v as num).toInt();
 
+/// The root contract the Clax app declares for what it writes when nothing
+/// else names one: a new app, and a change to an app whose current version
+/// declares none (docs/contract.md, "The page contract"). Every new
+/// version declares a root contract (`400 contract_required`).
+const appContract = 'clax@1.0';
+
+final _rootContractRe = RegExp(r'^clax@(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$');
+
+/// Whether [v] is a root contract, `clax@<major>.<minor>`.
+bool isRootContract(Object? v) => v is String && _rootContractRe.hasMatch(v);
+
 /// An artifact as `GET /api/artifacts` and `GET /api/artifacts/<aid>` list it.
 class ArtifactSummary {
   const ArtifactSummary({
@@ -28,6 +39,7 @@ class ArtifactSummary {
     this.createdAt,
     this.pinned = false,
     this.capabilities = const {},
+    this.contract,
     this.ownerSessionId,
     this.ownerLive = false,
     this.ownerHarness,
@@ -44,6 +56,10 @@ class ArtifactSummary {
     currentVersion: _int(j['current_version']),
     pinned: j['pinned'] as bool? ?? false,
     capabilities: _map(j['capabilities']),
+    contract: switch (j['contract_version']) {
+      final String c when isRootContract(c) => c,
+      _ => null,
+    },
     ownerSessionId: j['owner_session_id'] as String?,
     ownerLive: j['owner_live'] as bool? ?? false,
     ownerHarness: j['owner_harness'] as String?,
@@ -61,6 +77,11 @@ class ArtifactSummary {
 
   /// The capability declaration, `{}` when it declares none.
   final Json capabilities;
+
+  /// The root contract its latest version declares (`clax@1.0`), from the
+  /// daemon's `contract_version`; null for a version written before root
+  /// contracts, served as a legacy page.
+  final String? contract;
 
   /// The session that created it; present only for a caller with the token.
   final String? ownerSessionId;
@@ -244,6 +265,7 @@ class PublishRequest {
     this.note,
     this.ifVersion,
     this.capabilities,
+    this.contract,
     Map<String, String?>? files,
     Map<String, FileEntry?>? entries,
     List<String>? addresses,
@@ -259,6 +281,11 @@ class PublishRequest {
 
   /// The full capability declaration; null keeps the current one.
   Json? capabilities;
+
+  /// The root contract the version declares (`clax@1.0`), which the daemon
+  /// writes into its `clax.json`; null keeps the previous version's, and a
+  /// version left with none is refused `contract_required`.
+  String? contract;
   Map<String, String?> files;
   Map<String, FileEntry?> entries;
 
@@ -277,6 +304,7 @@ class PublishRequest {
     'note': ?note,
     'if_version': ?ifVersion,
     'capabilities': ?capabilities,
+    'contract': ?contract,
     'files': {
       for (final e in files.entries)
         e.key: e.value == null ? null : {'content': e.value},

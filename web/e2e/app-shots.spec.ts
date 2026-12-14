@@ -17,7 +17,7 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Frame, Page } from "@playwright/test";
 import { hostChannel, host, initHost, ofType } from "./app-host";
-import { test, expect, api, contentFrame, postThread, registerSession } from "./fixtures";
+import { test, expect, api, contentFrame, fakeHomeClax, postThread, registerSession } from "./fixtures";
 
 const OUT = process.env.CLAX_SHOTS_DIR || "";
 test.skip(!OUT, "set CLAX_SHOTS_DIR to the directory the renders go to");
@@ -74,19 +74,7 @@ async function serve(page: Page, files: Record<string, string>, home?: Record<st
     if (body === undefined) return route.fulfill({ status: 404, body: "" });
     return route.fulfill({ status: 200, contentType: TYPES[extname(path)] ?? "application/octet-stream", body });
   });
-  if (home) {
-    await page.addInitScript((state) => {
-      const w = window as unknown as Record<string, unknown>;
-      w.claude = {
-        use: async (name: string) => {
-          const { fakeHome, fakeDb } = await import(`${location.origin}/kit/fake-home.js`);
-          if (name === "db") return (w.fakeDb ??= fakeDb((state as { docs?: Record<string, unknown> }).docs ?? {}));
-          if (name !== "home") return null;
-          return (w.fakeHome = fakeHome(state));
-        },
-      };
-    }, home);
-  }
+  if (home) await fakeHomeClax(page, home);
   await page.goto(`${ORIGIN}/index.html`);
 }
 

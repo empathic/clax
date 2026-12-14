@@ -427,7 +427,7 @@ read).
   exported, but any script on your page's origin can sign with it, as it
   can call your token route with the user's cookie: your own origin is
   the trust boundary, as it is for the session itself.
-- **Forget the reporter on sign-out.** Call `clax.forget()` on the running
+- **Forget the reporter on sign-out.** Call `feedback.forget()` on the running
   overlay, or `Clax.forgetReporter({instance, queue, user})` when none is
   running (it needs only the script), before your sign-out ends the
   session. It deletes that user's kept key and token, so the next person to
@@ -465,7 +465,7 @@ A page built with a bundler imports the overlay from the SDK package
 ```ts
 import { overlay } from "@empathic/clax-client-sdk/overlay";
 
-const clax = overlay({ instance: "https://clax.dev", queue: "<queue ID>", user: currentUser.id, auth });
+const feedback = overlay({ instance: "https://clax.dev", queue: "<queue ID>", user: currentUser.id, auth });
 ```
 
 `auth` and `user` are as in the script tag below. The instance also serves
@@ -485,7 +485,7 @@ the same overlay to any origin, without credentials:
 
 ```js
 // app.js
-const clax = Clax.overlay({
+const feedback = Clax.overlay({
   instance: "https://clax.dev",
   queue: "<queue ID>",
   user: currentUser.id, // keeps the reporter's key and token across page loads
@@ -702,7 +702,7 @@ addEventListener("keydown", e => {
   const el = e.composedPath()[0];
   if (el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
   e.preventDefault();
-  clax.report();
+  feedback.report();
 });
 ```
 
@@ -711,7 +711,7 @@ instead of "Your reports": give `onShowReports`, and name the page with
 `reportsLabel`.
 
 ```js
-const clax = Clax.overlay({
+const feedback = Clax.overlay({
   ...,
   launcher: false,
   reportsLabel: "Feedback",

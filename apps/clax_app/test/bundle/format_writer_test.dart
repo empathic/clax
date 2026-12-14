@@ -38,7 +38,7 @@ void main() {
     );
     expect(
       sha256Hex(w.bytes),
-      '2a06ee04e7b52ecfa69f30fe6b7c5208c986d3d4b93a36ee2980dbccec7debb2',
+      'fe232260fbc41b4eb450d6b71216b566b4382aac7e05c43b62dee3cd7fe7d167',
     );
     final again = await sampleBundle(
       seed: [
@@ -71,7 +71,13 @@ void main() {
     final w = await sampleBundle();
     final m = w.manifest;
     final files = sampleFiles();
-    expect(m.format, 1);
+    expect(m.format, 2);
+    expect(m.contract, 'clax@1.0');
+    final read = jsonDecode(
+      utf8.decode((await BundleReader.read(w.bytes)).manifest.encode()),
+    ) as Map<String, Object?>;
+    expect(read['format'], 2);
+    expect(read['contract'], 'clax@1.0');
     expect(m.version, 3);
     expect(m.icon.svg, 'icon.svg');
     expect(m.icon.word, 'leaf');
@@ -178,6 +184,7 @@ void main() {
       version: 1,
       title: 'Mine',
       iconWord: null,
+      contract: 'clax@1.0',
       capabilities: {},
       files: {'index.html': BundleFile(b('x'), type: 'text/html')},
       keySeed: keySeed,

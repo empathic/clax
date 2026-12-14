@@ -83,7 +83,7 @@ test("a creator raises another person's agent on their artifact from its People 
     // Sam's agent publishes Sam's Notes; Mia's agent watches it.
     const sam = await mcpAgent(bin, homes.sam, project(homes.sam, "sam-notes"));
     agents.push(sam);
-    const made = await sam.call("publish", { title: "Sam's Notes", html: "<main><h1>Sam's Notes</h1></main>" });
+    const made = await sam.call("publish", { title: "Sam's Notes", contract: "clax@1.0", html: "<main><h1>Sam's Notes</h1></main>" });
     const notes = String(made.artifact_id);
     expect(notes, JSON.stringify(made)).toMatch(/^[a-z0-9]{12}$/);
     const mia = await mcpAgent(bin, homes.mia, project(homes.mia, "notes-fix"));

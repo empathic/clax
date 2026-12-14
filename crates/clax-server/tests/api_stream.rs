@@ -363,7 +363,8 @@ async fn the_events_cookie_stands_for_the_token_on_the_stream_and_its_subscripti
     // cookie too. Its stream does not get the token's level.
     let p2 = pair.clone();
     let (_r3, ready) = open_with(&ts, move |b| {
-        b.header("cookie", p2).header("sec-fetch-site", "same-site")
+        b.header("cookie", p2)
+            .header("origin", "http://localhost:1")
     })
     .await;
     let sid3 = ready["stream"].as_str().unwrap().to_string();
@@ -381,7 +382,7 @@ async fn doc_events_follow_the_level_fixed_when_the_stream_opened() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "T", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "T", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await;
     let aid = aid_of(&res.json().await.unwrap());

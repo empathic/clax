@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 
+import '../../clax/models.dart' show isRootContract;
 import '../apply.dart';
 import '../edit_result.dart';
 import '../icon_svg.dart';
@@ -37,7 +38,7 @@ class ListFilesTool implements Tool {
   final spec = ToolSpec(
     'list_files',
     "Lists the draft's files (path, bytes, lines), the version it started "
-        'from, its title and its capability declaration.',
+        'from, its title, its capability declaration and its root contract.',
     objectSchema({}),
   );
 
@@ -60,6 +61,7 @@ class ListFilesTool implements Tool {
       'capabilities_json': d.capabilities == null
           ? null
           : jsonEncode(d.capabilities),
+      'contract': d.contract,
     });
   }
 }
@@ -248,23 +250,28 @@ class DeleteFileTool implements Tool {
   }
 }
 
-/// Sets the draft's title and capability declaration.
+/// Sets the draft's title, capability declaration and root contract.
 class SetMetaTool implements Tool {
   @override
   final spec = ToolSpec(
     'set_meta',
-    "Sets the app's title and its capability declaration. "
-        'capabilities_json is the full declaration as a JSON object, as '
-        "publish's capabilities; null keeps the current value of either.",
+    "Sets the app's title, its capability declaration and its root "
+        'contract. capabilities_json is the full declaration as a JSON '
+        "object, as publish's capabilities, each capability's config "
+        'naming the capability version it is written against as "version" '
+        '(1.0 when it names none); contract is the root contract, '
+        '"clax@<major>.<minor>" (the app declares "clax@1.0" until it '
+        'names another); null keeps the current value of each.',
     objectSchema({
       'title': optional('string'),
       'capabilities_json': optional('string'),
+      'contract': optional('string'),
     }),
   );
 
   @override
   Future<ToolOutput> call(Map<String, Object?> input, RunState s) async {
-    _onlyKeys(input, const {'title', 'capabilities_json'});
+    _onlyKeys(input, const {'title', 'capabilities_json', 'contract'});
     final title = _optString(input, 'title')?.trim();
     if (title != null && title.isEmpty) {
       throw const ToolInputError('title is empty; give a short name.');
@@ -285,15 +292,22 @@ class SetMetaTool implements Tool {
       }
       caps = v;
     }
+    final contract = _optString(input, 'contract')?.trim();
+    if (contract != null && !isRootContract(contract)) {
+      throw const ToolInputError(
+        'contract must be "clax@<major>.<minor>", such as "clax@1.0".',
+      );
+    }
     final d = s.draft;
-    if (title != null || caps != null) {
-      d.setMeta(title: title, capabilities: caps);
+    if (title != null || caps != null || contract != null) {
+      d.setMeta(title: title, capabilities: caps, contract: contract);
     }
     return ToolOk({
       'title': d.title,
       'capabilities_json': d.capabilities == null
           ? null
           : jsonEncode(d.capabilities),
+      'contract': d.contract,
     });
   }
 }

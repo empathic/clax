@@ -217,7 +217,7 @@ def browser_thread(aid, text, clip=None, file=None, quote="Quarterly goals", ver
 # 1. Publish through the shim: the Claude session owns and watches the page.
 shim = Shim("smoke-loop-1")
 page = "<main><h2>Quarterly goals</h2><ul><li>Ship</li><li>Grow</li><li>Drop this</li></ul></main>"
-pub, _ = shim.call("publish", {"html": page, "title": "Quarterly Review"})
+pub, _ = shim.call("publish", {"html": page, "title": "Quarterly Review", "contract": "clax@1.0"})
 aid, url = pub["artifact_id"], pub["url"]
 ok(f"published through the shim: {url} (v{pub['version']})")
 
@@ -406,7 +406,7 @@ ok(f"batch: publish v{v3['version']} listed all three threads as addressed")
 # 7. Tier 5 (Codex): a Codex session known through its SessionStart hook gets `codex queue`.
 join = http("POST", "/api/sessions/join", {"harness": "codex", "parent_pid": 999999, "harness_session_id": "cx-smoke", "cwd": SCRATCH}, token=True)
 csid = join["session"]["id"]
-cpub = http("POST", "/api/artifacts", {"title": "Codex page", "files": {"index.html": {"content": page, "encoding": "utf8"}}}, token=True, session=csid)
+cpub = http("POST", "/api/artifacts", {"title": "Codex page", "contract": "clax@1.0", "files": {"index.html": {"content": page, "encoding": "utf8"}}}, token=True, session=csid)
 caid = cpub["artifact"]["id"]
 ct = browser_thread(caid, "@agent from the browser to Codex")
 args_path = os.path.join(SCRATCH, "codex-args.txt")

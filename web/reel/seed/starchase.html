@@ -78,7 +78,10 @@
   const count = document.getElementById("count");
   const pulse = document.getElementById("pulse");
 
-  const use = name => (window.claude?.use ? window.claude.use(name).catch(() => null) : Promise.resolve(null));
+  const use = name => {
+    const cap = window.clax?.[name];
+    return cap ? cap.available.then(ok => (ok ? cap : null), () => null) : Promise.resolve(null);
+  };
   const [room, user] = await Promise.all([use("room"), use("user")]);
   let name = "You";
   try { name = (await user?.me())?.name || "You"; } catch { /* a player with no name */ }

@@ -222,6 +222,8 @@ mod l10 {
         ("login::state", Token),
         ("login::end_all", Token),
         ("login::retire", NoArtifact),
+        ("access::list", Token),
+        ("access::revoke", Token),
         ("confirmations::get_one", Token),
         ("confirmations::list", Owner),
         ("confirmations::answer", NoArtifact),
@@ -305,6 +307,8 @@ mod l10 {
         ("queues::set_policy", NoArtifact),
         ("queues::put_member", NoArtifact),
         ("queues::delete_member", NoArtifact),
+        ("queues::add_member", NoArtifact),
+        ("queues::delete_invite", NoArtifact),
         ("queues::grants", NoArtifact),
         ("queues::create_grant", NoArtifact),
         ("queues::revoke_grant", NoArtifact),
@@ -427,6 +431,7 @@ mod l10 {
             "room" => include_str!("room.rs"),
             "live_layers" => include_str!("live_layers.rs"),
             "login" => include_str!("login.rs"),
+            "access" => include_str!("access.rs"),
             "confirmations" => include_str!("confirmations.rs"),
             "passkeys" => include_str!("passkeys.rs"),
             "sample" => include_str!("sample.rs"),
@@ -649,14 +654,6 @@ mod l10 {
         (
             "login::create",
             "mints a one-use login code a browser of this machine redeems at GET /login; changes no one's content",
-        ),
-        (
-            "login::end_all",
-            "ends the owner's own browser sessions; changes no one's content",
-        ),
-        (
-            "login::retire",
-            "ends the sessions the calling browser's own earlier logins opened; changes no one's content",
         ),
         (
             "passkeys::challenge",

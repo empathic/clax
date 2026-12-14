@@ -691,7 +691,7 @@ impl Store {
             "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, pinned,
                 capabilities_json, contract_version, owner_session_id, remote_mirror)
              VALUES (?1, ?2, ?3, ?3, 0, 0, '{}', ?4, NULL, 1)",
-            params![id.as_str(), title, now, clax_core::model::CONTRACT_VERSION],
+            params![id.as_str(), title, now, clax_core::model::LEGACY_CONTRACT],
         )?;
         tx.execute(
             "INSERT INTO remote_links (artifact_id, remote_id, remote_artifact_id, url,
@@ -1409,12 +1409,13 @@ mod tests {
 
     /// A publish naming `key` of grant `g1`, at `if_version`.
     fn keyed(key: &str, if_version: Option<u32>) -> clax_core::publish::ValidatedPublish {
-        let req: clax_core::publish::PublishRequest = serde_json::from_value(serde_json::json!({
-            "title": "Notes",
-            "if_version": if_version,
-            "files": {"index.html": {"content": key, "encoding": "utf8"}}
-        }))
-        .unwrap();
+        let req: clax_core::publish::PublishRequest =
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
+                "title": "Notes",
+                "if_version": if_version,
+                "files": {"index.html": {"content": key, "encoding": "utf8"}}
+            }))
+            .unwrap();
         let mut p = clax_core::publish::validate(req).unwrap();
         p.publish_key = Some(PublishKey {
             grant_id: "g1".into(),

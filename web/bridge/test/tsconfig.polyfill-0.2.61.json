@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": ["polyfill-claude.types.ts", "../../contract/0.2.61/*.d.ts", "../../contract/clax-extensions.d.ts"],
+  "exclude": []
+}

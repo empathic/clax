@@ -137,7 +137,7 @@ async fn a_published_path_under_clax_is_refused() {
         let res = ts
             .post_json(
                 "/api/artifacts",
-                json!({"title": "S", "files": {
+                json!({"contract": "clax@1.0", "title": "S", "files": {
                     "index.html": {"content": "<p>", "encoding": "utf8"},
                     path: {"content": "x", "encoding": "utf8"},
                 }}),
@@ -624,7 +624,7 @@ async fn a_version_file_answers_a_byte_range() {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "V", "files": {
+            json!({"contract": "clax@1.0", "title": "V", "files": {
                 "index.html": {"content": "<video src=clip.mp4>", "encoding": "utf8"},
                 "clip.mp4": {"content": b64, "encoding": "base64"},
             }}),

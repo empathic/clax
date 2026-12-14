@@ -147,6 +147,7 @@ class AppServices {
     this.consentMemory,
     this.runner,
     this.clock = const SystemClock(),
+    Clock? runClock,
     this.cliSupported = false,
     this.background = const NoBackgroundWork(),
     this.notice,
@@ -167,6 +168,7 @@ class AppServices {
     ApiConnection? connection,
     int? pid,
   }) : pid = pid ?? io.pid,
+       runClock = runClock ?? clock,
        aiConsent =
            aiConsent ?? AiConsent(required: false, settings: settings),
        pendingMake = pendingMake ?? PendingMake(),
@@ -245,9 +247,15 @@ class AppServices {
   /// [ScriptedRunner] is held before each call while the runs are paused.
   final AgentRunner Function()? runner;
 
-  /// The clock of the runs' budgets and of [ResumingTurns], so a held turn
-  /// and a run's wall clock are measured alike.
+  /// The app's clock: its notices, makes, splash, checks and connection.
   final Clock clock;
+
+  /// The clock of the in-app runs' budgets, their renders' limits and
+  /// [ResumingTurns], so a held turn and a run's wall clock are measured
+  /// alike; [clock] unless given. An integration test holds its delays, so
+  /// a loaded machine's slow render is waited for rather than cut off at
+  /// a run's limit.
+  final Clock runClock;
 
   /// Whether `claude -p` can run here (`ClaudeCliBackend.supported`).
   final bool cliSupported;
@@ -1900,7 +1908,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
       inspector: _s.inspector,
       baseUrl: _currentBase,
       readConsent: _consent,
-      clock: _s.clock,
+      clock: _s.runClock,
       fromBundle: fromBundleOf(_lineages),
       replies: _replies,
       gate: _gateRun,
@@ -1926,7 +1934,7 @@ class _AppRootState extends State<AppRoot> with WidgetsBindingObserver {
             toolLoopRunner(
               backend() as TurnBackend,
               _presence,
-              clock: _s.clock,
+              clock: _s.runClock,
               connection: _s.connection,
               onPause: onPause,
               onOffline: onOffline,

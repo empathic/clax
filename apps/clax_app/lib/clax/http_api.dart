@@ -445,6 +445,7 @@ class HttpClaxApi implements ClaxApi {
     String? of,
     required String title,
     Map<String, Object?>? capabilities,
+    required String contract,
     Map<String, String> files = const {},
     Map<String, FileEntry> entries = const {},
     bool inheritNet = true,
@@ -456,6 +457,7 @@ class HttpClaxApi implements ClaxApi {
         'of': of,
         'title': title,
         'capabilities': capabilities,
+        'contract': contract,
         'files': {
           ...files,
           for (final e in entries.entries) e.key: e.value.toJson(),

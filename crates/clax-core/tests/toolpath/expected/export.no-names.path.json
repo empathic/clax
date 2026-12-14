@@ -6962,13 +6962,67 @@
             ],
             "timestamp": "2026-10-06T14:09:40.131Z"
           }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697": {
+              "structural": {
+                "access": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1"
+                },
+                "event": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:e7ae715d21b12b5421420dbb7636a3a37ff40dc73df25691a57fb38cf9fa25a2"
+                },
+                "expires_at": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:13e215c8ddfbc0c9617622d2d278e3f511fbb93fbb8f19535fdaa02286cba147"
+                },
+                "grant_id": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:6029078b7cc9d131ccf96e5a5020858dcabd1452ad60b3ebf626e5ed31134634"
+                },
+                "granter": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:4c1029697ee358715d3a14a2add817c4b01651440de808371f78165ac90dc581"
+                },
+                "receiver": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:8e33784d159a90df196fe338d56b07663f747304a415620184937a5222c1f4a6"
+                },
+                "type": "clax.grant.issue"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "grant.issue",
+              "seq": 132,
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Granted unknown to unknown (grant unknown, at unknown)"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000132",
+            "parents": [
+              "e000000000131"
+            ],
+            "timestamp": "2026-10-06T14:09:47.132Z"
+          }
         }
       ],
       "path": {
         "base": {
           "uri": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697"
         },
-        "head": "e000000000131",
+        "head": "e000000000132",
         "id": "clax-install-6a1f0c3e"
       },
       "meta": {
@@ -7153,7 +7207,7 @@
       "clax_version": "0.3.1",
       "first_seq": 1,
       "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
-      "last_seq": 131,
+      "last_seq": 132,
       "redaction": [
         "no-names"
       ],

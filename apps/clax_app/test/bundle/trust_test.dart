@@ -27,6 +27,7 @@ Manifest _bundle({
   version: version,
   title: title,
   icon: const ManifestIcon(svg: null, word: 'leaf'),
+  contract: 'clax@1.0',
   capabilities: capabilities,
   kit: null,
   files: {

@@ -2391,14 +2391,15 @@ mod tests {
     fn anchors_name_a_file_of_the_thread_version() {
         let (_d, st) = store();
         let aid = artifact(&st, None);
-        let req: clax_core::publish::PublishRequest = serde_json::from_value(serde_json::json!({
-            "if_version": 1,
-            "files": {
-                "index.html": {"content": "<a href=about.html>about</a>", "encoding": "utf8"},
-                "about.html": {"content": "<h2>About</h2>", "encoding": "utf8"}
-            }
-        }))
-        .unwrap();
+        let req: clax_core::publish::PublishRequest =
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
+                "if_version": 1,
+                "files": {
+                    "index.html": {"content": "<a href=about.html>about</a>", "encoding": "utf8"},
+                    "about.html": {"content": "<h2>About</h2>", "encoding": "utf8"}
+                }
+            }))
+            .unwrap();
         st.publish_version(
             DAEMON,
             &aid,

@@ -3918,7 +3918,7 @@ pub(crate) mod tests {
         let s = st.register_session(DAEMON, reg(Some(&gid))).unwrap();
         let p = |t: &str| {
             clax_core::publish::validate(
-                serde_json::from_value(serde_json::json!({
+                serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                     "title": t, "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
                 }))
                 .unwrap(),
@@ -3970,7 +3970,7 @@ pub(crate) mod tests {
         let sam = st.grant(&gid).unwrap().person.unwrap();
         let s = st.register_session(DAEMON, reg(Some(&gid))).unwrap();
         let req = |v: Option<u32>| -> PublishRequest {
-            serde_json::from_value(serde_json::json!({
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                 "if_version": v,
                 "files": {"index.html": {"content": "<p>x</p>", "encoding": "utf8"}}
             }))

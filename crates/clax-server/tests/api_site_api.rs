@@ -69,7 +69,7 @@ async fn artifact(ts: &TestServer, caps: Value) -> String {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Board", "capabilities": caps, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "Board", "capabilities": caps, "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
         )
         .await;
     assert_eq!(res.status(), 201);

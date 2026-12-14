@@ -155,7 +155,7 @@ async function main() {
     check(again.status === 404, "a code is used once", again.body);
 
     // An artifact of three versions, pushed.
-    const a = await local.api("POST", "/api/artifacts", { title: "Tide tables", files: page(1) });
+    const a = await local.api("POST", "/api/artifacts", { contract: "clax@1.0", title: "Tide tables", files: page(1) });
     const aid = a.body.artifact.id;
     await local.api("POST", `/api/artifacts/${aid}/versions`, { if_version: 1, files: page(2), label: "Second", note: "Evening tides" });
     await local.api("POST", `/api/artifacts/${aid}/versions`, { if_version: 2, files: page(3), label: "Third" });

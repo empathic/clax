@@ -1,11 +1,12 @@
-// Pages written for claude.ai's runtime contract 0.2.61 (web/e2e/pages/*.html)
-// run unchanged in Clax, in both frame modes. Each page is published as is,
-// with the declaration its capabilities need. The checks use only what a
-// viewer and the page can observe: the page's own text, the shell's roles and
-// labels, downloads, and the daemon's API.
+// Sample pages written against Clax's page contract 1.0 (web/e2e/pages/*.html),
+// each reaching its capabilities through `window.clax`, run in Clax. Each page
+// is published as is, declaring `clax@1.0` and what its capabilities need.
+// The checks use only what a viewer and the page can observe: the page's own
+// text, the shell's roles and labels, downloads, and the daemon's API.
+// Pages written for claude.ai's runtime are polyfill-claude.spec.ts's.
 import { readdirSync, readFileSync } from "node:fs";
 import { type Frame, type Page } from "@playwright/test";
-import { test, expect, type Daemon, api, approve, contentFrame, namedViewer, openArtifact, publishWith, reach, nameField } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, approve, contentFrame, namedViewer, openArtifact, publishWith, reach, nameField } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -13,10 +14,10 @@ test.beforeEach(({ daemon }) => { d = daemon; });
 const dir = new URL("./pages/", import.meta.url);
 const html = (file: string) => readFileSync(new URL(file, dir), "utf8");
 
-/** Pages in web/e2e/pages that are not claude.ai sample pages but deliberate
- * misuse for artifact.spec.ts (publishing on load, publishing in a burst). */
+/** Pages in web/e2e/pages that are not sample pages but deliberate misuse
+ * for artifact.spec.ts (publishing on load, publishing in a burst). */
 const MISUSE = ["publish-burst.html", "publish-on-load.html"];
-/** Pages that print a Clax extension's state (the `working()` capability); not plain claude.ai pages. */
+/** Pages that print the agents' working state (`comments.working()`), which working.spec.ts checks. */
 const EXTENSIONS = ["working-cap.html"];
 /** Pages in web/e2e/pages that stand in for an agent's page in the shell's
  * screenshots (scenes.ts): no capabilities, so no contract case. */
@@ -194,17 +195,17 @@ const CASES: Record<string, Case> = {
   },
 };
 
-test("every sample page is a plain claude.ai page with a case here", () => {
+test("every sample page is a plain clax@1.0 page with a case here", () => {
   const files = readdirSync(dir).filter(n => n.endsWith(".html") && !MISUSE.includes(n) && !SHOTS.includes(n) && !EXTENSIONS.includes(n)).sort();
   expect(files).toEqual(Object.keys(CASES).sort());
   for (const file of files) {
     const src = html(file);
-    expect(src, file).not.toMatch(/clax/i);
+    expect(src, file).not.toMatch(/claude/i);
     expect(src, file).toMatch(/^<!doctype html>/);
     expect(src, file).toMatch(/<title>[^<]+<\/title>/);
     expect(src, file).toContain(':root:not([data-theme="light"])');
     expect(src, file).toContain(':root[data-theme="dark"]');
-    expect(src, file).toContain("claude.use(");
+    expect(src, file).toMatch(/\bclax\b/);
   }
 });
 
@@ -214,7 +215,7 @@ test("every sample page is a plain claude.ai page with a case here", () => {
     // (the owner is one viewer per daemon, and other tests name it).
     const run = async (page: Page) => {
       const src = c.page ? await c.page() : html(file);
-      const { artifact } = await publishWith(d.base, d.token, `${file}`, src, c.caps);
+      const { artifact } = await publishWith(d.base, d.token, `${file}`, src, c.caps, CONTRACT);
       // The owner approves what the page declares, as from the approval bar.
       await approve(d.base, d.token, artifact.id);
       if (file === "tracker.html") {
@@ -225,8 +226,8 @@ test("every sample page is a plain claude.ai page with a case here", () => {
       expect(f.url()).toMatch(frameUrl(artifact.id));
       await c.check(f, page, artifact.id);
     };
-    if (file === "who.html") test(`${file} runs unchanged`, async ({ page, freshDaemon }) => { d = freshDaemon; await run(page); });
-    else test(`${file} runs unchanged`, async ({ page }) => run(page));
+    if (file === "who.html") test(`${file} runs`, async ({ page, freshDaemon }) => { d = freshDaemon; await run(page); });
+    else test(`${file} runs`, async ({ page }) => run(page));
   }
 }
 

@@ -113,6 +113,7 @@ for (const engine of ENGINES) {
       const { artifact } = await api(d.base, d.token, "/api/artifacts", {
         method: "POST",
         body: JSON.stringify({
+          contract: "clax@1.0",
           title: "Unrestricted",
           files: { "index.html": { content: page(away), encoding: "utf8" }, "sw.js": { content: SW, encoding: "utf8" } },
         }),
@@ -211,6 +212,7 @@ for (const engine of ENGINES) {
       const { artifact } = await api(d.base, d.token, "/api/artifacts", {
         method: "POST",
         body: JSON.stringify({
+          contract: "clax@1.0",
           title: "Back to self",
           files: { "index.html": { content: svgProbe, encoding: "utf8" }, "x.svg": { content: SVG, encoding: "utf8" } },
         }),
@@ -328,6 +330,7 @@ for (const engine of ENGINES) {
       const { artifact } = await api(h.base, h.token, "/api/artifacts", {
         method: "POST",
         body: JSON.stringify({
+          contract: "clax@1.0",
           title: "Worker site",
           files: { "index.html": { content: "<title>Worker site</title><h1>Worker site</h1>", encoding: "utf8" }, "sw.js": { content: SW, encoding: "utf8" } },
         }),

@@ -14,7 +14,7 @@ import 'content_hash.dart';
 import 'manifest.dart';
 import 'signing.dart';
 
-export 'manifest.dart' show BundleError, Manifest, SeedDoc;
+export 'manifest.dart' show BundleError, Manifest, SeedDoc, declaredContract;
 
 /// At most this many bytes in a `.clax` file.
 const maxBundleBytes = 32 * 1024 * 1024;

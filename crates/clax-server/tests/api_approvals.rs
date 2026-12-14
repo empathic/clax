@@ -419,10 +419,12 @@ async fn a_page_cannot_decide_an_approval() {
                 ("sec-fetch-site", "same-site"),
             ] {
                 let r = who.req(m, p).header(h, v).json(body).send().await.unwrap();
-                // The owner's session from another site or origin is no
+                // The owner's session naming another origin is no
                 // credential at all (`local_trust::session_counts`): the
-                // gate refuses it before any route.
-                let want = if b == "owner" {
+                // gate refuses it before any route. One that names none,
+                // started by another site's page, is refused by the
+                // route's own origin rule, as a person's is.
+                let want = if b == "owner" && h == "origin" {
                     (401, "no_credential")
                 } else {
                     (403, "forbidden_origin")
@@ -1543,7 +1545,11 @@ async fn a_card_outside_threads_shows_what_the_author_holds_there() {
         .await;
     let content = &inbox["items"][0]["approval"]["content"];
     assert_eq!(content["title"], "Quarterly Review", "{content}");
-    assert_eq!(content["files"], json!(["index.html"]), "{content}");
+    assert_eq!(
+        content["files"],
+        json!(["clax.json", "index.html"]),
+        "{content}"
+    );
 }
 
 /// Mia's browser sends `tid` to the owner's agent by name: a request in

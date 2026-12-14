@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { test, expect, type Daemon, api, openArtifact, postThread, publishAs, publishWith, reach, registerSession, setWorking, skewWorking, setName } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, openArtifact, postThread, publishAs, publishWith, reach, registerSession, setWorking, skewWorking, setName } from "./fixtures";
 import { advance } from "./time";
 
 let d: Daemon;
@@ -32,7 +32,7 @@ const PAGE = "<main><h2>Quarterly goals</h2></main>";
   test(`the page reads working state through the comments capability`, async ({ page }) => {
     const html = readFileSync(new URL("./pages/working-cap.html", import.meta.url), "utf8");
     const s = await registerSession(d.base, d.token, "codex", `cap`);
-    const { artifact } = await publishWith(d.base, d.token, `Cap`, html, { comments: {} });
+    const { artifact } = await publishWith(d.base, d.token, `Cap`, html, { comments: {} }, CONTRACT);
     const frame = await openArtifact(page, d.base, artifact.id, 1);
     await expect(frame.locator("#state")).toHaveText("none");
     await setName(page, "Alex");

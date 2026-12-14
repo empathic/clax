@@ -129,7 +129,7 @@ mod tests {
 
     /// A new artifact titled `t`: its ID.
     fn make(st: &Store, t: &str) -> String {
-        let req = serde_json::from_value(serde_json::json!({
+        let req = serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
             "title": t,
             "files": {"index.html": {"content": t, "encoding": "utf8"}}
         }))

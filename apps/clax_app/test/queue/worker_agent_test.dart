@@ -262,6 +262,7 @@ void main() {
     });
     expect(published['request'], {
       'title': 'Todo',
+      'contract': 'clax@1.0',
       'note': 'Made a todo app.',
       'files': {
         'index.html': {'content': page},

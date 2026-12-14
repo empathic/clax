@@ -48,8 +48,8 @@ h1 { position: sticky; top: 0; margin: 0; height: 96px; line-height: 96px; paddi
 <div class="track"></div>
 <script>
 (async () => {
-  const db = await window.claude.use("db");
-  if (!db) return;
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   const heading = document.getElementById("t");
   const km = document.getElementById("km");
   const probe = () => db.doc("probe/view").set({
@@ -129,8 +129,8 @@ body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 
 <p id="total">…</p>
 <script>
 (async () => {
-  const db = await window.claude.use("db");
-  if (!db) return;
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   const total = document.getElementById("total");
   let status = "ok";
   try {

@@ -9,7 +9,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { type Browser, type Frame, chromium, webkit } from "@playwright/test";
-import { test, expect, type Daemon, api, colorStats, last, openArtifact, publish, record, trustBrowser } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, MANIFEST, api, colorStats, last, openArtifact, publish, record, trustBrowser } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -54,6 +54,7 @@ for (const mode of ["subdomain"] as const) {
         method: "POST",
         body: JSON.stringify({
           title: `Locked ${mode}`,
+          contract: CONTRACT,
           capabilities: { db: {} },
           files: {
             "index.html": { content: page(away.url), encoding: "utf8" },
@@ -82,7 +83,7 @@ for (const mode of ["subdomain"] as const) {
       expect(away.hits()).toBe(0);
       // The bridge carries db to its own site.
       const got = await f.evaluate(async () => {
-        const db = await (window as unknown as { claude: { use(n: string): Promise<any> } }).claude.use("db");
+        const db = (window as unknown as { clax: { db: any } }).clax.db;
         await db.doc("notes/a").set({ t: "kept" });
         return (await db.doc("notes/a").get()).data().t as string;
       });
@@ -98,6 +99,7 @@ test("subdomain: a comment clip of the page's own image shows the image", async 
     method: "POST",
     body: JSON.stringify({
       title: "Clip own image",
+      contract: CONTRACT,
       files: {
         "index.html": { content: `<!doctype html><title>Pic</title><body style="margin:0;background:#fff"><img id="pic" src="dot.svg" width="120" height="120" alt="dot"></body>`, encoding: "utf8" },
         "dot.svg": { content: DOT, encoding: "utf8" },
@@ -138,6 +140,7 @@ for (const engine of [chromium, webkit]) {
           method: "POST",
           body: JSON.stringify({
             title: `Escape ${engine.name()} ${mode}`,
+            contract: CONTRACT,
             files: {
               "index.html": { content: "<!doctype html><title>Escape</title><p>escape</p>", encoding: "utf8" },
               "sw.js": { content: SW.replaceAll("AWAY", away.url), encoding: "utf8" },
@@ -212,7 +215,7 @@ for (const engine of [chromium, webkit]) {
       try {
         const { artifact } = await api(d.base, d.token, "/api/artifacts", {
           method: "POST",
-          body: JSON.stringify({ title: `Framed ${engine.name()} ${mode}`, files: { "index.html": { content: "<!doctype html><title>Framed</title><p>framed</p>", encoding: "utf8" } } }),
+          body: JSON.stringify({ title: `Framed ${engine.name()} ${mode}`, contract: CONTRACT, files: { "index.html": { content: "<!doctype html><title>Framed</title><p>framed</p>", encoding: "utf8" } } }),
         }) as { artifact: { id: string } };
         const p = await browser.newPage();
         const f = await openArtifact(p, d.base, artifact.id, 1);
@@ -285,7 +288,7 @@ async function makeLegacy(id: string): Promise<void> {
 const loadedIn = (f: Frame) => (k: string) => f.locator(`#${k}`).evaluate(i => (i as HTMLImageElement).complete ? (i as HTMLImageElement).naturalWidth > 0 : null);
 
 test("a page loads its own site's assets and not another app's", async ({ page: p }) => {
-  const mk = async (title: string) => (await publish(d.base, d.token, title, { "index.html": "<p>" })).artifact.id as string;
+  const mk = async (title: string) => (await publish(d.base, d.token, title, { "index.html": "<p>", "clax.json": MANIFEST })).artifact.id as string;
   const [a, b] = [await mk("Mine"), await mk("Theirs")];
   const mine = await uploadAsset(a, "green");
   const theirs = await uploadAsset(b, "blue");
@@ -303,12 +306,12 @@ test("a page loads its own site's assets and not another app's", async ({ page: 
     theirsOld: `${d.base}/_blob/${theirs.id}`,
   };
   const html = `<!doctype html><title>Assets</title>${Object.entries(imgs).map(([k, u]) => `<img id="${k}" src="${u}" alt="">`).join("")}`
-    + `<img id="viaHelper" alt=""><script>document.getElementById("viaHelper").src = claude.assetUrl(${JSON.stringify(mine.id)});</script>`;
+    + `<img id="viaHelper" alt=""><script>document.getElementById("viaHelper").src = clax.assetUrl(${JSON.stringify(mine.id)});</script>`;
   await publish(d.base, d.token, "Mine", { "index.html": html }, 1, a);
   const f = await openArtifact(p, d.base, a, 2);
   const loaded = loadedIn(f);
   // Its own asset, by the URL the assets API returns, by
-  // `claude.assetUrl(id)` (its site's address) and by the earlier address.
+  // `clax.assetUrl(id)` (its site's address) and by the earlier address.
   for (const k of ["mineRel", "viaHelper", "mineAbs", "mineScoped"]) await expect.poll(() => loaded(k), { message: k }).toBe(true);
   const origin = await f.evaluate(() => location.origin);
   expect(origin).toBe(siteOf(a));
@@ -324,8 +327,8 @@ test("a page loads its own site's assets and not another app's", async ({ page: 
   expect(got).toEqual(["status:200", "status:200", "status:200", "refused", "status:404", "status:404"]);
 });
 
-test("a legacy artifact's page loads its assets at the addresses it was given, and not another app's", async ({ page: p }) => {
-  const mk = async (title: string) => (await publish(d.base, d.token, title, { "index.html": "<p>" })).artifact.id as string;
+test("an artifact with legacy asset paths loads its assets at the addresses it was given, and not another app's", async ({ page: p }) => {
+  const mk = async (title: string) => (await publish(d.base, d.token, title, { "index.html": "<p>", "clax.json": MANIFEST })).artifact.id as string;
   const [a, b] = [await mk("Legacy mine"), await mk("Legacy theirs")];
   await makeLegacy(a);
   await makeLegacy(b);
@@ -344,7 +347,7 @@ test("a legacy artifact's page loads its assets at the addresses it was given, a
     theirsAbs: `${siteOf(b)}/_blob/${theirs.id}`,
   };
   const html = `<!doctype html><title>Legacy assets</title>${Object.entries(imgs).map(([k, u]) => `<img id="${k}" src="${u}" alt="">`).join("")}`
-    + `<img id="viaHelper" alt=""><script>document.getElementById("viaHelper").src = claude.assetUrl(${JSON.stringify(mine.id)});</script>`;
+    + `<img id="viaHelper" alt=""><script>document.getElementById("viaHelper").src = clax.assetUrl(${JSON.stringify(mine.id)});</script>`;
   await publish(d.base, d.token, "Legacy mine", { "index.html": html }, 1, a);
   const f = await openArtifact(p, d.base, a, 2);
   const loaded = loadedIn(f);

@@ -62,7 +62,7 @@ BASE="http://127.0.0.1:$PORT"
 for _ in $(seq 1 50); do curl -sf "$BASE/healthz" >/dev/null && break; sleep 0.1; done
 
 publish_page() { # title, capabilities JSON, page file; prints the artifact's URL
-    python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "capabilities": json.loads(sys.argv[2]), "files": {"index.html": {"content": open(sys.argv[3]).read(), "encoding": "utf8"}}}))' "$1" "$2" "$3" \
+    python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "contract": "clax@1.0", "capabilities": json.loads(sys.argv[2]), "files": {"index.html": {"content": open(sys.argv[3]).read(), "encoding": "utf8"}}}))' "$1" "$2" "$3" \
         | curl -sf -X POST "$BASE/api/artifacts" -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' --data-binary @- \
         | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])' | sed "s|^/|$BASE/|"
 }

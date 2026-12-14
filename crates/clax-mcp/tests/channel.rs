@@ -274,7 +274,7 @@ impl FakeClaude {
     fn publish(&mut self) -> String {
         let p = self.call(
             "publish",
-            json!({"html": "<!doctype html><title>Push</title><main><h2>Goals</h2></main>"}),
+            json!({"contract": "clax@1.0", "html": "<!doctype html><title>Push</title><main><h2>Goals</h2></main>"}),
         );
         p["artifact_id"].as_str().expect("artifact_id").to_string()
     }

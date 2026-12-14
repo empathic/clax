@@ -108,7 +108,8 @@
 
   const avatar = name => `<span class="av" style="background: var(${PEOPLE[name] ?? "--accent"})" title="${name}">${name.slice(0, 2).toUpperCase()}</span>`;
   const board = document.getElementById("board");
-  const db = await claude.use("db");
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   db.collection("tasks").orderBy("order").onSnapshot(snap => {
     const tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     board.replaceChildren(...COLUMNS.map(([status, label]) => {

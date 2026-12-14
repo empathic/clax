@@ -31,6 +31,7 @@ void main() {
       version: 1,
       title: _title,
       iconWord: 'leaf',
+      contract: 'clax@1.0',
       capabilities: const {'db': {}},
       files: {
         'index.html': BundleFile(

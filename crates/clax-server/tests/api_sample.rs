@@ -86,7 +86,7 @@ async fn artifact(ts: &TestServer, caps: Value) -> String {
 /// owner's sample grant (the one approving made is revoked).
 async fn ungranted(ts: &TestServer, caps: Value) -> String {
     let res = ts
-        .post_json("/api/artifacts", json!({"title": "Ask", "capabilities": caps, "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}))
+        .post_json("/api/artifacts", json!({"contract": "clax@1.0", "title": "Ask", "capabilities": caps, "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}}))
         .await;
     assert_eq!(res.status(), 201);
     let aid = res.json::<Value>().await.unwrap()["artifact"]["id"]

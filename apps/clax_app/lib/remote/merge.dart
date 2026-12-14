@@ -531,6 +531,9 @@ class Merger {
       },
       title: merged.title,
       capabilities: merged.capabilities,
+      // The combined files are the person's version's and the head's: they
+      // declare its root when their clax.json names none.
+      contract: live.artifact.contract,
       label: 'v${head.version} and v$here combined',
       note:
           'From v${head.version} by $who on $host and v$here here: '

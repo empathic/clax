@@ -1447,6 +1447,7 @@ pub fn guest_need(method: &Method, path: &str, query: Option<&str>) -> GuestNeed
         | ["settings", _]
         | ["me"]
         | ["audit"]
+        | ["inspect", _]
             if get =>
         {
             Gallery
@@ -2439,6 +2440,7 @@ mod tests {
             (Method::GET, "/settings/people", None, Gallery),
             (Method::GET, "/me", None, Gallery),
             (Method::GET, "/audit", None, Gallery),
+            (Method::GET, "/inspect/7q3k9mzx2b4t", None, Gallery),
             (
                 Method::GET,
                 "/a/7q3k9mzx2b4t",

@@ -701,6 +701,8 @@ impl BotHost for FakeBotHost {
                         let spec = &args[0];
                         let req: clax_core::publish::PublishRequest =
                             serde_json::from_value(json!({
+                                "contract": clax_core::contract::root_wire(
+                                    clax_core::contract::Served::get().latest_root()),
                                 "title": spec["title"],
                                 "description": spec["description"],
                                 "files": {"index.html": {"encoding": "utf8",

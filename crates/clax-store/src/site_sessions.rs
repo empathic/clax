@@ -477,7 +477,7 @@ mod tests {
 
     fn artifact(st: &Store) -> ArtifactId {
         let p = clax_core::publish::validate(
-            serde_json::from_value(serde_json::json!({
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
                 "title": "Doc",
                 "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
             }))

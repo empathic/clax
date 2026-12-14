@@ -2,6 +2,7 @@
 //! §9). The declaration is a full set: the store replaces the stored object
 //! with it; omitting it keeps the stored one and `{}` clears it.
 
+use crate::contract::Version;
 use crate::db::{ReadDecl, Rules};
 use crate::{CoreError, Result};
 use serde_json::Value;
@@ -10,14 +11,18 @@ fn bad(message: impl Into<String>) -> CoreError {
     CoreError::invalid("invalid_capabilities", message)
 }
 
-/// Accepts a JSON object whose every value is an object. `db.rules` must pass
+/// Accepts a JSON object whose every value is an object. `version` is a key
+/// every capability reserves: when present it is a string
+/// `<major>.<minor>` ([`Version`]), checked before the rules of each
+/// capability, and no capability uses the key for anything else (that the
+/// version is served is [`crate::contract::check`]'s). `db.rules` must pass
 /// [`Rules::from_capabilities`]; `db.read` and `db.share` must pass
 /// [`ReadDecl::check`] (the check that a list does not name its own artifact
 /// is made where the artifact's ID is known); `comments.composer_only` and
 /// `comments.customAnchors` are booleans; `user.scopes` is an array of
 /// `"profile"` and `"email"`; `room.topics` must pass
 /// [`Topics::from_capabilities`](crate::room::Topics::from_capabilities); `net.hosts` must pass
-/// [`net_hosts`]; `shell` takes no options (`{}`). Other names are stored as
+/// [`net_hosts`]; `shell` takes no options but `version`. Other names are stored as
 /// given.
 ///
 /// # Errors
@@ -32,6 +37,13 @@ pub fn validate(caps: &Value) -> Result<()> {
                 "capabilities.{name} must be an object ({{}} for defaults)"
             )));
         }
+        if let Some(v) = cfg.get("version")
+            && v.as_str().and_then(|s| s.parse::<Version>().ok()).is_none()
+        {
+            return Err(bad(format!(
+                "capabilities.{name}.version is \"<major>.<minor>\", such as \"1.0\"; {v} is not"
+            )));
+        }
     }
     Rules::from_capabilities(caps)?;
     ReadDecl::check(caps)?;
@@ -40,7 +52,7 @@ pub fn validate(caps: &Value) -> Result<()> {
     if obj
         .get("shell")
         .and_then(Value::as_object)
-        .is_some_and(|o| !o.is_empty())
+        .is_some_and(|o| o.keys().any(|k| k != "version"))
     {
         return Err(bad("capabilities.shell takes no options: declare it as {}"));
     }
@@ -204,8 +216,21 @@ fn hosts_of(caps: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
+/// The version a capability's config declares (`{"version": "1.2"}`):
+/// [`Version::FIRST`] when it declares none, or one that does not parse
+/// (a declaration is validated before it is stored, [`validate`]).
+#[must_use]
+pub fn version_of(cfg: &Value) -> Version {
+    cfg.get("version")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(Version::FIRST)
+}
+
 /// What `next` declares beyond `live`: the Clax app's `addedCapabilities`
-/// (`apps/clax_app/lib/bundle/updater.dart`).
+/// (`apps/clax_app/lib/bundle/updater.dart`). A [`GATED`] name `live`
+/// declares at another major ([`version_of`]) is added as a new name is,
+/// so it waits for approval again; a minor change adds nothing.
 #[must_use]
 pub fn added(live: &Value, next: &Value) -> Added {
     let had = hosts_of(live);
@@ -213,9 +238,14 @@ pub fn added(live: &Value, next: &Value) -> Added {
         capabilities: next
             .as_object()
             .into_iter()
-            .flat_map(|m| m.keys())
-            .filter(|k| live.get(k.as_str()).is_none())
-            .cloned()
+            .flatten()
+            .filter(|(k, cfg)| match live.get(k.as_str()) {
+                None => true,
+                Some(was) => {
+                    GATED.contains(&k.as_str()) && version_of(was).major != version_of(cfg).major
+                }
+            })
+            .map(|(k, _)| k.clone())
             .collect(),
         hosts: hosts_of(next)
             .into_iter()
@@ -237,7 +267,9 @@ pub fn pending(approved: Option<&Value>, next: &Value) -> Added {
 }
 
 /// The declaration of `next` that is in force given what `approved`
-/// covers: `next` without the pending gated names, `net.hosts` narrowed to
+/// covers: `next` without the pending gated names (one declared at a major
+/// not approved among them), each kept config as `next` declares it (its
+/// `version` included), `net.hosts` narrowed to
 /// the approved hosts, and `net` dropped when none remain. A `next` that
 /// is not an object has nothing in force (`{}`).
 #[must_use]
@@ -309,7 +341,9 @@ pub fn declaration_sha256(caps: &Value) -> String {
 mod tests {
     use super::{
         Added, added, declaration_sha256, describe, in_force, narrow, net_hosts, pending, validate,
+        version_of,
     };
+    use crate::contract::Version;
     use serde_json::json;
 
     #[test]
@@ -343,6 +377,82 @@ mod tests {
         ] {
             validate(&ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
+    }
+
+    #[test]
+    fn version_is_a_reserved_key_of_every_capability() {
+        for ok in [
+            json!({"db": {"version": "1.2"}}),
+            json!({"shell": {"version": "1.0"}}),
+            json!({"net": {"version": "2.0", "hosts": ["a.example.com"]}}),
+            json!({"widget": {"version": "0.0"}}),
+        ] {
+            validate(&ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in [
+            json!({"db": {"version": 1}}),
+            json!({"db": {"version": "1"}}),
+            json!({"db": {"version": "v1.0"}}),
+            json!({"db": {"version": "01.0"}}),
+            json!({"db": {"version": null}}),
+            json!({"widget": {"version": ["1.0"]}}),
+        ] {
+            let e = validate(&bad).unwrap_err();
+            assert!(
+                matches!(
+                    &e,
+                    crate::CoreError::Invalid {
+                        code: "invalid_capabilities",
+                        message,
+                    } if message.contains(".version")
+                ),
+                "{bad}: {e:?}"
+            );
+        }
+        assert_eq!(version_of(&json!({})), Version::FIRST);
+        assert_eq!(
+            version_of(&json!({"version": "2.3"})),
+            Version { major: 2, minor: 3 }
+        );
+    }
+
+    /// The same cases as apps/clax_app/test/bundle/updater_test.dart
+    /// 'addedCapabilities lists a gated capability whose major changes'.
+    #[test]
+    fn a_gated_capabilitys_new_major_waits_for_approval() {
+        let net = |v: &str| json!({"net": {"version": v, "hosts": ["a.com"]}});
+        assert_eq!(
+            pending(Some(&net("1.0")), &net("2.0")).capabilities,
+            vec!["net"]
+        );
+        assert_eq!(
+            pending(Some(&json!({"net": {"hosts": ["a.com"]}})), &net("2.0")).capabilities,
+            vec!["net"],
+            "no version is 1.0"
+        );
+        assert!(pending(Some(&net("1.0")), &net("1.3")).is_empty());
+        assert!(pending(Some(&net("2.0")), &net("2.0")).is_empty());
+        assert!(
+            pending(
+                Some(&json!({"db": {"version": "1.0"}})),
+                &json!({"db": {"version": "2.0"}})
+            )
+            .is_empty(),
+            "db is not gated"
+        );
+        // A pending major is out of force, as a pending name is.
+        assert_eq!(
+            in_force(
+                Some(&net("1.0")),
+                &json!({"db": {"version": "2.0"}, "net": {"version": "2.0", "hosts": ["a.com"]}})
+            ),
+            json!({"db": {"version": "2.0"}})
+        );
+        assert_eq!(
+            in_force(Some(&net("1.0")), &net("1.3")),
+            net("1.3"),
+            "the in-force declaration keeps each version as declared"
+        );
     }
 
     #[test]

@@ -1135,7 +1135,7 @@ impl TestServer {
         let res = self
             .post_json(
                 "/api/artifacts",
-                serde_json::json!({"title": title, "files": files}),
+                serde_json::json!({"contract": "clax@1.0", "title": title, "files": files}),
             )
             .await;
         assert_eq!(res.status(), 201, "{}", res.text().await.unwrap());
@@ -1205,7 +1205,7 @@ impl TestServer {
         let res = self
             .authed(self.client.post(format!("{}/api/artifacts", self.base)))
             .header("x-clax-session", session_id)
-            .json(&serde_json::json!({"title": title, "files": {"index.html": {"content": html, "encoding": "utf8"}}}))
+            .json(&serde_json::json!({"contract": "clax@1.0", "title": title, "files": {"index.html": {"content": html, "encoding": "utf8"}}}))
             .send()
             .await
             .unwrap();
@@ -2187,7 +2187,7 @@ pub fn quickstart_tree(mark: &str) -> clax_core::embedded::MemTree {
         ),
         (
             "quickstart/clax.json",
-            r#"{"capabilities":{"db":{}}}"#.to_string(),
+            r#"{"contract":"clax@1.0","capabilities":{"db":{}}}"#.to_string(),
         ),
         ("quickstart/style.css", mark.to_string()),
     ];

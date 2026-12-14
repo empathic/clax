@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SHELL_INPUT_EVENTS, SHELL_QUIET_MS, forgetGestures, pickHintAllowed, frameGesture, frameGestureStrict, noteQuietBreak, noteShellInput, noteShieldPress, noteShellKey, notePointerAt, notePointerOver, onShieldPress, raiseShieldIfOverFrame, registerShield, setForwardedKeys, shielded, watchGestures } from "./gesture";
 
 const active = (on: boolean) => Object.defineProperty(navigator, "userActivation", { value: { isActive: on }, configurable: true });
+const testClock = (globalThis as unknown as { claxTestClock: { advance(ms: number): number } }).claxTestClock;
 const nextTask = () => new Promise(r => setTimeout(r, 0));
 const key = (k: string, altKey = false) => new KeyboardEvent("keydown", { key: k, altKey });
 
@@ -256,14 +257,21 @@ describe("frame gestures", () => {
     other.remove();
     await pulled();
     expect(frameGesture()).toBe(false);
-    // A Tab press whose wait has run out, then the pull.
+    // A Tab press whose wait has run out on the shell's clock, then the pull.
+    clickShell();
+    noteShellInput(true);
+    testClock.advance(500);
+    await pulled();
+    expect(frameGesture()).toBe(false);
+    // Real time alone never ends it in a test-clock build: a focus move that
+    // a loaded machine delivers late still lands inside it.
     vi.useFakeTimers();
     clickShell();
     noteShellInput(true);
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(60_000);
     vi.useRealTimers();
     await pulled();
-    expect(frameGesture()).toBe(false);
+    expect(frameGesture()).toBe(true);
     // Another key after the Tab, then the pull.
     clickShell();
     noteShellInput(true);

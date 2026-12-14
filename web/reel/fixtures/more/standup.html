@@ -107,11 +107,11 @@
   const UP = `<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1 9.5 8.5H.5z"/></svg>`;
   const $ = id => document.getElementById(id);
 
-  const db = await claude.use("db");
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   let me = "Someone";
   try {
-    const user = await claude.use("user");
-    me = (user && (await user.name())) || me;
+    me = (await clax.user.name()) || me;
   } catch { /* no name: votes and posts are "Someone"'s */ }
 
   // Updates, in order, and the votes on them, kept as the snapshots come;
@@ -176,8 +176,8 @@
 
   // The signups chart, from Northwind's metrics API through the daemon,
   // once the owner has let the page reach it.
-  const net = await claude.use("net");
-  if (!net) return;
+  if (!(await clax.net.available)) return;
+  const net = clax.net;
   let data;
   try {
     data = await (await net.fetch("https://api.northwind.example/v1/signups/weekly")).json();

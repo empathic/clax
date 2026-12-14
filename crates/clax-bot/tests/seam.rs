@@ -738,7 +738,7 @@ async fn a_replayed_publish_behind_a_session_leaves_what_the_run_loop_leaves() {
     );
     assert_eq!(seam.drafts.as_array().unwrap().len(), 1);
     assert_eq!(seam.drafts[0]["if_version"], 1);
-    let page = seam.drafts[0]["files"][0]["content"].as_str().unwrap();
+    let page = seam.drafts[0]["files"][1]["content"].as_str().unwrap();
     assert!(page.contains("--accent: #00c;"), "the edit was published");
     assert_eq!(seam.drafts[0]["addresses"], json!(["<thread-1>"]));
     assert_eq!(seam.versions[0]["note"], "Blue heading");
@@ -805,7 +805,7 @@ return {rebased, version: v.version, files: await clax.files.list()};"#,
         .iter()
         .filter_map(|f| f["path"].as_str())
         .collect();
-    assert_eq!(paths, ["extra.css", "index.html", "notes.txt"]);
+    assert_eq!(paths, ["clax.json", "extra.css", "index.html", "notes.txt"]);
 }
 
 /// A publish with a note and no `addresses`: the version addresses the
@@ -832,7 +832,7 @@ return v.version;"#,
     assert_eq!(seam.drafts[0]["note"], "A stylesheet");
     assert_eq!(seam.drafts[0]["addresses"], json!(["<thread-1>"]));
     assert_eq!(
-        seam.drafts[0]["files"][0],
+        seam.drafts[0]["files"][1],
         json!({"path": "extra.css", "content_type": "text/css",
                "content": "h1 { color: blue; }"})
     );

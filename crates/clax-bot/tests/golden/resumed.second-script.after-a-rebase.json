@@ -363,6 +363,7 @@
         "<thread-1>"
       ],
       "files": [
+        "clax.json",
         "index.html",
         "notes.txt"
       ],
@@ -485,6 +486,11 @@
         "value": {
           "files": [
             {
+              "bytes": 51,
+              "content_type": "application/json",
+              "path": "clax.json"
+            },
+            {
               "bytes": 555,
               "content_type": "text/html",
               "path": "index.html"
@@ -505,7 +511,7 @@
       },
       "replied": [],
       "result": {
-        "content": "{\"calls\":[{\"code\":null,\"ok\":true,\"op\":\"files.read\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"},{\"code\":null,\"ok\":true,\"op\":\"files.list\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":{\"files\":[{\"bytes\":555,\"content_type\":\"text/html\",\"path\":\"index.html\"},{\"bytes\":7,\"content_type\":\"text/plain\",\"path\":\"notes.txt\"}],\"notes\":\"Theirs.\",\"version\":3}}",
+        "content": "{\"calls\":[{\"code\":null,\"ok\":true,\"op\":\"files.read\"},{\"code\":null,\"ok\":true,\"op\":\"draft.publish\"},{\"code\":null,\"ok\":true,\"op\":\"files.list\"}],\"logs\":[],\"published\":{\"version\":3},\"value\":{\"files\":[{\"bytes\":51,\"content_type\":\"application/json\",\"path\":\"clax.json\"},{\"bytes\":555,\"content_type\":\"text/html\",\"path\":\"index.html\"},{\"bytes\":7,\"content_type\":\"text/plain\",\"path\":\"notes.txt\"}],\"notes\":\"Theirs.\",\"version\":3}}",
         "tool_use_id": "tu_2",
         "type": "tool_result"
       },

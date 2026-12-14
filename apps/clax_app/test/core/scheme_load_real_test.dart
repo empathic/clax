@@ -70,7 +70,7 @@ void main() {
     final api = core.api();
     await api.registerAppSession(installId: 'load', pid: 0, cwd: core.dir.path);
     final made = await api.createArtifact(
-      PublishRequest(title: 'Load', files: _page),
+      PublishRequest(contract: appContract, title: 'Load', files: _page),
     );
     final aid = made.artifact.id;
     final origins = RealCore.origins;

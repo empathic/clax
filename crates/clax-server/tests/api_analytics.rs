@@ -475,7 +475,7 @@ async fn a_draft_takes_no_analytics() {
     let h = Hosted::new().await;
     let res =
         h.ts.authed(h.ts.client.post(format!("{}/api/drafts", h.ts.base)))
-            .json(&json!({"title": "Draft", "files": {"index.html": "<p>draft</p>"}}))
+            .json(&json!({"contract": "clax@1.0", "title": "Draft", "files": {"index.html": "<p>draft</p>"}}))
             .send()
             .await
             .unwrap();

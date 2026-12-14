@@ -210,14 +210,22 @@ impl Cases<'_> {
     }
 }
 
-/// A one-page draft for `draft.publish` from the arguments `[version]`.
+/// A one-page draft for `draft.publish` from the arguments `[version]`,
+/// with the `clax.json` every new version declares its root contract in.
 fn publish_draft(args: &[Value]) -> PublishDraft {
     PublishDraft {
-        files: vec![PublishFile {
-            path: "index.html".into(),
-            content: b"<!doctype html><title>Conformance</title><p>published</p>".to_vec(),
-            content_type: "text/html".into(),
-        }],
+        files: vec![
+            PublishFile {
+                path: "clax.json".into(),
+                content: br#"{"contract": "clax@1.0", "capabilities": {}}"#.to_vec(),
+                content_type: "application/json".into(),
+            },
+            PublishFile {
+                path: "index.html".into(),
+                content: b"<!doctype html><title>Conformance</title><p>published</p>".to_vec(),
+                content_type: "text/html".into(),
+            },
+        ],
         if_version: args
             .first()
             .and_then(Value::as_u64)

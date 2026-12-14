@@ -27,9 +27,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 <pre id="limits" class="muted"></pre>
 <script>
 (async () => {
-  const sample = await claude.use("sample");
+  const sample = clax.sample;
   const status = document.getElementById("status");
-  if (!sample) {
+  if (!(await sample.available)) {
     status.textContent = "unavailable";
     for (const id of ["ask", "stop", "tool"]) document.getElementById(id).hidden = true;
     return;

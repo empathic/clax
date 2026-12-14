@@ -32,6 +32,7 @@ void main() {
       );
       final aid = (await api.createArtifact(
         PublishRequest(
+          contract: appContract,
           title: 'Habits',
           files: {'index.html': '<p>Habits</p>'},
         ),

@@ -6,6 +6,7 @@
 // refs, without the writes, over another app's documents: each call is one
 // `db.read` call naming that app, which the shell serves on the owner's
 // consent.
+import { newId } from "../doc-id";
 import { CapabilityError, type Rpc, isCapabilityError } from "../rpc";
 
 export type WireDoc = { path: string; id: string; data: Record<string, unknown>; version: number };
@@ -90,11 +91,6 @@ function deepFreeze<T>(v: T): T {
   return v;
 }
 
-function newId(): string {
-  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  return Array.from(crypto.getRandomValues(new Uint8Array(20)), b => abc[b % abc.length]).join("");
-}
-
 export type DocumentSnapshot = Readonly<{ id: string; exists: boolean; data(): Record<string, unknown> | undefined; metadata: typeof META }>;
 
 export function snapshot(id: string, doc: WireDoc | null): DocumentSnapshot {
@@ -159,7 +155,7 @@ export function makeDb(rpc: Pick<Rpc, "call" | "on">) {
       if (error) { try { error(e); } catch (x) { reportError(x); } } else reportError(e);
     };
     if (active.size >= MAX_SUBSCRIPTIONS) {
-      queueMicrotask(() => report(new CapabilityError("resource_exhausted", `at most ${MAX_SUBSCRIPTIONS} subscriptions per view`)));
+      queueMicrotask(() => report(new CapabilityError("resource_exhausted", `at most ${MAX_SUBSCRIPTIONS} subscriptions per view`, {}, "db")));
       return () => {};
     }
     const sub = `s${++seq}`;
@@ -171,7 +167,7 @@ export function makeDb(rpc: Pick<Rpc, "call" | "on">) {
     });
     const offErr = rpc.on("db", "snapshot-error", d => {
       const x = d as { sub: string; code: string; message: string };
-      if (x.sub === sub) fail(new CapabilityError(x.code, x.message));
+      if (x.sub === sub) fail(new CapabilityError(x.code, x.message, {}, "db"));
     });
     const stop = () => {
       offSnap();
@@ -183,7 +179,7 @@ export function makeDb(rpc: Pick<Rpc, "call" | "on">) {
       if (dead) return;
       dead = true;
       stop();
-      report(isCapabilityError(e) ? e : new CapabilityError("unavailable", String(e)));
+      report(isCapabilityError(e) ? e : new CapabilityError("unavailable", String(e), {}, "db"));
     }
     try {
       if (spec.kind === "query") checkQuery({ ...spec, orders: spec.orderBy ? 1 : 0 });

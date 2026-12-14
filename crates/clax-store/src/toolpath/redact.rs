@@ -323,6 +323,9 @@ fn body_class(kind: &str, field: &str) -> Class {
         ("backfill.skip", "reason") => Text,
         ("backfill.skip", "table" | "row_id") => Safe,
         ("version.push_refused", "commit" | "person" | "session" | "reason") => Safe,
+        // A refusal's words quote what the commit declared and the page's
+        // capabilities.
+        ("version.push_refused", "message") => Text,
         // A tag's name and description are the owner's text.
         ("tag.create", "name" | "description") => Text,
         ("tag.create", "tag_id" | "colour") => Safe,

@@ -89,7 +89,7 @@ async fn running(
 fn publish_body(artifact: Option<&str>, base: u32, html: &str, done: bool) -> Value {
     let mut b = json!({"publish": {
         "artifact_id": artifact, "base": base,
-        "request": {"title": "Budget", "files": {"index.html": {"content": html, "encoding": "utf8"}}},
+        "request": {"contract": "clax@1.0", "title": "Budget", "files": {"index.html": {"content": html, "encoding": "utf8"}}},
     }});
     if done {
         b["state"] = json!("done");
@@ -264,7 +264,7 @@ async fn a_step_on_a_moved_base_records_nothing() {
 async fn a_publish_step_that_narrows_the_approval_announces_the_permissions() {
     let ts = TestServer::spawn().await;
     let (_o, token) = owner(&ts).await;
-    let (s, v) = send(authed(&ts, Method::POST, "/api/artifacts").json(&json!({
+    let (s, v) = send(authed(&ts, Method::POST, "/api/artifacts").json(&json!({"contract": "clax@1.0", 
         "title": "Weather", "capabilities": {"net": {"hosts": ["a.clax.invalid", "b.clax.invalid"]}},
         "files": {"index.html": {"content": "<p>v1"}}
     })))
@@ -288,10 +288,12 @@ async fn a_publish_step_that_narrows_the_approval_announces_the_permissions() {
 async fn a_moved_document_refuses_the_whole_step() {
     let ts = TestServer::spawn().await;
     let (_o, token) = owner(&ts).await;
-    let (s, v) = send(authed(&ts, Method::POST, "/api/artifacts").json(&json!({
-        "title": "Tracker", "capabilities": {"db": {}},
-        "files": {"index.html": {"content": "<p>v1"}}
-    })))
+    let (s, v) = send(authed(&ts, Method::POST, "/api/artifacts").json(
+        &json!({"contract": "clax@1.0",
+            "title": "Tracker", "capabilities": {"db": {}},
+            "files": {"index.html": {"content": "<p>v1"}}
+        }),
+    ))
     .await;
     assert_eq!(s, 201, "{v}");
     let aid = v["artifact"]["id"].as_str().unwrap().to_string();
@@ -999,7 +1001,7 @@ async fn a_publish_step_from_a_session_does_for_it_what_a_publish_does() {
     // An app the owner made, and a thread on it sent to no session.
     let (s, v) = send(
         authed(&ts, Method::POST, "/api/artifacts")
-            .json(&json!({"title": "Budget", "files": {"index.html": utf8("<p>one")}})),
+            .json(&json!({"contract": "clax@1.0", "title": "Budget", "files": {"index.html": utf8("<p>one")}})),
     )
     .await;
     assert_eq!(s, 201, "{v}");
@@ -1093,7 +1095,7 @@ async fn a_draft_publish_needs_a_clean_render_of_its_digest() {
         .unwrap()
         .to_string();
     let (s, v) = send(authed(&ts, Method::POST, "/api/drafts").json(&json!({
-        "of": aid, "title": "Budget",
+        "of": aid, "title": "Budget", "contract": "clax@1.0",
         "files": {"index.html": "<p>v2", "app.js": "let n = 1;"},
     })))
     .await;

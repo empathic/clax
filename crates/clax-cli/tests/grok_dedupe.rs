@@ -488,7 +488,7 @@ fn with_both_enabled_a_comment_is_announced_once_and_handed_over_once() {
     let r = grok.call(
         10,
         "publish",
-        json!({"title": "Loop", "html": "<title>Loop</title><p id=x>hi</p>"}),
+        json!({"contract": "clax@1.0", "title": "Loop", "html": "<title>Loop</title><p id=x>hi</p>"}),
     );
     assert_ne!(r["isError"], json!(true), "{r}");
     let aid = published_id(&r);

@@ -17,6 +17,16 @@ export function readMeta(script: HTMLScriptElement | null): PageMeta {
   };
 }
 
+/** The runtime contract a page's `data-contract` names: Clax's root,
+ * `clax@<major>.<minor>`, or any other value (`0.3.0`, `0.2.61`, none),
+ * which every page published before Clax's own root carries: legacy. */
+export type Contract = { family: "clax"; major: number; minor: number } | { family: "legacy" };
+
+export function parseContract(value: string): Contract {
+  const m = /^clax@(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(value);
+  return m ? { family: "clax", major: Number(m[1]), minor: Number(m[2]) } : { family: "legacy" };
+}
+
 /** The message reporting the page's fragment `hash` to the shell. */
 export function hashFor(hash: string): Extract<BridgeToShell, { type: "clax:hash" }> {
   return { type: "clax:hash", hash };

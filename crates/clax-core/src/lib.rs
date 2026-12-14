@@ -16,6 +16,7 @@ pub mod clips;
 pub mod config;
 pub mod confirm;
 pub mod content;
+pub mod contract;
 /// The daemon's discovery files and start lock: a native process's, never a
 /// Worker's.
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,6 +33,7 @@ pub mod exit;
 pub mod extension;
 pub mod feedback;
 pub mod gitctx;
+pub mod grants;
 pub mod home;
 pub mod icon;
 pub mod ids;

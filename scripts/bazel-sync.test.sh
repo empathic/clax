@@ -15,9 +15,11 @@ FAILED=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; FAILED=1; }
 # A copy of every tracked and new (not ignored) file, as in the working tree.
+# tar reads the names itself: xargs would split a long list over several
+# tars, and the copy would hold only what the first one wrote.
 fresh() {
     rm -rf "$T/r"; mkdir -p "$T/r"
-    (cd "$HERE" && git ls-files -z --cached --others --exclude-standard | xargs -0 tar -cf - 2>/dev/null) | tar -xf - -C "$T/r"
+    (cd "$HERE" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - 2>/dev/null) | tar -xf - -C "$T/r"
 }
 # edit PATTERN REPLACEMENT FILE: replaces the first match of the Python
 # regular expression PATTERN (^ and $ match at each line) in FILE, in place;

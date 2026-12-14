@@ -73,6 +73,9 @@ export interface CapEnv {
   ownPublish?: { active: number; settled?(): void };
   /** The files of the shown version, when known. */
   files?: Record<string, FileMeta>;
+  /** Shows the viewer a notice in the shell (the top bar's), for a refusal
+   * only they can act on. */
+  notice?(text: string): void;
   /** The published file of the page in the frame, from its latest matching
    * hello (null while the frame shows no greeted page); `index.html` when absent. */
   page?(): string | null;
@@ -164,9 +167,7 @@ export class CapabilityHost {
     const { env, grants } = await this.ready;
     if (this.dead) return;
     const named = m.type === "clax:use" ? m.name : m.ns;
-    this.served.device = deviceLink.call !== null;
-    this.served.site = onHost();
-    this.served.edits = env.mayEdit === true;
+    this.refreshServed(env);
     // Only a request about sample (or permissions, which lists it) waits for the daemon's answer.
     if (named === "sample" || named === "permissions") await this.checkServed(env);
     if (named === "home") this.served.home = await deviceLink.home?.();
@@ -189,6 +190,38 @@ export class CapabilityHost {
     }
   }
 
+  /** The declaration in force changed while the frame is open (an approval
+   * landed, or one was withdrawn): every later request is judged against
+   * `next`, and the frame hears `clax:available` for each capability whose
+   * answer to `clax:use` changed (granted or not, or the config it carries),
+   * so the page sees the change without a reload. Calls already in flight
+   * finish or fail on their own. */
+  redeclare(next: Declared): Promise<void> {
+    // One after another: each judges its change against the one before it.
+    const run = () => this.takeDeclaration(next);
+    return (this.declaring = this.declaring.then(run, run));
+  }
+
+  private declaring: Promise<void> = Promise.resolve();
+
+  private async takeDeclaration(next: Declared): Promise<void> {
+    const { env, grants } = await this.ready;
+    if (this.dead) return;
+    const owner = env.token !== null;
+    const answer = (name: string) => (isAvailable(name, env.declared, owner, this.served) ? JSON.stringify(declaredConfig(name, env.declared)) : null);
+    const names = [...new Set([...Object.keys(env.declared), ...Object.keys(next)].map(n => (n === "self" ? "artifact" : n)))];
+    const before = names.map(answer);
+    env.declared = next;
+    grants.redeclare(next);
+    this.refreshServed(env);
+    if (Object.hasOwn(next, "sample")) await this.checkServed(env);
+    if (this.dead) return;
+    names.forEach((name, i) => {
+      const now = answer(name);
+      if (now !== before[i]) env.post({ type: "clax:available", name, available: now !== null });
+    });
+  }
+
   /** This viewer's state of capability `name` (`comments`), or null when the page cannot use it. */
   async grantState(name: string): Promise<PermissionState | null> {
     const { grants } = await this.ready;
@@ -200,6 +233,13 @@ export class CapabilityHost {
   async revoke(name: string): Promise<void> {
     const { grants } = await this.ready;
     grants.revoke(name);
+  }
+
+  /** What the view serves now beyond the declaration, as each request reads it. */
+  private refreshServed(env: CapEnv): void {
+    this.served.device = deviceLink.call !== null;
+    this.served.site = onHost();
+    this.served.edits = env.mayEdit === true;
   }
 
   /** Asks the daemon once whether it samples for this view, only for the

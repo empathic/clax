@@ -1002,8 +1002,10 @@ async fn titles_are_withheld_in_list_and_read() {
         &w,
         "POST",
         "/api/artifacts",
-        Some(json!({"title": "Sam's plan", "description": "Sam's words",
-                    "files": {"index.html": {"content": "<p>Sam</p>", "encoding": "utf8"}}})),
+        Some(
+            json!({"contract": "clax@1.0", "title": "Sam's plan", "description": "Sam's words",
+                    "files": {"index.html": {"content": "<p>Sam</p>", "encoding": "utf8"}}}),
+        ),
     )
     .await;
     assert_eq!(status, 201, "{v}");
@@ -1155,7 +1157,7 @@ async fn list_leaves_out_unreadable_artifacts() {
         &w,
         "POST",
         "/api/artifacts",
-        Some(json!({"title": "Sam's own",
+        Some(json!({"contract": "clax@1.0", "title": "Sam's own",
                     "files": {"index.html": {"content": "<p>s</p>", "encoding": "utf8"}}})),
     )
     .await;
@@ -1386,8 +1388,7 @@ async fn a_persons_agent_writes_artifacts_from_a_session_and_never_as_a_page() {
     let aid = &w.scratch.artifact;
     sam_rights(&w, "clax:full");
     let publish = json!({"if_version": 2, "files": {"index.html": {"content": "<p>x</p>", "encoding": "utf8"}}});
-    let create =
-        json!({"title": "t", "files": {"index.html": {"content": "<p>x</p>", "encoding": "utf8"}}});
+    let create = json!({"contract": "clax@1.0", "title": "t", "files": {"index.html": {"content": "<p>x</p>", "encoding": "utf8"}}});
     let writes: Vec<(&str, String, Option<Value>)> = vec![
         ("POST", "/api/artifacts".into(), Some(create)),
         (
@@ -1499,7 +1500,7 @@ async fn mia_agent_artifact(w: &World) -> String {
                 "/api/artifacts",
                 Some(&w.mia_session),
                 Some(
-                    json!({"title": TITLE, "description": DESCRIPTION, "files": {
+                    json!({"contract": "clax@1.0", "title": TITLE, "description": DESCRIPTION, "files": {
                         "index.html": file("<p>Mia</p>"),
                         "MIAXname.js": file("/* m */"),
                         "MIAXdir/MIAXnested.css": file("/* m */"),
@@ -1655,7 +1656,12 @@ async fn a_publish_never_tells_whether_a_guessed_name_is_withheld() {
     let files: Vec<&String> = v2.files.keys().collect();
     assert_eq!(
         files,
-        ["MIAXdir/MIAXnested.css", "index.html", "miaxname.js"],
+        [
+            "MIAXdir/MIAXnested.css",
+            "clax.json",
+            "index.html",
+            "miaxname.js"
+        ],
         "{v}"
     );
     // A collision among paths the publisher sees is refused as before.

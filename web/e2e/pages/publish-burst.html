@@ -10,7 +10,8 @@
 <button id="burst" disabled>Publish 12 times</button>
 <script>
 (async () => {
-  const artifact = await claude.use("artifact");
+  const artifact = clax.artifact;
+  await artifact.available;
   document.getElementById("burst").onclick = () => {
     const page = "<!doctype html>\n<html><body><p id=\"done\">republished</p></body></html>\n";
     for (let i = 0; i < 12; i++) artifact.publish(page).catch(() => {});

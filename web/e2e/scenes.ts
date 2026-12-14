@@ -2,7 +2,7 @@
 // on one seeded scratch daemon. Tasks append scenes as they add UI.
 import type { BrowserContext, Cookie, Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { api, contentFrame, expect, postThread, publishAs, publishNext, registerSession, seenOf, setWorking } from "./fixtures";
+import { CONTRACT, api, contentFrame, expect, postThread, publishAs, publishNext, registerSession, seenOf, setWorking } from "./fixtures";
 
 export type Seeded = { base: string; token: string; aid: string; sid: string; threads: string[] };
 export type Scene = { name: string; path(s: Seeded): string; prepare?(page: Page, s: Seeded): Promise<void> };
@@ -34,7 +34,7 @@ export async function seed(base: string, token: string): Promise<Seeded> {
   const other = await registerSession(base, token, "codex", "shots-codex");
   // The checklist reaches its tenth version, so the gallery shows the rally
   // chip; the probe, published first, is pinned, so it leads the gallery.
-  const probe = (await api(base, token, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "Permissions probe", files: { "index.html": { content: "<main><h2>Probe</h2></main>", encoding: "utf8" } } }) })) as { artifact: { id: string } };
+  const probe = (await api(base, token, "/api/artifacts", { method: "POST", body: JSON.stringify({ title: "Permissions probe", contract: CONTRACT, files: { "index.html": { content: "<main><h2>Probe</h2></main>", encoding: "utf8" } } }) })) as { artifact: { id: string } };
   await api(base, token, `/api/artifacts/${probe.artifact.id}`, { method: "PATCH", body: JSON.stringify({ pinned: true }) });
   const list = await publishAs(base, token, other.id, "Onboarding checklist", { "index.html": "<main><h2>First week</h2><ul><li>Laptop</li><li>Access</li></ul></main>" });
   for (let v = 2; v <= 10; v++) {

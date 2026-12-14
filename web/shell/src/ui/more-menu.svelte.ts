@@ -16,7 +16,7 @@ export type PublishOpener = { label: string; open(): void };
 export type UsageItem = { href: string; text: string; label: string; title: string; warn: boolean; out: boolean };
 /** A hosted Clax's Terms of Service and Privacy Policy, which the more menu links. */
 export type LegalLinks = { terms_url: string; privacy_url: string };
-type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null }>;
+type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null; inspectHref?: string | null }>;
 type CloneT = Component<{ id: string }>;
 type ForkT = Component<{ shown: number; disabled: boolean; onFork(): void }>;
 type ShareT = Component<{ id: string; title: string; onComments?(on: boolean): void }>;
@@ -37,6 +37,7 @@ let permissionsOpener: PermissionsOpener | null = $state(null);
 let legalLinks: LegalLinks | null = $state(null);
 let usageItem: UsageItem | null = $state(null);
 let botOpener: PublishOpener | null = $state(null);
+let inspectOk = $state(false);
 
 /** The more menu's component once `loadMoreMenu` has loaded it, else null. */
 export const moreMenu = { get current(): More | null { return loaded; } };
@@ -98,6 +99,13 @@ export const analyticsOpen = { get current(): (() => void) | null { return analy
 /** Sets what opens the Analytics panel (the panel sets it on mount; null clears it). */
 export function setAnalyticsOpener(f: (() => void) | null): void { analyticsOpener = f; }
 
+/** Whether this browser may open a clax's Inspect page (`/inspect/<id>`,
+ * one of the gallery's pages): on a local daemon every browser may; on a
+ * hosted one a signed-in member, never a guest or a visitor with no
+ * session, whom the hosted gate sends to sign in. False until
+ * `loadMoreMenu` has asked. */
+export const inspectable = { get current(): boolean { return inspectOk; } };
+
 /** The hosted Clax's documents once `loadMoreMenu` has asked for them, else null. */
 export const legal = { get current(): LegalLinks | null { return legalLinks; } };
 
@@ -113,5 +121,6 @@ export function loadMoreMenu(): void {
   // A hosted Clax's documents, and its prompt for a person who has not
   // agreed to them. The owner's shell on a local daemon holds a token that
   // is not a hosted owner's (`cxo_`), and asks nothing.
-  void getToken().then(t => (!t || t.startsWith("cxo_") ? import("../hosted/legal").then(m => m.hostedMe()) : null)).then(me => { legalLinks = me?.legal ?? null; }, () => {});
+  // The same answer says whether this browser is a hosted member, who may open Inspect.
+  void getToken().then(t => (!t || t.startsWith("cxo_") ? import("../hosted/legal").then(m => m.hostedMe()) : null)).then(me => { legalLinks = me?.legal ?? null; inspectOk = !me || (!!me.person && !me.person.guest); }, () => {});
 }

@@ -93,6 +93,7 @@ fn open_store(pages: &Rc<MemPages>, home: &Home) -> (Store, clax_do_vfs::Registe
 fn page(title: &str, body: &str) -> PublishRequest {
     PublishRequest {
         title: Some(title.into()),
+        contract: Some("clax@1.0".into()),
         files: BTreeMap::from([(
             "index.html".to_string(),
             Some(FileInput {

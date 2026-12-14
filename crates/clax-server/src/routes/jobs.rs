@@ -731,7 +731,9 @@ fn parse_step(b: StepBody) -> Result<Step, ApiError> {
 /// `not_permitted` within it): a publish to an artifact needs
 /// `clax-artifacts` `update` there, and its document writes, made at the
 /// owner's level, an artifact the owner made, and a change of its
-/// capabilities the owner's administering it (403 `admin_only`); a reply
+/// capabilities, or between two `clax@` root contracts, the owner's
+/// administering it (403 `admin_only`; naming a legacy page's first
+/// `clax@` root is an editor's); a reply
 /// needs `clax-comments` `reply` at the job's artifact, and `resolve` too
 /// when it resolves.
 pub async fn commit(
@@ -941,12 +943,14 @@ async fn step_in_reach(
             };
             let right = (RightType::Artifacts, "update");
             clax_http::hosted::require_right(s, h, right, &aid).await?;
-            // A change of its capabilities is its maker's, as a publish's.
-            if p.request.capabilities.is_some() {
+            // A change of its capabilities or root contract is its maker's,
+            // as a publish's.
+            if p.request.capabilities.is_some() || p.request.contract.is_some() {
                 let caller = d.caller(s).await?;
                 let id = ArtifactId::parse(&aid)?;
                 let caps = p.request.capabilities.clone();
-                super::artifacts::admin_change(s, &caller, &id, None, caps).await?;
+                let root = p.request.contract;
+                super::artifacts::admin_change(s, &caller, &id, None, caps, root).await?;
             }
             let hosted = s.hosted.is_some();
             let owners = s
@@ -1145,7 +1149,7 @@ mod tests {
     }
 
     fn publish(html: &str) -> clax_core::publish::ValidatedPublish {
-        let req: PublishRequest = serde_json::from_value(json!({
+        let req: PublishRequest = serde_json::from_value(json!({"contract": "clax@1.0",
             "title": "Budget",
             "capabilities": {"db": {}},
             "files": {"index.html": {"content": html}},

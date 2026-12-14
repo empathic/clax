@@ -20,9 +20,9 @@
 <img id="shown" alt="">
 <script>
 (async () => {
-  const assets = await claude.use("assets");
+  const assets = clax.assets;
   const status = document.getElementById("status");
-  if (!assets) { status.textContent = "read-only"; document.getElementById("upload").disabled = true; return; }
+  if (!(await assets.available)) { status.textContent = "read-only"; document.getElementById("upload").disabled = true; return; }
   status.textContent = "ready";
   let last = null;
   document.getElementById("upload").onclick = async () => {

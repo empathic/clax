@@ -5,7 +5,7 @@
 import type { Frame, Page } from "@playwright/test";
 import { hostChannel } from "./app-host";
 import { SHELL, content, startEmbedDaemon } from "./app-scheme";
-import { test as base, expect, type Daemon, frameAt, publishWith } from "./fixtures";
+import { test as base, expect, type Daemon, CONTRACT, frameAt, publishWith } from "./fixtures";
 
 const test = base.extend<object, { embed: Daemon }>({
   // oxlint-disable-next-line no-empty-pattern
@@ -34,8 +34,8 @@ const NOTES = `<!doctype html><html><head><title>Notes</title></head><body><p id
 <script>(async () => {
   const out = document.getElementById("out");
   try {
-    const db = await claude.use("db");
-    if (!db) { out.textContent = "no db"; return; }
+    const db = clax.db;
+    if (!(await db.available)) { out.textContent = "no db"; return; }
     const n1 = db.doc("notes/n1");
     await n1.set({ text: "hello" });
     const one = (await n1.get()).data();
@@ -50,7 +50,7 @@ const NOTES = `<!doctype html><html><head><title>Notes</title></head><body><p id
 })();</script></body></html>`;
 
 test("a page in the app writes its documents through its shell and reads them back from its site", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Site notes", NOTES, { db: {} });
+  const { artifact } = await publishWith(d.base, d.token, "Site notes", NOTES, { db: {} }, CONTRACT);
   const id = artifact.id;
   const h = await hostChannel(page, { relay: d });
   await page.goto(`${SHELL}/a/${id}?app=1`);

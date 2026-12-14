@@ -1,5 +1,5 @@
-// A stand-in for the Clax app's `home` capability (`await
-// claude.use("home")`), with sample apps and makes, so a home app's tests and
+// A stand-in for the Clax app's `home` capability (`clax.home`, once
+// `await clax.home.available`), with sample apps and makes, so a home app's tests and
 // the agent's inspector can run it outside the home screen, where the real
 // capability is unavailable.
 //

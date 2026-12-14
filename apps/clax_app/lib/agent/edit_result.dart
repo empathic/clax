@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../clax/models.dart' show isRootContract;
 import 'request.dart';
 
 /// A whole-file write: create or replace [path].
@@ -54,6 +55,7 @@ class EditResult {
     this.removed = const [],
     this.db = const [],
     this.capabilities,
+    this.contract,
     this.resolve = false,
   });
 
@@ -77,6 +79,11 @@ class EditResult {
 
   /// The full capability declaration; null keeps the current one.
   final Map<String, Object?>? capabilities;
+
+  /// The root contract the app declares (`clax@1.0`); null keeps the
+  /// app's, and a new app, or one whose version declares none, declares
+  /// `appContract` (`lib/clax/models.dart`).
+  final String? contract;
 
   /// The comments asked for a change, it is fully made and the reply
   /// asks nothing.
@@ -144,6 +151,14 @@ class EditResult {
         null => null,
         final s => _parseObject(s, 'capabilities_json'),
       },
+      // Absent in a result from before the field: kept as the app's.
+      contract: switch (j['contract']) {
+        null => null,
+        final String c when isRootContract(c) => c,
+        _ => throw const ResultInvalid(
+          'contract must be "clax@<major>.<minor>" or null',
+        ),
+      },
       resolve: switch (j['resolve']) {
         final bool b => b,
         _ => throw const ResultInvalid('resolve must be a boolean'),
@@ -173,6 +188,7 @@ class EditResult {
         },
     ],
     'capabilities_json': capabilities == null ? null : jsonEncode(capabilities),
+    'contract': contract,
     'resolve': resolve,
   };
 }

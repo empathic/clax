@@ -37,6 +37,8 @@ class BundleFailure implements Exception {
       'not_a_bundle' => 'This file is not a Clax app.',
       'not_a_link' => 'That link isn’t a Clax app.',
       'not_shareable' => 'This app reads other apps, which shared apps cannot.',
+      'contract_required' =>
+        'Made by an older Clax: ask whoever sent it for a new copy.',
       _ => 'This file is damaged or was changed after it was signed.',
     },
     details: [e.message],
@@ -265,6 +267,12 @@ class Installer {
       );
     }
     final m = opened.manifest;
+    final String contract;
+    try {
+      contract = declaredContract(m);
+    } on BundleError catch (e) {
+      throw BundleFailure.fromError(e);
+    }
     final b = opened.bundle;
     final who = opened.who;
     final files = PublishedFiles.of(b);
@@ -277,13 +285,15 @@ class Installer {
           title: m.title,
           icon: m.icon.word,
           capabilities: m.capabilities,
+          contract: contract,
           label: 'v${m.version} from $who',
           note: files.noted('Installed v${m.version} of ${m.title} from $who'),
           entries: files.entries,
         ),
       );
     } on ClaxApiError catch (e) {
-      if (e.code == 'invalid_capabilities') {
+      if (e.code == 'invalid_capabilities' ||
+          e.code == 'contract_unsupported') {
         throw BundleFailure(
           'invalid_capabilities',
           'This app needs a newer Clax.',

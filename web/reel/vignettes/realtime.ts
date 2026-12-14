@@ -108,7 +108,7 @@ export default {
   async setup(stage: Stage): Promise<Cast> {
     const { d, origin } = await stage.hostedDaemon();
     const html = readFileSync(new URL("../seed/checklist.html", import.meta.url), "utf8");
-    const { artifact } = await publishWith(d.base, d.token, "Launch checklist", html, { db: {} });
+    const { artifact } = await publishWith(d.base, d.token, "Launch checklist", html, { db: {} }, "clax@1.0");
     const aid = artifact.id;
 
     // Alex sets the daemon up, seeds the list and invites Mia and Sam, in a
@@ -117,7 +117,7 @@ export default {
     const owner = await ownerOf(stage.browser, origin, "Alex");
     const seed = await openAt(owner, origin, aid, 1);
     await seed.evaluate(async items => {
-      const db = await (window as unknown as { claude: { use(n: string): Promise<{ doc(p: string): { set(v: unknown): Promise<unknown> } }> } }).claude.use("db");
+      const db = (window as unknown as { clax: { db: { doc(p: string): { set(v: unknown): Promise<unknown> } } } }).clax.db;
       for (const [order, item] of items.entries()) await db.doc(`items/${item.id}`).set({ title: item.title, owner: item.owner, order, done: false });
     }, ITEMS);
     await owner.goto(`${origin}/`);

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:clax_app/bundle/lineage_store.dart';
+import 'package:clax_app/clax/models.dart' show appContract;
 import 'package:clax_app/platform/settings_store.dart';
 import 'package:clax_app/ui/app_inspector.dart';
 import 'package:clax_app/ui/bundle_sheets.dart';
@@ -71,7 +72,11 @@ void main() {
   testWidgets('long press, Share app: the export sheet, then the share '
       'sheet gets the file', (tester) async {
     await tester.runAsync(me.ready);
-    me.api.seedArtifact('Plant log', {'index.html': '<p>hi</p>'});
+    me.api.seedArtifact(
+        'Plant log',
+        {'index.html': '<p>hi</p>'},
+        contract: appContract,
+      );
     await pumpLauncher(tester, flows(), shows: _tile('Plant log'));
     await tester.longPress(_tile('Plant log'));
     await tester.pumpAndSettle();
@@ -84,7 +89,11 @@ void main() {
   });
 
   testWidgets('on the Mac the menu says Export…', (tester) async {
-    me.api.seedArtifact('Plant log', {'index.html': '<p>hi</p>'});
+    me.api.seedArtifact(
+        'Plant log',
+        {'index.html': '<p>hi</p>'},
+        contract: appContract,
+      );
     await pumpLauncher(
       tester,
       flows(toFile: true),
@@ -99,7 +108,11 @@ void main() {
   testWidgets('without bundles there is no Share app or Import app…', (
     tester,
   ) async {
-    me.api.seedArtifact('Plant log', {'index.html': '<p>hi</p>'});
+    me.api.seedArtifact(
+        'Plant log',
+        {'index.html': '<p>hi</p>'},
+        contract: appContract,
+      );
     await pumpLauncher(tester, null, shows: _tile('Plant log'));
     expect(find.byKey(const ValueKey('launcher-more')), findsNothing);
     await tester.longPress(_tile('Plant log'));
@@ -153,7 +166,11 @@ void main() {
 
     testWidgets('Share app, and "Shared as v1" once shared', (tester) async {
       await tester.runAsync(me.ready);
-      final aid = me.api.seedArtifact('Plant log', {'index.html': '<p>hi</p>'});
+      final aid = me.api.seedArtifact(
+        'Plant log',
+        {'index.html': '<p>hi</p>'},
+        contract: appContract,
+      );
       await pumpInspector(
         tester,
         aid,

@@ -1458,6 +1458,167 @@ async fn a_runs_clax_json_that_changes_the_declaration_is_its_makers() {
         ),
         "planned"
     );
+    let in_force = r#"{"contract": "clax@1.0", "capabilities": {}}"#;
+    assert_eq!(
+        code(host.plan_publish(&cx, draft(in_force)).await),
+        "planned"
+    );
+    // Another clax@ root is the owner's.
+    let Err(e) = host
+        .plan_publish(
+            &cx,
+            draft(r#"{"contract": "clax@2.0", "capabilities": {}}"#),
+        )
+        .await
+    else {
+        panic!("refused");
+    };
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        ("admin_only", clax_server::bot::ADMIN_ONLY)
+    );
+    // Under a page that stores the legacy root, the same file names its
+    // first clax@ root: Vic's to publish.
+    ts.store
+        .make_legacy_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), 1);
+    assert_eq!(
+        code(host.plan_publish(&cx, draft(in_force)).await),
+        "planned"
+    );
+    // With a capability the page does not declare, the owner's: the
+    // refusal says to name clax@1.0 with the capabilities in force.
+    let Err(e) = host
+        .plan_publish(
+            &cx,
+            draft(r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#),
+        )
+        .await
+    else {
+        panic!("refused");
+    };
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        ("admin_only", clax_server::bot::ADMIN_ONLY_LEGACY)
+    );
+    assert!(
+        e.message.contains("\"contract\": \"clax@1.0\""),
+        "{}",
+        e.message
+    );
+}
+
+/// A page published before manifests keeps its capabilities in the
+/// artifact alone; a run's draft of it holds a `clax.json` declaring them
+/// with no root contract, so an editor's run that adds `clax@1.0` to it
+/// moves the page with the capabilities it has.
+#[tokio::test]
+async fn an_editors_run_names_clax_root_on_a_page_whose_capabilities_no_file_holds() {
+    use clax_store::flags::Flag;
+    let fake = FakeMessages::start(vec![]).await;
+    let ts = daemon(&fake).await;
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let aid = id_of(
+        &ts.publish(
+            "Board",
+            &[
+                ("index.html", "<p>hi</p>"),
+                (
+                    "clax.json",
+                    r#"{"contract": "clax@1.0", "capabilities": {"db": {}}}"#,
+                ),
+            ],
+        )
+        .await["artifact"],
+    );
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    // Version 1 as one published before manifests: no clax.json, the
+    // capabilities in the artifact's row.
+    ts.store.make_legacy_for_test(&id, 1);
+    let stored = || ts.store.get_artifact(&id).unwrap().unwrap();
+    assert_eq!(stored().capabilities, json!({"db": {}}));
+    assert!(
+        !ts.store
+            .get_version(&id, 1)
+            .unwrap()
+            .unwrap()
+            .files
+            .contains_key("clax.json")
+    );
+    let tid = id_of(&ts.thread(&aid, 1, "Say hello.").await);
+    let vic = ts.person("Vic").await;
+    let st = ts.store.clone();
+    let v = vic.public_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let edits = clax_core::rights::Rights::parse(&json!([
+            {"type": "clax-artifacts", "actions": ["read", "update"], "locations": ["*"]},
+            {"type": "clax-comments", "actions": ["read", "write", "reply", "send"], "locations": ["*"]},
+        ]))
+        .unwrap();
+        st.set_person_rights(&AuditCtx::DAEMON, &v, Some(edits))
+            .unwrap();
+        st.set_flags(&AuditCtx::DAEMON, &v, &[(Flag::Claxbot, true)])
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    // The run reads the clax.json its draft holds, names no contract in
+    // it, and adds clax@1.0, the capabilities as it found them.
+    let code = "const m = JSON.parse(await clax.files.read('clax.json'));
+         if (m.contract !== undefined) throw new Error('seeded with a contract');
+         await clax.files.write('clax.json', JSON.stringify({contract: 'clax@1.0', capabilities: m.capabilities}));
+         await clax.files.replace('index.html', 'hi', 'hello');
+         const p = await clax.draft.publish({note: 'Says hello'});
+         return p.version;";
+    let fake = FakeMessages::start(vec![
+        Turn::script("tu_1", "Say hello under clax@1.0", code),
+        Turn::finish("Said hello."),
+    ])
+    .await;
+    ts.store
+        .set_bot_settings(&AuditCtx::DAEMON, &on_fake(&fake.base))
+        .unwrap();
+    let res = ts
+        .client
+        .put(format!("{}/api/admin/provider/key", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .json(&json!({"key": KEY}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let res = ts
+        .client
+        .post(format!("{}/api/bot/runs", ts.base))
+        .header("cookie", format!("clax_viewer={}", vic.cookie))
+        .json(&json!({"thread_ids": [tid], "artifact_id": aid}))
+        .send()
+        .await
+        .unwrap();
+    let (s, v) = clax_testkit::remotes::json_of(res).await;
+    assert_eq!(s, 201, "{v}");
+    let rid = v["run"]["id"].as_str().unwrap().to_string();
+    let all = events(&ts, &rid, None).await;
+    let end = &all.last().unwrap().2;
+    assert_eq!(end["run"]["status"], "finished", "{end}");
+    // Version 2 is Vic's, under clax@1.0, with db as it was.
+    let a = stored();
+    assert_eq!(a.current_version, 2);
+    assert_eq!(a.contract_version, "clax@1.0");
+    assert_eq!(a.capabilities, json!({"db": {}}));
+    let (bytes, _) = ts
+        .store
+        .read_file_async(&id, 2, "clax.json")
+        .await
+        .unwrap()
+        .unwrap();
+    let m = clax_core::manifest::parse(&bytes).unwrap();
+    assert_eq!(
+        (
+            m.contract.map(clax_core::contract::root_wire),
+            m.capabilities
+        ),
+        (Some("clax@1.0".to_string()), json!({"db": {}}))
+    );
 }
 
 /// A run's event stream opened by an owner browser session ends when

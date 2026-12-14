@@ -46,7 +46,8 @@
 </main>
 <script>
 (async () => {
-  const db = await claude.use("db");
+  if (!(await clax.db.available)) return;
+  const db = clax.db;
   const list = document.getElementById("list");
   const summary = document.getElementById("summary");
   // One row per item, in order; a tick writes the item's `done`.

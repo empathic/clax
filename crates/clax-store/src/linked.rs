@@ -1742,7 +1742,7 @@ mod tests {
             },
         )
         .unwrap();
-        let req = serde_json::json!({"title": "Linked",
+        let req = serde_json::json!({"contract": "clax@1.0", "title": "Linked",
             "files": {"index.html": {"content": "<p>one</p>", "encoding": "utf8"}}});
         let p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
         let a = st.create_artifact(&AuditCtx::DAEMON, p, None).unwrap();

@@ -385,7 +385,10 @@ async fn serves_the_tools_and_registers_the_harness_session() {
     );
 
     let published = ok(&shim
-        .call("publish", json!({"html": "<h1>hi</h1>", "title": "Hello"}))
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<h1>hi</h1>", "title": "Hello"}),
+        )
         .await);
     assert_eq!(published["version"], 1);
     let page = ok(&shim
@@ -473,7 +476,7 @@ async fn a_restarted_daemon_is_found_again_with_the_same_session() {
     let published = ok(&shim
         .call(
             "publish",
-            json!({"html": "<title>again</title><p>again</p>"}),
+            json!({"contract": "clax@1.0", "html": "<title>again</title><p>again</p>"}),
         )
         .await);
     let after = ok(&shim.call("status", json!({})).await);
@@ -565,7 +568,10 @@ async fn a_session_ended_under_the_shim_is_replaced_on_the_next_publish() {
     assert!(shim.live_sessions().await.is_empty());
 
     let published = ok(&shim
-        .call("publish", json!({"html": "<p>after", "title": "After"}))
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<p>after", "title": "After"}),
+        )
         .await);
     let live = shim.live_sessions().await;
     assert_eq!(live.len(), 1, "{live:?}");
@@ -617,7 +623,7 @@ async fn piggyback_and_wait_through_the_shim() {
     let p = ok(&shim
         .call(
             "publish",
-            json!({"html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
+            json!({"contract": "clax@1.0", "html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
         )
         .await);
     let aid = p["artifact_id"].as_str().unwrap().to_string();
@@ -722,7 +728,10 @@ async fn a_grok_status_gives_the_monitor_command_shell_quoted() {
 async fn shim_records_registration_git_and_reports_calls_before_exit() {
     let shim = Shim::start(None).await;
     ok(&shim
-        .call("publish", json!({"html": "<title>Shim</title><p>x"}))
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": "<title>Shim</title><p>x"}),
+        )
         .await);
     let dir = shim.finish_keeping_dir().await;
     let home = Home::at(dir.path().join("ax"));
@@ -850,7 +859,7 @@ async fn a_subagent_acts_in_the_root_session_and_is_handed_nothing() {
         .call_with_meta(
             from_conversation("r1", "r1"),
             "publish",
-            json!({"html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
+            json!({"contract": "clax@1.0", "html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
         )
         .await);
     let aid = p["artifact_id"].as_str().unwrap();
@@ -1010,7 +1019,7 @@ async fn an_unbounded_wait_returns_the_comment() {
         .call_with_meta(
             from_conversation("r1", "r1"),
             "publish",
-            json!({"html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
+            json!({"contract": "clax@1.0", "html": "<main><h2>Goals</h2></main>", "title": "Loop"}),
         )
         .await);
     let sid = session_of(&shim, "r1").await;
