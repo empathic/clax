@@ -400,17 +400,20 @@ async fn connect(
     }
     if let Some(p) = pending_of(s, &r).await? {
         drive(s.clone(), r.id.clone(), p.clone());
-        return Ok(Json(connect_view(&r, &p)).into_response());
+        // A sign-in already waiting: whether it sends the person back is
+        // not known here, so the answer says it does not.
+        return Ok(Json(connect_view(&r, &p, false)).into_response());
     }
-    let (remote, _) = start_add(s, r.origin.clone(), None, None, None, back.as_deref()).await?;
+    let (remote, kept) = start_add(s, r.origin.clone(), None, None, None, back.as_deref()).await?;
     let (id, rid) = (r.id.clone(), remote.id.clone());
+    let remote_id = remote.id.clone();
     let r = s
         .store_call(move |st| st.answer_remote_request(&ctx, &id, Answer::Connecting(rid)))
         .await?;
     // The store keeps a waiting sign-in another daemon recorded first.
     let p = pending_of(s, &r).await?.unwrap_or(remote);
     drive(s.clone(), r.id.clone(), p.clone());
-    Ok(Json(connect_view(&r, &p)).into_response())
+    Ok(Json(connect_view(&r, &p, kept && p.id == remote_id)).into_response())
 }
 
 /// The pending remote whose sign-in request `r`'s Connect started, while
@@ -457,8 +460,8 @@ pub fn resume(s: &AppState) {
     });
 }
 
-fn connect_view(r: &Request, remote: &Remote) -> Value {
-    let mut v = sign_in_view(remote, false);
+fn connect_view(r: &Request, remote: &Remote, return_to_kept: bool) -> Value {
+    let mut v = sign_in_view(remote, return_to_kept);
     v["request"] = json!(r);
     v
 }
