@@ -16,11 +16,11 @@
 //! person and its agent under that name. A version the owner published by
 //! hand (the CLI or the browser) goes under a session of the remote's
 //! by-hand harness (`crate::routes::sessions::BY_HAND_HARNESS`), which the
-//! remote records as the person's own publish, by no agent. A version
-//! whose `clax.json` names no root contract (published before root
-//! contracts) is never sent, as the remote makes no version without one:
-//! a public copy starts at the page's first rooted version, and a page
-//! with none is refused `contract_required` ([`require_rooted`]). The first push
+//! remote records as the person's own publish, by no agent. Each version
+//! goes under its own declaration: the `clax.json` among its files, and,
+//! for one that names no root contract (published before root contracts),
+//! the legacy root by name, with the capabilities it was published under
+//! when it has no `clax.json` at all. The first push
 //! creates the public artifact; the link remembers it, the last local
 //! version pushed and the public version that push made. When the public
 //! copy has moved since (someone published there), a push is refused
@@ -1072,101 +1072,42 @@ struct Outgoing {
     note: Option<String>,
     /// Each path's bytes and content type; `None`: the version dropped it.
     files: BTreeMap<String, Option<(Vec<u8>, String)>>,
+    /// The publish arguments that declare it, when its files do not
+    /// ([`declared`]).
+    declared: Option<Value>,
     /// The local agent that published it: its harness and name.
     agent: (String, String),
 }
 
-/// Whether version `v` of `aid` is served under a root contract: its
-/// `clax.json` names one ([`clax_core::manifest::root_of`]). A version
-/// that names none, published before root contracts (or restored from
-/// one), stays here: a public Clax makes no version without a root, so a
-/// public copy holds a page's rooted versions alone, from its first.
-fn rooted(
+/// What a push declares for version `v` of `aid` beside its files, as
+/// publish arguments: nothing for one whose `clax.json` names its root,
+/// and for one that names none (published before root contracts, or
+/// restored from such a one) the legacy root, which it is served under
+/// here, with the capabilities it was published under when it has no
+/// `clax.json` to carry them. So the public copy serves each version as
+/// this daemon does, whatever it would work out for itself.
+fn declared(
     st: &clax_store::Store,
     aid: &ArtifactId,
     v: &clax_core::model::Version,
-) -> clax_core::Result<bool> {
+) -> clax_core::Result<Option<Value>> {
     let path = clax_core::manifest::MANIFEST_PATH;
+    let legacy = clax_core::contract::LEGACY_ROOT;
     if !v.files.contains_key(path) {
-        return Ok(false);
+        let capabilities = st.version_capabilities(aid.as_str(), v.n)?;
+        return Ok(Some(
+            json!({"contract": legacy, "capabilities": capabilities}),
+        ));
     }
-    Ok(st
+    let named = st
         .read_file(aid, v.n, path)?
-        .is_some_and(|(bytes, _)| clax_core::manifest::root_of(&bytes).is_some()))
+        .is_some_and(|(bytes, _)| clax_core::manifest::root_of(&bytes).is_some());
+    Ok((!named).then(|| json!({"contract": legacy})))
 }
 
-/// 400 `contract_required` for a push with no version a public Clax would
-/// take ([`rooted`]), `what` saying which: it says how to make one.
-fn unrooted(what: &str) -> ApiError {
-    ApiError::bad_request(
-        "contract_required",
-        format!(
-            "{what}, and a public copy starts at a page's first version that declares one: publish it with \"contract\": \"{}\" in clax.json, or pass contract, then publish it publicly",
-            clax_core::contract::root_wire(clax_core::contract::Version::FIRST)
-        ),
-    )
-}
-
-/// Refuses, before anything is asked or sent, a push of `aid` in `mode`
-/// (of its versions up to `upto`, all of them when `None`) that would
-/// send no version: in [`Mode::App`] when its chosen version is not
-/// [`rooted`], else when none of them is. A version it does not have is
-/// the push's to refuse.
-///
-/// # Errors
-/// 400 `contract_required`, saying how to declare a root; 404 for no such
-/// artifact; the store's.
-pub async fn require_rooted(
-    s: &AppState,
-    aid: &ArtifactId,
-    mode: Mode,
-    upto: Option<u32>,
-) -> Result<(), ApiError> {
-    let id = aid.clone();
-    let found = s
-        .store_call(move |st| {
-            let a = st
-                .get_artifact(&id)?
-                .ok_or(clax_core::CoreError::NotFound)?;
-            let (from, to) = match mode {
-                Mode::App { version } if version == 0 || version > a.current_version => {
-                    return Ok(true);
-                }
-                Mode::App { version } => (version, version),
-                _ => (
-                    1,
-                    upto.map_or(a.current_version, |u| u.min(a.current_version)),
-                ),
-            };
-            for v in st
-                .list_versions(&id)?
-                .iter()
-                .filter(|v| v.n >= from && v.n <= to)
-            {
-                if rooted(st, &id, v)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
-        .await?;
-    if found {
-        return Ok(());
-    }
-    match mode {
-        Mode::App { version } => Err(unrooted(&format!(
-            "version {version} of this app declares no root contract"
-        ))),
-        _ => Err(unrooted("no version of this page declares a root contract")),
-    }
-}
-
-/// Local versions `from..=to` of `aid` as a push sends them: the
-/// [`rooted`] ones alone, each naming the paths the one sent before it
-/// (for the first, version `from - 1`, when there is one) had and it
-/// dropped (as `None`, which removes them there). A legacy version is
-/// skipped and never sent, so a public copy made from version 1 starts at
-/// the first rooted one, with nothing to drop.
+/// Local versions `from..=to` of `aid` as a push sends them, each naming
+/// the paths the version before it (`from - 1`, when there is one) had
+/// and it dropped (as `None`, which removes them there).
 fn outgoing(
     st: &clax_store::Store,
     aid: &ArtifactId,
@@ -1180,9 +1121,6 @@ fn outgoing(
         .map(|v| v.files.keys().cloned().collect());
     let mut out = Vec::new();
     for v in versions.iter().filter(|v| v.n >= from && v.n <= to) {
-        if !rooted(st, aid, v)? {
-            continue;
-        }
         let mut files = BTreeMap::new();
         for path in v.files.keys() {
             let (bytes, meta) = st
@@ -1214,6 +1152,7 @@ fn outgoing(
             label: v.label.clone(),
             note: v.note.clone(),
             files,
+            declared: declared(st, aid, v)?,
             agent,
         });
     }
@@ -1625,7 +1564,7 @@ impl Run<'_> {
     ///
     /// # Errors
     /// 409 `remote_moved`; the remote's ([`RemoteFail`]), a refusal of the
-    /// version naming it (`version`: its number here).
+    /// version in the person's words ([`version_refused`]).
     async fn send(
         &mut self,
         v: &Outgoing,
@@ -1639,6 +1578,9 @@ impl Run<'_> {
             "label": v.label,
             "note": v.note,
         });
+        for (k, arg) in v.declared.iter().filter_map(Value::as_object).flatten() {
+            body[k] = arg.clone();
+        }
         let res = match &self.target {
             None => {
                 for k in ["description", "icon"] {
@@ -1812,8 +1754,6 @@ async fn push_once(
             ),
         ));
     };
-    // A page with no version a public Clax would take sends nothing.
-    require_rooted(s, aid, mode, upto).await?;
     let end = upto.map_or(artifact.current_version, |u| {
         u.min(artifact.current_version)
     });
@@ -1891,8 +1831,7 @@ async fn push_once(
     } else {
         Vec::new()
     };
-    // Nothing to send (nothing new, or only legacy versions, which are
-    // never sent): still refused when the public copy moved.
+    // Nothing to send: still refused when the public copy moved.
     if let (Mode::Update, Some(l), true) = (mode, &link, versions.is_empty()) {
         let v = run
             .c
@@ -2127,34 +2066,72 @@ pub async fn revoke(remote: &Remote, token: Secret) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Whether refusal `f` of a version says the remote runs a Clax from
+/// before what the version declares: it does not know `contract` (a field
+/// of `clax.json`, or a publish argument), or does not serve the root or
+/// a capability version named.
+fn too_old_for_version(f: &RemoteFail) -> bool {
+    let unknown_field = matches!(f.code.as_str(), "invalid_manifest" | "invalid_json")
+        && f.message.contains("contract")
+        && (f.message.contains("is not a field") || f.message.contains("unknown field"));
+    f.status == Some(400) && (unknown_field || f.code == "contract_unsupported")
+}
+
 /// A remote's failure to take local version `n` of a page (an app when
-/// `app`), as this daemon answers it: [`RemoteFail`]'s answer, a refusal
-/// (502 `remote_refused`) naming the version, with the remote's reason
-/// before its code and the version's number as `version`.
+/// `app`), as this daemon answers it, in words for the person publishing:
+/// what happened and what they can do, then what the remote said, with its
+/// code. [`RemoteFail`]'s answer for a remote not reached or signed out;
+/// 502 `remote_too_old` for one that runs a Clax from before what the
+/// version declares ([`too_old_for_version`]); else 502 `remote_refused`.
+/// A refusal carries the version's number (`version`) and the remote's
+/// own words (`remote_message`) beside `remote_code`.
 fn version_refused(f: RemoteFail, n: u32, app: bool) -> ApiError {
-    let said = (f.status.is_some() && !f.token_refused()).then(|| {
-        format!(
-            "{} refused version {n} of this {}: {} ({})",
-            f.origin,
-            if app { "app" } else { "page" },
-            f.message,
-            f.code
-        )
-    });
-    let mut e = ApiError::from(f);
-    if let Some(said) = said {
-        e.message = said;
-        e.extra.insert("version".into(), json!(n));
+    if f.status.is_none() || f.token_refused() {
+        return f.into();
     }
+    let host = default_name(&f.origin);
+    let what = if app { "app" } else { "page" };
+    let said = format!("{host} said: {} ({})", f.message, f.code);
+    let (message, old) = if too_old_for_version(&f) {
+        (
+            format!(
+                "{host} runs an older Clax and needs an update before it can take this {what}. Nothing is wrong with the {what}: publish it again once {host} is updated. {said}"
+            ),
+            true,
+        )
+    } else {
+        let why = match (f.status, f.code.as_str()) {
+            (Some(s), _) if s >= 500 => {
+                format!("{host} had a problem taking version {n} of this {what}. Try again.")
+            }
+            (Some(413), _) | (_, "file_too_large" | "body_too_large") => format!(
+                "Version {n} of this {what} is larger than {host} takes, so it was not published there."
+            ),
+            (Some(403), _) => format!(
+                "You may not publish version {n} of this {what} on {host} as it is: it changes what only the public copy's maker changes, or your account there may not publish."
+            ),
+            _ => format!("{host} did not accept version {n} of this {what}."),
+        };
+        (format!("{why} {said}"), false)
+    };
+    let remote_message = f.message.clone();
+    let mut e = ApiError::from(f);
+    if old {
+        e.code = "remote_too_old";
+    }
+    e.message = message;
+    e.extra.insert("version".into(), json!(n));
+    e.extra
+        .insert("remote_message".into(), json!(remote_message));
     e
 }
 
 /// The metadata a push sends: the artifact's, its text fit to the checks
 /// the public daemon makes (`clax_core::publish::fit_meta_text`), so that
 /// metadata stored before those checks does not refuse the push.
-/// The declaration is not among it: each version sent carries its own in
-/// its `clax.json` ([`rooted`]), which the public daemon reads, and the
-/// artifact's current one is not what an earlier version declared.
+/// The declaration is not among it: each version sent carries its own,
+/// in its `clax.json` or beside it ([`declared`]), and the artifact's
+/// current one is not what an earlier version declared.
 fn outgoing_meta(artifact: &clax_core::model::Artifact) -> Value {
     use clax_core::publish::{
         MAX_DESCRIPTION_CHARS, MAX_ICON_CHARS, MAX_TITLE_CHARS, fit_meta_text,
@@ -2212,27 +2189,97 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_version_is_named_and_an_unreached_remote_is_not() {
-        let fail = |status| RemoteFail {
+    fn a_refused_version_is_worded_for_the_person_publishing() {
+        let fail = |status, code: &str, message: &str| RemoteFail {
             origin: "https://clax.invalid".into(),
             status,
-            code: "file_too_large".into(),
-            message: "'a.bin' exceeds 10 bytes".into(),
+            code: code.into(),
+            message: message.into(),
             body: Value::Null,
         };
-        let e = version_refused(fail(Some(400)), 3, false);
+        let large = || fail(Some(400), "file_too_large", "'a.bin' exceeds 10 bytes");
+        let e = version_refused(large(), 3, false);
         assert_eq!((e.status.as_u16(), e.code), (502, "remote_refused"));
         assert_eq!(
             e.message,
-            "https://clax.invalid refused version 3 of this page: 'a.bin' exceeds 10 bytes (file_too_large)"
+            "Version 3 of this page is larger than clax.invalid takes, so it was not published there. clax.invalid said: 'a.bin' exceeds 10 bytes (file_too_large)"
         );
         assert_eq!(e.extra["version"], 3);
         assert_eq!(e.extra["remote_code"], "file_too_large");
-        let e = version_refused(fail(Some(400)), 1, true);
-        assert!(e.message.contains("version 1 of this app"), "{}", e.message);
-        let e = version_refused(fail(None), 3, false);
+        assert_eq!(e.extra["remote_message"], "'a.bin' exceeds 10 bytes");
+        let e = version_refused(large(), 1, true);
+        assert!(
+            e.message.starts_with("Version 1 of this app"),
+            "{}",
+            e.message
+        );
+        // A refusal this daemon has no words for says so plainly, then
+        // quotes the remote.
+        let e = version_refused(fail(Some(400), "odd", "no"), 2, false);
+        assert_eq!(
+            e.message,
+            "clax.invalid did not accept version 2 of this page. clax.invalid said: no (odd)"
+        );
+        let e = version_refused(fail(Some(403), "admin_only", "no"), 2, false);
+        assert!(
+            e.message.starts_with("You may not publish version 2"),
+            "{}",
+            e.message
+        );
+        let e = version_refused(fail(Some(503), "unavailable", "busy"), 2, false);
+        assert!(
+            e.message.contains("had a problem taking version 2"),
+            "{}",
+            e.message
+        );
+        // A remote from before root contracts, or one that does not serve
+        // what the version names, needs an update: the page is not at fault.
+        for (code, message) in [
+            (
+                "invalid_manifest",
+                "clax.json holds only \"capabilities\"; 'contract' is not a field of it",
+            ),
+            (
+                "invalid_json",
+                "unknown field `contract`, expected one of `title`",
+            ),
+            (
+                "contract_unsupported",
+                "contract clax@1.1 is not served here",
+            ),
+        ] {
+            let e = version_refused(fail(Some(400), code, message), 9, false);
+            assert_eq!(
+                (e.status.as_u16(), e.code),
+                (502, "remote_too_old"),
+                "{code}"
+            );
+            assert!(
+                e.message.starts_with(
+                    "clax.invalid runs an older Clax and needs an update before it can take this page. Nothing is wrong with the page"
+                ),
+                "{}",
+                e.message
+            );
+            assert!(
+                e.message
+                    .ends_with(&format!("clax.invalid said: {message} ({code})"))
+            );
+            assert_eq!(e.extra["remote_code"], code);
+        }
+        // Another invalid manifest is the page's, not the remote's age.
+        let e = version_refused(
+            fail(Some(400), "invalid_manifest", "clax.json is not JSON"),
+            9,
+            false,
+        );
+        assert_eq!(e.code, "remote_refused");
+        // A remote not reached, or signed out, is answered as ever.
+        let e = version_refused(fail(None, "", "timed out"), 3, false);
         assert_eq!(e.code, "remote_unreachable");
         assert!(!e.extra.contains_key("version"), "{:?}", e.extra);
+        let e = version_refused(fail(Some(401), "invalid_token", "no"), 3, false);
+        assert_eq!(e.code, "remote_signed_out");
     }
 
     /// A remote at a local port that answers every request 200 with a

@@ -273,11 +273,11 @@ async fn a_publish_over_a_push_whose_pusher_may_not_publish_is_refused_409() {
     assert_eq!(versions["versions"].as_array().unwrap().len(), 1);
 }
 
-/// A commit whose `clax.json` names no root contract is no version, as
-/// every new version declares one: it is refused as a commit whose pusher
-/// may not publish is, with the reason recorded.
+/// A commit whose `clax.json` names a root contract this Clax does not
+/// serve is no version: it is refused as a commit whose pusher may not
+/// publish is, with the reason recorded.
 #[tokio::test]
-async fn a_pushed_commit_that_declares_no_root_contract_is_refused() {
+async fn a_pushed_commit_that_declares_an_unserved_root_contract_is_refused() {
     let content = Arc::new(MemGitContent::in_memory(
         Person {
             name: "Clax".into(),
@@ -291,8 +291,11 @@ async fn a_pushed_commit_that_declares_no_root_contract_is_refused() {
     push_files(
         &content,
         &aid,
-        &[("clax.json", r#"{"capabilities": {}}"#)],
-        "Dropped the contract",
+        &[(
+            "clax.json",
+            r#"{"contract": "clax@9.0", "capabilities": {}}"#,
+        )],
+        "An unserved contract",
     )
     .await;
     let res = ts
@@ -319,5 +322,5 @@ async fn a_pushed_commit_that_declares_no_root_contract_is_refused() {
         .filter(|e| e.kind == "version.push_refused")
         .map(|e| serde_json::from_str::<serde_json::Value>(&e.body).unwrap()["reason"].clone())
         .collect();
-    assert_eq!(reasons, [serde_json::json!("contract_required")]);
+    assert_eq!(reasons, [serde_json::json!("contract_unsupported")]);
 }
