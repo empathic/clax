@@ -422,3 +422,24 @@ fn a_write_with_another_leases_fence_is_lease_lost() {
     st.report_reply(DAEMON, &qid, &tid, &live, "on it").unwrap();
     st.renew_as_consumer(&k, &tid, Some(second)).unwrap();
 }
+
+#[test]
+fn a_consumer_is_deleted_whatever_its_leases_artifact() {
+    let (_d, st, _c) = clocked();
+    let qid = queue(&st);
+    let (k, token) = st
+        .create_consumer(DAEMON, &qid, "fixer", ConsumerMode::Auto)
+        .unwrap();
+    let tid = file(&st, &qid, Some("emp-1"), Some("a"));
+    let aid = st
+        .report(&qid, &tid, Visibility::All)
+        .unwrap()
+        .unwrap()
+        .artifact
+        .id;
+    st.claim_as_consumer(DAEMON, &k, &tid).unwrap();
+    st.delete_artifact(DAEMON, &clax_core::ArtifactId::parse(&aid).unwrap())
+        .unwrap();
+    st.delete_consumer(DAEMON, &qid, &k.id).unwrap();
+    assert_eq!(st.consumer_by_token(&token.sha256_hex()).unwrap(), None);
+}
