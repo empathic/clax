@@ -329,7 +329,7 @@ describe("the banner", () => {
 const RESET = "Weekly credits reset Monday, Oct 26.";
 const USED = (n: string) => `You have used ${n} 2,000 weekly credits. They reset Monday, Oct 26.`;
 const LEADS: Record<string, string> = {
-  off: "ClaxBot is not turned on for you. An admin can turn it on.",
+  off: "ClaxBot is not turned on for you. An admin can turn it on. You can buy credits now; they work once it is on.",
   fresh: USED("none of your"),
   partly: USED("310 of"),
   warned: `${USED("1,720 of")} ClaxBot keeps working until you reach 2,000.`,

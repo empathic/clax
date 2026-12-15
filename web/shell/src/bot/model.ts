@@ -20,7 +20,10 @@ export const ORDER_OF_USE = "Weekly credits are used first. Bought credits are u
 
 /** Where this person's credits stand, as Your ClaxBot's Usage leads with it. */
 export function usageState(me: MeBot): string {
-  if (!me.enabled) return "ClaxBot is not turned on for you. An admin can turn it on.";
+  if (!me.enabled) {
+    const off = "ClaxBot is not turned on for you. An admin can turn it on.";
+    return me.purchase?.available ? `${off} You can buy credits now; they work once it is on.` : off;
+  }
   const m = meter(me.week);
   const bought = Math.max(0, me.week.purchased_milli ?? 0);
   const sells = !!me.purchase?.available;
