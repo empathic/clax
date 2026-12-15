@@ -2495,3 +2495,288 @@ async fn a_copy_of_an_artifacts_site_rows_answers_its_site_as_the_original() {
     copy(&b);
     same("neither", 401).await;
 }
+
+/// The sites of a hosted daemon served by each artifact's own server, as
+/// the Worker's `CLAX_PER_CLAX` serves them: every copy handed off is
+/// taken in by one server over a store of its own ([`ObjectSites::clax`],
+/// set once the daemon is up), and recorded with whether the artifact's app
+/// data had moved by then.
+#[derive(Default)]
+struct ObjectSites {
+    dir: std::sync::OnceLock<tempfile::TempDir>,
+    instance: std::sync::OnceLock<Arc<clax_store::Store>>,
+    clax: std::sync::OnceLock<clax_http::state::AppState>,
+    sent: std::sync::Mutex<Vec<(clax_http::site_host::SiteCopy, bool)>>,
+    erased: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl clax_http::site_host::SiteHost for ObjectSites {
+    fn served_here(&self) -> bool {
+        false
+    }
+
+    async fn send(
+        &self,
+        aid: &clax_core::ArtifactId,
+        copy: clax_http::site_host::SiteCopy,
+    ) -> clax_core::Result<()> {
+        let moved = self
+            .instance
+            .get()
+            .unwrap()
+            .app_data_state(aid)
+            .is_ok_and(|s| s.moved);
+        self.sent.lock().unwrap().push((copy.clone(), moved));
+        clax_http::site_host::take_in(self.clax.get().unwrap(), copy).await
+    }
+
+    async fn erase(&self, aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
+        self.erased.lock().unwrap().push(aid.as_str().to_string());
+        Ok(())
+    }
+}
+
+/// A hosted daemon whose sites are served elsewhere ([`ObjectSites`]): the
+/// site, the sites, the router of the clax's own server, and the sync the
+/// Worker runs after each request.
+async fn served_elsewhere() -> (
+    Site,
+    Arc<ObjectSites>,
+    axum::Router,
+    clax_http::site_host::SiteSync,
+) {
+    let sites = Arc::new(ObjectSites::default());
+    let clock = Arc::new(ManualClock::at("2026-10-22T10:00:00Z"));
+    let host = sites.clone();
+    let ts = TestServer::spawn_hosted_with(clock.clone(), Some(SECRET), move |s| {
+        s.site_host = host;
+    })
+    .await;
+    let origin = format!("http://localhost:{}", ts.addr.port());
+    let raw = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let site = Site {
+        ts,
+        clock,
+        origin,
+        raw,
+    };
+    let a = site.ts.store.clone();
+    assert!(sites.instance.set(a.clone()).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    let b = Arc::new(
+        clax_store::Store::open_with_clock(
+            &clax_core::Home::at(dir.path().join("ax")),
+            site.clock.clone(),
+        )
+        .unwrap()
+        .with_content(a.content().clone()),
+    );
+    let mut clax = site.ts.state.clone();
+    clax.store = b.clone();
+    clax.events = clax_core::EventBus::new();
+    clax.live_ids = Arc::new(clax_realtime::live::LiveIds::default());
+    clax.site_host = Arc::new(clax_http::site_host::LocalSites);
+    clax.wrap_cache = Arc::new(clax_http::wrap_cache::WrapCache::new(
+        clax_http::wrap_cache::DEFAULT_MAX_BYTES,
+    ));
+    let router = clax_server::router::build_router(clax.clone());
+    assert!(sites.clax.set(clax).is_ok());
+    assert!(sites.dir.set(dir).is_ok());
+    let sync = clax_http::site_host::SiteSync::new(&site.ts.state);
+    (site, sites, router, sync)
+}
+
+/// Redeems `src` on `aid`'s site host through `router` beside [`STATE`]'s
+/// cookie: the site session's `Cookie` header, or `None` when it does not
+/// redeem there.
+async fn redeem_on(site: &Site, router: &axum::Router, aid: &str, src: &str) -> Option<String> {
+    use tower::ServiceExt as _;
+    let path = &src[src.find("/_clax/session").expect("a session address")..];
+    let req = axum::http::Request::get(path)
+        .header("host", site.site_host(aid))
+        .header("cookie", format!("clax_site_state={STATE}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    res.headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|c| c.to_str().unwrap())
+        .find(|c| c.starts_with("clax_site="))
+        .map(|c| c.split(';').next().unwrap().to_string())
+}
+
+/// A site code minted for a site served elsewhere: the artifact's app data
+/// moves first, one copy carries its rows, the holder's and the code's,
+/// the code redeems there and not at the instance, and the admission is
+/// kept; removing the share and then signing out each refuse the next site
+/// request there once the instance's sync ran.
+#[tokio::test]
+async fn a_code_for_a_site_served_elsewhere_redeems_there_alone() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let share = site.share(&owner, &aid, &sam_pid).await;
+    let (s, src) = site.code(&sam, &aid, json!({"partitioned": true})).await;
+    assert_eq!(s, 200);
+    {
+        let sent = sites.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1, "one call");
+        let (copy, moved) = &sent[0];
+        assert!(moved, "the artifact's app data moved before the copy left");
+        assert_eq!(copy.artifact, aid);
+        assert_eq!(copy.token, site.ts.state.token);
+        assert_eq!(copy.rows.len(), 2, "the artifact's rows and the holder's");
+        assert_eq!(copy.code.as_ref().unwrap().artifact_id, aid);
+    }
+    let a = site.ts.store.clone();
+    assert!(
+        a.app_data_state(&clax_core::ArtifactId::parse(&aid).unwrap())
+            .unwrap()
+            .moved
+    );
+    let admitted = a.clax_admissions(None).unwrap();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(
+        admitted[0].holder,
+        clax_store::site_sessions::Holder::Person(sam_pid.clone())
+    );
+    // The instance keeps no redeemable copy: presented there, it signs no
+    // one in (and is not spent for the clax's server).
+    assert!(!sets_session(&site.redeem(&aid, &src).await));
+    let cookie = redeem_on(&site, &clax, &aid, &src)
+        .await
+        .expect("it redeems there");
+    for p in ["/", "/a.css", "/_clax/v/1/"] {
+        assert_eq!(
+            answer_of(&site, &clax, &aid, p, &cookie).await.0,
+            200,
+            "{p}"
+        );
+    }
+    // Removing the share: the next request there is refused.
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{share}"),
+            Value::Null,
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s}");
+    sync.flush(&site.ts.state).await;
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    // Shared again and signed in again, then signed out.
+    site.share(&owner, &aid, &sam_pid).await;
+    sync.flush(&site.ts.state).await;
+    let (_, src) = site.code(&sam, &aid, json!({"partitioned": true})).await;
+    let cookie = redeem_on(&site, &clax, &aid, &src).await.unwrap();
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
+    let (s, _) = site
+        .send(
+            &sam,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s}");
+    sync.flush(&site.ts.state).await;
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    assert!(!sync.behind());
+}
+
+/// At the top level (`/site-signin`), a link viewer's code goes to the
+/// site's own server too; turning the link off refuses the next request
+/// there, a new version is served there, and deleting the artifact erases
+/// its own server's storage and forgets its admissions.
+#[tokio::test]
+async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let link = format!("/api/hosted/artifacts/{aid}/link");
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    sync.flush(&site.ts.state).await;
+    assert!(
+        sites.sent.lock().unwrap().is_empty(),
+        "no one was admitted yet"
+    );
+    let host = site.site_host(&aid);
+    let r = site
+        .public(
+            &Browser::default(),
+            reqwest::Method::GET,
+            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    let to = r.headers()[LOCATION].to_str().unwrap().to_string();
+    let cookie = redeem_on(&site, &clax, &aid, &to)
+        .await
+        .expect("it redeems there");
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts/{aid}/versions", site.ts.base)),
+        )
+        .json(&json!({"if_version": 1, "files": {
+            "index.html": {"content": "<h1>Plan, again</h1>", "encoding": "utf8"},
+        }}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    sync.flush(&site.ts.state).await;
+    let (_, _, body) = answer_of(&site, &clax, &aid, "/", &cookie).await;
+    assert!(String::from_utf8_lossy(&body).contains("Plan, again"));
+    site.send(&owner, reqwest::Method::PUT, &link, json!({"access": null}))
+        .await;
+    sync.flush(&site.ts.state).await;
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .delete(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    sync.flush(&site.ts.state).await;
+    assert_eq!(*sites.erased.lock().unwrap(), [aid]);
+    assert!(site.ts.store.clax_admissions(None).unwrap().is_empty());
+}
+
+/// On a daemon whose own store serves every site, a code is minted as
+/// ever: nothing is handed off and nothing admitted.
+#[tokio::test]
+async fn a_code_for_a_site_served_here_hands_nothing_off() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (_, src) = site.code(&owner, &aid, json!({})).await;
+    let cookie = site.session(&aid, &src).await;
+    assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 200);
+    assert!(site.ts.store.clax_admissions(None).unwrap().is_empty());
+}

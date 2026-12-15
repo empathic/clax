@@ -108,6 +108,31 @@ impl AppDataHost for NoAppData {
     }
 }
 
+/// `inner`, refusing [`AppDataOp::Import`] (an `Io` error, and `inner` is
+/// not called): the host of a server whose store holds only a copy of an
+/// artifact's site rows (`crate::site_host`), which has no documents of its
+/// own to move. Wrapped in [`MovingAppData`], a call for an artifact whose
+/// copy says its rows have not moved fails rather than making an empty
+/// store ahead of the one the instance moves them to.
+pub struct NoImport<H: AppDataHost>(pub H);
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl<H: AppDataHost> AppDataHost for NoImport<H> {
+    async fn call(&self, aid: &ArtifactId, op: AppDataOp) -> Result<AppDataReply> {
+        if matches!(op, AppDataOp::Import { .. }) {
+            return Err(CoreError::Io(std::io::Error::other(
+                "this store holds a copy of the artifact's site rows: its app data moves at the instance",
+            )));
+        }
+        self.0.call(aid, op).await
+    }
+
+    async fn erase(&self, aid: &ArtifactId) -> Result<()> {
+        self.0.erase(aid).await
+    }
+}
+
 /// `inner`, with each artifact's rows moved from the instance (`store`)
 /// before its store's first call, the viewer folds its store has not
 /// applied handed to it before any call, and the audit records each change
@@ -638,6 +663,29 @@ mod tests {
             !file.parent().unwrap().exists(),
             "and its artifact's directory, which held nothing else"
         );
+    }
+
+    /// A server over a store that holds only a copy of an artifact's site
+    /// rows (`crate::site_host`) has no documents to move: its host refuses
+    /// the move's import, so it never makes an empty store ahead of the
+    /// one the instance moves the real rows to.
+    #[tokio::test]
+    async fn a_host_that_refuses_imports_never_moves_an_artifacts_rows() {
+        let (_d, st, aid) = store();
+        let file = st.home().app_data_path(&aid);
+        let host = MovingAppData::new(NoImport(local(&st)), st.clone());
+        assert!(matches!(
+            host.call(&aid, set("t/a")).await,
+            Err(CoreError::Io(_))
+        ));
+        assert!(!file.exists(), "no store is made");
+        assert!(!st.app_data_state(&aid).unwrap().moved, "nothing moved");
+        // Once the instance moved them, its calls go through.
+        MovingAppData::new(local(&st), st.clone())
+            .call(&aid, AppDataOp::FoldMark)
+            .await
+            .unwrap();
+        host.call(&aid, set("t/a")).await.unwrap();
     }
 
     #[tokio::test]

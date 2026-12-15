@@ -339,6 +339,11 @@ pub struct AppState {
     /// [`AppState::assemble`] sets the host's default (each artifact's file
     /// in the home natively), which a host with its own stores replaces.
     pub app_data: Arc<dyn crate::app_data_host::AppDataHost>,
+    /// Where each artifact's site is served ([`crate::site_host`]):
+    /// [`AppState::assemble`] sets [`crate::site_host::LocalSites`] (this
+    /// store serves every site), which a host that serves sites from
+    /// artifacts' own stores replaces.
+    pub site_host: Arc<dyn crate::site_host::SiteHost>,
     /// The queue owner of each job client ([`crate::jobs_owner`]), in
     /// memory only: empty at every start.
     pub jobs_owners: Arc<crate::jobs_owner::JobsOwners>,
@@ -590,6 +595,7 @@ impl AppState {
             },
             test_daemon: false,
             app_data,
+            site_host: Arc::new(crate::site_host::LocalSites),
             web: p.web,
             quickstart: None,
             embed: p.embed,
