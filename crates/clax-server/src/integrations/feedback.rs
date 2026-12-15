@@ -368,7 +368,7 @@ fn reporter(st: &Store, person: &str) -> clax_core::Result<(String, Option<Profi
     let shown = st
         .viewer_by_public_id(&public_id)?
         .and_then(|v| v.display_name);
-    let github = st.github_user_of(&public_id)?;
+    let github = st.github_profile_of(&public_id)?;
     let profile = Profile {
         name: field(github.as_ref().and_then(|g| g.name.as_deref())).or(field(shown.as_deref())),
         github: field(github.as_ref().map(|g| g.login.as_str())),

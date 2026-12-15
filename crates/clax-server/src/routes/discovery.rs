@@ -57,7 +57,7 @@ pub fn describe(s: &AppState) -> Discovery {
     match &s.hosted {
         Some(h) => {
             let mut sign_in = vec!["invite", "sign_in_link", "device"];
-            if h.github.is_some() {
+            if h.connections.get(clax_store::identities::GITHUB).is_some() {
                 sign_in.push("github");
             }
             sign_in.push("reporter_token");

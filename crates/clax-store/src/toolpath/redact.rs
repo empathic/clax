@@ -288,6 +288,10 @@ fn body_class(kind: &str, field: &str) -> Class {
         ("session.end", "reason") => Safe,
         // A browser's sign-in on a hosted daemon (`crate::hosted`).
         ("session.start", "how" | "expires_at" | "invite_id") => Safe,
+        // The connection a sign-in went through is Clax's; a handle names
+        // the person.
+        ("session.start", "connection") => Safe,
+        ("session.start", "handle") => Name,
         ("invite.create" | "invite.revoke", "invite_id" | "person" | "expires_at") => Safe,
         ("invite.create", "rights") => Safe,
         ("grant.request", "client_name" | "peer_ip") => Name,

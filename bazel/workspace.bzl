@@ -392,6 +392,7 @@ CRATES = {
             "@crates_wasm//:http-1.5.0",
             "@crates_wasm//:rand-0.9.5",
             "@crates_wasm//:reqwest-0.12.28",
+            "@crates_wasm//:ring-0.17.14",
             "@crates_wasm//:send_wrapper-0.6.0",
             "@crates_wasm//:serde-1.0.229",
             "@crates_wasm//:serde_json-1.0.151",

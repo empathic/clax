@@ -24,12 +24,12 @@
   // `token_agent`). Each change goes to the daemon at once; a refusal is
   // shown as the daemon words it. Names are text.
   import { tick } from "svelte";
-  import type { PeopleAgent, PeopleApproval, PeopleElevation, PeopleGrant, PeopleMade, PeopleRequest, Rights, PeopleGitHub } from "../api";
+  import type { PeopleAgent, PeopleApproval, PeopleElevation, PeopleGrant, PeopleIdentity, PeopleMade, PeopleRequest, Rights, PeopleGitHub } from "../api";
   import * as api from "./api";
   import { madeText } from "../format";
   import { agentCaps, CAPS, elevation, elevationsOf, MACHINE_BOUNDARY, machineCaps, narrowAgent, narrowGrant, othersRaises, ownerRaisedAt, PRESET_NAMES, presetOf, raiseCaps, waitText } from "./model";
 
-  type Who = { public_id: string | null; display_name: string | null; revoked_at: string | null; rights: Rights; grants: PeopleGrant[]; agents: PeopleAgent[]; github?: PeopleGitHub | null; made?: PeopleMade };
+  type Who = { public_id: string | null; display_name: string | null; revoked_at: string | null; rights: Rights; grants: PeopleGrant[]; agents: PeopleAgent[]; github?: PeopleGitHub | null; identities?: PeopleIdentity[]; made?: PeopleMade };
   type Props = {
     view: "owner" | "self";
     who: Who;
@@ -54,6 +54,12 @@
   // artifact view's entry then shares with this chunk.
   let { view, who, owner, approvals, waiting, ofYours, artifacts, needArtifacts, hosted, onChanged }: Props = $props();
   const aps = $derived(approvals ?? []);
+  // The identities they sign in with (GitHub's first), and how a block
+  // names them: "GitHub account @octo", "Bluesky account @mia.bsky.social".
+  const LABELS: Record<string, string> = { github: "GitHub", bluesky: "Bluesky" };
+  const ids = $derived(who.identities ?? (who.github ? [{ connection: "github", handle: who.github.login, blocked_at: who.github.blocked_at }] : []));
+  const others = $derived(ids.filter(i => i.connection !== "github" && i.handle));
+  const accounts = $derived(ids.map(i => `${LABELS[i.connection] ?? i.connection} account${i.handle ? ` @${i.handle}` : ""}`).join(" and "));
   const yours = $derived(ofYours ?? []);
   const wait = $derived(waiting ?? []);
   // A change in flight: further changes are ignored until it answers. No
@@ -146,6 +152,7 @@
   <header>
     <h3 tabindex="-1">{name}{#if view === "self" && who.display_name}<span class="you">{" (you)"}</span>{/if}</h3>
     {#if who.github}<a class="ghlogin" href="https://github.com/{encodeURIComponent(who.github.login)}" rel="noopener noreferrer" target="_blank" data-testid="github-login">@{who.github.login}</a>{/if}
+    {#each others as i (i.connection)}<span class="ghlogin" title="{LABELS[i.connection] ?? i.connection}" data-testid="identity-handle">@{i.handle}</span>{/each}
     {#if who.revoked_at}<span class="meta">revoked {who.revoked_at.slice(0, 10)}</span>{/if}
     <span class="sp"></span>
     {#if who.revoked_at}
@@ -157,7 +164,7 @@
           {#each Object.keys(PRESET_NAMES) as v (v)}<option value={v} selected={v === preset}>{PRESET_NAMES[v]}</option>{/each}
         </select>
       </label>
-      <button type="button" class="danger" aria-label="{who.github ? "Block" : "Revoke"} {name}" onclick={e => act(() => api.revokePerson(who.public_id!), { ask: who.github ? `Block ${name}? They are signed out, their machines disconnect and their agents end, and their GitHub account @${who.github.login} cannot sign in or sign up again. What they wrote stays theirs.` : `Revoke ${name}? Their machines disconnect and their agents end. What they wrote stays theirs.`, to: (e.currentTarget as Element).closest(".ppl")?.querySelector("h2") })}>{who.github ? "Block" : "Revoke"}</button>
+      <button type="button" class="danger" aria-label="{ids.length ? "Block" : "Revoke"} {name}" onclick={e => act(() => api.revokePerson(who.public_id!), { ask: ids.length ? `Block ${name}? They are signed out, their machines disconnect and their agents end, and their ${accounts} cannot sign in or sign up again. What they wrote stays theirs.` : `Revoke ${name}? Their machines disconnect and their agents end. What they wrote stays theirs.`, to: (e.currentTarget as Element).closest(".ppl")?.querySelector("h2") })}>{ids.length ? "Block" : "Revoke"}</button>
     {/if}
   </header>
   {#if err}<p class="err" role="alert">{err}</p>{/if}

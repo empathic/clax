@@ -26,6 +26,8 @@ sha2 = "0.11"
 base64.workspace = true
 http = "1"
 rand.workspace = true
+# AT Protocol sign-in's DPoP proofs (ES256) and sealed flow state (AES-GCM).
+ring.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 url.workspace = true
 web-time = "1"
@@ -47,6 +49,11 @@ tokio = { workspace = true, features = ["full"] }
 # not `Send`; a Worker has one thread.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 send_wrapper = "0.6"
+
+# ring's random source on the Worker (`crypto.getRandomValues`), as in
+# clax-core.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 
 [dev-dependencies]
 rusqlite.workspace = true

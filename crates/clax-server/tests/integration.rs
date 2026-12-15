@@ -92,6 +92,8 @@ mod api_grants;
 mod api_host;
 #[cfg(any(not(clax_split), clax_split = "api_hosted"))]
 mod api_hosted;
+#[cfg(any(not(clax_split), clax_split = "api_hosted_bluesky"))]
+mod api_hosted_bluesky;
 #[cfg(any(not(clax_split), clax_split = "api_hosted_content"))]
 mod api_hosted_content;
 #[cfg(any(not(clax_split), clax_split = "api_hosted_github"))]

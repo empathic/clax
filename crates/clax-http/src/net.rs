@@ -26,7 +26,7 @@
 use crate::net_cache::{self, NetCache};
 use futures::future::BoxFuture;
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
@@ -113,61 +113,7 @@ impl std::fmt::Display for NetError {
     }
 }
 
-/// Whether `ip` is a public unicast address a fetch may connect to: not
-/// unspecified, loopback, private, shared (CGNAT), link-local, multicast,
-/// broadcast, documentation, benchmarking or reserved. An IPv6 address that
-/// embeds an IPv4 one (mapped, or the NAT64 prefix `64:ff9b::/96`) is judged
-/// by that IPv4 address; other transition and special IPv6 ranges are refused.
-#[must_use]
-pub fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => public_v4(v4),
-        IpAddr::V6(v6) => public_v6(v6),
-    }
-}
-
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(a == 0                                  // "this network", unspecified
-        || a == 10                            // private
-        || a == 127                           // loopback
-        || (a == 100 && (64..128).contains(&b)) // shared address space (CGNAT)
-        || (a == 169 && b == 254)             // link-local
-        || (a == 172 && (16..32).contains(&b)) // private
-        || (a == 192 && b == 0 && c == 0)     // IETF protocol assignments
-        || (a == 192 && b == 0 && c == 2)     // documentation
-        || (a == 192 && b == 88 && c == 99)   // 6to4 relay anycast
-        || (a == 192 && b == 168)             // private
-        || (a == 198 && (b == 18 || b == 19)) // benchmarking
-        || (a == 198 && b == 51 && c == 100)  // documentation
-        || (a == 203 && b == 0 && c == 113)   // documentation
-        || a >= 224) // multicast, reserved, broadcast
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return public_v4(v4);
-    }
-    let s = ip.segments();
-    if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
-        let [a, b] = s[6].to_be_bytes();
-        let [c, d] = s[7].to_be_bytes();
-        return public_v4(Ipv4Addr::new(a, b, c, d));
-    }
-    // Global unicast is 2000::/3; everything outside it (unspecified,
-    // loopback, IPv4-compatible, unique-local fc00::/7, link-local
-    // fe80::/10, site-local, multicast ff00::/8, discard 100::/64, the
-    // NAT64 local-use 64:ff9b:1::/48) is refused.
-    if s[0] & 0xe000 != 0x2000 {
-        return false;
-    }
-    // Teredo 2001::/32 and IETF 2001::/23; documentation 2001:db8::/32,
-    // 3fff::/20; 6to4 2002::/16.
-    let special = (s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
-        || s[0] == 0x2002
-        || (s[0] == 0x3fff && s[1] < 0x1000);
-    !special
-}
+pub use crate::ip::public_ip;
 
 /// One request a page asks the daemon to make.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,9 +135,12 @@ pub struct Hop {
     pub addrs: Vec<SocketAddr>,
     /// Time left of the fetch's [`TIMEOUT`].
     pub deadline: Duration,
+    /// The largest body the transport reads (at most [`MAX_BODY`]): past
+    /// it, the hop is [`NetError::TooLarge`] and the rest is never read.
+    pub max_body: usize,
 }
 
-/// A hop's answer: its body already capped at [`MAX_BODY`].
+/// A hop's answer: its body already capped at the hop's `max_body`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HopResponse {
     pub status: u16,
@@ -264,7 +213,8 @@ impl Transport for ReqwestTransport {
             let mut res = req.send().await.map_err(upstream)?;
             // A HEAD, 204 or 304 announces a length it does not send.
             let bodiless = hop.method == "HEAD" || matches!(res.status().as_u16(), 204 | 304);
-            if !bodiless && res.content_length().is_some_and(|n| n > MAX_BODY as u64) {
+            let max_body = hop.max_body.min(MAX_BODY);
+            if !bodiless && res.content_length().is_some_and(|n| n > max_body as u64) {
                 return Err(NetError::TooLarge);
             }
             let status = res.status().as_u16();
@@ -275,7 +225,7 @@ impl Transport for ReqwestTransport {
                 .collect();
             let mut body = Vec::new();
             while let Some(chunk) = res.chunk().await.map_err(upstream)? {
-                if body.len() + chunk.len() > MAX_BODY {
+                if body.len() + chunk.len() > max_body {
                     return Err(NetError::TooLarge);
                 }
                 body.extend_from_slice(&chunk);
@@ -427,6 +377,20 @@ fn upgraded(url: &Url) -> Option<Url> {
     Some(secure)
 }
 
+/// What one fetch may do: follow redirects (up to [`MAX_REDIRECTS`]), and
+/// read a body of up to `max_body` bytes.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    follow: bool,
+    max_body: usize,
+}
+
+/// A page's fetch: redirects followed, bodies up to [`MAX_BODY`].
+const FOLLOW: Limits = Limits {
+    follow: true,
+    max_body: MAX_BODY,
+};
+
 /// The fetcher: a resolver, a transport and, in the daemon, a cache.
 #[derive(Clone)]
 pub struct Net {
@@ -506,7 +470,7 @@ impl Net {
                     self.cached(cache, &key, allows, req, start, limit).await
                 }
                 _ => self
-                    .run(allows, req, &[], start, limit)
+                    .run(allows, req, &[], FOLLOW, start, limit)
                     .await
                     .map(|(r, _)| r),
             }
@@ -514,6 +478,33 @@ impl Net {
         tokio::time::timeout(limit, work)
             .await
             .unwrap_or(Err(NetError::Timeout))
+    }
+
+    /// One request under the module's rules, without the cache, within
+    /// `limit`: a redirect is answered as itself (its status and
+    /// `Location`), never followed, and a body over `max_body` bytes (at
+    /// most [`MAX_BODY`]) is [`NetError::TooLarge`] as soon as it passes
+    /// that, unread beyond it.
+    ///
+    /// # Errors
+    /// As [`Net::fetch`].
+    pub async fn fetch_once(
+        &self,
+        allows: &(dyn Fn(&str) -> bool + Send + Sync),
+        req: FetchRequest,
+        max_body: usize,
+        limit: Duration,
+    ) -> Result<FetchResponse, NetError> {
+        let start = tokio::time::Instant::now();
+        let once = Limits {
+            follow: false,
+            max_body: max_body.min(MAX_BODY),
+        };
+        let work = self.run(allows, req, &[], once, start, limit);
+        tokio::time::timeout(limit, work)
+            .await
+            .unwrap_or(Err(NetError::Timeout))
+            .map(|(r, _)| r)
     }
 
     /// A cacheable request: the host check first, then a fresh entry, or a
@@ -551,7 +542,9 @@ impl Net {
                 conditional.headers.push((k, v));
             }
         }
-        let (mut res, mut set_cookie) = self.run(allows, conditional, &added, start, limit).await?;
+        let (mut res, mut set_cookie) = self
+            .run(allows, conditional, &added, FOLLOW, start, limit)
+            .await?;
         let mut same_url = res.url == url.as_str();
         if res.status == 304 {
             if let (true, Some((entry, body))) = (same_url, found) {
@@ -561,7 +554,7 @@ impl Net {
                 return Ok(entry.response(body, now));
             }
             if !added.is_empty() {
-                (res, set_cookie) = self.run(allows, req, &[], start, limit).await?;
+                (res, set_cookie) = self.run(allows, req, &[], FOLLOW, start, limit).await?;
                 same_url = res.url == url.as_str();
             }
         }
@@ -581,12 +574,14 @@ impl Net {
     }
 
     /// The fetch, and whether its final answer set a cookie. The headers
-    /// named in `first_hop_only` go to the first hop only.
+    /// named in `first_hop_only` go to the first hop only; `limits` says
+    /// whether redirects are followed and how large a body may be.
     async fn run(
         &self,
         allows: &(dyn Fn(&str) -> bool + Send + Sync),
         req: FetchRequest,
         first_hop_only: &[String],
+        limits: Limits,
         start: tokio::time::Instant,
         limit: Duration,
     ) -> Result<(FetchResponse, bool), NetError> {
@@ -629,6 +624,7 @@ impl Net {
                         &headers,
                         &body,
                         left.min(UPGRADE_TIMEOUT),
+                        limits.max_body,
                     )
                     .await;
                 match hop {
@@ -644,11 +640,11 @@ impl Net {
                 }
                 None => {
                     let left = limit.saturating_sub(start.elapsed());
-                    self.hop(&host, &url, &method, &headers, &body, left)
+                    self.hop(&host, &url, &method, &headers, &body, left, limits.max_body)
                         .await?
                 }
             };
-            if res.body.len() > MAX_BODY {
+            if res.body.len() > limits.max_body {
                 return Err(NetError::TooLarge);
             }
             let location = res
@@ -656,7 +652,7 @@ impl Net {
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("location"))
                 .map(|(_, v)| v.clone());
-            let redirect = matches!(res.status, 301 | 302 | 303 | 307 | 308);
+            let redirect = limits.follow && matches!(res.status, 301 | 302 | 303 | 307 | 308);
             let (true, Some(location)) = (redirect, location) else {
                 let set_cookie = res
                     .headers
@@ -702,7 +698,8 @@ impl Net {
 
     /// One hop to `url`, whose host is `host`: resolved, refused unless
     /// every address is public, and sent to those addresses within
-    /// `deadline`.
+    /// `deadline`, its body read up to `max_body` bytes.
+    #[allow(clippy::too_many_arguments)]
     async fn hop(
         &self,
         host: &str,
@@ -711,6 +708,7 @@ impl Net {
         headers: &[(String, String)],
         body: &Option<Vec<u8>>,
         deadline: Duration,
+        max_body: usize,
     ) -> Result<HopResponse, NetError> {
         let port = url.port_or_known_default().unwrap_or(443);
         let addrs = self
@@ -735,6 +733,7 @@ impl Net {
                 body: body.clone(),
                 addrs,
                 deadline,
+                max_body,
             })
             .await
     }
@@ -1260,6 +1259,7 @@ mod tests {
             body: None,
             addrs: vec![addr],
             deadline: Duration::from_secs(10),
+            max_body: MAX_BODY,
         };
         let e = ReqwestTransport.send(hop).await.unwrap_err();
         assert_eq!(e.code(), "upstream_error", "{e}");
@@ -1298,5 +1298,33 @@ mod tests {
             "user-agent",
         ];
         assert_eq!(names, vec![all.clone(), all, vec!["accept", "user-agent"]]);
+    }
+
+    /// A single fetch answers a redirect, same host or not, as itself
+    /// after one hop, tells the transport its body cap, and refuses a body
+    /// over it.
+    #[tokio::test]
+    async fn a_single_fetch_follows_no_redirect_and_caps_its_body() {
+        for location in ["/same", "https://other.example.com/"] {
+            let (net, script) = setup(vec![answer(302, &[("location", location)], "")]);
+            let res = net
+                .fetch_once(&allows, get("https://api.example.com/x"), 64, TIMEOUT)
+                .await
+                .unwrap();
+            assert_eq!(res.status, 302, "{location}");
+            assert_eq!(
+                res.headers.get("location").map(String::as_str),
+                Some(location)
+            );
+            let hops = script.hops.lock().unwrap();
+            assert_eq!(hops.len(), 1, "{location}");
+            assert_eq!(hops[0].max_body, 64);
+        }
+        let (net, _) = setup(vec![answer(200, &[], &"x".repeat(65))]);
+        let e = net
+            .fetch_once(&allows, get("https://api.example.com/x"), 64, TIMEOUT)
+            .await
+            .unwrap_err();
+        assert_eq!(e, NetError::TooLarge);
     }
 }

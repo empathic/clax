@@ -1,0 +1,645 @@
+//! The identity store's tests: [`decide`]'s table, then
+//! [`Store::sign_in_identity`] and what it applies, then members' caps.
+
+use super::*;
+use crate::test_util::{DAEMON, artifact, store, store_with_clock};
+use clax_core::publish::{PublishRequest, ValidatedPublish, validate};
+use clax_core::working::ManualClock;
+use serde_json::Value;
+use std::sync::Arc;
+
+fn gh(id: i64, login: &str) -> GitHubUser {
+    GitHubUser {
+        id,
+        login: login.into(),
+        name: None,
+        avatar_url: None,
+    }
+}
+
+/// An identity of a second connection, `bsky`, by DID.
+fn bsky(did: &str, handle: &str) -> VerifiedIdentity {
+    VerifiedIdentity::from_provider_verification("bsky", Protocol::Atproto, did).with_handle(handle)
+}
+
+fn code_of<T: std::fmt::Debug>(r: Result<T>) -> String {
+    match r {
+        Err(CoreError::Invalid { code, .. }) => code.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn count(st: &Store, sql: &str, arg: &str) -> i64 {
+    st.with_read(|c| Ok(c.query_row(sql, params![arg], |r| r.get(0))?))
+        .unwrap()
+}
+
+/// The body of the newest `session.start` record.
+fn last_start(st: &Store) -> Value {
+    st.with_read(|c| {
+        let body: String = c.query_row(
+            "SELECT body FROM audit_events WHERE kind = 'session.start' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_str(&body).unwrap())
+    })
+    .unwrap()
+}
+
+/// Account `account`'s identities as `(connection, subject, handle)`,
+/// oldest first.
+fn identities_of(st: &Store, account: &str) -> Vec<(String, String, Option<String>)> {
+    st.with_read(|c| {
+        let mut stmt = c.prepare(
+            "SELECT connection, subject, handle FROM identities WHERE account_id = ?1
+              ORDER BY created_at, id",
+        )?;
+        Ok(stmt
+            .query_map(params![account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    })
+    .unwrap()
+}
+
+/// Every row of the spec's `decide` table, one case each.
+#[test]
+fn decide_follows_the_table() {
+    let id = bsky("did:plc:new", "New.Bsky.Social");
+    let known = |account: &str, blocked: bool| IdentityRow {
+        id: "i1".into(),
+        account: account.into(),
+        blocked,
+    };
+    let designated = OwnerDesignation {
+        connection: "bsky".into(),
+        handle: "new.bsky.social".into(),
+    };
+    let someone_else = OwnerDesignation {
+        connection: "bsky".into(),
+        handle: "ada.bsky.social".into(),
+    };
+    let unbound = OwnerState {
+        account: "owner".into(),
+        subject: None,
+    };
+    let bound_here = OwnerState {
+        account: "owner".into(),
+        subject: Some("did:plc:new".into()),
+    };
+    let bound_other = OwnerState {
+        account: "owner".into(),
+        subject: Some("did:plc:ada".into()),
+    };
+    use Decision::*;
+    type Case<'a> = (
+        &'a str,
+        Option<IdentityRow>,
+        Option<(&'a OwnerDesignation, &'a OwnerState)>,
+        Decision,
+    );
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "known, signs in",
+            Some(known("a", false)),
+            None,
+            SignIn("a".into()),
+        ),
+        (
+            "known, designated the owner's, owner unbound: moves to the owner",
+            Some(known("a", false)),
+            Some((&designated, &unbound)),
+            Attach("owner".into()),
+        ),
+        (
+            "known, on the owner's row, signs in as the owner",
+            Some(known("owner", false)),
+            Some((&designated, &bound_here)),
+            SignIn("owner".into()),
+        ),
+        (
+            "known, designated the owner's, owner bound to another subject",
+            Some(known("a", false)),
+            Some((&designated, &bound_other)),
+            Refuse(Reason::NotOwner),
+        ),
+        (
+            "known, blocked",
+            Some(known("a", true)),
+            None,
+            Refuse(Reason::Blocked),
+        ),
+        (
+            "known, blocked, designated the owner's: the designation wins",
+            Some(known("a", true)),
+            Some((&designated, &unbound)),
+            Attach("owner".into()),
+        ),
+        (
+            "new, designated the owner's, owner unbound",
+            None,
+            Some((&designated, &unbound)),
+            Attach("owner".into()),
+        ),
+        (
+            "new, designated the owner's, owner bound to it",
+            None,
+            Some((&designated, &bound_here)),
+            SignIn("owner".into()),
+        ),
+        (
+            "new, designated the owner's, owner bound to another subject",
+            None,
+            Some((&designated, &bound_other)),
+            Refuse(Reason::NotOwner),
+        ),
+        (
+            "new, designation of someone else",
+            None,
+            Some((&someone_else, &unbound)),
+            Create,
+        ),
+        ("new, no designation", None, None, Create),
+    ];
+    for (name, found, owner, want) in cases {
+        assert_eq!(decide(&id, found.as_ref(), owner), want, "{name}");
+    }
+}
+
+/// GitHub's refusals keep their codes; another connection's are
+/// connection-neutral.
+#[test]
+fn refusals_carry_githubs_codes_on_github() {
+    let codes = |connection: &str| -> Vec<&str> {
+        [Reason::Blocked, Reason::NotOwner]
+            .iter()
+            .map(|r| r.code(connection))
+            .collect()
+    };
+    assert_eq!(codes(GITHUB), ["github_blocked", "github_not_owner"]);
+    assert_eq!(codes("bluesky"), ["identity_blocked", "identity_not_owner"]);
+}
+
+/// The first owner sign-in on a fresh instance sets it up, names the owner
+/// and attaches the identity; a failure late in that sign-in leaves the
+/// instance as it was: still open for setup, the owner unnamed, no
+/// identity.
+#[test]
+fn the_first_owner_sign_in_sets_up_and_attaches_in_one_transaction() {
+    let (_d, st) = store();
+    assert!(st.hosted_needs_setup().unwrap());
+    // Every new session fails: the sign-in's last write.
+    st.with_write(|c| {
+        c.execute_batch(
+            "CREATE TRIGGER no_sessions BEFORE INSERT ON browser_sessions
+             BEGIN SELECT RAISE(ABORT, 'no session'); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let ada = GitHubUser {
+        name: Some("Ada L".into()),
+        ..gh(1, "Ada-GH")
+    };
+    assert!(crate::test_util::github_sign_in(&st, DAEMON, &ada, true).is_err());
+    assert!(st.hosted_needs_setup().unwrap(), "setup is still open");
+    assert_eq!(
+        count(&st, "SELECT COUNT(*) FROM identities WHERE ?1 = ?1", ""),
+        0
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM viewers WHERE owner = 1 AND display_name IS NOT NULL AND ?1 = ?1",
+            ""
+        ),
+        0,
+        "the owner is unnamed"
+    );
+
+    st.with_write(|c| {
+        c.execute_batch("DROP TRIGGER no_sessions;")?;
+        Ok(())
+    })
+    .unwrap();
+    let (signed, outcome) = crate::test_util::github_sign_in(&st, DAEMON, &ada, true).unwrap();
+    assert!(matches!(outcome, Decision::Attach(_)), "{outcome:?}");
+    assert!(signed.who.owner);
+    assert_eq!(signed.who.viewer.display_name.as_deref(), Some("Ada L"));
+    assert!(!st.hosted_needs_setup().unwrap());
+    assert_eq!(
+        identities_of(&st, &signed.who.viewer.id),
+        [("github".into(), "1".into(), Some("Ada-GH".into()))]
+    );
+    // Another account with the owner's login (given up and taken) does
+    // not become the owner, nor does it sign up.
+    assert_eq!(
+        code_of(crate::test_util::github_sign_in(
+            &st,
+            DAEMON,
+            &gh(2, "ada-gh"),
+            true
+        )),
+        "github_not_owner"
+    );
+}
+
+#[test]
+fn every_sign_in_refreshes_the_identity_and_records_its_session() {
+    let clock = Arc::new(ManualClock::at("2026-12-10T10:00:00Z"));
+    let (_d, st) = store_with_clock(clock.clone());
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let (first, outcome) =
+        crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "sam-lee"), false).unwrap();
+    assert_eq!(outcome, Decision::Create);
+    clock.advance(60);
+    let renamed = GitHubUser {
+        name: Some("Sam Lee".into()),
+        avatar_url: Some("https://avatars.example/7".into()),
+        ..gh(7, "Sam-Renamed")
+    };
+    let (again, outcome) = crate::test_util::github_sign_in(&st, DAEMON, &renamed, false).unwrap();
+    assert!(matches!(outcome, Decision::SignIn(_)), "{outcome:?}");
+    assert_eq!(again.who.viewer.id, first.who.viewer.id);
+    let row: (String, String, String, String, String, String) = st
+        .with_read(|c| {
+            Ok(c.query_row(
+                "SELECT subject, handle, display_name, avatar_url, last_used_at, created_at
+                   FROM identities WHERE account_id = ?1",
+                params![first.who.viewer.id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "7".into(),
+            "Sam-Renamed".into(),
+            "Sam Lee".into(),
+            "https://avatars.example/7".into(),
+            "2026-12-10T10:01:00.000Z".into(),
+            "2026-12-10T10:00:00.000Z".into()
+        ),
+        "the subject never changes; the rest is as the last sign-in left it"
+    );
+    let link = &st.github_links().unwrap()[&first.who.viewer.public_id];
+    assert_eq!(link.login, "Sam-Renamed", "the login as GitHub cases it");
+    let start = last_start(&st);
+    let fields = start.get("fields").unwrap_or(&start);
+    assert_eq!(fields["how"], "github", "{start}");
+    assert_eq!(fields["connection"], "github", "{start}");
+    assert_eq!(fields["github_login"], "Sam-Renamed", "{start}");
+    // Another connection's sign-in records its handle.
+    crate::test_util::sign_in_identity(&st, &bsky("did:plc:mia", "mia.test")).unwrap();
+    let start = last_start(&st);
+    let fields = start.get("fields").unwrap_or(&start);
+    assert_eq!(fields["how"], "bsky", "{start}");
+    assert_eq!(fields["handle"], "mia.test", "{start}");
+}
+
+/// A new identity of any connection makes a member's account, named
+/// after it, with the member's rights.
+#[test]
+fn a_new_identity_of_any_connection_makes_a_member() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let (mia, outcome) = crate::test_util::sign_in_identity(
+        &st,
+        &bsky("did:plc:mia", "mia.test").with_display_name("Mia"),
+    )
+    .unwrap();
+    assert_eq!(outcome, Decision::Create);
+    assert!(!mia.who.owner);
+    assert_eq!(mia.who.viewer.display_name.as_deref(), Some("Mia"));
+    assert_eq!(
+        st.person_rights(&mia.who.viewer.public_id).unwrap(),
+        member_rights()
+    );
+}
+
+/// The owner is named after their identity at each sign-in, when the name
+/// is free.
+#[test]
+fn the_owner_is_named_after_their_identity_at_each_sign_in() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Placeholder").unwrap();
+    let ada = GitHubUser {
+        name: Some("Ada L".into()),
+        ..gh(1, "ada")
+    };
+    let (owner, outcome) = crate::test_util::github_sign_in(&st, DAEMON, &ada, true).unwrap();
+    assert!(matches!(outcome, Decision::Attach(_)), "{outcome:?}");
+    assert_eq!(owner.who.viewer.display_name.as_deref(), Some("Ada L"));
+    let renamed = GitHubUser {
+        name: Some("Ada Lovelace".into()),
+        ..gh(1, "ada")
+    };
+    crate::test_util::github_sign_in(&st, DAEMON, &renamed, true).unwrap();
+    assert_eq!(
+        st.owner().unwrap().unwrap().display_name.as_deref(),
+        Some("Ada Lovelace")
+    );
+    // A name a member holds is not taken: the owner's stays.
+    let (sam, _) = crate::test_util::github_sign_in(
+        &st,
+        DAEMON,
+        &GitHubUser {
+            name: Some("Sam".into()),
+            ..gh(7, "sam")
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(sam.who.viewer.display_name.as_deref(), Some("Sam"));
+    let as_sam = GitHubUser {
+        name: Some("Sam".into()),
+        ..gh(1, "ada")
+    };
+    crate::test_util::github_sign_in(&st, DAEMON, &as_sam, true).unwrap();
+    assert_eq!(
+        st.owner().unwrap().unwrap().display_name.as_deref(),
+        Some("Ada Lovelace")
+    );
+}
+
+/// An owner designation that names an identity a member's account holds
+/// moves it to the owner's row, blocked or not, and signs in as the owner
+/// from then on, designated or not; while the owner holds another
+/// identity on the connection, the designated one is refused.
+#[test]
+fn a_designated_identity_another_account_holds_moves_to_the_owner() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let (member, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
+    st.revoke_person(DAEMON, &member.who.viewer.public_id)
+        .unwrap();
+    let (again, outcome) =
+        crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), true).unwrap();
+    assert!(matches!(outcome, Decision::Attach(_)), "{outcome:?}");
+    assert!(again.who.owner);
+    let owner = st.owner().unwrap().unwrap();
+    assert_eq!(again.who.viewer.id, owner.id);
+    assert_eq!(identities_of(&st, &owner.id).len(), 1);
+    assert!(identities_of(&st, &member.who.viewer.id).is_empty());
+    // On the owner's row, it signs in as the owner without the designation.
+    let (later, outcome) =
+        crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
+    assert!(matches!(outcome, Decision::SignIn(_)), "{outcome:?}");
+    assert_eq!(later.who.viewer.id, owner.id);
+
+    // Another member whose login the designation names while the owner
+    // holds GitHub account 9 is refused, and stays where it was.
+    let (sam, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "sam"), false).unwrap();
+    assert_eq!(
+        code_of(crate::test_util::github_sign_in(
+            &st,
+            DAEMON,
+            &gh(7, "sam"),
+            true
+        )),
+        "github_not_owner"
+    );
+    assert_eq!(identities_of(&st, &sam.who.viewer.id).len(), 1);
+}
+
+/// Revoking a person blocks their identities, of every connection: none
+/// signs in, nor signs up again, until the person is reinstated.
+#[test]
+fn a_revoked_persons_identities_are_refused_until_reinstated() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let (sam, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "sam-lee"), false).unwrap();
+    let (mia, _) =
+        crate::test_util::sign_in_identity(&st, &bsky("did:plc:mia", "mia.test")).unwrap();
+    st.revoke_person(DAEMON, &sam.who.viewer.public_id).unwrap();
+    st.revoke_person(DAEMON, &mia.who.viewer.public_id).unwrap();
+    assert_eq!(
+        code_of(crate::test_util::github_sign_in(
+            &st,
+            DAEMON,
+            &gh(7, "sam-lee"),
+            false
+        )),
+        "github_blocked"
+    );
+    assert_eq!(
+        code_of(crate::test_util::sign_in_identity(
+            &st,
+            &bsky("did:plc:mia", "mia.test")
+        )),
+        "identity_blocked"
+    );
+    st.reinstate_person(DAEMON, &sam.who.viewer.public_id)
+        .unwrap();
+    let (again, _) =
+        crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "sam-lee"), false).unwrap();
+    assert_eq!(again.who.viewer.id, sam.who.viewer.id);
+}
+
+/// A share given to a GitHub login waits for that login's sign-in and
+/// binds to the account it makes; a Bluesky sign-in binds nothing by
+/// handle.
+#[test]
+fn a_share_to_a_login_binds_at_its_github_sign_in_only() {
+    use crate::shares::{ShareAccess, ShareTo};
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let aid = artifact(&st, None);
+    st.share_artifact(
+        DAEMON,
+        aid.as_str(),
+        &ShareTo::GitHub("mia".into()),
+        ShareAccess::Commenter,
+        None,
+    )
+    .unwrap();
+    crate::test_util::sign_in_identity(&st, &bsky("did:plc:mia", "mia")).unwrap();
+    assert_eq!(st.artifact_shares(aid.as_str()).unwrap()[0].person, None);
+    let (mia, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(8, "Mia"), false).unwrap();
+    assert_eq!(
+        st.artifact_shares(aid.as_str()).unwrap()[0]
+            .person
+            .as_deref(),
+        Some(mia.who.viewer.public_id.as_str())
+    );
+}
+
+/// A hosted store whose members keep at most one artifact, and a
+/// member, Sam: their public ID.
+fn capped() -> (tempfile::TempDir, Store, String) {
+    let (d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    st.set_member_caps(Some(MemberCaps { max_artifacts: 1 }));
+    let sam = GitHubUser {
+        id: 7,
+        login: "sam-lee".into(),
+        name: None,
+        avatar_url: None,
+    };
+    let (signed, _) = crate::test_util::github_sign_in(&st, DAEMON, &sam, false).unwrap();
+    (d, st, signed.who.viewer.public_id)
+}
+
+/// A new artifact's publish, made by `person`.
+fn by(person: &str) -> ValidatedPublish {
+    let req: PublishRequest = serde_json::from_value(serde_json::json!({
+        "contract": "clax@1.0",
+        "title": "Notes",
+        "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}
+    }))
+    .unwrap();
+    let mut p = validate(req).unwrap();
+    p.person = Some(person.to_string());
+    p
+}
+
+fn live_made_by(st: &Store, person: &str) -> i64 {
+    st.with_read(|c| {
+        Ok(c.query_row(
+            "SELECT COUNT(*) FROM artifacts WHERE person = ?1 AND deleted_at IS NULL
+           AND current_version > 0",
+            params![person],
+            |r| r.get(0),
+        )?)
+    })
+    .unwrap()
+}
+
+fn quota_code<T: std::fmt::Debug>(r: Result<T>) -> String {
+    match r {
+        Err(CoreError::Invalid { code, .. }) => code.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_row_a_crash_left_without_a_version_counts_toward_no_quota_and_is_swept_once_old() {
+    let (_d, st, sam) = capped();
+    // Rows a crash left between an artifact's row and its first version:
+    // one old, one made a moment ago (a create may still be under way).
+    let old = clax_core::time::stamp(st.now_utc() - chrono::Duration::seconds(600));
+    let young = st.now();
+    st.with_write(|c| {
+        for (id, at) in [("zzzzzzzzzzzz", &old), ("yyyyyyyyyyyy", &young)] {
+            c.execute(
+                "INSERT INTO artifacts (id, title, created_at, updated_at, current_version,
+                    contract_version, person) VALUES (?1, 'x', ?2, ?2, 0, '1', ?3)",
+                params![id, at, sam],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    // Neither takes Sam's one artifact.
+    st.create_artifact(DAEMON, by(&sam), None).unwrap();
+    assert_eq!(live_made_by(&st, &sam), 1);
+    let swept = st
+        .block_on(st.sweep_zero_version_artifacts(chrono::Duration::seconds(60)))
+        .unwrap();
+    assert_eq!(swept, 1);
+    assert_eq!(st.zero_version_artifacts().unwrap(), ["yyyyyyyyyyyy"]);
+}
+
+#[test]
+fn a_create_racing_another_never_takes_a_member_past_the_cap() {
+    let (_d, st, sam) = capped();
+    let other = by(&sam);
+    // Another create by Sam lands between this one's start and its insert.
+    st.at_point("artifact.create.insert", move |st| {
+        st.create_artifact(DAEMON, other, None).unwrap();
+    });
+    assert_eq!(
+        quota_code(st.create_artifact(DAEMON, by(&sam), None)),
+        "quota_exceeded"
+    );
+    assert_eq!(live_made_by(&st, &sam), 1);
+}
+
+#[test]
+fn a_fork_racing_a_create_never_takes_a_member_past_the_cap() {
+    let (_d, st, sam) = capped();
+    let source = artifact(&st, None);
+    let other = by(&sam);
+    st.at_point("artifact.fork.insert", move |st| {
+        st.create_artifact(DAEMON, other, None).unwrap();
+    });
+    assert_eq!(
+        quota_code(st.fork_artifact(DAEMON, &source, None, Some(&sam), None)),
+        "quota_exceeded"
+    );
+    assert_eq!(live_made_by(&st, &sam), 1);
+}
+
+#[test]
+fn a_seeded_quickstart_is_made_past_a_zero_cap_and_counts_toward_none() {
+    let (_d, st, sam) = capped();
+    st.set_member_caps(Some(MemberCaps { max_artifacts: 0 }));
+    let release = clax_core::quickstart::Release::from_tree(&clax_core::embedded::MemTree(
+        [
+            (
+                "quickstart/index.html".to_string(),
+                b"<!doctype html><title>Clax Quickstart</title><p>a</p>".to_vec(),
+            ),
+            (
+                "quickstart/clax.json".to_string(),
+                br#"{"contract":"clax@1.0","capabilities":{"db":{}}}"#.to_vec(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    ))
+    .unwrap();
+    let seeded = st
+        .block_on(st.seed_quickstart(DAEMON, Some(&sam), &release))
+        .unwrap();
+    assert!(matches!(seeded, crate::quickstart::Seeded::Made { .. }));
+    assert_eq!(
+        quota_code(st.create_artifact(DAEMON, by(&sam), None)),
+        "quota_exceeded"
+    );
+    // At a cap of two, the member still makes two of their own.
+    st.set_member_caps(Some(MemberCaps { max_artifacts: 2 }));
+    st.create_artifact(DAEMON, by(&sam), None).unwrap();
+    st.create_artifact(DAEMON, by(&sam), None).unwrap();
+    assert_eq!(
+        quota_code(st.create_artifact(DAEMON, by(&sam), None)),
+        "quota_exceeded"
+    );
+    assert_eq!(live_made_by(&st, &sam), 3);
+}
+
+/// People names every identity of each account, of any connection, with
+/// its handle.
+#[test]
+fn identity_links_name_every_connection() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let (sam, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "sam-lee"), false).unwrap();
+    let (mia, _) =
+        crate::test_util::sign_in_identity(&st, &bsky("did:plc:mia", "mia.test")).unwrap();
+    let links = st.identity_links().unwrap();
+    let of = |pid: &str| -> Vec<(String, Option<String>)> {
+        links[pid]
+            .iter()
+            .map(|l| (l.connection.clone(), l.handle.clone()))
+            .collect()
+    };
+    assert_eq!(
+        of(&sam.who.viewer.public_id),
+        [("github".to_string(), Some("sam-lee".to_string()))]
+    );
+    assert_eq!(
+        of(&mia.who.viewer.public_id),
+        [("bsky".to_string(), Some("mia.test".to_string()))]
+    );
+}

@@ -691,16 +691,25 @@ fn hosted(env: &Env) -> Result<Option<Arc<clax_http::hosted::Hosted>>> {
     // `GITHUB_CLIENT_SECRET`; `OWNER_GITHUB` names the owner's login;
     // `GITHUB_OAUTH_BASE` and `GITHUB_API_BASE` point a test at a fake.
     let opt = |name: &str| Some(var(env, name)).filter(|v| !v.is_empty());
-    let github = clax_http::github::GitHub::new(
+    let github = clax_http::connections::github::GitHub::new(
         &var(env, "GITHUB_CLIENT_ID"),
         &secret(env, "GITHUB_CLIENT_SECRET"),
-        opt("OWNER_GITHUB").as_deref(),
         opt("GITHUB_OAUTH_BASE").as_deref(),
         opt("GITHUB_API_BASE").as_deref(),
     );
+    // Bluesky sign-in (a public client: no secret): on with `BLUESKY` = `1`
+    // or `true`. Nothing sets the resolver's bases or lets it reach `http`
+    // or private hosts. Its requests go through the Worker's own transport
+    // (`crate::atproto_fetch`).
+    let on = |name: &str| matches!(opt(name).as_deref(), Some("1" | "true"));
+    let bluesky = on("BLUESKY");
+    let owner = github
+        .as_ref()
+        .and(opt("OWNER_GITHUB"))
+        .map(|login| clax_store::identities::OwnerDesignation::github(&login));
     let max_artifacts = opt("MEMBER_MAX_ARTIFACTS")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(clax_store::github::DEFAULT_MAX_ARTIFACTS);
+        .unwrap_or(clax_store::identities::DEFAULT_MAX_ARTIFACTS);
     // The public gallery that signed-out visitors see: on only with
     // `PUBLIC_GALLERY=1`.
     let public_gallery = opt("PUBLIC_GALLERY").is_some_and(|v| v == "1");
@@ -721,8 +730,20 @@ fn hosted(env: &Env) -> Result<Option<Arc<clax_http::hosted::Hosted>>> {
         .map(|v| clax_http::hosted::Reel::new(&v, opt("REEL_POSTER_URL").as_deref()))
         .transpose()
         .map_err(rust_err)?;
+    let h = match github {
+        Some(g) => h.with_connection(Arc::new(g)),
+        None => h,
+    };
+    let h = if bluesky {
+        h.with_connection(Arc::new(clax_http::connections::bluesky::Bluesky::over(
+            crate::atproto_fetch::fetch(),
+        )))
+    } else {
+        h
+    };
     let h = h
-        .with_github(github, max_artifacts)
+        .with_owner(owner)
+        .with_member_caps(max_artifacts)
         .with_public_gallery(public_gallery)
         .with_legal(legal)
         .with_name(opt("INSTANCE_NAME"))

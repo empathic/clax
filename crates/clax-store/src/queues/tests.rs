@@ -2377,8 +2377,8 @@ fn own_feedback_is_made_once_kept_and_remade_when_gone() {
     assert_eq!(queues[0].id, remade.queue_id);
 }
 
-fn gh(id: i64, login: &str) -> crate::github::GitHubUser {
-    crate::github::GitHubUser {
+fn gh(id: i64, login: &str) -> crate::identities::GitHubUser {
+    crate::identities::GitHubUser {
         id,
         login: login.into(),
         name: None,
@@ -2420,7 +2420,7 @@ fn code_of<T: std::fmt::Debug>(r: clax_core::Result<T>) -> String {
 fn a_login_is_a_member_at_once_or_at_its_first_sign_in_with_one_access_item() {
     let (_d, st) = store();
     st.hosted_setup(DAEMON, "Ada").unwrap();
-    let (sam, _) = st.github_sign_in(DAEMON, &gh(7, "sam-lee"), false).unwrap();
+    let (sam, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "sam-lee"), false).unwrap();
     let sam = sam.who.viewer.public_id;
     let qid = queue(&st, ReportersSee::Own);
     let owner = super::OWNER_MEMBER;
@@ -2480,9 +2480,8 @@ fn a_login_is_a_member_at_once_or_at_its_first_sign_in_with_one_access_item() {
     );
 
     // Their first sign-in makes the invite their membership.
-    let (octo, _) = st
-        .github_sign_in(DAEMON, &gh(9, "Octo-Cat"), false)
-        .unwrap();
+    let (octo, _) =
+        crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "Octo-Cat"), false).unwrap();
     let octo = octo.who.viewer.public_id;
     assert_eq!(st.queue_role(&qid, Some(&octo)).unwrap(), Some(Role::Admin));
     assert!(st.queue_invites(&qid).unwrap().is_empty());
@@ -2498,7 +2497,7 @@ fn a_login_is_a_member_at_once_or_at_its_first_sign_in_with_one_access_item() {
 
     // The owner's login: the owner, keyed `*owner`, is the maker of their
     // own queue and a member of Sam's, with the item addressed to them.
-    st.github_sign_in(DAEMON, &gh(1, "ada-gh"), true).unwrap();
+    crate::test_util::github_sign_in(&st, DAEMON, &gh(1, "ada-gh"), true).unwrap();
     assert_eq!(
         code_of(st.add_member_by_login(DAEMON, &qid, "ada-gh", Role::Triage, owner)),
         "queue_maker"
@@ -2596,7 +2595,7 @@ fn an_invite_is_removed_or_dropped_at_sign_in_without_failing_it() {
         Ok(())
     })
     .unwrap();
-    let (mia, _) = st.github_sign_in(DAEMON, &gh(11, "mia"), false).unwrap();
+    let (mia, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(11, "mia"), false).unwrap();
     let mia = mia.who.viewer.public_id;
     assert_eq!(st.queue_role(&a, Some(&mia)).unwrap(), None);
     assert_eq!(st.queue_role(&c, Some(&mia)).unwrap(), Some(Role::Triage));

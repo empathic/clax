@@ -423,6 +423,9 @@ export type PeopleAgent = {
 };
 /** A person as the owner's People lists them; `revoked_at` once revoked. */
 export type PeopleGitHub = { id: number; login: string; avatar_url: string | null; blocked_at: string | null };
+/** An identity a person signs in with: its connection's ID (`github`,
+ * `bluesky`) and handle, as its last sign-in left it. */
+export type PeopleIdentity = { connection: string; handle: string | null; blocked_at: string | null };
 export type PeoplePerson = {
   public_id: string; display_name: string | null; revoked_at: string | null;
   rights: Rights; grants: PeopleGrant[]; agents: PeopleAgent[];
@@ -430,6 +433,8 @@ export type PeoplePerson = {
   approvals_of_yours?: PeopleApproval[];
   /** The GitHub account they sign in with, on a hosted daemon. */
   github?: PeopleGitHub | null;
+  /** Every identity they sign in with, of any connection, GitHub's first. */
+  identities?: PeopleIdentity[];
   /** How much they made: counts, never which. */
   made?: PeopleMade;
 };
