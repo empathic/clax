@@ -31,6 +31,9 @@ clax-rt = { path = "../clax-rt" }
 clax-bot = { path = "../clax-bot" }
 clax-bot-sandbox = { path = "../clax-bot-sandbox" }
 clax-surface = { path = "../clax-surface" }
+# A clax's packs: the version check and the module a page loads of each
+# (src/packs.rs).
+clax-pack = { path = "../clax-pack" }
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true

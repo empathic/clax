@@ -94,7 +94,7 @@ for (const html of ["index.html", "artifact.html"]) {
 }
 
 const partsManifest = JSON.parse(read("_clax/bridge/.vite/manifest.json"));
-const partKeys = { comment: "partComment", clip: "partClip", caps: "partCaps", origin: "partOrigin", room: "partRoom", sample: "partSample", live: "partLive" };
+const partKeys = { comment: "partComment", clip: "partClip", caps: "partCaps", origin: "partOrigin", room: "partRoom", sample: "partSample", live: "partLive", pack: "partPack" };
 function part(name) {
   const key = Object.keys(partsManifest).find(k => partsManifest[k].isEntry && partsManifest[k].name === name);
   if (!key) throw new Error(`dist/_clax/bridge has no ${name} part`);
@@ -225,7 +225,7 @@ for (const [key, html] of [["extComposer", "composer.html"], ["extPanel", "sidep
   walk("overlay.js");
   sizes.sdkOverlay = [...seen].reduce((n, f) => n + pako.gzip(readFileSync(new URL(f, sdk)), { level: 9 }).length, 0);
 }
-console.log(`gzip bytes: gallery ${sizes.gallery}, artifact ${sizes.artifact}, questions ${sizes.questions}, people ${sizes.people}, queues ${sizes.queues}, analytics ${sizes.analytics}, eager bridge ${sizes.bridge}, app host ${sizes.host}, transport ${sizes.transport}, parts: comment ${sizes.partComment}, clip ${sizes.partClip}, caps ${sizes.partCaps}, origin ${sizes.partOrigin}, room ${sizes.partRoom}, sample ${sizes.partSample}, live ${sizes.partLive}, embed ${sizes.overlay}, extension: overlay ${sizes.extOverlay}, worker ${sizes.extWorker}, composer ${sizes.extComposer}, panel ${sizes.extPanel}, sdk package: overlay entry ${sizes.sdkOverlay}`);
+console.log(`gzip bytes: gallery ${sizes.gallery}, artifact ${sizes.artifact}, questions ${sizes.questions}, people ${sizes.people}, queues ${sizes.queues}, analytics ${sizes.analytics}, eager bridge ${sizes.bridge}, app host ${sizes.host}, transport ${sizes.transport}, parts: comment ${sizes.partComment}, clip ${sizes.partClip}, caps ${sizes.partCaps}, origin ${sizes.partOrigin}, room ${sizes.partRoom}, sample ${sizes.partSample}, live ${sizes.partLive}, pack ${sizes.partPack}, embed ${sizes.overlay}, extension: overlay ${sizes.extOverlay}, worker ${sizes.extWorker}, composer ${sizes.extComposer}, panel ${sizes.extPanel}, sdk package: overlay entry ${sizes.sdkOverlay}`);
 
 const RECORDED = ["gallery", "artifact", "host", "bridge", "transport", "overlay", ...Object.values(partKeys)];
 const EXTENSION = ["extOverlay", "extWorker", "extComposer", "extPanel", "questions", "people", "queues", "analytics", "sdkOverlay"];

@@ -670,6 +670,36 @@ pub async fn collections(
     Ok(Json(json!({"collections": cs})))
 }
 
+/// `GET /_clax/api/docs:collections` on an artifact's site (mounted by
+/// `super::site_api` alone): the collections that hold a document the
+/// caller may read, as the caller, sorted by path, without counts:
+/// `{collections: [path]}`. What a pack's library's `db.collections()`
+/// reads in the page (the Pack API reference, 3.4 and 8.11). Refused as
+/// the other docs routes refuse (403 `not_declared` when the declaration
+/// does not include `db`).
+pub async fn readable_collections(
+    State(s): State<AppState>,
+    _o: SameOrigin,
+    who: CallerParts,
+    aid: Result<Path<String>, PathRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let id = parse_id(&path(aid)?)?;
+    let (caller, caps) = {
+        let id = id.clone();
+        s.store_call(move |st| Ok((who.resolve_for(st, &id)?, st.doc_capabilities(&id)?)))
+            .await?
+    };
+    let op = AppDataOp::Collections {
+        caps,
+        caller: Some(WireCaller::from(&caller)),
+    };
+    let cs = s
+        .app_data_call(&id, op, |r| r.and_then(AppDataReply::into_collections))
+        .await?;
+    let paths: Vec<String> = cs.into_iter().map(|(path, _)| path).collect();
+    Ok(Json(json!({"collections": paths})))
+}
+
 type GrantParams = Result<Path<(String, String)>, PathRejection>;
 
 /// `PUT /api/artifacts/<reader>/db-grants/<source>` (token): the owner lets

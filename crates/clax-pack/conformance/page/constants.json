@@ -1,0 +1,281 @@
+{
+  "core_codes": [
+    "call_limit",
+    "cancelled",
+    "effect_limit",
+    "expired",
+    "internal_error",
+    "invalid_args",
+    "invalid_result",
+    "key_reused",
+    "park_limit",
+    "parked_runs_limit",
+    "provider_error",
+    "replay_diverged",
+    "run_not_claimed",
+    "script_finished",
+    "step_mismatch",
+    "unknown_op",
+    "unknown_outcome",
+    "waiting"
+  ],
+  "library": {
+    "clax_surface": 1,
+    "interfaces": {
+      "Doc": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {},
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "data"
+        ],
+        "type": "object"
+      },
+      "DocPage": {
+        "additionalProperties": false,
+        "properties": {
+          "docs": {
+            "items": {
+              "$ref": "#/interfaces/Doc"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "docs"
+        ],
+        "type": "object"
+      },
+      "DocRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "DocWrite": {
+        "additionalProperties": false,
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": {},
+            "description": "set: the whole document; update: the fields to merge; delete: left out.",
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "if_version": {
+            "type": "integer"
+          },
+          "op": {
+            "enum": [
+              "set",
+              "update",
+              "delete"
+            ]
+          }
+        },
+        "required": [
+          "op",
+          "collection",
+          "id"
+        ],
+        "type": "object"
+      }
+    },
+    "name": "clax",
+    "operations": [
+      {
+        "access": "read",
+        "description": "The artifact's document collections.",
+        "name": "db.collections",
+        "params": [],
+        "result": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "throws": [
+          "forbidden"
+        ]
+      },
+      {
+        "access": "read",
+        "description": "A page of a collection's documents.",
+        "name": "db.list",
+        "params": [
+          {
+            "name": "collection",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "opts",
+            "optional": true,
+            "schema": {
+              "additionalProperties": false,
+              "properties": {
+                "cursor": {
+                  "type": "string"
+                },
+                "limit": {
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          }
+        ],
+        "result": {
+          "$ref": "#/interfaces/DocPage"
+        },
+        "throws": [
+          "forbidden",
+          "not_found",
+          "invalid"
+        ]
+      },
+      {
+        "access": "read",
+        "description": "One document, or null.",
+        "name": "db.get",
+        "params": [
+          {
+            "name": "collection",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/interfaces/Doc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "throws": [
+          "forbidden",
+          "invalid"
+        ]
+      },
+      {
+        "access": "read",
+        "description": "Every document matching a query (field equality: {field: value}), however many pages they take; `too_large` past the store's bound on an unlimited query.",
+        "name": "db.query",
+        "params": [
+          {
+            "name": "collection",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "schema": {
+              "additionalProperties": {},
+              "type": "object"
+            }
+          }
+        ],
+        "result": {
+          "items": {
+            "$ref": "#/interfaces/Doc"
+          },
+          "type": "array"
+        },
+        "throws": [
+          "forbidden",
+          "invalid",
+          "too_large"
+        ]
+      },
+      {
+        "access": "write",
+        "description": "Writes up to 50 documents at once: all land or none do. Each update and delete pins `if_version`, and so does a set of a document this call read. A library makes at most one batch a call.",
+        "name": "db.batch",
+        "params": [
+          {
+            "name": "writes",
+            "schema": {
+              "items": {
+                "$ref": "#/interfaces/DocWrite"
+              },
+              "type": "array"
+            }
+          }
+        ],
+        "result": {
+          "items": {
+            "$ref": "#/interfaces/DocRef"
+          },
+          "type": "array"
+        },
+        "throws": [
+          "forbidden",
+          "conflict",
+          "not_found",
+          "too_large",
+          "quota_exceeded",
+          "invalid",
+          "one_write"
+        ]
+      }
+    ]
+  },
+  "max_batch": 50,
+  "max_call_args_bytes": 262144,
+  "max_calls": 200,
+  "max_doc_bytes": 262144,
+  "max_doc_depth": 32,
+  "max_path_bytes": 1000,
+  "max_query_page": 1000,
+  "max_result_bytes": 65536,
+  "max_segment_bytes": 200,
+  "max_segments": 16,
+  "max_unlimited_query_bytes": 33554432,
+  "message_bytes": 4096,
+  "value_depth": 128
+}

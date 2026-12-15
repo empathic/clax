@@ -152,6 +152,7 @@ pub mod hosted;
 pub mod integrations;
 pub mod linked;
 pub mod loopback;
+pub mod packs;
 pub mod public;
 mod quickstart;
 pub mod resolve;

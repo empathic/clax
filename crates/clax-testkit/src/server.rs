@@ -763,6 +763,9 @@ impl TestServer {
         state.lan_host = bind.is_unspecified().then_some(IpAddr::V4(LAN_LOCAL));
         state.test_daemon = true;
         f(&mut state);
+        // A version that lists packs is checked before it is recorded,
+        // as `clax serve` checks it.
+        clax_server::packs::install(&state);
         // The checker of proposed versions, as `clax serve` installs it;
         // no check is registered unless a test registers one
         // (`Store::register_check`, `crate::checks`).
