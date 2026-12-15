@@ -17,8 +17,18 @@ export type HostedPerson = { public_id: string; display_name: string | null; own
  * whether this browser's person agreed to `version` (null for a guest or
  * no session). */
 export type HostedLegal = { terms_url: string; privacy_url: string; version: string; agreed: boolean | null };
-/** `GET /api/hosted/me`; `legal` is null on an instance that shows no documents. */
-export type HostedMe = { origin: string; setup_open: boolean; signed_in: boolean; person: HostedPerson | null; github?: boolean; legal?: HostedLegal | null };
+/** The protocol a connection speaks: GitHub OAuth or AT Protocol OAuth (Bluesky). */
+export type ConnectionProtocol = "github" | "atproto";
+/** A way to sign in that the instance offers: its stable ID (the path of
+ * `GET /auth/{id}`), its protocol, the name a person knows it by, and
+ * whether its sign-in starts from a handle the person types
+ * (`needs_handle`: Bluesky's, sent as `&hint=`). */
+export type Connection = { id: string; protocol: ConnectionProtocol; label: string; needs_handle: boolean };
+/** `GET /api/hosted/me`; `legal` is null on an instance that shows no documents.
+ * `connections` lists the ways to sign in, in the order to offer them (empty:
+ * none, whatever `github` says); a server
+ * older than connections sends only `github` (read both through `./connections` `connectionsOf`). */
+export type HostedMe = { origin: string; setup_open: boolean; signed_in: boolean; person: HostedPerson | null; github?: boolean; connections?: Connection[]; legal?: HostedLegal | null };
 /** An agent token, without its token. */
 /** An agent token; `kind` is `device` for the person's own device (the Clax app's sign-in, which may manage the sharing of their artifacts), else `agent`. */
 export type AgentToken = { id: string; label: string; status: string; created_at: string; last_used_at: string | null; ended_at: string | null; kind?: "device" | "agent" };

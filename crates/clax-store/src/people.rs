@@ -411,7 +411,7 @@ pub(super) fn check_person_name(
 
 /// Whether invite `invite_id` made the viewer row it names: the row was
 /// made in the same instant as the invite, which is its only invite, and
-/// it has held no browser session, grant or GitHub account. An invite
+/// it has held no browser session, grant or identity. An invite
 /// naming a viewer, guest or person who was there before is not one.
 pub(super) fn invite_made_its_person(c: &rusqlite::Connection, invite_id: &str) -> Result<bool> {
     Ok(c.query_row(
@@ -419,7 +419,7 @@ pub(super) fn invite_made_its_person(c: &rusqlite::Connection, invite_id: &str) 
             AND NOT EXISTS (SELECT 1 FROM invites o WHERE o.viewer_id = i.viewer_id AND o.id <> i.id)
             AND NOT EXISTS (SELECT 1 FROM browser_sessions s WHERE s.viewer_id = i.viewer_id)
             AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.viewer_id = i.viewer_id)
-            AND NOT EXISTS (SELECT 1 FROM github_identities h WHERE h.viewer_id = i.viewer_id)
+            AND NOT EXISTS (SELECT 1 FROM identities h WHERE h.account_id = i.viewer_id)
            FROM invites i JOIN viewers v ON v.id = i.viewer_id WHERE i.id = ?1",
         params![invite_id],
         |r| r.get(0),
@@ -1738,8 +1738,8 @@ impl Store {
                 "UPDATE viewers SET person_revoked_at = ?2 WHERE id = ?1 AND person_revoked_at IS NULL",
                 params![id, now],
             )?;
-            // A GitHub account's person revoked: the account is blocked.
-            super::github::block_in(tx, &id, &now)?;
+            // A person revoked: their identities are blocked.
+            super::identities::block_in(tx, &id, &now)?;
             if n > 0 {
                 super::approvals::withdraw_person_in(self, tx, ctx, public_id, &now)?;
                 super::elevations::drop_granted_in(self, tx, ctx, public_id, "person_revoked")?;
@@ -1753,7 +1753,7 @@ impl Store {
     }
 
     /// Reinstates revoked person `public_id`: clears `person_revoked_at`
-    /// and the block on their GitHub account, so what they made is served
+    /// and the blocks on their identities, so what they made is served
     /// again and they may sign in again themselves. Their grants and
     /// invites stay ended; nothing is handed out. Recorded under `ctx` as
     /// `person.reinstate`.
@@ -1775,7 +1775,7 @@ impl Store {
                 )
                 .optional()?
                 .ok_or(CoreError::NotFound)?;
-            super::github::unblock_in(tx, &id)?;
+            super::identities::unblock_in(tx, &id)?;
             let rec = AuditRecord::new(AuditKind::PersonReinstate, now.as_str())
                 .with("person", public_id);
             self.record_audit(tx, ctx, rec)?;
@@ -2558,7 +2558,7 @@ fn release_unconnected(
             "UPDATE viewers SET person = 0, rights_json = NULL
              WHERE person = 1 AND owner = 0 AND person_revoked_at IS NULL AND (?1 IS NULL OR id = ?1)
                AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.viewer_id = viewers.id)
-               AND NOT EXISTS (SELECT 1 FROM github_identities gi WHERE gi.viewer_id = viewers.id)
+               AND NOT EXISTS (SELECT 1 FROM identities gi WHERE gi.account_id = viewers.id)
                AND NOT EXISTS (SELECT 1 FROM invites i WHERE i.viewer_id = viewers.id
                                  AND ((i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?2)
                                       OR i.used_at IS NOT NULL))
@@ -4616,8 +4616,7 @@ pub(crate) mod tests {
     fn hosted_mia() -> (tempfile::TempDir, Store, String, clax_core::ArtifactId) {
         let (d, _clock, st) = store();
         st.hosted_setup(DAEMON, "Ada").unwrap();
-        let mia = st
-            .github_sign_in(DAEMON, &mia_github(), false)
+        let mia = crate::test_util::github_sign_in(&st, DAEMON, &mia_github(), false)
             .unwrap()
             .0
             .who
@@ -4631,8 +4630,8 @@ pub(crate) mod tests {
         (d, st, mia, mias)
     }
 
-    fn mia_github() -> crate::github::GitHubUser {
-        crate::github::GitHubUser {
+    fn mia_github() -> crate::identities::GitHubUser {
+        crate::identities::GitHubUser {
             id: 7,
             login: "mia-k".into(),
             name: None,
@@ -4647,7 +4646,12 @@ pub(crate) mod tests {
         st.revoke_person(DAEMON, &mia).unwrap();
         assert_eq!(st.reach(mias.as_str(), Some(&mia)).unwrap(), Reach::Gone);
         assert_eq!(
-            code(st.github_sign_in(DAEMON, &mia_github(), false)),
+            code(crate::test_util::github_sign_in(
+                &st,
+                DAEMON,
+                &mia_github(),
+                false
+            )),
             "github_blocked"
         );
         let seq = st.newest_seq().unwrap();
@@ -4666,7 +4670,8 @@ pub(crate) mod tests {
             st.github_links().unwrap()[&mia].blocked_at.is_none(),
             "the account is no longer blocked"
         );
-        let (signed, _) = st.github_sign_in(DAEMON, &mia_github(), false).unwrap();
+        let (signed, _) =
+            crate::test_util::github_sign_in(&st, DAEMON, &mia_github(), false).unwrap();
         assert_eq!(signed.who.viewer.public_id, mia);
         // Nothing to reinstate: a person not revoked, or no one.
         assert!(matches!(

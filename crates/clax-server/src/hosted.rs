@@ -237,10 +237,13 @@ pub(crate) fn reel_elsewhere(s: &AppState, file: &str) -> Option<String> {
     }
 }
 
-/// `GET /api/hosted/me` → `{origin, setup_open, github, signed_in, person,
-/// legal}`; `legal` is null when the instance shows no documents, else
-/// `{terms_url, privacy_url, version, agreed}`, `agreed` null for a guest
-/// or no session.
+/// `GET /api/hosted/me` → `{origin, setup_open, connections, github,
+/// signed_in, person, legal}`; `connections` lists the ways to sign in, in
+/// the order to offer them, `[{id, protocol, label, needs_handle}]` (empty:
+/// none is offered), and `github` whether GitHub's is among them (kept for
+/// clients older than `connections`); `legal` is null when the instance
+/// shows no documents, else `{terms_url, privacy_url, version, agreed}`,
+/// `agreed` null for a guest or no session.
 async fn me(
     State(s): State<AppState>,
     Extension(r): Extension<HostedRequest>,
@@ -275,7 +278,8 @@ async fn me(
         Json(json!({
             "origin": h.origin,
             "setup_open": open,
-            "github": h.github.is_some(),
+            "connections": h.connections.views(),
+            "github": h.connections.get(clax_store::identities::GITHUB).is_some(),
             "signed_in": r.session.is_some(),
             "person": r.session.as_ref().map(person_view),
             "legal": legal,
@@ -1565,10 +1569,14 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/hosted/public", get(public_list))
         .route("/device", get(signin_page))
-        .route("/auth/github", get(crate::github::start))
         .route(
-            clax_http::github::CALLBACK_PATH,
-            get(crate::github::callback),
+            "/oauth/client-metadata.json",
+            get(crate::connections::client_metadata),
+        )
+        .route("/auth/{connection}", get(crate::connections::start))
+        .route(
+            "/auth/{connection}/callback",
+            get(crate::connections::callback),
         )
         .route(SELF_REVOKE_PATH, delete(revoke_own_token))
         .route("/api/hosted/device/code", post(device_code))
@@ -1595,7 +1603,6 @@ mod tests {
             let arg = call.split(',').next().unwrap().trim();
             let path = match arg.strip_prefix('"') {
                 Some(p) => p.trim_end_matches('"'),
-                None if arg.ends_with("CALLBACK_PATH") => clax_http::github::CALLBACK_PATH,
                 None if arg.ends_with("SELF_REVOKE_PATH") => clax_http::hosted::SELF_REVOKE_PATH,
                 None => panic!("a route at an unknown constant: {arg}"),
             };

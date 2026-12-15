@@ -519,18 +519,22 @@ fn approvals_of_yours(st: &Store, pid: &str) -> clax_core::Result<Vec<Value>> {
 /// agents and live approvals of the owner's content
 /// (`approvals_of_yours`); `revoked_at` once revoked (their row stays as
 /// history); the GitHub account they sign in with (`{id, login,
-/// avatar_url, blocked_at}`), or `null`; and how much they made (`made:
-/// {artifacts, asset_bytes}`), which names none of it.
+/// avatar_url, blocked_at}`), or `null`; every identity they sign in with,
+/// of any connection (`identities: [{connection, handle, blocked_at}]`,
+/// GitHub's first); and how much they made (`made: {artifacts,
+/// asset_bytes}`), which names none of it.
 fn person_view(
     st: &Store,
     p: &PersonRow,
     grants: &[Grant],
     agents: &[AgentRights],
-    github: &std::collections::HashMap<String, clax_store::github::GitHubLink>,
+    links: &Links,
 ) -> clax_core::Result<Value> {
     let id = Some(p.viewer.public_id.clone());
+    let none = Vec::new();
     Ok(json!({
-        "github": github.get(&p.viewer.public_id),
+        "github": links.github.get(&p.viewer.public_id),
+        "identities": links.identities.get(&p.viewer.public_id).unwrap_or(&none),
         "public_id": p.viewer.public_id,
         "display_name": p.viewer.display_name,
         "revoked_at": p.viewer.person_revoked_at,
@@ -540,6 +544,22 @@ fn person_view(
         "approvals_of_yours": approvals_of_yours(st, &p.viewer.public_id)?,
         "made": st.person_made(&p.viewer.public_id)?,
     }))
+}
+
+/// The identities People names: each person's GitHub account, and every
+/// identity of theirs.
+struct Links {
+    github: std::collections::HashMap<String, clax_store::identities::GitHubLink>,
+    identities: std::collections::HashMap<String, Vec<clax_store::identities::IdentityLink>>,
+}
+
+impl Links {
+    fn read(st: &Store) -> clax_core::Result<Links> {
+        Ok(Links {
+            github: st.github_links()?,
+            identities: st.identity_links()?,
+        })
+    }
 }
 
 /// Person `public_id`'s view as the owner's People shows it
@@ -555,7 +575,7 @@ fn person_of(s: &AppState, st: &Store, public_id: &str) -> clax_core::Result<Val
         &p,
         &st.list_grants()?,
         &st.live_agents()?,
-        &st.github_links()?,
+        &Links::read(st)?,
     )?;
     owners_view(s, st, &mut v)?;
     Ok(v)
@@ -598,11 +618,11 @@ pub async fn list_people(
     let v = s
         .store_call(move |st| {
             let (grants, agents) = (st.list_grants()?, st.live_agents()?);
-            let github = st.github_links()?;
+            let links = Links::read(st)?;
             let people = st
                 .people()?
                 .iter()
-                .map(|p| person_view(st, p, &grants, &agents, &github))
+                .map(|p| person_view(st, p, &grants, &agents, &links))
                 .collect::<clax_core::Result<Vec<Value>>>()?;
             let mut v = json!({"people": people, "unconnected": unconnected_switch(st)?});
             owners_view(&state, st, &mut v)?;

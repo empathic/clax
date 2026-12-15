@@ -1,4 +1,4 @@
-//! GitHub sign-in on a hosted daemon (`clax_server::github`), against a
+//! GitHub sign-in on a hosted daemon (`clax_server::connections`), against a
 //! fake GitHub: the owner's login signs in as the owner, anyone else as a
 //! person of their own, made at their first sign-in, whose rights reach
 //! only what they made; a blocked account and a forged state are refused;
@@ -8,6 +8,7 @@ use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use clax_core::working::ManualClock;
+use clax_store::identities::OwnerDesignation;
 use clax_testkit::TestServer;
 use reqwest::header::{COOKIE, HOST, LOCATION, ORIGIN, SET_COOKIE};
 use serde_json::{Value, json};
@@ -117,17 +118,19 @@ impl Site {
         let setup = move |s: &mut clax_http::state::AppState| {
             s.quickstart = release;
             let origin = format!("http://localhost:{}", s.port);
-            let github = clax_http::github::GitHub::new(
+            let github = clax_http::connections::github::GitHub::new(
                 "the-client",
                 "the-client-secret",
-                Some("TheOwner"),
                 Some(&gh),
                 Some(&gh),
-            );
+            )
+            .unwrap();
             let h = clax_http::hosted::Hosted::new(&origin, Some(SECRET))
                 .unwrap()
                 .with_clock(limits)
-                .with_github(github, max_artifacts);
+                .with_connection(Arc::new(github))
+                .with_owner(Some(OwnerDesignation::github("TheOwner")))
+                .with_member_caps(max_artifacts);
             s.store.set_member_caps(Some(h.member_caps));
             s.hosted = Some(Arc::new(h));
         };
@@ -189,8 +192,8 @@ impl Site {
             q["redirect_uri"],
             format!("http://{}/auth/github/callback", self.host)
         );
-        let cookie = cookie_of(&res, "clax_github").expect("a flow cookie");
-        (q["state"].clone(), format!("clax_github={cookie}"))
+        let cookie = cookie_of(&res, "clax_flow_github").expect("a flow cookie");
+        (q["state"].clone(), format!("clax_flow_github={cookie}"))
     }
 
     /// Signs a new browser in as GitHub account `id`: its session cookie,
@@ -665,4 +668,129 @@ async fn a_github_sign_in_returns_to_a_safe_next_and_nowhere_else() {
         assert_eq!(res.headers()[LOCATION], want, "{next:?}");
         assert!(cookie_of(&res, "clax_session").is_some(), "{next:?}");
     }
+}
+
+/// `/auth/{connection}` and its callback dispatch through the connections
+/// the daemon offers, which `/api/hosted/me` lists in order; any other is
+/// not there.
+#[tokio::test]
+async fn sign_in_dispatches_to_the_connections_offered_and_me_lists_them() {
+    let site = Site::new(200).await;
+    let me = site.me("").await;
+    assert_eq!(
+        (&me["connections"], &me["github"]),
+        (
+            &json!([{"id": "github", "protocol": "github", "label": "GitHub", "needs_handle": false}]),
+            &json!(true)
+        ),
+        "{me}"
+    );
+    for path in [
+        "/auth/bluesky",
+        "/auth/bluesky/callback?code=c&state=s",
+        "/auth/acme-okta",
+    ] {
+        let res = site.get(path, None).send().await.unwrap();
+        assert_eq!(res.status(), 404, "{path}");
+    }
+    // The flow cookie is the connection's own: host-only, HttpOnly, Lax,
+    // ten minutes.
+    let res = site.get("/auth/github", None).send().await.unwrap();
+    assert_eq!(res.status(), 303);
+    let set = res
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("clax_flow_github="))
+        .expect("the flow cookie")
+        .to_string();
+    for attr in ["Path=/", "Max-Age=600", "HttpOnly", "SameSite=Lax"] {
+        assert!(set.contains(attr), "{attr} in {set}");
+    }
+    // A hint means nothing to a connection that takes none.
+    let (_, flow) = site.start_at("/auth/github?hint=Someone").await;
+    assert!(!flow.contains("Someone") && !flow.contains("someone"));
+}
+
+/// A hosted daemon with no connection lists none, and offers no GitHub.
+#[tokio::test]
+async fn a_daemon_without_connections_lists_none() {
+    let clock = Arc::new(ManualClock::at("2026-10-14T10:00:00Z"));
+    let ts = TestServer::spawn_hosted(clock, Some(SECRET)).await;
+    let host = format!("localhost:{}", ts.addr.port());
+    let me: Value = reqwest::Client::new()
+        .get(format!("{}/api/hosted/me", ts.base))
+        .header(HOST, &host)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (&me["connections"], &me["github"]),
+        (&json!([]), &json!(false))
+    );
+    let res = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("{}/auth/github", ts.base))
+        .header(HOST, &host)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+}
+
+/// A failed sign-in's page names its connection, and its "Sign in again"
+/// keeps the flow's `next`.
+#[tokio::test]
+async fn a_failed_sign_in_names_its_connection_and_tries_again_toward_next() {
+    let site = Site::new(200).await;
+    let (state, flow) = site.start_at("/auth/github?next=%2Fa%2Fx").await;
+    let res = site
+        .get(
+            &format!("/auth/github/callback?error=access_denied&state={state}"),
+            Some(&flow),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    assert!(
+        res.headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|c| c.starts_with("clax_flow_github=;") && c.contains("Max-Age=0")),
+        "the flow cookie is cleared"
+    );
+    let page = res.text().await.unwrap();
+    assert!(page.contains("GitHub did not sign you in."), "{page}");
+    assert!(
+        page.contains("<a href=\"/auth/github?next=%2Fa%2Fx\">Sign in again with GitHub</a>"),
+        "{page}"
+    );
+}
+
+/// A next the sign-in may return to, too long for the flow cookie once its
+/// JSON escapes it, is given up for `/`: the sign-in still starts.
+#[tokio::test]
+async fn a_next_too_long_for_the_flow_cookie_signs_in_toward_home() {
+    let site = Site::new(200).await;
+    let next = format!("%2F{}", "%22".repeat(2_047));
+    let (state, flow) = site.start_at(&format!("/auth/github?next={next}")).await;
+    site.account(7, "octo-cat", None);
+    let res = site
+        .get(
+            &format!("/auth/github/callback?code=code-7&state={state}"),
+            Some(&flow),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 303);
+    assert_eq!(res.headers()[LOCATION], "/");
 }

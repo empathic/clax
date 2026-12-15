@@ -951,7 +951,7 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE INDEX inbox_by_thread ON inbox_items(thread_id) WHERE thread_id IS NOT NULL;
     CREATE INDEX inbox_by_question ON inbox_items(question_id) WHERE question_id IS NOT NULL;
     CREATE INDEX inbox_by_request ON inbox_items(request_id) WHERE request_id IS NOT NULL;",
-    // 31: GitHub sign-in on a hosted daemon (`crate::github`).
+    // 31: GitHub sign-in on a hosted daemon (now `crate::identities`).
     // `github_identities` links a GitHub account, by its numeric user ID
     // (stable across renames), to the viewer row it signs in as: the
     // owner's, or a person made at their first sign-in. `login`, `name`
@@ -1123,7 +1123,7 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (grant_id, key)
     );
     CREATE INDEX question_keys_by_question ON question_keys(question_id, grant_id);",
-    // 36: a member's own-space rights (`crate::github::member_rights`)
+    // 36: a member's own-space rights (`crate::identities::member_rights`)
     // gain `clax-ask`, so their agents may ask them. Rows holding exactly the
     // earlier member rights, as stored, are given the new ones; rights the
     // owner set otherwise are left as they are. A watch of another Clax's
@@ -2700,6 +2700,50 @@ pub const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX access_grants_by_receiver ON access_grants(receiver);
     CREATE INDEX access_grants_by_parent ON access_grants(parent) WHERE parent IS NOT NULL;",
+    // 74 (`IDENTITIES_MIGRATION`): accounts and the identities that sign
+    // them in (`crate::identities`, spec
+    // 2026-12-10-identity-connections-design). An identity is keyed by
+    // `(connection, subject)`, the subject opaque text chosen by the
+    // connection's protocol, and points at one account (`account_id`, a
+    // viewer row; no foreign key, as `github_identities` had none). Its
+    // `handle` (as the provider cases it), `display_name` and `avatar_url`
+    // are as its last sign-in left them; `blocked_at` is set while its
+    // account's person is revoked. An account has at most one identity per
+    // connection (`identities_of_account`), as a viewer row had at most one
+    // GitHub account (`github_identities.viewer_id UNIQUE`). `protocol`
+    // records the protocol the identity was made through and is fixed then,
+    // like `subject`; no CHECK lists the protocols, so another one needs no
+    // table rebuild (the store's `Protocol` enum is the only gate).
+    //
+    // Each `github_identities` row is copied (connection and protocol
+    // `github`, subject its numeric user ID, handle its login,
+    // `last_used_at` its `signed_in_at`), under a placeholder ID the
+    // migration's Rust step (`mint_identity_ids`) replaces with a ULID; then
+    // the table is dropped.
+    //
+    // `identities` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE identities (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        connection TEXT NOT NULL,
+        protocol TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        handle TEXT,
+        display_name TEXT,
+        avatar_url TEXT,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT,
+        blocked_at TEXT,
+        UNIQUE (connection, subject)
+    );
+    CREATE UNIQUE INDEX identities_of_account ON identities(account_id, connection);
+    CREATE INDEX identities_by_handle ON identities(connection, lower(handle));
+    INSERT INTO identities (id, account_id, connection, protocol, subject, handle,
+            display_name, avatar_url, created_at, last_used_at, blocked_at)
+        SELECT 'github:' || github_id, viewer_id, 'github', 'github', CAST(github_id AS TEXT),
+            login, name, avatar_url, created_at, signed_in_at, blocked_at
+        FROM github_identities;
+    DROP TABLE github_identities;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2810,8 +2854,13 @@ pub const QUEUE_MAKERS_MIGRATION: u32 = QUEUE_REQUESTS_MIGRATION + 1;
 pub const QUEUE_ACCESS_MIGRATION: u32 = QUEUE_MAKERS_MIGRATION + 1;
 
 /// The migration that adds the grant graph (`access_grants`), as a schema
-/// version, and this build's last.
+/// version.
 pub const ACCESS_GRANTS_MIGRATION: u32 = QUEUE_ACCESS_MIGRATION + 1;
+
+/// The migration that adds identities keyed by connection and subject
+/// (`identities`, for `github_identities`), as a schema version, and this
+/// build's last.
+pub const IDENTITIES_MIGRATION: u32 = ACCESS_GRANTS_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -2971,11 +3020,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`ACCESS_GRANTS_MIGRATION`]. They follow the app's in every
+/// [`IDENTITIES_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 24] = [
+const MARKS_AFTER_APP: [Mark<'static>; 25] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3000,6 +3049,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 24] = [
     Mark::Index("queue_members_in_order"),
     Mark::Table("queue_member_invites"),
     Mark::Table("access_grants"),
+    Mark::Table("identities"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -3324,6 +3374,26 @@ pub(super) fn rust_step_of(
     }
     if version == RUN_BINDINGS_MIGRATION {
         relax_bot_runs(tx)?;
+    }
+    if migrations[version as usize - 1] == MIGRATIONS[IDENTITIES_MIGRATION as usize - 1] {
+        mint_identity_ids(tx)?;
+    }
+    Ok(())
+}
+
+/// Migration 74's Rust step: gives each identity it copied from
+/// `github_identities` (its placeholder ID `github:<user ID>`) a ULID, in
+/// the order they were made.
+fn mint_identity_ids(tx: &rusqlite::Transaction<'_>) -> clax_core::Result<()> {
+    let placeholders: Vec<String> = tx
+        .prepare("SELECT id FROM identities WHERE id LIKE 'github:%' ORDER BY created_at, id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for old in placeholders {
+        tx.execute(
+            "UPDATE identities SET id = ?2 WHERE id = ?1",
+            rusqlite::params![old, clax_core::new_ulid()],
+        )?;
     }
     Ok(())
 }
@@ -4865,7 +4935,7 @@ mod tests {
         assert_eq!(
             rights("v1"),
             Some(super::super::people::write_rights(
-                &crate::github::member_rights()
+                &crate::identities::member_rights()
             )),
             "a member with the earlier own-space rights gets the current ones"
         );
@@ -6096,7 +6166,12 @@ mod tests {
             super::QUEUE_ACCESS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 31].contains("CREATE TABLE access_grants ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(
+            super::IDENTITIES_MIGRATION,
+            super::ACCESS_GRANTS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 32].contains("CREATE TABLE identities ("));
+        assert_eq!(MIGRATIONS.len() as u32, super::IDENTITIES_MIGRATION);
     }
 
     #[test]
@@ -6265,6 +6340,7 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 67 (without 68's analytics and 69's
             // queue requests), with an artifact.
+            c.execute_batch(&before_identities()).unwrap();
             c.execute_batch(
                 "DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6290,7 +6366,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6336,6 +6412,7 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
+            c.execute_batch(&before_identities()).unwrap();
             c.execute_batch(
                 "DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6352,7 +6429,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6386,6 +6463,7 @@ mod tests {
             // The schema as it was just before `QUEUE_ACCESS_MIGRATION` (the
             // inbox as migration 70 made it), with an inbox item of each
             // kind it took and a queue with members.
+            c.execute_batch(&before_identities()).unwrap();
             c.execute_batch(&format!(
                 "DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6471,7 +6549,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6514,6 +6592,119 @@ mod tests {
         );
     }
 
+    /// Migration 74 copies each GitHub identity into `identities` under a
+    /// ULID (a revoke's block kept) and drops `github_identities`.
+    #[test]
+    fn the_identities_migration_copies_github_identities() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        home.ensure_dirs().unwrap();
+        {
+            let mut c = Connection::open(home.db_path()).unwrap();
+            let before = super::Numbering {
+                migrations: &MIGRATIONS[..super::ACCESS_GRANTS_MIGRATION as usize],
+                main_marks: &MAIN_MARKS_ABOVE_38,
+            };
+            crate::migrate_with(&mut c, &before).unwrap();
+            assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+            c.execute_batch(
+                "INSERT INTO github_identities (github_id, viewer_id, login, name, avatar_url,
+                     created_at, signed_in_at, blocked_at)
+                 VALUES (7, 'v_sam', 'Sam-Lee', 'Sam', 'https://a/7', '2026-11-01', '2026-11-05', NULL),
+                        (8, 'v_mia', 'mia', NULL, NULL, '2026-11-02', '2026-11-03', '2026-11-04');",
+            )
+            .unwrap();
+        }
+        drop(Store::open(&home).unwrap());
+        let c = Connection::open(home.db_path()).unwrap();
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
+        assert_eq!(table_count(&c, "github_identities"), 0, "dropped");
+        type Row = (
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<(String, Row)> = c
+            .prepare(
+                "SELECT id, account_id, connection || '/' || protocol, subject, handle,
+                        display_name, avatar_url, last_used_at, blocked_at
+                   FROM identities ORDER BY subject",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    (
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ),
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        for (id, _) in &rows {
+            assert_eq!(id.len(), 26, "a ULID: {id}");
+        }
+        let some = |s: &str| Some(s.to_string());
+        let got: Vec<Row> = rows.into_iter().map(|(_, r)| r).collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "v_sam".into(),
+                    "github/github".into(),
+                    "7".into(),
+                    some("Sam-Lee"),
+                    some("Sam"),
+                    some("https://a/7"),
+                    some("2026-11-05"),
+                    None,
+                ),
+                (
+                    "v_mia".into(),
+                    "github/github".into(),
+                    "8".into(),
+                    some("mia"),
+                    None,
+                    None,
+                    some("2026-11-03"),
+                    some("2026-11-04"),
+                ),
+            ]
+        );
+        assert!(
+            c.execute(
+                "INSERT INTO identities (id, account_id, connection, protocol, subject, created_at)
+                 VALUES ('x', 'v_x', 'github', 'github', '7', 'x')",
+                [],
+            )
+            .is_err(),
+            "one identity per connection and subject"
+        );
+        assert!(
+            c.execute(
+                "INSERT INTO identities (id, account_id, connection, protocol, subject, created_at)
+                 VALUES ('y', 'v_sam', 'github', 'github', '9', 'x')",
+                [],
+            )
+            .is_err(),
+            "one identity per account and connection"
+        );
+    }
+
     #[test]
     fn a_fresh_database_reaches_64() {
         let dir = tempfile::tempdir().unwrap();
@@ -6547,7 +6738,8 @@ mod tests {
         assert_eq!(super::QUEUE_MAKERS_MIGRATION, 71);
         assert_eq!(super::QUEUE_ACCESS_MIGRATION, 72);
         assert_eq!(super::ACCESS_GRANTS_MIGRATION, 73);
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(super::IDENTITIES_MIGRATION, 74);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7209,6 +7401,23 @@ mod tests {
             .collect()
     }
 
+    /// `cols` without what migration 74 drops: `github_identities` (copied
+    /// into `identities`, which its own test checks).
+    fn kept_by_identities(cols: &Columns) -> Columns {
+        cols.iter()
+            .filter(|(t, _)| t != "github_identities")
+            .cloned()
+            .collect()
+    }
+
+    /// The SQL that takes a database this build made back to the schema
+    /// before migration 74, for a test that rewinds it to an earlier
+    /// version: `github_identities` as migration 31 made it, empty, and no
+    /// `identities`.
+    fn before_identities() -> String {
+        format!("DROP TABLE identities;\n{}", MIGRATIONS[30])
+    }
+
     /// The rows of `c` in the tables and columns `cols` names, table by
     /// table, each row as the debug text of its values, sorted: with the
     /// [`columns_of`] a database had before an upgrade, what the upgrade
@@ -7319,15 +7528,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
-        let (cols, before) = {
+        let (cols, before, before_kept) = {
             let old = Connection::open(home.db_path()).unwrap();
             assert_eq!(user_version(&old), 43);
-            (columns_of(&old), every_row(&old))
+            let cols = kept_by_identities(&columns_of(&old));
+            let kept = rows_in(&old, &cols);
+            (cols, every_row(&old), kept)
         };
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -7342,7 +7553,7 @@ mod tests {
             assert_eq!(table_count(&c, table), 1, "{table}");
         }
         assert_eq!(shape_of(&c), fresh, "the final schema");
-        assert_eq!(rows_in(&c, &cols), before, "every row kept");
+        assert_eq!(rows_in(&c, &cols), before_kept, "every row kept");
         let approvals: i64 = c
             .query_row(
                 "SELECT COUNT(*) FROM approvals WHERE created_via = 'migration'",
@@ -7720,16 +7931,18 @@ mod tests {
                 tx.execute_batch(OPENED_BEFORE).unwrap();
                 tx.commit().unwrap();
             }
-            let (cols, before) = {
+            let (cols, before, before_kept) = {
                 let old = Connection::open(home.db_path()).unwrap();
-                (columns_of(&old), every_row(&old))
+                let cols = kept_by_identities(&columns_of(&old));
+                let kept = rows_in(&old, &cols);
+                (cols, every_row(&old), kept)
             };
 
             drop(Store::open(&home).unwrap());
             let c = Connection::open(home.db_path()).unwrap();
             assert_eq!(user_version(&c), MIGRATIONS.len() as u32, "at {main}");
             assert_eq!(shape_of(&c), fresh, "the final schema, at {main}");
-            assert_eq!(rows_in(&c, &cols), before, "every row kept, at {main}");
+            assert_eq!(rows_in(&c, &cols), before_kept, "every row kept, at {main}");
             let copies = crate::backup::list(&crate::backup::dir(&home));
             assert_eq!(copies.len(), 1, "{copies:?}");
             let name = copies[0].file_name().unwrap().to_str().unwrap();
@@ -7825,15 +8038,15 @@ mod tests {
         // the feedback loop's to 61, the price catalog's to 62, the web lines' to 63,
         // the run bindings' to 64, the surfaces' to 65, the key problem's
         // to 66, the Content Security Policy's to 67, analytics' to 68, the
-        // preview fixes' to 69, the queue requests' to 70, the queue makers' to 71
-        // and the queue access's to 72.
+        // preview fixes' to 69, the queue requests' to 70, the queue makers' to 71,
+        // the queue access's to 72, the access grants' to 73 and the identities' to 74.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+            assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -7841,8 +8054,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::ACCESS_GRANTS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 73 after it are one later now"
+            super::IDENTITIES_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 74 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -7861,7 +8074,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&copied), super::IDENTITIES_MIGRATION);
         assert_eq!(
             every_row(&copied),
             before,
@@ -7875,7 +8088,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::ACCESS_GRANTS_MIGRATION + 1, schema, rows)
+            (super::IDENTITIES_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8149,7 +8362,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(last, super::IDENTITIES_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -8168,14 +8381,22 @@ mod tests {
             assert_eq!(shape_of(&c), fresh, "{name}: the final schema");
             let after = table_rows(&c);
             for (table, n) in &counts {
+                // Migration 74 copies `github_identities` into `identities`
+                // and drops it.
+                let table = match table.as_str() {
+                    "github_identities" => "identities",
+                    t => t,
+                };
                 assert_eq!(after.get(table), Some(n), "{name}: table {table}");
             }
             // Every row, in each column it had that the final schema keeps
             // (the repair moves `sessions.elevate_json` to
-            // `session_elevations`, which its own tests check).
+            // `session_elevations`, which its own tests check; migration 74
+            // drops `github_identities`, which its own test checks).
             let now = columns_of(&c);
             let kept: Columns = cols
                 .iter()
+                .filter(|(t, _)| t != "github_identities")
                 .map(|(t, cs)| {
                     let there = &now.iter().find(|(n, _)| n == t).unwrap().1;
                     (
@@ -8770,7 +8991,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9046,7 +9267,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9136,7 +9357,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9458,7 +9679,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9718,7 +9939,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_GRANTS_MIGRATION);
+        assert_eq!(user_version(&c), super::IDENTITIES_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9729,7 +9950,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::ACCESS_GRANTS_MIGRATION
+                    if found == super::IDENTITIES_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

@@ -137,6 +137,8 @@ jobs:
       OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
       OWNER_GITHUB: ${{ secrets.OWNER_GITHUB }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Bluesky sign-in (no secret): on with the variable BLUESKY = 1.
+      BLUESKY: ${{ vars.BLUESKY }}
     steps:
       # Before anything is installed: every setting the staging environment
       # needs.
@@ -223,6 +225,7 @@ jobs:
           args=(--env "$name" --staging --legal bundled
             --public "$name.$STAGING_HOST_ZONE" --site-domain "$name.$STAGING_SITE_ZONE" --site-zone "$STAGING_SITE_ZONE"
             --github-client-id "$OAUTH_CLIENT_ID" --owner-github "$OWNER_GITHUB" --account "$CLOUDFLARE_ACCOUNT_ID")
+          if [ "$BLUESKY" = "1" ]; then args+=(--bluesky); fi
           if [ -n "$REEL_URL" ]; then
             args+=(--reel-url "$REEL_URL" --reel-poster-url "$REEL_POSTER_URL")
           else

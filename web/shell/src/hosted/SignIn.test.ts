@@ -136,3 +136,98 @@ describe("the device page signed out", () => {
     expect(m.root.textContent).toContain("open a sign-in link from a device that is signed in");
   });
 });
+
+describe("sign-in by the server's connections", () => {
+  const GH = { id: "github", protocol: "github", label: "GitHub", needs_handle: false };
+  const BSKY = { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true };
+  const signedOutAt = async (path: string, extra: Record<string, unknown>) => {
+    history.replaceState(null, "", path);
+    stubFetch({ "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, ...extra }, "GET /api/hosted/public": { artifacts: [] } });
+    const m = mount(SignIn, {});
+    await settle();
+    return m;
+  };
+  const submitHint = (m: Awaited<ReturnType<typeof signedOutAt>>, typed: string) => {
+    const form = m.root.querySelector<HTMLFormElement>("[data-testid=bluesky-signin-form]")!;
+    const input = form.querySelector<HTMLInputElement>("input[name=hint]")!;
+    input.value = typed;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    form.requestSubmit();
+  };
+
+  it("offers_a_button_per_connection_in_the_servers_order", async () => {
+    const m = await signedOutAt("/signin?next=%2Fa%2Fx", { github: true, connections: [GH, { id: "acme", protocol: "atproto", label: "Acme", needs_handle: false }] });
+    const links = [...m.root.querySelectorAll<HTMLAnchorElement>("a.gh, a.conn")];
+    expect(links.map(a => [a.textContent, a.getAttribute("href")])).toEqual([["Sign in with GitHub", "/auth/github?next=%2Fa%2Fx"], ["Sign in with Acme", "/auth/acme?next=%2Fa%2Fx"]]);
+    expect(links[0].querySelector("svg"), "GitHub's glyph").not.toBeNull();
+    expect(links[1].querySelector("svg")).toBeNull();
+    expect(links[1].classList.contains("gh"), "not styled as GitHub's").toBe(false);
+    expect(m.root.textContent).toContain("Sign in with your GitHub or Acme account.");
+  });
+
+  it("falls_back_to_github_from_an_older_servers_flag", async () => {
+    const m = await signedOutAt("/signin", { github: true });
+    expect([...m.root.querySelectorAll<HTMLAnchorElement>("a.gh")].map(a => a.getAttribute("href"))).toEqual(["/auth/github"]);
+    expect(m.root.textContent).toContain("Sign in with your GitHub account.");
+  });
+
+  it("offers_no_sign_in_when_the_list_is_empty", async () => {
+    const m = await signedOutAt("/signin", { github: true, connections: [] });
+    expect(m.root.querySelector(".gh, .conn")).toBeNull();
+    expect(m.root.textContent).toContain("You are not signed in. Ask someone here for an invite");
+  });
+
+  it("bluesky_form_carries_the_handle_without_its_at_and_the_next", async () => {
+    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+    const m = await signedOutAt("/signin?next=%2Fa%2Fx%3Fy%3D1", { connections: [GH, BSKY] });
+    const input = m.root.querySelector<HTMLInputElement>("[data-testid=bluesky-signin-form] input[name=hint]")!;
+    expect(input.placeholder).toBe("you.bsky.social");
+    expect([input.autocomplete, input.getAttribute("autocapitalize"), input.getAttribute("spellcheck")]).toEqual(["username", "off", "false"]);
+    expect(input.labels?.[0]?.textContent).toContain("Bluesky handle or DID");
+    expect(document.getElementById(input.getAttribute("aria-describedby")!)!.textContent).toBe("Left empty, you choose your account at bsky.social.");
+    expect(m.root.querySelector("[data-testid=bluesky-signin]")!.textContent).toBe("Continue with Bluesky");
+    expect(document.activeElement, "the handle field is not focused first").not.toBe(input);
+    submitHint(m, "  @Alice.bsky.social ");
+    expect(assign).toHaveBeenLastCalledWith("/auth/bluesky?next=%2Fa%2Fx%3Fy%3D1&hint=Alice.bsky.social");
+    submitHint(m, "did:plc:a+b");
+    expect(assign).toHaveBeenLastCalledWith("/auth/bluesky?next=%2Fa%2Fx%3Fy%3D1&hint=did%3Aplc%3Aa%2Bb");
+  });
+
+  it("another_atproto_connection_gets_no_bluesky_copy", async () => {
+    const m = await signedOutAt("/signin", { connections: [{ id: "acme", protocol: "atproto", label: "Acme", needs_handle: true }] });
+    const input = m.root.querySelector<HTMLInputElement>("[data-testid=acme-signin-form] input[name=hint]")!;
+    expect(input.placeholder).toBe("");
+    expect(input.labels?.[0]?.textContent).toContain("Acme handle or DID");
+    expect(m.root.textContent).not.toContain("bsky.social");
+  });
+
+  it("bluesky_form_omits_an_empty_hint", async () => {
+    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+    const m = await signedOutAt("/signin", { connections: [BSKY] });
+    submitHint(m, "   ");
+    expect(assign).toHaveBeenLastCalledWith("/auth/bluesky");
+    expect(m.root.textContent).toContain("Left empty, you choose your account at bsky.social.");
+  });
+
+  it("device_page_offers_each_connection_returning_to_the_code", async () => {
+    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+    const m = await signedOutAt("/device?code=WXYZ-4821", { connections: [GH, BSKY] });
+    expect(m.root.querySelector("[data-testid=github-signin]")!.getAttribute("href")).toBe("/auth/github?next=%2Fdevice%3Fcode%3DWXYZ-4821");
+    submitHint(m, "@alice.bsky.social");
+    expect(assign).toHaveBeenLastCalledWith("/auth/bluesky?next=%2Fdevice%3Fcode%3DWXYZ-4821&hint=alice.bsky.social");
+  });
+});
+
+describe("the join page", () => {
+  it("joins only by the invite's own button, whatever connections the server lists", async () => {
+    history.replaceState(null, "", "/join/AB%2012");
+    stubFetch({
+      "GET /api/hosted/me": { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, connections: [{ id: "github", protocol: "github", label: "GitHub", needs_handle: false }, { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true }] },
+      "GET /api/hosted/invites/AB%2012": { name: "Ada", expires_at: "2026-10-23T10:00:00Z" },
+    });
+    const m = mount(SignIn, {});
+    await settle();
+    expect([...m.root.querySelectorAll("button.primary")].map(b => b.textContent)).toEqual(["Join as Ada"]);
+    expect(m.root.querySelector(".gh, form")).toBeNull();
+  });
+});

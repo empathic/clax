@@ -952,12 +952,18 @@ impl Hosted {
         let limits: Arc<dyn clax_core::working::Clock> = clock.clone();
         let ts = TestServer::spawn_hosted_with(clock, Some("the setup secret"), move |s| {
             let origin = format!("http://localhost:{}", s.port);
-            let github =
-                clax_http::github::GitHub::new("the-client", "the-client-secret", None, None, None);
+            let github = clax_http::connections::github::GitHub::new(
+                "the-client",
+                "the-client-secret",
+                None,
+                None,
+            )
+            .unwrap();
             let h = clax_http::hosted::Hosted::new(&origin, Some("the setup secret"))
                 .unwrap()
                 .with_clock(limits)
-                .with_github(github, 100);
+                .with_connection(Arc::new(github))
+                .with_member_caps(100);
             s.hosted = Some(Arc::new(h));
         })
         .await;
@@ -1240,15 +1246,16 @@ async fn on_a_hosted_clax_members_are_added_by_github_login_at_once_or_pending()
     // Someone who signed in here with GitHub: a member at once.
     let (gh, _) =
         h.ts.store
-            .github_sign_in(
+            .sign_in_identity(
                 &clax_core::audit::AuditCtx::DAEMON,
-                &clax_store::github::GitHubUser {
+                &clax_store::identities::GitHubUser {
                     id: 42,
                     login: "Mia-Gh".into(),
                     name: Some("Mia".into()),
                     avatar_url: None,
-                },
-                false,
+                }
+                .verified(),
+                None,
             )
             .unwrap();
     let mia = gh.who.viewer.public_id;
