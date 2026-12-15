@@ -44,9 +44,28 @@ and `cargo_package()` declares `<lib>_wasm` (and, for the Worker's cdylib,
 
 ring and sqlite-wasm-rs compile C. cc-rs reads `CC_wasm32_unknown_unknown`
 and `AR_wasm32_unknown_unknown`; the annotations in `MODULE.bazel` set them
-to the Android NDK's clang and llvm-ar (`c_tools.bzl`), which have a
-WebAssembly backend. Bazel already fetches that NDK by checksum for the app;
-its prebuilt LLVM is for macOS and x86-64 Linux.
+to the clang and llvm-ar of [wasi-sdk](https://github.com/WebAssembly/wasi-sdk)
+25 (LLVM 19.1.5, the major version of the NDK r28c's clang), through
+`c_tools.bzl`. `tools.MODULE.bazel` pins its release for macOS and Linux,
+each on arm64 and x86-64, by checksum, and `BUILD.bazel` selects the one for
+the machine the build script runs on, as it does wasm-bindgen's, wasm-opt's
+and esbuild's: a build that runs its actions on Linux workers from a Mac
+gets Linux's (`--config=remote-linux`).
+
+The build script reads only clang's own headers (its resource directory):
+both crates bring the rest (ring passes `-nostdlibinc`, sqlite-wasm-rs has a
+musl shim). The repositories delete wasi-sdk's sysroot (`share/`), so its
+WASI libc headers are not on the search path either; what the actions read
+from a release is `bin/clang`, `bin/llvm-ar`, the LLVM and clang shared
+libraries in `lib/` and `lib/clang/19/include`. LLVM 19.1's generic wasm32
+CPU, unlike the NDK's pre-release 19.0.1, turns on multivalue and
+reference-types, which rustc's wasm32 target turns on too.
+
+Each release is about 105 MB (macOS) or 115 MB (Linux) to download. A build
+fetches the one its build scripts run on; `bazel query` over `deps(//...)`
+(`scripts/affected-tests.sh`) loads every branch of the select, and so
+fetches all four once into the repository cache, as it does each tool
+`tools.MODULE.bazel` pins.
 
 ## The bundle
 
