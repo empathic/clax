@@ -512,6 +512,74 @@ async fn a_consumer_deleted_while_it_waits_is_refused_not_offered() {
     assert_eq!((s, code(&v)), (401, "invalid_token"), "{v}");
 }
 
+/// A consumer's `next?wait=<wait>` on a queue with nothing to offer it,
+/// joined with `gone`, which runs once the poll is waiting.
+async fn poll_while<F: std::future::Future<Output = ()>>(
+    q: &Q,
+    kid: &str,
+    token: &str,
+    wait: u64,
+    gone: F,
+) -> (u16, Value) {
+    let sid = q.ts.register_session("claude", "h1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let claim =
+        q.ts.authed(q.ts.client.post(format!(
+            "{}/api/queues/{}/reports/{}/claim",
+            q.ts.base, q.qid, q.tid
+        )))
+        .header("x-clax-session", &sid)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), 200);
+    let next = q.at(kid, &format!("/next?wait={wait}"));
+    let before = q.ts.state.events.subscribers();
+    let waiting = q.with_token(token, "GET", &next, json!(null), &[]);
+    let then = async {
+        clax_testkit::until("the poll waits", || async {
+            (q.ts.state.events.subscribers() > before).then_some(())
+        })
+        .await;
+        gone.await;
+    };
+    let (answer, ()) = within("the poll's answer", async { tokio::join!(waiting, then) }).await;
+    answer
+}
+
+#[tokio::test]
+async fn a_consumer_deleted_on_a_quiet_queue_is_refused_while_it_waits() {
+    let q = setup().await;
+    let (kid, token) = q.consumer("ci", "auto").await;
+    let (s, v) = poll_while(&q, &kid, &token, 60, async {
+        let (s, _) = q
+            .owner(
+                "DELETE",
+                &format!("/api/queues/{}/consumers/{kid}", q.qid),
+                json!(null),
+            )
+            .await;
+        assert_eq!(s, 204);
+    })
+    .await;
+    assert_eq!((s, code(&v)), (401, "invalid_token"), "{v}");
+}
+
+#[tokio::test]
+async fn a_consumer_gone_unannounced_is_refused_when_its_wait_ends() {
+    let q = setup().await;
+    let (kid, token) = q.consumer("ci", "auto").await;
+    let (s, v) = poll_while(&q, &kid, &token, 1, async {
+        q.ts.store
+            .delete_consumer(&AuditCtx::DAEMON, &q.qid, &kid)
+            .unwrap();
+    })
+    .await;
+    assert_eq!((s, code(&v)), (401, "invalid_token"), "{v}");
+}
+
 #[tokio::test]
 async fn a_send_names_its_consumer_or_null() {
     let q = setup().await;

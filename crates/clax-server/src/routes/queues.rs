@@ -815,6 +815,7 @@ pub async fn patch_consumer(
     let consumer = s
         .store_call(move |st| st.set_consumer_mode(&ctx, &qid, &kid, b.mode))
         .await?;
+    s.consumers_changed.notify_waiters();
     Ok(Json(json!({ "consumer": consumer })))
 }
 
@@ -836,6 +837,7 @@ pub async fn delete_consumer(
     let changed = s
         .store_call(move |st| st.delete_consumer(&ctx, &q, &kid))
         .await?;
+    s.consumers_changed.notify_waiters();
     for tid in changed {
         super::queue_agent::announce_report(&s, &qid, &tid).await;
     }
