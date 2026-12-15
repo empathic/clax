@@ -217,6 +217,29 @@ impl Site {
         ))
     }
 
+    /// Signs a new browser in as GitHub account `id` from
+    /// `/auth/github?next=<next>`: its session cookie and where the
+    /// callback sends it.
+    async fn sign_in_next(&self, id: i64, next: &str) -> (String, String) {
+        self.clock.advance(60);
+        let q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("next", next)
+            .finish();
+        let (state, flow) = self.start_at(&format!("/auth/github?{q}")).await;
+        let res = self
+            .get(
+                &format!("/auth/github/callback?code=code-{id}&state={state}"),
+                Some(&flow),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 303, "{next:?}");
+        let session = cookie_of(&res, "clax_session").expect("a session");
+        let to = res.headers()[LOCATION].to_str().unwrap().to_string();
+        (format!("clax_session={session}"), to)
+    }
+
     async fn me(&self, session: &str) -> Value {
         self.get("/api/hosted/me", Some(session))
             .send()
@@ -401,6 +424,69 @@ async fn a_returning_person_gets_the_new_release() {
     let list = site.listing(&grace).await;
     assert_eq!(list.len(), 1, "{list:?}");
     assert_eq!(list[0]["id"], id);
+}
+
+/// A sign-in from the landing page (`next=/start/`) returns to the person's
+/// own quickstart while it is a live artifact of theirs, and to the
+/// gallery once it is not; any other `next`, one like it included, keeps
+/// its destination, and none leaves the origin.
+#[tokio::test]
+async fn a_sign_in_from_the_landing_page_returns_to_the_persons_quickstart() {
+    let site = Site::with_quickstart("a").await;
+    site.account(1, "theowner", None);
+    site.account(2, "grace", None);
+    // The owner's gallery is not seeded.
+    assert_eq!(site.sign_in_next(1, "/start/").await.1, "/");
+
+    let (grace, to) = site.sign_in_next(2, "/start/").await;
+    let pid = pid_of(&site, &grace).await;
+    let id = site
+        .ts
+        .store
+        .quickstart_of(Some(&pid))
+        .unwrap()
+        .unwrap()
+        .artifact_id
+        .unwrap();
+    let page = format!("/a/{}", id.as_str());
+    assert_eq!(to, page);
+    // Returning, she lands in it again; signing in elsewhere keeps its place.
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, page);
+    site.sign_in(2).await.unwrap();
+    let port = site.ts.addr.port();
+    let cases = [
+        ("/a/7q3k9mzx2b4t".to_string(), "/a/7q3k9mzx2b4t"),
+        ("/start/index.html".into(), "/start/index.html"),
+        (
+            "/start/?next=https://evil.example/".into(),
+            "/start/?next=https://evil.example/",
+        ),
+        ("/start".into(), "/start"),
+        ("//start/".into(), "/"),
+        ("//evil.example/start/".into(), "/"),
+        ("https://evil.example/start/".into(), "/"),
+        (format!("http://localhost:{port}/start/"), "/"),
+    ];
+    for (next, want) in cases {
+        assert_eq!(site.sign_in_next(2, &next).await.1, want, "{next:?}");
+    }
+
+    // Once she deletes it, the landing page's sign-in opens her gallery.
+    site.ts
+        .store
+        .delete_artifact(&clax_core::audit::AuditCtx::DAEMON, &id)
+        .unwrap();
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
+}
+
+/// Without a quickstart release (none carried, or `[gallery] quickstart =
+/// false`), a sign-in from the landing page opens the gallery.
+#[tokio::test]
+async fn without_a_quickstart_a_sign_in_from_the_landing_page_opens_the_gallery() {
+    let site = Site::new(2).await;
+    site.account(2, "grace", None);
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
 }
 
 /// The version of `id`'s approval, which Clax recorded.

@@ -15,15 +15,21 @@ repositories with it, and Clax captures nothing under an older git.
 Install the plugin for your harness; that is all. The plugin downloads the
 Clax release it pins on first use (see "Which clax the plugins run" below).
 
-- Claude Code: `/plugin marketplace add empathic/clax`, then
-  `/plugin install clax@clax`.
-- Codex: `codex plugin marketplace add empathic/clax`, then
-  `codex plugin add clax@clax` (a clone works in place of
-  `empathic/clax`).
-- Grok Build, from a clone: `grok plugin install <clone>/plugins/clax-grok --trust`.
-- Antigravity (the `agy` CLI), from a clone: `agy plugin install
-  <clone>/plugins/clax-antigravity`.
-- Pi, from a clone: `pi install <clone>/plugins/pi`.
+- Claude Code: `claude plugin marketplace add empathic/clax && claude
+  plugin install clax@clax` (or, in Claude Code, `/plugin marketplace add
+  empathic/clax`, then `/plugin install clax@clax`).
+- Codex: `codex plugin marketplace add empathic/clax && codex plugin add
+  clax@clax` (a clone works in place of `empathic/clax`).
+- Grok Build: `grok plugin install empathic/clax#plugins/clax-grok --trust`
+  (or, from a clone, `grok plugin install <clone>/plugins/clax-grok --trust`).
+- Antigravity (the `agy` CLI): `agy plugin install
+  https://github.com/empathic/clax/tree/main/plugins/clax-antigravity` (or,
+  from a clone, `agy plugin install <clone>/plugins/clax-antigravity`).
+- Pi: `pi install npm:@empathic/clax-pi` (or, from a clone, `pi install
+  <clone>/plugins/pi`).
+- Every harness at once: `curl -fsSL
+  https://github.com/empathic/clax/releases/latest/download/install.sh | bash`,
+  then `clax init`.
 
 In Claude Code the tools work in the same session once `/plugin install`
 reports the plugin active; its `SessionStart` hook, which adds the daemon
@@ -262,7 +268,7 @@ A hosted Clax counts visits to each artifact's site (site analytics): every page
 
 An agent connects to a hosted Clax (clax.dev among them) as its person, with an agent token: in Settings, Agents & machines, under Agent tokens, Create token shows the token once, with the lines that add it to Claude Code (`claude mcp add --transport http clax <MCP URL> --header "Authorization: Bearer <token>"`), to Codex (an `[mcp_servers.clax]` table for `~/.codex/config.toml`) and to Grok Build (`grok mcp add --transport http clax_hosted <MCP URL> --header "Authorization: Bearer <token>"`; the name `clax_hosted` keeps it apart from the plugins' `clax` and `clax_grok` servers). Pi has no built-in MCP support, so its extension cannot take a token: it works with a Clax on your machine (or one it is connected to with `clax connect`), and that Clax publishes to clax.dev (Publishing to a public Clax, below). The plugins are for a Clax on your machine; with a token alone, an agent gets the tools without the `clax` skill or the plugin's hooks.
 
-A new person's gallery on a hosted Clax starts with the Clax Quickstart, a pinned page of theirs that walks from sign-in to a first comment round trip. The site seeds it at the person's first sign-in (GitHub or a sign-in link) or when they accept an invite, into a gallery that never held an artifact. A local home is not seeded: its gallery starts empty, and a quickstart an earlier build seeded there stays. While nobody has touched a quickstart, each later sign-in (on a hosted Clax) and each start (for one a local home holds) moves it to the release this Clax ships, as a new version labelled `Quickstart <release>`; the first comment thread on it, a version or a change of its capabilities by anyone else, or an approval or withdrawal by a person stops its updates for good. `[gallery] quickstart = false` in `config.toml` (or `CLAX_GALLERY__QUICKSTART=false`) turns seeding and updates off.
+A new person's gallery on a hosted Clax starts with the Clax Quickstart, a pinned page of theirs that walks from sign-in to a first comment round trip. The site seeds it at the person's first sign-in (GitHub or a sign-in link) or when they accept an invite, into a gallery that never held an artifact. Signing in with GitHub from the landing page (`/start/`) opens it, or the gallery when the person has none. A local home is not seeded: its gallery starts empty, and a quickstart an earlier build seeded there stays. While nobody has touched a quickstart, each later sign-in (on a hosted Clax) and each start (for one a local home holds) moves it to the release this Clax ships, as a new version labelled `Quickstart <release>`; the first comment thread on it, a version or a change of its capabilities by anyone else, or an approval or withdrawal by a person stops its updates for good. `[gallery] quickstart = false` in `config.toml` (or `CLAX_GALLERY__QUICKSTART=false`) turns seeding and updates off.
 
 The same page is a hosted Clax's landing page: a visitor who is not signed in and opens the site's root (`https://clax.dev/`) is sent to `/start/`, where the site shows the shell's minimal chrome (its header, with Sign in, or Your gallery once signed in; no threads or comments) around the quickstart this release carries, served as it ships at `/start/index.html`. Its Sign in with GitHub signs in on that site, in the same window. The page's reel (`/start/reel.mp4` and `reel-poster.jpg`) is served from wherever the Worker's `REEL_URL` and `REEL_POSTER_URL` name: Cloudflare Stream on clax.dev, the dev server itself under `just clax-dev-local`; without them the page shows no player. The quickstart seeded into a person's gallery plays the same reel: its site sends a request for `reel.mp4` or `reel-poster.jpg`, which the shipped copy does not carry, to the same place. The gallery's other pages (`/inbox`, `/settings`, …) still send such a visitor to `/signin`. A build without the quickstart, or a daemon with `[gallery] quickstart = false`, has no landing page: the root sends a signed-out visitor to `/signin`, and `/start/` is 404.
 

@@ -73,6 +73,28 @@ pub(crate) async fn sign_in(s: &AppState, person: &str) {
     update(s, Some(person)).await;
 }
 
+/// The shell page, `/a/<ID>`, of the quickstart of `person` (`None`: the
+/// owner) while it is a live artifact of theirs; else `None`. A failure is
+/// logged.
+pub(crate) async fn page_of(s: &AppState, person: Option<String>) -> Option<String> {
+    let found = s
+        .store_call(move |st| {
+            let q = st.quickstart_of(person.as_deref())?;
+            let Some(id) = q.and_then(|q| q.artifact_id) else {
+                return Ok(None);
+            };
+            let theirs = st
+                .get_artifact(&id)?
+                .is_some_and(|a| a.authors.creator == person);
+            Ok(theirs.then(|| format!("/a/{}", id.as_str())))
+        })
+        .await;
+    found.unwrap_or_else(|e| {
+        tracing::warn!(error = ?e, "could not look up the quickstart");
+        None
+    })
+}
+
 fn told(s: &AppState, artifact: &Artifact, version: &Version) {
     s.events.publish(Event::Version {
         artifact_id: artifact.id.clone(),
