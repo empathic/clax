@@ -2297,3 +2297,201 @@ async fn revoking_a_person_closes_their_world_sites_visitor_sockets() {
     let (code, reason) = closed(&mut visitor).await;
     assert_eq!((code, reason.as_str()), REVOKED);
 }
+
+/// What a router answers a site request: its status, the headers that
+/// decide how the answer is used (`Content-Type`,
+/// `Content-Security-Policy`, every one, `Cache-Control`, `ETag`), and its
+/// body.
+type Answer = (u16, Vec<Option<String>>, Vec<u8>);
+
+/// `GET path` on `aid`'s site host, handed to `router` directly as from
+/// this machine, with `cookie`, from the site's own origin.
+async fn answer_of(
+    site: &Site,
+    router: &axum::Router,
+    aid: &str,
+    path: &str,
+    cookie: &str,
+) -> Answer {
+    use tower::ServiceExt as _;
+    let host = site.site_host(aid);
+    let req = axum::http::Request::get(path)
+        .header("host", &host)
+        .header("origin", format!("http://{host}"))
+        .header("cookie", cookie)
+        .extension(axum::extract::ConnectInfo(clax_http::auth::Conn {
+            peer: std::net::SocketAddr::from(([127, 0, 0, 1], 50_000)),
+            local: site.ts.addr,
+        }))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    let h = res.headers();
+    let one = |n: &str| h.get(n).map(|v| v.to_str().unwrap().to_string());
+    let csp: Vec<String> = h
+        .get_all("content-security-policy")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    let headers = vec![
+        one("content-type"),
+        Some(csp.join("\n")),
+        one("cache-control"),
+        one("etag"),
+    ];
+    let status = res.status().as_u16();
+    let body = axum::body::to_bytes(res.into_body(), 64 << 20)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, headers, body)
+}
+
+/// A site session of `holder` on `aid`, its code minted in `store` bound
+/// to browser session `browser` and redeemed through `router`: the `Cookie`
+/// header that carries it.
+async fn session_via(
+    site: &Site,
+    router: &axum::Router,
+    store: &clax_store::Store,
+    aid: &str,
+    holder: &clax_store::site_sessions::Holder,
+    browser: &str,
+) -> String {
+    use tower::ServiceExt as _;
+    let id = clax_core::ArtifactId::parse(aid).unwrap();
+    let code = store
+        .site_code_mint(&id, holder, Some(browser), false, STATE)
+        .unwrap();
+    let req = axum::http::Request::get(format!("/_clax/session?code={code}&next=/"))
+        .header("host", site.site_host(aid))
+        .header("cookie", format!("clax_site_state={STATE}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), 302);
+    let c = res.headers()["set-cookie"].to_str().unwrap();
+    assert!(c.starts_with("clax_site="), "{c}");
+    c.split(';').next().unwrap().to_string()
+}
+
+/// An artifact's site rows copied to a fresh store
+/// (`clax_store::Store::export_clax`, `export_holder`, `import_clax`): a
+/// router over the copy answers the artifact's site as one over the
+/// original does, and once the source stops letting its holder in, so does
+/// the copy after the next import. The copy shares the original's content
+/// store; the two routers share every other part of their state.
+#[tokio::test]
+async fn a_copy_of_an_artifacts_site_rows_answers_its_site_as_the_original() {
+    use clax_store::site_sessions::Holder;
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts/{aid}/versions", site.ts.base)),
+        )
+        .json(&json!({"if_version": 1, "files": {
+            "index.html": {"content": "<h1>Plan, again</h1>", "encoding": "utf8"},
+            "b.js": {"content": "let b;", "encoding": "utf8"},
+        }}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201, "{}", r.text().await.unwrap());
+    let asset = site
+        .ts
+        .upload_asset(&aid, "notes.txt", "text/plain", b"notes".to_vec())
+        .await["asset"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let share = site.share(&owner, &aid, &sam_pid).await;
+    let a = site.ts.store.clone();
+    a.set_link_access(
+        &clax_core::audit::AuditCtx::DAEMON,
+        &aid,
+        Some(clax_store::hosted::LinkAccess::Viewer),
+    )
+    .unwrap();
+    let holder = Holder::Person(sam_pid.clone());
+    let browser = clax_core::secret::sha256_hex(sam.cookie.as_deref().unwrap());
+
+    let dir = tempfile::tempdir().unwrap();
+    let b = Arc::new(
+        clax_store::Store::open_with_clock(
+            &clax_core::Home::at(dir.path().join("ax")),
+            site.clock.clone(),
+        )
+        .unwrap()
+        .with_content(a.content().clone()),
+    );
+    let copy = |b: &clax_store::Store| {
+        b.import_clax(&a.export_clax(&id).unwrap()).unwrap();
+        b.import_clax(&a.export_holder(&holder, Some(&browser)).unwrap())
+            .unwrap();
+    };
+    copy(&b);
+    let over_a = clax_server::router::build_router(site.ts.state.clone());
+    let over_b = {
+        let mut s = site.ts.state.clone();
+        s.store = b.clone();
+        s.wrap_cache = Arc::new(clax_http::wrap_cache::WrapCache::new(
+            clax_http::wrap_cache::DEFAULT_MAX_BYTES,
+        ));
+        clax_server::router::build_router(s)
+    };
+    let in_a = session_via(&site, &over_a, &a, &aid, &holder, &browser).await;
+    let in_b = session_via(&site, &over_b, &b, &aid, &holder, &browser).await;
+    let paths = [
+        "/".to_string(),
+        "/a.css".to_string(),
+        "/_clax/v/1/".to_string(),
+        "/_clax/v/1/a.css".to_string(),
+        format!("/_clax/blob/{asset}"),
+        "/_clax/api/artifact".to_string(),
+        "/_clax/api/whoami".to_string(),
+    ];
+    let same = |when: &'static str, status: u16| {
+        let (site, over_a, over_b, in_a, in_b, paths) =
+            (&site, &over_a, &over_b, &in_a, &in_b, &paths);
+        let aid = aid.clone();
+        async move {
+            for p in paths {
+                let from_a = answer_of(site, over_a, &aid, p, in_a).await;
+                let from_b = answer_of(site, over_b, &aid, p, in_b).await;
+                assert_eq!(from_a.0, status, "{when}: {p} over the original");
+                assert_eq!((from_b.0, &from_b.1), (from_a.0, &from_a.1), "{when}: {p}");
+                assert!(
+                    from_b.2 == from_a.2,
+                    "{when}: {p}: {} != {}",
+                    String::from_utf8_lossy(&from_b.2),
+                    String::from_utf8_lossy(&from_a.2)
+                );
+            }
+        }
+    };
+    same("shared and open by link", 200).await;
+    // Without the share Sam reads by the link alone: the same.
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{share}"),
+            Value::Null,
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s}");
+    copy(&b);
+    same("open by link", 200).await;
+    // Without the link either, both refuse him alike.
+    a.set_link_access(&clax_core::audit::AuditCtx::DAEMON, &aid, None)
+        .unwrap();
+    copy(&b);
+    same("neither", 401).await;
+}
