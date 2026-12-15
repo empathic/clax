@@ -406,6 +406,17 @@ export function reelVars(o) {
   return { REEL_URL: video, ...(poster ? { REEL_POSTER_URL: poster } : {}) };
 }
 
+/** The Worker var that makes an instance a pull request's preview
+ * (src/instance.rs: CLAX_PREVIEW_SEED=1 turns ClaxBot on for everyone and
+ * swaps Stripe for the in-process fake provider). Only an ordinary preview
+ * gets it: an environment named `pr-<N>`, never `--production` or
+ * `--staging` (a release pull request's instance, configured as production).
+ * It is a deploy var, so no request can set it. */
+export function previewVars(o) {
+  const preview = /^pr-[1-9][0-9]*$/.test(o.res?.env ?? "") && !o.production && !o.staging;
+  return preview ? { CLAX_PREVIEW_SEED: "1" } : {};
+}
+
 /** What a failed wrangler run `r` ({code, out, err}) says went wrong, on
  * one line without colour or wrangler's "✘ [ERROR]": its first error line, with the lines after it
  * up to wrangler's "If you think this is a bug" footer, since wrangler puts

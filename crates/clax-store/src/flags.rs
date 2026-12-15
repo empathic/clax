@@ -9,6 +9,7 @@ use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
 use clax_core::{CoreError, Result};
 use rusqlite::{Connection, params};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A known flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -52,9 +53,24 @@ impl Flag {
 
     /// The value of the flag for `person` (a person key) with no row:
     /// `claxbot` is on for the owner alone; everything else is off.
+    ///
+    /// On a preview instance ([`preview_seed`]) `claxbot` is on for every
+    /// signed-in person too.
     pub fn default_for(self, person: &str) -> bool {
-        matches!(self, Flag::Claxbot) && person == OWNER
+        matches!(self, Flag::Claxbot) && (person == OWNER || PREVIEW_SEED.load(Ordering::Relaxed))
     }
+}
+
+/// Whether this process is a pull request's preview, where ClaxBot is on
+/// for everyone. Set at start-up from the deploy's `CLAX_PREVIEW_SEED` var
+/// (deploy.mjs writes it for `pr-<N>` previews alone); never read from a
+/// request. A stored row still wins, so an admin can turn a person off.
+static PREVIEW_SEED: AtomicBool = AtomicBool::new(false);
+
+/// Turn the preview default on: `claxbot` on for every person without a
+/// row. The Worker calls it when its `CLAX_PREVIEW_SEED` var is `1`.
+pub fn preview_seed(on: bool) {
+    PREVIEW_SEED.store(on, Ordering::Relaxed);
 }
 
 /// A person's flags, their defaults filled in.

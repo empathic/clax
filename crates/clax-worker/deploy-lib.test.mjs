@@ -22,6 +22,7 @@ import {
   prodTipOf,
   productionGate,
   reelVars,
+  previewVars,
   secretsToMake,
   siteZoneOf,
   smokeCannot,
@@ -449,6 +450,18 @@ test("the reel's addresses become the Worker's REEL_URL and REEL_POSTER_URL, htt
   assert.throws(() => reelVars({ "reel-poster-url": poster }), /--reel-poster-url needs --reel-url/);
   assert.throws(() => reelVars({ "reel-url": "http://videos.example/r.mp4" }), /--reel-url takes an https:\/\/ URL/);
   assert.throws(() => reelVars({ "reel-url": video, "reel-poster-url": "nope" }), /--reel-poster-url takes an https:\/\/ URL/);
+});
+
+test("CLAX_PREVIEW_SEED is a pr-<N> preview's var alone: never prod, dev, a named env, staging or production", () => {
+  const seeded = { CLAX_PREVIEW_SEED: "1" };
+  assert.deepEqual(previewVars({ res: envOf("pr-255") }), seeded);
+  assert.deepEqual(previewVars({ res: envOf("pr-1") }), seeded);
+  for (const name of ["prod", "dev", "pr-0", "pr-12x", "preview", "staging-pr-12"]) {
+    assert.deepEqual(previewVars({ res: envOf(name) }), {}, name);
+  }
+  assert.deepEqual(previewVars({ res: envOf("pr-255"), staging: true }), {});
+  assert.deepEqual(previewVars({ res: envOf("pr-255"), production: true }), {});
+  assert.deepEqual(previewVars({}), {});
 });
 
 // What `wrangler r2 bucket create` printed on an account without R2: the

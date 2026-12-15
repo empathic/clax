@@ -732,6 +732,14 @@ fn worker_bot(
         worker::console_error!("CLAX_BOT_PAYMENTS is refused, ClaxBot sells no credits: {e}");
         clax_core::config::BotPayments::default()
     });
+    // A pull request's preview (deploy.mjs writes CLAX_PREVIEW_SEED for
+    // `pr-<N>` alone): ClaxBot on for whoever signs in, and the in-process
+    // fake provider that always pays, so a reviewer can buy credits with no
+    // Stripe key. Never a Stripe call, and never set on production.
+    let preview = var(env, "CLAX_PREVIEW_SEED") == "1";
+    if preview {
+        clax_store::flags::preview_seed(true);
+    }
     app.bot = Arc::new(clax_http::bot::Bot {
         kek: keys.kek,
         env_key: None,
@@ -755,14 +763,18 @@ fn worker_bot(
         // The provider's webhook signing secret, a Worker secret like
         // CLAX_KEK; unset, the webhook answers 503.
         webhook_secret: Some(secret(env, "STRIPE_WEBHOOK_SECRET")).filter(|s| !s.is_empty()),
-        payments: crate::payments::provider(
-            &sells,
-            |name| secret(env, name),
-            crate::payments::test_base(
-                &var(env, "CLAX_TEST_STRIPE_BASE"),
-                var(env, "CLAX_TEST_ROUTES") == "1",
-            ),
-        ),
+        payments: if preview {
+            Some(Arc::new(clax_http::payments::FakePayments::paying()))
+        } else {
+            crate::payments::provider(
+                &sells,
+                |name| secret(env, name),
+                crate::payments::test_base(
+                    &var(env, "CLAX_TEST_STRIPE_BASE"),
+                    var(env, "CLAX_TEST_ROUTES") == "1",
+                ),
+            )
+        },
         packs: clax_http::bot::packs_of(&sells),
     });
     (bot, web)
