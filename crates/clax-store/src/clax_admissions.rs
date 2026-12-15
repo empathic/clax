@@ -1,15 +1,22 @@
-//! Who was admitted to an artifact's site served by a store of its own
-//! (migration 74): each site code the instance handed to that store, by
-//! its artifact, its holder and the browser session it was bound to (the
-//! cookie's SHA-256, never the cookie), with when. The instance re-sends
-//! these holders' rows ([`Store::export_holder`]) to that store whenever
-//! who may read changes, so a revocation reaches the copy; the rows outlive
-//! a restart of the instance.
+//! What the instance keeps of the artifacts' sites served by stores of
+//! their own.
+//!
+//! Who was admitted (migration 74): each site code the instance handed to
+//! such a store, by its artifact, its holder and the browser session it
+//! was bound to (the cookie's SHA-256, never the cookie), with when. The
+//! instance re-sends these holders' rows ([`Store::export_holder`]) to that
+//! store whenever who may read changes, so a revocation reaches the copy;
+//! the rows outlive a restart of the instance.
+//!
+//! Where its pass over every artifact stands ([`SyncPass`], kept in
+//! `install`): the instance sends each artifact's copy at its creation and
+//! at each change, and sends the artifacts made before that in passes of
+//! bounded batches, resumable after the last artifact sent.
 
 use super::Store;
 use crate::site_sessions::Holder;
 use clax_core::{ArtifactId, Result};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 /// One admission: a holder let into artifact `artifact_id`'s own site,
 /// bound to browser session `browser_session` (when made from one).
@@ -33,8 +40,36 @@ fn admission(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Admission>> {
     }))
 }
 
+/// Where the instance's pass over every artifact stands
+/// ([`Store::clax_sync_state`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncPass {
+    /// The artifact ID the running pass resumes after (`""`: from the
+    /// first artifact); `None` when no pass runs.
+    pub after: Option<String>,
+    /// When a pass first sent every artifact; `None` before one has.
+    pub complete_at: Option<String>,
+}
+
+/// `install`'s key of the running pass's cursor.
+const SYNC_AFTER: &str = "clax_sync_after";
+/// `install`'s key of when a pass first sent every artifact.
+const SYNC_COMPLETE_AT: &str = "clax_sync_complete_at";
+
 const SELECT: &str =
     "SELECT artifact_id, holder_kind, holder, browser_session, admitted_at FROM clax_admissions";
+
+/// A pass's next batch ([`Store::clax_sync_batch`]): by the primary key.
+pub(crate) const SYNC_BATCH: &str =
+    "SELECT id FROM artifacts WHERE id > ?1 AND deleted_at IS NULL ORDER BY id LIMIT ?2";
+
+/// Sets `install`'s `k` to `v`.
+fn put_install(tx: &rusqlite::Transaction<'_>, k: &str, v: &str) -> rusqlite::Result<usize> {
+    tx.execute(
+        "INSERT INTO install (k, v) VALUES (?1, ?2) ON CONFLICT (k) DO UPDATE SET v = excluded.v",
+        params![k, v],
+    )
+}
 
 impl Store {
     /// Records that `holder`, bound to `browser_session` (its cookie's
@@ -120,6 +155,111 @@ impl Store {
         })
     }
 
+    /// Where the pass over every artifact stands: with nothing recorded,
+    /// the first pass is due from the first artifact.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_sync_state(&self) -> Result<SyncPass> {
+        self.with_read(|c| {
+            let get = |k: &str| -> Result<Option<String>> {
+                Ok(
+                    c.query_row("SELECT v FROM install WHERE k = ?1", params![k], |r| {
+                        r.get(0)
+                    })
+                    .optional()?,
+                )
+            };
+            let (after, complete_at) = (get(SYNC_AFTER)?, get(SYNC_COMPLETE_AT)?);
+            Ok(SyncPass {
+                after: after.or_else(|| complete_at.is_none().then(String::new)),
+                complete_at,
+            })
+        })
+    }
+
+    /// The IDs of at most `limit` artifacts not deleted after artifact ID
+    /// `after` (`""`: from the first), in ID order: a pass's next batch.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_sync_batch(&self, after: &str, limit: usize) -> Result<Vec<String>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(SYNC_BATCH)?;
+            let ids = stmt
+                .query_map(params![after, limit as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(ids)
+        })
+    }
+
+    /// Records that the running pass sent every artifact up to and
+    /// including artifact ID `after`.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_sync_advance(&self, after: &str) -> Result<()> {
+        self.with_tx(|tx| {
+            put_install(tx, SYNC_AFTER, after)?;
+            Ok(())
+        })
+    }
+
+    /// Ends the running pass: it sent every artifact. The first such end is
+    /// recorded as when every artifact first had its copy, and kept.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_sync_finish(&self) -> Result<()> {
+        let now = self.now();
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM install WHERE k = ?1", params![SYNC_AFTER])?;
+            tx.execute(
+                "INSERT OR IGNORE INTO install (k, v) VALUES (?1, ?2)",
+                params![SYNC_COMPLETE_AT, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Starts another pass from the first artifact (a change may have
+    /// been missed), keeping when the first completed.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_sync_restart(&self) -> Result<()> {
+        self.with_tx(|tx| {
+            put_install(tx, SYNC_AFTER, "")?;
+            Ok(())
+        })
+    }
+
+    /// Forgets every pass, so the next is the first: the copies are no
+    /// longer kept up to date. Writes nothing when nothing is recorded;
+    /// whether something was.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_sync_forget(&self) -> Result<bool> {
+        let held = self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM install WHERE k IN (?1, ?2))",
+                params![SYNC_AFTER, SYNC_COMPLETE_AT],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        if held {
+            self.with_tx(|tx| {
+                tx.execute(
+                    "DELETE FROM install WHERE k IN (?1, ?2)",
+                    params![SYNC_AFTER, SYNC_COMPLETE_AT],
+                )?;
+                Ok(())
+            })?;
+        }
+        Ok(held)
+    }
+
     /// Forgets every admission of artifact `aid` (it was deleted, and its
     /// own store erased).
     ///
@@ -173,5 +313,54 @@ mod tests {
         );
         st.clax_forget(a.as_str()).unwrap();
         assert_eq!(st.clax_admissions(None).unwrap().len(), 1, "b's stays");
+    }
+
+    #[test]
+    fn a_pass_over_every_artifact_resumes_after_its_cursor_and_is_recorded_once_done() {
+        let (_d, st) = store();
+        let mut made: Vec<String> = (0..5)
+            .map(|_| artifact(&st, None).as_str().to_string())
+            .collect();
+        made.sort();
+        // No pass recorded: the first is due, from the first artifact.
+        assert_eq!(
+            st.clax_sync_state().unwrap(),
+            SyncPass {
+                after: Some(String::new()),
+                complete_at: None
+            }
+        );
+        let first = st.clax_sync_batch("", 2).unwrap();
+        assert_eq!(first, made[..2]);
+        st.clax_sync_advance(&first[1]).unwrap();
+        // A restart reads where it stopped.
+        let at = st.clax_sync_state().unwrap().after.unwrap();
+        assert_eq!(at, made[1]);
+        assert_eq!(st.clax_sync_batch(&at, 10).unwrap(), made[2..]);
+        st.clax_sync_finish().unwrap();
+        let done = st.clax_sync_state().unwrap();
+        assert_eq!(done.after, None, "no pass runs");
+        let when = done.complete_at.expect("recorded");
+        // Another pass (a receiver that fell behind) keeps the first record.
+        st.clax_sync_restart().unwrap();
+        assert_eq!(
+            st.clax_sync_state().unwrap(),
+            SyncPass {
+                after: Some(String::new()),
+                complete_at: Some(when.clone())
+            }
+        );
+        st.clax_sync_finish().unwrap();
+        assert_eq!(st.clax_sync_state().unwrap().complete_at, Some(when));
+        // Forgotten (the copies are no longer kept): the next pass is the first.
+        assert!(st.clax_sync_forget().unwrap());
+        assert!(!st.clax_sync_forget().unwrap(), "nothing left to forget");
+        assert_eq!(
+            st.clax_sync_state().unwrap(),
+            SyncPass {
+                after: Some(String::new()),
+                complete_at: None
+            }
+        );
     }
 }

@@ -6,7 +6,26 @@
 //! (`<artifact ID>.<site domain>`, which the Worker sends it). The
 //! instance's store stays the system of record: [`WorkerSites`], the
 //! instance's `SiteHost`, hands the object a copy of the rows its site
-//! reads (`clax_http::site_host`).
+//! reads (`clax_http::site_host`), for every artifact, at its creation and
+//! at each change, and for the artifacts made before in a pass from the
+//! instance's alarm.
+//!
+//! # Before a copy
+//!
+//! An object that never took a copy (or whose storage was erased) builds
+//! no server, opens no database and writes nothing to its storage: it
+//! answers every outside request at once, without calling the instance
+//! ([`no_copy`]): `GET /_clax/healthz` 200, and anything else 404 once
+//! `CLAX_PER_CLAX_BACKFILLED` is `1` (every artifact has its copy, so one
+//! with none does not exist), else 503 `not_ready` with `Retry-After`
+//! (the pass may not have reached it yet). An operator turns
+//! `CLAX_PER_CLAX` on, waits until the instance says a pass sent every
+//! artifact (`GET /_diag/per-clax`, `complete_at`), then sets
+//! `CLAX_PER_CLAX_BACKFILLED` to `1`; turning `CLAX_PER_CLAX` off again
+//! needs `CLAX_PER_CLAX_BACKFILLED` set back to `0` with it, and the
+//! instance then forgets its passes, so turning it on again starts over.
+//!
+//! # Calls
 //!
 //! The object takes outside requests only for its own artifact's site host:
 //! any other host is 404, as is every request once its storage was erased.
@@ -26,6 +45,11 @@
 //! - `POST /_internal/clax/erase`: deletes everything the object keeps
 //!   (`deleteAll`), for an artifact that was deleted; it answers 404 from
 //!   then on.
+//!
+//! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
+//! on its site host answers what the object keeps, read without a write
+//! or a server: `{tables, built, holds}`, its storage's tables, whether
+//! it built its server, and whether any value in them holds `needle`.
 //!
 //! In its clax role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep and no
@@ -51,6 +75,41 @@ const ERASE_PATH: &str = "/_internal/clax/erase";
 pub(crate) const TOKEN_KEY: &str = "token";
 /// The object's storage key of its artifact's ID.
 pub(crate) const ARTIFACT_KEY: &str = "artifact";
+/// Why an object has no server: it holds no copy.
+pub(crate) const NO_COPY: &str = "no copy";
+/// The test route of what the object keeps (see the module docs).
+const STORAGE_PATH: &str = "/_worker/clax-storage";
+/// How long a client waits before asking again a site whose object holds
+/// no copy before the pass over every artifact completed.
+const NOT_READY_RETRY_S: u32 = 30;
+
+/// What an object with no copy answers an outside request for `path`
+/// (see the module docs): the status, its body, and the `Retry-After` it
+/// carries, if any. `backfilled`: `CLAX_PER_CLAX_BACKFILLED` is `1`.
+pub(crate) fn no_copy(path: &str, backfilled: bool) -> (u16, serde_json::Value, Option<u32>) {
+    if path == "/_clax/healthz" {
+        return (
+            200,
+            serde_json::json!({"version": clax_server::VERSION}),
+            None,
+        );
+    }
+    if backfilled {
+        return (
+            404,
+            serde_json::json!({"error": {"code": "not_found", "message": "not found"}}),
+            None,
+        );
+    }
+    (
+        503,
+        serde_json::json!({"error": {
+            "code": "not_ready",
+            "message": "this site is not served here yet; try again shortly",
+        }}),
+        Some(NOT_READY_RETRY_S),
+    )
+}
 
 /// One clax's own server (see the module docs).
 #[durable_object]
@@ -119,6 +178,22 @@ impl Host {
                 _ => Response::error("Not found", 404),
             };
         }
+        let test_routes = crate::instance::var(&self.env, "CLAX_TEST_ROUTES") == "1";
+        if test_routes && url.path() == STORAGE_PATH {
+            return self.storage_probe(&url);
+        }
+        if self.artifact.borrow().is_none() {
+            let backfilled = crate::instance::var(&self.env, "CLAX_PER_CLAX_BACKFILLED") == "1";
+            let (status, body, retry) = no_copy(url.path(), backfilled);
+            let headers = worker::Headers::new();
+            headers.set("cache-control", "no-store")?;
+            if let Some(r) = retry {
+                headers.set("retry-after", &r.to_string())?;
+            }
+            return Ok(Response::from_json(&body)?
+                .with_status(status)
+                .with_headers(headers));
+        }
         // Outside requests: its own artifact's site host alone.
         let host = req.headers().get("host")?.unwrap_or_default();
         let own = {
@@ -130,11 +205,7 @@ impl Host {
                 .map(|t| t.artifact.as_str().to_string());
             match (target, self.artifact.borrow().as_deref()) {
                 (Some(t), Some(a)) => t == a,
-                // Before its first copy it holds no artifact: it answers only
-                // what needs none (a frame's `/_clax/session/start`), and
-                // 404 for the rest, as a site host of a missing artifact is.
-                (Some(_), None) => true,
-                (None, _) => false,
+                _ => false,
             }
         };
         if !own {
@@ -185,6 +256,56 @@ impl Host {
         let _ = self.inner.replace(Ok(fresh));
         self.revived.set(false);
         Ok(())
+    }
+
+    /// `GET /_worker/clax-storage` (see the module docs), read with no
+    /// write: the storage's tables (the platform's own aside, and the
+    /// local emulator's, which keeps the name an object was reached by
+    /// under `wrangler dev`), whether the
+    /// server was built, and whether any value holds the `needle` query
+    /// parameter.
+    fn storage_probe(&self, url: &worker::Url) -> Result<Response> {
+        let needle = url
+            .query_pairs()
+            .find(|(k, _)| k == "needle")
+            .map(|(_, v)| v.into_owned())
+            .filter(|n| !n.is_empty());
+        let sql = self.state.storage().sql();
+        let mut tables = Vec::new();
+        for row in sql
+            .exec_raw(
+                "SELECT name FROM sqlite_master WHERE type = 'table'
+                   AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'
+                   AND name NOT LIKE '\\_\\_miniflare\\_%' ESCAPE '\\'
+                 ORDER BY name",
+                vec![],
+            )?
+            .raw()
+        {
+            if let [worker::SqlStorageValue::String(t)] = row?.as_slice() {
+                tables.push(t.clone());
+            }
+        }
+        let mut holds = false;
+        if let Some(n) = &needle {
+            for t in &tables {
+                let q = format!("SELECT * FROM \"{}\"", t.replace('"', "\"\""));
+                for row in sql.exec_raw(&q, vec![])?.raw() {
+                    holds |= row?.iter().any(|v| match v {
+                        worker::SqlStorageValue::String(s) => s.contains(n.as_str()),
+                        worker::SqlStorageValue::Blob(b) => {
+                            b.windows(n.len()).any(|w| w == n.as_bytes())
+                        }
+                        _ => false,
+                    });
+                }
+            }
+        }
+        Response::from_json(&serde_json::json!({
+            "tables": tables,
+            "built": self.inner.borrow().is_ok(),
+            "holds": holds,
+        }))
     }
 
     /// Deletes everything the object keeps; it answers 404 from then on.
@@ -260,5 +381,30 @@ impl SiteHost for WorkerSites {
             self.post(aid, ERASE_PATH, String::new()).await.map_err(io)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_object_with_no_copy_answers_by_whether_every_artifact_was_sent() {
+        for backfilled in [false, true] {
+            let (status, body, retry) = no_copy("/_clax/healthz", backfilled);
+            assert_eq!((status, retry), (200, None));
+            assert_eq!(body["version"], clax_server::VERSION);
+        }
+        let (status, body, retry) = no_copy("/", true);
+        assert_eq!((status, retry), (404, None), "it does not exist");
+        assert_eq!(body["error"]["code"], "not_found");
+        let (status, body, retry) = no_copy("/_clax/session/start", false);
+        assert_eq!(
+            (status, retry),
+            (503, Some(NOT_READY_RETRY_S)),
+            "the pass may not have reached it"
+        );
+        assert_eq!(body["error"]["code"], "not_ready");
     }
 }

@@ -17,7 +17,14 @@
 // 4. turning the link off refuses a link viewer's next site request (a
 //    code `/site-signin` made at the top level);
 // 5. wrangler restarts on the same state, and signing out refuses the next
-//    site request: the instance kept who it admitted.
+//    site request: the instance kept who it admitted;
+// 6. a site opened to the world answers a visitor no one admitted, from
+//    its own object with "1";
+// 7. with "1", the pass over every artifact completes, and requests to
+//    well-formed site hosts of artifacts that do not exist are answered
+//    404 by their objects at once: the instance takes no request for them
+//    and the objects build no server and keep no table
+//    (`GET /_worker/requests`, `GET /_worker/clax-storage`).
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -27,7 +34,7 @@
 import { mkdirSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
-import { STATE, build, freePort, pruneRuns, start, writeConfig } from "./harness.mjs";
+import { STATE, build, freePort, pruneRuns, start, until, writeConfig } from "./harness.mjs";
 
 const ROOT = join(STATE, "per-clax-test");
 const TOKEN = "per-clax-test-token-" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
@@ -93,6 +100,7 @@ async function run(perClax) {
     CLAX_TOKEN: TOKEN,
     CLAX_TEST_ROUTES: "1",
     CLAX_PER_CLAX: perClax ? "1" : "0",
+    CLAX_PER_CLAX_BACKFILLED: perClax ? "1" : "0",
   };
   const config = writeConfig(dir, vars);
   let w = await start(dir, config, perClax ? 1 : 2, port);
@@ -212,6 +220,50 @@ async function run(perClax) {
     check(out.status < 300, `${mode}: Sam signs out`, { status: out.status, text: out.text.slice(0, 300) });
     const signedOut = await onSite(b, "/", samB);
     check(signedOut.status === 401, `${mode}: the next site request after signing out is refused`, { status: signedOut.status, text: signedOut.text.slice(0, 200) });
+
+    // 6. A site open to the world, read by a visitor nobody admitted.
+    const open = await publish("Open log");
+    const opened = await owner("PATCH", `/api/artifacts/${open}`, { site_access: "world" });
+    check(opened.status === 200, `${mode}: the owner opens ${open}'s site to the world`, opened.text.slice(0, 300));
+    const visitor = await onSite(open, "/", null);
+    check(visitor.status === 200 && visitor.text.includes("Open log"), `${mode}: a visitor nobody admitted reads ${open}'s site`, { status: visitor.status, text: visitor.text.slice(0, 200) });
+    check(visitor.headers["x-clax-served-by"] === want, `${mode}: the visitor is answered by the ${want}`, visitor.headers["x-clax-served-by"]);
+
+    if (perClax) {
+      // 7. Every artifact was sent its copy; missing artifacts' sites cost
+      // the instance nothing.
+      const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
+      const done = await until("the pass over every artifact completes", async () => {
+        const c = await counted();
+        return c?.site_copies?.complete_at && !c.site_copies.passing && c;
+      });
+      check(done.site_copies.per_clax === true, "per clax: the instance sends the copies", done.site_copies);
+      const before = (await counted()).requests;
+      const letters = "abcdefghjkmnpqrstvwxyz23456789";
+      const ids = [];
+      for (let i = 0; i < 5; i++) {
+        let id = "";
+        for (let j = 0; j < 12; j++) id += letters[Math.floor(Math.random() * letters.length)];
+        ids.push(id);
+      }
+      for (const id of ids) {
+        const r = await onSite(id, "/", null);
+        check(r.status === 404 && r.headers["x-clax-served-by"] === "clax", `per clax: ${id}, which no artifact has, is 404 from its own object`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+        const health = await onSite(id, "/_clax/healthz", null);
+        check(health.status === 200, `per clax: ${id}'s health answers without a copy`, health.status);
+      }
+      const after = (await counted()).requests;
+      check(after === before, "per clax: the instance took no request for them", { before, after });
+      for (const id of ids) {
+        const kept = (await onSite(id, "/_worker/clax-storage", null)).json;
+        check(kept && kept.built === false && kept.tables.length === 0, `per clax: ${id}'s object built no server and keeps no table`, kept);
+      }
+      // No object holds the owner's token.
+      for (const aid of [a, b, open]) {
+        const kept = (await onSite(aid, `/_worker/clax-storage?needle=${encodeURIComponent(TOKEN)}`, null)).json;
+        check(kept && kept.built === true && kept.tables.length > 0, `per clax: ${aid}'s object holds its copy`, kept);
+      }
+    }
   } finally {
     await w.stop();
   }

@@ -81,6 +81,7 @@ try {
     assert.deepEqual(migrated, ["ClaxDb", "InstanceDo", "RepoDO", "AppDataDo", "ClaxDo"]);
     assert.equal(r.config.migrations.at(-1).tag, "v5");
     assert.equal(r.config.vars.CLAX_PER_CLAX, "0", "the instance serves every site until a deploy turns it on");
+    assert.equal(r.config.vars.CLAX_PER_CLAX_BACKFILLED, "0", "no clax's object takes a missing copy for a missing artifact until an operator says every one was sent");
   });
 
   check("CLAX_BUILD_COMMIT names the checked-out commit, or is absent without one", () => {

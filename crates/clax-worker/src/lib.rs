@@ -586,6 +586,17 @@ pub(crate) async fn owner_reaches(env: &Env, artifact: &str) -> Result<bool> {
         == 204)
 }
 
+/// Where the claxen's own sites' copies stand, as the instance answers
+/// it (`GET /_internal/site-copies`; `instance::Host::site_copies`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn site_copies(env: &Env) -> Result<Response> {
+    let req = Request::new(
+        &format!("http://{INSTANCE_INTERNAL}{}", instance::SITE_COPIES_PATH),
+        worker::Method::Get,
+    )?;
+    instance_stub(env)?.fetch_with_request(req).await
+}
+
 /// The consumer of the queue the Artifacts event subscription delivers to
 /// (`queues.consumers` in `wrangler.jsonc`; see Pushes): each artifact a
 /// pushed event names is reconciled once per batch; every other message is

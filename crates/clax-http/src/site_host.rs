@@ -7,18 +7,25 @@
 //!
 //! The instance's half:
 //!
+//! - [`SiteSync`] sends every artifact's rows, with its admitted holders',
+//!   to its own server at its creation and whenever what its site reads
+//!   changes: on the events of [`SiteSync::hear`], and on a request that
+//!   may write under the artifact's API paths ([`SiteSync::request`]). The
+//!   host calls [`SiteSync::flush`] after each request and before its
+//!   answer leaves, so the next site request after a revocation's answer
+//!   is refused. The artifacts made before the sync ran are sent by
+//!   [`SiteSync::pass`], a bounded batch at a time from the host's alarm,
+//!   resumed after the last artifact sent ([`clax_store::Store::clax_sync_state`]);
+//!   the store records when a pass first sent every artifact.
 //! - [`hand_off`], at each site code minted
 //!   (`clax_server::routes::site_signin`): the artifact's app data is
 //!   moved to its own store first (`AppDataHost`), the admission is
 //!   recorded ([`clax_store::Store::clax_admit`]), and one call hands the
 //!   artifact's rows, the holder's rows and the code's row to its server:
 //!   the code redeems there, and the instance keeps no copy of it.
-//! - [`SiteSync`] re-sends an admitted artifact's rows, with its admitted
-//!   holders', when what its site reads changes: on the events of
-//!   [`SiteSync::hear`], and on a request that may write under the
-//!   artifact's API paths ([`SiteSync::request`]). The host calls
-//!   [`SiteSync::flush`] after each request and before its answer leaves,
-//!   so the next site request after a revocation's answer is refused.
+//!
+//! Copies of one artifact are read and sent one at a time ([`Sends`]), so
+//! a copy read later never arrives before one read earlier.
 //!
 //! The clax's half is [`take_in`]: it imports a [`SiteCopy`], keeps its
 //! code, and brings what its server holds in memory in step (the live
@@ -30,8 +37,8 @@ use clax_store::clax_admissions::Admission;
 use clax_store::clax_rows::ClaxRows;
 use clax_store::site_sessions::{Holder, SiteCode};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 /// One call to an artifact's own server: the rows it takes in, in order
 /// ([`clax_store::Store::import_clax`]), the code it is to redeem, if any,
@@ -126,6 +133,7 @@ async fn send_code(
             .call(aid, clax_store::app_data::AppDataOp::FoldMark)
             .await?;
     }
+    let _one = s.site_sends.hold(aid.as_str()).await;
     let id = aid.clone();
     let rows = s
         .store
@@ -146,8 +154,9 @@ async fn send_code(
     s.site_host.send(aid, copy).await
 }
 
-/// What a [`SiteSync`] has to do: re-send these artifacts (or every
-/// admitted one), and erase those deleted.
+/// What a [`SiteSync`] has to do: send these artifacts their copies (with
+/// `all`, every admitted artifact, and another pass over every artifact),
+/// and erase those deleted.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Due {
     pub all: bool,
@@ -181,13 +190,60 @@ pub const SITE_ROW_PATHS: &[&str] = &[
     "versions:restore",
 ];
 
-/// Keeps admitted artifacts' own servers in step with the instance (see
-/// the module docs). It hears the instance's events from when it is made.
+/// The copies being sent, one at a time per artifact ([`Sends::hold`]):
+/// a copy is read and sent while its artifact is held, so one read later
+/// never arrives at the artifact's server before one read earlier.
+#[derive(Default)]
+pub struct Sends(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+/// Artifact `aid` held for one send ([`Sends::hold`]), let go when dropped.
+pub struct Held<'a> {
+    sends: &'a Sends,
+    aid: String,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Sends {
+    fn lock_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Holds artifact `aid` once no other send holds it.
+    pub async fn hold(&self, aid: &str) -> Held<'_> {
+        let lock = self.lock_map().entry(aid.to_string()).or_default().clone();
+        let guard = lock.lock_owned().await;
+        Held {
+            sends: self,
+            aid: aid.to_string(),
+            guard: Some(guard),
+        }
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let mut map = self.sends.lock_map();
+        // Nobody else holds or waits for it: the map forgets it.
+        if map
+            .get(&self.aid)
+            .is_some_and(|l| Arc::strong_count(l) == 1)
+        {
+            map.remove(&self.aid);
+        }
+    }
+}
+
+/// Keeps every artifact's own server in step with the instance (see the
+/// module docs). It hears the instance's events from when it is made.
 pub struct SiteSync {
     rx: Mutex<tokio::sync::broadcast::Receiver<clax_core::events::Stamped>>,
     /// What is due and not yet sent: heard from requests, and what a
     /// failed send left.
     due: Mutex<Due>,
+    /// Whether a pass over every artifact runs, as last read or written;
+    /// `None` before the store was read.
+    passing: Mutex<Option<bool>>,
 }
 
 impl SiteSync {
@@ -196,16 +252,18 @@ impl SiteSync {
         SiteSync {
             rx: Mutex::new(s.events.subscribe()),
             due: Mutex::new(Due::default()),
+            passing: Mutex::new(None),
         }
     }
 
-    /// What event `e` makes due: a new version, the artifact deleted, its
-    /// site opened or closed, who may read it (`Access` naming it; naming
-    /// none, a person removed, their rights changed or a browser session
-    /// ended, every admitted artifact), its approved declaration, its tags
-    /// (a tag of the list changed: the artifacts carrying it), its Comments
-    /// switch. These are what the site routes and the page runtime read of
-    /// the copy, and what a site room socket checks again on.
+    /// What event `e` makes due: a new version (a new artifact's first
+    /// among them), the artifact deleted, its site opened or closed, who
+    /// may read it (`Access` naming it; naming none, a person removed,
+    /// their rights changed or a browser session ended, every admitted
+    /// artifact), its approved declaration, its tags (a tag of the list
+    /// changed: the artifacts carrying it), its Comments switch. These are
+    /// what the site routes and the page runtime read of the copy, and what
+    /// a site room socket checks again on.
     pub fn hear(e: &Event, due: &mut Due) {
         match e {
             Event::ArtifactDeleted { artifact_id } => {
@@ -265,13 +323,18 @@ impl SiteSync {
         self.due.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn lock_passing(&self) -> std::sync::MutexGuard<'_, Option<bool>> {
+        self.passing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Whether a send failed and is still due: the host comes back soon.
     pub fn behind(&self) -> bool {
         !self.lock_due().is_empty()
     }
 
     /// What the events heard since the last flush, and the requests, made
-    /// due; a receiver that fell behind makes every admitted artifact due.
+    /// due; a receiver that fell behind makes every admitted artifact due,
+    /// and another pass.
     fn take(&self) -> Due {
         use tokio::sync::broadcast::error::TryRecvError;
         let mut due = std::mem::take(&mut *self.lock_due());
@@ -286,14 +349,21 @@ impl SiteSync {
         due
     }
 
-    /// Sends what is due to the admitted artifacts' own servers and erases
-    /// the deleted ones'; what fails stays due for the next flush
-    /// ([`SiteSync::behind`]). Nothing is read or sent for an artifact no
-    /// one was admitted to.
+    /// Sends what is due to the artifacts' own servers and erases the
+    /// deleted ones'; what fails stays due for the next flush
+    /// ([`SiteSync::behind`]).
     pub async fn flush(&self, s: &crate::state::AppState) {
         if !s.site_host.served_here() {
             let due = self.take();
             if !due.is_empty() {
+                if due.all {
+                    match s.store.call(|st| st.clax_sync_restart()).await {
+                        Ok(()) => *self.lock_passing() = Some(true),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "another pass over every artifact was not started")
+                        }
+                    }
+                }
                 let left = send_due(s, due).await;
                 self.lock_due().merge(left);
             }
@@ -301,6 +371,92 @@ impl SiteSync {
             // Nothing is handed off: what is heard is dropped.
             drop(self.take());
         }
+    }
+
+    /// Whether a pass over every artifact is due ([`SiteSync::pass`]): the
+    /// host wants its alarm soon while it is. Reads the store once, then
+    /// what the pass last wrote.
+    pub async fn passing(&self, s: &crate::state::AppState) -> bool {
+        if s.site_host.served_here() {
+            return false;
+        }
+        if let Some(p) = *self.lock_passing() {
+            return p;
+        }
+        match s.store.call(|st| st.clax_sync_state()).await {
+            Ok(state) => {
+                let p = state.after.is_some();
+                *self.lock_passing() = Some(p);
+                p
+            }
+            // Unknown: the alarm comes back and reads again.
+            Err(_) => true,
+        }
+    }
+
+    /// Sends the next batch of at most `limit` artifacts of the running
+    /// pass their copies (each with its admitted holders'), in ID order,
+    /// and records how far it got; the pass ends, recorded, once a batch
+    /// reaches the last artifact. A send that fails stops the batch where
+    /// it is, and the next call resumes there. Whether the pass still runs.
+    pub async fn pass(&self, s: &crate::state::AppState, limit: usize) -> bool {
+        if !self.passing(s).await {
+            return false;
+        }
+        let read = s
+            .store
+            .call(move |st| {
+                let at = st.clax_sync_state()?.after;
+                Ok(match at {
+                    Some(after) => {
+                        let batch = st.clax_sync_batch(&after, limit)?;
+                        Some((after, batch))
+                    }
+                    None => None,
+                })
+            })
+            .await;
+        let (mut after, batch) = match read {
+            Ok(Some(b)) => b,
+            Ok(None) => {
+                *self.lock_passing() = Some(false);
+                return false;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the pass over every artifact was not read");
+                return true;
+            }
+        };
+        let whole = batch.len() < limit;
+        let mut stopped = false;
+        for aid in batch {
+            let id = aid.clone();
+            let admitted = s
+                .store
+                .call(move |st| st.clax_admissions(Some(&[id])))
+                .await;
+            let sent = match admitted {
+                Ok(list) => resend(s, &aid, list).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = sent {
+                tracing::warn!(artifact = aid.as_str(), error = %e, "an artifact's copy was not sent; the pass resumes there");
+                stopped = true;
+                break;
+            }
+            after = aid;
+        }
+        let recorded = if whole && !stopped {
+            s.store.call(|st| st.clax_sync_finish()).await
+        } else {
+            s.store.call(move |st| st.clax_sync_advance(&after)).await
+        };
+        let running = !(whole && !stopped && recorded.is_ok());
+        if let Err(e) = recorded {
+            tracing::warn!(error = %e, "the pass's progress was not recorded");
+        }
+        *self.lock_passing() = Some(running);
+        running
     }
 }
 
@@ -321,41 +477,34 @@ async fn send_due(s: &crate::state::AppState, due: Due) -> Due {
             left.deleted.insert(aid.clone());
         }
     }
-    let wanted: Option<Vec<String>> = (!due.all).then(|| {
-        due.artifacts
-            .iter()
-            .filter(|a| !due.deleted.contains(*a))
-            .cloned()
-            .collect()
-    });
-    if wanted.as_ref().is_some_and(Vec::is_empty) {
-        return left;
-    }
-    let admissions = match s
-        .store
-        .call(move |st| st.clax_admissions(wanted.as_deref()))
-        .await
-    {
-        Ok(a) => a,
-        Err(e) => {
-            tracing::warn!(error = %e, "the admitted artifacts were not read");
-            left.merge(Due {
-                all: due.all,
-                artifacts: due.artifacts,
-                deleted: BTreeSet::new(),
-            });
-            return left;
-        }
-    };
-    let mut by_artifact: Vec<(String, Vec<Admission>)> = Vec::new();
-    for a in admissions {
-        match by_artifact.last_mut() {
-            Some((aid, list)) if *aid == a.artifact_id => list.push(a),
-            _ => by_artifact.push((a.artifact_id.clone(), vec![a])),
+    let mut wanted: BTreeSet<String> = due
+        .artifacts
+        .iter()
+        .filter(|a| !due.deleted.contains(*a))
+        .cloned()
+        .collect();
+    if due.all {
+        // Every admitted artifact at once, for its holders; the pass sends
+        // the rest.
+        match s.store.call(|st| st.clax_admissions(None)).await {
+            Ok(all) => wanted.extend(all.into_iter().map(|a| a.artifact_id)),
+            Err(e) => {
+                tracing::warn!(error = %e, "the admitted artifacts were not read");
+                left.all = true;
+            }
         }
     }
-    for (aid, list) in by_artifact {
-        if let Err(e) = resend(s, &aid, list).await {
+    for aid in wanted {
+        let id = aid.clone();
+        let sent = match s
+            .store
+            .call(move |st| st.clax_admissions(Some(&[id])))
+            .await
+        {
+            Ok(list) => resend(s, &aid, list).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = sent {
             tracing::warn!(artifact = aid.as_str(), error = %e, "an artifact's own site was not brought up to date");
             left.artifacts.insert(aid);
         }
@@ -366,11 +515,13 @@ async fn send_due(s: &crate::state::AppState, due: Due) -> Due {
 /// Sends artifact `aid`'s rows and those of its admitted holders `list`
 /// to its own server, then forgets each admission whose browser session
 /// the instance no longer holds (its holder's site sessions ended with it
-/// there too). An artifact the instance no longer holds at all (purged)
-/// is erased there.
+/// there too). An artifact the instance does not hold is sent nothing:
+/// one it held and purged, with admissions left, is erased there.
 async fn resend(s: &crate::state::AppState, aid: &str, list: Vec<Admission>) -> Result<()> {
     let id = ArtifactId::parse(aid).map_err(|_| CoreError::NotFound)?;
+    let _one = s.site_sends.hold(aid).await;
     let lookup = id.clone();
+    let admitted = !list.is_empty();
     let read = s
         .store
         .call(move |st| {
@@ -398,11 +549,14 @@ async fn resend(s: &crate::state::AppState, aid: &str, list: Vec<Admission>) -> 
         .await;
     let (rows, ended) = match read {
         Ok(r) => r,
-        Err(CoreError::NotFound) => {
+        Err(CoreError::NotFound) if admitted => {
             s.site_host.erase(&id).await?;
             let forget = aid.to_string();
             return s.store.call(move |st| st.clax_forget(&forget)).await;
         }
+        // Never made (a request naming an ID no artifact has), or gone
+        // with nothing admitted: no object to make or erase.
+        Err(CoreError::NotFound) => return Ok(()),
         Err(e) => return Err(e),
     };
     let copy = SiteCopy {
@@ -492,6 +646,7 @@ mod tests {
         let sync = SiteSync {
             rx: Mutex::new(tx.subscribe()),
             due: Mutex::new(Due::default()),
+            passing: Mutex::new(None),
         };
         let a = "abcdefghjkmn";
         for (method, path) in [

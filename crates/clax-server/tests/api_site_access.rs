@@ -2712,8 +2712,13 @@ async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
     assert_eq!(s, 200, "{v}");
     sync.flush(&site.ts.state).await;
     assert!(
-        sites.sent.lock().unwrap().is_empty(),
-        "no one was admitted yet"
+        sites
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(c, _)| c.artifact == aid && c.code.is_none()),
+        "its copy was sent before anyone was admitted"
     );
     let host = site.site_host(&aid);
     let r = site
@@ -2766,6 +2771,80 @@ async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
     sync.flush(&site.ts.state).await;
     assert_eq!(*sites.erased.lock().unwrap(), [aid]);
     assert!(site.ts.store.clax_admissions(None).unwrap().is_empty());
+}
+
+/// Every artifact is sent its copy at its creation, admitted or not: a
+/// site opened to the world answers a visitor no one admitted.
+#[tokio::test]
+async fn a_world_site_served_elsewhere_answers_a_visitor_never_admitted() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Open plan").await;
+    sync.flush(&site.ts.state).await;
+    {
+        let sent = sites.sent.lock().unwrap();
+        let ours: Vec<_> = sent.iter().filter(|(c, _)| c.artifact == aid).collect();
+        assert_eq!(ours.len(), 1, "one copy at its creation");
+        assert_eq!(ours[0].0.rows.len(), 1, "the artifact's rows alone");
+        assert!(ours[0].0.code.is_none());
+    }
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .patch(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .json(&json!({"site_access": "world"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+    sync.flush(&site.ts.state).await;
+    let (status, _, body) = answer_of(&site, &clax, &aid, "/", "").await;
+    assert_eq!(status, 200);
+    assert!(String::from_utf8_lossy(&body).contains("Open plan"));
+    assert!(
+        site.ts.store.clax_admissions(None).unwrap().is_empty(),
+        "nobody was admitted"
+    );
+    assert!(!sync.behind());
+}
+
+/// The artifacts made before the sync heard of them are sent by a pass,
+/// a bounded batch at a time in ID order, resumed by a sync made after a
+/// restart where the last one stopped, and its end is recorded.
+#[tokio::test]
+async fn a_pass_sends_the_artifacts_made_before_the_sync_in_batches() {
+    let (site, sites, _clax, _first) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    for t in ["One", "Two", "Three"] {
+        site.artifact(t).await;
+    }
+    let state = &site.ts.state;
+    let all = state.store.clax_sync_batch("", 100).unwrap();
+    assert!(all.len() >= 3, "{all:?}");
+    let sent = || -> Vec<String> {
+        sites
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(c, _)| c.artifact.clone())
+            .collect()
+    };
+    let sync = clax_http::site_host::SiteSync::new(state);
+    sync.flush(state).await;
+    assert!(sent().is_empty(), "the sync heard of none of them");
+    assert!(sync.passing(state).await, "the first pass is due");
+    assert!(sync.pass(state, 2).await, "more is left");
+    assert_eq!(sent(), all[..2]);
+    // After a restart: where the pass stopped.
+    let again = clax_http::site_host::SiteSync::new(state);
+    while again.pass(state, 2).await {}
+    assert_eq!(sent(), all, "each once, in ID order");
+    assert!(!again.passing(state).await);
+    assert!(state.store.clax_sync_state().unwrap().complete_at.is_some());
 }
 
 /// On a daemon whose own store serves every site, a code is minted as

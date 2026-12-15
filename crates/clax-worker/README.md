@@ -385,7 +385,8 @@ npx wrangler queues subscription create clax-artifacts-events --source artifacts
 | `REPO_STORE` | `artifacts` (or `memory`) | Where versions are kept |
 | `GIT_SMART_HTTP` | `0` with `artifacts` | `1` serves the stand-in over git smart HTTP at `/git/*` |
 | `CLAX_INSTANCE` | empty | The instance object's name (`default`) |
-| `CLAX_PER_CLAX` | `0` | `1` serves each artifact's site from an object of its own (`CLAX_DO`, `src/clax.rs`), handed a copy of its rows at each site sign-in and kept current by the instance; anything else serves every site from the instance |
+| `CLAX_PER_CLAX` | `0` | `1` serves each artifact's site from an object of its own (`CLAX_DO`, `src/clax.rs`), handed a copy of its rows at its creation and at each change by the instance, and those made before in a pass from the instance's alarm; anything else serves every site from the instance |
+| `CLAX_PER_CLAX_BACKFILLED` | `0`; `1` once `GET /_diag/per-clax` names a `complete_at` | With `CLAX_PER_CLAX`, a clax's object that holds no copy answers 404 (the artifact does not exist) rather than 503 `not_ready` (the pass may not have reached it); set back to `0` whenever `CLAX_PER_CLAX` is |
 | `CLAX_LIVE_PEOPLE_SEATS`, `CLAX_LIVE_GUEST_SEATS`, `CLAX_LIVE_AGENT_SEATS`, `CLAX_LIVE_SEAT_IDLE_S` | empty | Live seats per artifact and the idle release; empty takes 100, 20, 20 and 180 s |
 | `CLAX_TEST_ROUTES`, `CLAX_TEST_WEB`, `REPO_DEV_ROUTES` | `0` | Test-only routes, and ClaxBot's scripted web source; never `1` on a deploy |
 | `CLAX_TEST_RESUME_AFTER_MS`, `CLAX_TEST_ANALYTICS_BATCH_MS` | empty | Tests only, with `CLAX_TEST_ROUTES`: how far ahead ClaxBot keeps the alarm, and how old a batch of page views is written |

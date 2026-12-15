@@ -28,6 +28,10 @@
 //!   the artifact's pushed commits now, as an Artifacts `pushed` event
 //!   does, and answers its status, for an artifact within the owner's
 //!   reach alone (404 otherwise).
+//! - `GET /_diag/per-clax`: where the claxen's own sites' copies stand, as
+//!   the instance answers it (`{per_clax, passing, after, complete_at}`):
+//!   what an operator reads before setting `CLAX_PER_CLAX_BACKFILLED`
+//!   (`crate::clax`).
 
 use serde_json::{Value, json};
 
@@ -252,6 +256,7 @@ mod wasm {
                     "error": status.err().map(|e| e.to_string()),
                 }))
             }
+            (Method::Get, "per-clax") => crate::site_copies(env).await,
             _ => Response::error("Not found\n", 404),
         }
     }

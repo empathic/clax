@@ -344,6 +344,9 @@ pub struct AppState {
     /// store serves every site), which a host that serves sites from
     /// artifacts' own stores replaces.
     pub site_host: Arc<dyn crate::site_host::SiteHost>,
+    /// The copies being sent to artifacts' own sites, one at a time per
+    /// artifact ([`crate::site_host::Sends`]).
+    pub site_sends: Arc<crate::site_host::Sends>,
     /// The queue owner of each job client ([`crate::jobs_owner`]), in
     /// memory only: empty at every start.
     pub jobs_owners: Arc<crate::jobs_owner::JobsOwners>,
@@ -596,6 +599,7 @@ impl AppState {
             test_daemon: false,
             app_data,
             site_host: Arc::new(crate::site_host::LocalSites),
+            site_sends: Arc::default(),
             web: p.web,
             quickstart: None,
             embed: p.embed,

@@ -29,10 +29,18 @@
 //! memory, and runs `AppState::sweep` alone. With `CLAX_PER_CLAX` = `1`
 //! the instance's `AppState::site_host` is `crate::clax::WorkerSites`, and
 //! after each request, socket message, alarm and recorded push, before
-//! its answer leaves, it sends the admitted claxen what its changes made
-//! due (`clax_http::site_host::SiteSync`); the alarm comes back soon while
-//! a send failed. With `CLAX_TEST_ROUTES` = `1` every answer names the role
-//! that served it (`x-clax-served-by`) and the object (`x-clax-object`).
+//! its answer leaves, it sends the claxen what its changes made due
+//! (`clax_http::site_host::SiteSync`), and each alarm sends the next
+//! [`PASS_BATCH`] artifacts of the pass over every artifact
+//! (`SiteSync::pass`); the alarm comes back soon while a send failed or a
+//! pass runs. With `CLAX_PER_CLAX` off the instance forgets its passes
+//! (`clax_store::Store::clax_sync_forget`), so turning it on again sends
+//! every artifact again. A clax's object that holds no copy builds no
+//! server (`crate::clax`). `GET /_internal/site-copies` at
+//! `crate::INSTANCE_INTERNAL` answers where the copies stand
+//! ([`Host::site_copies`]). With `CLAX_TEST_ROUTES` = `1` every answer
+//! names the role that served it (`x-clax-served-by`) and the object
+//! (`x-clax-object`).
 //!
 //! # Hosted mode
 //!
@@ -237,6 +245,13 @@ const CATALOG_RETRY_MS: f64 = 3_600_000.0;
 const CATALOG_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
 /// The most bytes of one room socket message (as the daemon's room route).
 const MAX_ROOM_MESSAGE: usize = 64 * 1024;
+/// The most artifacts one alarm sends their copies in the pass over every
+/// artifact (`clax_http::site_host::SiteSync::pass`): each is a read of
+/// its rows and one call to its object.
+const PASS_BATCH: usize = 25;
+/// The test route that counts the object's requests (see
+/// [`Host::test_route`]), itself not counted.
+pub(crate) const REQUESTS_PATH: &str = "/_worker/requests";
 
 /// What a socket carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +396,9 @@ pub(crate) struct Host {
     /// In the clax role, whether its storage was erased (its artifact was
     /// deleted): every request is then 404.
     pub(crate) erased: Cell<bool>,
+    /// The requests this object took since it was made, the test route's
+    /// own aside (`GET /_worker/requests`).
+    served: Cell<u64>,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -409,7 +427,7 @@ impl clax_http::bot::AdminWebCheck for AdminWebView {
     }
 }
 
-fn var(env: &Env, name: &str) -> String {
+pub(crate) fn var(env: &Env, name: &str) -> String {
     env.var(name).map(|v| v.to_string()).unwrap_or_default()
 }
 
@@ -461,6 +479,25 @@ fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
         Some([worker::SqlStorageValue::String(t)]) => Some(t.clone()),
         _ => None,
     })
+}
+
+/// [`kv_get`] that writes nothing: `None` while the table does not exist
+/// (a clax's object that never took a copy holds none).
+pub(crate) fn kv_peek(state: &State, key: &str) -> Result<Option<String>> {
+    let sql = state.storage().sql();
+    let held = sql
+        .exec_raw(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_clax_instance'",
+            vec![],
+        )?
+        .raw()
+        .next()
+        .transpose()?
+        .is_some();
+    if !held {
+        return Ok(None);
+    }
+    kv_get(state, key)
 }
 
 pub(crate) fn kv_put(state: &State, key: &str, value: &str) -> Result<()> {
@@ -982,6 +1019,19 @@ impl Instance {
         let per_clax = role == Role::Instance && var(env, "CLAX_PER_CLAX") == "1";
         if role == Role::Instance {
             erase_deleted(&app);
+            // With the copies no longer kept current, the next time they
+            // are a pass sends every artifact again.
+            if !per_clax {
+                match app.store.clax_sync_forget() {
+                    Ok(true) => worker::console_log!(
+                        "CLAX_PER_CLAX is off: the claxen's copies are no longer sent; a pass sends every one again when it is on"
+                    ),
+                    Ok(false) => {}
+                    Err(e) => {
+                        worker::console_warn!("forgetting the pass over every artifact failed: {e}")
+                    }
+                }
+            }
             // Each person new to the instance is seeded with the web
             // build's quickstart, when the build carries one (no Worker
             // setting turns it off).
@@ -1414,6 +1464,10 @@ impl Host {
         if built.is_ok() {
             return built;
         }
+        // A clax's object with no copy, or erased, builds nothing.
+        if self.role == Role::Clax && (self.artifact.borrow().is_none() || self.erased.get()) {
+            return built;
+        }
         let again = Instance::build(self.role, &self.state, &self.env, &self.content)
             .map_err(|e| e.to_string());
         if again.is_ok() {
@@ -1578,7 +1632,12 @@ impl Host {
             Ok(t) => t.map(|t| t.timestamp_millis() as f64),
             Err(_) => Some(now),
         };
-        [sweep, grants, leases, optimize, unseen]
+        // The pass sending every artifact its copy, a batch an alarm.
+        let pass = match &inst.sync {
+            Some(sync) if sync.passing(&inst.app).await => Some(now),
+            _ => None,
+        };
+        [sweep, grants, leases, optimize, unseen, pass]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -1772,6 +1831,9 @@ impl Host {
     ///   object_doc}`, the documents the instance's database still holds
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
+    /// - `GET /_worker/requests`: `{requests, site_copies}`, the requests
+    ///   the object took since it was made (this route's aside), and where
+    ///   the claxen's copies stand ([`Host::site_copies`]);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
     ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]).
     ///
@@ -1784,7 +1846,11 @@ impl Host {
         let path = req.uri().path();
         if !matches!(
             path,
-            "/_worker/hibernate" | "/_worker/alarm" | "/_worker/app-data" | "/_worker/sandbox"
+            "/_worker/hibernate"
+                | "/_worker/alarm"
+                | "/_worker/app-data"
+                | "/_worker/sandbox"
+                | REQUESTS_PATH
         ) || var(&self.env, "CLAX_TEST_ROUTES") != "1"
         {
             return None;
@@ -1805,6 +1871,16 @@ impl Host {
                 self.app_data_probe(inst, req.uri().query().unwrap_or(""))
                     .await,
             );
+        }
+        if path == REQUESTS_PATH {
+            let copies = match self.site_copies(inst).await {
+                Ok(v) => v,
+                Err(e) => return Some(Response::error(format!("{e}"), 500)),
+            };
+            return Some(Response::from_json(&serde_json::json!({
+                "requests": self.served.get(),
+                "site_copies": copies,
+            })));
         }
         if path == "/_worker/sandbox" {
             #[cfg(target_arch = "wasm32")]
@@ -2009,11 +2085,17 @@ impl Host {
             state.set_websocket_auto_response(&pair);
         }
         let content = content_store(&env).map_err(|e| e.to_string());
+        // A clax's object builds its server only once it holds a copy: one
+        // with none opens no database and writes nothing.
         let artifact = match role {
             Role::Instance => None,
-            Role::Clax => kv_get(&state, crate::clax::ARTIFACT_KEY).ok().flatten(),
+            Role::Clax => kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten(),
         };
-        let inner = Instance::build(role, &state, &env, &content).map_err(|e| e.to_string());
+        let inner = if role == Role::Clax && artifact.is_none() {
+            Err(crate::clax::NO_COPY.to_string())
+        } else {
+            Instance::build(role, &state, &env, &content).map_err(|e| e.to_string())
+        };
         Host {
             role,
             state,
@@ -2029,6 +2111,7 @@ impl Host {
             bodies: BodyBudget::default(),
             artifact: RefCell::new(artifact),
             erased: Cell::new(false),
+            served: Cell::new(0),
         }
     }
 
@@ -2036,6 +2119,9 @@ impl Host {
     /// answer names the role that served it (`x-clax-served-by`) and the
     /// object (`x-clax-object`, its ID).
     pub(crate) async fn fetch(&self, req: Request) -> Result<Response> {
+        if req.path() != REQUESTS_PATH {
+            self.served.set(self.served.get() + 1);
+        }
         let mut res = match self.role {
             Role::Instance => self.serve(req).await?,
             Role::Clax => self.serve_clax(req).await?,
@@ -2056,6 +2142,12 @@ impl Host {
         };
         let url = req.url()?;
         if url.host_str() == Some(crate::INSTANCE_INTERNAL) {
+            if url.path() == SITE_COPIES_PATH {
+                return match self.site_copies(&inst).await {
+                    Ok(v) => Response::from_json(&v),
+                    Err(e) => Response::error(format!("{e}"), 503),
+                };
+            }
             if url.path() == "/_internal/reach" {
                 let call: ReachCall = match req.json().await {
                     Ok(c) => c,
@@ -2214,6 +2306,9 @@ impl Host {
         }
         self.timed_work(&inst).await;
         self.flush(&inst).await;
+        if let Some(sync) = &inst.sync {
+            sync.pass(&inst.app, PASS_BATCH).await;
+        }
         if let Some(bot) = inst.bot.as_ref().filter(|b| b.is_due(now_ms())) {
             let budget = bot.budget();
             bot.begin();
@@ -2407,7 +2502,28 @@ struct PushedCall {
     session: Option<String>,
 }
 
+/// The instance's internal path of where the claxen's copies stand
+/// ([`Host::site_copies`]).
+pub(crate) const SITE_COPIES_PATH: &str = "/_internal/site-copies";
+
 impl Host {
+    /// Where the claxen's own sites' copies stand: `{per_clax, passing,
+    /// after, complete_at}`: whether `CLAX_PER_CLAX` sends them, whether a
+    /// pass over every artifact runs and the artifact ID it resumes after,
+    /// and when a pass first sent every artifact (`null` before one has).
+    /// An operator sets `CLAX_PER_CLAX_BACKFILLED` once `complete_at` is
+    /// set (`crate::clax`).
+    async fn site_copies(&self, inst: &Instance) -> clax_core::Result<serde_json::Value> {
+        let state = inst.app.store.call(|st| st.clax_sync_state()).await?;
+        let per_clax = inst.sync.is_some();
+        Ok(serde_json::json!({
+            "per_clax": per_clax,
+            "passing": per_clax && state.after.is_some(),
+            "after": state.after.filter(|_| per_clax),
+            "complete_at": state.complete_at,
+        }))
+    }
+
     /// 204 when `call`'s artifact lies within the owner's reach
     /// (`clax_store::Store::reach`: the owner made it), else 404.
     async fn owner_reaches(&self, inst: &Rc<Instance>, call: ReachCall) -> Result<Response> {
