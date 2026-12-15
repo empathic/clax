@@ -72,6 +72,18 @@ describe("the run panel", () => {
     await settle();
     expect(panel.querySelector("li.script summary")!.textContent).toContain("1 call · 12 ms");
     expect(panel.querySelector('pre[aria-label="Output"]')!.textContent).toContain("8312");
+    // The code is formatted and coloured; Raw shows it as written, and back.
+    const code = () => panel.querySelector('pre[aria-label="Code"]')!;
+    expect(code().textContent).toBe('const html = await clax.files.read("index.html");');
+    expect([...code().querySelectorAll("span")].map(s => `${s.className}:${s.textContent}`)).toEqual(["kw:const", "kw:await", 'str:"index.html"']);
+    const rawBtn = button(panel, "Raw");
+    expect(rawBtn.getAttribute("aria-pressed")).toBe("false");
+    click(rawBtn);
+    expect(rawBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(code().querySelector("span")).toBeNull();
+    expect(code().textContent).toBe('const html = await clax.files.read("index.html");');
+    click(rawBtn);
+    expect(code().querySelectorAll("span").length).toBe(3);
     expect(panel.querySelector(".cost")!.textContent).toBe("This run: 3 credits · 38k tokens on your key");
     expect(panel.querySelector(".wk")!.textContent).toContain("310 / 2,000");
     expect(panel.querySelector<HTMLAnchorElement>(".wk a")!.getAttribute("href")).toBe("/settings/audit?artifact=7q3k9mzx2b4t&q=r1");
