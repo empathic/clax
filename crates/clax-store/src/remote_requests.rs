@@ -523,13 +523,22 @@ impl Store {
     ///
     /// # Errors
     /// `NotFound` for no such request; `request_closed` for one no longer
-    /// open (answered, or settled as connected or expired).
+    /// open (answered, or settled as connected or expired), except to a
+    /// sign-in's end (`Connected`, `Dismissed`), which answers the request
+    /// as it stands.
     pub fn answer_remote_request(&self, ctx: &AuditCtx, id: &str, ans: Answer) -> Result<Request> {
         let now_utc = self.now_utc();
         self.with_tx(|tx| {
             let now = stamp(now_utc);
             settle(self, tx, &now_utc)?;
             let r = read(tx, id)?.ok_or(CoreError::NotFound)?;
+            // The sweep above settles a request whose remote connected: a
+            // sign-in's end then answers it as it stands, keeping that.
+            if r.status != Status::Open
+                && matches!(ans, Answer::Connected(_) | Answer::Dismissed { .. })
+            {
+                return Ok(r);
+            }
             if r.status != Status::Open {
                 return Err(CoreError::invalid(
                     "request_closed",
@@ -1011,6 +1020,52 @@ mod tests {
         opened(
             st.ask_remote(&AuditCtx::DAEMON, &ask(&s1, "https://clax.example/a/x"))
                 .unwrap(),
+        );
+    }
+
+    /// The sign-in's poll connects the remote first, then answers the
+    /// request: it is connected, and stays so.
+    #[test]
+    fn a_sign_in_that_connected_its_remote_settles_its_request_connected() {
+        let (_d, st, _c) = clocked();
+        let s1 = session(&st, "claude", "h1");
+        let r = opened(
+            st.ask_remote(&AuditCtx::DAEMON, &ask(&s1, "https://clax.example/a/x"))
+                .unwrap(),
+        );
+        let p = st
+            .add_pending_remote(
+                ORIGIN,
+                "example",
+                &crate::remotes::PendingSignIn {
+                    device_code: clax_core::secret::Secret::new("dc".into()),
+                    user_code: "ABCD-1234".into(),
+                    verification_url: format!("{ORIGIN}/device?code=ABCD-1234"),
+                    expires_at: "2026-10-29T10:10:00.000Z".into(),
+                    interval_s: 5,
+                },
+            )
+            .unwrap();
+        st.answer_remote_request(&AuditCtx::DAEMON, &r.id, Answer::Connecting(p.id.clone()))
+            .unwrap();
+        st.connect_remote(
+            &p.id,
+            &crate::remotes::SignedInAs {
+                token: clax_core::secret::Secret::new("cxa_secret".into()),
+                person_public_id: "p1".into(),
+                person_name: Some("Ada".into()),
+                grant_id: "g_1".into(),
+            },
+        )
+        .unwrap();
+        let c = st
+            .answer_remote_request(&AuditCtx::DAEMON, &r.id, Answer::Connected(p.id.clone()))
+            .unwrap();
+        assert_eq!(c.status, Status::Connected);
+        let kept = st.peek_remote_request(&r.id).unwrap().unwrap();
+        assert_eq!(
+            (kept.status, kept.remote_id.as_deref()),
+            (Status::Connected, Some(p.id.as_str()))
         );
     }
 }
