@@ -388,7 +388,7 @@ clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to read the la
 The person sees one card in the inbox (and in the agent's thread when it
 was working in one): "<agent> wants to connect to <name> (<origin>) to
 read <url>", with **Connect** (this Clax's device sign-in, approved on the
-other instance in a new tab), **Not now** (no new request for a day) and
+other instance, where the tab goes), **Not now** (no new request for a day) and
 **Never for this instance** (muted until unmuted in Settings, Remotes).
 The command asks as the agent's own Clax session, which it finds from the
 harness (its session variable, else its process), or `--session`; it waits
@@ -412,8 +412,9 @@ URL and a reason, and waits:
 2. You press **Connect** in your browser. While any agent of yours is
    live, the daemon token alone cannot answer it: it is your browser's
    decision (and, with passkeys turned on in Settings, your passkey's).
-3. A tab opens on the other instance's device sign-in. Signed in there as
-   the person to read as, check the code and approve.
+3. The tab goes to the other instance's device sign-in. Signed in there
+   as the person to read as, check the code and approve; the tab comes
+   back to your inbox.
 4. `connect_instance` answers `connected`.
 
 From then on the agent reads that instance's pages through your Clax, as
