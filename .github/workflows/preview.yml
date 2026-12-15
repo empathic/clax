@@ -6,7 +6,7 @@ name: Preview
 # Artifacts in a queue and namespace of its own, fresh at its first
 # deploy, with GitHub sign-in through the
 # preview OAuth App (whose callback URL matches every pr-<N> host) and
-# OWNER_GITHUB as its owner. Every push redeploys it; closing the pull
+# OWNER_GITHUB (or a writer's `preview-owner:<login>` label) as its owner. Every push redeploys it; closing the pull
 # request tears it down (crates/clax-worker/teardown.mjs), and the
 # reaper (preview-reaper.yml) catches the closes GitHub sends no event for.
 #
@@ -73,6 +73,39 @@ jobs:
             exit 1
           fi
 
+      # The owner is OWNER_GITHUB unless the pull request carries a label
+      # `preview-owner:<login>` and <login> can write to this repository
+      # (read, none, an unknown login or an API failure all fall back to
+      # OWNER_GITHUB). The owner the live preview was made with is the one
+      # its comment names; when that differs from the owner picked now, the
+      # reset step below tears the preview down, as `preview-reset` does.
+      - name: Pick the preview's owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          owner="$OWNER_GITHUB"
+          want="$(gh api "repos/$GITHUB_REPOSITORY/issues/${{ github.event.number }}/labels" --jq '.[].name' \
+            | sed -n 's/^preview-owner://p' | sort | head -n 1 || true)"
+          if [[ "$want" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,38})$ ]]; then
+            perm="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$want/permission" --jq .permission 2>/dev/null || true)"
+            if [ "$perm" = admin ] || [ "$perm" = write ]; then
+              owner="$want"
+            else
+              echo "::warning::preview-owner:$want ignored: '${perm:-unknown}' permission on this repository; using $owner"
+            fi
+          elif [ -n "$want" ]; then
+            echo "::warning::preview-owner:$want ignored: not a GitHub login; using $owner"
+          fi
+          made_with="$(gh api "repos/$GITHUB_REPOSITORY/issues/${{ github.event.number }}/comments" --paginate \
+            --jq '.[] | select(.user.type == "Bot" and (.body | startswith("**Preview:**"))) | .body' \
+            | sed -n 's/.*sign in with GitHub as @\([A-Za-z0-9-]*\) to be its owner.*/\1/p' | head -n 1 || true)"
+          echo "OWNER_GITHUB=$owner" >> "$GITHUB_ENV"
+          if [ -n "$made_with" ] && [ "$made_with" != "$owner" ]; then
+            echo "PREVIEW_OWNER_CHANGED=1" >> "$GITHUB_ENV"
+            echo "the preview was made for @$made_with; it will be reset for @$owner"
+          fi
+
       # The pull request's head commit, not the merge commit GitHub makes
       # for the run, so /healthz names a commit someone pushed.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,8 +160,10 @@ jobs:
           set -euo pipefail
           labels="repos/$GITHUB_REPOSITORY/issues/${{ github.event.number }}/labels"
           names="$(gh api "$labels" --jq '.[].name')"
-          if grep -qx preview-reset <<< "$names"; then
+          if grep -qx preview-reset <<< "$names" || [ "${PREVIEW_OWNER_CHANGED:-}" = 1 ]; then
             (cd crates/clax-worker && node teardown.mjs "$NAME" --site-zone "$PREVIEW_SITE_ZONE")
+          fi
+          if grep -qx preview-reset <<< "$names"; then
             gh api -X DELETE "$labels/preview-reset" > /dev/null
           fi
 

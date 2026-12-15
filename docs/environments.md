@@ -82,6 +82,15 @@ never be the same site, to a browser, as Clax).
   [docs/prod.md](prod.md), "CLAX_KEK"). The pull request gets a comment with its address.
   Sign in with GitHub as `OWNER_GITHUB` to be its owner; anyone else who
   signs in with GitHub is a new person, as on clax.dev.
+- **Owner:** label the pull request `preview-owner:<login>` and push (or
+  rerun the deploy job) to make `<login>` the owner instead of
+  `OWNER_GITHUB`. The login must have write or admin on this repository
+  (`GET /repos/{repo}/collaborators/{login}/permission`); any other login,
+  or a failed check, falls back to `OWNER_GITHUB`, with a warning in the
+  run. The comment names the owner actually used. The owner is fixed at the
+  preview's first deploy, so when the picked owner differs from the one the
+  comment names, the deploy resets the preview as `preview-reset` does
+  (below). The variable `OWNER_GITHUB` itself is unchanged.
 - **Later pushes:** the same Worker, redeployed: its artifacts and people
   stay (they live in its Durable Objects).
 - **Reset:** label the pull request `preview-reset` and push (or rerun the
