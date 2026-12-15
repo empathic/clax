@@ -713,6 +713,22 @@ pages themselves do not open, as an artifact's site, `<ID>.localhost`, is
 this machine's), and registers one agent of theirs. `scripts/dev-second-person.sh --off <home>`
 disconnects it and removes the home.
 
+**clax.dev on this machine: `just clax-dev-local`.** The Worker with
+clax.dev's settings on the first free port of 8788-8797, its data in
+`target/clax-dev-local/`. Each run prints an owner sign-in link and a link
+that signs a browser in as a new person every time it is opened, through
+an invite rather than GitHub.
+
+**Onboarding, both sides: `just onboarding`.** Starts `just
+clax-dev-local --no-reel` (its output in `target/onboarding/stand-in.log`)
+and, once it is up, `just watch` on this checkout's dev home; exiting
+stops both. Each run starts both over, deleting the stand-in's data and this
+checkout's dev home; `--keep` keeps them, with their sign-in and connection.
+`--port` picks the stand-in's port. An agent started with `just dev
+<harness>` and given a page's URL there asks to connect: press **Connect**
+on its card in the dev Clax's inbox, then **Approve** on the stand-in, as
+with clax.dev.
+
 **Connecting to a dev clax.dev: `just remote-e2e`.** The end-to-end check of
 reading another Clax (`demo/remote-e2e.ts`): it builds the web UI, the
 Worker and the daemon, starts the Worker with `just clax-dev-local`'s
