@@ -51,6 +51,8 @@ jobs:
       # covers dev's host) and the Cloudflare account's ID.
       OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Bluesky sign-in (no secret): on with the variable BLUESKY = 1.
+      BLUESKY: ${{ vars.BLUESKY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ env.SHA }}", fetch-depth: 0, persist-credentials: false }
@@ -97,6 +99,7 @@ jobs:
           args=(--env dev --legal bundled --public "$PUBLIC_HOST" --site-domain "$SITE_DOMAIN" --store artifacts)
           if [ -n "$SITE_ZONE" ]; then args+=(--site-zone "$SITE_ZONE"); fi
           if [ -n "$OAUTH_CLIENT_ID" ]; then args+=(--github-client-id "$OAUTH_CLIENT_ID" --owner-github "$OWNER_GITHUB"); fi
+          if [ "$BLUESKY" = "1" ]; then args+=(--bluesky); fi
           scripts/cloudflare-setup.sh "${args[@]}" --account "$CLOUDFLARE_ACCOUNT_ID" --ci
 
       # Deploys what the step above built; only this step has the secrets.
@@ -112,6 +115,7 @@ jobs:
           args=(--env dev --legal bundled --public "$PUBLIC_HOST" --site-domain "$SITE_DOMAIN" --store artifacts)
           if [ -n "$SITE_ZONE" ]; then args+=(--site-zone "$SITE_ZONE"); fi
           if [ -n "$OAUTH_CLIENT_ID" ]; then args+=(--github-client-id "$OAUTH_CLIENT_ID" --owner-github "$OWNER_GITHUB"); fi
+          if [ "$BLUESKY" = "1" ]; then args+=(--bluesky); fi
           # The smoke runs as dev's agent token, which dev's owner makes
           # after its first deploy (docs/environments.md); until it is set
           # the deploy goes on without the smoke and says so.

@@ -51,6 +51,8 @@ jobs:
       # refuses a name starting GITHUB_) and the Cloudflare account's ID.
       OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Bluesky sign-in (no secret): on with the variable BLUESKY = 1.
+      BLUESKY: ${{ vars.BLUESKY }}
     steps:
       # Before anything is installed: every setting the preview environment
       # needs (scripts/setup-env-github.sh --env preview, docs/environments.md).
@@ -94,7 +96,9 @@ jobs:
           CLAX_DEPLOY_HOME: ${{ runner.temp }}/clax-deploy
         run: |
           set -euo pipefail
-          scripts/cloudflare-setup.sh --env "$NAME" --legal bundled \
+          bluesky=()
+          if [ "$BLUESKY" = "1" ]; then bluesky=(--bluesky); fi
+          scripts/cloudflare-setup.sh --env "$NAME" --legal bundled "${bluesky[@]}" \
             --public "$NAME.$PREVIEW_HOST_ZONE" --site-domain "$NAME.$PREVIEW_SITE_ZONE" --site-zone "$PREVIEW_SITE_ZONE" \
             --github-client-id "$OAUTH_CLIENT_ID" --owner-github "$OWNER_GITHUB" --account "$CLOUDFLARE_ACCOUNT_ID" --ci
 
@@ -143,7 +147,9 @@ jobs:
           CLAX_DEPLOY_HOME: ${{ runner.temp }}/clax-deploy
         run: |
           set -euo pipefail
-          scripts/cloudflare-setup.sh --env "$NAME" --legal bundled \
+          bluesky=()
+          if [ "$BLUESKY" = "1" ]; then bluesky=(--bluesky); fi
+          scripts/cloudflare-setup.sh --env "$NAME" --legal bundled "${bluesky[@]}" \
             --public "$NAME.$PREVIEW_HOST_ZONE" --site-domain "$NAME.$PREVIEW_SITE_ZONE" --site-zone "$PREVIEW_SITE_ZONE" \
             --github-client-id "$OAUTH_CLIENT_ID" --owner-github "$OWNER_GITHUB" --account "$CLOUDFLARE_ACCOUNT_ID" \
             --ci --no-build --i-know-what-i-am-doing

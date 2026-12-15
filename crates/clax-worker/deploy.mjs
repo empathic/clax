@@ -129,6 +129,11 @@
 // uploaded with the deploy when given or when the Worker has none yet.
 // The OAuth App's callback URL is https://<public host>/auth/github/callback.
 //
+// Bluesky sign-in: --bluesky turns it on (--no-bluesky off), kept in the
+// record; it is a public AT Protocol client and needs no secret: its
+// client ID is https://<public host>/oauth/client-metadata.json, served by
+// the instance.
+//
 // Terms of Service and Privacy Policy: --legal bundled serves the documents
 // in docs/legal at /terms and /privacy (the service Empathic operates);
 // --terms-url <URL> --privacy-url <URL> --legal-version <v> links a
@@ -196,6 +201,8 @@ export function parseArgs(argv) {
     else if (flag === "--staging") o.staging = true;
     else if (flag === "--from-laptop") o.fromLaptop = true;
     else if (flag === "--yes" || flag === "-y") o.yes = true;
+    else if (flag === "--bluesky") o.bluesky = true;
+    else if (flag === "--no-bluesky") o.bluesky = false;
     else if (flag === "--diag") o.diag = true;
     else if (flag === "--no-diag") o.diag = false;
     else if (flag === "--no-build") o.build = false;
@@ -532,6 +539,7 @@ function deployConfig(o, pub, site, zone, account, github, legal, out, retired, 
     ...(commit ? { CLAX_BUILD_COMMIT: commit } : {}),
     ...(github.client_id ? { GITHUB_CLIENT_ID: github.client_id } : {}),
     ...(github.owner ? { OWNER_GITHUB: github.owner } : {}),
+    ...(github.bluesky ? { BLUESKY: "1" } : {}),
     ...(legal.legal ? { LEGAL: legal.legal } : {}),
     ...(legal.terms_url ? { TERMS_URL: legal.terms_url, PRIVACY_URL: legal.privacy_url, LEGAL_VERSION: legal.legal_version } : {}),
     ...reelVars(o),
@@ -771,8 +779,11 @@ async function writeDeployConfig(o, account) {
   const github = {
     client_id: o["github-client-id"] ?? early.github_client_id,
     owner: o["owner-github"] ?? early.owner_github,
+    // Bluesky sign-in, kept in the record like GitHub's.
+    bluesky: o.bluesky ?? early.bluesky ?? false,
   };
   if (github.client_id) info(`GitHub sign-in: OAuth App ${github.client_id}, owner ${github.owner ? `@${github.owner}` : "(none named)"}`);
+  if (github.bluesky) info("Bluesky sign-in: on");
   const legal = legalSettings(o, early);
   info(`Terms and Privacy: ${legal.legal ? "the bundled documents" : legal.terms_url ? `${legal.terms_url}, ${legal.privacy_url} (version ${legal.legal_version})` : "none"}`);
   // The flag's (a --ci deploy has no record), else the record's.
@@ -1000,8 +1011,9 @@ async function main() {
       info(`https://${pub}/healthz reports build ${running}, uploaded from this commit ${commit.slice(0, 12)}: nothing is uploaded and the instance is not restarted`);
     }
     // An older record's content_origin is kept as the retired one; its
-    // version_id was an earlier deploy's.
-    const { content_origin: _old, retired_content_origin: _kept, version_id: _was, site_zone: _zone, queue: _queue, namespace: _namespace, ...kept } = record;
+    // version_id was an earlier deploy's. Bluesky sign-in is written again
+    // below, as this deploy settled it.
+    const { content_origin: _old, retired_content_origin: _kept, version_id: _was, site_zone: _zone, queue: _queue, namespace: _namespace, bluesky: _bluesky, ...kept } = record;
     const versionId = versionIdOf(r.out + r.err);
     const next = {
       ...kept,
@@ -1024,6 +1036,7 @@ async function main() {
       ...(versionId ? { version_id: versionId } : {}),
       ...(github.client_id ? { github_client_id: github.client_id } : {}),
       ...(github.owner ? { owner_github: github.owner } : {}),
+      ...(github.bluesky ? { bluesky: true } : {}),
       ...legal,
       ...(secrets?.SETUP_SECRET ? { setup_secret: secrets.SETUP_SECRET, setup_done: false } : {}),
       ...(secrets?.CLAX_TOKEN ? { owner_token: secrets.CLAX_TOKEN } : {}),

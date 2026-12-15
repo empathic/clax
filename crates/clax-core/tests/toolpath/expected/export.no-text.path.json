@@ -7110,13 +7110,49 @@
             ],
             "timestamp": "2026-10-06T14:09:47.132Z"
           }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/s/browser-9f2c4e6a8b0d1f3e5a7c": {
+              "structural": {
+                "connection": "bluesky",
+                "expires_at": "2026-11-05T14:09:53.132Z",
+                "handle": "sam.bsky.social",
+                "harness": "browser",
+                "how": "bluesky",
+                "type": "clax.session.start"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "session.start",
+              "seq": 133,
+              "session_id": "browser-9f2c4e6a8b0d1f3e5a7c",
+              "v": 1,
+              "via": "shell"
+            },
+            "description": "Started browser session browser-9f2c4e6a8b0d1f3e5a7c"
+          },
+          "step": {
+            "actor": "human:clax-viewer/u_5am7q2",
+            "id": "e000000000133",
+            "parents": [
+              "e000000000132"
+            ],
+            "timestamp": "2026-10-06T14:09:53.132Z"
+          }
         }
       ],
       "path": {
         "base": {
           "uri": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697"
         },
-        "head": "e000000000132",
+        "head": "e000000000133",
         "id": "clax-install-6a1f0c3e"
       },
       "meta": {
@@ -7261,6 +7297,15 @@
             ],
             "name": "Sam"
           },
+          "human:clax-viewer/u_5am7q2": {
+            "identities": [
+              {
+                "id": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697/u_5am7q2",
+                "system": "clax"
+              }
+            ],
+            "name": "Sam"
+          },
           "tool:clax-client/g_7h2k9m4q8x1a5b3c6d0e2f": {
             "identities": [
               {
@@ -7304,7 +7349,7 @@
       "clax_version": "0.3.1",
       "first_seq": 1,
       "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
-      "last_seq": 132,
+      "last_seq": 133,
       "redaction": [
         "no-text"
       ],

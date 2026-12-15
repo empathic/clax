@@ -133,9 +133,9 @@ pub mod external;
 pub mod feedback;
 pub mod flags;
 pub mod forks;
-pub mod github;
 pub mod grants;
 pub mod hosted;
+pub mod identities;
 pub mod imports;
 pub mod inbox;
 pub mod jobs;
@@ -283,8 +283,8 @@ pub struct Store {
     /// daemon's last resume after its machine slept ([`Store::mark_resumed`]).
     /// A remote session's idle time counts from no earlier than this.
     resumed_at: Mutex<String>,
-    /// Each GitHub member's caps ([`Store::set_member_caps`]).
-    member_caps: RwLock<Option<github::MemberCaps>>,
+    /// Each member's caps ([`Store::set_member_caps`]).
+    member_caps: RwLock<Option<identities::MemberCaps>>,
     /// ClaxBot's settings the daemon's configuration sets, laid over the
     /// stored ones on every read ([`Store::set_bot_overrides`]).
     bot_overrides: RwLock<Arc<bot_settings::Overrides>>,
@@ -995,6 +995,35 @@ mod job_moves_fixture;
 pub(crate) mod test_util {
     /// The audit context of changes a test makes: Clax itself.
     pub const DAEMON: &clax_core::audit::AuditCtx = &clax_core::audit::AuditCtx::DAEMON;
+
+    /// Signs a browser in to `st` as GitHub account `user`
+    /// ([`crate::identities::GitHubUser::verified`]) through
+    /// [`Store::sign_in_identity`], the owner designated by `user`'s login
+    /// when `owner`.
+    ///
+    /// # Errors
+    /// As [`Store::sign_in_identity`].
+    pub fn github_sign_in(
+        st: &Store,
+        ctx: &clax_core::audit::AuditCtx,
+        user: &crate::identities::GitHubUser,
+        owner: bool,
+    ) -> clax_core::Result<(crate::hosted::SignedIn, crate::identities::Decision)> {
+        let owner = owner.then(|| crate::identities::OwnerDesignation::github(&user.login));
+        st.sign_in_identity(ctx, &user.verified(), owner.as_ref())
+    }
+
+    /// Signs a browser in to `st` with verified identity `id`, no owner
+    /// designated, through [`Store::sign_in_identity`].
+    ///
+    /// # Errors
+    /// As [`Store::sign_in_identity`].
+    pub fn sign_in_identity(
+        st: &Store,
+        id: &crate::identities::VerifiedIdentity,
+    ) -> clax_core::Result<(crate::hosted::SignedIn, crate::identities::Decision)> {
+        st.sign_in_identity(DAEMON, id, None)
+    }
     use crate::{RegisterSession, Store};
     use clax_core::anchor::{Anchor, AnchorKind};
     use clax_core::publish::{PublishRequest, validate};

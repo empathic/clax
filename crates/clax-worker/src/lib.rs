@@ -129,6 +129,7 @@
 //! and `npm run e2e` (`e2e.mjs`) the Clax instance in two browsers.
 
 mod app_data;
+mod atproto_fetch;
 pub mod bot;
 mod clax;
 pub mod diag;
