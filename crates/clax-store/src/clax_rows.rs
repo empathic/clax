@@ -126,7 +126,7 @@ pub const CLAX_TABLES: &[ClaxTable] = &[
         rows: "artifact_id = ?1 OR artifact_id = (SELECT draft_of FROM artifacts
                  WHERE id = ?1 AND hidden = 1 AND draft_inherit_net = 1)",
         take: Take::Replace,
-        why: "the declaration in force (capabilities_in_force: /_clax/api/artifact); a \
+        why: "the current declaration (capabilities_in_force: /_clax/api/artifact); a \
               hidden draft's is its live app's",
     },
     ClaxTable {
