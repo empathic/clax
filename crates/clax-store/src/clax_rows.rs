@@ -429,7 +429,9 @@ impl Store {
     /// transaction, each table as its list says ([`Take`]): what this store
     /// holds of the artifact (or the browser session) is replaced by them.
     /// A hidden draft among them is remembered as hidden, as one made here
-    /// is.
+    /// is. An import moves the visibility generation
+    /// ([`Store::visibility_generation`]): the people and rights it carries
+    /// may change what anyone here may see.
     ///
     /// # Errors
     /// `clax_rows` (invalid) for a table no list carries, a column the
@@ -440,6 +442,7 @@ impl Store {
             for t in &rows.tables {
                 take_in(tx, t)?;
             }
+            self.visibility_changed();
             Ok(())
         })?;
         for t in rows.tables.iter().filter(|t| t.table == "artifacts") {
@@ -629,6 +632,41 @@ mod tests {
             })
             .unwrap();
         assert!(!held);
+    }
+
+    #[test]
+    fn an_import_moves_the_visibility_generation() {
+        let (_a, a, _, aid, _) = source();
+        let (_b, b) = store();
+        let before = b.visibility_generation();
+        b.import_clax(&rows(&a, &aid)).unwrap();
+        assert!(b.visibility_generation() > before);
+    }
+
+    #[test]
+    fn a_code_made_in_one_store_redeems_in_the_store_that_keeps_it_alone() {
+        let (_a, a, _, aid, _) = source();
+        let (_b, b) = store();
+        b.import_clax(&rows(&a, &aid)).unwrap();
+        let holder = crate::site_sessions::Holder::Owner;
+        let (code, row) = a.site_code_new(&aid, &holder, None, false, "st");
+        b.site_code_put(&row).unwrap();
+        assert!(
+            a.site_code_redeem(&code, &aid, Some("st"))
+                .unwrap()
+                .is_none(),
+            "the store that made it keeps no copy"
+        );
+        let (_, h, _) = b
+            .site_code_redeem(&code, &aid, Some("st"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(h, holder);
+        let json = serde_json::to_string(&row).unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::site_sessions::SiteCode>(&json).unwrap(),
+            row
+        );
     }
 
     #[test]
