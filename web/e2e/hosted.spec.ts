@@ -21,6 +21,7 @@
 import { createServer } from "node:net";
 import { type Browser, type Page } from "@playwright/test";
 import { NO_KEY_CONFIG, api, expect, publish, publishAs, registerSession, setName, startDaemon, test } from "./fixtures";
+import { walkthroughShot } from "./walkthrough";
 
 const SECRET = "e2e setup secret";
 
@@ -535,6 +536,21 @@ test("the Clax app signs in by device code: the page says it may manage the shar
     await owner.goto(`${origin}/settings/agents`);
     await expect(owner.locator(".hosted-tokens h3")).toHaveText("Agent tokens");
     await expect(owner.locator(".hosted-tokens .mname")).toHaveCount(0);
+  } finally {
+    await d.stop();
+  }
+});
+
+test("a daemon with Bluesky on offers it on the sign-in page, from a handle that is optional", async ({ browser }) => {
+  const { d, origin } = await hostedDaemon("\n[hosted.bluesky]\nenabled = true\n");
+  try {
+    const anon = await page(browser);
+    await anon.goto(`${origin}/signin`);
+    const form = anon.getByRole("form", { name: "Sign in with Bluesky" });
+    await expect(form.getByLabel("Bluesky handle or DID (optional)")).toHaveAttribute("placeholder", "you.bsky.social");
+    await expect(form.getByRole("button", { name: "Continue with Bluesky" })).toBeVisible();
+    await expect(form).toContainText("Left empty, you choose your account at bsky.social.");
+    await walkthroughShot(anon, "signin-bluesky", { clip: anon.locator(".sicard") });
   } finally {
     await d.stop();
   }
