@@ -427,6 +427,16 @@ the `follow_command` the watch answers, channel notifications). Revoking
 this machine's token in Settings, Agents & machines there signs it out; the next
 call answers `remote_sign_in_required` again.
 
+A page there that you may edit (you made it, or it is shared with you to
+edit) is brought here instead when an agent watches it: a local artifact
+linked to the page there, its version 1 the page's current version, with
+the threads it had. The agent works on it as on any page here, by its ID
+or its URL there; each new version goes up there on its own, and versions
+published there meanwhile come down first, so the agent's publish meets
+the usual conflict. If both sides moved, the push is refused and your
+inbox says so. Its shared data and assets stay there: `db_*` and
+`asset_upload` answer `not_on_remote`.
+
 Nothing of this needs the other instance to be on the internet: one on
 this machine (`just clax-dev-local`) connects over `http`, as loopback is
 allowed; any other is `https`.

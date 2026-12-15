@@ -154,6 +154,8 @@ mod api_queues;
 mod api_quickstart;
 #[cfg(any(not(clax_split), clax_split = "api_remote_artifacts"))]
 mod api_remote_artifacts;
+#[cfg(any(not(clax_split), clax_split = "api_remote_pull"))]
+mod api_remote_pull;
 #[cfg(any(not(clax_split), clax_split = "api_remote_requests"))]
 mod api_remote_requests;
 #[cfg(any(not(clax_split), clax_split = "api_remote_watch"))]

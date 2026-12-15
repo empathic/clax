@@ -119,7 +119,7 @@ fn share_id(raw: &str) -> Result<String, ApiError> {
 }
 
 /// A file's path as segments: none empty, `.` or `..`.
-pub(super) fn file_segments(raw: &str) -> Result<Vec<String>, ApiError> {
+pub(crate) fn file_segments(raw: &str) -> Result<Vec<String>, ApiError> {
     let segs: Vec<String> = raw.split('/').map(str::to_string).collect();
     if raw.is_empty()
         || segs

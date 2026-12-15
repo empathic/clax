@@ -181,7 +181,9 @@ These come from the tool layer itself, not the daemon:
   connected remote, which this tool does not change there (`publish` and
   its updates, `publish_public`, the `db_*` tools, `delete`, `tag`, `pin`
   and `unpin`, `asset_upload`, `fork`, `git_remote`, `working`, `draft`,
-  `ask`). Extra fields `origin`, `name` and `url`.
+  `ask`). Extra fields `origin`, `name` and `url`. The daemon answers it
+  too (400) for the `db_*` tools and `asset_upload` on a page pulled from a
+  remote (**Pulling a remote artifact**).
 
 Any error the daemon returns is passed through unchanged as `error`. The
 daemon codes a tool can surface in normal operation:
@@ -1516,6 +1518,33 @@ followed (the sync leaves it alone) and its mirror is dropped a week
 later; watched again within the week, the same mirror is followed again
 (the follow and the watch are one transaction, and neither the unfollow
 nor the drop happens while a live session watches it).
+
+**Pulling a remote artifact.** When the remote's `GET
+/api/artifacts/<artifact_id>` says the token's person may resolve its
+threads (`may_resolve`: its maker, its editors and the remote's owner),
+it is a page (not a live one) and every file of its current version is
+theirs to read, `PUT /api/sessions/<sid>/remote-watches` pulls it
+instead of following it: its mirror (made when there is none) becomes a
+local artifact whose version 1 is the current version there (its files,
+label, note, title, description and icon; the legacy root for a version
+whose `clax.json` names none), linked to it (`remote_links.pulled`) with
+agents' new versions pushed without asking. Its threads, comments and
+what was delivered of them stay, each thread on version 1. The session
+watches it, and the answer is `{watch, pulled: {artifact_id, version,
+remote_version}, artifact_id, url, remote}`, `artifact_id` and `url`
+the artifact's there, with no `mirror`. Its URL there then names the
+local artifact. A publish to it (`POST /api/artifacts/<id>/versions`)
+first takes, while its current version is the link's base, each version
+published there since as its next local version, by no session, so a
+publish on the earlier version is `409 conflict`; a version that cannot
+be read (the remote not reached, files withheld from the token's agents)
+takes nothing more, and the automatic push is refused `remote_moved`.
+On a pulled artifact the documents routes (`/api/artifacts/<id>/docs…`,
+`docs:acquire`, `docs:collections`) and `POST /api/artifacts/<id>/assets`
+answer 400 `not_on_remote` `{origin, name, url}`: its shared data and
+assets are there. The MCP and Pi `watch` answer `{artifact_id, url,
+pulled_from: {url, remote, version}, watching, replies_armed, note,
+wake}`, naming the local artifact.
 
 A comment on a followed artifact takes every route a local comment takes
 (notices, `wait_for_feedback`, tool results, hooks, push, acknowledgement

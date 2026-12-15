@@ -1499,7 +1499,8 @@ pub async fn list_versions(
 /// someone it has not approved stays withheld. A body naming `comments` is
 /// 400 `invalid_args`: the switch is set at creation and by its own route.
 /// The answer carries `pending_capabilities` and `warnings`, as a
-/// create's does.
+/// create's does. A page pulled from a remote first takes the versions
+/// published there since its link's base ([`crate::pull::catch_up`]).
 pub async fn publish(
     State(s): State<AppState>,
     TokenOrAgent(a): TokenOrAgent<clax_http::agent::Publish>,
@@ -1545,6 +1546,8 @@ pub async fn publish(
     p.by_page = by_page;
     p.person = publisher(&a.caller);
     admin_change(&s, &a.caller, &id, None, p.capabilities.clone(), p.contract).await?;
+    // A pulled page's versions published there since come down first.
+    crate::pull::catch_up(&s, &id).await;
     // A person's agent's publish leaves the owner's agents' untargeted
     // feedback where it is: it is not the person's agent's to take.
     let retarget = grant.is_none();

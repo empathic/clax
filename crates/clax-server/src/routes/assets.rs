@@ -36,7 +36,8 @@ pub(crate) fn multipart_error(status: StatusCode, message: String) -> ApiError {
 /// 2026-10-08-multi-agent-multi-person §8.2); the uploader is a person's
 /// agent's person, else the owner. A person's agent uploads from a
 /// session and never as a page (spec §6.7); the answer is filtered for an
-/// agent channel's reader.
+/// agent channel's reader. A page pulled from a remote keeps its assets
+/// there: 400 `not_on_remote` ([`crate::pull::refuse_pulled`]).
 pub async fn upload(
     State(s): State<AppState>,
     a: TokenOrAgent<AssetsUpload>,
@@ -54,6 +55,7 @@ pub async fn upload(
         ));
     }
     clax_http::agent::person_agent_session(&a.0.caller)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     let via_page = clax_http::agent::page_marker(&a.0.caller, &headers)?;
     let vf = clax_http::views::thread::VisFor::of(&a.0.caller, &s);
     let mut mp = mp.map_err(|e| multipart_error(e.status(), e.body_text()))?;
