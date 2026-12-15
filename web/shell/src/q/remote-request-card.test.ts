@@ -15,7 +15,7 @@ const now = new Date("2026-10-07T09:17:03.120Z");
 const ID = "01J9Q0000000000000000000RR";
 const HOSTILE = `<img src=x onerror="window.pwned=1">`;
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); sessionStorage.clear(); });
 
 describe("RemoteRequestCard", () => {
   it("says which agent wants to connect which instance to read what, why, with the three answers", () => {
@@ -39,6 +39,45 @@ describe("RemoteRequestCard", () => {
     expect(open).not.toHaveBeenCalled();
     expect(m.root.querySelector(".outcome")!.textContent).toContain("Approve on Acme Clax;");
     expect(m.root.querySelector(".acts")).toBeNull();
+  });
+
+  it("the tab Connect sent to the approval page goes on to the request's page once it is connected", async () => {
+    stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: true }) });
+    const there = mount(RemoteRequestCard, { item: item("remote_request"), now, go: vi.fn() });
+    click(button(there.root, "Connect")!);
+    await settle();
+    there.unmount();
+    // Back from the approval page: the inbox loads with the request still open, then it connects.
+    const base = item("remote_request").remote_request!;
+    const go = vi.fn();
+    const back = mount(RemoteRequestCard, { item: item("remote_request"), now, go });
+    expect(go).not.toHaveBeenCalled();
+    back.update({ item: item("remote_request", { remote_request: { ...base, status: "connected" } }), now, go });
+    expect(go).toHaveBeenCalledExactlyOnceWith("https://clax.example/a/7q3k9mzx2b4t");
+    // Once: the inbox opened again in this tab stays.
+    const again = vi.fn();
+    mount(RemoteRequestCard, { item: item("remote_request", { remote_request: { ...base, status: "connected" } }), now, go: again });
+    expect(again).not.toHaveBeenCalled();
+  });
+
+  it("the tab stays on the inbox for a request not connected, one naming no page on its instance, or one this tab did not send", () => {
+    const base = item("remote_request").remote_request!;
+    for (const [sent, r] of [
+      [ID, { ...base, status: "dismissed" }],
+      [ID, { ...base, status: "connected", url: null }],
+      [ID, { ...base, status: "connected", url: "https://elsewhere.example/a/7q3k9mzx2b4t" }],
+      [ID, { ...base, status: "connected", url: "not a url" }],
+      ["01J9Q0000000000000000000ZZ", { ...base, status: "connected" }],
+      [null, { ...base, status: "connected" }],
+    ] as const) {
+      if (sent) sessionStorage.setItem("clax.remote-request.sent", sent); else sessionStorage.clear();
+      const go = vi.fn();
+      mount(RemoteRequestCard, { item: item("remote_request", { remote_request: r }), now, go });
+      expect(go, JSON.stringify([sent, r])).not.toHaveBeenCalled();
+      // A request that ended clears its mark; another request's is kept.
+      expect(sessionStorage.getItem("clax.remote-request.sent")).toBe(sent === ID ? null : sent);
+      document.body.replaceChildren();
+    }
   });
 
   it("links the approval page of an instance that sends no one back, and stays here", async () => {

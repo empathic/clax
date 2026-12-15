@@ -8,8 +8,11 @@
   // starts this Clax's sign-in there and goes to the instance's approval
   // page in this tab, where the person approves as themselves and is sent
   // back to this card; an instance that sends no one back gets a link to
-  // its approval page here instead. The agent is told once the sign-in
-  // ends, with nothing more to do here. No tab is opened: one opened
+  // its approval page here instead. Once the request is connected, the tab
+  // sent there goes on to the page the request names on that instance
+  // (marked in this tab's sessionStorage; with no storage it stays here).
+  // The agent is told once the sign-in ends, with nothing more to do
+  // here. No tab is opened: one opened
   // before the answer takes the person away from a card that may still
   // need them, and one opened after it is a popup. Not now holds
   // the instance's requests off for a day; Never mutes it until it is
@@ -48,6 +51,20 @@
   };
   const outcome = $derived(status === "connecting" ? `Approve on ${r?.name ?? "the other instance"}; the agent is told once you do.` : status ? OUTCOME[status] ?? "" : "This request is gone");
 
+  // The ID of the request whose Connect sent this tab to the approval page.
+  const SENT_KEY = "clax.remote-request.sent";
+  const sent = () => { try { return sessionStorage.getItem(SENT_KEY); } catch { return null; } };
+  // The page the request names on its instance, if any.
+  const pageOf = (q: InboxRemoteRequest): string | null => {
+    try { return q.url && new URL(q.url).origin === q.origin ? q.url : null; } catch { return null; }
+  };
+  $effect(() => {
+    if (!r || r.status === "open" || sent() !== r.id) return;
+    try { sessionStorage.removeItem(SENT_KEY); } catch { /* storage unavailable */ }
+    const to = r.status === "connected" ? pageOf(r) : null;
+    if (to) go(to);
+  });
+
   async function answer(a: RemoteAnswer) {
     if (!r || busy) return;
     busy = true; err = null; page = null;
@@ -58,7 +75,10 @@
         const url = res.verification_url ?? null;
         made = "connecting";
         // There and back in this tab when the instance sends the person back; else its page, linked.
-        if (url && res.return_to_kept) go(url); else page = url;
+        if (url && res.return_to_kept) {
+          try { sessionStorage.setItem(SENT_KEY, r.id); } catch { /* storage unavailable: the tab stays on the inbox */ }
+          go(url);
+        } else page = url;
       } else {
         made = res.request.status;
       }

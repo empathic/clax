@@ -1606,7 +1606,8 @@ hosted one):
   `verification_url` in the same tab, where the person approves as
   themselves, and the approval page then sends them back to the card
   (`/inbox?remote_request=<id>` on the origin the answer came to, as
-  `POST /api/remotes`'s `return_to`); without it (an instance that sends
+  `POST /api/remotes`'s `return_to`), which goes on to the request's
+  `url` on its origin once the request is `connected`; without it (an instance that sends
   no one back, or a sign-in that was waiting already) the card links the
   page. No tab is opened. The daemon then polls the sign-in
   itself, every `interval`, and settles the request `connected` when it

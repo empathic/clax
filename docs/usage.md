@@ -414,7 +414,7 @@ URL and a reason, and waits:
    decision (and, with passkeys turned on in Settings, your passkey's).
 3. The tab goes to the other instance's device sign-in. Signed in there
    as the person to read as, check the code and approve; the tab comes
-   back to your inbox.
+   back to your inbox, then goes on to the page once connected.
 4. `connect_instance` answers `connected`.
 
 From then on the agent reads that instance's pages through your Clax, as
