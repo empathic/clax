@@ -17,7 +17,9 @@
 //!   model call with 403 `no_flag`, `credits_exhausted`,
 //!   `not_configured` or `model_not_priced`, recorded as `bot.refused`.
 //! - `GET /api/bot/runs?artifact=<id>` → `{runs}` (no steps), `GET
-//!   /api/bot/runs/<id>` → the run with its steps, `POST
+//!   /api/bot/runs/<id>` → the run with its steps, `GET
+//!   /api/bot/runs/<id>/operations` → `{operations}`, the documentation
+//!   of the operations its scripts can call ([`operations`]), `POST
 //!   /api/bot/runs/<id>/cancel` → `{run}`, `GET /api/bot/runs/<id>/draft/…`
 //!   → a stopped run's unpublished draft, read-only.
 //!
@@ -888,6 +890,79 @@ pub async fn get(
             }
             record_view(st, &bot, &who, &caller, &run.id, rec)?;
             Ok(v)
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+/// One operation as `GET /api/bot/runs/<id>/operations` documents it:
+/// `{op, signature, doc, access, errors}`, its dotted name, its
+/// signature as the run's model reads it
+/// ([`clax_surface::Operation::signature`]), its documentation, its
+/// access tag (`read`, `write`, `effect` or `spend`) and the error codes
+/// its definition says it may fail with, beside those every call may.
+pub fn operation_doc(o: &clax_surface::Operation<'_>) -> Value {
+    json!({
+        "op": o.name, "signature": o.signature(), "doc": o.op.doc,
+        "access": o.op.access.tag(), "errors": o.op.throws,
+    })
+}
+
+/// `GET /api/bot/runs/<id>/operations` → `{operations}`: the
+/// documentation of every operation a script of the run can name
+/// ([`operation_doc`]), for whoever `GET /api/bot/runs/<id>` admits
+/// (404 for anyone else, 403 `not_for_agents` for an agent). Clax's own
+/// surface's operations come first, all of them, whatever the run has:
+/// they are the program's, the same for every run. Then, for the person
+/// the run acts for and an admin who sees it whole, each host's surface
+/// bound into it ([`super::bot_joins::hosts_bind`]), as the definition
+/// the run was made with, kept under its hash, has them, in the order
+/// the run's bindings name them. No one else, a reader included, is
+/// told them, as they are shown none of the run's calls of them
+/// ([`super::bot_joins::for_reader_of_hosts`]). A definition the store
+/// no longer keeps, or that no longer reads, gives nothing.
+pub async fn operations(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    p: Result<Path<String>, PathRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let caller = run_caller(&s, &d).await?;
+    let rid = path(p)?;
+    let (hosted, live_ids, bot) = (s.hosted.is_some(), s.live_ids.clone(), s.bot.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    let surfaces = s.bot_surfaces.clone();
+    let v = s
+        .store_call(move |st| {
+            let (run, made) = st.run_as_made(&rid)?.ok_or(CoreError::NotFound)?;
+            let live = live_ids.contains(&run.artifact_id);
+            let access = run_access(st, hosted, live, &caller, &run)?;
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+            let mut ops: Vec<Value> = clax_bot::api::definition()
+                .operations()
+                .map(|o| operation_doc(&o))
+                .collect();
+            // No host binds a surface on a hosted Worker
+            // (`router.rs`, the surfaces host protocol).
+            #[cfg(target_arch = "wasm32")]
+            let _ = (access, &bot, hosted, &made);
+            #[cfg(not(target_arch = "wasm32"))]
+            let whole = matches!(access, RunAccess::Acting | RunAccess::Admin);
+            #[cfg(not(target_arch = "wasm32"))]
+            if whole
+                && super::bot_joins::hosts_bind(&bot, hosted)
+                && let Ok(bindings) = made.bindings()
+            {
+                for b in bindings.all() {
+                    let Some(hash) = b.hash().filter(|_| b.registration().is_some()) else {
+                        continue;
+                    };
+                    if let Some(def) = surfaces.kept_definition(st, hash)? {
+                        ops.extend(def.operations().map(|o| operation_doc(&o)));
+                    }
+                }
+            }
+            Ok(json!({"operations": ops}))
         })
         .await?;
     Ok(Json(v))

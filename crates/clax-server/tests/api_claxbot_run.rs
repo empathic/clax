@@ -2056,3 +2056,80 @@ async fn a_run_whose_step_does_not_read_fails_no_usage_page_and_no_listing() {
     assert_eq!(s, 200, "{two}");
     assert_eq!(two["steps"][0]["n"], 1, "{two}");
 }
+
+/// `GET /api/bot/runs/<id>/operations` documents every operation of
+/// Clax's own surface to whoever sees the run, each with its signature,
+/// documentation, access and error codes; an agent is refused it, and a
+/// run that is not there is 404.
+#[tokio::test]
+async fn a_runs_operations_are_documented_to_whoever_sees_the_run() {
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Look",
+            "return (await clax.artifact.get()).version;",
+        ),
+        Turn::finish("Done."),
+    ])
+    .await;
+    let ts = daemon(&fake).await;
+    let aid = ts.publish("Notes", &[("index.html", "<p>hi</p>")]).await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tid = ts.thread(&aid, 1, "Which version is this?").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rid = run_to_end(&ts, &ts.owner_cookie(), &aid, &tid).await;
+    let path = format!("/api/bot/runs/{rid}/operations");
+    let (s, body) = get_text(&ts, &ts.owner_cookie(), &path).await;
+    assert_eq!(s, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let ops = v["operations"].as_array().unwrap();
+    let names: Vec<&str> = ops.iter().map(|o| o["op"].as_str().unwrap()).collect();
+    assert_eq!(names, clax_bot::api::op_names(), "{v}");
+    let of = |name: &str| ops.iter().find(|o| o["op"] == name).unwrap().clone();
+    assert_eq!(
+        of("artifact.get"),
+        json!({
+            "op": "artifact.get",
+            "signature": "artifact.get(): Promise<ArtifactInfo>",
+            "doc": "The artifact this run works on, as published (not the draft).",
+            "access": "read",
+            "errors": ["not_found"],
+        })
+    );
+    assert_eq!(
+        of("files.read")["signature"],
+        "files.read(path: string): Promise<string>"
+    );
+    assert_eq!(of("files.write")["access"], "write");
+    assert_eq!(of("web.fetch")["access"], "spend");
+    assert!(
+        of("web.fetch")["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("web_cap")),
+        "{v}"
+    );
+    // A reader of the artifact is told the same.
+    let rae = ts.person("Rae").await;
+    let (s, theirs) = get_text(&ts, &format!("clax_viewer={}", rae.cookie), &path).await;
+    assert_eq!(s, 200, "{theirs}");
+    assert_eq!(serde_json::from_str::<Value>(&theirs).unwrap(), v);
+    // An agent is refused, and a run that is not there is not found.
+    let res = ts
+        .authed(ts.client.get(format!("{}{path}", ts.base)))
+        .header("x-clax-channel", "agent")
+        .send()
+        .await
+        .unwrap();
+    let (s, refused) = clax_testkit::remotes::json_of(res).await;
+    assert_eq!(
+        (s, &refused["error"]["code"]),
+        (403, &json!("not_for_agents"))
+    );
+    let (s, _) = get_text(&ts, &ts.owner_cookie(), "/api/bot/runs/r_nope/operations").await;
+    assert_eq!(s, 404);
+}

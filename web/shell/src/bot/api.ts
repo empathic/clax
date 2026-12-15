@@ -379,6 +379,12 @@ export async function startRun(artifact_id: string, thread_ids: string[]): Promi
 export const getRun = (id: string) => call<BotRun>(`/api/bot/runs/${e(id)}`);
 export const listRuns = (artifact: string) => call<{ runs: RunSummary[] }>(`/api/bot/runs${query({ artifact })}`);
 export const cancelRun = (id: string) => call<{ run: RunSummary }>(`/api/bot/runs/${e(id)}/cancel`, "POST", {});
+/** An operation a run's scripts can call (`GET /api/bot/runs/<id>/operations`):
+ * its dotted name, its TypeScript signature, its documentation, whether it
+ * reads, writes, acts outside Clax (`effect`) or is charged (`spend`), and the
+ * error codes it may fail with. */
+export type OpDoc = { op: string; signature: string; doc: string; access: "read" | "write" | "effect" | "spend"; errors: string[] };
+export const runOperations = (id: string) => call<{ operations: OpDoc[] }>(`/api/bot/runs/${e(id)}/operations`);
 /** The run's event stream after event `after` (`Last-Event-ID`; none: from
  * its first), as the response whose body `readSse` reads. */
 export async function runEvents(id: string, signal: AbortSignal, after?: string | null): Promise<Response> {

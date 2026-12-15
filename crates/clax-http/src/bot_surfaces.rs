@@ -376,6 +376,23 @@ impl Surfaces {
         sleeper_of(&self.sleeper)
     }
 
+    /// The host's definition the store keeps under `hash`, read as the
+    /// hub reads one ([`clax_bot::bot_surfaces::read_kept`]): `None` when
+    /// the store does not keep it or it no longer reads. The hub is not
+    /// lent; call it on a store thread.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn kept_definition(
+        &self,
+        st: &Store,
+        hash: &str,
+    ) -> clax_core::Result<Option<clax_surface::Definition>> {
+        Ok(st.surface_def(hash)?.and_then(|kept| {
+            clax_bot::bot_surfaces::read_kept(&kept.manifest, &self.limits, &self.reserved)
+        }))
+    }
+
     /// The hub's limits.
     #[must_use]
     pub fn limits(&self) -> HubLimits {

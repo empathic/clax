@@ -134,6 +134,7 @@ mod l10 {
         ("bot::list", Bot),
         ("bot::create", Bot),
         ("bot::get", Bot),
+        ("bot::operations", Bot),
         ("bot::cancel", Bot),
         ("bot::draft_index", Bot),
         ("bot::draft_file", Bot),

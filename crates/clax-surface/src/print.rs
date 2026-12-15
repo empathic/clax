@@ -5,7 +5,9 @@
 //! deeper than its [`crate::Limits`] allowed.
 
 use crate::limits::Limits;
-use crate::model::{Access, CLAX, Definition, Field, Interface, Member, Namespace, Op, Ty};
+use crate::model::{
+    Access, CLAX, Definition, Field, Interface, Member, Namespace, Op, Operation, Ty,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -76,18 +78,36 @@ fn named(name: &str, optional: bool, t: &Ty, s: Style<'_>) -> String {
     format!("{name}{}: {}", if optional { "?" } else { "" }, ty(t, s))
 }
 
-fn signature(o: &Op, s: Style<'_>) -> String {
+/// `name(params): Promise<result>`, without the `;` that ends it in a
+/// declaration.
+fn signature(name: &str, o: &Op, s: Style<'_>) -> String {
     let params: Vec<String> = o
         .params
         .iter()
         .map(|p| named(&p.name, p.optional, &p.ty, s))
         .collect();
     format!(
-        "{}({}): Promise<{}>;",
-        o.name,
+        "{name}({}): Promise<{}>",
         params.join(", "),
         ty(&o.result, s)
     )
+}
+
+impl Operation<'_> {
+    /// The operation's signature as a run's model reads it
+    /// ([`declaration`]), on one line and by its dotted name:
+    /// `files.read(path: string): Promise<string>`. `Int` is `number`;
+    /// a host's surface's interfaces are named through it
+    /// (`shell.Settings`), as its operations name them in a declaration.
+    #[must_use]
+    pub fn signature(&self) -> String {
+        let surface = self.def.name();
+        let style = Style {
+            model: true,
+            qualify: (surface != CLAX).then_some(surface),
+        };
+        signature(self.name, self.op, style)
+    }
 }
 
 /// A doc comment of the file notation: on one line when its prose is one
@@ -162,7 +182,7 @@ fn file_members(out: &mut String, members: &[Member], depth: usize) {
                 }
                 tags.extend(o.throws.iter().map(|code| format!("@throws {code}")));
                 comment(out, &ind, &o.doc, &tags.join(" "));
-                let _ = writeln!(out, "{ind}{}", signature(o, FILE));
+                let _ = writeln!(out, "{ind}{};", signature(&o.name, o, FILE));
             }
             Member::Namespace(n) => {
                 if let Some(r) = &n.rules {
@@ -300,7 +320,7 @@ impl ModelMembers<'_> {
                         let _ = write!(d, " Errors: {}.", o.throws.join(", "));
                     }
                     model_comment(&mut out, &ind, &d);
-                    let _ = writeln!(out, "{ind}{}", signature(o, self.style));
+                    let _ = writeln!(out, "{ind}{};", signature(&o.name, o, self.style));
                 }
                 Member::Namespace(n) => out.push_str(&self.namespace(n, depth)),
             }
