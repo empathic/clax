@@ -416,7 +416,12 @@ ships; its jobs, in order:
   `redeploy`, a Worker whose `/healthz` already reports the merge commit
   is not uploaded again: the record is written for the build that runs,
   and the checks and the smoke are made of it, so a run again restarts no
-  instance. The smoke's push step warns, and does not fail, when
+  instance. Bluesky sign-in needs no secret: the step adds `--bluesky`
+  when the variable `BLUESKY` is `1` (set by hand on the environment or
+  the repository; `staging.yml`, `deploy-dev.yml` and `preview.yml` read
+  it too). A CI deploy keeps no record, so each one passes it again, as
+  it passes GitHub's flags. The smoke's push step warns, and does not
+  fail, when
   Cloudflare delivers no `pushed` event and the publish after the push
   records it instead. The deploy record stays on
   the runner. The job summary gives the commit, the head it was built
