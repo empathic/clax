@@ -121,10 +121,10 @@ pub fn announce_ended(
 pub async fn sweep(s: &AppState) -> Result<usize, ApiError> {
     s.grant_auth.sweep(s.store.now_utc().timestamp());
     let (state, ctx) = (s.clone(), s.feedback_ctx());
-    let (ended, changed) = s
+    let (ended, changed, released) = s
         .store_call(move |st| {
             let before = st.visibility_generation();
-            let ended = st.expire_grants()?;
+            let (ended, released) = st.expire_grants_releasing()?;
             let changed = st.visibility_generation() != before;
             announce_ended(&state, &ctx, st, &ended, "expiry");
             // Requests purged since leave the index's record of ended grants.
@@ -132,11 +132,17 @@ pub async fn sweep(s: &AppState) -> Result<usize, ApiError> {
             if state.grant_auth.index.rebuild_if_stale(st)? {
                 tracing::info!("grant index rebuilt");
             }
-            Ok((ended.len(), changed))
+            Ok((ended.len(), changed, released))
         })
         .await?;
     if changed {
-        crate::hosted::access_changed(s, None);
+        // Agents' rights alone name no one: the people returned to plain
+        // viewers are the site holders whose reading changed.
+        let of = released
+            .into_iter()
+            .map(clax_core::events::AccessOf::Person)
+            .collect();
+        crate::hosted::access_changed_of(s, of);
     }
     Ok(ended)
 }
@@ -315,7 +321,10 @@ pub async fn create_invite(
         .await?;
     // Inviting a viewer who is already a person may set rights narrower
     // than theirs: their site sockets are checked again.
-    crate::hosted::access_changed(&s, None);
+    crate::hosted::access_changed_of(
+        &s,
+        vec![clax_core::events::AccessOf::Person(invite.person.clone())],
+    );
     let mut view = json!({
         "id": invite.id,
         "expires_at": invite.expires_at,
@@ -377,7 +386,10 @@ pub async fn revoke_invite(
         })
         .await?;
     // Its person may be returned to a plain viewer, their rights dropped.
-    crate::hosted::access_changed(&s, None);
+    crate::hosted::access_changed_of(
+        &s,
+        vec![clax_core::events::AccessOf::Person(invite.person.clone())],
+    );
     Ok(Json(json!({"invite": invite_view(&invite)})))
 }
 

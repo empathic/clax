@@ -59,6 +59,25 @@ const SYNC_COMPLETE_AT: &str = "clax_sync_complete_at";
 const SELECT: &str =
     "SELECT artifact_id, holder_kind, holder, browser_session, admitted_at FROM clax_admissions";
 
+/// The admissions of a person or a guest by public ID
+/// ([`Store::clax_admissions_of_person`]).
+pub(crate) const ADMISSIONS_OF_PERSON: &str =
+    "SELECT artifact_id, holder_kind, holder, browser_session, admitted_at
+       FROM clax_admissions WHERE holder = ?1 AND holder_kind IN ('person', 'guest')";
+
+/// The admissions bound to a browser session
+/// ([`Store::clax_admissions_of_browser`]).
+pub(crate) const ADMISSIONS_OF_BROWSER: &str =
+    "SELECT artifact_id, holder_kind, holder, browser_session, admitted_at
+       FROM clax_admissions WHERE browser_session = ?1";
+
+/// The artifacts a person made that anyone was admitted to
+/// ([`Store::clax_admitted_made_by`]).
+pub(crate) const ADMITTED_MADE_BY: &str =
+    "SELECT a.id FROM artifacts a INDEXED BY artifacts_by_person
+      WHERE a.person = ?1 AND a.deleted_at IS NULL
+        AND EXISTS (SELECT 1 FROM clax_admissions c WHERE c.artifact_id = a.id)";
+
 /// A pass's next batch ([`Store::clax_sync_batch`]): by the primary key.
 pub(crate) const SYNC_BATCH: &str =
     "SELECT id FROM artifacts WHERE id > ?1 AND deleted_at IS NULL ORDER BY id LIMIT ?2";
@@ -130,6 +149,54 @@ impl Store {
                 }
             }
             Ok(out)
+        })
+    }
+
+    /// The admissions of the person or guest of public ID `pid`
+    /// (`clax_admissions_by_holder`).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_admissions_of_person(&self, pid: &str) -> Result<Vec<Admission>> {
+        self.admissions_where(ADMISSIONS_OF_PERSON, pid)
+    }
+
+    /// The admissions bound to the browser session whose cookie's SHA-256
+    /// is `sha256` (`clax_admissions_by_browser`).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_admissions_of_browser(&self, sha256: &str) -> Result<Vec<Admission>> {
+        if sha256.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.admissions_where(ADMISSIONS_OF_BROWSER, sha256)
+    }
+
+    fn admissions_where(&self, sql: &str, arg: &str) -> Result<Vec<Admission>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(sql)?;
+            let mut out = Vec::new();
+            for a in stmt.query_map(params![arg], admission)? {
+                out.extend(a?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// The artifacts the person of public ID `pid` made that anyone was
+    /// admitted to: what others read of them follows the maker
+    /// (`crate::reach`).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_admitted_made_by(&self, pid: &str) -> Result<Vec<String>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(ADMITTED_MADE_BY)?;
+            let ids = stmt
+                .query_map(params![pid], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(ids)
         })
     }
 
@@ -311,8 +378,22 @@ mod tests {
                 .len(),
             1
         );
+        assert_eq!(
+            st.clax_admissions_of_browser("sha-1").unwrap().len(),
+            0,
+            "forgotten"
+        );
+        st.clax_admit(&b, &sam, Some("sha-2")).unwrap();
+        st.clax_admit(&a, &Holder::Guest("u_sam".into()), None)
+            .unwrap();
+        let of_sam = st.clax_admissions_of_person("u_sam").unwrap();
+        assert_eq!(of_sam.len(), 2, "as a person and as a guest: {of_sam:?}");
+        let of_browser = st.clax_admissions_of_browser("sha-2").unwrap();
+        assert_eq!(of_browser.len(), 1);
+        assert_eq!(of_browser[0].artifact_id, b.as_str());
+        assert!(st.clax_admissions_of_browser("").unwrap().is_empty());
         st.clax_forget(a.as_str()).unwrap();
-        assert_eq!(st.clax_admissions(None).unwrap().len(), 1, "b's stays");
+        assert_eq!(st.clax_admissions(None).unwrap().len(), 2, "b's stay");
     }
 
     #[test]

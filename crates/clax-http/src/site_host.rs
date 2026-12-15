@@ -10,7 +10,12 @@
 //! - [`SiteSync`] sends every artifact's rows, with its admitted holders',
 //!   to its own server at its creation and whenever what its site reads
 //!   changes: on the events of [`SiteSync::hear`], and on a request that
-//!   may write under the artifact's API paths ([`SiteSync::request`]). The
+//!   may write under the artifact's API paths ([`SiteSync::request`]). A
+//!   change of whose reading (a person's, or a browser session's end,
+//!   `clax_core::events::AccessOf`) sends that holder's rows alone, to the
+//!   artifacts it was admitted to (`clax_admissions_by_holder`,
+//!   `clax_admissions_by_browser`), and a person's own admitted artifacts
+//!   whole. The
 //!   host calls [`SiteSync::flush`] after each request and before its
 //!   answer leaves, so the next site request after a revocation's answer
 //!   is refused. The artifacts made before the sync ran are sent by
@@ -32,12 +37,13 @@
 //! page set; the hidden set and the visibility generation move with the
 //! import itself), then tells its own room sockets to check again.
 
+use clax_core::events::AccessOf;
 use clax_core::{ArtifactId, CoreError, Event, Result};
 use clax_store::clax_admissions::Admission;
 use clax_store::clax_rows::ClaxRows;
 use clax_store::site_sessions::{Holder, SiteCode};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 /// One call to an artifact's own server: the rows it takes in, in order
@@ -156,22 +162,25 @@ async fn send_code(
 
 /// What a [`SiteSync`] has to do: send these artifacts their copies (with
 /// `all`, every admitted artifact, and another pass over every artifact),
-/// and erase those deleted.
+/// send these holders' rows where they were admitted, and erase the
+/// artifacts deleted.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Due {
     pub all: bool,
     pub artifacts: BTreeSet<String>,
+    pub holders: BTreeSet<AccessOf>,
     pub deleted: BTreeSet<String>,
 }
 
 impl Due {
     fn is_empty(&self) -> bool {
-        !self.all && self.artifacts.is_empty() && self.deleted.is_empty()
+        !self.all && self.artifacts.is_empty() && self.holders.is_empty() && self.deleted.is_empty()
     }
 
     fn merge(&mut self, other: Due) {
         self.all |= other.all;
         self.artifacts.extend(other.artifacts);
+        self.holders.extend(other.holders);
         self.deleted.extend(other.deleted);
     }
 }
@@ -258,12 +267,12 @@ impl SiteSync {
 
     /// What event `e` makes due: a new version (a new artifact's first
     /// among them), the artifact deleted, its site opened or closed, who
-    /// may read it (`Access` naming it; naming none, a person removed,
-    /// their rights changed or a browser session ended, every admitted
-    /// artifact), its approved declaration, its tags (a tag of the list
-    /// changed: the artifacts carrying it), its Comments switch. These are
-    /// what the site routes and the page runtime read of the copy, and what
-    /// a site room socket checks again on.
+    /// may read it (`Access` naming it; naming none, the holders it names:
+    /// a person removed, their rights changed, a browser session ended),
+    /// its approved declaration, its tags (a tag of the list changed: the
+    /// artifacts carrying it), its Comments switch. These are what the site
+    /// routes and the page runtime read of the copy, and what a site room
+    /// socket checks again on.
     pub fn hear(e: &Event, due: &mut Due) {
         match e {
             Event::ArtifactDeleted { artifact_id } => {
@@ -275,10 +284,14 @@ impl SiteSync {
             | Event::Comments { artifact_id, .. }
             | Event::Access {
                 artifact_id: Some(artifact_id),
+                ..
             } => {
                 due.artifacts.insert(artifact_id.clone());
             }
-            Event::Access { artifact_id: None } => due.all = true,
+            Event::Access {
+                artifact_id: None,
+                of,
+            } => due.holders.extend(of.iter().cloned()),
             Event::Tags {
                 artifact_id,
                 carriers,
@@ -494,6 +507,50 @@ async fn send_due(s: &crate::state::AppState, due: Due) -> Due {
             }
         }
     }
+    if !due.holders.is_empty() {
+        // Whose reading changed: their rows where they were admitted, and
+        // a person's own admitted artifacts whole (what others read of
+        // them follows their maker).
+        let holders: Vec<AccessOf> = due.holders.iter().cloned().collect();
+        let read = s
+            .store
+            .call(move |st| {
+                let mut by: BTreeMap<String, Vec<Admission>> = BTreeMap::new();
+                let mut whole = BTreeSet::new();
+                for h in &holders {
+                    let list = match h {
+                        AccessOf::Person(pid) => {
+                            whole.extend(st.clax_admitted_made_by(pid)?);
+                            st.clax_admissions_of_person(pid)?
+                        }
+                        AccessOf::Browser(sha) => st.clax_admissions_of_browser(sha)?,
+                    };
+                    for a in list {
+                        by.entry(a.artifact_id.clone()).or_default().push(a);
+                    }
+                }
+                Ok((by, whole))
+            })
+            .await;
+        match read {
+            Ok((by, whole)) => {
+                wanted.extend(whole.into_iter().filter(|a| !due.deleted.contains(a)));
+                for (aid, list) in by {
+                    if wanted.contains(&aid) || due.deleted.contains(&aid) {
+                        continue;
+                    }
+                    if let Err(e) = send_rows(s, &aid, list, false).await {
+                        tracing::warn!(artifact = aid.as_str(), error = %e, "an artifact's own site was not sent its holders' rows");
+                        left.artifacts.insert(aid);
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the admissions of whose reading changed were not read");
+                left.holders = due.holders;
+            }
+        }
+    }
     for aid in wanted {
         let id = aid.clone();
         let sent = match s
@@ -518,6 +575,18 @@ async fn send_due(s: &crate::state::AppState, due: Due) -> Due {
 /// there too). An artifact the instance does not hold is sent nothing:
 /// one it held and purged, with admissions left, is erased there.
 async fn resend(s: &crate::state::AppState, aid: &str, list: Vec<Admission>) -> Result<()> {
+    send_rows(s, aid, list, true).await
+}
+
+/// [`resend`], with the artifact's own rows only when `whole`: without
+/// them, the holders' rows alone are sent (their reading changed, the
+/// artifact did not).
+async fn send_rows(
+    s: &crate::state::AppState,
+    aid: &str,
+    list: Vec<Admission>,
+    whole: bool,
+) -> Result<()> {
     let id = ArtifactId::parse(aid).map_err(|_| CoreError::NotFound)?;
     let _one = s.site_sends.hold(aid).await;
     let lookup = id.clone();
@@ -525,7 +594,11 @@ async fn resend(s: &crate::state::AppState, aid: &str, list: Vec<Admission>) -> 
     let read = s
         .store
         .call(move |st| {
-            let mut rows = vec![st.export_clax(&lookup)?];
+            let mut rows = if whole {
+                vec![st.export_clax(&lookup)?]
+            } else {
+                Vec::new()
+            };
             let mut ended = Vec::new();
             let mut seen = BTreeSet::new();
             for a in list {
@@ -619,6 +692,7 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
     }
     s.events.publish(Event::Access {
         artifact_id: Some(aid.as_str().to_string()),
+        of: Vec::new(),
     });
     s.events.publish(Event::SiteAccess {
         artifact_id: aid.as_str().to_string(),
@@ -698,6 +772,7 @@ mod tests {
             },
             Event::Access {
                 artifact_id: Some("efghjkmnpqrs".into()),
+                of: Vec::new(),
             },
             Event::Tags {
                 artifact_id: None,
@@ -724,6 +799,21 @@ mod tests {
             due.deleted.into_iter().collect::<Vec<_>>(),
             ["ghjkmnpqrstv"]
         );
-        assert!(due_of(&[Event::Access { artifact_id: None }]).all);
+        // At no artifact: whose reading changed, never every artifact.
+        let of = vec![
+            AccessOf::Person("u_ann".into()),
+            AccessOf::Browser("sha".into()),
+        ];
+        let due = due_of(&[Event::Access {
+            artifact_id: None,
+            of: of.clone(),
+        }]);
+        assert!(!due.all && due.artifacts.is_empty());
+        assert_eq!(due.holders.into_iter().collect::<Vec<_>>(), of);
+        let none = due_of(&[Event::Access {
+            artifact_id: None,
+            of: Vec::new(),
+        }]);
+        assert_eq!(none, Due::default(), "an agent's rights alone: nothing");
     }
 }

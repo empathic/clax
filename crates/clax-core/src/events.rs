@@ -7,6 +7,17 @@ use tokio::sync::broadcast;
 
 use crate::feedback::FeedbackState;
 
+/// Whose reading an [`Event::Access`] at no artifact changed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AccessOf {
+    /// A person's or a guest's (their public ID): removed, their rights
+    /// changed, or returned to a plain viewer.
+    Person(String),
+    /// A browser session's (its cookie's SHA-256): it ended, and the site
+    /// sessions made from it with it.
+    Browser(String),
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -45,6 +56,11 @@ pub enum Event {
     /// carries it.
     Access {
         artifact_id: Option<String>,
+        /// At no artifact: whose reading changed ([`AccessOf`]); empty
+        /// when no site holder's did (an agent's rights alone). Never
+        /// serialised: a browser session is named by its cookie's hash.
+        #[serde(skip)]
+        of: Vec<AccessOf>,
     },
     /// A thread was created or changed; `thread` is its full view (upsert).
     Thread {
@@ -319,7 +335,7 @@ impl Event {
             // A change to the list itself belongs to no artifact.
             Event::Tags { artifact_id, .. } => artifact_id.as_deref().unwrap_or(""),
             // A change at every artifact belongs to none.
-            Event::Access { artifact_id } => artifact_id.as_deref().unwrap_or(""),
+            Event::Access { artifact_id, .. } => artifact_id.as_deref().unwrap_or(""),
         }
     }
 

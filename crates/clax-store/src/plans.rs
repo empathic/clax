@@ -10,6 +10,7 @@ use super::attention::{
     AGENTS_LIVE, AGENTS_ONE, ATTENTION_LIVE, ATTENTION_ONE, LOOKED_ONE, PEOPLE_LIVE, PEOPLE_ONE,
 };
 use super::audit::{EVENTS_AFTER, EVENTS_FOR_CALL, NEWEST_SEQ};
+use super::clax_admissions::{ADMISSIONS_OF_BROWSER, ADMISSIONS_OF_PERSON, ADMITTED_MADE_BY};
 use super::feedback::{FEEDBACK_STATES, TAKE_FEEDBACK};
 use super::inbox as ib;
 use super::live::{PAGES_OF_ORIGIN, PENDING_OF, SCOPES_OF_ORIGIN, THREAD_PATHS_OF_PAGE};
@@ -998,6 +999,26 @@ fn hot_queries() -> Vec<Hot> {
                 Value::Integer(0),
             ],
             &["feedback_by_target"],
+        ),
+        (
+            "admissions of a person to the claxen's own sites",
+            ADMISSIONS_OF_PERSON.into(),
+            vec![pid.clone()],
+            &["clax_admissions_by_holder"],
+        ),
+        (
+            "admissions of a browser session to the claxen's own sites",
+            ADMISSIONS_OF_BROWSER.into(),
+            vec![t(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            )],
+            &["clax_admissions_by_browser"],
+        ),
+        (
+            "admitted artifacts a person made",
+            ADMITTED_MADE_BY.into(),
+            vec![pid.clone()],
+            &["artifacts_by_person"],
         ),
     ]
 }

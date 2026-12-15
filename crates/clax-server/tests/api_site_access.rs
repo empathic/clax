@@ -2847,6 +2847,75 @@ async fn a_pass_sends_the_artifacts_made_before_the_sync_in_batches() {
     assert!(state.store.clax_sync_state().unwrap().complete_at.is_some());
 }
 
+/// A browser signing out is sent only to the claxen it was admitted to,
+/// and only its holder's rows: Ann's three artifacts get her rows, Bob's
+/// gets nothing, and her next request on each is refused while his is
+/// served.
+#[tokio::test]
+async fn a_sign_out_is_sent_only_where_its_browser_was_admitted() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let (ann, ann_pid) = site.member(&owner, "Ann").await;
+    let (bob, bob_pid) = site.member(&owner, "Bob").await;
+    let mut anns = Vec::new();
+    for t in ["One", "Two", "Three"] {
+        let aid = site.artifact(t).await;
+        site.share(&owner, &aid, &ann_pid).await;
+        let (s, src) = site.code(&ann, &aid, json!({"partitioned": true})).await;
+        assert_eq!(s, 200);
+        let cookie = redeem_on(&site, &clax, &aid, &src)
+            .await
+            .expect("it redeems");
+        anns.push((aid, cookie));
+    }
+    let bobs = site.artifact("Four").await;
+    site.share(&owner, &bobs, &bob_pid).await;
+    let (_, src) = site.code(&bob, &bobs, json!({"partitioned": true})).await;
+    let bob_cookie = redeem_on(&site, &clax, &bobs, &src)
+        .await
+        .expect("it redeems");
+    sync.flush(&site.ts.state).await;
+    sites.sent.lock().unwrap().clear();
+    let (s, _) = site
+        .send(
+            &ann,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s}");
+    sync.flush(&site.ts.state).await;
+    {
+        let sent = sites.sent.lock().unwrap();
+        let mut to: Vec<&str> = sent.iter().map(|(c, _)| c.artifact.as_str()).collect();
+        to.sort_unstable();
+        let mut want: Vec<&str> = anns.iter().map(|(a, _)| a.as_str()).collect();
+        want.sort_unstable();
+        assert_eq!(to, want, "Ann's three, once each, and not Bob's");
+        for (c, _) in sent.iter() {
+            assert!(
+                c.rows
+                    .iter()
+                    .all(|r| r.tables.iter().all(|t| t.table != "artifacts")),
+                "the holder's rows alone"
+            );
+        }
+    }
+    for (aid, cookie) in &anns {
+        assert_eq!(
+            answer_of(&site, &clax, aid, "/", cookie).await.0,
+            401,
+            "{aid}"
+        );
+    }
+    assert_eq!(
+        answer_of(&site, &clax, &bobs, "/", &bob_cookie).await.0,
+        200
+    );
+    assert!(!sync.behind());
+}
+
 /// On a daemon whose own store serves every site, a code is minted as
 /// ever: nothing is handed off and nothing admitted.
 #[tokio::test]

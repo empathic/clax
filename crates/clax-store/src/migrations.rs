@@ -2705,7 +2705,9 @@ pub const MIGRATIONS: &[&str] = &[
     // artifact, the site code's holder, the browser session it was bound
     // to (its cookie's SHA-256, '' for none) and when. Nothing secret. The
     // instance re-sends these holders' rows to that store when who may read
-    // changes.
+    // changes: by holder for a person's change, by browser session for a
+    // session's end, and the admitted artifacts a person made by
+    // `artifacts_by_person`.
     //
     // `clax_admissions` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE clax_admissions (
@@ -2715,7 +2717,10 @@ pub const MIGRATIONS: &[&str] = &[
         browser_session TEXT NOT NULL DEFAULT '',
         admitted_at TEXT NOT NULL,
         PRIMARY KEY (artifact_id, holder_kind, holder, browser_session)
-    );",
+    );
+    CREATE INDEX clax_admissions_by_holder ON clax_admissions(holder, holder_kind);
+    CREATE INDEX clax_admissions_by_browser ON clax_admissions(browser_session);
+    CREATE INDEX artifacts_by_person ON artifacts(person);",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -6294,6 +6299,7 @@ mod tests {
             // queue requests), with an artifact.
             c.execute_batch(
                 "DROP TABLE clax_admissions;
+                 DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
                  DROP INDEX queue_members_in_order;
@@ -6366,6 +6372,7 @@ mod tests {
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
                 "DROP TABLE clax_admissions;
+                 DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
                  DROP INDEX queue_members_in_order;
@@ -6417,6 +6424,7 @@ mod tests {
             // kind it took and a queue with members.
             c.execute_batch(&format!(
                 "DROP TABLE clax_admissions;
+                 DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
                  PRAGMA user_version = {};",

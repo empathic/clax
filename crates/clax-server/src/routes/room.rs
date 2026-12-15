@@ -678,7 +678,7 @@ impl RoomCheck {
                     _ => Ask::Nothing,
                 }
             }
-            Event::Access { artifact_id }
+            Event::Access { artifact_id, .. }
                 if reader && artifact_id.as_deref().is_none_or(|a| a == self.aid) =>
             {
                 Ask::Recheck
