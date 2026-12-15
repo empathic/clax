@@ -122,13 +122,10 @@ describe("the shell capability", () => {
 
   it("address_is_the_shells_origin_and_the_artifacts_latest_address_there", async () => {
     const { h, marked } = setup();
-    await expect(h.call("address", [])).resolves.toEqual({ origin: "https://clax.dev", url: "https://clax.dev/a/abcd1234efgh", hosted: false });
+    await expect(h.call("address", [])).resolves.toEqual({ origin: "https://clax.dev", url: "https://clax.dev/a/abcd1234efgh" });
     // A local daemon's shell, on a port.
     const local = setup({}, on => on, "http://localhost:7480");
-    await expect(local.h.call("address", [])).resolves.toEqual({ origin: "http://localhost:7480", url: "http://localhost:7480/a/abcd1234efgh", hosted: false });
-    // A hosted Clax says so, whatever its address.
-    const standIn = makeShellHandler({ find: () => null, mark: () => null, origin: () => "http://localhost:8788", hosted: async () => true })({ aid: "abcd1234efgh" } as CapEnv, {} as Grants);
-    await expect(standIn.call("address", [])).resolves.toEqual({ origin: "http://localhost:8788", url: "http://localhost:8788/a/abcd1234efgh", hosted: true });
+    await expect(local.h.call("address", [])).resolves.toEqual({ origin: "http://localhost:7480", url: "http://localhost:7480/a/abcd1234efgh" });
     expect(marked).toEqual([]);
   });
 
@@ -143,7 +140,7 @@ describe("the shell capability", () => {
   it("the_real_handler_answers_with_this_windows_origin", async () => {
     const { shellHandler } = await import("./shell");
     const h = shellHandler({ aid: "abcd1234efgh" } as CapEnv, {} as Grants);
-    await expect(h.call("address", [])).resolves.toEqual({ origin: location.origin, url: `${location.origin}/a/abcd1234efgh`, hosted: false });
+    await expect(h.call("address", [])).resolves.toEqual({ origin: location.origin, url: `${location.origin}/a/abcd1234efgh` });
   });
 
   it("an_unknown_method_is_capability_removed", async () => {
