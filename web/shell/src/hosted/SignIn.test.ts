@@ -38,9 +38,12 @@ describe("the device approval page", () => {
     expect(text).toContain("change who can see or edit the pages you made and, as the owner, any page on this site");
   });
 
-  it("says another machine's Clax gets an agent token and shares nothing", async () => {
-    const text = (await approvalPage(null)).root.textContent ?? "";
-    expect(text).toContain("It gets an agent token of yours: what it publishes is public as yours, within your rights.");
+  it("says plainly what another machine's Clax may do, and shares nothing", async () => {
+    const m = await approvalPage(null);
+    const text = m.root.textContent ?? "";
+    expect(text).toContain("Clax on Pixel wants to work on your pages here as you, Sam. Check that the code you were given is WXYZ-4821.");
+    expect(m.root.querySelector('[data-testid="device-own"]')!.textContent).toBe("It can then publish pages and reply to comments for you. What it publishes stays private until you share it. You can disconnect it in Settings, under Agents & machines.");
+    expect(text).not.toContain("203.0.113.9");
     expect(text).not.toContain("the Clax app");
     expect(text).not.toContain("change who can see or edit");
   });
@@ -68,7 +71,7 @@ describe("a device asking only to request a report queue", () => {
   it("keeps the whole sign-in's text without a scope", async () => {
     const m = await approvalPage(null);
     const text = m.root.textContent ?? "";
-    expect(text).toContain("Clax on Pixel, from 203.0.113.9, asks to publish here as you, Sam.");
+    expect(text).toContain("Clax on Pixel wants to work on your pages here as you, Sam.");
     expect(text).not.toContain("report queue");
     await press(m, "Approve");
     expect(m.root.textContent).toContain("Clax on Pixel is signed in as you.");
@@ -85,7 +88,7 @@ describe("returning to the Clax that asked", () => {
   it("approving_returns_to_the_loopback_page", async () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await approvalPage(null, false, to);
-    expect(m.root.textContent).toContain("Approve, then go back to localhost:7480.");
+    expect(m.root.textContent).toContain("Approving or denying takes you back to localhost:7480.");
     await press(m, "Approve");
     expect(assign).toHaveBeenCalledWith("http://localhost:7480/a/x?publish=1&clax_signin=approved");
   });
@@ -100,7 +103,7 @@ describe("returning to the Clax that asked", () => {
   it("keeps_close_this_tab_without_a_return_address", async () => {
     const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await approvalPage(null, false, null);
-    expect(m.root.textContent).not.toContain("go back to");
+    expect(m.root.textContent).not.toContain("takes you back");
     await press(m, "Approve");
     expect(m.root.textContent).toContain("You can close this tab.");
     expect(assign).not.toHaveBeenCalled();
