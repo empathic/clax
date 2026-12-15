@@ -1,6 +1,8 @@
 //! A Cloudflare Worker that runs the Clax server: one Durable Object per
 //! Clax instance ([`instance::InstanceDo`]), one per artifact for its app
-//! data ([`app_data::AppDataDo`]), the web UI from Workers Static Assets,
+//! data ([`app_data::AppDataDo`]), with `CLAX_PER_CLAX` = `1` one per
+//! artifact serving its site ([`clax::ClaxDo`]), the web UI from Workers
+//! Static Assets,
 //! and, beside them, the SQLite-on-Durable-Object spike ([`ClaxDb`]) the
 //! VFS was proved with.
 //!
@@ -10,12 +12,15 @@
 //! classifies it by its host before its path (`route`):
 //!
 //! - `/_internal/` on any host, and any request naming an internal host
-//!   ([`INSTANCE_INTERNAL`], `app_data::APP_DATA_INTERNAL`), is 404 (see
+//!   ([`INSTANCE_INTERNAL`], `app_data::APP_DATA_INTERNAL`,
+//!   `clax::CLAX_INTERNAL`), is 404 (see
 //!   Pushes), as is any request whose `Host` names a port that is no number;
 //! - a site host, `<artifact ID>.<SITE_DOMAIN>` (`<artifact ID>.localhost`
 //!   without `SITE_DOMAIN` or `HOSTED`; `instance::site_hosts`), is that
 //!   artifact's site: the instance's site routes answer every path there
-//!   (`clax_server::routes::site`), the UI's files under `/_clax/` from the
+//!   (`clax_server::routes::site`), or with `CLAX_PER_CLAX` = `1` the same
+//!   routes in the artifact's own object ([`clax::ClaxDo`], named by its ID,
+//!   never the instance's), the UI's files under `/_clax/` from the
 //!   static assets as the site routes serve them, with the headers the site
 //!   layer gives every site response (`site_access::site_headers`) and no
 //!   `Access-Control-Allow-Origin`. A page view's report there (`POST
@@ -108,6 +113,7 @@
 
 mod app_data;
 pub mod bot;
+mod clax;
 pub mod diag;
 mod instance;
 mod log;
@@ -137,6 +143,7 @@ use worker::{
 use clax_http::host::SiteHosts;
 
 pub use crate::app_data::AppDataDo;
+pub use crate::clax::ClaxDo;
 pub use crate::instance::InstanceDo;
 
 /// The web UI's static assets (`assets.binding` in `wrangler.jsonc`); the
@@ -195,7 +202,10 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
             return stub.fetch_with_request(req).await;
         }
         Route::Site => {
-            // A service worker's script, of any path, is the instance's
+            // With `CLAX_PER_CLAX` on, the artifact's own object serves its
+            // site (`clax::ClaxDo`), never the instance's.
+            let site = site_object(&env, &sites, &host)?;
+            // A service worker's script, of any path, is the server's
             // answer: Clax's own, which unregisters itself, or on a site
             // whose `content_security_policy` is `unrestricted` its own file
             // (`clax_http::host::site_layer`, which reads the setting).
@@ -204,8 +214,8 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 .get("service-worker")?
                 .is_some_and(|v| v.eq_ignore_ascii_case("script"));
             match site_first(&path, worker_script) {
-                SiteFirst::PageView => return to_instance(&env, with_country(req)?).await,
-                SiteFirst::Instance => return to_instance(&env, req).await,
+                SiteFirst::PageView => return to_object(&env, site, with_country(req)?).await,
+                SiteFirst::Instance => return to_object(&env, site, req).await,
                 SiteFirst::Files => {}
             }
             if let Some(mut res) = static_asset(&env, &path, false).await? {
@@ -218,7 +228,7 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 site_static_headers(res.headers_mut(), public.as_deref(), &host);
                 return Response::try_from(res);
             }
-            return to_instance(&env, req).await;
+            return to_object(&env, site, req).await;
         }
         Route::App => {}
     }
@@ -293,16 +303,41 @@ fn forwarded_country(cf: Option<String>) -> Option<String> {
         .filter(|c| !c.is_empty() && c.len() <= 8 && c.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-/// `req` for the instance's object, unless its declared body is too large;
-/// a body of no declared length goes through [`forward_undeclared`].
+/// `req` for the instance's object ([`to_object`]).
 async fn to_instance(env: &Env, req: Request) -> Result<Response> {
+    to_object(env, None, req).await
+}
+
+/// The object a site host's request goes to: with `CLAX_PER_CLAX` = `1`,
+/// its artifact's own (`clax::ClaxDo`, `get_by_name(<artifact ID>)`), else
+/// `None`, the instance's.
+fn site_object(env: &Env, sites: &SiteHosts, host: &str) -> Result<Option<worker::Stub>> {
+    if !env.var("CLAX_PER_CLAX").is_ok_and(|v| v.to_string() == "1") {
+        return Ok(None);
+    }
+    let Some(target) = sites.target(host) else {
+        return Err(worker::Error::RustError(format!("{host} is no site host")));
+    };
+    env.durable_object(clax::CLAX_BINDING)?
+        .get_by_name(target.artifact.as_str())
+        .map(Some)
+}
+
+/// `req` for `object` (the instance's with `None`), unless its declared
+/// body is too large; a body of no declared length goes through
+/// [`forward_undeclared`].
+async fn to_object(env: &Env, object: Option<worker::Stub>, req: Request) -> Result<Response> {
     if let Some(res) = instance::refuse_declared(&req)? {
         return Ok(res);
     }
+    let stub = match object {
+        Some(s) => s,
+        None => instance_stub(env)?,
+    };
     if instance::undeclared_body(&req)? {
-        return forward_undeclared(env, req).await;
+        return forward_undeclared(stub, req).await;
     }
-    instance_stub(env)?.fetch_with_request(req).await
+    stub.fetch_with_request(req).await
 }
 
 /// `req`, whose body declares no length, for the instance's object, its
@@ -313,7 +348,7 @@ async fn to_instance(env: &Env, req: Request) -> Result<Response> {
 /// body handed on whole is still being copied then. So once the object
 /// answers, the Worker lets go of the request stream (which cancels it)
 /// before it returns, and the relay ends.
-async fn forward_undeclared(env: &Env, mut req: Request) -> Result<Response> {
+async fn forward_undeclared(stub: worker::Stub, mut req: Request) -> Result<Response> {
     let held = Rc::new(std::cell::RefCell::new(Some(Box::pin(req.stream()?))));
     let body = wasm_streams::ReadableStream::from_stream(Relay(held.clone()));
     let mut init = worker::RequestInit::new();
@@ -321,7 +356,7 @@ async fn forward_undeclared(env: &Env, mut req: Request) -> Result<Response> {
         .with_headers(req.headers().clone())
         .with_body(Some(body.into_raw().into()));
     let relayed = Request::new_with_init(req.url()?.as_str(), &init)?;
-    let res = instance_stub(env)?.fetch_with_request(relayed).await;
+    let res = stub.fetch_with_request(relayed).await;
     drop(held.borrow_mut().take());
     res
 }
@@ -453,7 +488,11 @@ fn route<'a>(
     spike: bool,
 ) -> Route<'a> {
     let sites = hosts.sites;
-    let internal = [INSTANCE_INTERNAL, app_data::APP_DATA_INTERNAL];
+    let internal = [
+        INSTANCE_INTERNAL,
+        app_data::APP_DATA_INTERNAL,
+        clax::CLAX_INTERNAL,
+    ];
     if path.starts_with("/_internal/")
         || url_host.is_some_and(|h| internal.contains(&h))
         || internal.iter().any(|h| h.eq_ignore_ascii_case(host))
@@ -1125,7 +1164,11 @@ mod tests {
                 Route::Refused
             );
         }
-        for internal in [super::INSTANCE_INTERNAL, super::app_data::APP_DATA_INTERNAL] {
+        for internal in [
+            super::INSTANCE_INTERNAL,
+            super::app_data::APP_DATA_INTERNAL,
+            super::clax::CLAX_INTERNAL,
+        ] {
             assert_eq!(
                 route("/", Some(internal), APP, &sites, true),
                 Route::Refused,
