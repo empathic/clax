@@ -5,6 +5,7 @@ import { CAPABILITY_METHODS, PART_CAPABILITIES, SYNC_MEMBERS } from "../src/capa
 import { HOME_METHODS } from "../src/caps/home";
 import { ROOM_METHODS } from "../src/caps/room";
 import { SAMPLE_METHODS } from "../src/caps/sample";
+import { RETRYABLE } from "../src/pack/run";
 
 /** `web/contract`, resolved from this file: under jsdom `import.meta.url` is not a file URL. */
 const CONTRACT_DIR = resolve(__dirname, "../../contract");
@@ -152,10 +153,10 @@ describe("SYNC_MEMBERS names the 1.0 members that return no promise", () => {
 });
 
 describe("versions.json names exactly the served contract files", () => {
-  it("the root and every capability, each at 1.0", () => {
+  it("the root at 1.1 and every capability at 1.0", () => {
     const names = [...Object.keys(CAPABILITY_METHODS), ...PART_CAPABILITIES].sort();
     expect(Object.keys(versions).sort()).toEqual(["clax", ...names].sort());
-    for (const [name, list] of Object.entries(versions)) expect(list, name).toContain("1.0");
+    for (const [name, list] of Object.entries(versions)) expect(list, name).toEqual([name === "clax" ? "1.1" : "1.0"]);
   });
 
   it("claude.ai's own names have no Clax contract", () => {
@@ -173,8 +174,11 @@ describe("versions.json names exactly the served contract files", () => {
     }
   });
 
-  it("every listed version has its file, and every file is listed", () => {
-    const listed = Object.entries(versions).flatMap(([name, list]) => list.map(v => `${name}/${v}/${name}.d.ts`)).sort();
+  it("every listed version and each earlier minor of its major has its file, and every file is one of them", () => {
+    const listed = Object.entries(versions).flatMap(([name, list]) => list.flatMap(v => {
+      const [major, minor] = v.split(".").map(Number);
+      return Array.from({ length: minor + 1 }, (_, m) => `${name}/${major}.${m}/${name}.d.ts`);
+    })).sort();
     const onDisk: string[] = [];
     for (const dir of readdirSync(CONTRACT_DIR)) {
       const top = resolve(CONTRACT_DIR, dir);
@@ -186,5 +190,25 @@ describe("versions.json names exactly the served contract files", () => {
       }
     }
     expect(onDisk.sort()).toEqual(listed);
+  });
+});
+
+describe("the root contract", () => {
+  const root = (v: string) => readFileSync(resolve(CONTRACT_DIR, `clax/${v}/clax.d.ts`), "utf8");
+
+  it("1.1 is 1.0 with pack added: 1.0 has no pack", () => {
+    expect(root("1.0")).not.toMatch(/\bpack\(/);
+    expect(root("1.1")).toMatch(/^\s*pack\(name: string\): Promise<Pack \| null>;$/m);
+    // Every member 1.0's Clax declares, 1.1's declares too.
+    const clax = (v: string) => block(root(v).replace(/\/\*[\s\S]*?\*\//g, ""), "interface Clax extends");
+    for (const line of clax("1.0").split("\n").map(l => l.trim()).filter(Boolean)) expect(clax("1.1"), line).toContain(line);
+  });
+
+  it("PackErrorCode names the codes a pack's call settles with, and calls exactly RETRYABLE's retryable", () => {
+    const text = root("1.1");
+    const codes = [...(/type PackErrorCode = ([^;]+);/.exec(text)?.[1] ?? "").matchAll(/"(\w+)"/g)].map(m => m[1]).sort();
+    expect(codes).toEqual(["conflict", "forbidden", "invalid_args", "invalid_result", "provider_error", "unavailable", "unknown_outcome"]);
+    const retryable = [...text.matchAll(/`(\w+)` \(`retryable: true`\)/g)].map(m => m[1]).sort();
+    expect(retryable).toEqual([...RETRYABLE].sort());
   });
 });

@@ -44,6 +44,12 @@ changes), then
   reaching the instance as requests; an app host's room socket and a
   site's sharing one hub; and an object with no copy asking the instance
   once, and none once every artifact has its copy;
+- `node test-packs.mjs`: a clax's packs on a hosted instance: a version
+  that lists packs is checked before it is recorded, its modules parsed
+  in the checker module's own instance (`crates/clax-checker`), a module
+  too deep to parse refused `too_large` and one that imports from outside
+  its pack `import_outside`; the example clax is published and its site
+  describes the board pack and serves its module;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;

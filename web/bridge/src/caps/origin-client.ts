@@ -19,7 +19,7 @@ import { checkUpload } from "./asset-checks";
 
 export type WireDoc = { path: string; id: string; data: Record<string, unknown>; version: number };
 type ApiDoc = WireDoc & { collection?: string; updated_at?: string };
-type ApiError = { code?: string; message?: string };
+export type ApiError = { code?: string; message?: string };
 type QuerySpec = { collection: string; where: unknown[]; orderBy: string | null; desc: boolean; limit: number | null };
 /** An asset as the site lists it. */
 type ApiAsset = { id: string; content_type: string; size: number; created_at: string; url?: string };
@@ -29,6 +29,11 @@ export type OriginClient = {
   call(cap: string, method: string, args: unknown): Promise<unknown>;
   /** The WebSocket at `/_clax/api/<path>` on the site. */
   socket(path: string): WebSocket;
+  /** One request to `/_clax/api/<path>` as `call` makes its own (validated
+   * reads, writes by the relay): its JSON, `missing` for a 404, or the
+   * error `fail` makes of a refusal (status 0: no answer). What a pack's
+   * library reads and writes goes this way (pack/docs.ts). */
+  send(path: string, init: RequestInit, fail: (status: number, err: ApiError & Record<string, unknown>) => Error, missing?: unknown): Promise<unknown>;
 };
 
 /** A site request the framing shell makes for the page (its `site.fetch`):
@@ -132,7 +137,7 @@ export function originClient(base: URL, relay?: SiteRelay): OriginClient {
 
   /** The answer's JSON (null for 204), or the rejection `fail` makes of it;
    * `missing` answers a 404 instead. */
-  async function send(path: string, init: RequestInit, fail: (status: number, err: ApiError) => CapabilityError, missing?: unknown): Promise<any> {
+  async function send(path: string, init: RequestInit, fail: (status: number, err: ApiError) => Error, missing?: unknown): Promise<any> {
     const url = at(path);
     const read = (init.method ?? "GET") === "GET" && path.startsWith("docs");
     const kept = read ? validated.get(url) : undefined;
@@ -282,6 +287,7 @@ export function originClient(base: URL, relay?: SiteRelay): OriginClient {
 
   return {
     call,
+    send,
     socket(path) {
       const u = new URL(API + path, base);
       u.protocol = u.protocol === "https:" ? "wss:" : "ws:";

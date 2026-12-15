@@ -1,0 +1,276 @@
+{
+  "about": "A library of several modules (5, 6.1): each runs once a call, after the modules it imports; another module's batch is the call's one write; an error thrown in another module ends the call provider_error; and a call across packs made from a module other than lib.js. Held to Clax by crates/clax-pack/src/tests/conformance.rs; run by web/bridge/test/pack-conformance.test.ts.",
+  "packs": {
+    "d": {
+      "needs": {},
+      "deps": {
+        "m": [
+          "counted"
+        ]
+      },
+      "surface": "/** A pack that calls another from one of its modules. */\ndeclare const d: {\n  /** What m.counted answers for notes. @read */\n  through(): Promise<unknown>;\n};\n",
+      "lib": "// A library that calls another pack from one of its modules.\nimport { viaHelper } from \"./lib/via.js\";\n\nexport async function through() {\n  return viaHelper();\n}\n",
+      "modules": {
+        "lib/via.js": "// The call across packs, made from a module other than lib.js.\nexport async function viaHelper() {\n  return clax.m.counted(\"notes\");\n}\n"
+      },
+      "manifest": {
+        "clax_surface": 1,
+        "name": "d",
+        "operations": [
+          {
+            "access": "read",
+            "description": "What m.counted answers for notes.",
+            "name": "through",
+            "params": [],
+            "result": {}
+          }
+        ],
+        "rules": "A pack that calls another from one of its modules."
+      },
+      "module": "export default async function (clax) { const __claxM1 = await __claxModule1(); const { [\"viaHelper\"]: viaHelper } = __claxM1; // A library that calls another pack from one of its modules.\n                                         \n\n       async function through() {\n  return viaHelper();\n}\n\nswitch (arguments[1]) { case \"through\": return await through(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\nasync function __claxModule1() { // The call across packs, made from a module other than lib.js.\n       async function viaHelper() {\n  return clax.m.counted(\"notes\");\n}\n\nreturn { __proto__: null, [\"viaHelper\"]: viaHelper };\n}\n}\n",
+      "lines": [
+        {
+          "line": 1,
+          "lines": 6,
+          "path": "lib.js"
+        },
+        {
+          "line": 10,
+          "lines": 4,
+          "path": "lib/via.js"
+        }
+      ]
+    },
+    "m": {
+      "needs": {
+        "read": [
+          "notes"
+        ],
+        "write": [
+          "notes"
+        ]
+      },
+      "surface": "/** A pack of several modules, for the page's conformance cases. */\ndeclare const m: {\n  /** Counts a collection's documents, and says the order the modules ran in. @read */\n  counted(collection: string): Promise<unknown>;\n  /** Throws a TypeError from another module. @read */\n  fails(): Promise<unknown>;\n  /** Writes a note from another module. @write */\n  add(id: string, text: string): Promise<string>;\n};\n",
+      "lib": "// A library of several modules, for the page's conformance cases.\nimport { count, label } from \"./count.js\";\nimport * as order from \"./order.js\";\nimport \"./mark.js\";\n\nexport async function counted(collection) {\n  return { n: await count(collection), label: label(collection), order: order.seen() };\n}\n\nexport async function fails() {\n  return order.boom();\n}\n\nexport async function add(id, text) {\n  return order.write(id, text);\n}\n",
+      "modules": {
+        "count.js": "// Counting a collection's documents.\nimport { record } from \"./order.js\";\n\nrecord(\"count.js\");\n\nexport async function count(collection) {\n  return (await clax.db.query(collection, {})).length;\n}\n\nexport function label(collection) {\n  return `${collection}!`;\n}\n",
+        "order.js": "// The order the modules ran in, fresh for every call.\nconst ran = [];\n\nexport function record(name) {\n  ran.push(name);\n}\n\nexport function seen() {\n  return [...ran];\n}\n\nexport function boom() {\n  throw new TypeError(\"boom from order.js\");\n}\n\nexport async function write(id, text) {\n  await clax.db.batch([{ op: \"set\", collection: \"notes\", id, data: { text } }]);\n  return id;\n}\n",
+        "mark.js": "// Runs for its top level alone.\nimport { record } from \"./order.js\";\n\nrecord(\"mark.js\");\n"
+      },
+      "manifest": {
+        "clax_surface": 1,
+        "name": "m",
+        "operations": [
+          {
+            "access": "read",
+            "description": "Counts a collection's documents, and says the order the modules ran in.",
+            "name": "counted",
+            "params": [
+              {
+                "name": "collection",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            ],
+            "result": {}
+          },
+          {
+            "access": "read",
+            "description": "Throws a TypeError from another module.",
+            "name": "fails",
+            "params": [],
+            "result": {}
+          },
+          {
+            "access": "write",
+            "description": "Writes a note from another module.",
+            "name": "add",
+            "params": [
+              {
+                "name": "id",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              {
+                "name": "text",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            ],
+            "result": {
+              "type": "string"
+            }
+          }
+        ],
+        "rules": "A pack of several modules, for the page's conformance cases."
+      },
+      "module": "export default async function (clax) { const __claxM1 = await __claxModule1(); const __claxM2 = await __claxModule2(); const __claxM3 = await __claxModule3(); const { [\"count\"]: count, [\"label\"]: label } = __claxM2; const order = __claxM1; // A library of several modules, for the page's conformance cases.\n                                          \n                                    \n                   \n\n       async function counted(collection) {\n  return { n: await count(collection), label: label(collection), order: order.seen() };\n}\n\n       async function fails() {\n  return order.boom();\n}\n\n       async function add(id, text) {\n  return order.write(id, text);\n}\n\nswitch (arguments[1]) { case \"add\": return await add(...arguments[2]); case \"counted\": return await counted(...arguments[2]); case \"fails\": return await fails(...arguments[2]); }\nthrow new TypeError(\"no library operation \" + arguments[1]);\nasync function __claxModule1() { // The order the modules ran in, fresh for every call.\nconst ran = [];\n\n       function record(name) {\n  ran.push(name);\n}\n\n       function seen() {\n  return [...ran];\n}\n\n       function boom() {\n  throw new TypeError(\"boom from order.js\");\n}\n\n       async function write(id, text) {\n  await clax.db.batch([{ op: \"set\", collection: \"notes\", id, data: { text } }]);\n  return id;\n}\n\nreturn { __proto__: null, [\"boom\"]: boom, [\"record\"]: record, [\"seen\"]: seen, [\"write\"]: write };\n}\nasync function __claxModule2() { const { [\"record\"]: record } = __claxM1; // Counting a collection's documents.\n                                    \n\nrecord(\"count.js\");\n\n       async function count(collection) {\n  return (await clax.db.query(collection, {})).length;\n}\n\n       function label(collection) {\n  return `${collection}!`;\n}\n\nreturn { __proto__: null, [\"count\"]: count, [\"label\"]: label };\n}\nasync function __claxModule3() { const { [\"record\"]: record } = __claxM1; // Runs for its top level alone.\n                                    \n\nrecord(\"mark.js\");\n\nreturn { __proto__: null };\n}\n}\n",
+      "lines": [
+        {
+          "line": 1,
+          "lines": 16,
+          "path": "lib.js"
+        },
+        {
+          "line": 20,
+          "lines": 19,
+          "path": "order.js"
+        },
+        {
+          "line": 42,
+          "lines": 12,
+          "path": "count.js"
+        },
+        {
+          "line": 57,
+          "lines": 4,
+          "path": "mark.js"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "modules run once each, every module after those it imports",
+      "pack": "m",
+      "documents": {
+        "notes": {
+          "a": {
+            "text": "x"
+          },
+          "b": {
+            "text": "y"
+          }
+        }
+      },
+      "call": {
+        "op": "counted",
+        "args": [
+          "notes"
+        ]
+      },
+      "expect": {
+        "value": {
+          "n": 2,
+          "label": "notes!",
+          "order": [
+            "count.js",
+            "mark.js"
+          ]
+        }
+      },
+      "inner": [
+        {
+          "op": "db.query"
+        }
+      ]
+    },
+    {
+      "name": "an error thrown in another module ends the call provider_error",
+      "pack": "m",
+      "documents": {
+        "notes": {
+          "a": {
+            "text": "x"
+          },
+          "b": {
+            "text": "y"
+          }
+        }
+      },
+      "call": {
+        "op": "fails",
+        "args": []
+      },
+      "expect": {
+        "code": "provider_error"
+      },
+      "inner": []
+    },
+    {
+      "name": "a batch another module makes is the call's one write",
+      "pack": "m",
+      "documents": {
+        "notes": {
+          "a": {
+            "text": "x"
+          },
+          "b": {
+            "text": "y"
+          }
+        }
+      },
+      "call": {
+        "op": "add",
+        "args": [
+          "n1",
+          "hi"
+        ]
+      },
+      "expect": {
+        "value": "n1"
+      },
+      "inner": [
+        {
+          "op": "db.batch"
+        }
+      ],
+      "after": {
+        "notes": {
+          "a": {
+            "text": "x"
+          },
+          "b": {
+            "text": "y"
+          },
+          "n1": {
+            "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "name": "a call across packs made from another module",
+      "pack": "d",
+      "documents": {
+        "notes": {
+          "a": {
+            "text": "x"
+          },
+          "b": {
+            "text": "y"
+          }
+        }
+      },
+      "call": {
+        "op": "through",
+        "args": []
+      },
+      "expect": {
+        "value": {
+          "n": 2,
+          "label": "notes!",
+          "order": [
+            "count.js",
+            "mark.js"
+          ]
+        }
+      },
+      "inner": [
+        {
+          "op": "m.counted"
+        },
+        {
+          "op": "db.query",
+          "at": [
+            1,
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}

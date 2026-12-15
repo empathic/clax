@@ -1,0 +1,53 @@
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("//bazel:cargo.bzl", "cargo_package")
+
+# The Pack API reference's example clax (section 10) as files: a clax.json
+# and the board pack. This crate's tests hold it equal to the reference
+# (src/tests/fixture.rs); `clax pack check`'s tests check it.
+filegroup(
+    name = "board_fixture",
+    srcs = glob(["fixtures/board/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The same files in the output tree, for a JavaScript test's data
+# (crates/clax-worker's packs_test and web/e2e's packs.spec.ts publish the
+# example clax).
+copy_to_bin(
+    name = "board_fixture_bin",
+    srcs = [":board_fixture"],
+    visibility = ["//visibility:public"],
+)
+
+# The library runtime's conformance fixture (conformance/page): packs and
+# the calls of their libraries, with what each call settles as. This
+# crate's tests hold its packs and its module texts to the checks and the
+# page module (src/tests/conformance.rs), and the bridge's tests run its
+# calls through the page's runtime (web/bridge/test/pack-conformance.test.ts).
+filegroup(
+    name = "page_conformance",
+    srcs = glob(["conformance/page/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The same, in bazel-bin, for the web UI's tests (rules_js reads its
+# inputs there).
+copy_to_bin(
+    name = "page_conformance_bin",
+    srcs = [":page_conformance"],
+    visibility = ["//visibility:public"],
+)
+
+cargo_package(
+    # The Pack API reference, whose example pack, its hash and a library's
+    # `clax` the tests read (src/tests/example.rs, src/tests/runtime.rs),
+    # Clax's own surface file, whose reads a library's `clax` quotes, and
+    # the conformance fixture.
+    test_compile_data = [
+        ":page_conformance",
+        "//crates/clax-bot:src/clax.d.ts",
+        "//docs:pack_api",
+    ],
+    # The example as files (src/tests/fixture.rs).
+    test_data = [":board_fixture"],
+)
