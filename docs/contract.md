@@ -5260,7 +5260,7 @@ It never verifies, reopens, sends or administers. `GET
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET …/next?wait=<s>` | | `{report}`: the oldest report offered (by filing), waiting up to `s` seconds (at most 60) for one; `{report: null}` after the wait. A consumer deleted while it waits is refused as at the start (401 `invalid_token`, or 404 `not_found` for a member) |
+| `GET …/next?wait=<s>` | | `{report}`: the oldest report offered (by filing), waiting up to `s` seconds (at most 60) for one; `{report: null}` after the wait. A consumer deleted while it waits is refused at once, as at the start (401 `invalid_token`, or 404 `not_found` for a member); a change of its mode is read at once |
 | `GET …/reports/<tid>` | | `{report}` |
 | `GET …/reports/<tid>/clip`, `…/comments/<cid>/clip` | | the PNG |
 | `GET …/reports/<tid>/diagnostics?capture=` | | `{lines}` |

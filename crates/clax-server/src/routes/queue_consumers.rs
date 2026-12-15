@@ -252,26 +252,35 @@ pub async fn next(
             }
         }
     };
-    let mut found = read(k.clone()).await?;
     let deadline = clax_rt::time::Instant::now() + wait;
-    while found.is_none() {
-        let left = deadline.saturating_duration_since(clax_rt::time::Instant::now());
-        if left.is_zero() {
-            break;
+    let mut open = true;
+    loop {
+        let changed = s.consumers_changed.notified();
+        tokio::pin!(changed);
+        let found = read(k.clone()).await?;
+        if found.is_some() || !open || clax_rt::time::Instant::now() >= deadline {
+            return Ok(Json(json!({ "report": found })));
         }
-        match clax_rt::time::timeout(left, heard.recv()).await {
-            Ok(Ok(e)) => {
-                if !matches!(&e.event, Event::Report { queue_id, .. } if *queue_id == k.queue_id) {
-                    continue;
+        let report = async {
+            loop {
+                match heard.recv().await {
+                    Ok(e) => {
+                        if matches!(&e.event, Event::Report { queue_id, .. } if *queue_id == k.queue_id)
+                        {
+                            break true;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
                 }
             }
-            // A lagging bus: read again.
-            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
-            Ok(Err(_)) | Err(_) => break,
+        };
+        tokio::select! {
+            more = report => open = more,
+            () = &mut changed => {}
+            () = clax_rt::time::sleep_until(deadline) => {}
         }
-        found = read(k.clone()).await?;
     }
-    Ok(Json(json!({ "report": found })))
 }
 
 /// `GET …/reports/<tid>` → `{report}`.

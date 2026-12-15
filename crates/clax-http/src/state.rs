@@ -221,6 +221,9 @@ pub struct AppState {
     /// ([`AppState::sweep`]); starts at the state's creation, as views
     /// opened later fetch the reports anew.
     pub leases_announced: Arc<std::sync::Mutex<String>>,
+    /// Notified when a queue's consumer is deleted or changes mode: a
+    /// consumer's wait for its next report reads again.
+    pub consumers_changed: Arc<tokio::sync::Notify>,
     /// Where the daemon's `codex` is; Codex tier 5 is off without it.
     pub codex: Arc<clax_realtime::push::CodexPush>,
     /// Working records (spec §10 "Working"), in memory.
@@ -567,6 +570,7 @@ impl AppState {
             leases_announced: Arc::new(std::sync::Mutex::new(clax_core::time::stamp(
                 p.clock.now(),
             ))),
+            consumers_changed: Arc::new(Default::default()),
             codex: Arc::new(p.codex),
             working: Arc::new(clax_core::working::Working::new(p.clock.clone())),
             drafts: Arc::new(clax_core::drafts::Drafts::new(p.clock.clone())),
