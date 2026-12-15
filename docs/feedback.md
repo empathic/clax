@@ -947,26 +947,44 @@ To replace a token, add a new consumer and remove the old one.
 ### `clax queue consume`
 
 `clax queue consume` runs as a consumer and works each report it is
-offered with Claude Code, one at a time:
+offered with a harness, one at a time:
 
 ```sh
 clax queue consume <qid>                          # your own sign-in; --as <consumer> when there are several
 clax queue consume --remote clax.example <qid>    # a public Clax you signed in to with `clax remote add`
 CLAX_URL=https://clax.example CLAX_CONSUMER_TOKEN=cxk_… clax queue consume   # a machine with no sign-in
 clax queue consume <qid> --once -- --permission-mode acceptEdits
+clax queue consume <qid> --agent codex -- -s workspace-write
+clax queue consume <qid> --exec ./work-report     # any program
 ```
 
 For each report it claims it, writes `report.json`, `clip.png` and
-`diagnostics.jsonl` to a new directory, runs `claude -p` in the current
-directory (arguments after `--` go to `claude`), renews the claim while it
-runs, and posts the `outcome.json` the agent writes there:
+`diagnostics.jsonl` to a new directory, runs the harness in the current
+directory, renews the claim while it runs, and posts the `outcome.json`
+the run writes there:
 `{"outcome":"fix","summary":…,"url"?:…,"verify_url"?:…}`,
 `{"outcome":"reply","body":…}` (then the claim is released) or
 `{"outcome":"release","note"?:…}`. No outcome, or a failed run, releases
-the report with a note saying why. A claim lost while `claude` runs stops
-it and posts nothing. Ctrl-C stops `claude` and releases its report.
-Without `claude` it exits before claiming anything. `claude`'s output
+the report with a note saying why. A claim lost during a run stops it and
+posts nothing. Ctrl-C stops the run and releases its report. Without the
+harness's program it exits before claiming anything. The run's output
 goes to stderr.
+
+`--agent` names the harness (default `claude`); arguments after `--` go
+to it:
+
+| `--agent` | Runs |
+|---|---|
+| `claude` | `claude --add-dir <dir> -p <prompt> <args>` |
+| `codex` | `codex exec --add-dir <dir> <args> <prompt>` |
+| `pi` | `pi -p <args> <prompt>` |
+| `grok` | `grok --add-dir <dir> -p <prompt> <args>` |
+| `antigravity` | `agy --add-dir <dir> -p <prompt> <args>` |
+
+No run can answer a permission prompt: pass the harness's own option
+that lets it edit files, as the examples do. `--exec <program>` runs
+`<program> <args> <prompt>` in place of a harness. Every run has the
+report's directory in `CLAX_REPORT_DIR` and no consumer token.
 
 `--prompt <file>` replaces the default procedure, `--instructions <file>`
 adds to it, `--pr` asks for a pull request linked as the fix's `url`, and

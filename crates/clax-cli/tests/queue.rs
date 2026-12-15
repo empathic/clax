@@ -628,6 +628,31 @@ if [ "$5" = block ]; then exec tail -f /dev/null; fi
 printf '%s' "$5" > "$CLAX_REPORT_DIR/outcome.json"
 "#;
 
+/// A stand-in for `codex`: run as `codex exec --add-dir DIR OUTCOME
+/// PROMPT`, it writes OUTCOME as the report's `outcome.json`.
+const FAKE_CODEX: &str = r#"#!/bin/sh
+test "$1 $2 $3" = "exec --add-dir $CLAX_REPORT_DIR" || exit 6
+case "$5" in *"$CLAX_REPORT_DIR/outcome.json"*) ;; *) exit 8 ;; esac
+printf '%s' "$4" > "$CLAX_REPORT_DIR/outcome.json"
+"#;
+
+/// A program for `--exec`: run as `work OUTCOME PROMPT`, it writes OUTCOME
+/// as the report's `outcome.json`; with OUTCOME `nothing` it writes none.
+const FAKE_WORK: &str = r#"#!/bin/sh
+test -z "$CLAX_CONSUMER_TOKEN" || exit 7
+case "$2" in *"$CLAX_REPORT_DIR/outcome.json"*) ;; *) exit 8 ;; esac
+test "$1" = nothing || printf '%s' "$1" > "$CLAX_REPORT_DIR/outcome.json"
+"#;
+
+/// `PATH` with `program`'s directory first.
+fn path_with(program: &Path) -> std::ffi::OsString {
+    let mut dirs = vec![program.parent().unwrap().to_path_buf()];
+    dirs.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    std::env::join_paths(dirs).unwrap()
+}
+
 impl Daemon {
     /// The stand-in `claude`, installed once in the test's directory.
     fn fake_claude(&self) -> PathBuf {
@@ -638,7 +663,7 @@ impl Daemon {
     /// `claude` as `home`'s CLI.
     fn consume(&self, home: &Path, args: &[&str], outcome: &str) -> Output {
         clax(home)
-            .env("CLAX_CLAUDE_BIN", self.fake_claude())
+            .env("PATH", path_with(&self.fake_claude()))
             .args(["queue", "consume"])
             .args(args)
             .args(["--", outcome])
@@ -752,7 +777,7 @@ fn consume_with_a_token_needs_no_daemon_and_releases_what_it_cannot_post() {
     // The token reaches nothing but its consumer's calls.
     let out = clax(&elsewhere)
         .args(["queue", "consume", "--report", &tid, "--url", &d.base()])
-        .env("CLAX_CLAUDE_BIN", d.fake_claude())
+        .env("PATH", path_with(&d.fake_claude()))
         .env(
             "CLAX_CONSUMER_TOKEN",
             format!("cxk_{}.{}.nope", d.queue, d.queue),
@@ -802,15 +827,14 @@ fn consume_without_claude_claims_nothing() {
     let d = Daemon::start();
     let tid = d.file("Invoice 4821", "The total is wrong");
     d.queue(&["consumer", "add", "ci", "--auto"]);
-    let missing = d.dir.path().join("nowhere").join("claude");
     let out = clax(&d.home())
-        .env("CLAX_CLAUDE_BIN", &missing)
+        .env("PATH", d.dir.path().join("nowhere"))
         .args(["queue", "consume", "--queue", &d.queue, "--once"])
         .output()
         .unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains(&*missing.to_string_lossy()), "{err}");
+    assert!(err.contains("cannot find claude"), "{err}");
     let r = d.report(&tid);
     assert_eq!(r["state"], "open", "{r}");
     assert_eq!(r["comments"].as_array().unwrap().len(), 1, "{r}");
@@ -819,12 +843,80 @@ fn consume_without_claude_claims_nothing() {
 }
 
 #[test]
+fn consume_works_a_report_with_the_harness_named() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let codex = clax_fake_exe::install(&d.dir.path().join("bin").join("codex"), FAKE_CODEX);
+    let out = clax(&d.home())
+        .env("PATH", path_with(&codex))
+        .args(["queue", "consume", "--queue", &d.queue, "--once"])
+        .args(["--agent", "codex", "--"])
+        .arg(r#"{"outcome":"fix","summary":"Totals now include tax"}"#)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("fix proposed: "));
+    assert_eq!(d.report(&tid)["state"], "fix_proposed");
+}
+
+#[test]
+fn consume_works_a_report_with_the_program_named() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    let other = d.file("Invoice 4822", "The date is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let work = clax_fake_exe::install(&d.dir.path().join("bin").join("work"), FAKE_WORK);
+    let run = |tid: &str, outcome: &str| {
+        clax(&d.home())
+            .args(["queue", "consume", "--queue", &d.queue])
+            .args(["--report", tid, "--exec"])
+            .arg(&work)
+            .args(["--", outcome])
+            .output()
+            .unwrap()
+    };
+    let out = run(&tid, "nothing");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout)
+            .split(':')
+            .next()
+            .unwrap(),
+        "released (work wrote no outcome.json)"
+    );
+    assert_eq!(d.report(&tid)["state"], "open");
+
+    let out = run(
+        &other,
+        r#"{"outcome":"fix","summary":"The date is the due date"}"#,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(d.report(&other)["state"], "fix_proposed");
+
+    let out = clax(&d.home())
+        .args(["queue", "consume", "--agent", "codex", "--exec"])
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
 fn consume_stops_claude_when_its_claim_is_gone_and_posts_nothing() {
     let d = Daemon::start();
     let tid = d.file("Invoice 4821", "The total is wrong");
     d.queue(&["consumer", "add", "ci", "--auto"]);
     let mut child = clax(&d.home())
-        .env("CLAX_CLAUDE_BIN", d.fake_claude())
+        .env("PATH", path_with(&d.fake_claude()))
         .args(["queue", "consume", "--queue", &d.queue, "--report", &tid])
         .args(["--renew-secs", "1", "--", "block"])
         .stdout(Stdio::piped())
@@ -910,7 +1002,7 @@ fn ctrl_c_stops_claudes_whole_group_and_releases_the_report() {
     let fake = d.fake_claude();
     let grandchild = fake.parent().unwrap().join("grandchild.pid");
     let mut child = clax(&d.home())
-        .env("CLAX_CLAUDE_BIN", &fake)
+        .env("PATH", path_with(&fake))
         .args(["queue", "consume", "--queue", &d.queue, "--report", &tid])
         .args(["--", "stubborn"])
         .stdout(Stdio::piped())

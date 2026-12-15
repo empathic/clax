@@ -1,6 +1,6 @@
 //! `clax queue consume`: runs as one of a queue's consumers, working each
-//! report it is offered with Claude Code (`claude -p`) and posting the
-//! outcome the agent writes.
+//! report it is offered with a harness run once without a person (`--agent`)
+//! or with any program (`--exec`), and posting the outcome that run writes.
 //!
 //! It reaches the instance through the consumer's token and the instance's
 //! URL, with no daemon; or with the person's own credentials: the local
@@ -16,6 +16,7 @@ use clax_core::Home;
 use clax_core::queue::CONSUMER_TOKEN_PREFIX;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -75,12 +76,102 @@ pub struct ConsumeArgs {
     /// Print the prompt these flags make, and exit.
     #[arg(long)]
     pub print_prompt: bool,
-    /// Seconds between renewals of the claim while `claude` works.
+    /// The harness that works each report.
+    #[arg(long, value_enum, default_value_t = Agent::Claude)]
+    pub agent: Agent,
+    /// A program that works each report in place of a harness: it is run
+    /// with the arguments after `--`, then the prompt.
+    #[arg(long, value_name = "PROGRAM", conflicts_with = "agent")]
+    pub exec: Option<OsString>,
+    /// Seconds between renewals of the claim while a report is worked.
     #[arg(long, hide = true, default_value_t = 120)]
     pub renew_secs: u64,
-    /// Arguments for `claude`, after `--`.
-    #[arg(last = true, value_name = "CLAUDE_ARGS")]
-    pub claude_args: Vec<String>,
+    /// Arguments for the harness or program, after `--`.
+    #[arg(last = true, value_name = "ARGS")]
+    pub worker_args: Vec<String>,
+}
+
+/// A harness that works a report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Pi,
+    Grok,
+    Antigravity,
+}
+
+impl Agent {
+    fn program(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::Pi => "pi",
+            Agent::Grok => "grok",
+            Agent::Antigravity => "agy",
+        }
+    }
+
+    fn display(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::Pi => "Pi",
+            Agent::Grok => "Grok Build",
+            Agent::Antigravity => "Antigravity",
+        }
+    }
+}
+
+/// What works each report: a harness, or the program `--exec` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Worker {
+    Agent(Agent),
+    Exec(OsString),
+}
+
+impl Worker {
+    fn program(&self) -> &OsStr {
+        match self {
+            Worker::Agent(a) => OsStr::new(a.program()),
+            Worker::Exec(p) => p,
+        }
+    }
+
+    /// The name messages give it: its program's file name.
+    fn name(&self) -> String {
+        let p = Path::new(self.program());
+        p.file_name()
+            .unwrap_or(p.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The arguments of one run on `prompt` for the report whose files are
+    /// in `dir`, with `extra` arguments: a harness runs once without a
+    /// person, with `dir` added to the directories it may use (Pi uses
+    /// any); a program gets `extra`, then the prompt.
+    pub fn args(&self, prompt: &str, dir: &Path, extra: &[String]) -> Vec<OsString> {
+        let dir = dir.as_os_str();
+        let (head, prompt_last): (Vec<&OsStr>, bool) = match self {
+            Worker::Agent(Agent::Claude | Agent::Grok | Agent::Antigravity) => {
+                (vec!["--add-dir".as_ref(), dir, "-p".as_ref()], false)
+            }
+            Worker::Agent(Agent::Codex) => (vec!["exec".as_ref(), "--add-dir".as_ref(), dir], true),
+            Worker::Agent(Agent::Pi) => (vec!["-p".as_ref()], true),
+            Worker::Exec(_) => (vec![], true),
+        };
+        let mut out: Vec<OsString> = head.into_iter().map(OsString::from).collect();
+        let extra = extra.iter().map(OsString::from);
+        if prompt_last {
+            out.extend(extra);
+            out.push(prompt.into());
+        } else {
+            out.push(prompt.into());
+            out.extend(extra);
+        }
+        out
+    }
 }
 
 /// What the prompt is made of: the procedure (`None`: the default), the
@@ -149,16 +240,16 @@ pub enum Ended {
     Failed(String),
 }
 
-/// How a run that exited `status` ended, with its outcome file's text
-/// `file` (`None`: no file).
-pub fn ended(status: Result<ExitStatus, String>, file: Option<String>) -> Ended {
+/// How a run of `who` that exited `status` ended, with its outcome file's
+/// text `file` (`None`: no file).
+pub fn ended(who: &str, status: Result<ExitStatus, String>, file: Option<String>) -> Ended {
     match status {
-        Err(e) => return Ended::Failed(format!("claude did not run: {e}")),
-        Ok(s) if !s.success() => return Ended::Failed(format!("claude {s}")),
+        Err(e) => return Ended::Failed(format!("{who} did not run: {e}")),
+        Ok(s) if !s.success() => return Ended::Failed(format!("{who} {s}")),
         Ok(_) => {}
     }
     let Some(text) = file else {
-        return Ended::Failed("claude wrote no outcome.json".into());
+        return Ended::Failed(format!("{who} wrote no outcome.json"));
     };
     match serde_json::from_str::<Outcome>(&text) {
         Ok(Outcome::Fix { summary, .. }) if summary.trim().is_empty() => {
@@ -313,30 +404,19 @@ fn open(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<(Clien
     Ok((conn, Consumer { queue, id }))
 }
 
-/// The `claude` run on `prompt` for the report whose files are in `dir`,
-/// with `extra` arguments: Claude Code in print mode in the current
-/// directory, with `dir` added to the directories it may use and named in
-/// `CLAX_REPORT_DIR`. `CLAX_CLAUDE_BIN` names another program.
-fn claude(prompt: &str, dir: &Path, extra: &[String]) -> anyhow::Result<Command> {
+/// `worker`'s run on `prompt` for the report whose files are in `dir`,
+/// with `extra` arguments: in the current directory, with `dir` named in
+/// `CLAX_REPORT_DIR`, no consumer token in its environment, and its output
+/// on stderr.
+fn command(worker: &Worker, prompt: &str, dir: &Path, extra: &[String]) -> anyhow::Result<Command> {
     use std::os::fd::AsFd;
-    let mut c = Command::new(claude_bin());
-    c.arg("--add-dir")
-        .arg(dir)
-        .arg("-p")
-        .arg(prompt)
-        .args(extra)
+    let mut c = Command::new(worker.program());
+    c.args(worker.args(prompt, dir, extra))
         .env("CLAX_REPORT_DIR", dir)
         .env_remove("CLAX_CONSUMER_TOKEN")
         .stdin(Stdio::null())
         .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?));
     Ok(c)
-}
-
-/// The program run as `claude`: `CLAX_CLAUDE_BIN`, else `claude`.
-fn claude_bin() -> std::ffi::OsString {
-    std::env::var_os("CLAX_CLAUDE_BIN")
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "claude".into())
 }
 
 /// Whether `bin` names a file that can run: as a path, or found on `PATH`.
@@ -399,13 +479,14 @@ fn listen() -> Listening {
     to
 }
 
-/// The run was interrupted: the agent was stopped and the claim released.
+/// The run was interrupted: the worker named was stopped and the claim
+/// released.
 #[derive(Debug)]
-struct Interrupted;
+struct Interrupted(String);
 
 impl std::fmt::Display for Interrupted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("interrupted: stopped claude and released the claim")
+        write!(f, "interrupted: stopped {} and released the claim", self.0)
     }
 }
 
@@ -446,7 +527,7 @@ fn write_files(c: &Client, k: &Consumer, r: &Value, dir: &Path) -> anyhow::Resul
 }
 
 /// How working a report ended: an outcome posted, or the claim lost while
-/// `claude` ran (it was stopped, and nothing posted).
+/// the worker ran (it was stopped, and nothing posted).
 enum Worked {
     Posted(Ended),
     Lost(String),
@@ -459,12 +540,12 @@ fn gone(e: &anyhow::Error) -> bool {
         .is_some_and(|r| matches!(r.status, 401 | 404 | 409))
 }
 
-/// Works report `tid`: claims it, writes its files, runs `claude` on them
+/// Works report `tid`: claims it, writes its files, runs the worker on them
 /// while renewing the claim, and posts the outcome. `None` when the claim
 /// is refused (another process of the consumer took it).
 ///
 /// # Errors
-/// A refused call, a file that cannot be written, `claude` that does not
+/// A refused call, a file that cannot be written, a worker that does not
 /// start (the claim released to retry), or [`Interrupted`].
 fn work(c: &Client, k: &Consumer, tid: &str, w: &Working<'_>) -> anyhow::Result<Option<Worked>> {
     let lease = match c.post(&k.report(tid, "/claim"), &json!({})) {
@@ -481,6 +562,7 @@ fn work(c: &Client, k: &Consumer, tid: &str, w: &Working<'_>) -> anyhow::Result<
 
 /// What every report is worked with.
 struct Working<'a> {
+    worker: &'a Worker,
     plan: &'a Plan,
     extra: &'a [String],
     renew_every: Duration,
@@ -500,7 +582,8 @@ fn run_on(
 ) -> anyhow::Result<Worked> {
     write_files(c, k, report, dir)?;
     let text = prompt(w.plan, &k.queue, tid, &dir.to_string_lossy());
-    let mut cmd = claude(&text, dir, w.extra)?;
+    let who = w.worker.name();
+    let mut cmd = command(w.worker, &text, dir, w.extra)?;
     {
         // Its own process group: a terminal's Ctrl-C reaches this process
         // alone, which stops it by its PID.
@@ -517,7 +600,7 @@ fn run_on(
         Ok(child) => child,
         Err(e) => {
             let _ = release(true);
-            bail!("cannot run {}: {e}", claude_bin().to_string_lossy());
+            bail!("cannot run {}: {e}", w.worker.program().to_string_lossy());
         }
     };
     let pid = child.id();
@@ -534,7 +617,7 @@ fn run_on(
                 stop_group(pid, &heard);
                 *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let _ = release(true);
-                return Err(Interrupted.into());
+                return Err(Interrupted(who).into());
             }
             Err(RecvTimeoutError::Timeout) => {
                 match c.post(&k.report(tid, "/renew"), &json!({"fence": fence})) {
@@ -554,7 +637,7 @@ fn run_on(
     };
     *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let file = std::fs::read_to_string(dir.join("outcome.json")).ok();
-    let e = ended(status, file);
+    let e = ended(&who, status, file);
     for (tail, body) in calls(&e, fence) {
         match c.post(&k.report(tid, tail), &body) {
             Ok(_) => {}
@@ -575,13 +658,13 @@ fn run_on(
     Ok(Worked::Posted(e))
 }
 
-/// How long `claude`'s process group has to end after SIGTERM before
+/// How long a worker's process group has to end after SIGTERM before
 /// SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
-/// Stops the process group `claude` (process `pid`) leads: SIGTERM, then
-/// SIGKILL after [`STOP_GRACE`] or at another Ctrl-C; returns once
-/// `claude` has exited.
+/// Stops the process group the worker (process `pid`) leads: SIGTERM, then
+/// SIGKILL after [`STOP_GRACE`] or at another Ctrl-C; returns once the
+/// worker has exited.
 fn stop_group(pid: u32, heard: &mpsc::Receiver<Heard>) {
     use nix::sys::signal::{Signal, killpg};
     let group = nix::unistd::Pid::from_raw(pid as i32);
@@ -617,18 +700,26 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
     if let Some(r) = &a.report {
         check_id(r, "report")?;
     }
-    let bin = claude_bin();
-    if !runnable(&bin) {
-        bail!(
-            "cannot find {}: install Claude Code, or set CLAX_CLAUDE_BIN to its path",
-            bin.to_string_lossy()
-        );
+    let worker = match &a.exec {
+        Some(p) => Worker::Exec(p.clone()),
+        None => Worker::Agent(a.agent),
+    };
+    if !runnable(worker.program()) {
+        let bin = worker.program().to_string_lossy();
+        match &worker {
+            Worker::Agent(agent) => bail!(
+                "cannot find {bin}: install {}, or name another harness with --agent",
+                agent.display()
+            ),
+            Worker::Exec(_) => bail!("cannot find {bin}: --exec names a program to run"),
+        }
     }
     let (c, k) = open(cli, home, a)?;
     let ctrl_c = listen();
     let w = Working {
+        worker: &worker,
         plan: &plan,
-        extra: &a.claude_args,
+        extra: &a.worker_args,
         renew_every: Duration::from_secs(a.renew_secs.max(1)),
         ctrl_c: &ctrl_c,
         skip_taken: a.report.is_none(),
@@ -768,6 +859,7 @@ mod tests {
     #[test]
     fn an_outcome_is_posted_and_anything_else_releases_saying_why() {
         let fix = ended(
+            "claude",
             ok(),
             Some(
                 r#"{"outcome":"fix","summary":"Rounds the total","url":"https://x/pull/1"}"#.into(),
@@ -781,6 +873,7 @@ mod tests {
             )]
         );
         let reply = ended(
+            "claude",
             ok(),
             Some(r#"{"outcome":"reply","body":"Which order?"}"#.into()),
         );
@@ -792,6 +885,7 @@ mod tests {
             ]
         );
         let release = ended(
+            "claude",
             ok(),
             Some(r#"{"outcome":"release","note":"No repro"}"#.into()),
         );
@@ -801,7 +895,7 @@ mod tests {
         );
 
         for (status, file, why) in [
-            (ok(), None, "claude wrote no outcome.json"),
+            (ok(), None, "codex wrote no outcome.json"),
             (
                 ok(),
                 Some("{}".to_string()),
@@ -815,11 +909,11 @@ mod tests {
             (
                 Ok(ExitStatus::from_raw(256)),
                 Some(r#"{"outcome":"release"}"#.to_string()),
-                "claude exit status: 1",
+                "codex exit status: 1",
             ),
-            (Err("not found".to_string()), None, "claude did not run"),
+            (Err("not found".to_string()), None, "codex did not run"),
         ] {
-            let e = ended(status, file);
+            let e = ended("codex", status, file);
             let Ended::Failed(got) = &e else {
                 panic!("{e:?}");
             };
@@ -860,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_is_runnable_by_path_or_on_path() {
+    fn a_program_is_runnable_by_path_or_on_path() {
         assert!(runnable(std::ffi::OsStr::new("/bin/sh")));
         assert!(!runnable(std::ffi::OsStr::new("/nowhere/claude")));
         assert!(!runnable(std::ffi::OsStr::new(
@@ -869,8 +963,30 @@ mod tests {
     }
 
     #[test]
+    fn each_worker_runs_once_on_the_prompt_with_the_report_directory() {
+        let run = |w: Worker| {
+            let args = w.args("PROMPT", Path::new("/r"), &["-x".into(), "y".into()]);
+            let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+            format!("{} {}", w.program().to_string_lossy(), args.join(" "))
+        };
+        for (agent, line) in [
+            (Agent::Claude, "claude --add-dir /r -p PROMPT -x y"),
+            (Agent::Codex, "codex exec --add-dir /r -x y PROMPT"),
+            (Agent::Pi, "pi -p -x y PROMPT"),
+            (Agent::Grok, "grok --add-dir /r -p PROMPT -x y"),
+            (Agent::Antigravity, "agy --add-dir /r -p PROMPT -x y"),
+        ] {
+            assert_eq!(run(Worker::Agent(agent)), line);
+        }
+        assert_eq!(run(Worker::Exec("./work".into())), "./work -x y PROMPT");
+        assert_eq!(Worker::Exec("/opt/bin/work".into()).name(), "work");
+        assert_eq!(Worker::Agent(Agent::Antigravity).name(), "agy");
+    }
+
+    #[test]
     fn blank_links_are_left_out_of_a_fix() {
         let fix = ended(
+            "claude",
             ok(),
             Some(r#"{"outcome":"fix","summary":"S","url":"","verify_url":"  "}"#.into()),
         );
