@@ -146,7 +146,7 @@
       "at_stripe | a day passes | nothing | at_stripe | left_without_paying",
       "at_stripe | pay | at the provider | paid_waiting | paid_and_returned, webhook_before_the_return, never_returned, not_what_was_ordered, known_gap_a_the_provider_changed",
       "paid_waiting | come back | 200 to /settings/buy?purchase= | paid_waiting | paid_and_returned",
-      "paid_waiting | come back straight to the buy page | 401 | paid_waiting | paid_and_returned",
+      "paid_waiting | come back straight to the buy page | 200 | paid_waiting | paid_and_returned",
       "paid_waiting | open the buy page from here | 200 | paid_waiting | paid_and_returned",
       "paid_waiting | confirm | 200 recorded | added | paid_and_returned, not_what_was_ordered, known_gap_a_the_provider_changed",
       "paid_waiting | confirm, another provider sells now | 502 payment_provider_error | paid_waiting | known_gap_a_the_provider_changed",
@@ -191,7 +191,7 @@
       "nothing | buy | 200 | paid_waiting | every_step_of_an_instant_purchase",
       "paid_waiting | buy | 200 | paid_waiting | every_step_of_an_instant_purchase",
       "paid_waiting | come back | 200 | paid_waiting | every_step_of_an_instant_purchase",
-      "paid_waiting | come back straight to the buy page | 401 | paid_waiting | every_step_of_an_instant_purchase",
+      "paid_waiting | come back straight to the buy page | 200 | paid_waiting | every_step_of_an_instant_purchase",
       "paid_waiting | confirm, unknown checkout | 502 payment_provider_error | paid_waiting | every_step_of_an_instant_purchase",
       "paid_waiting | a day passes | nothing | paid_waiting | every_step_of_an_instant_purchase",
       "paid_waiting | confirm | 200 recorded | added | every_step_of_an_instant_purchase",
@@ -219,7 +219,7 @@
       "signed_out | read | 401 no_credential | signed_out | who_may_buy",
       "signed_out | buy | 401 no_credential | signed_out | who_may_buy",
       "signed_out | confirm | 401 no_credential | signed_out | who_may_buy",
-      "signed_out | open the buy page | 401 | signed_out | who_may_buy",
+      "signed_out | open the buy page | 200 | signed_out | who_may_buy",
       "signed_out | open the return page | 200 | signed_out | who_may_buy",
       "signed_out | sign in | nothing | signed_in_selling | who_may_buy"
     ]

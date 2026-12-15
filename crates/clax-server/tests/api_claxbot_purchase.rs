@@ -185,8 +185,8 @@ async fn a_paid_purchase_adds_credits_once() {
 
 /// The provider's page is another site's: the browser's load of the return
 /// page needs no session, sets nothing and goes on to the buy page, whose
-/// own load from this origin is the owner's. The buy page itself, loaded
-/// from another site, is refused as ever.
+/// own load from this origin can use the owner's session. A cross-site
+/// load receives only the public shell entry, without a bootstrapped response.
 #[tokio::test]
 async fn a_return_from_another_site_goes_on_to_the_buy_page() {
     let dir = tempfile::tempdir().unwrap();
@@ -203,7 +203,11 @@ async fn a_return_from_another_site_goes_on_to_the_buy_page() {
     );
     for q in ["?purchase=cs_test_1", "?cancelled"] {
         let res = load(&core, &format!("/settings/buy{q}"), "cross-site", &cookie).await;
-        assert_eq!(res.status(), 401, "{q}");
+        assert_eq!(res.status(), 200, "{q}");
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("id=\"clax-boot\""));
         // With no cookie too: a browser may not send it from another site.
         for cookie in [cookie.as_str(), ""] {
             let res = load(
@@ -230,7 +234,7 @@ async fn a_return_from_another_site_goes_on_to_the_buy_page() {
         let res = load(&core, &format!("/settings/buy{q}"), "same-origin", &cookie).await;
         assert_eq!(res.status(), 200, "{q}");
         let res = load(&core, &format!("/settings/buy{q}"), "same-origin", "").await;
-        assert_eq!(res.status(), 401, "{q}");
+        assert_eq!(res.status(), 200, "{q}");
     }
     core.stop().await;
 }

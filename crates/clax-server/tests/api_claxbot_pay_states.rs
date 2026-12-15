@@ -291,6 +291,7 @@ pub(crate) async fn instance() -> (
     let clock = Arc::new(ManualClock::at("2026-12-03T10:00:00Z"));
     let st =
         Arc::new(Store::open_with_clock(&Home::at(home.path().join("ax")), clock.clone()).unwrap());
+    st.ensure_root_grant().unwrap();
     st.set_flag(&AuditCtx::DAEMON, OWNER, "claxbot", true)
         .unwrap();
     let mut state = core.state().clone();

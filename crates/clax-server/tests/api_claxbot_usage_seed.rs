@@ -189,6 +189,7 @@ async fn the_api_answers_the_rows_sums_as_the_shell_renders_them() {
     let core = Core::start(cfg(dir.path(), clax_testkit::web_ui(), false), &mut |_| {})
         .await
         .unwrap();
+    st.ensure_root_grant().unwrap();
     let mut state = core.state().clone();
     state.owner_sessions = Arc::new(clax_http::local_trust::OwnerSessions::load(&st).unwrap());
     state.store = st.clone();
