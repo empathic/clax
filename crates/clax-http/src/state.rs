@@ -347,6 +347,11 @@ pub struct AppState {
     /// The copies being sent to artifacts' own sites, one at a time per
     /// artifact ([`crate::site_host::Sends`]).
     pub site_sends: Arc<crate::site_host::Sends>,
+    /// The keys a site's visitor secrets and IDs are made with, when this
+    /// server holds them and not the daemon token they come from (a
+    /// clax's own server, [`crate::site_host`]); `None` makes them from
+    /// [`AppState::token`] ([`AppState::visitor_keys`]).
+    pub site_keys: Option<crate::site_access::VisitorKeys>,
     /// The queue owner of each job client ([`crate::jobs_owner`]), in
     /// memory only: empty at every start.
     pub jobs_owners: Arc<crate::jobs_owner::JobsOwners>,
@@ -471,6 +476,14 @@ pub struct StateParts {
 }
 
 impl AppState {
+    /// The keys this server's site visitors are known by: those it holds
+    /// ([`AppState::site_keys`]), else those [`AppState::token`] makes.
+    pub fn visitor_keys(&self) -> crate::site_access::VisitorKeys {
+        self.site_keys
+            .clone()
+            .unwrap_or_else(|| crate::site_access::VisitorKeys::of_token(&self.token))
+    }
+
     /// The state for `p`: the daemon's deadlines and caches, empty
     /// in-memory hubs, and what the store holds loaded (live pages,
     /// extension credentials, the grant index, the visibility generation).
@@ -600,6 +613,7 @@ impl AppState {
             app_data,
             site_host: Arc::new(crate::site_host::LocalSites),
             site_sends: Arc::default(),
+            site_keys: None,
             web: p.web,
             quickstart: None,
             embed: p.embed,

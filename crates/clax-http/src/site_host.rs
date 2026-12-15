@@ -48,13 +48,15 @@ use std::sync::{Arc, Mutex};
 
 /// One call to an artifact's own server: the rows it takes in, in order
 /// ([`clax_store::Store::import_clax`]), the code it is to redeem, if any,
-/// and the instance owner's token (`AppState::token`), which its server
-/// serves with (the site's visitor IDs and the owner's bearer are the
-/// instance's).
+/// and the keys the instance's site visitors are known by
+/// ([`crate::site_access::VisitorKeys`]), so its visitor secrets and IDs
+/// are the instance's. It never carries the owner's token: the server
+/// acts as the owner, for an owner's site session, with a secret of its
+/// own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SiteCopy {
     pub artifact: String,
-    pub token: String,
+    pub keys: crate::site_access::VisitorKeys,
     pub rows: Vec<ClaxRows>,
     #[serde(default)]
     pub code: Option<SiteCode>,
@@ -153,7 +155,7 @@ async fn send_code(
         .await?;
     let copy = SiteCopy {
         artifact: aid.as_str().to_string(),
-        token: s.token.clone(),
+        keys: s.visitor_keys(),
         rows,
         code: Some(code),
     };
@@ -634,7 +636,7 @@ async fn send_rows(
     };
     let copy = SiteCopy {
         artifact: aid.to_string(),
-        token: s.token.clone(),
+        keys: s.visitor_keys(),
         rows,
         code: None,
     };

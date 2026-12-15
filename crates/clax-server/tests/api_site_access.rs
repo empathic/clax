@@ -2506,6 +2506,8 @@ struct ObjectSites {
     dir: std::sync::OnceLock<tempfile::TempDir>,
     instance: std::sync::OnceLock<Arc<clax_store::Store>>,
     clax: std::sync::OnceLock<clax_http::state::AppState>,
+    /// The instance owner's token, which no copy may carry.
+    owner_token: std::sync::OnceLock<String>,
     sent: std::sync::Mutex<Vec<(clax_http::site_host::SiteCopy, bool)>>,
     erased: std::sync::Mutex<Vec<String>>,
 }
@@ -2527,6 +2529,18 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             .unwrap()
             .app_data_state(aid)
             .is_ok_and(|s| s.moved);
+        let owner = self.owner_token.get().unwrap();
+        let wire = serde_json::to_string(&copy).unwrap();
+        assert!(
+            !wire.contains(owner.as_str()),
+            "a copy carries the owner's token"
+        );
+        let clax = self.clax.get().unwrap();
+        assert_eq!(
+            Some(&copy.keys),
+            clax.site_keys.as_ref(),
+            "the copy carries the keys the instance's visitor secrets and IDs are made with"
+        );
         self.sent.lock().unwrap().push((copy.clone(), moved));
         clax_http::site_host::take_in(self.clax.get().unwrap(), copy).await
     }
@@ -2577,6 +2591,13 @@ async fn served_elsewhere() -> (
     );
     let mut clax = site.ts.state.clone();
     clax.store = b.clone();
+    // The clax's server holds a secret of its own and the visitor keys,
+    // never the owner's token.
+    clax.token = "the clax's own secret, which never leaves it".to_string();
+    clax.site_keys = Some(clax_http::site_access::VisitorKeys::of_token(
+        &site.ts.state.token,
+    ));
+    assert!(sites.owner_token.set(site.ts.state.token.clone()).is_ok());
     clax.events = clax_core::EventBus::new();
     clax.live_ids = Arc::new(clax_realtime::live::LiveIds::default());
     clax.site_host = Arc::new(clax_http::site_host::LocalSites);
@@ -2630,7 +2651,10 @@ async fn a_code_for_a_site_served_elsewhere_redeems_there_alone() {
         let (copy, moved) = &sent[0];
         assert!(moved, "the artifact's app data moved before the copy left");
         assert_eq!(copy.artifact, aid);
-        assert_eq!(copy.token, site.ts.state.token);
+        assert_eq!(
+            copy.keys,
+            clax_http::site_access::VisitorKeys::of_token(&site.ts.state.token)
+        );
         assert_eq!(copy.rows.len(), 2, "the artifact's rows and the holder's");
         assert_eq!(copy.code.as_ref().unwrap().artifact_id, aid);
     }
@@ -2914,6 +2938,66 @@ async fn a_sign_out_is_sent_only_where_its_browser_was_admitted() {
         200
     );
     assert!(!sync.behind());
+}
+
+/// `GET /_clax/api/whoami` on `aid`'s site host through `router` with
+/// visitor cookie `visitor` (none: no cookie): the visitor cookie it sets,
+/// if any, and the caller's ID.
+async fn visitor_whoami(
+    site: &Site,
+    router: &axum::Router,
+    aid: &str,
+    visitor: Option<&str>,
+) -> (Option<String>, String) {
+    use tower::ServiceExt as _;
+    let host = site.site_host(aid);
+    let mut req = axum::http::Request::get("/_clax/api/whoami")
+        .header("host", &host)
+        .header("origin", format!("http://{host}"));
+    if let Some(v) = visitor {
+        req = req.header("cookie", format!("clax_visitor={v}"));
+    }
+    let res = router
+        .clone()
+        .oneshot(req.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let set = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|c| c.to_str().unwrap())
+        .find_map(|c| c.strip_prefix("clax_visitor="))
+        .map(|c| c.split(';').next().unwrap().to_string());
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["kind"], "visitor", "{v}");
+    (set, v["id"].as_str().unwrap().to_string())
+}
+
+/// A clax's server holding the visitor keys and not the owner's token
+/// takes the visitor secrets the instance minted, and the instance takes
+/// its, each naming the same visitor ID on both.
+#[tokio::test]
+async fn a_visitor_is_the_same_on_the_instance_and_on_a_clax_holding_only_its_keys() {
+    let (site, _sites, clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Open plan").await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    site.ts.store.set_site_open_to_world(&id, true).unwrap();
+    sync.request("PATCH", &format!("/api/artifacts/{aid}"));
+    sync.flush(&site.ts.state).await;
+    let instance = clax_server::router::build_router(site.ts.state.clone());
+    for (mints, takes) in [(&instance, &clax), (&clax, &instance)] {
+        let (set, minted_id) = visitor_whoami(&site, mints, &aid, None).await;
+        let secret = set.expect("the first runtime call sets the visitor cookie");
+        let (again, taken_id) = visitor_whoami(&site, takes, &aid, Some(&secret)).await;
+        assert_eq!(again, None, "the secret is taken, not replaced");
+        assert_eq!(taken_id, minted_id, "one visitor on both");
+    }
 }
 
 /// On a daemon whose own store serves every site, a code is minted as

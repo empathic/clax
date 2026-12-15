@@ -24,7 +24,8 @@
 //    well-formed site hosts of artifacts that do not exist are answered
 //    404 by their objects at once: the instance takes no request for them
 //    and the objects build no server and keep no table
-//    (`GET /_worker/requests`, `GET /_worker/clax-storage`).
+//    (`GET /_worker/requests`, `GET /_worker/clax-storage`), and no
+//    artifact's object keeps the owner's token anywhere in its storage.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -262,6 +263,7 @@ async function run(perClax) {
       for (const aid of [a, b, open]) {
         const kept = (await onSite(aid, `/_worker/clax-storage?needle=${encodeURIComponent(TOKEN)}`, null)).json;
         check(kept && kept.built === true && kept.tables.length > 0, `per clax: ${aid}'s object holds its copy`, kept);
+        check(kept.holds === false, `per clax: ${aid}'s object keeps nothing that holds the owner's token`, kept);
       }
     }
   } finally {

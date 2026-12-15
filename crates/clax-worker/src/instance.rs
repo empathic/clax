@@ -444,7 +444,7 @@ fn now_ms() -> f64 {
 
 /// `bytes` random bytes from the platform's cryptographic source
 /// (`crypto.getRandomValues`), in hex.
-fn random_hex(bytes: usize) -> Result<String> {
+pub(crate) fn random_hex(bytes: usize) -> Result<String> {
     let mut b = vec![0u8; bytes];
     getrandom::fill(&mut b).map_err(rust_err)?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -465,7 +465,7 @@ fn kv_table(state: &State) -> Result<worker::SqlStorage> {
     Ok(sql)
 }
 
-fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
+pub(crate) fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
     let sql = kv_table(state)?;
     let row = sql
         .exec_raw(
@@ -970,12 +970,10 @@ impl Instance {
         };
         let token = match role {
             Role::Instance => owner_token(state, env)?,
-            // The instance's, which its copies carry; until the first, one
-            // of its own, kept nowhere (it holds no artifact to serve).
-            Role::Clax => match kv_get(state, crate::clax::TOKEN_KEY)? {
-                Some(t) => t,
-                None => random_hex(32)?,
-            },
+            // Its own, made at its first copy (it builds no server before
+            // one): never the owner's.
+            Role::Clax => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
+                .ok_or_else(|| rust_err("a clax's object serves only once it holds a copy"))?,
         };
         let public = var(env, "PUBLIC_ORIGIN");
         let base = if public.is_empty() {
@@ -1012,6 +1010,13 @@ impl Instance {
         .map_err(rust_err)?;
         // Each artifact's object, not the default (no stores on wasm32).
         app.app_data = app_data;
+        // A clax's visitors are the instance's: known by its keys, which
+        // its copies carry.
+        if role == Role::Clax {
+            let kept = kv_get(state, crate::clax::VISITOR_KEYS_KEY)?
+                .ok_or_else(|| rust_err("a clax's object holds no visitor keys"))?;
+            app.site_keys = Some(serde_json::from_str(&kept).map_err(rust_err)?);
+        }
         if let Some(age) = analytics_batch_age(env) {
             app.analytics = Arc::new(clax_http::analytics::Analytics::with_max_age(age));
         }

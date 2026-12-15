@@ -37,11 +37,14 @@
 //!   (`clax_http::site_host::take_in`): 204 once it is taken in, 409 for
 //!   another artifact's than the one the object holds, 400 for a body that
 //!   is no copy, 500 for a copy that is not taken in. The copy carries the
-//!   instance's owner token, which the object keeps in its storage
-//!   ([`TOKEN_KEY`]) and serves with: the site's visitor IDs and the
-//!   owner's bearer are the instance's. A first copy, or one whose token
-//!   differs from the one the server was built with, builds the server
-//!   again over the same database.
+//!   keys the instance's site visitors are known by, never the owner's
+//!   token: the object keeps them ([`VISITOR_KEYS_KEY`]), so its visitor
+//!   secrets and IDs are the instance's, and serves with a token of its
+//!   own ([`OWN_TOKEN_KEY`], made at its first copy, never sent anywhere),
+//!   which is what its site API acts as the owner with for an owner's
+//!   site session. A first copy, or one whose keys differ from those the
+//!   server was built with, builds the server again over the same
+//!   database.
 //! - `POST /_internal/clax/erase`: deletes everything the object keeps
 //!   (`deleteAll`), for an artifact that was deleted; it answers 404 from
 //!   then on.
@@ -71,8 +74,12 @@ pub const CLAX_INTERNAL: &str = "clax.internal";
 const COPY_PATH: &str = "/_internal/clax/copy";
 /// The path of an erase.
 const ERASE_PATH: &str = "/_internal/clax/erase";
-/// The object's storage key of the instance's owner token.
-pub(crate) const TOKEN_KEY: &str = "token";
+/// The object's storage key of the keys the instance's site visitors are
+/// known by (`clax_http::site_access::VisitorKeys`, as JSON).
+pub(crate) const VISITOR_KEYS_KEY: &str = "visitor_keys";
+/// The object's storage key of the token its own server serves with: made
+/// by the object at its first copy, never the owner's, never sent.
+pub(crate) const OWN_TOKEN_KEY: &str = "own_token";
 /// The object's storage key of its artifact's ID.
 pub(crate) const ARTIFACT_KEY: &str = "artifact";
 /// Why an object has no server: it holds no copy.
@@ -224,13 +231,23 @@ impl Host {
         if ArtifactId::parse(&copy.artifact).is_err() {
             return Response::error("not an artifact ID", 400);
         }
-        let token_changed = !self.instance().is_ok_and(|i| i.app.token == copy.token);
+        let keys = serde_json::to_string(&copy.keys).map_err(worker::Error::from)?;
+        if crate::instance::kv_get(&self.state, OWN_TOKEN_KEY)?.is_none() {
+            let own = crate::instance::random_hex(32)?;
+            crate::instance::kv_put(&self.state, OWN_TOKEN_KEY, &own)?;
+        }
         if held.is_none() {
             crate::instance::kv_put(&self.state, ARTIFACT_KEY, &copy.artifact)?;
             *self.artifact.borrow_mut() = Some(copy.artifact.clone());
         }
-        if token_changed {
-            crate::instance::kv_put(&self.state, TOKEN_KEY, &copy.token)?;
+        let built_with = self
+            .inner
+            .borrow()
+            .as_ref()
+            .ok()
+            .map(|i| i.app.site_keys.as_ref() == Some(&copy.keys));
+        if built_with != Some(true) {
+            crate::instance::kv_put(&self.state, VISITOR_KEYS_KEY, &keys)?;
             self.rebuild().map_err(worker::Error::RustError)?;
         }
         let inst = self.instance().map_err(worker::Error::RustError)?;

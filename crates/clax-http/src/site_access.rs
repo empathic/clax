@@ -61,6 +61,7 @@ use axum::response::{IntoResponse, Response};
 use clax_core::ArtifactId;
 use clax_core::rights::RightType;
 use clax_store::site_sessions::Holder;
+use serde::{Deserialize, Serialize};
 
 /// The site cookie's name on an `http` site (a local daemon).
 pub const SITE_COOKIE: &str = "clax_site";
@@ -191,19 +192,90 @@ const VISITOR_SECRET_LABEL: &str = "clax site visitor cookie";
 /// What a visitor ID is keyed by.
 const VISITOR_ID_LABEL: &str = "clax site visitor ID";
 
-/// A new visitor secret, minted by this daemon: 22 base64url characters
-/// (16 random bytes), a `.`, and their MAC under a key made from the daemon
-/// token `token`.
-pub fn mint_visitor_secret(token: &str) -> String {
+/// The keys a site's visitor secrets and visitor IDs are made with: those
+/// [`crate::hosted::keyed_mac`] makes from the daemon token for
+/// [`VISITOR_SECRET_LABEL`] and [`VISITOR_ID_LABEL`]
+/// ([`crate::hosted::mac_key`]). A server that holds them and not the token
+/// (a clax's own, `AppState::site_keys`) mints, takes and names visitors
+/// byte for byte as the token's holder does; the token cannot be had back
+/// from them. They cross as hex; `Debug` shows neither.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "KeysWire", into = "KeysWire")]
+pub struct VisitorKeys {
+    secret: [u8; 32],
+    id: [u8; 32],
+}
+
+/// [`VisitorKeys`] as JSON carries them.
+#[derive(Serialize, Deserialize)]
+struct KeysWire {
+    secret: String,
+    id: String,
+}
+
+fn hex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn hex(b: &[u8; 32]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+impl TryFrom<KeysWire> for VisitorKeys {
+    type Error = &'static str;
+
+    fn try_from(w: KeysWire) -> std::result::Result<Self, Self::Error> {
+        match (hex32(&w.secret), hex32(&w.id)) {
+            (Some(secret), Some(id)) => Ok(VisitorKeys { secret, id }),
+            _ => Err("visitor keys are 64 hex digits each"),
+        }
+    }
+}
+
+impl From<VisitorKeys> for KeysWire {
+    fn from(k: VisitorKeys) -> Self {
+        KeysWire {
+            secret: hex(&k.secret),
+            id: hex(&k.id),
+        }
+    }
+}
+
+impl std::fmt::Debug for VisitorKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VisitorKeys(..)")
+    }
+}
+
+impl VisitorKeys {
+    /// The keys the daemon token `token` makes.
+    pub fn of_token(token: &str) -> VisitorKeys {
+        VisitorKeys {
+            secret: crate::hosted::mac_key(token, VISITOR_SECRET_LABEL),
+            id: crate::hosted::mac_key(token, VISITOR_ID_LABEL),
+        }
+    }
+}
+
+/// A new visitor secret: 22 base64url characters (16 random bytes), a
+/// `.`, and their MAC under `keys`' secret key.
+pub fn mint_visitor_secret(keys: &VisitorKeys) -> String {
     let nonce = clax_core::secret::token("").expose()[..22].to_string();
-    let mac = crate::hosted::keyed_mac(token, VISITOR_SECRET_LABEL, &nonce);
+    let mac = crate::hosted::mac_with_key(&keys.secret, &nonce);
     format!("{nonce}.{mac}")
 }
 
-/// Whether `v` is a visitor secret this daemon minted
+/// Whether `v` is a visitor secret minted under `keys`
 /// ([`mint_visitor_secret`]): anything else, a value a client chose
 /// among them, is no visitor's and is replaced.
-pub fn visitor_secret_ok(token: &str, v: &str) -> bool {
+pub fn visitor_secret_ok(keys: &VisitorKeys, v: &str) -> bool {
     let Some((nonce, mac)) = v.split_once('.') else {
         return false;
     };
@@ -213,19 +285,19 @@ pub fn visitor_secret_ok(token: &str, v: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         && clax_core::secret::constant_time_eq(
             mac.as_bytes(),
-            crate::hosted::keyed_mac(token, VISITOR_SECRET_LABEL, nonce).as_bytes(),
+            crate::hosted::mac_with_key(&keys.secret, nonce).as_bytes(),
         )
 }
 
 /// The visitor ID visitor secret `secret` stands for on artifact `aid`'s
-/// site: `v_` and 22 lowercase hex characters of a MAC of both under a key
-/// made from the daemon token `token`. The cookie holds the secret, never
+/// site: `v_` and 22 lowercase hex characters of a MAC of both under
+/// `keys`' ID key. The cookie holds the secret, never
 /// the ID, so an ID a page shows (a document's path, the room's presence)
 /// cannot be replayed as a cookie, and one browser's IDs on two sites are
 /// unrelated.
-pub fn visitor_id(token: &str, aid: &ArtifactId, secret: &str) -> String {
+pub fn visitor_id(keys: &VisitorKeys, aid: &ArtifactId, secret: &str) -> String {
     let msg = format!("{secret} {}", aid.as_str());
-    let mac = crate::hosted::keyed_mac(token, VISITOR_ID_LABEL, &msg);
+    let mac = crate::hosted::mac_with_key(&keys.id, &msg);
     format!("v_{}", &mac[..22])
 }
 
@@ -833,17 +905,18 @@ pub async fn site_access_layer(
         None if world => {
             let path = req.uri().path().to_string();
             let secure = secure(&s);
+            let keys = s.visitor_keys();
             let held = cookie_value(req.headers(), visitor_cookie_name(secure))
-                .filter(|v| visitor_secret_ok(&s.token, v));
+                .filter(|v| visitor_secret_ok(&keys, v));
             // Only a navigation and the runtime's own calls set the cookie: a
             // file or an asset a shared cache may keep never does. Two first
             // requests at once each set one; the browser keeps the last set.
             let mints = held.is_none()
                 && (navigation(req.method(), req.headers())
                     || req.uri().path().starts_with("/_clax/api/"));
-            let secret = held.unwrap_or_else(|| mint_visitor_secret(&s.token));
+            let secret = held.unwrap_or_else(|| mint_visitor_secret(&keys));
             req.extensions_mut().insert(SiteCaller::Visitor(visitor_id(
-                &s.token,
+                &keys,
                 &site.artifact,
                 &secret,
             )));
@@ -998,9 +1071,13 @@ mod tests {
             local,
             "clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
         );
-        let secret = mint_visitor_secret("tok");
-        assert!(visitor_secret_ok("tok", &secret));
-        assert!(!visitor_secret_ok("another token", &secret));
+        let tok = VisitorKeys::of_token("tok");
+        let secret = mint_visitor_secret(&tok);
+        assert!(visitor_secret_ok(&tok, &secret));
+        assert!(!visitor_secret_ok(
+            &VisitorKeys::of_token("another token"),
+            &secret
+        ));
         let (nonce, _) = secret.split_once('.').unwrap();
         for forged in [
             nonce.to_string(),
@@ -1008,15 +1085,39 @@ mod tests {
             "v_0123456789abcdef012345".to_string(),
             clax_core::secret::token("").expose().to_string(),
         ] {
-            assert!(!visitor_secret_ok("tok", &forged), "{forged}");
+            assert!(!visitor_secret_ok(&tok, &forged), "{forged}");
         }
         let a = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
         let b = ArtifactId::parse("8q3k9mzx2b4t").unwrap();
-        let id = visitor_id("tok", &a, &secret);
+        let id = visitor_id(&tok, &a, &secret);
         assert!(id.starts_with("v_") && id.len() == 24, "{id}");
-        assert_eq!(id, visitor_id("tok", &a, &secret));
-        assert_ne!(id, visitor_id("tok", &b, &secret));
+        assert_eq!(id, visitor_id(&tok, &a, &secret));
+        assert_ne!(id, visitor_id(&tok, &b, &secret));
         assert!(clax_core::db::doc_path(&format!("data/users/{id}/n")).is_ok());
+    }
+
+    #[test]
+    fn the_keys_made_from_the_token_make_what_the_token_makes() {
+        let keys = VisitorKeys::of_token("tok");
+        let secret = mint_visitor_secret(&keys);
+        let (nonce, mac) = secret.split_once('.').unwrap();
+        assert_eq!(
+            mac,
+            crate::hosted::keyed_mac("tok", VISITOR_SECRET_LABEL, nonce)
+        );
+        let a = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
+        let mac =
+            crate::hosted::keyed_mac("tok", VISITOR_ID_LABEL, &format!("{secret} {}", a.as_str()));
+        assert_eq!(visitor_id(&keys, &a, &secret), format!("v_{}", &mac[..22]));
+        // They cross as hex, and hold nothing of the token.
+        let wire = serde_json::to_string(&keys).unwrap();
+        assert!(!wire.contains("tok"), "{wire}");
+        assert_eq!(serde_json::from_str::<VisitorKeys>(&wire).unwrap(), keys);
+        assert!(serde_json::from_str::<VisitorKeys>(r#"{"secret":"zz","id":"00"}"#).is_err());
+        assert!(
+            !format!("{keys:?}").contains(&wire[12..20]),
+            "Debug shows no key"
+        );
     }
 
     #[test]
