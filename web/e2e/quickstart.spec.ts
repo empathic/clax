@@ -65,7 +65,7 @@ test("an invited person's hosted gallery shows the quickstart, pinned", async ({
     expect(await addressIn(content)).toEqual({ origin, url: `${origin}/a/${aid}`, hosted: true });
     await expect(await watchPrompt(content)).toHaveText(`Watch ${origin}/a/${aid} for my comments.`);
     // The reader's own Clax connects to this one the first time.
-    await expect(content.locator("#p-body")).toContainText(`The first time, your own Clax asks in your browser to connect to this Clax (${new URL(origin).host}). Press Connect, then Approve on this Clax (${new URL(origin).host}).`);
+    await expect(content.locator("#p-body")).toContainText(`The first time, your own Clax asks in your browser to connect to this Clax (${new URL(origin).host}). Press Connect, then Approve on this Clax (${new URL(origin).host}). Approving brings you back to this page.`);
   } finally {
     await d.stop();
   }
