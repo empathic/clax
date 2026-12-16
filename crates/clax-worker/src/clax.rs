@@ -1254,10 +1254,7 @@ impl Host {
             count(0);
             let handed = req.headers().get(HANDED_ARTIFACT).ok().flatten();
             let res = self.serve_handed(inst, url, site_path, req).await;
-            // What it changed of its artifact is that artifact's server's
-            // before the answer, so the page's next request sees it
-            // (`clax_http::site_host::SiteSync::flush_one`).
-            if let (Some(sync), Some(aid)) = (&inst.sync, handed) {
+            if let (true, Some(sync), Some(aid)) = (wrote, &inst.sync, handed) {
                 sync.flush_one(&inst.app, &aid).await;
             }
             res
@@ -1285,6 +1282,10 @@ impl Host {
     /// it gives, and an admission is answered with its decision once a
     /// hosted session's holder was admitted to the artifact's own site
     /// (`clax_http::site_host::admit_room`; 404 when that session stopped
+            // A write (an asset uploaded or deleted): what it changed is
+            // its artifact's server's before the answer, so the page's next
+            // request sees it (`clax_http::site_host::SiteSync::flush_one`).
+            let wrote = !matches!(req.method(), worker::Method::Get | worker::Method::Head);
     /// reading it meanwhile).
     async fn decide_room_here(&self, inst: &Rc<Instance>, req: Request) -> Result<Response> {
         let header = |n: &str| req.headers().get(n).ok().flatten().unwrap_or_default();

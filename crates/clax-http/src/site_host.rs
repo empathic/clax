@@ -741,20 +741,26 @@ impl SiteSync {
         self.flush_with(s, Wait::Never).await;
     }
 
-    /// Sends artifact `aid`'s copy now when something made it due, waiting
-    /// for another send of it (at most [`HOLD_TIMEOUT`], then at most
-    /// [`SEND_TIMEOUT`] for its own); everything else due stays due for
-    /// the next flush. For a call from `aid`'s own server whose change that
-    /// server's next request must see (a handed site request): the send
-    /// it waits for waits on nothing that waits on the instance (see the
-    /// module docs' Who may wait on whom). What fails stays due.
+    /// Sends artifact `aid`'s whole copy now, read after this call, due
+    /// or not, waiting for another send of it (at most [`HOLD_TIMEOUT`],
+    /// then at most [`SEND_TIMEOUT`] for its own): for a handed site
+    /// request that wrote to `aid`, so that `aid`'s server holds what it
+    /// wrote before it is answered, even when another flush took the write
+    /// off the due list first (the copies' sequence keeps the extra one
+    /// harmless). Only `aid` is owed by this call: everything else it
+    /// heard goes straight back to the due list, for any other flush. The
+    /// send it waits for waits on nothing that waits on the instance (see
+    /// the module docs' Who may wait on whom). What fails stays due.
     pub async fn flush_one(&self, s: &crate::state::AppState, aid: &str) {
         if s.site_host.served_here() {
             drop(self.take());
             return;
         }
-        let mut owed = Owed::new(self, self.take());
-        if owed.due.deleted.contains(aid) || !owed.due.artifacts.remove(aid) {
+        let mut heard = self.take();
+        let deleted = heard.deleted.contains(aid);
+        heard.artifacts.remove(aid);
+        self.lock_due().merge(heard);
+        if deleted {
             return;
         }
         let one = aid.to_string();
@@ -766,16 +772,19 @@ impl SiteSync {
             Ok(list) => send_rows(s, aid, list, true, Wait::Bounded).await,
             Err(e) => Err(e),
         };
-        if let Err(e) = sent {
-            tracing::warn!(artifact = aid, error = %e, "an artifact's own site was not brought up to date");
-            owed.due.artifacts.insert(aid.to_string());
+        match sent {
+            Ok(_) => {
+                owed.due.artifacts.remove(aid);
+            }
+            Err(e) => {
+                tracing::warn!(artifact = aid, error = %e, "an artifact's own site was not brought up to date");
+            }
         }
     }
 
     async fn flush_with(&self, s: &crate::state::AppState, wait: Wait) {
         if s.site_host.served_here() {
             // Nothing is handed off: what is heard is dropped.
-            drop(self.take());
             return;
         }
         // What a round could not send, owed back when the flush ends.
@@ -801,6 +810,8 @@ impl SiteSync {
         }
     }
 
+        let mut owed = Owed::new(self, Due::default());
+        owed.due.artifacts.insert(aid.to_string());
     /// Whether a pass over every artifact is due ([`SiteSync::pass`]): the
     /// host wants its alarm soon while it is. Reads the store once, then
     /// what the pass last wrote.

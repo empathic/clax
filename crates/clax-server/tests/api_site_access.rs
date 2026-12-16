@@ -2612,7 +2612,9 @@ impl clax_http::site_host::SiteHost for ObjectSites {
 struct Handing {
     instance: clax_http::state::AppState,
     router: axum::Router,
-    sync: clax_http::site_host::SiteSync,
+    /// The instance's one sync, which [`served_elsewhere`] also hands
+    /// the test, as the Worker's instance has one.
+    sync: Arc<clax_http::site_host::SiteSync>,
     /// The site requests handed over.
     handed: std::sync::Mutex<Vec<String>>,
 }
@@ -2626,6 +2628,7 @@ impl clax_http::clax_link::InstanceLink for Handing {
         req: axum::http::Request<axum::body::Body>,
     ) -> axum::http::Response<axum::body::Body> {
         let (parts, body) = req.into_parts();
+        let method = parts.method.clone();
         self.handed
             .lock()
             .unwrap()
@@ -2652,7 +2655,9 @@ impl clax_http::clax_link::InstanceLink for Handing {
             req,
         )
         .await;
-        self.sync.flush_one(&self.instance, aid.as_str()).await;
+        if !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD) {
+            self.sync.flush_one(&self.instance, aid.as_str()).await;
+        }
         self.sync.flush_for_clax(&self.instance).await;
         res
     }
@@ -2676,7 +2681,7 @@ async fn served_elsewhere() -> (
     Site,
     Arc<ObjectSites>,
     axum::Router,
-    clax_http::site_host::SiteSync,
+    Arc<clax_http::site_host::SiteSync>,
 ) {
     served_elsewhere_timed(None).await
 }
@@ -2689,7 +2694,7 @@ async fn served_elsewhere_timed(
     Site,
     Arc<ObjectSites>,
     axum::Router,
-    clax_http::site_host::SiteSync,
+    Arc<clax_http::site_host::SiteSync>,
 ) {
     let sites = Arc::new(ObjectSites::default());
     let clock = Arc::new(ManualClock::at("2026-10-22T10:00:00Z"));
@@ -2746,10 +2751,11 @@ async fn served_elsewhere_timed(
         b.clone(),
     ));
     clax.drafts = Arc::new(clax_core::drafts::Drafts::new(site.clock.clone()));
+    let sync = Arc::new(clax_http::site_host::SiteSync::new(&site.ts.state));
     let handing = Arc::new(Handing {
         instance: site.ts.state.clone(),
         router: clax_server::router::build_router(site.ts.state.clone()),
-        sync: clax_http::site_host::SiteSync::new(&site.ts.state),
+        sync: sync.clone(),
         handed: std::sync::Mutex::default(),
     });
     clax.instance_link = Some(handing.clone());
@@ -2757,7 +2763,6 @@ async fn served_elsewhere_timed(
     let router = clax_server::router::build_router(clax.clone());
     assert!(sites.clax.set(clax).is_ok());
     assert!(sites.dir.set(dir).is_ok());
-    let sync = clax_http::site_host::SiteSync::new(&site.ts.state);
     (site, sites, router, sync)
 }
 
@@ -3339,6 +3344,102 @@ async fn a_handed_upload_answers_once_its_artifacts_server_holds_the_asset() {
     assert_eq!(s, 200);
     let listed = serde_json::from_slice::<Value>(&b).unwrap();
     assert_eq!(listed["assets"][0]["id"], asset.as_str(), "{listed}");
+}
+
+/// A page's upload handed to the instance waits for its own artifact's
+/// send; a link turned off on another artifact meanwhile is sent by its own
+/// request's flush, not held back behind that wait.
+#[tokio::test]
+async fn a_revocation_made_while_a_handed_write_waits_is_sent_by_its_own_request() {
+    use clax_http::site_host::HOLD_TIMEOUT;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, _sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let owner = site.owner().await;
+    let state = &site.ts.state;
+    let (x, cookie) = owners_db_site(&site, &owner, &clax, "Album").await;
+    let y = site.artifact("Plan").await;
+    let link = format!("/api/hosted/artifacts/{y}/link");
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    sync.flush(state).await;
+    let viewer = link_viewer_on(&site, &clax, &y).await;
+    assert_eq!(answer_of(&site, &clax, &y, "/", &viewer).await.0, 200);
+    let held = state.site_sends.hold(&x).await.unwrap();
+    // Y's link goes off: heard, its request's own flush not yet run.
+    let (s, _) = site
+        .send(&owner, reqwest::Method::PUT, &link, json!({"access": null}))
+        .await;
+    assert_eq!(s, 200);
+    let boundary = "XboundaryX";
+    let form = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"n.txt\"\r\nContent-Type: text/plain\r\n\r\nnotes\r\n--{boundary}--\r\n"
+    );
+    let ty = format!("multipart/form-data; boundary={boundary}");
+    let upload = on_clax(
+        &site,
+        &clax,
+        &x,
+        "POST",
+        "/_clax/api/assets",
+        &cookie,
+        Some((&ty, form.into_bytes())),
+    );
+    let ((s, _), refused) = tokio::join!(upload, async {
+        timer.wait_for(HOLD_TIMEOUT, 1).await;
+        // The link-off request's own flush, while the upload waits.
+        clax_testkit::within("the revocation's flush", sync.flush(state)).await;
+        let refused = answer_of(&site, &clax, &y, "/", &viewer).await.0;
+        drop(held);
+        refused
+    });
+    assert_eq!(s, 201);
+    assert_eq!(
+        refused, 401,
+        "the link turned off reached its object before its request answered"
+    );
+}
+
+/// A handed write's own artifact is sent to its server before the write
+/// is answered even when another flush took that artifact off the due
+/// list first and has not sent it yet.
+#[tokio::test]
+async fn a_handed_writes_artifact_is_sent_though_another_flush_took_it_first() {
+    use clax_http::site_host::HOLD_TIMEOUT;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, _clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let _owner = site.owner().await;
+    let x = site.artifact("Album").await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    let before = copies_of(&sites, &x);
+    let held = state.site_sends.hold(&x).await.unwrap();
+    // The write's change, heard and taken by another flush, which then
+    // waits for X.
+    state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: x.clone(),
+    });
+    let (_, sent_by_then, ()) = tokio::join!(
+        clax_testkit::within("the other flush", sync.flush(state)),
+        async {
+            clax_testkit::within("the write's own send", sync.flush_one(state, &x)).await;
+            copies_of(&sites, &x)
+        },
+        async {
+            timer.wait_for(HOLD_TIMEOUT, 2).await;
+            drop(held);
+        }
+    );
+    assert!(
+        sent_by_then > before,
+        "a copy of X was sent before the write's answer"
+    );
 }
 
 /// A link turned off while another send holds its artifact: the flush
