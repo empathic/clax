@@ -54,6 +54,40 @@ changes), then
 
 Each takes `--no-build` to skip `build.sh`.
 
+### Upgrade rehearsal
+
+`e2e-upgrade.mjs` deploys this checkout's Worker over an older one's hosted
+state, as a deploy over a live instance does, and lists every answer that
+changed: state made through the older Worker's HTTP API (people signed in,
+a guest, an agent token, artifacts with versions, shares, a link, a site
+open to the world, db documents written from a site, a room, threads, an
+inbox, a tag, a deleted artifact), then a fixed list of requests with each
+actor's own cookies and tokens, replayed on this Worker with no new
+sign-in, at once and again after its pass over every artifact completes,
+once with `CLAX_PER_CLAX` on (`CLAX_PER_CLAX_BACKFILLED` off, the
+switch-over's first step) and once with it off (`CLAX_UPGRADE_MODES`
+picks: `per_clax`, `instance`), then a few writes and a sign-out. The
+script's header says what it compares and how; a difference the change
+intends goes in its `ALLOWED`, citing where it is documented.
+
+The older Worker is built outside this workspace, so the rehearsal is a
+manual Bazel test that runs on this machine:
+
+```sh
+# The merge base with main (or name a commit); prints the directory.
+old="$(crates/clax-worker/upgrade-base.sh -- --config=cache)"
+bazelisk test --config=cache //crates/clax-worker:e2e_upgrade \
+  --test_env=CLAX_UPGRADE_OLD="$old" --test_output=streamed
+```
+
+`upgrade-base.sh` builds the commit's `//crates/clax-worker:bundle` and
+`//web:dist` from a `git archive` of it in `build/upgrade-base/<sha>/src`
+(git-ignored, and outside this workspace's packages) and copies them, with
+its `wrangler.jsonc`, beside it; a commit built once is kept. The report,
+`upgrade-report.json`, is in the test's outputs
+(`bazel-testlogs/crates/clax-worker/e2e_upgrade/test.outputs/`). To
+rehearse another change, run the same two commands from its checkout.
+
 To try clax.dev itself on this machine (its signed-out pages, setup,
 GitHub sign-up and sign-in against real GitHub, invites, the Terms and the
 quickstart a new person gets), `just clax-dev-local` (from the repository's

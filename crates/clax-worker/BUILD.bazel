@@ -85,6 +85,7 @@ ENTRIES = [
     "e2e.mjs",
     "e2e-github.mjs",
     "e2e-hosted.mjs",
+    "e2e-upgrade.mjs",
     "test-bot.mjs",
     "test-deploy-config.mjs",
     "test-feedback.mjs",
@@ -181,6 +182,32 @@ js_test(
     patch_node_fs = False,
     # It starts wrangler and workerd more than once, across a restart.
     tags = ["cpu:2"],
+    timeout = "long",
+)
+
+# The upgrade rehearsal (e2e-upgrade.mjs): an older Worker's hosted state,
+# made over HTTP, served by this one with the same cookies and tokens, and
+# every answer that changed listed. Manual and local: the older Worker is
+# a directory upgrade-base.sh builds outside this workspace, named by
+# --test_env=CLAX_UPGRADE_OLD (README.md, "Upgrade rehearsal").
+js_test(
+    name = "e2e_upgrade",
+    args = ["--no-build"],
+    data = [
+        ":bundle",
+        ":node_modules",
+        ":scripts",
+        "//web:dist",
+    ],
+    entry_point = ":e2e-upgrade_mjs",
+    env = {"CLAX_WORKER_BUNDLE": "$(rootpath :bundle)"},
+    patch_node_fs = False,
+    # It starts wrangler and workerd four times.
+    tags = [
+        "cpu:2",
+        "local",
+        "manual",
+    ],
     timeout = "long",
 )
 
