@@ -31,7 +31,7 @@ use crate::secret::{constant_time_eq, random_bytes};
 use crate::working::Clock;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -65,8 +65,10 @@ pub struct Drafter {
     pub harness: String,
 }
 
-/// A live draft as people see it. It never names the session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// A live draft as people see it. It never names the session. It reads
+/// back from its own serialization (an event relayed to a clax's own
+/// server).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftView {
     /// The agent's handle.
     pub agent: String,

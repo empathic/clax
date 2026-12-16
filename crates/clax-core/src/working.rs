@@ -16,7 +16,7 @@
 //! lapses.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -87,8 +87,10 @@ pub struct Actor {
     pub name: Option<String>,
 }
 
-/// A record as anyone may read it: never names the session.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// A record as anyone may read it: never names the session. It reads back
+/// from its own serialization (an event relayed to a clax's own server),
+/// its session left empty.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkingView {
     /// A ULID minted when the record was created.
     pub key: String,
@@ -97,13 +99,13 @@ pub struct WorkingView {
     pub harness: String,
     /// Its session's agent name when the record was made, which it shows
     /// as.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub message: Option<String>,
     pub thread_ids: Vec<String>,
     /// Those of `thread_ids` handed to work in the background, which
     /// outlive the agent's turn; absent when none.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_thread_ids: Vec<String>,
     pub started_at: String,
     pub last_heartbeat: String,
