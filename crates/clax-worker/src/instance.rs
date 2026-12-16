@@ -541,6 +541,15 @@ pub(crate) fn kv_peek(state: &State, key: &str) -> Result<Option<String>> {
     kv_get(state, key)
 }
 
+pub(crate) fn kv_delete(state: &State, key: &str) -> Result<()> {
+    let sql = kv_table(state)?;
+    run(
+        &sql,
+        "DELETE FROM _clax_instance WHERE key = ?",
+        vec![JsValue::from(key)],
+    )
+}
+
 pub(crate) fn kv_put(state: &State, key: &str, value: &str) -> Result<()> {
     let sql = kv_table(state)?;
     run(

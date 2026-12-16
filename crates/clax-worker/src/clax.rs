@@ -591,8 +591,33 @@ impl Host {
     }
 
     /// Takes `copy` in, building the server anew first when the copy is
-    /// the first or carries another token.
+    /// the first or carries another token. A first copy that is not taken
+    /// in leaves the object holding none, as before it came: its next
+    /// request asks for its copy again, and the instance sends it again.
     async fn take_copy(&self, copy: SiteCopy) -> Result<Response> {
+        let first = self.artifact.borrow().is_none();
+        let out = self.take_copy_in(copy).await;
+        let taken = out.as_ref().is_ok_and(|r| r.status_code() == 204);
+        if first && !taken && self.artifact.borrow().is_some() {
+            self.hold_none();
+        }
+        out
+    }
+
+    /// Forgets a first copy that was not taken in: no server, no artifact,
+    /// in memory or storage.
+    fn hold_none(&self) {
+        if let Ok(old) = self.inner.replace(Err(NO_COPY.into())) {
+            old.let_go_of_sockets();
+        }
+        *self.artifact.borrow_mut() = None;
+        if let Err(e) = crate::instance::kv_delete(&self.state, ARTIFACT_KEY) {
+            worker::console_warn!("a first copy not taken in left its artifact's key: {e}");
+        }
+    }
+
+    /// [`Host::take_copy`]'s work.
+    async fn take_copy_in(&self, copy: SiteCopy) -> Result<Response> {
         let held = self.artifact.borrow().clone();
         if held.as_deref().is_some_and(|a| a != copy.artifact) {
             return Response::error("another artifact's copy", 409);

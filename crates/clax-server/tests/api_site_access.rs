@@ -2512,6 +2512,8 @@ struct ObjectSites {
     erased: std::sync::Mutex<Vec<String>>,
     /// The clax's way to the instance.
     handing: std::sync::OnceLock<Arc<Handing>>,
+    /// How many sends from now fail, unsent.
+    failing: std::sync::atomic::AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -2525,6 +2527,14 @@ impl clax_http::site_host::SiteHost for ObjectSites {
         aid: &clax_core::ArtifactId,
         copy: clax_http::site_host::SiteCopy,
     ) -> clax_core::Result<()> {
+        use std::sync::atomic::Ordering;
+        if self
+            .failing
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(clax_core::CoreError::TaskFailed);
+        }
         let moved = self
             .instance
             .get()
@@ -3187,6 +3197,30 @@ async fn a_clax_with_no_copy_pulls_it_and_hears_whether_every_artifact_has_one()
         },
         "every artifact has its copy"
     );
+}
+
+/// A pull whose send failed leaves the artifact due: the instance's next
+/// flush sends its copy, though no event made it due.
+#[tokio::test]
+async fn a_pull_whose_send_failed_is_sent_again() {
+    use std::sync::atomic::Ordering;
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Pulled late").await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    let clax = sites.clax.get().unwrap();
+    assert!(clax.store.clax_holds(&id).unwrap(), "the creation's copy");
+    // A server that lost its copy asks again, and that send fails.
+    sites.failing.store(1, Ordering::SeqCst);
+    let sent = sites.sent.lock().unwrap().len();
+    assert!(clax_http::site_host::pull(state, &id).await.is_err());
+    assert_eq!(sites.sent.lock().unwrap().len(), sent, "nothing sent");
+    assert!(sync.behind(), "left due");
+    sync.flush(state).await;
+    assert_eq!(sites.sent.lock().unwrap().len(), sent + 1, "sent again");
+    assert!(!sync.behind());
 }
 
 /// A server that holds no copy of its artifact never takes a copy of

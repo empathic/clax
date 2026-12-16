@@ -357,9 +357,15 @@ impl Due {
 
 /// The copies being sent, one at a time per artifact ([`Sends::hold`]):
 /// a copy is read and sent while its artifact is held, so one read later
-/// never arrives at the artifact's server before one read earlier.
+/// never arrives at the artifact's server before one read earlier. It also
+/// keeps the artifacts whose copy is to be sent again though no event made
+/// them due ([`Sends::again`]: a pull whose send failed, a copy sent
+/// before its app data moved), which [`SiteSync`] takes as due.
 #[derive(Default)]
-pub struct Sends(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+pub struct Sends {
+    held: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    again: Mutex<BTreeSet<String>>,
+}
 
 /// Artifact `aid` held for one send ([`Sends::hold`]), let go when dropped.
 pub struct Held<'a> {
@@ -370,7 +376,16 @@ pub struct Held<'a> {
 
 impl Sends {
     fn lock_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_again(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.again.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Makes artifact `aid`'s copy due again ([`SiteSync::flush`] sends it).
+    pub fn again(&self, aid: &str) {
+        self.lock_again().insert(aid.to_string());
     }
 
     /// Holds artifact `aid` once no other send holds it.
@@ -403,6 +418,8 @@ impl Drop for Held<'_> {
 /// module docs). It hears the instance's events from when it is made.
 pub struct SiteSync {
     rx: Mutex<tokio::sync::broadcast::Receiver<clax_core::events::Stamped>>,
+    /// The state's sends, whose artifacts due again are taken as due.
+    sends: Arc<Sends>,
     /// What is due and not yet sent: what a failed send left.
     due: Mutex<Due>,
     /// Whether a pass over every artifact runs, as last read or written;
@@ -415,6 +432,7 @@ impl SiteSync {
     pub fn new(s: &crate::state::AppState) -> SiteSync {
         SiteSync {
             rx: Mutex::new(s.events.subscribe()),
+            sends: s.site_sends.clone(),
             due: Mutex::new(Due::default()),
             passing: Mutex::new(None),
         }
@@ -474,7 +492,7 @@ impl SiteSync {
 
     /// Whether a send failed and is still due: the host comes back soon.
     pub fn behind(&self) -> bool {
-        !self.lock_due().is_empty()
+        !self.lock_due().is_empty() || !self.sends.lock_again().is_empty()
     }
 
     /// What the events heard since the last flush made due, with what a
@@ -483,6 +501,8 @@ impl SiteSync {
     fn take(&self) -> Due {
         use tokio::sync::broadcast::error::TryRecvError;
         let mut due = std::mem::take(&mut *self.lock_due());
+        due.artifacts
+            .extend(std::mem::take(&mut *self.sends.lock_again()));
         let mut rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match rx.try_recv() {
@@ -623,7 +643,8 @@ pub struct Pulled {
 /// deleted (then `found` is false).
 ///
 /// # Errors
-/// The store's and the site host's: nothing was sent.
+/// The store's and the site host's: the copy is left due
+/// ([`Sends::again`]), so the instance's next flush sends it.
 pub async fn pull(s: &crate::state::AppState, aid: &ArtifactId) -> Result<Pulled> {
     let complete = s
         .store
@@ -636,7 +657,13 @@ pub async fn pull(s: &crate::state::AppState, aid: &ArtifactId) -> Result<Pulled
         .store
         .call(move |st| st.clax_admissions(Some(&[id])))
         .await?;
-    let found = send_rows(s, aid.as_str(), list, true).await?;
+    let found = match send_rows(s, aid.as_str(), list, true).await {
+        Ok(found) => found,
+        Err(e) => {
+            s.site_sends.again(aid.as_str());
+            return Err(e);
+        }
+    };
     Ok(Pulled { found, complete })
 }
 
