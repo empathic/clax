@@ -3633,6 +3633,35 @@ async fn a_pages_asset_writes_on_a_site_served_elsewhere_are_the_instances() {
     assert_eq!(res.status(), 404, "a request no clax hands over");
 }
 
+/// A page's read of its artifact on a site served elsewhere is handed to
+/// the instance, and its answer carries the site's headers once, as the
+/// instance's own site host gives them: the clax's site layer adds no
+/// second policy to the one the instance's set.
+#[tokio::test]
+async fn a_pages_artifact_read_on_a_site_served_elsewhere_is_the_instances_once() {
+    let (site, sites, clax, _sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let (aid, cookie) = owners_db_site(&site, &owner, &clax, "Ledger").await;
+    let (status, headers, body) =
+        answer_of(&site, &clax, &aid, "/_clax/api/artifact", &cookie).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["artifact"]["id"], aid);
+    assert_eq!(
+        sites
+            .handing
+            .get()
+            .unwrap()
+            .handed
+            .lock()
+            .unwrap()
+            .as_slice(),
+        ["GET /_clax/api/artifact"]
+    );
+    let csp = headers[1].clone().unwrap_or_default();
+    assert_eq!(csp.lines().count(), 1, "one policy: {csp}");
+}
+
 /// An agent's draft revision, which only the instance holds, is served on
 /// a site served elsewhere through the instance.
 #[tokio::test]

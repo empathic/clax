@@ -213,9 +213,10 @@ struct StartQuery {
 
 /// On a clax's own server (`AppState::instance_link`), a site request it
 /// cannot answer from its copy (`clax_http::clax_link::handed`: an asset
-/// uploaded or deleted, a draft's file) is handed to the instance with the
-/// caller the site's access check found, and the instance's answer is its
-/// answer. Every other request, and every request on any other server,
+/// uploaded or deleted, a draft's file, the page runtime's read of its
+/// artifact) is handed to the instance with the caller the site's access
+/// check found, and the instance's answer is its answer, its
+/// `Content-Security-Policy` the one the instance's site layer gave it. Every other request, and every request on any other server,
 /// goes on.
 async fn hand_to_instance(
     State(s): State<AppState>,
@@ -238,7 +239,12 @@ async fn hand_to_instance(
     };
     let aid = site.artifact.clone();
     match clax_rt::spawn(async move { link.hand(&aid, &caller, req).await }).await {
-        Ok(res) => res,
+        // The instance's site layer set its policy: this one adds none.
+        Ok(mut res) => {
+            res.extensions_mut()
+                .insert(clax_http::content_policy::ContentPolicySet);
+            res
+        }
         Err(_) => ApiError::from(CoreError::TaskFailed).into_response(),
     }
 }
