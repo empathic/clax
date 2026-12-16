@@ -8288,7 +8288,7 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   `"comment"`, `"threads"`, `"versions"`, `"publish"`, `"fork"` or
   `"send"`, for 6 s or until the viewer presses anywhere in Clax's own bar or panels or presses Escape there (a press in the page does not reach Clax: call `highlight` again to move the ring, or let it lapse), and resolves `false` when that control is not shown to them now
   (on a phone, versions, publish and fork are in a menu); `can(control)`
-  answers the same without drawing; `commentMode(on)` turns comment mode on or off, only from a click or key press in the page (while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it); `address()` resolves `{origin, url}`, the Clax that frames the page and the page's address there (`<origin>/a/<ID>`), or `null` in the Clax app: a page's site sends no referrer, so this is how a page learns them. Declare `{"shell": {}}`.
+  answers the same without drawing; `commentMode(on)` turns comment mode on or off, only from a click or key press in the page (while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it); `address()` resolves `{origin, url, hosted}`, the Clax that frames the page, the page's address there (`<origin>/a/<ID>`), and whether that Clax is a hosted one, or `null` in the Clax app: a page's site sends no referrer, so this is how a page learns them. Declare `{"shell": {}}`.
   Only the owner and editors get it: elsewhere `clax.shell.available` is
   `false`. Types: `shell/1.0/shell.d.ts`.
 - `notify`, `share`, `file`, `camera`, `location`: Clax's device
@@ -8926,11 +8926,13 @@ panel or a tab to reach a control.
   the Comment button does, and resolves whether comment mode is on
   afterwards: leaving keeps it on while the viewer's comment holds typed
   text. It needs the viewer's click or key press in the page, as `openComposer` does (see the viewer's gesture under "Runtime capabilities"); while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it.
-- `address()` resolves `{origin, url}`: `origin` is the origin of the Clax
-  shell that frames the page (`https://clax.dev`, `http://localhost:7480`),
-  and `url` the artifact's address there, `<origin>/a/<ID>`, which shows
-  its latest version (whatever version the frame shows) and is the address
-  to give an agent to watch. It resolves `null` where the shell is not on an
+- `address()` resolves `{origin, url, hosted}`: `origin` is the
+  origin of the Clax shell that frames the page (`https://clax.dev`,
+  `http://localhost:7480`), and `url` the artifact's address there,
+  `<origin>/a/<ID>`, which shows its latest version (whatever version the
+  frame shows) and is the address to give an agent to watch. `hosted` says
+  whether that Clax is a hosted one. It resolves
+  `null` where the shell is not on an
   `http` or `https` origin (the Clax app). The page cannot learn either
   itself: its site answers every request, redirects included, with
   `Referrer-Policy: no-referrer`, so its `document.referrer` is empty, and
