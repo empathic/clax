@@ -467,6 +467,14 @@ function requests(w) {
   const list = [];
   const add = (actor, method, path, run) => list.push({ key: `${actor} ${method} ${path}`, actor, run });
   const people = ["owner", "sam", "lee", "mia"];
+  // First in every replay, so each request after it sees the same agent
+  // working on the Ledger: a draft (in the instance's memory alone, gone
+  // at a restart), discarded at the end of its round below.
+  add("token", "PUT", `/api/sessions/<drafting>/drafts/${w.ids.Ledger}`, async () => {
+    const drafted = await w.app("token", "PUT", `/api/sessions/${w.draftSession}/drafts/${w.ids.Ledger}`, { files: { "index.html": { content: "<h1>Ledger, drafted</h1>", encoding: "utf8" } } });
+    const token = drafted.json?.draft?.token ?? "";
+    return { multi: swapped({ draft: drafted }, [[token, "<draft-token>"]]) };
+  });
   const readers = ["token", "owner", "sam", "lee", "mia", "agent", "lee-agent", "anonymous"];
   const names = Object.keys(w.ids);
 
@@ -541,16 +549,17 @@ function requests(w) {
     });
   }
   add("owner", "GET", "site(Ledger) a draft's file", async () => {
-    const drafted = await w.app("token", "PUT", `/api/sessions/${w.draftSession}/drafts/${ledger}`, { files: { "index.html": { content: "<h1>Ledger, drafted</h1>", encoding: "utf8" } } });
     const drafts = await w.app("owner", "GET", `/api/artifacts/${ledger}/drafts`);
     const d = drafts.json?.drafts?.[0] ?? {};
     const path = `/_clax/draft/${d.agent}/${d.token}/`;
-    const out = { draft: drafted, drafts };
+    const out = { drafts };
     for (const actor of ["owner", "sam"]) {
       out[`${actor}'s site cookie`] = await w.site(ledger, "GET", path, w.siteCookies[`${actor} Ledger`]);
     }
     out["the owner's site cookie and token"] = await w.site(ledger, "GET", path, w.siteCookies["owner Ledger"], undefined, { authorization: `Bearer ${w.actors.token.bearer}` });
     out.anonymous = await w.site(ledger, "GET", path, null);
+    // The draft goes: the next replay's first request makes it anew.
+    out.discard = await w.app("token", "DELETE", `/api/sessions/${w.draftSession}/drafts/${ledger}`);
     return { multi: swapped(out, [[d.token ?? "", "<draft-token>"], [d.agent ?? "", "<draft-agent>"]]) };
   });
 
@@ -586,7 +595,9 @@ function normText(s) {
     // The handshake's state, in the start page's message.
     .replace(/"state":"[A-Za-z0-9_-]{16,}"/g, '"state":"<v>"')
     // A visitor's ID, minted for a request that carries none.
-    .replace(/\bv_[0-9a-f]{16,}\b/g, "v_<id>");
+    .replace(/\bv_[0-9a-f]{16,}\b/g, "v_<id>")
+    // A working record's key, minted as the draft each replay makes starts it.
+    .replace(/"key":"[0-9A-HJKMNP-TV-Z]{26}"/g, '"key":"<key>"');
 }
 function normJson(v, key = "") {
   if (Array.isArray(v)) return v.map((x) => normJson(x));
@@ -596,6 +607,7 @@ function normJson(v, key = "") {
     return out;
   }
   if (TIME_KEY.test(key) && (typeof v === "number" || typeof v === "string")) return "<time>";
+  if (key === "key" && typeof v === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(v)) return "<key>";
   if (typeof v === "string") return normText(v);
   return v;
 }
@@ -616,6 +628,9 @@ function normRes(r) {
     else headers[h] = normText(String(v));
   }
   if (r.headers["mcp-session-id"] !== undefined) headers["mcp-session-id"] = "<present>";
+  // An entity tag over a body that holds a working record's minted key
+  // (normalised below) is compared as present or not.
+  if (headers.etag !== undefined && /"key":"[0-9A-HJKMNP-TV-Z]{26}"/.test(r.text)) headers.etag = "<present>";
   let body;
   const mcp = !r.json && /^data: /m.test(r.text) ? mcpBody(r) : null;
   if (r.json !== null && r.json !== undefined) body = normJson(r.json);
@@ -634,7 +649,8 @@ function normRes(r) {
   return { status: r.status, headers, body };
 }
 /** `answers` with each of `pairs`' first strings (an ID a round made)
- * replaced by its second, in their bodies. */
+ * replaced by its second, in their bodies; the entity tag of a body that
+ * held one is compared as present or not, since it hashes that ID. */
 function swapped(answers, pairs) {
   const out = {};
   for (const [k, r] of Object.entries(answers)) {
@@ -644,13 +660,14 @@ function swapped(answers, pairs) {
     }
     let text = r.text;
     for (const [from, to] of pairs) if (from) text = text.split(from).join(to);
+    const headers = text !== r.text && r.headers.etag !== undefined ? { ...r.headers, etag: "<present>" } : r.headers;
     let json = null;
     try {
       json = text ? JSON.parse(text) : null;
     } catch {
       // not JSON
     }
-    out[k] = { ...r, text, json };
+    out[k] = { ...r, headers, text, json };
   }
   return out;
 }
