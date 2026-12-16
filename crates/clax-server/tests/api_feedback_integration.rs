@@ -101,8 +101,10 @@ impl Setup {
         conn.busy_timeout(std::time::Duration::from_secs(10))
             .unwrap();
         conn.execute(
-            "INSERT INTO github_identities (github_id, viewer_id, login, name, avatar_url, created_at, signed_in_at)
-             SELECT 4242, id, ?2, ?3, NULL, '2026-10-29T10:00:00Z', '2026-10-29T10:00:00Z'
+            "INSERT INTO identities (id, account_id, connection, protocol, subject, handle,
+                 display_name, created_at, last_used_at)
+             SELECT '01JGITHUBIDENTITY000004242', id, 'github', 'github', '4242', ?2, ?3,
+                 '2026-10-29T10:00:00Z', '2026-10-29T10:00:00Z'
                FROM viewers WHERE public_id = ?1",
             rusqlite::params![public_id, login, name],
         )

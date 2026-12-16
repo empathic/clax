@@ -96,6 +96,14 @@ try {
   });
   check("no site domain, no record and no terminal is refused", () => refused(["--public", "fresh.example.com"], /Site domain/));
 
+  check("--bluesky turns Bluesky sign-in on", () => {
+    const r = deploy(["--zone", "example.com", "--site-domain", "example.run", "--bluesky"]);
+    assert.equal(r.status, 0, r.text);
+    assert.equal(r.config.vars.BLUESKY, "1");
+    const off = deploy(["--zone", "example.com", "--site-domain", "example.run"]);
+    assert.equal("BLUESKY" in off.config.vars, false, JSON.stringify(off.config.vars));
+  });
+
   check("the record's site domain is taken when none is given", () => {
     writeFileSync(join(home, "kept.example.com.json"), JSON.stringify({ public_origin: "https://kept.example.com", site_domain: "kept.run" }));
     const r = deploy(["--public", "kept.example.com"]);

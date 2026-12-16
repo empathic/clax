@@ -164,8 +164,8 @@ impl Store {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::github::GitHubUser;
     use crate::hosted::LinkAccess;
+    use crate::identities::GitHubUser;
     use crate::shares::{ShareAccess, ShareTo};
     use crate::test_util::{DAEMON, artifact, store};
     use clax_core::rights::RightType;
@@ -184,15 +184,13 @@ mod tests {
     fn world() -> (tempfile::TempDir, Store, String, String, String, String) {
         let (d, st) = store();
         st.hosted_setup(DAEMON, "Ada").unwrap();
-        let mia = st
-            .github_sign_in(DAEMON, &gh(7, "mia-k"), false)
+        let mia = crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "mia-k"), false)
             .unwrap()
             .0
             .who
             .viewer
             .public_id;
-        let sam = st
-            .github_sign_in(DAEMON, &gh(8, "sam-lee"), false)
+        let sam = crate::test_util::github_sign_in(&st, DAEMON, &gh(8, "sam-lee"), false)
             .unwrap()
             .0
             .who

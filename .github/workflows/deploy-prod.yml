@@ -176,6 +176,8 @@ jobs:
       OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
       OWNER_GITHUB: ${{ secrets.OWNER_GITHUB }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Bluesky sign-in (no secret): on with the variable BLUESKY = 1.
+      BLUESKY: ${{ vars.BLUESKY }}
     steps:
       # The merge commit, with the tested head (its second parent), whose
       # tree the deploy checks the Worker's against.
@@ -256,6 +258,7 @@ jobs:
           if [ -n "$OAUTH_CLIENT_ID" ]; then
             args+=(--github-client-id "$OAUTH_CLIENT_ID" --owner-github "$OWNER_GITHUB")
           fi
+          if [ "$BLUESKY" = "1" ]; then args+=(--bluesky); fi
           if [ -n "$RETIRED_CONTENT_ORIGIN" ]; then
             args+=(--retired-content-origin "$RETIRED_CONTENT_ORIGIN")
           fi

@@ -12,8 +12,8 @@
   // browser is signed in as, or how to get in; `/device[?code=]` approves
   // another machine's Clax signing in as this browser's person (a device
   // code it showed), naming the machine and the address it asked from, or
-  // denies it (signed out, it offers GitHub sign-in where the instance has
-  // it, returning to `/device?code=<code>`); when the sign-in names itself the Clax app (`client_kind`
+  // denies it (signed out, it offers sign-in by each of the instance's
+  // connections, returning to `/device?code=<code>`); when the sign-in names itself the Clax app (`client_kind`
   // `clax-app`), it says the app may also manage the sharing of their apps; when it asks only to
   // request a report queue (scope `queue.request`), it says that instead of
   // signing in or publishing as them, and that the queue itself is
@@ -27,11 +27,15 @@
   // browser goes to the gallery, or to `?next=` when it is a path on this
   // origin (`./next`): `/site-signin` sends a signed-out visitor of a
   // private site to `/signin?next=<its address>`, so a sign-in returns to
-  // the site. The GitHub button carries it through the OAuth flow, and
+  // the site. Each connection's sign-in carries it through its flow, and
   // `/signin?next=` in a browser already signed in (by a link opened in
   // another tab, say) goes on there at once. Signed out, `/signin`
   // also lists the public gallery ("Public on Clax"), each artifact opening
-  // through its link. The gallery's entry
+  // through its link. Signed out, `/signin` and `/device` offer one sign-in
+  // per connection the instance lists (`me.connections`, else GitHub where
+  // an older server says `github`), in its order: a link to `/auth/{id}`, or,
+  // for a connection that starts from a handle (Bluesky), a form whose
+  // handle or DID, optional, goes as `&hint=` (`./connections`). The gallery's entry
   // loads this as a chunk of its own on these paths; the header's mark is
   // written out, as importing the gallery's `Mark` here would move it out
   // of the gallery's entry into a chunk both load.
@@ -42,6 +46,7 @@
   import { refusal } from "../people/refusal";
   import { nextOfPage, loopbackReturn } from "./next";
   import { nav } from "../nav";
+  import { connectionsOf, labelList, signInHref } from "./connections";
 
   type Page = { kind: "setup" } | { kind: "join"; code: string } | { kind: "signin"; code: string } | { kind: "device" } | { kind: "status" };
   const page: Page = (() => {
@@ -64,7 +69,14 @@
   let err = $state<string | null>(null);
   const msg = refusal;
   const next = nextOfPage();
-  const github = next === null ? "/auth/github" : `/auth/github?next=${encodeURIComponent(next)}`;
+  const connections = $derived(connectionsOf(me));
+  // What is typed in each handle form, by connection ID.
+  let hints = $state<Record<string, string>>({});
+  /** Starts a sign-in with `c` from its handle form, returning to `to`. */
+  function startWith(e: Event, c: api.Connection, to: string | null) {
+    e.preventDefault();
+    nav.assign(signInHref(c, to, hints[c.id]));
+  }
 
   const TITLE = { setup: "Set up Clax", join: "Join Clax", signin: "Sign in", device: "Connect a Clax", status: "Sign in" } as const;
 
@@ -78,10 +90,10 @@
   const queueOnly = $derived(device ? !!device.scope?.includes("queue.request") : false);
   // Where the machine's Clax asked to be sent back to: its own loopback page.
   const back = $derived(device ? loopbackReturn(device.return_to) : null);
-  // GitHub sign-in from the device page returns to it with its code
+  // A sign-in from the device page returns to it with its code
   // (`/device?code=<code>`, a path `safeNext` and the server's `safe_next`
   // take), so a person new here signs in and comes back to approve.
-  const deviceGithub = $derived(`/auth/github?next=${encodeURIComponent(deviceCode.trim() ? `/device?code=${encodeURIComponent(deviceCode.trim())}` : "/device")}`);
+  const deviceNext = $derived(deviceCode.trim() ? `/device?code=${encodeURIComponent(deviceCode.trim())}` : "/device");
   async function lookUp(e?: Event) {
     e?.preventDefault();
     if (busy || !deviceCode.trim()) return;
@@ -113,6 +125,8 @@
   const signin = () => run(() => page.kind === "signin" ? api.acceptSignin(page.code, current !== null) : Promise.resolve());
   const linkName = $derived(link ? (link.name ?? "an unnamed person") : "");
   const currentName = $derived(current?.display_name ?? "an unnamed person");
+  /** What the current sign-in is, after its name: a guest or the owner. */
+  const currentRole = $derived(!current ? "" : current.guest ? " (a guest)" : current.owner ? ", the owner" : "");
   const legal = $derived(me?.legal ?? null);
   async function signOut() {
     busy = true;
@@ -143,7 +157,8 @@
       try { link = await api.peekSignin(page.code); } catch { link = false; }
     }
     await tick();
-    document.querySelector<HTMLElement>(".signin input, .signin button.primary")?.focus();
+    // A connection's handle field is one way among others: never focused first.
+    document.querySelector<HTMLElement>(".signin input:not([name=hint]), .signin button.primary:not(.via)")?.focus();
   });
 </script>
 
@@ -170,7 +185,7 @@
       {:else}
         <p>You have been invited as <strong>{invite.name ?? "a new person"}</strong>. Joining signs this browser in; you can sign in other devices from People.</p>
         {#if current}
-          <p class="now" data-testid="signed-in-now">You are signed in here as <strong>{currentName}</strong>{current.guest ? " (a guest)" : current.owner ? ", the owner" : ""}. Joining signs you out of {currentName}.</p>
+          <p class="now" data-testid="signed-in-now">You are signed in here as <strong>{currentName}</strong>{currentRole}. Joining signs you out of {currentName}.</p>
         {/if}
         <button class="primary" type="button" onclick={join} disabled={busy}>Join as {invite.name ?? "a new person"}</button>
         {@render agree("joining")}
@@ -187,7 +202,7 @@
       {:else}
         <p>This link signs this browser in as <strong>{linkName}</strong>{link.owner ? ", the owner" : ""}, once. Everything you do here afterwards is done as {linkName}. Use it only if you made it yourself.</p>
         {#if current}
-          <p class="now" data-testid="signed-in-now">You are signed in here as <strong>{currentName}</strong>{current.guest ? " (a guest)" : current.owner ? ", the owner" : ""}. Signing in as {linkName} signs you out of {currentName}.</p>
+          <p class="now" data-testid="signed-in-now">You are signed in here as <strong>{currentName}</strong>{currentRole}. Signing in as {linkName} signs you out of {currentName}.</p>
         {/if}
         <button class="primary" type="button" onclick={signin} disabled={busy}>Sign in as {linkName}</button>
         {@render agree("signing in")}
@@ -196,9 +211,9 @@
       {#if me === null}
         <p class="muted">Reading your sign-in…</p>
       {:else if !me.person || me.person.guest}
-        {#if me.github}
+        {#if connections.length}
           <p>Another Clax asks to publish here as you. Sign in first, and this page comes back to approve it.</p>
-          {@render githubButton(deviceGithub)}
+          {@render signInWith(deviceNext)}
           {@render agree("signing in")}
           <p class="hint">Or open a sign-in link from a device that is signed in, then come back to this page.</p>
         {:else}
@@ -239,9 +254,9 @@
       <p>You are a guest named <strong>{me.person.display_name}</strong>. Guests see only the pages shared with them by link, and may comment on those that allow it.</p>
       <div class="acts"><button type="button" onclick={signOut} disabled={busy}>Sign out</button></div>
     {:else}
-      {#if me?.github}
-        <p>Sign in with your GitHub account. New here? Signing in makes your own space: publish your pages, connect your agents, and see what others share with you.</p>
-        {@render githubButton(github)}
+      {#if connections.length}
+        <p>Sign in with your {labelList(connections)} account. New here? Signing in makes your own space: publish your pages, connect your agents, and see what others share with you.</p>
+        {@render signInWith(next)}
         {@render agree("signing in")}
         <p class="hint">Or ask someone here for an invite, or, on a device that is signed in, make a sign-in link on People.</p>
       {:else}
@@ -251,8 +266,22 @@
     {/if}
     {#if err}<p class="err" role="alert">{err}</p>{/if}
   </section>
-  {#snippet githubButton(href: string)}
-    <a class="gh primary" href={href} data-testid="github-signin"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Sign in with GitHub</a>
+  {#snippet signInWith(to: string | null)}
+    {#each connections as c (c.id)}
+      {#if c.needs_handle}
+        <form aria-label="Sign in with {c.label}" data-testid="{c.id}-signin-form" onsubmit={e => startWith(e, c, to)}>
+          <label class="field">{c.label} handle{c.protocol === "atproto" ? " or DID" : ""} (optional)
+            <input name="hint" type="text" aria-describedby={c.id === "bluesky" ? `signin-hint-${c.id}` : undefined} autocomplete="username" autocapitalize="off" spellcheck="false" placeholder={c.id === "bluesky" ? "you.bsky.social" : ""}
+              value={hints[c.id] ?? ""} oninput={e => { hints[c.id] = e.currentTarget.value; }} /></label>
+          <button class="primary via" type="submit" data-testid="{c.id}-signin">Continue with {c.label}</button>
+          {#if c.id === "bluesky"}<p class="hint" id="signin-hint-{c.id}">Left empty, you choose your account at bsky.social.</p>{/if}
+        </form>
+      {:else if c.protocol === "github"}
+        <a class="gh primary" href={signInHref(c, to)} data-testid="{c.id}-signin"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Sign in with {c.label}</a>
+      {:else}
+        <a class="conn primary" href={signInHref(c, to)} data-testid="{c.id}-signin">Sign in with {c.label}</a>
+      {/if}
+    {/each}
   {/snippet}
   {#snippet agree(doing: string)}
     {#if legal}<p class="hint legal" data-testid="legal-notice">By {doing}, you agree to the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a> and the <a href={legal.privacy_url} target="_blank" rel="noopener">Privacy Policy</a>.</p>{/if}
@@ -284,9 +313,10 @@
     .signin .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
     .signin a { color: var(--fg); }
     .signin .err { color: var(--danger); font-size: 13.5px; }
-    .signin a.gh { align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: var(--radius-sm); background: var(--fg); color: var(--bg); font-weight: 600; font-size: 15px; text-decoration: none; min-height: 44px; box-sizing: border-box; }
-    .signin a.gh:hover { opacity: .9; }
-    .signin a.gh:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+    .signin a.gh, .signin a.conn { align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: var(--radius-sm); background: var(--fg); color: var(--bg); font-weight: 600; font-size: 15px; text-decoration: none; min-height: 44px; box-sizing: border-box; }
+    .signin a.conn { background: var(--card); color: var(--fg); border: 1px solid var(--border); }
+    .signin a.gh:hover, .signin a.conn:hover { opacity: .9; }
+    .signin a.gh:focus-visible, .signin a.conn:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
     .signin .pub { margin-top: 16px; }
     .signin .pub h2 { font-size: 17px; }
     .signin .pub ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }

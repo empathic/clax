@@ -1756,6 +1756,43 @@ the threads changed since the link's cursor (`since`, below), and every
   `invalid_query`) lists only the threads made,
   commented on or resolved at or after `since`.
 
+**Ways to sign in** (a hosted daemon; the Worker serves the same
+routes). `GET /api/hosted/me` → `{origin, setup_open, connections, github,
+signed_in, person, legal}`: `connections` lists the connections offered,
+in the order to offer them, as `[{id, protocol, label, needs_handle}]`
+(`protocol` `github` or `atproto`; `needs_handle` when the sign-in starts
+from a handle, as Bluesky's does); an empty list offers none. `github`
+(whether GitHub's is among them) is kept for clients older than
+`connections`. Sign-up is free through every connection: a new
+identity's first sign-in makes a member's account for it.
+
+- `GET /auth/<id>[?next=<path>][&hint=<handle or DID>]` starts connection
+  `<id>`'s sign-in and redirects (303) to its provider, returning at the
+  end to `next` (a path on the public origin, as `/site-signin`'s; else
+  the gallery). `hint`, read only by a connection that `needs_handle`, is
+  trimmed, a leading `@` dropped, and lowercased unless it is a DID; empty,
+  the sign-in starts at the provider's own page (Bluesky's at
+  `bsky.social`). 404 (JSON) for a connection the daemon does not offer.
+  Such a start resolves the handle, so it draws on the client's sign-in
+  budget.
+- `GET /auth/<id>/callback` is where the provider returns the browser; it
+  signs it in and redirects (303) to `next`, ending the session it held
+  before. With Bluesky offered on an `https` origin, `GET
+  /oauth/client-metadata.json` serves its AT Protocol client metadata (404
+  otherwise).
+- Both are browser navigations, so a failure is an HTML page, not JSON,
+  naming the connection, with a link to sign in again with it and one to
+  the other ways (`/signin`), each returning to `next`: 400 for a hint
+  that names no account (or is none), or a callback that is not the
+  flow's (expired, from another browser, or no code); 403 when the
+  provider did not sign the person in, or when the store refuses the
+  identity: blocked (its person revoked; code `github_blocked` for GitHub,
+  `identity_blocked` for another connection), or the owner's designated
+  login while the owner holds another identity on that connection
+  (`github_not_owner`, `identity_not_owner`); 429 when the client's
+  sign-in or sign-up budget is spent; 502 when the provider could not be
+  reached or could not confirm who signed in.
+
 **Apps from the Clax app** (spec 2026-10-21-app-push-pull; the app's side
 is "Sharing apps", **Linked apps**). The Clax app is a client of the
 public Clax like a daemon, through its embedded core, and publishes an
@@ -10377,7 +10414,7 @@ the body below.
 | `remote_request.close` | `request_id, origin, status (connected\|dismissed\|expired), remote_id?` | a connection request settled without the owner: connected, its Connect's sign-in denied or expired, or its day past (`system:daemon`) |
 | `tool.call` | `call_id, tool, harness_tool?, args_sha256, started_at, ended_at, outcome (ok\|error), harness_call_id?, produced[seq]` | each Clax tool call's report (below) |
 | `tool.call_id` | `call_id (or null), harness_call_id, harness_tool, args_sha256` | Claude Code's PostToolUse report (below) |
-| `session.start` | `harness, harness_session_id, cwd, transcript_path, pid` (+ `git`) | a session's registration |
+| `session.start` | `harness, harness_session_id, cwd, transcript_path, pid` (+ `git`); a hosted browser's sign-in through a connection adds `connection` and GitHub's `github_login` or another connection's `handle` | a session's registration, or a browser's sign-in |
 | `session.join` | the same | a hook join or re-registration that changes one of them |
 | `session.end` | `reason (explicit\|ttl)` | an end (the reaper as `system:ttl`) |
 | `confirmation.answer` | `confirmation_id, decision` (the decision's kind), `answer (approve\|decline)` | the owner's browser answering a browser confirmation |
@@ -12457,8 +12494,8 @@ was made; and a run's end, sent until it is acknowledged.
   origin>/_clax/session?code=<code>&next=<path>"}`. `/site-signin` (400
   without a state) signs the browser in when it must (a hosted Clax sends a
   signed-out one to `/signin?next=<this /site-signin address>`; the
-  sign-in pages, and `/auth/github?next=`, which keeps it through GitHub's
-  flow, return to a `next` that is a path on the public origin, ASCII,
+  sign-in pages, and `/auth/<connection>?next=` (`/auth/github?next=`),
+  which keeps it through the connection's flow, return to a `next` that is a path on the public origin, ASCII,
   starting with one `/` and holding no backslash or control character,
   and else to the gallery, and `/signin?next=` in a browser already signed
   in goes on there), sends one without

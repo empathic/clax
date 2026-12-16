@@ -10,7 +10,7 @@
   // /api/viewers/me`'s `queues.may_make`), a line says who does instead.
   // A queue's admin edits it
   // in place, deletes it after confirming, and opens Manage for its members
-  // and service grants (`QueueAdmin`). A refused change says why until the
+  // and service grants (`QueueAdmin`, loaded when it opens). A refused change says why until the
   // next one. The list is fetched again after each change and when the
   // stream comes back. A queue's name opens its reports (`/queues/<qid>`,
   // `QueueView`), and a report its own view (`/queues/<qid>/<tid>`,
@@ -24,7 +24,6 @@
   import type { EventStream } from "../stream";
   import * as api from "./api";
   import { type Counts, countReports, countsText, queueHref, queuesRoute, refusal } from "./model";
-  import QueueAdmin from "./QueueAdmin.svelte";
   import QueueForm from "./QueueForm.svelte";
   import QueueView from "./QueueView.svelte";
   import ReportView from "./ReportView.svelte";
@@ -180,7 +179,7 @@
             {:else}
               <p class="meta">No origins yet: no page can file reports into it.</p>
             {/if}
-            {#if managing[q.id] && q.role === "admin"}<QueueAdmin queue={q} />{/if}
+            {#if managing[q.id] && q.role === "admin"}{#await import("./QueueAdmin.svelte") then { default: QueueAdmin }}<QueueAdmin queue={q} />{/await}{/if}
           {/if}
         </li>
       {/each}

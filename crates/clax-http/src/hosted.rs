@@ -123,10 +123,13 @@ pub struct Hosted {
     /// The retired content origin's authority as a `Host` header names it
     /// ([`Hosted::with_retired_content_origin`]).
     retired_content: Option<String>,
-    /// GitHub sign-in ([`crate::github`], [`Hosted::with_github`]).
-    pub github: Option<crate::github::GitHub>,
-    /// Each GitHub member's caps.
-    pub member_caps: clax_store::github::MemberCaps,
+    /// The connections people sign in with, in the order sign-in offers
+    /// them ([`crate::connections`], [`Hosted::with_connection`]).
+    pub connections: crate::connections::Connections,
+    /// The identity designated as the owner's ([`Hosted::with_owner`]).
+    pub owner: Option<clax_store::identities::OwnerDesignation>,
+    /// Each member's caps ([`Hosted::with_member_caps`]).
+    pub member_caps: clax_store::identities::MemberCaps,
     /// Whether pages may be listed in the public gallery
     /// ([`Hosted::with_public_gallery`]); off, nothing is listed and no
     /// one may list a page.
@@ -155,7 +158,8 @@ impl std::fmt::Debug for Hosted {
             .field("retired_content", &self.retired_content)
             .field("setup_open", &self.setup_secret.is_some())
             .field("behind_cloudflare", &self.behind_cloudflare)
-            .field("github", &self.github)
+            .field("connections", &self.connections)
+            .field("owner", &self.owner)
             .field("legal", &self.legal)
             .field("sites", &self.sites)
             .field("reel", &self.reel)
@@ -213,7 +217,8 @@ pub enum Attempt {
     /// A read git token minted for a page's link (a guest, or no
     /// session): a token at the repository host each.
     GitToken,
-    /// A GitHub sign-in that makes a new person ([`crate::github`]).
+    /// A connection's sign-in that makes a new account
+    /// ([`crate::connections`]).
     SignUp,
     /// A world visitor's write through a site's `/_clax/api/` (a document,
     /// a batch, a lease, an asset), counted per client address.
@@ -408,7 +413,8 @@ impl Hosted {
             behind_cloudflare: false,
             limits: Limits::new(std::sync::Arc::new(clax_core::working::SystemClock)),
             retired_content: None,
-            github: None,
+            connections: Default::default(),
+            owner: None,
             member_caps: Default::default(),
             public_gallery: false,
             legal: None,
@@ -444,13 +450,30 @@ impl Hosted {
             .is_some_and(|h| h.eq_ignore_ascii_case(host))
     }
 
-    /// This hosted mode signing people in with GitHub too, `github`
-    /// ([`crate::github`]), each GitHub member keeping at most
-    /// `max_artifacts` artifacts.
-    pub fn with_github(self, github: Option<crate::github::GitHub>, max_artifacts: u64) -> Hosted {
+    /// This hosted mode signing people in with `connection` too
+    /// ([`crate::connections`]): offered after those it has, or in place
+    /// of the one with its ID.
+    pub fn with_connection(
+        self,
+        connection: std::sync::Arc<dyn crate::connections::Connection>,
+    ) -> Hosted {
         Hosted {
-            github,
-            member_caps: clax_store::github::MemberCaps { max_artifacts },
+            connections: self.connections.with(connection),
+            ..self
+        }
+    }
+
+    /// This hosted mode designating `owner` as the owner's identity (`None`:
+    /// none; the owner is whoever setup makes).
+    pub fn with_owner(self, owner: Option<clax_store::identities::OwnerDesignation>) -> Hosted {
+        Hosted { owner, ..self }
+    }
+
+    /// This hosted mode keeping each member (who signed up through a
+    /// connection) to at most `max_artifacts` artifacts.
+    pub fn with_member_caps(self, max_artifacts: u64) -> Hosted {
+        Hosted {
+            member_caps: clax_store::identities::MemberCaps { max_artifacts },
             ..self
         }
     }
@@ -532,19 +555,37 @@ impl Hosted {
     ) -> Option<Hosted> {
         let github_secret = |var: &str| secret(var).unwrap_or_default();
         let secret = secret(&c.setup_secret_env);
+        let owner = c
+            .github
+            .as_ref()
+            .and_then(|g| g.owner_login.as_deref())
+            .map(clax_store::identities::OwnerDesignation::github);
         let github = c.github.as_ref().and_then(|g| {
             let secret = github_secret(&g.client_secret_env);
-            crate::github::GitHub::new(
+            crate::connections::github::GitHub::new(
                 &g.client_id,
                 &secret,
-                g.owner_login.as_deref(),
                 g.oauth_base.as_deref(),
                 g.api_base.as_deref(),
             )
         });
         Hosted::new(&c.public_origin, secret.as_deref()).map(|h| {
+            let h = match github {
+                Some(gh) => h.with_connection(std::sync::Arc::new(gh)),
+                None => h,
+            };
+            // The Worker registers Bluesky itself, over its own transport.
+            #[cfg(not(target_arch = "wasm32"))]
+            let h = if c.bluesky {
+                h.with_connection(std::sync::Arc::new(
+                    crate::connections::bluesky::Bluesky::native(),
+                ))
+            } else {
+                h
+            };
             h.behind_cloudflare(c.behind_cloudflare)
-                .with_github(github, c.member_max_artifacts)
+                .with_owner(owner)
+                .with_member_caps(c.member_max_artifacts)
                 .with_public_gallery(c.public_gallery)
                 .with_legal(c.legal.clone())
                 .with_sites(
@@ -1736,8 +1777,6 @@ pub const OWN_PAGES: &[&str] = &[
     "/signin/",
     "/join/",
     "/device",
-    "/auth/github",
-    crate::github::CALLBACK_PATH,
     "/site-signin",
     // The landing page: the quickstart this build carries, for anyone.
     LANDING,
@@ -1748,6 +1787,9 @@ pub const OWN_PAGES: &[&str] = &[
     "/.well-known/assetlinks.json",
     // What this Clax is (`GET /.well-known/clax`), for any caller.
     "/.well-known/clax",
+    // The Bluesky connection's client ID document, which authorization
+    // servers fetch with no session.
+    crate::atproto::CLIENT_METADATA_PATH,
 ];
 
 /// The landing page's directory: the quickstart release the build carries
@@ -1760,7 +1802,9 @@ pub const LANDING: &str = "/start/";
 pub const LEGAL_PAGES: &[&str] = &["/terms", "/privacy"];
 
 /// Whether `path` is one of hosted mode's own routes ([`OWN_API`],
-/// [`OWN_PAGES`], and [`LEGAL_PAGES`] when `serves_legal`), which [`gate`]
+/// [`OWN_PAGES`], the connections' routes
+/// ([`crate::connections::auth_route`]), and [`LEGAL_PAGES`] when
+/// `serves_legal`), which [`gate`]
 /// hands on past a person's rights and a guest's needs: each handler checks
 /// its own caller.
 pub fn own_route(path: &str, serves_legal: bool) -> bool {
@@ -1772,6 +1816,7 @@ pub fn own_route(path: &str, serves_legal: bool) -> bool {
                 path == *p
             }
         })
+        || crate::connections::auth_route(path)
         || (serves_legal && LEGAL_PAGES.contains(&path))
 }
 
@@ -2128,6 +2173,23 @@ mod tests {
     }
 
     #[test]
+    fn github_then_bluesky_are_offered_as_configured() {
+        let text = "[hosted]\npublic_origin = \"https://clax.example\"\ngithub_client_id = \"Iv1\"\n[hosted.bluesky]\nenabled = true\n";
+        let c = clax_core::config::HomeConfig::from_text(
+            "/h/config.toml".into(),
+            text,
+            std::iter::empty(),
+        )
+        .unwrap();
+        let h =
+            Hosted::from_config_with(&c.hosted().unwrap().unwrap(), &|_| Some("a-secret".into()))
+                .unwrap();
+        let ids: Vec<_> = h.connections.views().into_iter().map(|v| v.id).collect();
+        assert_eq!(ids, ["github", "bluesky"]);
+        assert!(h.connections.views()[1].needs_handle);
+    }
+
+    #[test]
     fn a_public_host_from_loopback_is_noted_once_and_only_off_cloudflare() {
         let peer = |p: &str| {
             let mut e = axum::http::Extensions::new();
@@ -2165,10 +2227,17 @@ mod tests {
             "/device",
             "/auth/github",
             "/auth/github/callback",
+            "/auth/bluesky",
+            "/auth/acme-okta/callback",
         ] {
             assert!(own_route(p, false), "{p}");
         }
         for p in [
+            "/auth/",
+            "/auth/GitHub",
+            "/auth/github/x",
+            "/auth/github/callback/x",
+            "/auth/-x",
             "/setupx",
             "/signinx",
             "/join",

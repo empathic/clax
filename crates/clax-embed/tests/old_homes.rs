@@ -35,14 +35,25 @@ fn load_dump(path: &Path, sql: &str) -> Connection {
     db
 }
 
-/// The home at `<dir>/home` holding the fixture's database, and a copy of
-/// that database at `<dir>/before.db` that nothing opens but the checks.
+/// A GitHub identity of the fixture's owner row, which a local home never
+/// writes: there for the identities migration (74) to copy.
+const GITHUB_IDENTITY: &str = "INSERT INTO github_identities VALUES (7,
+    '01M5CEQFQTAJ7P5TCRDVFTQA2J', 'Sam-Lee', 'Sam', 'https://a/7', '2026-11-01',
+    '2026-11-05', NULL)";
+
+/// The home at `<dir>/home` holding the fixture's database (with
+/// [`GITHUB_IDENTITY`]), and a copy of that database at `<dir>/before.db`
+/// that nothing opens but the checks.
 fn fixture_home(dir: &Path, sql: &str) -> (clax_core::Home, PathBuf) {
     let home = clax_core::Home::at(dir.join("home"));
     home.ensure_dirs().unwrap();
-    load_dump(&home.db_path(), sql);
+    load_dump(&home.db_path(), sql)
+        .execute(GITHUB_IDENTITY, [])
+        .unwrap();
     let before = dir.join("before.db");
-    load_dump(&before, sql);
+    load_dump(&before, sql)
+        .execute(GITHUB_IDENTITY, [])
+        .unwrap();
     (home, before)
 }
 
@@ -258,6 +269,30 @@ fn assert_rows_kept(
                 continue;
             }
         }
+        // Migration 74 copies `github_identities` into `identities` (the
+        // login as the handle), and drops it.
+        let dropped = count(
+            &db,
+            "SELECT count(*) FROM main.sqlite_master WHERE name = 'github_identities'",
+        ) == 0;
+        if dropped && t == "github_identities" {
+            let lost = count(
+                &db,
+                "SELECT count(*) FROM (SELECT CAST(github_id AS TEXT), viewer_id, login, name,
+                        avatar_url, created_at, signed_in_at, blocked_at FROM before.github_identities
+                 EXCEPT SELECT subject, account_id, handle, display_name, avatar_url, created_at,
+                        last_used_at, blocked_at FROM main.identities WHERE connection = 'github')",
+            );
+            assert_eq!(
+                lost, 0,
+                "{t}: {lost} rows of the old home are not in identities"
+            );
+            counts.push((
+                t.clone(),
+                count(&old, "SELECT count(*) FROM github_identities"),
+            ));
+            continue;
+        }
         let cols = cols
             .iter()
             .map(|c| format!("\"{c}\""))
@@ -372,6 +407,7 @@ async fn the_installed_flutter_app_home_backs_up_and_is_adopted() {
         "docs",
         "db_read_grants",
         "sessions",
+        "github_identities",
     ] {
         let n = counts.iter().find(|(name, _)| name == t).map(|(_, n)| *n);
         assert!(

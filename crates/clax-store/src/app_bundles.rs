@@ -172,6 +172,13 @@ fn check_bundle(
     Ok(None)
 }
 
+/// The GitHub login of viewer row `v`'s most recently used unblocked
+/// GitHub identity: an SQL expression.
+const GITHUB_LOGIN: &str = "(SELECT i.handle
+       FROM identities i
+      WHERE i.account_id = v.id AND i.connection = 'github' AND i.blocked_at IS NULL
+      ORDER BY i.last_used_at DESC LIMIT 1)";
+
 impl Store {
     /// Stores `bytes` as the bundle version `version` of `aid` carries,
     /// published by `person` (a public ID; `None` for the owner), with
@@ -426,20 +433,20 @@ impl Store {
             let row: Option<(Option<String>, Option<String>, Option<String>)> = match person {
                 Some(pid) => c
                     .query_row(
-                        "SELECT v.display_name, gi.login, v.public_id FROM viewers v
-                           LEFT JOIN github_identities gi
-                             ON gi.viewer_id = v.id AND gi.blocked_at IS NULL
-                          WHERE v.public_id = ?1",
+                        &format!(
+                            "SELECT v.display_name, {GITHUB_LOGIN}, v.public_id FROM viewers v
+                          WHERE v.public_id = ?1"
+                        ),
                         params![pid],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?,
                 None => c
                     .query_row(
-                        "SELECT v.display_name, gi.login, v.public_id FROM viewers v
-                           LEFT JOIN github_identities gi
-                             ON gi.viewer_id = v.id AND gi.blocked_at IS NULL
-                          WHERE v.owner = 1",
+                        &format!(
+                            "SELECT v.display_name, {GITHUB_LOGIN}, v.public_id FROM viewers v
+                          WHERE v.owner = 1"
+                        ),
                         [],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
