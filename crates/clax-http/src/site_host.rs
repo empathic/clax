@@ -21,6 +21,10 @@
 //!   [`SiteSync::pass`], a bounded batch at a time from the host's alarm,
 //!   resumed after the last artifact sent ([`clax_store::Store::clax_sync_state`]);
 //!   the store records when a pass first sent every artifact.
+//! - [`pull`], when an artifact's own server that holds no copy asks for
+//!   one: its copy is sent as [`SiteSync`] sends any, and the answer
+//!   ([`Pulled`]) says whether the instance holds the artifact and whether
+//!   a pass has sent every artifact its copy.
 //! - [`hand_off`], at each site code minted
 //!   (`clax_server::routes::site_signin`): the artifact's app data is
 //!   moved to its own store first (`AppDataHost`), the admission is
@@ -481,6 +485,40 @@ impl SiteSync {
     }
 }
 
+/// What the instance answers a clax's server that holds no copy and asks
+/// for one ([`pull`]): whether the artifact exists, its copy then sent to
+/// that server by the ordinary path, and whether a pass has sent every
+/// artifact its copy (so a server with none may take its artifact for one
+/// that does not exist without asking).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pulled {
+    pub found: bool,
+    pub complete: bool,
+}
+
+/// Artifact `aid`'s own server asks for its copy: sends it, with its
+/// admitted holders' rows, as [`SiteSync`] sends any copy (one at a time
+/// per artifact, [`Sends`], so a pull read before a later change never
+/// arrives after it), unless the instance holds no row of it.
+///
+/// # Errors
+/// The store's and the site host's: nothing was sent.
+pub async fn pull(s: &crate::state::AppState, aid: &ArtifactId) -> Result<Pulled> {
+    let complete = s
+        .store
+        .call(|st| st.clax_sync_state())
+        .await?
+        .complete_at
+        .is_some();
+    let id = aid.as_str().to_string();
+    let list = s
+        .store
+        .call(move |st| st.clax_admissions(Some(&[id])))
+        .await?;
+    let found = send_rows(s, aid.as_str(), list, true).await?;
+    Ok(Pulled { found, complete })
+}
+
 /// Sends `due` (see [`SiteSync::flush`]); what is left due.
 async fn send_due(s: &crate::state::AppState, due: Due) -> Due {
     let mut left = Due::default();
@@ -583,18 +621,19 @@ async fn send_due(s: &crate::state::AppState, due: Due) -> Due {
 /// there too). An artifact the instance does not hold is sent nothing:
 /// one it held and purged, with admissions left, is erased there.
 async fn resend(s: &crate::state::AppState, aid: &str, list: Vec<Admission>) -> Result<()> {
-    send_rows(s, aid, list, true).await
+    send_rows(s, aid, list, true).await.map(drop)
 }
 
 /// [`resend`], with the artifact's own rows only when `whole`: without
 /// them, the holders' rows alone are sent (their reading changed, the
-/// artifact did not).
+/// artifact did not). Whether the instance holds the artifact (and so
+/// sent something).
 async fn send_rows(
     s: &crate::state::AppState,
     aid: &str,
     list: Vec<Admission>,
     whole: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let id = ArtifactId::parse(aid).map_err(|_| CoreError::NotFound)?;
     let _one = s.site_sends.hold(aid).await;
     let lookup = id.clone();
@@ -633,11 +672,12 @@ async fn send_rows(
         Err(CoreError::NotFound) if admitted => {
             s.site_host.erase(&id).await?;
             let forget = aid.to_string();
-            return s.store.call(move |st| st.clax_forget(&forget)).await;
+            s.store.call(move |st| st.clax_forget(&forget)).await?;
+            return Ok(false);
         }
         // Never made (a request naming an ID no artifact has), or gone
         // with nothing admitted: no object to make or erase.
-        Err(CoreError::NotFound) => return Ok(()),
+        Err(CoreError::NotFound) => return Ok(false),
         Err(e) => return Err(e),
     };
     let copy = SiteCopy {
@@ -657,7 +697,7 @@ async fn send_rows(
             })
             .await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Takes `copy` in on an artifact's own server `s` (see the module docs):

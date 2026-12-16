@@ -12,10 +12,35 @@
 //!
 //! # Before a copy
 //!
-//! An object that never took a copy (or whose storage was erased) builds
-//! no server, opens no database and writes nothing to its storage: it
-//! answers every outside request at once, without calling the instance
-//! ([`no_copy`]): `GET /_clax/healthz` 200, and anything else 404.
+//! An object that never took a copy builds no server over its storage and
+//! writes nothing there. At its first outside request (its site's health
+//! aside, which says nothing of the artifact) it asks the instance once
+//! for its copy ([`Host::pull_copy`], `POST /_internal/clax/pull`, below);
+//! every request that comes meanwhile awaits that one call. The instance
+//! sends the copy by the ordinary path, one at a time per artifact as every
+//! copy is (`clax_http::site_host::pull`), so a pull never arrives after a
+//! newer copy, and answers whether it held the artifact and whether a pass
+//! has sent every artifact its copy; the object then serves the request
+//! from its copy. When the instance holds no such artifact the object
+//! keeps that refusal in memory alone, for its life, and answers that
+//! request and every later one as the instance answered for an artifact it
+//! does not hold (a sign-in redirect for a navigation, 401
+//! `site_session_required` for anything else, its handshake's start and its
+//! health), with the server over an empty database in memory
+//! (`Instance::build_absent`, made at its first use), never its storage.
+//! It answers so without asking at all once it knows every artifact has
+//! its copy: from an answer of the instance's, or from the Worker, which
+//! says so on each request (`x-clax-sync-complete`, `crate::SyncComplete`)
+//! and hears it from the object's answers. An object whose artifact was
+//! deleted while it held its copy (its storage erased) answers the same.
+//!
+//! So an anonymous caller naming site hosts of artifacts that do not exist
+//! causes, before every artifact has its copy, one call to the instance per
+//! such host per object life (the object's eviction forgets the refusal),
+//! and one per Worker isolate, which asks where the copies stand; after,
+//! none from any object, and at most one per Worker isolate that has not
+//! learned it yet (its first such call, or, for one that asked before, the
+//! first object's pull it routes after).
 //!
 //! # Calls
 //!
@@ -66,9 +91,12 @@
 //!   (`clax_server::routes::site::serve_handed`) and sends the clax its
 //!   copy again before it answers, so the page's next request sees what
 //!   it changed.
+//! - `POST /_internal/clax/pull` `{artifact}`: from an object that holds
+//!   no copy (Before a copy, above): the instance sends the copy, then
+//!   answers `{found, complete}` (`clax_http::site_host::Pulled`).
 //!
-//! These handed requests are the only site requests that reach the
-//! instance as requests; a document write tells it once, after the
+//! These handed requests and the pulls are the only site requests that
+//! reach the instance as requests; a document write tells it once, after the
 //! request, and page views reach it in batches from the alarm, never per
 //! view. What a call to the instance fails to deliver waits in the
 //! object's storage (`outbox`, `clax_http::clax_link::ClaxOutbox`) and is
@@ -79,7 +107,9 @@
 //! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
 //! on its site host answers what the object keeps, read without a write
 //! or a server: `{tables, built, holds}`, its storage's tables, whether
-//! it built its server, and whether any value in them holds `needle`.
+//! it built its server, and whether any value in them holds `needle`; and
+//! `POST /_worker/clax-forget` there makes the object forget its copy, its
+//! storage deleted, as an object made before any copy was sent holds none.
 //!
 //! In its artifact role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep and no
@@ -114,20 +144,82 @@ pub(crate) const OWN_TOKEN_KEY: &str = "own_token";
 pub(crate) const ARTIFACT_KEY: &str = "artifact";
 /// Why an object has no server: it holds no copy.
 pub(crate) const NO_COPY: &str = "no copy";
-/// The test route of what the object keeps (see the module docs).
-const STORAGE_PATH: &str = "/_worker/clax-storage";
-/// What an object with no copy answers an outside request for `path`
-/// (see the module docs): the status and its body.
-pub(crate) fn no_copy(path: &str) -> (u16, serde_json::Value) {
-    if path == "/_clax/healthz" {
-        return (200, serde_json::json!({"version": clax_server::VERSION}));
-    }
-    (
-        404,
-        serde_json::json!({"error": {"code": "not_found", "message": "not found"}}),
-    )
+/// The site's health, which answers without a copy.
+const HEALTH_PATH: &str = "/_clax/healthz";
+/// The test route that makes the object forget its copy (see the module
+/// docs).
+const FORGET_PATH: &str = "/_worker/clax-forget";
+/// The header the Worker sets on each request it sends a clax's object,
+/// and the object on its answers, when every artifact has its copy
+/// (`crate::SyncComplete`); the Worker removes any a request came with.
+pub(crate) const SYNC_COMPLETE_HEADER: &str = "x-clax-sync-complete";
+
+/// The instance's answer to an object asking for its copy
+/// ([`Host::pull_copy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pull {
+    /// Its copy was sent; whether every artifact has its copy.
+    Found { complete: bool },
+    /// The instance holds no such artifact; whether every artifact has
+    /// its copy.
+    Missing { complete: bool },
+    /// The call failed: nothing is known.
+    Failed,
 }
 
+/// The one call for a copy in flight ([`Host::pull_copy`]).
+pub(crate) type Pulling =
+    futures_util::future::Shared<futures_util::future::LocalBoxFuture<'static, Pull>>;
+
+/// Asks the instance for artifact `aid`'s copy ([`PULL_PATH`]).
+async fn pull_from_instance(env: &Env, aid: &str) -> Pull {
+    let body = serde_json::json!({ "artifact": aid }).to_string();
+    let asked = async {
+        let mut init = worker::RequestInit::new();
+        init.with_method(worker::Method::Post)
+            .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+        let req = Request::new_with_init(
+            &format!("http://{}{PULL_PATH}", crate::INSTANCE_INTERNAL),
+            &init,
+        )?;
+        let mut res = crate::instance_stub(env)?.fetch_with_request(req).await?;
+        if res.status_code() != 200 {
+            return Err(worker::Error::RustError(format!(
+                "the instance answered {}",
+                res.status_code()
+            )));
+        }
+        res.json::<clax_http::site_host::Pulled>().await
+    };
+    match asked.await {
+        Ok(p) if p.found => Pull::Found {
+            complete: p.complete,
+        },
+        Ok(p) => Pull::Missing {
+            complete: p.complete,
+        },
+        Err(e) => {
+            worker::console_warn!("{aid}'s copy was not asked for: {e}");
+            Pull::Failed
+        }
+    }
+}
+
+/// 502 `instance_unreachable`: the instance did not answer a call this
+/// request needed.
+fn instance_unreachable() -> Result<Response> {
+    use axum::response::IntoResponse;
+    Response::try_from(
+        clax_http::error::ApiError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "instance_unreachable",
+            "the instance did not answer; try again shortly",
+        )
+        .into_response(),
+    )
+}
+/// The test route of what the object keeps (see the module docs).
+const STORAGE_PATH: &str = "/_worker/clax-storage";
 /// One clax's own server (see the module docs).
 #[durable_object]
 pub struct ClaxArtifactDo {
@@ -175,12 +267,9 @@ impl DurableObject for ClaxArtifactDo {
 impl Host {
     /// A request to a clax's object (see the module docs).
     pub(crate) async fn serve_clax(&self, mut req: Request) -> Result<Response> {
-        if self.erased.get() {
-            return Response::error("Not found", 404);
-        }
         let url = req.url()?;
         if url.host_str() == Some(CLAX_INTERNAL) {
-            if req.method() != worker::Method::Post {
+            if req.method() != worker::Method::Post || self.erased.get() {
                 return Response::error("Not found", 404);
             }
             return match url.path() {
@@ -199,32 +288,117 @@ impl Host {
         if test_routes && url.path() == STORAGE_PATH {
             return self.storage_probe(&url);
         }
+        if test_routes && url.path() == FORGET_PATH && req.method() == worker::Method::Post {
+            return self.forget_copy().await;
+        }
+        // The Worker alone sets it (`crate::SyncComplete`).
+        if req.headers().get(SYNC_COMPLETE_HEADER)?.as_deref() == Some("1") {
+            self.sync_complete.set(true);
+        }
+        let host = req.headers().get("host")?.unwrap_or_default();
+        let sites = match crate::instance::site_hosts(&self.env) {
+            Ok(s) => s.unwrap_or_else(clax_http::host::SiteHosts::local),
+            Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
+        };
+        let Some(target) = sites.target(&host).map(|t| t.artifact) else {
+            return Response::error("Not found", 404);
+        };
+        if self.erased.get() {
+            return self.serve_absent(req).await;
+        }
         if self.artifact.borrow().is_none() {
-            let (status, body) = no_copy(url.path());
-            let headers = worker::Headers::new();
-            headers.set("cache-control", "no-store")?;
-            return Ok(Response::from_json(&body)?
-                .with_status(status)
-                .with_headers(headers));
+            // Its health says nothing of its artifact: never asked for.
+            let ask = url.path() != HEALTH_PATH && !self.refused.get() && !self.sync_complete.get();
+            if ask && self.pull_copy(&target).await == Pull::Failed {
+                return instance_unreachable();
+            }
+            if self.artifact.borrow().is_none() {
+                return self.serve_absent(req).await;
+            }
         }
         // Outside requests: its own artifact's site host alone.
-        let host = req.headers().get("host")?.unwrap_or_default();
-        let own = {
-            let inst = self.instance();
-            let target = inst
-                .as_ref()
-                .ok()
-                .and_then(|i| i.app.sites().target(&host))
-                .map(|t| t.artifact.as_str().to_string());
-            match (target, self.artifact.borrow().as_deref()) {
-                (Some(t), Some(a)) => t == a,
-                _ => false,
-            }
-        };
-        if !own {
+        if self.artifact.borrow().as_deref() != Some(target.as_str()) {
             return Response::error("Not found", 404);
         }
         self.serve_site(req).await
+    }
+
+    /// Asks the instance once for its copy, for artifact `aid` (see the
+    /// module docs' Before a copy): a request that comes while the call is
+    /// in flight awaits the same call. The copy itself arrives by the
+    /// ordinary path ([`COPY_PATH`]) before the instance answers.
+    async fn pull_copy(&self, aid: &ArtifactId) -> Pull {
+        let call = self.pulling.borrow().clone();
+        let call = match call {
+            Some(c) => c,
+            None => {
+                let (env, aid) = (self.env.clone(), aid.as_str().to_string());
+                let c: Pulling = futures_util::FutureExt::shared(Box::pin(async move {
+                    pull_from_instance(&env, &aid).await
+                })
+                    as futures_util::future::LocalBoxFuture<'static, Pull>);
+                *self.pulling.borrow_mut() = Some(c.clone());
+                c
+            }
+        };
+        let out = call.await;
+        *self.pulling.borrow_mut() = None;
+        match out {
+            Pull::Found { complete } => {
+                self.sync_complete.set(complete || self.sync_complete.get())
+            }
+            Pull::Missing { complete } => {
+                self.refused.set(true);
+                self.sync_complete.set(complete || self.sync_complete.get());
+            }
+            Pull::Failed => {}
+        }
+        out
+    }
+
+    /// `req` answered by the server over an empty database in memory
+    /// ([`Instance::build_absent`], made at its first use): what the
+    /// instance answered for an artifact it does not hold. Nothing of the
+    /// object's storage is read or written, and no alarm set.
+    async fn serve_absent(&self, req: Request) -> Result<Response> {
+        let made = self.absent.borrow().clone();
+        let inst = match made {
+            Some(i) => i,
+            None => match Instance::build_absent(&self.state, &self.env, &self.content) {
+                Ok(i) => {
+                    *self.absent.borrow_mut() = Some(i.clone());
+                    i
+                }
+                Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
+            },
+        };
+        let mut hold = self.bodies.hold();
+        let req = match crate::instance::http_request(req, &mut hold).await? {
+            Ok(r) => r,
+            Err(refused) => return Ok(refused),
+        };
+        use tower_service::Service;
+        let res = inst
+            .router
+            .clone()
+            .call(req)
+            .await
+            .map_err(|e| worker::Error::RustError(format!("{e}")))?;
+        Response::try_from(res)
+    }
+
+    /// `POST /_worker/clax-forget` (the test routes alone): the object
+    /// forgets its copy, its storage deleted, as one made before any copy
+    /// was sent is.
+    async fn forget_copy(&self) -> Result<Response> {
+        if let Ok(old) = self.inner.replace(Err(NO_COPY.into())) {
+            old.let_go_of_sockets();
+        }
+        *self.artifact.borrow_mut() = None;
+        *self.outbox.borrow_mut() = None;
+        self.refused.set(false);
+        self.state.storage().delete_all().await?;
+        Response::ok("forgotten")
     }
 
     /// Takes `copy` in, building the server anew first when the copy is
@@ -415,6 +589,8 @@ pub(crate) const FROM_CLAX_PREFIX: &str = "/_internal/clax/";
 const DOCS_PATH: &str = "/_internal/clax/docs";
 /// The instance's call for a clax's view batches.
 const VIEWS_PATH: &str = "/_internal/clax/views";
+/// The instance's call for a clax's copy, from an object that holds none.
+const PULL_PATH: &str = "/_internal/clax/pull";
 /// The instance's prefix of a site request a clax handed over, before the
 /// request's own path.
 const SITE_PATH: &str = "/_internal/clax/site";
@@ -603,6 +779,23 @@ impl Host {
                 Err(CoreError::Invalid { message, .. }) => Response::error(message, 400),
                 Err(e) => Response::error(format!("{e}"), 503),
             }
+        } else if path == PULL_PATH && req.method() == worker::Method::Post {
+            count(3);
+            #[derive(serde::Deserialize)]
+            struct Asked {
+                artifact: String,
+            }
+            let asked: Asked = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let Ok(aid) = ArtifactId::parse(&asked.artifact) else {
+                return Response::error("not an artifact ID", 400);
+            };
+            match clax_http::site_host::pull(&inst.app, &aid).await {
+                Ok(p) => Response::from_json(&p),
+                Err(e) => Response::error(format!("{e}"), 503),
+            }
         } else if let Some(site_path) = path.strip_prefix(SITE_PATH) {
             count(0);
             self.serve_handed(inst, url, site_path, req).await
@@ -760,24 +953,6 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
                 )
                 .into_response()
             }
-        }
-    }
-}
-
-#[cfg(test)]
-#[warn(clippy::disallowed_methods)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_object_with_no_copy_answers_its_health_and_nothing_else() {
-        let (status, body) = no_copy("/_clax/healthz");
-        assert_eq!(status, 200);
-        assert_eq!(body["version"], clax_server::VERSION);
-        for path in ["/", "/_clax/session/start"] {
-            let (status, body) = no_copy(path);
-            assert_eq!(status, 404, "{path}");
-            assert_eq!(body["error"]["code"], "not_found");
         }
     }
 }

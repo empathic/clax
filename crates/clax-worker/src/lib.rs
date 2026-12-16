@@ -27,7 +27,10 @@
 //!   `CF-IPCountry` set from `request.cf.country`, replacing the client's
 //!   ([`with_country`]). No site request reaches the instance's object but
 //!   the few its artifact's object hands it (an asset uploaded or deleted,
-//!   a draft's file: `clax::ClaxArtifactDo`'s Calls to the instance);
+//!   a draft's file, and its copy when it holds none:
+//!   `clax::ClaxArtifactDo`'s Calls to the instance). Each request the
+//!   Worker sends a clax's object says whether every artifact has its copy
+//!   (`SyncComplete`);
 //!   No path-first route below is reached on a site host: `/git/`, `/_diag/`, `/_dev/repos/` and `/do/` are the
 //!   site's own paths, as `/mcp` and `/api/` are;
 //! - with `CLAX_TEST_ROUTES` = `1` (`0` in `wrangler.jsonc`), `/do/{name}/…`
@@ -221,9 +224,13 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 .is_some_and(|v| v.eq_ignore_ascii_case("script"));
             match site_first(&path, worker_script) {
                 SiteFirst::PageView => {
-                    return to_object(&env, Some(site), with_country(req)?).await;
+                    let req = SyncComplete::told(&env, with_country(req)?).await?;
+                    return SyncComplete::heard(to_object(&env, Some(site), req).await?);
                 }
-                SiteFirst::Object => return to_object(&env, Some(site), req).await,
+                SiteFirst::Object => {
+                    let req = SyncComplete::told(&env, req).await?;
+                    return SyncComplete::heard(to_object(&env, Some(site), req).await?);
+                }
                 SiteFirst::Files => {}
             }
             if let Some(mut res) = static_asset(&env, &path, false).await? {
@@ -236,7 +243,8 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 site_static_headers(res.headers_mut(), public.as_deref(), &host);
                 return Response::try_from(res);
             }
-            return to_object(&env, Some(site), req).await;
+            let req = SyncComplete::told(&env, req).await?;
+            return SyncComplete::heard(to_object(&env, Some(site), req).await?);
         }
         Route::App => {}
     }
@@ -297,15 +305,114 @@ const COUNTRY_HEADER: &str = "cf-ipcountry";
 /// (`clax_http::hosted::Hosted::country`). The runtime's request cannot be
 /// changed, so it is made anew over the same body.
 fn with_country(req: Request) -> Result<Request> {
+    let country = forwarded_country(req.cf().and_then(worker::Cf::country));
+    reheaded(req, |h| match &country {
+        Some(c) => h.set(COUNTRY_HEADER, c),
+        None => h.delete(COUNTRY_HEADER),
+    })
+}
+
+/// `req` made anew over the same body with its headers as `change` leaves
+/// a copy of them: the runtime's request cannot be changed.
+fn reheaded(req: Request, change: impl FnOnce(&worker::Headers) -> Result<()>) -> Result<Request> {
     let headers = req.headers().clone();
-    match forwarded_country(req.cf().and_then(worker::Cf::country)) {
-        Some(c) => headers.set(COUNTRY_HEADER, &c)?,
-        None => headers.delete(COUNTRY_HEADER)?,
-    }
+    change(&headers)?;
     let init = worker::web_sys::RequestInit::new();
     init.set_headers(headers.as_ref());
     let made = worker::web_sys::Request::new_with_request_and_init(req.inner(), &init)?;
     Ok(Request::from(made))
+}
+
+/// Whether every artifact has its copy, as this isolate knows it: what
+/// the Worker tells each clax's object it sends a request
+/// (`clax::SYNC_COMPLETE_HEADER`), so an object that holds no copy then
+/// answers as for an artifact that does not exist without asking the
+/// instance (`clax`'s Before a copy). The Worker keeps no state but this
+/// isolate's memory: it asks the instance at most once per isolate
+/// (`GET /_internal/site-copies`, at its first request to a clax's object),
+/// and learns it besides from any object's answer that carries the header,
+/// which it removes. Once known it stays known: the instance records when a
+/// pass first sent every artifact and keeps it.
+struct SyncComplete;
+
+/// [`SyncComplete`]'s state: not yet asked, asked and not complete, or
+/// complete.
+static SYNC_COMPLETE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const SYNC_UNASKED: u8 = 0;
+const SYNC_ASKED: u8 = 1;
+const SYNC_DONE: u8 = 2;
+
+impl SyncComplete {
+    /// Whether every artifact has its copy, asking the instance the first
+    /// time in this isolate.
+    async fn known(env: &Env) -> bool {
+        match SYNC_COMPLETE.compare_exchange(
+            SYNC_UNASKED,
+            SYNC_ASKED,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Err(SYNC_DONE) => true,
+            Err(_) => false,
+            Ok(_) => {
+                let done = site_copies_complete(env).await.unwrap_or_else(|e| {
+                    worker::console_warn!("where the copies stand was not read: {e}");
+                    false
+                });
+                if done {
+                    SYNC_COMPLETE.store(SYNC_DONE, Ordering::Relaxed);
+                }
+                done
+            }
+        }
+    }
+
+    /// `req`, for a clax's object, carrying the header when every artifact
+    /// has its copy and never the one it came with.
+    async fn told(env: &Env, req: Request) -> Result<Request> {
+        let done = Self::known(env).await;
+        reheaded(req, |h| {
+            if done {
+                h.set(clax::SYNC_COMPLETE_HEADER, "1")
+            } else {
+                h.delete(clax::SYNC_COMPLETE_HEADER)
+            }
+        })
+    }
+
+    /// `res`, a clax's object's answer, without the header; one that
+    /// carried it tells this isolate that every artifact has its copy.
+    fn heard(res: Response) -> Result<Response> {
+        if res.status_code() == 101 || res.headers().get(clax::SYNC_COMPLETE_HEADER)?.is_none() {
+            return Ok(res);
+        }
+        SYNC_COMPLETE.store(SYNC_DONE, Ordering::Relaxed);
+        let headers = res.headers().clone();
+        headers.delete(clax::SYNC_COMPLETE_HEADER)?;
+        let status = res.status_code();
+        let inner: worker::web_sys::Response = res.into();
+        let init = worker::web_sys::ResponseInit::new();
+        init.set_status(status);
+        init.set_status_text(&inner.status_text());
+        init.set_headers(headers.as_ref());
+        let made = worker::web_sys::Response::new_with_opt_readable_stream_and_init(
+            inner.body().as_ref(),
+            &init,
+        )?;
+        Ok(Response::from(made))
+    }
+}
+
+/// Whether the instance says a pass has sent every artifact its copy
+/// (`GET /_internal/site-copies`, `complete_at`).
+async fn site_copies_complete(env: &Env) -> Result<bool> {
+    let req = Request::new(
+        &format!("http://{INSTANCE_INTERNAL}{}", instance::SITE_COPIES_PATH),
+        worker::Method::Get,
+    )?;
+    let mut res = instance_stub(env)?.fetch_with_request(req).await?;
+    let v: Value = res.json().await?;
+    Ok(v.get("complete_at").is_some_and(|c| !c.is_null()))
 }
 
 /// The `CF-IPCountry` the Worker forwards for a client Cloudflare places

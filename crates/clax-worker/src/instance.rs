@@ -251,6 +251,17 @@ const MAX_ROOM_MESSAGE: usize = 64 * 1024;
 /// artifact (`clax_http::site_host::SiteSync::pass`): each is a read of
 /// its rows and one call to its object.
 const PASS_BATCH: usize = 25;
+/// [`PASS_BATCH`], or with the test routes on, `CLAX_TEST_PASS_BATCH`
+/// when it is a number (`0` holds the pass where it is).
+fn pass_batch(env: &Env) -> usize {
+    if var(env, "CLAX_TEST_ROUTES") != "1" {
+        return PASS_BATCH;
+    }
+    var(env, "CLAX_TEST_PASS_BATCH")
+        .parse()
+        .unwrap_or(PASS_BATCH)
+}
+
 /// The test route that counts the object's requests (see
 /// [`Host::test_route`]), itself not counted.
 pub(crate) const REQUESTS_PATH: &str = "/_worker/requests";
@@ -405,8 +416,26 @@ pub(crate) struct Host {
     served: Cell<u64>,
     /// In the instance role, the calls the claxen's own servers made of
     /// it since it was made, by kind (`crate::clax`): site requests handed
-    /// over, document changes told, view batches handed over.
-    pub(crate) from_claxen: Cell<[u64; 3]>,
+    /// over, document changes told, view batches handed over, copies
+    /// asked for.
+    pub(crate) from_claxen: Cell<[u64; 4]>,
+    /// In the instance role, the times the Worker asked where the claxen's
+    /// copies stand ([`SITE_COPIES_PATH`]) since it was made.
+    pub(crate) asked: Cell<u64>,
+    /// In the artifact role with no copy, the one call for it to the
+    /// instance in flight, which every request meanwhile awaits
+    /// (`crate::clax`).
+    pub(crate) pulling: RefCell<Option<crate::clax::Pulling>>,
+    /// In the artifact role, whether the instance answered that it holds
+    /// no such artifact: kept in memory alone, for the object's life.
+    pub(crate) refused: Cell<bool>,
+    /// In the artifact role, whether every artifact has its copy, as the
+    /// instance's answer or the Worker said: kept in memory alone.
+    pub(crate) sync_complete: Cell<bool>,
+    /// In the artifact role, the server over an empty database in memory
+    /// that answers when the object holds no copy
+    /// ([`Instance::build_absent`]), made at its first use.
+    pub(crate) absent: RefCell<Option<Rc<Instance>>>,
     /// In the artifact role, what is to be sent to the instance and is not
     /// yet (`crate::clax`), read from its storage at its first use.
     pub(crate) outbox: RefCell<Option<clax_http::clax_link::ClaxOutbox>>,
@@ -949,13 +978,43 @@ impl Instance {
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
     ) -> Result<Rc<Instance>> {
+        Self::build_on(role, state, env, content, false)
+    }
+
+    /// The artifact role's server over an empty database in memory, with a
+    /// token of its own made now: what a clax's object that holds no copy
+    /// answers its site's requests with (`crate::clax`'s Before a copy),
+    /// as the instance answered them for an artifact it does not hold. It
+    /// reads and writes nothing of the object's storage.
+    pub(crate) fn build_absent(
+        state: &State,
+        env: &Env,
+        content: &std::result::Result<Arc<dyn ContentStore>, String>,
+    ) -> Result<Rc<Instance>> {
+        Self::build_on(Role::Artifact, state, env, content, true)
+    }
+
+    /// [`Instance::build`], over a database in memory when `absent`
+    /// ([`Instance::build_absent`]).
+    fn build_on(
+        role: Role,
+        state: &State,
+        env: &Env,
+        content: &std::result::Result<Arc<dyn ContentStore>, String>,
+        absent: bool,
+    ) -> Result<Rc<Instance>> {
         let content = content.clone().map_err(worker::Error::RustError)?;
         let hosted = hosted(env)?;
-        let pages = Rc::new(DoPageStore::new(state.storage())?);
+        let pages: Rc<dyn clax_do_vfs::PageStore> = if absent {
+            Rc::new(crate::store::MemPages::default())
+        } else {
+            Rc::new(DoPageStore::new(state.storage())?)
+        };
         // A clax's file is named by its object's ID: an isolate holds many
         // at once, and they must not share one in the VFS's registry.
         let file = match role {
             Role::Instance => DB_FILE.to_string(),
+            Role::Artifact if absent => format!("absent-{}.db", state.id()),
             Role::Artifact => format!("clax-{}.db", state.id()),
         };
         let (conn, db) = clax_do_vfs::open(&file, pages)
@@ -983,6 +1042,7 @@ impl Instance {
         };
         let token = match role {
             Role::Instance => owner_token(state, env)?,
+            Role::Artifact if absent => random_hex(32)?,
             // Its own, made at its first copy (it builds no server before
             // one): never the owner's.
             Role::Artifact => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
@@ -1025,7 +1085,7 @@ impl Instance {
         app.app_data = app_data;
         // A clax's visitors are the instance's: known by its keys, which
         // its copies carry.
-        if role == Role::Artifact {
+        if role == Role::Artifact && !absent {
             let kept = kv_get(state, crate::clax::VISITOR_KEYS_KEY)?
                 .ok_or_else(|| rust_err("a clax's object holds no visitor keys"))?;
             app.site_keys = Some(serde_json::from_str(&kept).map_err(rust_err)?);
@@ -1041,6 +1101,7 @@ impl Instance {
         // told there.
         let heard = match role {
             Role::Instance => None,
+            Role::Artifact if absent => None,
             Role::Artifact => {
                 let aid = kv_get(state, crate::clax::ARTIFACT_KEY)?
                     .ok_or_else(|| rust_err("a clax's object holds no artifact"))?;
@@ -1085,7 +1146,11 @@ impl Instance {
                 Some(var(env, k)).filter(|v| !v.is_empty())
             }));
         // Before anyone can take a seat or report: what the last server held.
-        let kept_json = kv_get(state, "live")?.unwrap_or_default();
+        let kept_json = if absent {
+            String::new()
+        } else {
+            kv_get(state, "live")?.unwrap_or_default()
+        };
         if let Ok(k) = serde_json::from_str::<Kept>(&kept_json) {
             app.seats.restore(&k.seats);
             app.presence.restore(&k.presence);
@@ -1866,11 +1931,13 @@ impl Host {
     ///   object_doc}`, the documents the instance's database still holds
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
-    /// - `GET /_worker/requests`: `{requests, site_copies, from_claxen:
-    ///   {handed, docs, views}}`, the requests the object took since it was
-    ///   made (this route's aside; the claxen's calls among them), where the
-    ///   claxen's copies stand ([`Host::site_copies`]), and the calls the
-    ///   claxen's own servers made of it by kind (`crate::clax`);
+    /// - `GET /_worker/requests`: `{requests, site_copies,
+    ///   site_copies_asked, from_claxen: {handed, docs, views, pulls}}`, the
+    ///   requests the object took since it was made (this route's aside; the
+    ///   claxen's calls and the Worker's among them), where the claxen's
+    ///   copies stand ([`Host::site_copies`]), how often the Worker asked
+    ///   that, and the calls the claxen's own servers made of it by kind
+    ///   (`crate::clax`);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
     ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]).
     ///
@@ -1914,11 +1981,12 @@ impl Host {
                 Ok(v) => v,
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
-            let [handed, docs, views] = self.from_claxen.get();
+            let [handed, docs, views, pulls] = self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "site_copies": copies,
-                "from_claxen": {"handed": handed, "docs": docs, "views": views},
+                "site_copies_asked": self.asked.get(),
+                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2151,7 +2219,12 @@ impl Host {
             artifact: RefCell::new(artifact),
             erased: Cell::new(false),
             served: Cell::new(0),
-            from_claxen: Cell::new([0; 3]),
+            from_claxen: Cell::new([0; 4]),
+            asked: Cell::new(0),
+            pulling: RefCell::new(None),
+            refused: Cell::new(false),
+            sync_complete: Cell::new(false),
+            absent: RefCell::new(None),
             outbox: RefCell::new(None),
         }
     }
@@ -2167,6 +2240,12 @@ impl Host {
             Role::Instance => self.serve(req).await?,
             Role::Artifact => self.serve_clax(req).await?,
         };
+        if self.role == Role::Artifact && self.sync_complete.get() && res.status_code() != 101 {
+            // For the Worker, which remembers it ([`crate::SyncComplete`]).
+            let _ = res
+                .headers_mut()
+                .set(crate::clax::SYNC_COMPLETE_HEADER, "1");
+        }
         if var(&self.env, "CLAX_TEST_ROUTES") == "1" && res.status_code() != 101 {
             let h = res.headers_mut();
             let _ = h.set("x-clax-served-by", self.role.name());
@@ -2184,6 +2263,7 @@ impl Host {
         let url = req.url()?;
         if url.host_str() == Some(crate::INSTANCE_INTERNAL) {
             if url.path() == SITE_COPIES_PATH {
+                self.asked.set(self.asked.get() + 1);
                 return match self.site_copies(&inst).await {
                     Ok(v) => Response::from_json(&v),
                     Err(e) => Response::error(format!("{e}"), 503),
@@ -2355,7 +2435,7 @@ impl Host {
         self.timed_work(&inst).await;
         self.flush(&inst).await;
         if let Some(sync) = &inst.sync {
-            sync.pass(&inst.app, PASS_BATCH).await;
+            sync.pass(&inst.app, pass_batch(&self.env)).await;
         }
         if let Some(bot) = inst.bot.as_ref().filter(|b| b.is_due(now_ms())) {
             let budget = bot.budget();

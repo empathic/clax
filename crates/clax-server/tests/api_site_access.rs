@@ -2909,6 +2909,74 @@ async fn a_world_site_served_elsewhere_answers_a_visitor_never_admitted() {
     assert!(!sync.behind());
 }
 
+/// A clax's server that holds no copy asks for it once
+/// (`clax_http::site_host::pull`): an artifact the instance holds is sent
+/// its copy by the ordinary path before the answer, which says it was
+/// found, and the server then answers as the original; an ID no artifact
+/// has is sent nothing. Each answer says whether a pass has sent every
+/// artifact its copy.
+#[tokio::test]
+async fn a_clax_with_no_copy_pulls_it_and_hears_whether_every_artifact_has_one() {
+    use clax_http::site_host::{Pulled, pull};
+    let (site, sites, clax, _sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Made before").await;
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .patch(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .json(&json!({"site_access": "world"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let sent_to = |a: &str| {
+        sites
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| c.artifact == a)
+            .count()
+    };
+    assert_eq!(sent_to(&aid), 0, "no sync ran: the server holds no copy");
+    let state = &site.ts.state;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    assert_eq!(
+        pull(state, &id).await.unwrap(),
+        Pulled {
+            found: true,
+            complete: false
+        }
+    );
+    assert_eq!(sent_to(&aid), 1, "one copy, sent before the answer");
+    let (status, _, body) = answer_of(&site, &clax, &aid, "/", "").await;
+    assert_eq!(status, 200);
+    assert!(String::from_utf8_lossy(&body).contains("Made before"));
+    let none = clax_core::ArtifactId::parse("zzzzzzzzzzzz").unwrap();
+    assert_eq!(
+        pull(state, &none).await.unwrap(),
+        Pulled {
+            found: false,
+            complete: false
+        }
+    );
+    assert_eq!(sent_to("zzzzzzzzzzzz"), 0);
+    let pass = clax_http::site_host::SiteSync::new(state);
+    while pass.pass(state, 10).await {}
+    assert_eq!(
+        pull(state, &none).await.unwrap(),
+        Pulled {
+            found: false,
+            complete: true
+        },
+        "every artifact has its copy"
+    );
+}
+
 /// The artifacts made before the sync heard of them are sent by a pass,
 /// a bounded batch at a time in ID order, resumed by a sync made after a
 /// restart where the last one stopped, and its end is recorded.

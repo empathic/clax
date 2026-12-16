@@ -30,12 +30,17 @@
 //    `GET /_worker/requests`), the document write as one call telling it
 //    the change, the view as one batch from the clax's alarm, and nothing
 //    else;
-// 8. the pass over every artifact completes, and requests to well-formed
-//    site hosts of artifacts that do not exist are answered 404 by their
-//    objects at once: the instance takes no request for them and the
-//    objects build no server and keep no table (`GET /_worker/requests`,
-//    `GET /_worker/clax-storage`), and no artifact's object keeps the
-//    owner's token anywhere in its storage.
+// 8. before every artifact has its copy (the pass held), an artifact whose
+//    object holds none is served from it once it asked the instance, in
+//    one call however many requests came at once; the sites of IDs no
+//    artifact has answer as the instance answered them (a private site's
+//    refusal: 401 `site_session_required`, a navigation sent to sign in),
+//    one call each and none for their repeats, a caller's own
+//    `x-clax-sync-complete` aside, and their objects keep no table;
+// 9. once the pass completes, such sites cost the instance at most one
+//    call per Worker isolate, then none: after another restart, one
+//    question of the new isolate's and no call from any object; and no
+//    artifact's object keeps the owner's token anywhere in its storage.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -113,8 +118,11 @@ async function run() {
     // A batch of page views is due 1 ms after its first view.
     CLAX_TEST_ANALYTICS_BATCH_MS: "1",
   };
+  // Until the restart (5) the pass over every artifact is held where it
+  // is: not every artifact has its copy.
+  const held = writeConfig(dir, { ...vars, CLAX_TEST_PASS_BATCH: "0" }, "wrangler-held.json");
   const config = writeConfig(dir, vars);
-  let w = await start(dir, config, 1, port);
+  let w = await start(dir, held, 1, port);
   try {
     const owner = (method, path, body) =>
       send(port, method, path, { host, authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body === undefined ? undefined : JSON.stringify(body));
@@ -128,8 +136,10 @@ async function run() {
         body === undefined ? undefined : JSON.stringify(body),
       );
     const siteHost = (aid) => `${aid}.localhost:${port}`;
-    /** A subresource GET on `aid`'s site host with site cookie `site`. */
-    const onSite = (aid, path, site) => send(port, "GET", path, { host: siteHost(aid), ...(site ? { cookie: `clax_site=${site}` } : {}) });
+    /** A subresource GET on `aid`'s site host with site cookie `site`
+     * and `extra` headers. */
+    const onSite = (aid, path, site, extra = {}) => send(port, "GET", path, { host: siteHost(aid), ...extra, ...(site ? { cookie: `clax_site=${site}` } : {}) });
+    const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
     /** Redeems `src` on `aid`'s site host beside state `state`: the site cookie, or "". */
     const redeem = async (aid, src, state) => {
       const path = src.slice(src.indexOf("/_clax/session"));
@@ -218,6 +228,11 @@ async function run() {
     const gone = await onSite(a, "/", viewer);
     check(gone.status === 401, `${mode}: the next site request after the link is off is refused`, { status: gone.status, text: gone.text.slice(0, 200) });
 
+    // 8. Before every artifact has its copy: a clax's object with none asks
+    // for it once, and answers as for an artifact that does not exist when
+    // there is none.
+    await beforeEveryCopy({ mode, want, port, owner, onSite, counted, publish, a });
+
     // 5. A restart, then signing out.
     await w.stop();
     w = await start(dir, config, 2, port);
@@ -240,32 +255,55 @@ async function run() {
     await complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem });
 
     {
-      // 8. Every artifact was sent its copy; missing artifacts' sites cost
-      // the instance nothing.
-      const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
-      const done = await until("the pass over every artifact completes", async () => {
+      // 9. Every artifact was sent its copy: missing artifacts' sites cost
+      // the instance nothing once the Worker knows it.
+      await until("the pass over every artifact completes", async () => {
         const c = await counted();
         return c?.site_copies?.complete_at && !c.site_copies.passing && c;
       });
-      const before = (await counted()).requests;
-      const letters = "abcdefghjkmnpqrstvwxyz23456789";
-      const ids = [];
-      for (let i = 0; i < 5; i++) {
-        let id = "";
-        for (let j = 0; j < 12; j++) id += letters[Math.floor(Math.random() * letters.length)];
-        ids.push(id);
-      }
+      // This isolate asked where the copies stood once, at its first site
+      // request, most likely before the pass completed: then the first
+      // object that asks for a copy now hears it, and so does the Worker.
+      const asked = (await counted()).site_copies_asked;
+      check(asked === 1, "per clax: the Worker asked the instance once since the restart", asked);
+      const first = missing(1)[0];
+      let before = await counted();
+      const r = await onSite(first, "/", null);
+      check(refusedAsMissing(r), `per clax: ${first}, which no artifact has, is answered as the instance answers a site it does not hold`, { status: r.status, text: r.text.slice(0, 200) });
+      let after = await counted();
+      const pulls = after.from_claxen.pulls - before.from_claxen.pulls;
+      check(pulls <= 1 && after.requests - before.requests === pulls, "per clax: at most one call, which tells the Worker every artifact has its copy", { before, after });
+      const ids = missing(5);
+      before = await counted();
       for (const id of ids) {
         const r = await onSite(id, "/", null);
-        check(r.status === 404 && r.headers["x-clax-served-by"] === "artifact", `per clax: ${id}, which no artifact has, is 404 from its own object`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+        check(refusedAsMissing(r) && r.headers["x-clax-served-by"] === want, `per clax: ${id}, which no artifact has, is answered by its own object at once`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+        check(r.headers["x-clax-sync-complete"] === undefined, `per clax: the Worker keeps its header to itself`, r.headers);
         const health = await onSite(id, "/_clax/healthz", null);
         check(health.status === 200, `per clax: ${id}'s health answers without a copy`, health.status);
       }
-      const after = (await counted()).requests;
-      check(after === before, "per clax: the instance took no request for them", { before, after });
-      for (const id of ids) {
+      after = await counted();
+      check(after.requests === before.requests, "per clax: the instance took no request for them", { before, after });
+      // A Worker isolate new since every artifact has its copy asks once,
+      // and no object asks at all.
+      await w.stop();
+      w = await start(dir, config, 3, port);
+      const fresh = missing(5);
+      const health = await onSite(fresh[0], "/_clax/healthz", null);
+      check(health.status === 200, "per clax: a site's health answers after another restart", health.status);
+      before = await counted();
+      check(before.site_copies_asked === 1, "per clax: the new isolate asked the instance once", before);
+      for (const id of fresh) {
+        const r = await onSite(id, "/", null);
+        check(refusedAsMissing(r), `per clax: ${id} is answered as a site the instance does not hold`, { status: r.status, text: r.text.slice(0, 200) });
+        const again = await onSite(id, "/", null, { "x-clax-sync-complete": "1" });
+        check(refusedAsMissing(again), `per clax: ${id} again, a header of the caller's own aside`, again.status);
+      }
+      after = await counted();
+      check(after.requests === before.requests && after.site_copies_asked === 1, "per clax: after every artifact has its copy, missing sites cost the instance no call", { before, after });
+      for (const id of [...ids, ...fresh]) {
         const kept = (await onSite(id, "/_worker/clax-storage", null)).json;
-        check(kept && kept.built === false && kept.tables.length === 0, `per clax: ${id}'s object built no server and keeps no table`, kept);
+        check(kept && kept.built === false && kept.tables.length === 0, `per clax: ${id}'s object built no server over its storage and keeps no table`, kept);
       }
       // No object holds the owner's token.
       for (const aid of [a, b, open]) {
@@ -276,6 +314,73 @@ async function run() {
     }
   } finally {
     await w.stop();
+  }
+}
+
+/** `n` well-formed artifact IDs that no artifact has. */
+function missing(n) {
+  const letters = "abcdefghjkmnpqrstvwxyz23456789";
+  const ids = [];
+  for (let i = 0; i < n; i++) {
+    let id = "";
+    for (let j = 0; j < 12; j++) id += letters[Math.floor(Math.random() * letters.length)];
+    ids.push(id);
+  }
+  return ids;
+}
+
+/** Whether `r`, a subresource GET with no site session, is what the
+ * instance answered for a site it does not hold (or one closed to the
+ * caller): 401 `site_session_required`. */
+function refusedAsMissing(r) {
+  return r.status === 401 && r.json?.error?.code === "site_session_required";
+}
+
+/** Check 8 (see the top), while the pass over every artifact is held:
+ * an artifact whose object holds no copy is served once that object asked
+ * the instance for it, in one call however many requests came at once;
+ * the sites of IDs no artifact has answer as the instance answered them
+ * (the same as a private site's to a caller without a session), one call
+ * each, the refusal remembered, a caller's own `x-clax-sync-complete`
+ * aside; and their objects keep nothing. */
+async function beforeEveryCopy({ mode, want, port, owner, onSite, counted, publish, a }) {
+  const c0 = await counted();
+  check(!c0.site_copies.complete_at && c0.site_copies.passing, `${mode}: the pass is held, and not every artifact has its copy`, c0.site_copies);
+  check(c0.site_copies_asked === 1, `${mode}: the Worker asked where the copies stand once`, c0);
+  const pulled = await publish("Pulled log");
+  const opened = await owner("PATCH", `/api/artifacts/${pulled}`, { site_access: "world" });
+  check(opened.status === 200, `${mode}: the owner opens ${pulled}'s site to the world`, opened.text.slice(0, 300));
+  const forgot = await send(port, "POST", "/_worker/clax-forget", { host: `${pulled}.localhost:${port}` });
+  check(forgot.status === 200, `${mode}: ${pulled}'s object forgets its copy, as one made before any was sent`, forgot.text);
+  let before = await counted();
+  const three = await Promise.all([1, 2, 3].map(() => onSite(pulled, "/", null)));
+  for (const r of three) {
+    check(r.status === 200 && r.text.includes("Pulled log") && r.headers["x-clax-served-by"] === want, `${mode}: a visitor reads ${pulled}'s site from its object, which held no copy`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+  }
+  let after = await counted();
+  check(after.from_claxen.pulls - before.from_claxen.pulls === 1, `${mode}: three requests at once, one call for the copy`, { before, after });
+  check(after.requests - before.requests === 1, `${mode}: and no other request reached the instance`, { before, after });
+  // What the instance answers for a private site to a caller without a
+  // session, and what a site of an ID no artifact has answers.
+  const priv = await onSite(a, "/", null);
+  check(refusedAsMissing(priv), `${mode}: a private site refuses a caller without a session`, { status: priv.status, text: priv.text.slice(0, 200) });
+  const nav = { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const privNav = await onSite(a, "/", null, nav);
+  const ids = missing(5);
+  before = await counted();
+  for (const id of ids) {
+    const spoofed = await onSite(id, "/", null, { "x-clax-sync-complete": "1" });
+    check(refusedAsMissing(spoofed), `${mode}: ${id}, which no artifact has, answers as a private site does`, { status: spoofed.status, text: spoofed.text.slice(0, 200) });
+    const again = await onSite(id, "/_clax/v/1/", null);
+    check(refusedAsMissing(again), `${mode}: and again`, { status: again.status, text: again.text.slice(0, 200) });
+    const navigated = await onSite(id, "/", null, nav);
+    check(navigated.status === privNav.status && (navigated.headers.location ?? "").split("?")[0] === (privNav.headers.location ?? "").split("?")[0], `${mode}: a navigation to it is sent to sign in, as one to a private site is`, { status: navigated.status, location: navigated.headers.location, private: { status: privNav.status, location: privNav.headers.location } });
+  }
+  after = await counted();
+  check(after.from_claxen.pulls - before.from_claxen.pulls === 5 && after.requests - before.requests === 5, `${mode}: one call for each, the caller's own header aside, and none for its repeats`, { before, after });
+  for (const id of ids) {
+    const kept = (await onSite(id, "/_worker/clax-storage", null)).json;
+    check(kept && kept.built === false && kept.tables.length === 0, `${mode}: ${id}'s object built no server over its storage and keeps no table`, kept);
   }
 }
 
