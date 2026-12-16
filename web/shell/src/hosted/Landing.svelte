@@ -3,7 +3,7 @@
 <script lang="ts">
   // A hosted Clax's landing page, `/start/` (crates/clax-server/src/hosted.rs
   // `landing`): the shell's minimal chrome, the sign-in pages' header with a
-  // Sign in link (Your gallery once signed in), above the quickstart
+  // Sign in link that returns here (Your gallery once signed in), above the quickstart
   // page this release carries, `/start/index.html`, in the stage. No
   // threads, comments or drawer: the page is the release's own, not an
   // artifact. This is the header alone: the stage is the entry's static
@@ -28,6 +28,6 @@
   {#if signedIn}
     <a class="primary lgo" href="/">Your gallery</a>
   {:else}
-    <a class="primary lgo" href="/signin">Sign in</a>
+    <a class="primary lgo" href={`/signin?next=${encodeURIComponent("/start/")}`}>Sign in</a>
   {/if}
 </header>

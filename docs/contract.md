@@ -9867,12 +9867,12 @@ quickstart = true   # the default
 ```
 
 With `quickstart` true, a hosted daemon seeds the Clax Quickstart into a
-person's gallery at their first sign-in or invite accept, when the gallery
-never held an artifact, and moves an untouched quickstart (one with no
-comment thread, no version but Clax's, no capabilities change by a
-metadata patch and no approval change by a person) to the release the web
-UI carries, at each later sign-in, and on a local daemon at start; a local
-home is never seeded. `false` (`CLAX_GALLERY__QUICKSTART=false`) does
+person's gallery, the owner's included, at their first sign-in (setup
+included) or invite accept, when the gallery never held an artifact, and
+moves an untouched quickstart (one with no comment thread, no version but
+Clax's, no capabilities change by a metadata patch and no approval change
+by a person) to the release the web UI carries, at each later sign-in,
+and on a local daemon at start; a local home is never seeded. `false` (`CLAX_GALLERY__QUICKSTART=false`) does
 neither. A `[gallery]` table that does not check is logged and leaves it
 on. The Worker has no such setting: it carries its build's release.
 
@@ -12542,7 +12542,9 @@ was made; and a run's end, sent until it is acknowledged.
   flow, return to a `next` that is a path on the public origin, ASCII,
   starting with one `/` and holding no backslash or control character,
   and else to the gallery, and `/signin?next=` in a browser already signed
-  in goes on there), sends one without
+  in goes on there; `/auth/github?next=/start/`, the landing page's, returns
+  to the person's own quickstart, `/a/<ID>`, while it is a live artifact of
+  theirs, and else to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
   sent there gets a partitioned session, a hosted Clax's fallback only (a
   local daemon's owner cookie is not sent there). The cookie is

@@ -53,8 +53,8 @@ pub enum Seeded {
     /// The person has a row already (seeded, skipped or deleted): nothing
     /// was made.
     Already,
-    /// The person's gallery (the owner's: the home) already held an
-    /// artifact: the row is written with no artifact, so it is never seeded.
+    /// The person already held an artifact of their own: the row is
+    /// written with no artifact, so it is never seeded.
     Skipped,
 }
 
@@ -95,8 +95,8 @@ impl Store {
     /// 1's transaction under `ctx`, with an approval of exactly version 1's
     /// declaration by `clax` that grants nothing. A person is seeded once: a second seed,
     /// or one racing it, makes nothing. A gallery is seeded only when its
-    /// person (the owner: the home) has never held an artifact with a
-    /// version (deleted ones and drafts count); otherwise the row is
+    /// person has never held an artifact of their own with a version
+    /// (deleted ones and drafts count); otherwise the row is
     /// written with no artifact and [`Seeded::Skipped`] returned.
     ///
     /// # Errors
@@ -346,22 +346,16 @@ fn row_exists(tx: &Transaction<'_>, key: &str) -> Result<bool> {
     )?)
 }
 
-/// Whether the home (for the owner) or `person` has ever held an artifact
-/// with a version, deleted ones and drafts included. A zero-version row is a create under way (another
-/// seed's among them) or one a dead process left, never a page the owner had.
+/// Whether `person` (`None`: the owner) has ever held an artifact of their
+/// own with a version, deleted ones and drafts included. A zero-version row
+/// is a create under way (another seed's among them) or one a dead process
+/// left, never a page they had.
 fn held_an_artifact(tx: &Transaction<'_>, person: Option<&str>) -> Result<bool> {
-    Ok(match person {
-        None => tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM artifacts WHERE current_version > 0)",
-            [],
-            |r| r.get(0),
-        )?,
-        Some(p) => tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM artifacts WHERE current_version > 0 AND person = ?1)",
-            [p],
-            |r| r.get(0),
-        )?,
-    })
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM artifacts WHERE current_version > 0 AND person IS ?1)",
+        params![person],
+        |r| r.get(0),
+    )?)
 }
 
 /// A `quickstarts` row's `artifact_id`, `release`, `version_n` and `stopped_at`.
@@ -599,7 +593,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_home_that_held_an_artifact_is_not_seeded() {
+    async fn a_person_who_held_an_artifact_is_not_seeded() {
         let (_d, st) = store();
         let a = release("a");
         let other = st.insert_artifact_for_test("Earlier page", "2026-10-01T00:00:00Z");
@@ -640,6 +634,22 @@ mod tests {
         assert_eq!(
             st.quickstart_of(Some("q9m3")).unwrap().unwrap().artifact_id,
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn the_owner_is_seeded_after_another_person_was() {
+        let (_d, st) = store();
+        let a = release("a");
+        made(st.seed_quickstart(DAEMON, Some("p7k2"), &a).await.unwrap());
+        made(st.seed_quickstart(DAEMON, None, &a).await.unwrap());
+        assert_eq!(st.list_artifacts().unwrap().len(), 2);
+        assert!(
+            st.quickstart_of(None)
+                .unwrap()
+                .unwrap()
+                .artifact_id
+                .is_some()
         );
     }
 
