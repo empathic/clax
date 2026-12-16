@@ -21,10 +21,6 @@ export type Answered = { request: { status: InboxRemoteRequest["status"] }; veri
 export const answerRemote = (id: string, answer: RemoteAnswer, confirm?: string) =>
   call<Answered>(`/api/remotes/requests/${encodeURIComponent(id)}/answer`, "POST", { answer }, confirm);
 
-/** The request's own page, where the browser opened for it lands and the
- * approval page sends it back to. */
-export const requestPage = (id: string) => `/inbox?connect=${encodeURIComponent(id)}`;
-
 /** Connect's next step: this tab goes to the approval page when that page
  * sends it back here, and `null` is returned; otherwise the page to link.
  * `onward`, the request's page on the origin connected ([`pageOnOrigin`]),

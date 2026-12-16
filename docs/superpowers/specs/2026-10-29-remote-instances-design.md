@@ -163,13 +163,14 @@ thing is open to agents: a **connection request**.
   to <name> (<origin>) to work on <url>", with three buttons: **Connect**,
   **Not now**, and **Never for this Clax**. The browser the agent's tool
   opens lands on the request's own page, `/inbox?connect=<id>`: that one
-  question, "Connect <agent> to <name>?", with no inbox around it.
+  question, "Let <agent> work on <name>?", with no inbox around it.
 - **Connect** runs the owner's existing `add` from the person's browser
   session: the device flow, then the remote's approval page in the same
-  tab. The person approves there, as today, and the tab comes back to the
-  request's page, then goes on to the page the request named when it is
-  on the connected origin. The final yes is always the person's, on the
-  remote.
+  tab. The person approves there, as today. When the request named a
+  page on that origin, the approval page opens it after Approve, never
+  coming back through this Clax; otherwise, and on Deny, the tab comes
+  back to the request's page. The final yes is always the person's, on
+  the remote.
 - **Waiting for the answer.** The agent waits with
   `GET /api/remotes/requests/<id>?wait=` (a long-poll like
   `wait_for_feedback`). Possible answers:

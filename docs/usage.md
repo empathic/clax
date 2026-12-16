@@ -407,15 +407,17 @@ tool; a private page there answers anyone else not found, with a hint to
 sign in or to connect. The agent then calls `connect_instance` with the
 URL and a reason, and waits:
 
-1. Your browser opens on the request: "Connect <agent> to <name>?", with
-   the agent's reason and the page. It also waits in your inbox.
-2. You press **Connect**. While any agent of yours is live, the daemon
-   token alone cannot answer it: it is your browser's decision (and, with
-   passkeys turned on in Settings, your passkey's).
-3. The same tab goes to the other instance's device sign-in. Signed in
-   there as the person to work as, check the code and press **Approve**.
-4. Approving opens the page there. For a request without a page on that
-   instance, the tab comes back instead, and once connected goes on.
+1. Your browser opens on the request's own page in this Clax: "Let
+   <agent> work on <name>?", with the agent's reason and the page. The
+   request also waits in your inbox.
+2. You press **Continue to <name>**. While any agent of yours is live, the
+   daemon token alone cannot answer it: it is your browser's decision
+   (and, with passkeys turned on in Settings, your passkey's).
+3. The same tab goes to the other instance's approval page. Signed in
+   there as the person to work as, press **Approve**.
+4. Approving opens the page there, in the same tab. For a request without
+   a page on that instance, or on **Deny**, the tab comes back to the
+   request's page here instead. This Clax finishes connecting by itself;
    `connect_instance` answers `connected` and watches the page, so the
    agent shows there.
 
