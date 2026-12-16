@@ -283,7 +283,11 @@ function siteRefused(r) {
   if (r.status === 404) return true;
   if (r.status !== 401) return false;
   try {
-    return JSON.parse(r.text)?.error?.code === "site_session_required";
+    const code = JSON.parse(r.text)?.error?.code;
+    // Per clax, the owner's bearer token on a site host is refused by the
+    // hosted gate of the clax's object (401 `unauthorized`), which holds a
+    // token of its own (crates/clax-worker/src/clax.rs, record 03131c22).
+    return code === "site_session_required" || (PER_CLAX && code === "unauthorized");
   } catch {
     return false;
   }
@@ -843,15 +847,18 @@ async function main() {
     {
       const { board, share, samRoom, adaRoom, welcomes, roomState, joined } = siteRooms;
       // Reopened as who their site sessions name, each is welcomed again.
+      // Per clax they are the board's own object's, which the instance's
+      // wake leaves as they were: open, welcomed once.
+      const welcomed = PER_CLAX ? 1 : 2;
       for (const [who, p] of [["Sam's", samRoom], ["the owner's", adaRoom]]) {
         await until(`${who} site room socket reopened after the wake`, async () => {
           const s = await roomState(p);
           if (s.closed) throw new Error(`closed: ${JSON.stringify(s)}`);
-          return (await welcomes(p)) === 2;
+          return (await welcomes(p)) === welcomed;
         });
         await joined(p, `${who} site room socket answers after the wake`);
       }
-      check(true, "after the wake the site room sockets reopen as their holders, a person's and the owner's");
+      check(true, PER_CLAX ? "after the instance's wake the site room sockets, the board's own object's, stay open and answer" : "after the wake the site room sockets reopen as their holders, a person's and the owner's");
       const removed = await call(ada, "DELETE", `/api/hosted/artifacts/${board.id}/shares/${share}`);
       check(removed.status === 200, "the owner removes Sam's share of the board", removed);
       const gone = await until("Sam's site room socket closes", async () => (await roomState(samRoom)).closed);
