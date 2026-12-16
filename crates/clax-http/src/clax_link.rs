@@ -470,6 +470,19 @@ pub fn handed(method: &str, path: &str, caller: &SiteCaller) -> bool {
     }
 }
 
+/// Whether the instance serves a site request of `method` for `path` by
+/// `caller` that a clax's server handed over: what [`handed`] names, and a
+/// visitor's `GET` or `HEAD` of `/_clax/api/artifact`, which a clax's
+/// server on the previous release handed over and this one answers itself.
+/// Remove the latter one release after this one, when no object runs the
+/// previous release's code.
+pub fn served_handed(method: &str, path: &str, caller: &SiteCaller) -> bool {
+    handed(method, path, caller)
+        || (matches!(method, "GET" | "HEAD")
+            && path == "/_clax/api/artifact"
+            && matches!(caller, SiteCaller::Visitor(_)))
+}
+
 /// A clax's server's way to the instance: it hands over the site requests
 /// it cannot answer ([`handed`]), with the caller its site's access check
 /// found, and answers with the instance's answer.
@@ -523,7 +536,10 @@ mod tests {
     fn only_asset_writes_draft_files_and_a_holders_artifact_read_are_handed() {
         let holder = SiteCaller::Holder(Holder::Link);
         let visitor = SiteCaller::Visitor("v_0123456789abcdef012345".into());
-        for (m, p) in [("GET", "/_clax/api/artifact"), ("HEAD", "/_clax/api/artifact")] {
+        for (m, p) in [
+            ("GET", "/_clax/api/artifact"),
+            ("HEAD", "/_clax/api/artifact"),
+        ] {
             assert!(handed(m, p, &holder), "{m} {p}");
             assert!(!handed(m, p, &visitor), "a visitor's {m} {p}");
         }
@@ -554,6 +570,20 @@ mod tests {
         ] {
             assert!(!handed(m, p, &holder), "{m} {p}");
         }
+    }
+
+    /// The instance serves what a clax hands over now, and a visitor's
+    /// read of the artifact, which the previous release's clax handed.
+    #[test]
+    fn the_instance_serves_a_visitor_s_artifact_read_the_previous_release_handed() {
+        let visitor = SiteCaller::Visitor("v_0123456789abcdef012345".into());
+        for m in ["GET", "HEAD"] {
+            assert!(!handed(m, "/_clax/api/artifact", &visitor));
+            assert!(served_handed(m, "/_clax/api/artifact", &visitor), "{m}");
+        }
+        assert!(served_handed("POST", "/_clax/api/assets", &visitor));
+        assert!(!served_handed("POST", "/_clax/api/artifact", &visitor));
+        assert!(!served_handed("GET", "/_clax/api/whoami", &visitor));
     }
 
     #[test]

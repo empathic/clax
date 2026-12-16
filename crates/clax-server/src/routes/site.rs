@@ -511,7 +511,8 @@ async fn scoped_blob(
 /// site host serves it, for `caller`, whom the site's access check takes
 /// in place of the request's cookies once they still read the artifact
 /// (`clax_http::clax_link::HandedCaller`; else 403 `not_admitted`). Only a
-/// request a clax hands over (`clax_http::clax_link::handed`) is served,
+/// request a clax hands over, now or on the previous release
+/// (`clax_http::clax_link::served_handed`), is served,
 /// any other is 404, and only on artifact `aid`'s own site host: a `Host`
 /// that is any other is 403 `another_artifact`.
 pub async fn serve_handed(
@@ -522,7 +523,7 @@ pub async fn serve_handed(
     mut req: Request,
 ) -> Response {
     use tower::ServiceExt as _;
-    if !clax_http::clax_link::handed(req.method().as_str(), req.uri().path(), &caller) {
+    if !clax_http::clax_link::served_handed(req.method().as_str(), req.uri().path(), &caller) {
         return ApiError::not_found().into_response();
     }
     let host = req
