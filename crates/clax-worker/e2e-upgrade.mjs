@@ -88,6 +88,8 @@ const HEADERS = [
   "retry-after",
   "www-authenticate",
   "access-control-allow-origin",
+  "cross-origin-resource-policy",
+  "strict-transport-security",
 ];
 
 /** One request to wrangler on `port`, with exactly `headers` (`Host`
@@ -377,6 +379,10 @@ async function seed(w) {
   w.threads.harbourSent = await thread("owner", "Harbour log", "Log the spring tide.");
   w.threads.leeSam = await thread("sam", "Lee's sketch", "Nice lines.");
 
+  const drafting = await w.app("token", "POST", "/api/sessions", { harness: "claude", cwd: "/rehearsal" });
+  w.draftSession = drafting.json?.id ?? drafting.json?.session?.id ?? "";
+  need(drafting.status < 300 && w.draftSession, "an agent session for drafts is registered", drafting);
+
   const watched = await tool(w, agentToken, "watch", { url_or_id: w.ids["Harbour log"] }, w.mcpSession);
   need(!watched.error, "Sam's agent watches the Harbour log", watched.res);
   const agentReply = await tool(w, agentToken, "comments_reply", { url_or_id: w.ids["Harbour log"], thread_id: w.threads.harbourSam, text: "Added the neap tide." }, w.mcpSession);
@@ -517,6 +523,37 @@ function requests(w) {
   add("anonymous", "GET", `site(Open log) /_clax/api/artifact`, () => w.site(w.ids["Open log"], "GET", "/_clax/api/artifact", null));
   add("anonymous", "GET", `site(Open log) /_clax/api/whoami`, () => w.site(w.ids["Open log"], "GET", "/_clax/api/whoami", null));
 
+  // The site requests a clax's object hands the instance, for each kind
+  // of actor that may make them: an asset uploaded, listed and deleted by
+  // a page (each round leaves the state as it found it), and a draft's
+  // file, by site cookie alone and beside the owner's token.
+  const ledger = w.ids.Ledger;
+  for (const actor of ["owner", "sam"]) {
+    const cookie = w.siteCookies[`${actor} Ledger`];
+    add(actor, "POST", "site(Ledger) asset upload, list and delete [old site cookie]", async () => {
+      const file = multipart({ file: { filename: "round.txt", type: "text/plain", content: "round trip" } });
+      const up = await w.site(ledger, "POST", "/_clax/api/assets", cookie, file.body, { "content-type": file.type });
+      const id = up.json?.asset?.id ?? "";
+      const listed = await w.site(ledger, "GET", "/_clax/api/assets", cookie);
+      const del = id ? await w.site(ledger, "DELETE", `/_clax/api/assets/${id}`, cookie) : null;
+      const after = await w.site(ledger, "GET", "/_clax/api/assets", cookie);
+      return { multi: swapped({ upload: up, list: listed, delete: del, "list after": after }, [[id, "<asset>"]]) };
+    });
+  }
+  add("owner", "GET", "site(Ledger) a draft's file", async () => {
+    const drafted = await w.app("token", "PUT", `/api/sessions/${w.draftSession}/drafts/${ledger}`, { files: { "index.html": { content: "<h1>Ledger, drafted</h1>", encoding: "utf8" } } });
+    const drafts = await w.app("owner", "GET", `/api/artifacts/${ledger}/drafts`);
+    const d = drafts.json?.drafts?.[0] ?? {};
+    const path = `/_clax/draft/${d.agent}/${d.token}/`;
+    const out = { draft: drafted, drafts };
+    for (const actor of ["owner", "sam"]) {
+      out[`${actor}'s site cookie`] = await w.site(ledger, "GET", path, w.siteCookies[`${actor} Ledger`]);
+    }
+    out["the owner's site cookie and token"] = await w.site(ledger, "GET", path, w.siteCookies["owner Ledger"], undefined, { authorization: `Bearer ${w.actors.token.bearer}` });
+    out.anonymous = await w.site(ledger, "GET", path, null);
+    return { multi: swapped(out, [[d.token ?? "", "<draft-token>"], [d.agent ?? "", "<draft-agent>"]]) };
+  });
+
   // The room, by Sam's old site cookie.
   add("sam", "GET", "site(Tide board) /_clax/api/room [old site cookie]", async () => ({ probe: await roomProbe(w, w.ids["Tide board"], w.siteCookies["sam Tide board"]) }));
 
@@ -595,6 +632,27 @@ function normRes(r) {
     });
   }
   return { status: r.status, headers, body };
+}
+/** `answers` with each of `pairs`' first strings (an ID a round made)
+ * replaced by its second, in their bodies. */
+function swapped(answers, pairs) {
+  const out = {};
+  for (const [k, r] of Object.entries(answers)) {
+    if (!r) {
+      out[k] = r;
+      continue;
+    }
+    let text = r.text;
+    for (const [from, to] of pairs) if (from) text = text.split(from).join(to);
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      // not JSON
+    }
+    out[k] = { ...r, text, json };
+  }
+  return out;
 }
 /** An answer of `run`: one response, several (`multi`), or a probe's object. */
 function normAnswer(a) {

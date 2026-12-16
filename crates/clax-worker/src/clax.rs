@@ -144,9 +144,11 @@
 //! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
 //! on its site host answers what the object keeps, read without a write
 //! or a server: `{tables, built, holds}`, its storage's tables, whether
-//! it built its server, and whether any value in them holds `needle`; and
-//! `POST /_worker/clax-forget` there makes the object forget its copy, its
-//! storage deleted, as an object made before any copy was sent holds none.
+//! it built its server, and whether its storage as a whole (every value
+//! of every table, one after another, as one string of bytes) holds
+//! `needle`; `POST /_worker/clax-forget` there makes the object forget its
+//! copy, its storage deleted, as an object made before any copy was sent
+//! holds none; and `POST /_worker/clax-alarm` there runs its alarm now.
 //!
 //! In its artifact role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep and no
@@ -189,6 +191,8 @@ const HEALTH_PATH: &str = "/_clax/healthz";
 /// The test route that makes the object forget its copy (see the module
 /// docs).
 const FORGET_PATH: &str = "/_worker/clax-forget";
+/// The test route that runs the object's alarm now (see the module docs).
+const ALARM_PATH: &str = "/_worker/clax-alarm";
 /// The header the Worker sets, in place of the `Authorization` that
 /// carried it, on a site request that presented the instance owner's token
 /// (`crate::SyncComplete`): the object never sees that token.
@@ -419,6 +423,9 @@ impl Host {
         }
         if test_routes && url.path() == FORGET_PATH && req.method() == worker::Method::Post {
             return self.forget_copy().await;
+        }
+        if test_routes && url.path() == ALARM_PATH && req.method() == worker::Method::Post {
+            return self.alarm().await;
         }
         // The Worker alone sets it (`crate::SyncComplete`).
         if req.headers().get(SYNC_COMPLETE_HEADER)?.as_deref() == Some("1") {
@@ -715,9 +722,10 @@ impl Host {
     /// `GET /_worker/clax-storage` (see the module docs), read with no
     /// write: the storage's tables (the platform's own aside, and the
     /// local emulator's, which keeps the name an object was reached by
-    /// under `wrangler dev`), whether the
-    /// server was built, and whether any value holds the `needle` query
-    /// parameter.
+    /// under `wrangler dev`), whether the server was built, and whether
+    /// the storage as a whole holds the `needle` query parameter: every
+    /// value of every table, in order, as one string of bytes, so a needle
+    /// split across two of the database's pages is found too.
     fn storage_probe(&self, url: &worker::Url) -> Result<Response> {
         let needle = url
             .query_pairs()
@@ -742,18 +750,22 @@ impl Host {
         }
         let mut holds = false;
         if let Some(n) = &needle {
+            let mut whole: Vec<u8> = Vec::new();
             for t in &tables {
                 let q = format!("SELECT * FROM \"{}\"", t.replace('"', "\"\""));
                 for row in sql.exec_raw(&q, vec![])?.raw() {
-                    holds |= row?.iter().any(|v| match v {
-                        worker::SqlStorageValue::String(s) => s.contains(n.as_str()),
-                        worker::SqlStorageValue::Blob(b) => {
-                            b.windows(n.len()).any(|w| w == n.as_bytes())
+                    for v in row? {
+                        match v {
+                            worker::SqlStorageValue::String(s) => {
+                                whole.extend_from_slice(s.as_bytes())
+                            }
+                            worker::SqlStorageValue::Blob(b) => whole.extend_from_slice(&b),
+                            _ => {}
                         }
-                        _ => false,
-                    });
+                    }
                 }
             }
+            holds = whole.windows(n.len()).any(|w| w == n.as_bytes());
         }
         Response::from_json(&serde_json::json!({
             "tables": tables,

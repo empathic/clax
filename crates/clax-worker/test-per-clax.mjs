@@ -584,6 +584,11 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
     return r.json?.totals?.views === 1 && r.json;
   });
   check(views.totals.visitors === 1, `${mode}: the instance counts the site's view once`, views.totals);
+  // One more of the clax's alarms: nothing is handed over twice.
+  const alarmed = await send(port, "POST", "/_worker/clax-alarm", { host: siteHost(aid) });
+  check(alarmed.status === 200, `${mode}: the Ledger's object runs its alarm again`, { status: alarmed.status, text: alarmed.text.slice(0, 200) });
+  const again = await owner("GET", `/api/artifacts/${aid}/analytics`);
+  check(again.json?.totals?.views === 1 && again.json?.totals?.visitors === 1, `${mode}: after another alarm the totals did not grow`, again.json?.totals);
   const after = await counted();
 
   const audit = await shell(ada, "GET", `/api/audit?artifact=${aid}&limit=100`);
@@ -601,7 +606,7 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
       "per clax: no other site request reached the instance (thirteen site requests, six calls)",
       { requests, before, mid },
     );
-    check(delta(after, "views") >= 1, "per clax: the view reached the instance in a batch from the clax's alarm", { before, after });
+    check(delta(after, "views") === 1, "per clax: the view reached the instance in one batch from the clax's alarm, and the next alarm sent none", { before, after });
     await oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, counted });
   }
 }
