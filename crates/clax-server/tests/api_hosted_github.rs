@@ -350,7 +350,9 @@ async fn a_new_github_person_starts_with_the_quickstart() {
     let site = Site::with_quickstart("a").await;
     site.account(1, "theowner", None);
     let owner = site.sign_in(1).await.unwrap();
-    assert!(site.listing(&owner).await.is_empty());
+    let mine = site.listing(&owner).await;
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0]["title"], clax_core::quickstart::TITLE);
     site.account(2, "grace", Some("Grace Hopper"));
     let grace = site.sign_in(2).await.unwrap();
     let pid = pid_of(&site, &grace).await;
@@ -373,11 +375,14 @@ async fn a_new_github_person_starts_with_the_quickstart() {
         site.ts.store.version_capabilities(id.as_str(), 1).unwrap()
     );
     // Another sign-in of the same member makes no second one, and the
-    // owner's own listing and sign-in are untouched.
+    // owner's listing holds their own copy alone.
     let again = site.sign_in(2).await.unwrap();
     assert_eq!(site.listing(&again).await.len(), 1);
     let owner = site.sign_in(1).await.unwrap();
-    assert!(site.listing(&owner).await.is_empty());
+    let again = site.listing(&owner).await;
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0]["id"], mine[0]["id"]);
+    assert_ne!(again[0]["id"], list[0]["id"]);
 }
 
 #[tokio::test]
@@ -433,11 +438,7 @@ async fn a_returning_person_gets_the_new_release() {
 #[tokio::test]
 async fn a_sign_in_from_the_landing_page_returns_to_the_persons_quickstart() {
     let site = Site::with_quickstart("a").await;
-    site.account(1, "theowner", None);
     site.account(2, "grace", None);
-    // The owner's gallery is not seeded.
-    assert_eq!(site.sign_in_next(1, "/start/").await.1, "/");
-
     let (grace, to) = site.sign_in_next(2, "/start/").await;
     let pid = pid_of(&site, &grace).await;
     let id = site
@@ -477,6 +478,31 @@ async fn a_sign_in_from_the_landing_page_returns_to_the_persons_quickstart() {
         .delete_artifact(&clax_core::audit::AuditCtx::DAEMON, &id)
         .unwrap();
     assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
+}
+
+/// The site's owner signing in from the landing page lands on their own
+/// quickstart, as anyone else does.
+#[tokio::test]
+async fn the_owner_signing_in_from_the_landing_page_lands_on_their_own_quickstart() {
+    let site = Site::with_quickstart("a").await;
+    site.account(1, "theowner", None);
+    let (owner, to) = site.sign_in_next(1, "/start/").await;
+    assert_eq!(site.me(&owner).await["person"]["owner"], json!(true));
+    let id = site
+        .ts
+        .store
+        .quickstart_of(None)
+        .unwrap()
+        .unwrap()
+        .artifact_id
+        .expect("the owner's quickstart");
+    let page = format!("/a/{}", id.as_str());
+    assert_eq!(to, page);
+    let list = site.listing(&owner).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["id"], id.as_str());
+    // Returning, they land in it again.
+    assert_eq!(site.sign_in_next(1, "/start/").await.1, page);
 }
 
 /// Without a quickstart release (none carried, or `[gallery] quickstart =

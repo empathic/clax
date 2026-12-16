@@ -247,9 +247,7 @@ pub async fn callback(
     // release at each later one (a seed that failed is retried, and is a
     // no-op otherwise). Awaited before the redirect so the first page load
     // sees it; errors are logged only, never failing the sign-in.
-    if outcome != GitHubOutcome::Owner {
-        crate::quickstart::sign_in(&s, &signed.who.viewer.public_id).await;
-    }
+    crate::quickstart::sign_in(&s, &signed.who).await;
     let next = if next == clax_http::hosted::LANDING {
         let person = (!signed.who.owner).then(|| signed.who.viewer.public_id.clone());
         crate::quickstart::page_of(&s, person)

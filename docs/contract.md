@@ -9823,12 +9823,12 @@ quickstart = true   # the default
 ```
 
 With `quickstart` true, a hosted daemon seeds the Clax Quickstart into a
-person's gallery at their first sign-in or invite accept, when the gallery
-never held an artifact, and moves an untouched quickstart (one with no
-comment thread, no version but Clax's, no capabilities change by a
-metadata patch and no approval change by a person) to the release the web
-UI carries, at each later sign-in, and on a local daemon at start; a local
-home is never seeded. `false` (`CLAX_GALLERY__QUICKSTART=false`) does
+person's gallery, the owner's included, at their first sign-in (setup
+included) or invite accept, when the gallery never held an artifact, and
+moves an untouched quickstart (one with no comment thread, no version but
+Clax's, no capabilities change by a metadata patch and no approval change
+by a person) to the release the web UI carries, at each later sign-in,
+and on a local daemon at start; a local home is never seeded. `false` (`CLAX_GALLERY__QUICKSTART=false`) does
 neither. A `[gallery]` table that does not check is logged and leaves it
 on. The Worker has no such setting: it carries its build's release.
 

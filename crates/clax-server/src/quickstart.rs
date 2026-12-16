@@ -1,9 +1,9 @@
 //! The Clax Quickstart in each hosted gallery (spec
-//! 2026-10-26-quickstart-onboarding-design §9): on a hosted site a person
-//! at their first sign-in or invite accept and again at every later
-//! sign-in (GitHub or a sign-in link). A local core seeds nothing; at start
-//! it only updates a quickstart its owner's gallery already holds. The
-//! store's seed and update
+//! 2026-10-26-quickstart-onboarding-design §9): on a hosted site a person,
+//! the owner included, at their first sign-in, setup or invite accept and
+//! again at every later sign-in (GitHub or a sign-in link). A local core
+//! seeds nothing; at start it only updates a quickstart its owner's gallery
+//! already holds. The store's seed and update
 //! ([`clax_store::Store::seed_quickstart`],
 //! [`clax_store::Store::update_quickstart`]) run for a person with the
 //! release the web UI carries ([`AppState::quickstart`]); a state with no
@@ -17,6 +17,7 @@ use clax_core::Event;
 use clax_core::audit::AuditCtx;
 use clax_core::model::{Artifact, Version};
 use clax_http::state::AppState;
+use clax_store::hosted::SessionViewer;
 use clax_store::quickstart::{Seeded, Updated};
 
 /// Seeds the quickstart into the gallery of `person` (`None`: the owner).
@@ -66,11 +67,15 @@ pub(crate) async fn update(s: &AppState, person: Option<&str>) {
     }
 }
 
-/// A person's sign-in: [`seed`], then [`update`]. Not for the owner or a
-/// guest.
-pub(crate) async fn sign_in(s: &AppState, person: &str) {
-    seed(s, Some(person)).await;
-    update(s, Some(person)).await;
+/// A sign-in on a hosted site, the owner's as a member's: [`seed`], then
+/// [`update`]. A guest's gallery is left alone.
+pub(crate) async fn sign_in(s: &AppState, who: &SessionViewer) {
+    if who.guest {
+        return;
+    }
+    let person = (!who.owner).then_some(who.viewer.public_id.as_str());
+    seed(s, person).await;
+    update(s, person).await;
 }
 
 /// The shell page, `/a/<ID>`, of the quickstart of `person` (`None`: the
