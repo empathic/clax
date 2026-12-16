@@ -59,6 +59,11 @@ const SYNC_COMPLETE_AT: &str = "clax_sync_complete_at";
 /// first sent the site sessions this store made for it
 /// ([`Store::clax_sessions_handed`]).
 const SESSIONS_HANDED: &str = "clax_sessions_handed:";
+/// `install`'s key of the instance's copy epoch ([`Store::clax_copy_epoch_next`]).
+const COPY_EPOCH: &str = "clax_copy_epoch";
+/// `install`'s key, in an artifact's own store, of the sequence of the
+/// last copy it took in ([`Store::clax_copy_taken`]).
+const COPY_TAKEN: &str = "clax_copy_taken";
 
 const SELECT: &str =
     "SELECT artifact_id, holder_kind, holder, browser_session, admitted_at FROM clax_admissions";
@@ -337,6 +342,56 @@ impl Store {
         })
     }
 
+    /// The instance's next copy epoch, recorded: one more than the last
+    /// (the first is 1). Each start of the instance takes one, and numbers
+    /// its copies after it, so a copy's sequence never repeats and grows
+    /// across restarts.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_copy_epoch_next(&self) -> Result<u64> {
+        self.with_tx(|tx| {
+            let n: i64 = tx.query_row(
+                "INSERT INTO install (k, v) VALUES (?1, '1')
+                 ON CONFLICT (k) DO UPDATE SET v = CAST(v AS INTEGER) + 1
+                 RETURNING CAST(v AS INTEGER)",
+                params![COPY_EPOCH],
+                |r| r.get(0),
+            )?;
+            Ok(n as u64)
+        })
+    }
+
+    /// In an artifact's own store: the sequence of the last copy it took
+    /// in (0 before any).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_copy_taken(&self) -> Result<u64> {
+        self.with_read(|c| {
+            let v: Option<String> = c
+                .query_row(
+                    "SELECT v FROM install WHERE k = ?1",
+                    params![COPY_TAKEN],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
+        })
+    }
+
+    /// In an artifact's own store: records `seq` as the last copy it took
+    /// in.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_copy_take(&self, seq: u64) -> Result<()> {
+        self.with_tx(|tx| {
+            put_install(tx, COPY_TAKEN, &seq.to_string())?;
+            Ok(())
+        })
+    }
+
     /// Forgets every admission of artifact `aid` (it was deleted, and its
     /// own store erased).
     ///
@@ -404,6 +459,16 @@ mod tests {
         assert!(st.clax_admissions_of_browser("").unwrap().is_empty());
         st.clax_forget(a.as_str()).unwrap();
         assert_eq!(st.clax_admissions(None).unwrap().len(), 2, "b's stay");
+    }
+
+    #[test]
+    fn copy_epochs_grow_and_the_last_copy_taken_is_kept() {
+        let (_d, st) = store();
+        assert_eq!(st.clax_copy_epoch_next().unwrap(), 1);
+        assert_eq!(st.clax_copy_epoch_next().unwrap(), 2);
+        assert_eq!(st.clax_copy_taken().unwrap(), 0);
+        st.clax_copy_take(7).unwrap();
+        assert_eq!(st.clax_copy_taken().unwrap(), 7);
     }
 
     #[test]

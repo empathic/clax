@@ -74,7 +74,10 @@
 //! any request for `/_internal/`, or naming that host, with 404):
 //!
 //! - `POST /_internal/clax/copy`: the body is a `SiteCopy` as JSON
-//!   (`clax_http::site_host::take_in`): 204 once it is taken in, 409 for
+//!   (`clax_http::site_host::take_in`): 204 once it is taken in, which
+//!   calls nothing first (its room sockets check again what it changed
+//!   after the answer: a check may call the instance, which awaits this
+//!   answer; `clax_http::site_host`'s Who may wait on whom), 409 for
 //!   another artifact's than the one the object holds, 400 for a body that
 //!   is no copy, 500 for a copy that is not taken in. The copy carries the
 //!   keys the instance's site visitors are known by, never the owner's
@@ -119,7 +122,8 @@
 //!   the instance answers it as its own site host would
 //!   (`clax_server::routes::site::serve_handed`) and sends the clax its
 //!   copy again before it answers, so the page's next request sees what
-//!   it changed.
+//!   it changed (unless a send of that clax's copy is in flight then: the
+//!   request that sends it sends this change too, before it answers).
 //! - `POST /_internal/clax/pull` `{artifact}`: from an object that holds
 //!   no copy (Before a copy, above): the instance sends the copy, then
 //!   answers `{found, complete}` (`clax_http::site_host::Pulled`).
@@ -130,6 +134,13 @@
 //!   creds}`: the same by a socket's kept credentials, or 404;
 //!   `POST /_internal/clax/session-reads` `{session, artifact}`:
 //!   `{reads}`.
+//!
+//! Each call is bounded ([`INSTANCE_CALL_TIMEOUT`]). The instance answers
+//! each before it flushes what else is due (that flush runs after the
+//! answer and never waits for another send of an artifact,
+//! `clax_http::site_host::SiteSync::flush_for_clax`); a handed request's
+//! own artifact's copy is sent before the answer
+//! (`clax_http::site_host::SiteSync::flush_one`).
 //!
 //! These handed requests and the pulls are the only site requests that
 //! reach the instance as requests; a document write tells it once, after the
@@ -232,6 +243,29 @@ pub(crate) enum Pull {
 pub(crate) type Pulling =
     futures_util::future::Shared<futures_util::future::LocalBoxFuture<'static, Pull>>;
 
+/// The longest a clax's object waits for the instance to answer one of its
+/// calls (the module docs' Calls to the instance): then the call has
+/// failed, as one to an unreachable instance does. The instance answers
+/// each before it flushes what else is due, so the most it waits on other
+/// objects before answering is one send of the caller's own artifact: a
+/// pull, a room admission or a handed request's copy waits at most
+/// `clax_http::site_host::HOLD_TIMEOUT` (20 s) for another send of it,
+/// then at most `clax_http::site_host::SEND_TIMEOUT` (10 s) for its own:
+/// 30 s, and this leaves as much again for the call's own work.
+pub(crate) const INSTANCE_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `call` to the instance, failed when it has not ended within
+/// [`INSTANCE_CALL_TIMEOUT`].
+async fn bounded<T>(what: &str, call: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    match clax_rt::time::timeout(INSTANCE_CALL_TIMEOUT, call).await {
+        Ok(out) => out,
+        Err(_) => Err(worker::Error::RustError(format!(
+            "{what}: the instance did not answer within {} s",
+            INSTANCE_CALL_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
 /// Asks the instance for artifact `aid`'s copy ([`PULL_PATH`]).
 async fn pull_from_instance(env: &Env, aid: &str) -> Pull {
     let body = serde_json::json!({ "artifact": aid }).to_string();
@@ -252,7 +286,7 @@ async fn pull_from_instance(env: &Env, aid: &str) -> Pull {
         }
         res.json::<clax_http::site_host::Pulled>().await
     };
-    match asked.await {
+    match bounded("a pull", asked).await {
         Ok(p) if p.found => Pull::Found {
             complete: p.complete,
         },
@@ -300,7 +334,8 @@ async fn decide_room(env: &Env, req: &Request, url: &worker::Url, host: &str) ->
         &format!("http://{}{ROOM_PATH}", crate::INSTANCE_INTERNAL),
         &init,
     )?;
-    crate::instance_stub(env)?.fetch_with_request(call).await
+    let stub = crate::instance_stub(env)?;
+    bounded("a room decision", stub.fetch_with_request(call)).await
 }
 
 /// Asks the instance who a room socket the object held before it lost
@@ -321,15 +356,15 @@ pub(crate) async fn room_again(
         &init,
     )
     .ok()?;
-    let mut res = crate::instance_stub(env)
-        .ok()?
-        .fetch_with_request(call)
-        .await
-        .ok()?;
-    if res.status_code() != 200 {
-        return None;
-    }
-    res.json().await.ok()
+    let stub = crate::instance_stub(env).ok()?;
+    let asked = async {
+        let mut res = stub.fetch_with_request(call).await?;
+        if res.status_code() != 200 {
+            return Ok(None);
+        }
+        Ok(res.json().await.ok())
+    };
+    bounded("a room decided again", asked).await.ok().flatten()
 }
 
 /// 502 `instance_unreachable`: the instance did not answer a call this
@@ -670,8 +705,12 @@ impl Host {
         }
         let inst = self.instance().map_err(worker::Error::RustError)?;
         let taken = clax_http::site_host::take_in(&inst.app, copy).await;
-        // The server's own room sockets check again what the copy changed.
-        inst.settle().await;
+        // The server's own room sockets check again what the copy changed,
+        // after the answer: a check may call the instance, which awaits
+        // this answer (`clax_http::site_host`'s Who may wait on whom).
+        let settling = inst.clone();
+        self.state
+            .wait_until(async move { settling.settle().await });
         self.schedule(&inst).await;
         if taken.is_ok() {
             // The server over an empty database answers for no artifact
@@ -931,15 +970,19 @@ async fn to_instance(env: &Env, path: &str, body: String) -> Result<Response> {
     init.with_method(worker::Method::Post)
         .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
     let req = Request::new_with_init(&format!("http://{}{path}", crate::INSTANCE_INTERNAL), &init)?;
-    let mut res = crate::instance_stub(env)?.fetch_with_request(req).await?;
-    if !(200..300).contains(&res.status_code()) {
-        let text = res.text().await.unwrap_or_default();
-        return Err(worker::Error::RustError(format!(
-            "the instance answered {path} with {}: {text}",
-            res.status_code()
-        )));
-    }
-    Ok(res)
+    let stub = crate::instance_stub(env)?;
+    let asked = async {
+        let mut res = stub.fetch_with_request(req).await?;
+        if !(200..300).contains(&res.status_code()) {
+            let text = res.text().await.unwrap_or_default();
+            return Err(worker::Error::RustError(format!(
+                "the instance answered {path} with {}: {text}",
+                res.status_code()
+            )));
+        }
+        Ok(res)
+    };
+    bounded(path, asked).await
 }
 
 /// The object's storage of what waits for the instance: its document
@@ -1209,11 +1252,27 @@ impl Host {
             }
         } else if let Some(site_path) = path.strip_prefix(SITE_PATH) {
             count(0);
-            self.serve_handed(inst, url, site_path, req).await
+            let handed = req.headers().get(HANDED_ARTIFACT).ok().flatten();
+            let res = self.serve_handed(inst, url, site_path, req).await;
+            // What it changed of its artifact is that artifact's server's
+            // before the answer, so the page's next request sees it
+            // (`clax_http::site_host::SiteSync::flush_one`).
+            if let (Some(sync), Some(aid)) = (&inst.sync, handed) {
+                sync.flush_one(&inst.app, &aid).await;
+            }
+            res
         } else {
             Response::error("Not found", 404)
         };
-        self.flush(inst).await;
+        // The rest of what is due goes after the answer, never waiting for
+        // a send of an artifact (`clax_http::site_host`'s Who may wait on
+        // whom); the alarm is set while it is due (`SiteSync::behind`).
+        let flushing = inst.clone();
+        self.state.wait_until(async move {
+            if let Some(sync) = &flushing.sync {
+                sync.flush_for_clax(&flushing.app).await;
+            }
+        });
         inst.settle().await;
         self.schedule(inst).await;
         out
@@ -1445,10 +1504,14 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
                 let v: serde_json::Value = res.json().await?;
                 Ok::<bool, worker::Error>(v["reads"].as_bool().unwrap_or(false))
             };
-            asked.await.unwrap_or_else(|e| {
-                worker::console_warn!("whether a session reads its artifact was not asked: {e}");
-                false
-            })
+            bounded("whether a session reads", asked)
+                .await
+                .unwrap_or_else(|e| {
+                    worker::console_warn!(
+                        "whether a session reads its artifact was not asked: {e}"
+                    );
+                    false
+                })
         })
         .await
     }
@@ -1460,7 +1523,11 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
         req: axum::http::Request<axum::body::Body>,
     ) -> axum::http::Response<axum::body::Body> {
         use axum::response::IntoResponse;
-        let res = worker::send::SendFuture::new(self.handed(aid, caller, req)).await;
+        let res = worker::send::SendFuture::new(bounded(
+            "a handed site request",
+            self.handed(aid, caller, req),
+        ))
+        .await;
         match res {
             Ok(r) => r,
             Err(e) => {

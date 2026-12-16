@@ -49,7 +49,13 @@
 //    question of the new isolate's and no call from any object; and no
 //    artifact's object keeps the owner's token anywhere in its storage;
 // 10. an app host room socket of a session that minted no site code for its
-//     page closes (4403) when that session signs out.
+//     page closes (4403) when that session signs out;
+// 11. while a hosted session holds an app host room socket on an artifact
+//     (so each copy its object takes in checks that session again with the
+//     instance), two changes to it at once, a publish and the link turned
+//     off, both reach its object: the new version is served there, a link
+//     viewer is refused, the socket stays open, and a third request for
+//     the artifact is answered.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -59,7 +65,7 @@
 import { mkdirSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
-import { STATE, build, freePort, pruneRuns, start, until, writeConfig } from "./harness.mjs";
+import { HANG_MS, STATE, build, freePort, pruneRuns, start, timeout, until, writeConfig } from "./harness.mjs";
 
 const ROOT = join(STATE, "per-clax-test");
 const TOKEN = "per-clax-test-token-" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
@@ -336,6 +342,10 @@ async function run() {
       }
     }
 
+    // 11. Two changes at once to an artifact a hosted session's room
+    // socket is open on.
+    await racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, onSite });
+
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
   } finally {
@@ -500,6 +510,57 @@ async function oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, 
   // A foreign origin is refused before the upgrade, as the instance refused it.
   const foreign = await send(port, "GET", `/api/artifacts/${aid}/room?peer=00000000000000ff`, { host, origin: "http://evil.example", cookie: `clax_session=${ada}`, upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" });
   check(foreign.status === 403 && foreign.json?.error?.code === "forbidden_origin", `${mode}: a foreign origin's room request is refused 403 forbidden_origin`, { status: foreign.status, text: foreign.text.slice(0, 200) });
+}
+
+/** `p`, or a failure naming `what` once the hang guard (HANG_MS) passed:
+ * a request that never answers fails the check rather than the run. */
+async function answered(what, p) {
+  const out = await Promise.race([p, timeout(HANG_MS)]);
+  if (out === "timeout") throw new Error(`FAIL ${what}: no answer after ${HANG_MS} ms (hang guard)`);
+  return out;
+}
+
+/** Check 11 (see the top): two changes at once to an artifact a hosted
+ * session's app host room socket is open on. Each copy the artifact's
+ * object takes in checks that socket's session again with the instance
+ * (`POST /_internal/clax/session-reads`), while the instance's send of
+ * that copy awaits the object's answer. */
+async function racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, onSite }) {
+  const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Tide race", capabilities: { room: {} }, files: { "index.html": { content: "<h1>Tide race</h1>", encoding: "utf8" } } });
+  check(made.status === 201, `${mode}: the owner publishes a page declaring room, to change twice at once`, made.text.slice(0, 300));
+  const aid = made.json.artifact.id;
+  const link = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/link`, { access: "viewer" });
+  check(link.status === 200, `${mode}: the owner shares ${aid} by link`, link.text.slice(0, 300));
+  const state = "per-clax-race-state";
+  const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(aid))}&next=%2F&state=${state}`, { host });
+  const viewer = (await redeem(aid, signin.headers.location ?? "", state)).site;
+  check(viewer && (await onSite(aid, "/", viewer)).status === 200, `${mode}: a link viewer reads ${aid}'s site`, { status: signin.status });
+  const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
+  const ownState = setCookie(started, "clax_site_state");
+  const minted = await shell(ada, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state: ownState });
+  const mine = (await redeem(aid, minted.json?.src ?? "", ownState)).site;
+  check(mine, `${mode}: the owner's code redeems on ${aid}'s site`, minted.text.slice(0, 200));
+  const socket = roomSocket(`ws://${host}/api/artifacts/${aid}/room?peer=00000000000000rc`, { origin, cookie: `clax_session=${ada}` });
+  await until("the racing page's app host room socket is welcomed", async () => {
+    if (socket.closed()) throw new Error(`closed: ${JSON.stringify(socket.closed())}`);
+    return socket.frames.find((f) => f.t === "welcome");
+  });
+  const [published, off] = await answered(
+    "a publish and the link turned off at once",
+    Promise.all([
+      owner("POST", `/api/artifacts/${aid}/versions`, { if_version: 1, files: { "index.html": { content: "<h1>Tide race, again</h1>", encoding: "utf8" } } }),
+      shell(ada, "PUT", `/api/hosted/artifacts/${aid}/link`, { access: null }),
+    ]),
+  );
+  check(published.status === 201 && off.status === 200, `${mode}: a publish and the link turned off, sent at once, are both answered`, { published: published.status, off: off.status, text: published.text.slice(0, 200) });
+  const refused = await answered("the link viewer's next request", onSite(aid, "/", viewer));
+  check(refused.status === 401, `${mode}: the link viewer is refused once both are answered`, { status: refused.status, text: refused.text.slice(0, 200) });
+  const fresh = await answered("the owner's read of the new version", onSite(aid, "/_clax/v/2/", mine));
+  check(fresh.status === 200 && fresh.text.includes("Tide race, again"), `${mode}: the new version is served by ${aid}'s object`, { status: fresh.status, text: fresh.text.slice(0, 200) });
+  const third = await answered("a third request for the artifact", owner("PATCH", `/api/artifacts/${aid}`, { title: "Tide race, third" }));
+  check(third.status === 200, `${mode}: a third request for ${aid} is answered`, { status: third.status, text: third.text.slice(0, 200) });
+  check(!socket.closed(), `${mode}: the owner's room socket on ${aid} stays open`, socket.closed());
+  socket.close();
 }
 
 /** Check 10 (see the top), last, as it ends the owner's session: an app

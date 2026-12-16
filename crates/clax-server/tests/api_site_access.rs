@@ -2514,6 +2514,21 @@ struct ObjectSites {
     handing: std::sync::OnceLock<Arc<Handing>>,
     /// How many sends from now fail, unsent.
     failing: std::sync::atomic::AtomicUsize,
+    /// Whether a copy taken in calls the instance back before its send
+    /// answers, as a clax's object re-checking a room socket opened with a
+    /// hosted session does (`Handing`'s `session_reads`, which flushes as
+    /// the Worker's instance does after every call from a clax).
+    call_back: std::sync::atomic::AtomicBool,
+    /// Runs once, while the next copy is taken in and before any call
+    /// back: another request's change landing meanwhile.
+    during: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether a send never answers: its copy is kept in `late`, to be
+    /// delivered by the test, and `stalled` notified.
+    stall: std::sync::atomic::AtomicBool,
+    stalled: tokio::sync::Notify,
+    late: std::sync::Mutex<Option<clax_http::site_host::SiteCopy>>,
+    /// How many erases from now fail, undone.
+    erase_failing: std::sync::atomic::AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -2535,6 +2550,11 @@ impl clax_http::site_host::SiteHost for ObjectSites {
         {
             return Err(clax_core::CoreError::TaskFailed);
         }
+        if self.stall.load(Ordering::SeqCst) {
+            *self.late.lock().unwrap() = Some(copy.clone());
+            self.stalled.notify_one();
+            std::future::pending::<()>().await;
+        }
         let moved = self
             .instance
             .get()
@@ -2554,10 +2574,28 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             "the copy carries the keys the instance's visitor secrets and IDs are made with"
         );
         self.sent.lock().unwrap().push((copy.clone(), moved));
-        clax_http::site_host::take_in(self.clax.get().unwrap(), copy).await
+        clax_http::site_host::take_in(self.clax.get().unwrap(), copy).await?;
+        let during = self.during.lock().unwrap().take();
+        if let Some(f) = during {
+            f();
+        }
+        if self.call_back.load(Ordering::SeqCst) {
+            use clax_http::clax_link::InstanceLink as _;
+            let handing = self.handing.get().unwrap();
+            handing.session_reads("no-such-session", aid.as_str()).await;
+        }
+        Ok(())
     }
 
     async fn erase(&self, aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
+        use std::sync::atomic::Ordering;
+        if self
+            .erase_failing
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(clax_core::CoreError::TaskFailed);
+        }
         self.erased.lock().unwrap().push(aid.as_str().to_string());
         Ok(())
     }
@@ -2568,7 +2606,9 @@ impl clax_http::site_host::SiteHost for ObjectSites {
 /// rebuilt as the instance's object receives it (method,
 /// path, headers and body, the clax's extensions left behind) and served
 /// by the instance's router, then the instance's sync runs before the
-/// answer goes back, as `Host::serve` flushes before its answer leaves.
+/// answer goes back, as `Host::answer_clax` does: the handed artifact's
+/// copy first, waiting for another send of it, then the rest, never
+/// waiting (which the Worker runs after the answer).
 struct Handing {
     instance: clax_http::state::AppState,
     router: axum::Router,
@@ -2612,12 +2652,18 @@ impl clax_http::clax_link::InstanceLink for Handing {
             req,
         )
         .await;
-        self.sync.flush(&self.instance).await;
+        self.sync.flush_one(&self.instance, aid.as_str()).await;
+        self.sync.flush_for_clax(&self.instance).await;
         res
     }
 
     async fn session_reads(&self, session: &str, aid: &str) -> bool {
-        clax_http::clax_link::session_reads(&self.instance.store, session, aid).unwrap_or(false)
+        let reads = clax_http::clax_link::session_reads(&self.instance.store, session, aid)
+            .unwrap_or(false);
+        // The instance flushes after every call from a clax, before it
+        // answers, never waiting for another send (`Host::answer_clax`).
+        self.sync.flush_for_clax(&self.instance).await;
+        reads
     }
 }
 
@@ -2632,11 +2678,27 @@ async fn served_elsewhere() -> (
     axum::Router,
     clax_http::site_host::SiteSync,
 ) {
+    served_elsewhere_timed(None).await
+}
+
+/// [`served_elsewhere`], its sends' waits timed by `timer` when given
+/// (`clax_http::site_host::Sends::on`).
+async fn served_elsewhere_timed(
+    timer: Option<Arc<clax_testkit::ManualSleeper>>,
+) -> (
+    Site,
+    Arc<ObjectSites>,
+    axum::Router,
+    clax_http::site_host::SiteSync,
+) {
     let sites = Arc::new(ObjectSites::default());
     let clock = Arc::new(ManualClock::at("2026-10-22T10:00:00Z"));
     let host = sites.clone();
     let ts = TestServer::spawn_hosted_with(clock.clone(), Some(SECRET), move |s| {
         s.site_host = host;
+        if let Some(t) = timer {
+            s.site_sends = Arc::new(clax_http::site_host::Sends::on(t));
+        }
     })
     .await;
     let origin = format!("http://localhost:{}", ts.addr.port());
@@ -2883,6 +2945,447 @@ async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
     sync.flush(&site.ts.state).await;
     assert_eq!(*sites.erased.lock().unwrap(), [aid]);
     assert!(site.ts.store.clax_admissions(None).unwrap().is_empty());
+}
+
+/// A link viewer's site session on `aid`'s own server through `clax`
+/// (`/site-signin` at the instance, redeemed there): its `Cookie` header.
+async fn link_viewer_on(site: &Site, clax: &axum::Router, aid: &str) -> String {
+    let host = site.site_host(aid);
+    let r = site
+        .public(
+            &Browser::default(),
+            reqwest::Method::GET,
+            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    let to = r.headers()[LOCATION].to_str().unwrap().to_string();
+    redeem_on(site, clax, aid, &to)
+        .await
+        .expect("it redeems there")
+}
+
+/// How many copies of `aid` were sent.
+fn copies_of(sites: &ObjectSites, aid: &str) -> usize {
+    sites
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(c, _)| c.artifact == aid)
+        .count()
+}
+
+/// A clax's object that calls the instance back while it takes a copy in
+/// (as one re-checking a room socket opened with a hosted session does,
+/// `POST /_internal/clax/session-reads`, whose answer the instance gives
+/// after a flush of its own), with a second change to the same artifact
+/// landing meanwhile: the flush that holds the artifact's send ends, the
+/// call back's flush never waits on that send, and the second change
+/// reaches the object before the first flush returns.
+#[tokio::test]
+async fn a_copy_whose_object_calls_back_never_waits_on_its_own_send() {
+    use std::sync::atomic::Ordering;
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let link = format!("/api/hosted/artifacts/{aid}/link");
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    sync.flush(&site.ts.state).await;
+    let cookie = link_viewer_on(&site, &clax, &aid).await;
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
+    let before = copies_of(&sites, &aid);
+    // While the version's copy is taken in, another request turns the
+    // link off.
+    let (store, events, off) = (
+        site.ts.store.clone(),
+        site.ts.state.events.clone(),
+        aid.clone(),
+    );
+    *sites.during.lock().unwrap() = Some(Box::new(move || {
+        store
+            .set_link_access(&clax_core::audit::AuditCtx::DAEMON, &off, None)
+            .unwrap();
+        events.publish(clax_core::Event::SiteAccess {
+            artifact_id: off,
+            world: false,
+        });
+    }));
+    sites.call_back.store(true, Ordering::SeqCst);
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts/{aid}/versions", site.ts.base)),
+        )
+        .json(&json!({"if_version": 1, "files": {
+            "index.html": {"content": "<h1>Plan, again</h1>", "encoding": "utf8"},
+        }}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    clax_testkit::within(
+        "the flush whose copy's object calls the instance back",
+        sync.flush(&site.ts.state),
+    )
+    .await;
+    assert!(
+        copies_of(&sites, &aid) >= before + 2,
+        "the version's copy, then the link's"
+    );
+    assert_eq!(
+        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
+        401,
+        "the link turned off reached the object before the flush returned"
+    );
+    assert!(!sync.behind(), "nothing is left due");
+}
+
+/// A flush dropped while its copy is in flight (its request cancelled)
+/// owes back what it took: the artifact stays due, and the next flush
+/// sends it.
+#[tokio::test]
+async fn a_flush_dropped_mid_send_leaves_its_artifact_due() {
+    use std::sync::atomic::Ordering;
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    sites.stall.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _ = sync.flush(state) => panic!("a send that never answers ended its flush"),
+        _ = sites.stalled.notified() => {}
+    }
+    assert_eq!(copies_of(&sites, &aid), 0);
+    assert!(sync.behind(), "the copy is owed back");
+    sites.stall.store(false, Ordering::SeqCst);
+    sync.flush(state).await;
+    assert_eq!(copies_of(&sites, &aid), 1, "sent by the next flush");
+    assert!(!sync.behind());
+}
+
+/// A send that never answers fails after [`SEND_TIMEOUT`], and a wait for
+/// another send of the same artifact after [`HOLD_TIMEOUT`]: the flush
+/// ends, the artifact stays due, and it is sent once the way is clear.
+///
+/// [`SEND_TIMEOUT`]: clax_http::site_host::SEND_TIMEOUT
+/// [`HOLD_TIMEOUT`]: clax_http::site_host::HOLD_TIMEOUT
+#[tokio::test]
+async fn a_send_or_a_wait_that_never_ends_fails_in_time_and_stays_due() {
+    use clax_http::site_host::{HOLD_TIMEOUT, SEND_TIMEOUT};
+    use std::sync::atomic::Ordering;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, _clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    sites.stall.store(true, Ordering::SeqCst);
+    let (_, fired) = tokio::join!(
+        clax_testkit::within("the flush", sync.flush(state)),
+        async {
+            timer.wait_for(SEND_TIMEOUT, 1).await;
+            timer.fire(SEND_TIMEOUT)
+        }
+    );
+    assert_eq!(fired, 1);
+    assert!(sync.behind(), "the copy that timed out stays due");
+    sites.stall.store(false, Ordering::SeqCst);
+    // Another send holds it all the while.
+    let held = state.site_sends.hold(&aid).await.unwrap();
+    let (_, fired) = tokio::join!(
+        clax_testkit::within("the flush", sync.flush(state)),
+        async {
+            timer.wait_for(HOLD_TIMEOUT, 1).await;
+            timer.fire(HOLD_TIMEOUT)
+        }
+    );
+    assert_eq!(fired, 1);
+    assert_eq!(copies_of(&sites, &aid), 0);
+    assert!(sync.behind(), "still due");
+    drop(held);
+    sync.flush(state).await;
+    assert_eq!(copies_of(&sites, &aid), 1);
+    assert!(!sync.behind());
+}
+
+/// A copy whose send timed out arrives at the artifact's server after a
+/// newer one was taken: it is answered as taken and changes nothing, so
+/// the link turned off in between stays off and nothing is left due. The
+/// same copy without a sequence would have been taken in.
+#[tokio::test]
+async fn a_copy_that_timed_out_and_arrives_late_never_overwrites_a_newer_one() {
+    use clax_http::site_host::SEND_TIMEOUT;
+    use std::sync::atomic::Ordering;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    let link = format!("/api/hosted/artifacts/{aid}/link");
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    sync.flush(state).await;
+    let cookie = link_viewer_on(&site, &clax, &aid).await;
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
+    // A copy with the link on leaves, and its send times out.
+    sites.stall.store(true, Ordering::SeqCst);
+    state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
+    let (_, fired) = tokio::join!(
+        clax_testkit::within("the flush", sync.flush(state)),
+        async {
+            timer.wait_for(SEND_TIMEOUT, 1).await;
+            timer.fire(SEND_TIMEOUT)
+        }
+    );
+    assert_eq!(fired, 1);
+    let late = sites
+        .late
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the copy in flight");
+    sites.stall.store(false, Ordering::SeqCst);
+    // The link goes off, and that copy is taken.
+    let (s, _) = site
+        .send(&owner, reqwest::Method::PUT, &link, json!({"access": null}))
+        .await;
+    assert_eq!(s, 200);
+    sync.flush(state).await;
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    assert!(!sync.behind());
+    // The first copy arrives now.
+    let clax_state = sites.clax.get().unwrap();
+    clax_http::site_host::take_in(clax_state, late.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
+        401,
+        "the late copy changed nothing"
+    );
+    assert!(!sync.behind(), "and nothing is due");
+    let mut unsequenced = late;
+    unsequenced.seq = 0;
+    clax_http::site_host::take_in(clax_state, unsequenced)
+        .await
+        .unwrap();
+    assert_eq!(
+        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
+        200,
+        "without its sequence the late copy would have let the viewer back in"
+    );
+}
+
+/// A copy of a holder's rows alone whose send timed out, arriving after the
+/// holder signed out and a newer copy was taken, does not sign them back
+/// in: the timeout left the artifact's whole copy due, which overtakes it.
+#[tokio::test]
+async fn a_late_copy_of_a_holders_rows_never_brings_back_a_session() {
+    use clax_http::site_host::SEND_TIMEOUT;
+    use std::sync::atomic::Ordering;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    sync.flush(state).await;
+    let (s, src) = site.code(&sam, &aid, json!({"partitioned": true})).await;
+    assert_eq!(s, 200);
+    let cookie = redeem_on(&site, &clax, &aid, &src).await.unwrap();
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
+    // Sam's rows alone leave (their reading changed), and time out.
+    sites.stall.store(true, Ordering::SeqCst);
+    state.events.publish(clax_core::Event::Access {
+        artifact_id: None,
+        of: vec![clax_core::events::AccessOf::Person(sam_pid.clone())],
+    });
+    let (_, fired) = tokio::join!(
+        clax_testkit::within("the flush", sync.flush(state)),
+        async {
+            timer.wait_for(SEND_TIMEOUT, 1).await;
+            timer.fire(SEND_TIMEOUT)
+        }
+    );
+    assert_eq!(fired, 1);
+    let late = sites
+        .late
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the copy in flight");
+    assert!(!clax_http::site_host::carries_artifact(&late), "rows alone");
+    sites.stall.store(false, Ordering::SeqCst);
+    let (s, _) = site
+        .send(
+            &sam,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s}");
+    sync.flush(state).await;
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    assert!(!sync.behind());
+    clax_http::site_host::take_in(sites.clax.get().unwrap(), late)
+        .await
+        .unwrap();
+    assert_eq!(
+        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
+        401,
+        "the late rows brought nothing back"
+    );
+    assert!(!sync.behind());
+}
+
+/// The instance starting again numbers its copies after every copy it sent
+/// before: its sends start anew in memory, their sequence does not.
+#[tokio::test]
+async fn an_instance_started_again_numbers_its_copies_after_the_last() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    let last = |sites: &ObjectSites| sites.sent.lock().unwrap().last().unwrap().0.seq;
+    let before = last(&sites);
+    assert!(before > 0, "a copy carries its sequence");
+    let mut again = state.clone();
+    again.site_sends = Arc::new(clax_http::site_host::Sends::default());
+    let fresh = clax_http::site_host::SiteSync::new(&again);
+    again.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
+    fresh.flush(&again).await;
+    let after = last(&sites);
+    assert!(after > before, "{after} after {before}");
+    assert_eq!(
+        sites.clax.get().unwrap().store.clax_copy_taken().unwrap(),
+        after,
+        "the server took it in"
+    );
+}
+
+/// A page's asset upload handed to the instance while another send of its
+/// artifact is in flight: the upload's answer waits for that send, then
+/// for its own copy, so the page's next request lists the asset.
+#[tokio::test]
+async fn a_handed_upload_answers_once_its_artifacts_server_holds_the_asset() {
+    use clax_http::site_host::HOLD_TIMEOUT;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, _sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let owner = site.owner().await;
+    let (aid, cookie) = owners_db_site(&site, &owner, &clax, "Album").await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    let held = state.site_sends.hold(&aid).await.unwrap();
+    let boundary = "XboundaryX";
+    let form = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"n.txt\"\r\nContent-Type: text/plain\r\n\r\nnotes\r\n--{boundary}--\r\n"
+    );
+    let ty = format!("multipart/form-data; boundary={boundary}");
+    let upload = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "POST",
+        "/_clax/api/assets",
+        &cookie,
+        Some((&ty, form.into_bytes())),
+    );
+    let ((s, b), ()) = tokio::join!(upload, async {
+        // The upload's answer waits for the send in flight.
+        timer.wait_for(HOLD_TIMEOUT, 1).await;
+        drop(held);
+    });
+    assert_eq!(s, 201, "{}", String::from_utf8_lossy(&b));
+    let asset = serde_json::from_slice::<Value>(&b).unwrap()["asset"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, b) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "GET",
+        "/_clax/api/assets",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(s, 200);
+    let listed = serde_json::from_slice::<Value>(&b).unwrap();
+    assert_eq!(listed["assets"][0]["id"], asset.as_str(), "{listed}");
+}
+
+/// A link turned off while another send holds its artifact: the flush
+/// after a call from a clax's object does not wait and leaves it due; a
+/// request's own flush waits for that send to let go and then sends it.
+/// Answered 2xx, the change is sent or due, never neither.
+#[tokio::test]
+async fn a_revocation_while_its_artifact_is_held_is_sent_or_due_never_neither() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let link = format!("/api/hosted/artifacts/{aid}/link");
+    let state = &site.ts.state;
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    sync.flush(state).await;
+    let cookie = link_viewer_on(&site, &clax, &aid).await;
+    let before = copies_of(&sites, &aid);
+    let held = state.site_sends.hold(&aid).await.unwrap();
+    let (s, _) = site
+        .send(&owner, reqwest::Method::PUT, &link, json!({"access": null}))
+        .await;
+    assert_eq!(s, 200);
+    clax_testkit::within(
+        "a flush after a clax's call, its artifact held",
+        sync.flush_for_clax(state),
+    )
+    .await;
+    assert_eq!(copies_of(&sites, &aid), before, "not sent while held");
+    assert!(sync.behind(), "but due");
+    let (_, ()) = tokio::join!(
+        clax_testkit::within("the flush", sync.flush(state)),
+        async {
+            tokio::task::yield_now().await;
+            drop(held);
+        }
+    );
+    assert_eq!(copies_of(&sites, &aid), before + 1);
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    assert!(!sync.behind());
 }
 
 /// A deleted artifact is gone for sending: once its deletion erased its own
@@ -3245,6 +3748,7 @@ async fn a_first_copy_of_holders_rows_alone_is_refused() {
         rows: vec![holders],
         code: None,
         sessions: None,
+        seq: 0,
     };
     assert!(!clax_http::site_host::carries_artifact(&copy));
     let refused = clax_http::site_host::take_in(clax, copy).await;
@@ -3259,6 +3763,7 @@ async fn a_first_copy_of_holders_rows_alone_is_refused() {
         rows: vec![state.store.export_clax(&id).unwrap()],
         code: None,
         sessions: None,
+        seq: 0,
     };
     assert!(clax_http::site_host::carries_artifact(&whole));
     clax_http::site_host::take_in(clax, whole).await.unwrap();

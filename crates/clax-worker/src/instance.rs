@@ -340,7 +340,7 @@ pub(crate) struct Instance {
     pub(crate) heard: Option<clax_http::clax_link::DocsHeard>,
     /// What keeps the claxen's own servers in step
     /// (`clax_http::site_host::SiteSync`): in the instance role alone.
-    sync: Option<clax_http::site_host::SiteSync>,
+    pub(crate) sync: Option<clax_http::site_host::SiteSync>,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
     web: Option<Arc<dyn clax_bot::WebSource>>,
@@ -2536,6 +2536,8 @@ impl Host {
         self.flush(&inst).await;
         if let Some(sync) = &inst.sync {
             sync.pass(&inst.app, pass_batch(&self.env)).await;
+            // What became due while the pass held an artifact's send.
+            sync.flush(&inst.app).await;
         }
         if let Some(bot) = inst.bot.as_ref().filter(|b| b.is_due(now_ms())) {
             let budget = bot.budget();
