@@ -63,9 +63,10 @@ channel flag so I can be woken.\" Then end your turn when you are done.";
 /// - `when_idle`: whether a comment wakes the idle session now.
 /// - `via`: `channel` (Claude Code channel), `follower` (a `clax feedback
 ///   follow` is connected), `queue` (Codex's `codex queue`), `inject` (the
-///   Pi extension), `monitor` (Grok's monitor running the follower) or
-///   `wait` (Antigravity's open `wait_for_feedback` call); null when nothing
-///   wakes it.
+///   Pi extension), `monitor` (Grok's monitor running the follower),
+///   `wait` (Antigravity's open `wait_for_feedback` call) or `plugin` (the
+///   follower the Clax plugin for opencode runs); null when nothing wakes
+///   it.
 /// - `follow_command` (and under Claude Code `follow_once_command`): the
 ///   background command that would wake it, when one would.
 /// - `sure`: false when Clax cannot tell whether the path works (a
@@ -81,6 +82,7 @@ pub fn block(harness: &str, push: &Value, bin: &str, hs: Option<&str>) -> Value 
             Some("inject") => "inject",
             Some("monitor") => "monitor",
             Some("wait") if harness == crate::antigravity::HARNESS => "wait",
+            Some("plugin") => "plugin",
             _ => "follower",
         };
         let how = match via {
@@ -89,6 +91,7 @@ pub fn block(harness: &str, push: &Value, bin: &str, hs: Option<&str>) -> Value 
             "inject" => "through the Clax Pi extension",
             "monitor" => "through the follower your monitor runs",
             "wait" => "by finishing your open wait_for_feedback call",
+            "plugin" => "through the Clax plugin for opencode",
             _ => "through the clax feedback follow already running",
         };
         if via == "channel" {
@@ -127,6 +130,12 @@ running; if you already started one this turn, start nothing."
                 "A comment will not wake this session while it is idle. Start follow_command now \
 with Grok's monitor tool (persistent: true), exactly as given: each line it prints is a comment \
 notice that wakes you. Keep exactly one running."
+            );
+        }
+        ("opencode", _) => {
+            out["do"] = json!(
+                "Start nothing: the Clax plugin for opencode starts following this session after \
+its first clax tool call, and a comment sent to you then wakes it. End your turn when you are done."
             );
         }
         ("antigravity", _) => {
@@ -331,6 +340,45 @@ wait_for_feedback call. End your turn when you are done."
 with no timeout_s now; it runs in the background. Keep exactly one open, then end your turn."
         );
         assert!(w.get("follow_command").is_none(), "{w}");
+    }
+
+    #[test]
+    fn opencode_starts_nothing_whether_or_not_its_plugin_follows_yet() {
+        let on = block(
+            "opencode",
+            &json!({"tier": "plugin", "available": true, "reason": null}),
+            "/b",
+            Some("ses_1"),
+        );
+        assert_eq!(
+            (&on["when_idle"], &on["via"]),
+            (&json!(true), &json!("plugin"))
+        );
+        assert_eq!(
+            on["do"],
+            "Start nothing: a comment sent to you wakes this session through the Clax plugin for \
+opencode. End your turn when you are done."
+        );
+        let off = block(
+            "opencode",
+            &json!({"tier": "plugin", "available": false, "reason": "r"}),
+            "/b",
+            Some("ses_1"),
+        );
+        assert_eq!(
+            (&off["when_idle"], &off["reason"]),
+            (&json!(false), &json!("r"))
+        );
+        assert!(
+            off["do"]
+                .as_str()
+                .unwrap()
+                .starts_with("Start nothing: the Clax plugin for opencode"),
+            "{off}"
+        );
+        for w in [on, off] {
+            assert!(w.get("follow_command").is_none(), "{w}");
+        }
     }
 
     #[test]

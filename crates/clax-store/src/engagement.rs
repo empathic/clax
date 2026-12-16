@@ -84,7 +84,7 @@ impl Store {
     }
 
     /// A turn of live session `sid` ended now, in a harness that reports no
-    /// prompts (Codex, Grok Build, Antigravity). When no Clax delivery
+    /// prompts (Codex, Grok Build, Antigravity, opencode). When no Clax delivery
     /// reached the session since its previous turn ended (for its first
     /// turn: at all), the turn stands for a terminal prompt, recorded as
     /// inferred. Returns whether it did. A delivery sets a flag that the
@@ -128,7 +128,7 @@ impl Store {
     }
 
     /// Live session `sid`, in a harness that reports no prompts (Codex,
-    /// Grok Build, Antigravity), polled for feedback now from within a turn
+    /// Grok Build, Antigravity, opencode), polled for feedback now from within a turn
     /// (any tier but its Stop hook's, the Codex queue's or Antigravity's
     /// `wait`): its turn is open until the next reported end. The first
     /// such poll after a reported turn end ([`Store::note_turn`]), when no

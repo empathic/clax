@@ -110,6 +110,7 @@ pub enum Agent {
     Codex,
     Grok,
     Antigravity,
+    Opencode,
 }
 
 /// The deadline for the whole invocation and for each daemon request.
@@ -166,6 +167,7 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::Grok => "grok",
             Agent::Antigravity => clax_core::antigravity::HARNESS,
+            Agent::Opencode => "opencode",
         }
     }
 }
@@ -1155,6 +1157,11 @@ fn handle(
     {
         return Ok(Some(HookOutput::none()));
     }
+    // The opencode plugin runs only the stop and session-end hooks, giving
+    // the session's ID as `session_id`.
+    if matches!(agent, Agent::Opencode) && !matches!(event, Event::Stop | Event::SessionEnd) {
+        return Ok(Some(HookOutput::none()));
+    }
     let client = Client::discover(home)
         .ok_or_else(|| anyhow::anyhow!("no clax daemon is running"))?
         .agent_channel()
@@ -1212,6 +1219,19 @@ fn handle(
             out
         }
         Event::Stop => {
+            // opencode has no session-start hook: the end of a turn joins
+            // the session, so one whose Clax session ended is live again,
+            // with the watches an idle end saved.
+            if matches!(agent, Agent::Opencode) {
+                events::join(
+                    agent.harness(),
+                    parent_pid,
+                    &ancestors(parent_pid),
+                    &input,
+                    None,
+                    &client,
+                )?;
+            }
             let ledger = wake_ledger(home, agent, &input).map(events::FileLedger);
             let wake = ledger.as_ref().map(|l| events::StopWake {
                 bin: follow_bin(),

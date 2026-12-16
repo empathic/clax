@@ -95,6 +95,13 @@ npm_script_test(
     skips = ["crates/clax-cli/clax"],
 )
 
+# The fake executable helper, which the opencode plugin's tests share.
+copy_to_bin(
+    name = "fake_exe",
+    srcs = ["test/fake-exe.ts"],
+    visibility = ["//plugins/opencode:__pkg__"],
+)
+
 # The Pi files the release script test copies (scripts/test-release.files).
 exports_files(
     glob(

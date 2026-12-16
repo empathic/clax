@@ -892,7 +892,7 @@ fn waiting_on(harness: &str, has_hsid: bool, armed: bool, codex_push: bool) -> T
         ("app", _) => Tier::Wait,
         ("codex", true) if has_hsid && codex_push => Tier::Queue,
         ("pi", true) => Tier::Inject,
-        ("claude" | "codex" | "grok" | "antigravity", true) => Tier::StopHook,
+        ("claude" | "codex" | "grok" | "antigravity" | "opencode", true) => Tier::StopHook,
         _ => Tier::Piggyback,
     }
 }
@@ -2963,12 +2963,11 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_waits_on_its_stop_hook_when_armed() {
-        assert_eq!(waiting_on("antigravity", true, true, false), Tier::StopHook);
-        assert_eq!(
-            waiting_on("antigravity", true, false, false),
-            Tier::Piggyback
-        );
+    fn antigravity_and_opencode_wait_on_their_stop_hooks_when_armed() {
+        for harness in ["antigravity", "opencode"] {
+            assert_eq!(waiting_on(harness, true, true, false), Tier::StopHook);
+            assert_eq!(waiting_on(harness, true, false, false), Tier::Piggyback);
+        }
     }
 
     #[test]
