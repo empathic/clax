@@ -292,9 +292,9 @@ pub async fn admit(
 }
 
 /// Makes the change `admitted` names. A Content Security Policy or
-/// analytics change is recorded as `ctx`'s; a site's opening or closing publishes
-/// `Event::SiteAccess`, on which its room sockets of visitors close when it
-/// closes.
+/// analytics change is recorded as `ctx`'s and publishes `Event::SiteRows`;
+/// a site's opening or closing publishes `Event::SiteAccess`, on which its
+/// room sockets of visitors close when it closes.
 ///
 /// # Errors
 /// The store's.
@@ -312,12 +312,26 @@ pub async fn apply(s: &AppState, ctx: AuditCtx, admitted: Admitted) -> Result<()
             });
         }
         SettingChange::ContentSecurityPolicy(policy) => {
-            s.store_call(move |st| st.set_content_security_policy(&ctx, &artifact, policy))
-                .await?;
+            let events = s.events.clone();
+            s.store_call(move |st| {
+                st.set_content_security_policy(&ctx, &artifact, policy)?;
+                events.publish(clax_core::Event::SiteRows {
+                    artifact_id: artifact.as_str().to_string(),
+                });
+                Ok(())
+            })
+            .await?;
         }
         SettingChange::Analytics(on) => {
-            s.store_call(move |st| st.set_analytics(&ctx, &artifact, on))
-                .await?;
+            let events = s.events.clone();
+            s.store_call(move |st| {
+                st.set_analytics(&ctx, &artifact, on)?;
+                events.publish(clax_core::Event::SiteRows {
+                    artifact_id: artifact.as_str().to_string(),
+                });
+                Ok(())
+            })
+            .await?;
         }
     }
     Ok(())

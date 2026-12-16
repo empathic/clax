@@ -34,8 +34,10 @@
 //!
 //! The clax's half is [`take_in`]: it imports a [`SiteCopy`], keeps its
 //! code, and brings what its server holds in memory in step (the live
-//! page set; the hidden set and the visibility generation move with the
-//! import itself), then tells its own room sockets to check again.
+//! page set, a page a join merged away included,
+//! `clax_store::Store::live_origin`; the hidden set and the visibility
+//! generation move with the import itself), then tells its own room
+//! sockets to check again.
 
 use clax_core::events::AccessOf;
 use clax_core::{ArtifactId, CoreError, Event, Result};
@@ -272,7 +274,11 @@ impl SiteSync {
     /// may read it (`Access` naming it; naming none, the holders it names:
     /// a person removed, their rights changed, a browser session ended),
     /// its approved declaration, its tags (a tag of the list changed: the
-    /// artifacts carrying it), its Comments switch. These are what the site
+    /// artifacts carrying it), its Comments switch, and any other change
+    /// to the rows its site reads (`SiteRows`: its metadata, its assets,
+    /// an app bundle or install, a live page re-keyed or merged away),
+    /// however the write arrived (a request, a tool call on `/mcp`, a
+    /// site request the instance was handed). These are what the site
     /// routes and the page runtime read of the copy, and what a site room
     /// socket checks again on.
     pub fn hear(e: &Event, due: &mut Due) {
@@ -282,6 +288,7 @@ impl SiteSync {
             }
             Event::Version { artifact_id, .. }
             | Event::SiteAccess { artifact_id, .. }
+            | Event::SiteRows { artifact_id }
             | Event::Permissions { artifact_id }
             | Event::Comments { artifact_id, .. }
             | Event::Access {
@@ -685,11 +692,11 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
             if let Some(code) = &copy.code {
                 st.site_code_put(code)?;
             }
-            Ok((st.live_page_of(&id)?, st.site_open_to_world(&id)?))
+            Ok((st.live_origin(&id)?, st.site_open_to_world(&id)?))
         })
         .await?;
     match live {
-        Some(p) => s.live_ids.insert(aid.as_str(), &p.origin),
+        Some(origin) => s.live_ids.insert(aid.as_str(), &origin),
         None => s.live_ids.remove(aid.as_str()),
     }
     s.events.publish(Event::Access {

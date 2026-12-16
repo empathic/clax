@@ -3012,3 +3012,78 @@ async fn a_code_for_a_site_served_here_hands_nothing_off() {
     assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 200);
     assert!(site.ts.store.clax_admissions(None).unwrap().is_empty());
 }
+
+/// A write whose path names no site row and that published no event the
+/// sync heard before (a metadata edit, an asset uploaded or deleted, as
+/// `/mcp`'s tools make them through the router in-process) reaches a site
+/// served elsewhere at the next flush: its route publishes
+/// `Event::SiteRows`, and no request path is matched.
+#[tokio::test]
+async fn a_write_that_publishes_no_other_event_reaches_a_site_served_elsewhere() {
+    let (site, _sites, clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Open plan").await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    site.ts.store.set_site_open_to_world(&id, true).unwrap();
+    sync.request("PATCH", &format!("/api/artifacts/{aid}"));
+    sync.flush(&site.ts.state).await;
+    let title_there = |body: &[u8]| -> String {
+        let v: Value = serde_json::from_slice(body).unwrap();
+        v["artifact"]["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (_, _, body) = answer_of(&site, &clax, &aid, "/_clax/api/artifact", "").await;
+    assert_eq!(title_there(&body), "Open plan");
+    // Through the router, as a tool call reaches it: no request is heard.
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .patch(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .json(&json!({"title": "Open plan, renamed"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+    let asset = site
+        .ts
+        .upload_asset(&aid, "notes.txt", "text/plain", b"notes".to_vec())
+        .await["asset"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    sync.flush(&site.ts.state).await;
+    let (_, _, body) = answer_of(&site, &clax, &aid, "/_clax/api/artifact", "").await;
+    assert_eq!(
+        title_there(&body),
+        "Open plan, renamed",
+        "the metadata edit"
+    );
+    let blob = format!("/_clax/blob/{asset}");
+    assert_eq!(
+        answer_of(&site, &clax, &aid, &blob, "").await.0,
+        200,
+        "the asset uploaded"
+    );
+    let r = site
+        .ts
+        .authed(site.ts.client.delete(format!(
+            "{}/api/artifacts/{aid}/assets/{asset}",
+            site.ts.base
+        )))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    sync.flush(&site.ts.state).await;
+    assert_eq!(
+        answer_of(&site, &clax, &aid, &blob, "").await.0,
+        404,
+        "the asset deleted"
+    );
+    assert!(!sync.behind());
+}

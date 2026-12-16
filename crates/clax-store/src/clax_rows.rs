@@ -148,6 +148,13 @@ pub const CLAX_TABLES: &[ClaxTable] = &[
         why: "a live page's origin and path (live_page_of: /_clax/api/artifact)",
     },
     ClaxTable {
+        name: "live_merged_pages",
+        rows: "artifact_id = ?1",
+        take: Take::Replace,
+        why: "a live page a join merged away, a live page still (live_origin: the site \
+              hides it from who may not see live pages)",
+    },
+    ClaxTable {
         name: "app_data_moved",
         rows: "artifact_id = ?1",
         take: Take::Replace,

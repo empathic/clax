@@ -427,6 +427,20 @@ impl Store {
         })
     }
 
+    /// The origin under which artifact `id` is a live page: its own page's
+    /// (`live_pages`), else the origin it had when a join merged it away
+    /// (`live_merged_pages`, a live page still, hidden as one); `None` for
+    /// any other artifact. What a store holding only a copy of `id`'s site
+    /// rows ([`crate::clax_rows`]) knows of it as a live page.
+    pub fn live_origin(&self, id: &ArtifactId) -> Result<Option<String>> {
+        if let Some(p) = self.live_page_of(id)? {
+            return Ok(Some(p.origin));
+        }
+        Ok(self
+            .merged_live_page(id.as_str())?
+            .map(|(origin, _, _)| origin))
+    }
+
     /// Every live page whose artifact is not deleted.
     pub fn live_pages(&self) -> Result<Vec<LivePage>> {
         self.with_read(|c| {

@@ -36,7 +36,7 @@ pub(crate) fn multipart_error(status: StatusCode, message: String) -> ApiError {
 /// 2026-10-08-multi-agent-multi-person §8.2); the uploader is a person's
 /// agent's person, else the owner. A person's agent uploads from a
 /// session and never as a page (spec §6.7); the answer is filtered for an
-/// agent channel's reader.
+/// agent channel's reader. A stored asset publishes `Event::SiteRows`.
 pub async fn upload(
     State(s): State<AppState>,
     a: TokenOrAgent<AssetsUpload>,
@@ -79,6 +79,7 @@ pub async fn upload(
             _ => None,
         };
         let vf = vf.clone();
+        let events = s.events.clone();
         let asset = s
             .store_call_async(move |st| async move {
                 let st = &*st;
@@ -92,6 +93,9 @@ pub async fn upload(
                         via_page,
                     )
                     .await?;
+                events.publish(clax_core::Event::SiteRows {
+                    artifact_id: id.as_str().to_string(),
+                });
                 let legacy = st.get_artifact(&id)?.is_some_and(|a| a.legacy_paths);
                 let vis = vf.build(st)?;
                 Ok((
@@ -135,7 +139,7 @@ pub async fn list(
 }
 
 /// Deletes an asset. A person's agent deletes from a session (400
-/// `no_session`), as it uploads.
+/// `no_session`), as it uploads. A deletion publishes `Event::SiteRows`.
 pub async fn delete(
     State(s): State<AppState>,
     a: TokenOrAgent<clax_http::agent::AssetsDelete>,
@@ -145,9 +149,14 @@ pub async fn delete(
     clax_http::agent::person_agent_session(&a.0.caller)?;
     let (aid, asset_id) = path(params)?;
     let id = parse_id(&aid)?;
-    s.store_call_async(
-        move |st| async move { st.delete_asset_async(&audit, &id, &asset_id).await },
-    )
+    let events = s.events.clone();
+    s.store_call_async(move |st| async move {
+        st.delete_asset_async(&audit, &id, &asset_id).await?;
+        events.publish(clax_core::Event::SiteRows {
+            artifact_id: id.as_str().to_string(),
+        });
+        Ok(())
+    })
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }

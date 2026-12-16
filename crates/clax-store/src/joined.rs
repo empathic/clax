@@ -1102,6 +1102,24 @@ mod tests {
         }
     }
 
+    /// A page a join merged away is a live page still, under its own
+    /// origin, in the store and in a store that holds only a copy of its
+    /// site rows (`crate::clax_rows`).
+    #[test]
+    fn a_page_merged_away_is_a_live_page_in_a_copy_of_its_site_rows() {
+        let (_d, st) = store();
+        let home = page(&st, A, "/", "App");
+        let other = page(&st, B, "/", "Other");
+        st.join_origins(DAEMON, B, A).unwrap();
+        assert_eq!(finish(&st, A), [other.as_str().to_string()]);
+        assert!(st.live_page_of(&other).unwrap().is_none(), "merged away");
+        assert_eq!(st.live_origin(&other).unwrap().as_deref(), Some(B));
+        assert_eq!(st.live_origin(&home).unwrap().as_deref(), Some(A));
+        let (_c, copy) = store();
+        copy.import_clax(&st.export_clax(&other).unwrap()).unwrap();
+        assert_eq!(copy.live_origin(&other).unwrap().as_deref(), Some(B));
+    }
+
     #[test]
     fn a_joined_origin_resolves_to_its_site_by_path() {
         let (_d, st) = store();

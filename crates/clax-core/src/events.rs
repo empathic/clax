@@ -48,6 +48,14 @@ pub enum Event {
         artifact_id: String,
         world: bool,
     },
+    /// What artifact `artifact_id`'s site reads changed in a way no other
+    /// event says: its metadata, an asset uploaded or deleted, an app
+    /// bundle or install recorded, a live page re-keyed or merged away by
+    /// a join. A clax's own server is sent its copy again on it
+    /// (`clax_http::site_host::SiteSync`). No stream carries it.
+    SiteRows {
+        artifact_id: String,
+    },
     /// Who may read changed: at artifact `artifact_id` (`Some`: a share
     /// removed, its link changed), or at any artifact (`None`: a person
     /// removed or their rights changed, a browser session ended, and with
@@ -306,6 +314,7 @@ impl Event {
             Event::Version { artifact_id, .. }
             | Event::ArtifactDeleted { artifact_id }
             | Event::SiteAccess { artifact_id, .. }
+            | Event::SiteRows { artifact_id }
             | Event::Thread { artifact_id, .. }
             | Event::Comment { artifact_id, .. }
             | Event::ThreadResolved { artifact_id, .. }
@@ -345,6 +354,7 @@ impl Event {
             Event::Version { .. } => "version",
             Event::ArtifactDeleted { .. } => "artifact_deleted",
             Event::SiteAccess { .. } => "site_access",
+            Event::SiteRows { .. } => "site_rows",
             Event::Access { .. } => "access",
             Event::Thread { .. } => "thread",
             Event::Comment { .. } => "comment",

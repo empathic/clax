@@ -140,7 +140,7 @@ fn bundle_view(b: &AppBundle) -> Value {
 /// another content type; 400 `bundle_mismatch`, `bundle_lineage` or
 /// `bundle_version_order` from the store; 404 for no such artifact or
 /// version; 413 `bundle_too_large` over 32 MiB, or past the version's size
-/// limit with its files.
+/// limit with its files. A stored bundle publishes `Event::SiteRows`.
 pub async fn put_bundle(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::BundlePut>,
@@ -190,19 +190,26 @@ pub async fn put_bundle(
             ApiError::bad_request("invalid_args", e.body_text())
         }
     })?;
+    let events = s.events.clone();
     let b = s
         .store_call_async(move |st| async move {
-            st.put_app_bundle_async(
-                &audit,
-                &id,
-                n,
-                &lineage,
-                bundle_version,
-                &content,
-                &bytes,
-                person.as_deref(),
-            )
-            .await
+            let b = st
+                .put_app_bundle_async(
+                    &audit,
+                    &id,
+                    n,
+                    &lineage,
+                    bundle_version,
+                    &content,
+                    &bytes,
+                    person.as_deref(),
+                )
+                .await?;
+            // The site's artifact read carries its app's fields.
+            events.publish(clax_core::Event::SiteRows {
+                artifact_id: id.as_str().to_string(),
+            });
+            Ok(b)
         })
         .await
         .map_err(too_large)?;
@@ -380,7 +387,7 @@ pub struct InstallBody {
 /// ID again counts once. → 204. On a hosted Clax each client address has
 /// [`clax_http::hosted::Attempt::Install`]'s attempts (429
 /// `rate_limited`). 400 `invalid_args` for another `install`, 404 for no
-/// such artifact.
+/// such artifact. A count publishes `Event::SiteRows`.
 pub async fn record_install(
     State(s): State<AppState>,
     _a: Agent<clax_http::agent::InstallsRecord>,
@@ -404,8 +411,15 @@ pub async fn record_install(
             "install is 64 lowercase hex digits",
         ));
     }
-    s.store_call(move |st| st.record_install(&id, &b.install))
-        .await?;
+    let events = s.events.clone();
+    s.store_call(move |st| {
+        st.record_install(&id, &b.install)?;
+        events.publish(clax_core::Event::SiteRows {
+            artifact_id: id.as_str().to_string(),
+        });
+        Ok(())
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
