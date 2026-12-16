@@ -840,6 +840,7 @@
       // The open panel names PAGE_URL: draw it again with the shell's answer, keeping its scroll.
       if (HOSTED_HERE && els.signin) {
         els.signin.querySelector(".t").textContent = NODES.signin.title;
+        els.signin.querySelector(".fab")?.setAttribute("aria-label", `Mark “${NODES.signin.title}” done`);
         const cta = els.signin.querySelector(".cta");
         if (cta) cta.innerHTML = NODES.signin.cta;
       }

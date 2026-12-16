@@ -200,6 +200,7 @@ describe("the attach step names the page's address", () => {
     await settle();
     expect(document.getElementById("p-body")!.textContent).toContain("The first time, your own Clax asks in your browser to connect to this Clax (localhost:8788). Press Connect, then Approve on this Clax (localhost:8788).");
     expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
+    expect(document.querySelector('[data-id="signin"] .fab')!.getAttribute("aria-label")).toBe("Mark “Sign in to this Clax (localhost:8788)” done");
     expect(document.querySelector<HTMLAnchorElement>('[data-id="signin"] a.gh')!.href).toBe("http://localhost:8788/auth/github");
     // Without the shell saying so, the page speaks of clax.dev.
     load(standIn(false), userOf(true));
