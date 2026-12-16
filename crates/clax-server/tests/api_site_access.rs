@@ -3500,6 +3500,26 @@ async fn an_instance_whose_sequence_fell_behind_a_server_recovers_at_the_first_r
     assert!(!sync.behind());
 }
 
+/// A number no copy could carry (its epoch would not fit the number's high
+/// half), reported by one clax's server, moves nothing: the sequence the
+/// other claxen's copies are numbered by stays where it was.
+#[tokio::test]
+async fn a_number_no_copy_could_carry_moves_the_sequence_nowhere() {
+    let (site, _sites, _clax, _sync) = served_elsewhere().await;
+    let state = &site.ts.state;
+    let sends = state.site_sends.clone();
+    let before = state.store.call(move |st| sends.mint(st)).await.unwrap();
+    for wrong in [u64::MAX, u64::MAX - 5, (u32::MAX as u64) << 32] {
+        let sends = state.site_sends.clone();
+        let refused = state.store.call(move |st| sends.overtake(st, wrong)).await;
+        assert!(refused.is_err(), "{wrong:#x} is refused");
+    }
+    let sends = state.site_sends.clone();
+    let after = state.store.call(move |st| sends.mint(st)).await.unwrap();
+    assert_eq!(after >> 32, before >> 32, "the epoch is where it was");
+    assert_eq!(after, before + 1, "and the count goes on");
+}
+
 /// A link turned off while another send holds its artifact: the flush
 /// after a call from a clax's object does not wait and leaves it due; a
 /// request's own flush waits for that send to let go and then sends it.

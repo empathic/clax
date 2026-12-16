@@ -346,9 +346,9 @@ async fn send_copy(s: &crate::state::AppState, aid: &ArtifactId, copy: SiteCopy)
     let Some(taken) = s.site_sends.bounded(s.site_host.send(aid, copy)).await? else {
         return Ok(());
     };
+    s.site_sends.again(aid.as_str());
     let sends = s.site_sends.clone();
     s.store.call(move |st| sends.overtake(st, taken)).await?;
-    s.site_sends.again(aid.as_str());
     Err(CoreError::Io(std::io::Error::other(format!(
         "the own server of {aid} holds a copy numbered {taken}, past the copy sent: the sequence moved past it"
     ))))
@@ -508,6 +508,10 @@ fn timed_out(what: &str) -> CoreError {
     ))
 }
 
+/// The most either half of a copy's number holds (its epoch in the high
+/// 32 bits, its count within the epoch in the low).
+const MAX_COPY_HALF: u64 = u32::MAX as u64;
+
 impl Sends {
     /// Sends whose waits are timed by `timer`.
     pub fn on(timer: Arc<dyn clax_realtime::questions::Sleeper>) -> Sends {
@@ -529,20 +533,38 @@ impl Sends {
     /// The store's, at the first copy of a start.
     pub fn mint(&self, st: &clax_store::Store) -> Result<u64> {
         let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        if seq.0 == 0 {
-            seq.0 = st.clax_copy_epoch_next()?;
+        // A new epoch at the first copy of this start, and once this
+        // epoch's count is spent: a number never wraps.
+        if seq.0 == 0 || seq.1 >= MAX_COPY_HALF {
+            *seq = (st.clax_copy_epoch_next()?, 0);
+        }
+        if seq.0 > MAX_COPY_HALF {
+            return Err(CoreError::invalid(
+                "clax_copy_seq",
+                format!("the copies' epoch {} does not fit a copy's number", seq.0),
+            ));
         }
         seq.1 += 1;
-        Ok((seq.0 << 32) | (seq.1 & 0xffff_ffff))
+        Ok((seq.0 << 32) | seq.1)
     }
 
     /// Moves the copies' sequence past `taken`, a number a server holds
     /// that this start has not reached ([`send_copy`]): a new epoch past
     /// `taken`'s, recorded ([`clax_store::Store::clax_copy_epoch_past`]).
     ///
+    /// A `taken` no copy could carry (an epoch past it would not fit a
+    /// number's high half: a server's record gone wrong) moves nothing:
+    /// one server's wrong number must not renumber every clax's copies.
+    ///
     /// # Errors
-    /// The store's.
+    /// The store's; `Invalid` (`clax_copy_seq`) for such a `taken`.
     pub fn overtake(&self, st: &clax_store::Store, taken: u64) -> Result<()> {
+        if taken >> 32 >= MAX_COPY_HALF {
+            return Err(CoreError::invalid(
+                "clax_copy_seq",
+                format!("a server holds a copy numbered {taken:#x}, which no copy could carry"),
+            ));
+        }
         let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         if ((seq.0 << 32) | seq.1) > taken {
             return Ok(());
