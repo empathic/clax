@@ -67,8 +67,8 @@ fi
     "$bazel" build --lockfile_mode=error "$@" //crates/clax-worker:bundle //web:dist
     # The target configuration's outputs: //web:dist is also built for the
     # exec configuration (bazel-out/<platform>-opt-exec-…), which is left out.
-    bundle="$("$bazel" cquery --lockfile_mode=error --output=files "$@" //crates/clax-worker:bundle 2>/dev/null | grep -v -- '-exec-' | head -n 1)"
-    web="$("$bazel" cquery --lockfile_mode=error --output=files "$@" //web:dist 2>/dev/null | grep -v -- '-exec-' | head -n 1)"
+    bundle="$("$bazel" cquery --lockfile_mode=error --output=files "$@" //crates/clax-worker:bundle 2>/dev/null | grep -v -- '-exec-' | sed -n 1p)"
+    web="$("$bazel" cquery --lockfile_mode=error --output=files "$@" //web:dist 2>/dev/null | grep -v -- '-exec-' | sed -n 1p)"
     [ -d "$bundle" ] || { echo "upgrade-base: Bazel built no bundle directory ($bundle)" >&2; exit 1; }
     [ -d "$web" ] || { echo "upgrade-base: Bazel built no web UI directory ($web)" >&2; exit 1; }
     # -L: Bazel's outputs may be links into its output base; the copies
