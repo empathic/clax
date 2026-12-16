@@ -59,6 +59,12 @@ the shim, esbuild) with the tools `tools.MODULE.bazel` pins.
 `target/clax-worker/build`, which `wrangler.jsonc`'s `main` names, to
 Bazel's output; without Bazel it runs worker-build into that directory.
 
+`//crates/clax-worker:bundle_fast` (`build.sh --fast`) is the same Worker
+for a stand-in on this machine (`just clax-dev-local`, `just onboarding`,
+`just remote-e2e`): opt-level 1, no LTO and no wasm-opt, so a change to one
+crate recompiles that crate and those above it in parallel. It is several
+times the size Cloudflare takes and is never deployed.
+
 The web UI the Worker embeds is `//web:dist` built for the host
 (`host_files.bzl`): it builds with Node, which has no wasm32 toolchain.
 
