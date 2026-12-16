@@ -56,7 +56,7 @@ function load(shell: unknown, user = userOf(false), referrer = "") {
   new Function(script)();
 }
 
-const at = (origin: string) => shellAt({ origin, url: `${origin}/a/abcd1234efgh` });
+const at = (origin: string) => shellAt({ origin, url: `${origin}/a/abcd1234efgh`, hosted: origin === "https://clax.dev" });
 
 const toast = () => document.getElementById("toast")!;
 const saved = () => JSON.parse(localStorage.getItem("clax-quickstart") ?? "null");
@@ -100,16 +100,19 @@ function loadBare() {
   new Function(script)();
 }
 
+/** The jsdom instance vitest runs the page in, to give the page another address. */
+declare const jsdom: { reconfigure(settings: { url: string }): void };
+
 const signInLinks = () => [...document.querySelectorAll<HTMLAnchorElement>("a.gh")];
 
 describe("the quickstart's sign-in links", () => {
-  it("sign_in_on_the_clax_serving_the_landing_page_in_the_window_around_its_chrome", async () => {
+  it("sign_in_on_the_clax_serving_the_landing_page_in_the_window_around_its_chrome_and_come_back_to_the_persons_own_copy", async () => {
     loadBare();
     await settle();
     const links = signInLinks();
     expect(links.length).toBeGreaterThan(0);
     for (const a of links) {
-      expect(a.getAttribute("href")).toBe(`${location.origin}/auth/github`);
+      expect(a.getAttribute("href")).toBe(`${location.origin}/auth/github?next=/start/`);
       expect(a.getAttribute("target")).toBe("_top");
     }
     history.replaceState(null, "", "/");
@@ -137,10 +140,10 @@ describe("the quickstart notices a sign-in", () => {
     expect(document.querySelector('[data-id="signin"] .fab')!.classList.contains("on")).toBe(true);
   });
 
-  it("is_hosted_under_clax_dev_only", async () => {
-    for (const [origin, hosted] of [["https://eu.clax.dev", true], ["https://clax.dev.evil.example", false], ["https://notclax.dev", false], ["http://localhost:7480", false], ["https://clax.example.com", false]] as const) {
+  it("notices_a_sign_in_only_where_the_shell_says_the_clax_is_hosted", async () => {
+    for (const [origin, hosted] of [["https://eu.clax.dev", true], ["http://localhost:8788", true], ["http://localhost:7480", false], ["https://clax.dev", false]] as const) {
       localStorage.clear();
-      load(at(origin));
+      load(shellAt({ origin, url: `${origin}/a/abcd1234efgh`, hosted }));
       await settle();
       expect(saved()?.done?.signin === true, origin).toBe(hosted);
       document.body.replaceChildren();
@@ -190,12 +193,53 @@ describe("the attach step names the page's address", () => {
     expect(prompt()).toBe("Watch https://clax.dev/a/abcd1234efgh for my comments.");
   });
 
+  it("on_another_hosted_clax_names_it", async () => {
+    // The local stand-in for clax.dev is on a loopback address, as a Clax on this machine is: the shell says which it is.
+    const standIn = (hosted: boolean) => shellAt({ origin: "http://localhost:8788", url: "http://localhost:8788/a/abcd1234efgh", hosted });
+    history.replaceState(null, "", "#attach");
+    load(standIn(true), userOf(true));
+    await settle();
+    expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
+    expect(document.querySelector('[data-id="signin"] .fab')!.getAttribute("aria-label")).toBe("Mark “Sign in to this Clax (localhost:8788)” done");
+    expect(document.querySelector<HTMLAnchorElement>('[data-id="signin"] a.gh')!.href).toBe("http://localhost:8788/auth/github");
+    // Without the shell saying so, the page speaks of clax.dev.
+    load(standIn(false), userOf(true));
+    await settle();
+    expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to clax.dev");
+  });
+
   it("names_the_page_by_its_title_without_an_address", async () => {
     history.replaceState(null, "", "#attach");
     load(null);
     await settle();
     // jsdom's host is no artifact's site, so the page has neither address nor ID.
     expect(prompt()).toBe('Watch the page "Start here: Clax in five minutes" (this page) for my comments.');
+  });
+});
+
+describe("bringing your own agent", () => {
+  const panel = () => document.getElementById("p-body")!.textContent ?? "";
+
+  it("the_landing_page_names_the_documents_signing_in_agrees_to", async () => {
+    const before = location.href;
+    jsdom.reconfigure({ url: "http://localhost:8788/start/index.html" });
+    try {
+      const asked: string[] = [];
+      const me = (legal: unknown) => vi.stubGlobal("fetch", async (url: string) => { asked.push(url); return { ok: true, json: async () => ({ legal }) }; });
+      me(null);
+      loadBare();
+      (document.querySelector('[data-id="signin"]') as HTMLElement).click();
+      await settle();
+      expect(asked).toEqual(["/api/hosted/me"]);
+      expect(document.querySelector('[data-id="signin"] .t')!.textContent).toBe("Sign in to this Clax (localhost:8788)");
+      expect(panel()).not.toContain("you agree to");
+      me({ terms_url: "/terms", privacy_url: "/privacy", version: "1" });
+      loadBare();
+      (document.querySelector('[data-id="signin"]') as HTMLElement).click();
+      await settle();
+      expect(panel()).toContain("By signing in, you agree to the Terms of Service and the Privacy Policy.");
+      expect([...document.querySelectorAll<HTMLAnchorElement>("#panel .legal a")].map((a) => a.getAttribute("href"))).toEqual(["/terms", "/privacy"]);
+    } finally { jsdom.reconfigure({ url: before }); }
   });
 });
 
