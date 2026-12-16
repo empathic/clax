@@ -58,6 +58,10 @@
 //! opened with a hosted session is checked again by the instance when the
 //! object's server would check it (an artifact's version, a change to who
 //! may read it: `POST /_internal/clax/session-reads`), never per message;
+//! the instance admits that session's holder to the artifact's site as it
+//! decides the socket (`clax_http::site_host::admit_room`), so a sign-out,
+//! a change of the person's rights or their revocation is sent to the
+//! object as for a site code's holder;
 //! one the object finds after it lost its server is decided again by the
 //! credentials it was opened with (`POST /_internal/clax/room-again`).
 //!
@@ -1078,7 +1082,10 @@ impl Host {
     /// decide (see the module docs' App host room): the instance's own
     /// router admits it as it admits its own, with
     /// `clax_server::routes::room::RoomDecideOnly`, so a refusal is the one
-    /// it gives, and an admission is answered with its decision.
+    /// it gives, and an admission is answered with its decision once a
+    /// hosted session's holder was admitted to the artifact's own site
+    /// (`clax_http::site_host::admit_room`; 404 when that session stopped
+    /// reading it meanwhile).
     async fn decide_room_here(&self, inst: &Rc<Instance>, req: Request) -> Result<Response> {
         let header = |n: &str| req.headers().get(n).ok().flatten().unwrap_or_default();
         let (host, pq) = (header(HANDED_HOST), header(HANDED_PATH));
@@ -1114,7 +1121,33 @@ impl Host {
             .call(req)
             .await
             .map_err(|e| worker::Error::RustError(format!("{e}")))?;
-        Response::try_from(res)
+        if res.status() != axum::http::StatusCode::OK {
+            return Response::try_from(res);
+        }
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .map_err(|e| worker::Error::RustError(format!("{e}")))?;
+        let decision: clax_server::routes::room::RoomDecision = serde_json::from_slice(&body)?;
+        // A hosted session's holder is admitted to the artifact's own site,
+        // so a change to whose reading reaches the object that holds the
+        // socket, and its room recheck closes it.
+        let aid = crate::app_room(pq.split('?').next().unwrap_or_default());
+        if let (Some(session), Some(aid)) = (&decision.session, aid) {
+            use axum::response::IntoResponse;
+            match clax_http::site_host::admit_room(&inst.app, &aid, session).await {
+                Ok(()) => {}
+                Err(CoreError::NotFound) => {
+                    return Response::try_from(
+                        clax_http::error::ApiError::not_found().into_response(),
+                    );
+                }
+                Err(e) => {
+                    worker::console_warn!("{aid}'s room session was not admitted: {e}");
+                    return instance_unreachable();
+                }
+            }
+        }
+        Response::from_json(&decision)
     }
 
     /// A site request a clax's server handed over (see the module docs):

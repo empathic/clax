@@ -31,6 +31,9 @@
 //!   recorded ([`clax_store::Store::clax_admit`]), and one call hands the
 //!   artifact's rows, the holder's rows and the code's row to its server:
 //!   the code redeems there, and the instance keeps no copy of it.
+//! - [`admit_room`], as the instance decides an app host room socket of a
+//!   hosted browser session that an artifact's own server holds: the
+//!   session's holder is admitted, as for a code, and its rows sent.
 //!
 //! Copies of one artifact are read and sent one at a time ([`Sends`]), so
 //! a copy read later never arrives before one read earlier.
@@ -142,6 +145,67 @@ pub async fn hand_off(
     clax_rt::spawn(async move { send_code(&s, &aid, holder, browser, code).await })
         .await
         .map_err(|_| CoreError::TaskFailed)?
+}
+
+/// Admits the holder of the hosted browser session whose cookie's SHA-256
+/// is `session` to artifact `aid`'s own site
+/// ([`clax_store::Store::clax_admit`]) as the instance decides an app host
+/// room socket of `aid` for that session, which `aid`'s own server holds,
+/// and sends that server the holder's rows, one at a time with the
+/// artifact's other copies ([`Sends`]): a later sign-out, change of the
+/// person's rights or revocation then reaches that server as for a code
+/// handed off ([`SiteSync`]), and its room recheck closes the socket. The
+/// session is read again with the admission, so one that stopped reading
+/// `aid` before it is refused rather than missed. Nothing is done where
+/// this server's own store serves every site.
+///
+/// # Errors
+/// `NotFound` when the session has ended or no longer reads `aid`, or
+/// `aid` was deleted: the socket is refused; the store's and the site
+/// host's.
+pub async fn admit_room(
+    s: &crate::state::AppState,
+    aid: &ArtifactId,
+    session: &str,
+) -> Result<()> {
+    if s.site_host.served_here() {
+        return Ok(());
+    }
+    let _one = s.site_sends.hold(aid.as_str()).await;
+    let (id, hash) = (aid.clone(), session.to_string());
+    let rows = s
+        .store
+        .call(move |st| {
+            if st.clax_deleted(&id)? {
+                return Err(CoreError::NotFound);
+            }
+            let sv = st
+                .browser_session_of_hash(&hash)?
+                .ok_or(CoreError::NotFound)?;
+            if !crate::hosted::session_reads(st, &sv, id.as_str())? {
+                return Err(CoreError::NotFound);
+            }
+            let holder = if sv.owner {
+                Holder::Owner
+            } else if sv.member() {
+                Holder::Person(sv.viewer.public_id.clone())
+            } else if sv.guest {
+                Holder::Guest(sv.viewer.public_id.clone())
+            } else {
+                return Err(CoreError::NotFound);
+            };
+            st.clax_admit(&id, &holder, Some(&hash))?;
+            st.export_holder(&holder, Some(&hash))
+        })
+        .await?;
+    let copy = SiteCopy {
+        artifact: aid.as_str().to_string(),
+        keys: s.visitor_keys(),
+        rows: vec![rows],
+        code: None,
+        sessions: None,
+    };
+    s.site_host.send(aid, copy).await
 }
 
 /// [`hand_off`]'s work, on its task.

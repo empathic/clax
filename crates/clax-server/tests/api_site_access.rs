@@ -3404,6 +3404,137 @@ async fn a_sign_out_is_sent_only_where_its_browser_was_admitted() {
     assert!(!sync.behind());
 }
 
+/// An app host room socket of `b`'s hosted browser session on `aid`, held
+/// by its clax's own server (`sites`): decided by the instance, which
+/// admits the session there as it answers a clax's
+/// `POST /_internal/clax/room` (crates/clax-worker/src/clax.rs), then
+/// opened on that server's own rooms for the caller it decided.
+async fn app_room_on_clax(
+    site: &Site,
+    sites: &ObjectSites,
+    aid: &str,
+    b: &Browser,
+    peer: &str,
+) -> clax_server::routes::room::RoomSocket {
+    use clax_server::routes::room::{RoomDecision, RoomSocket, readmit};
+    let instance = &site.ts.state;
+    let hash = clax_core::secret::sha256_hex(b.cookie.as_ref().unwrap());
+    let creds = clax_http::identity::SocketCredentials {
+        session: Some(hash.clone()),
+        ..Default::default()
+    };
+    let admitted = readmit(instance, aid, peer, &creds, None)
+        .await
+        .expect("the instance lets the session in");
+    let decision = RoomDecision::of(admitted, creds);
+    assert_eq!(decision.session.as_deref(), Some(hash.as_str()));
+    let id = clax_core::ArtifactId::parse(aid).unwrap();
+    clax_http::site_host::admit_room(instance, &id, &hash)
+        .await
+        .unwrap();
+    let Ok((room, first)) =
+        RoomSocket::open_decided(sites.clax.get().unwrap(), aid, decision, &[]).await
+    else {
+        panic!("the socket opens on the clax's server");
+    };
+    assert!(first[0].contains("welcome"), "{first:?}");
+    room
+}
+
+/// What a clax's own server does with a room socket's pending steps after
+/// a change it took in (`Instance::settle`,
+/// crates/clax-worker/src/instance.rs): the close it sends, if any; a
+/// socket that asked to be checked again and no longer stays is closed
+/// `revoked`.
+async fn settled(
+    room: &mut clax_server::routes::room::RoomSocket,
+    s: &clax_http::state::AppState,
+) -> Option<(u16, String)> {
+    use clax_server::routes::room::RoomStep;
+    let mut recheck = None;
+    for step in room.drain() {
+        match step {
+            RoomStep::Close(code, reason) => return Some((code, reason.to_string())),
+            RoomStep::Recheck(c) => recheck = Some(c),
+            RoomStep::Send(_) => {}
+        }
+    }
+    match recheck {
+        Some(c) if !c.stays(s).await => Some((REVOKED.0, REVOKED.1.to_string())),
+        _ => None,
+    }
+}
+
+/// An app host room socket on a clax's own server, of a hosted browser
+/// session that minted no site code there, closes `revoked` when that
+/// session signs out, when its person's share is removed and when its
+/// person is revoked, as the daemon's does
+/// (`a_public_host_room_socket_closes_when_its_session_stops_reading`),
+/// and no one else's does.
+#[tokio::test]
+async fn an_app_host_room_socket_on_a_clax_closes_when_its_session_stops_reading() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let (ann, ann_pid) = site.member(&owner, "Ann").await;
+    let (bob, bob_pid) = site.member(&owner, "Bob").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    let anns = site.share(&owner, &aid, &ann_pid).await;
+    site.share(&owner, &aid, &bob_pid).await;
+    let instance = &site.ts.state;
+    sync.flush(instance).await;
+    let clax = sites.clax.get().unwrap();
+    let mut sams = app_room_on_clax(&site, &sites, &aid, &sam, "000000000000000s").await;
+    let mut ann_room = app_room_on_clax(&site, &sites, &aid, &ann, "000000000000000a").await;
+    let mut bobs = app_room_on_clax(&site, &sites, &aid, &bob, "000000000000000b").await;
+    let revoked = Some((REVOKED.0, REVOKED.1.to_string()));
+    // Sam signs out.
+    let (s, _) = site
+        .send(
+            &sam,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, 204);
+    sync.flush(instance).await;
+    assert_eq!(settled(&mut sams, clax).await, revoked, "Sam signed out");
+    assert_eq!(settled(&mut ann_room, clax).await, None);
+    assert_eq!(settled(&mut bobs, clax).await, None);
+    // Ann's share is removed.
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{anns}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200);
+    sync.flush(instance).await;
+    assert_eq!(
+        settled(&mut ann_room, clax).await,
+        revoked,
+        "Ann's share removed"
+    );
+    assert_eq!(settled(&mut bobs, clax).await, None);
+    // Bob is revoked.
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/people/{bob_pid}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    sync.flush(instance).await;
+    assert_eq!(settled(&mut bobs, clax).await, revoked, "Bob revoked");
+    assert!(!sync.behind());
+}
+
 /// `GET /_clax/api/whoami` on `aid`'s site host through `router` with
 /// visitor cookie `visitor` (none: no cookie): the visitor cookie it sets,
 /// if any, and the caller's ID.

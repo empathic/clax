@@ -47,7 +47,9 @@
 // 9. once the pass completes, such sites cost the instance at most one
 //    call per Worker isolate, then none: after another restart, one
 //    question of the new isolate's and no call from any object; and no
-//    artifact's object keeps the owner's token anywhere in its storage.
+//    artifact's object keeps the owner's token anywhere in its storage;
+// 10. an app host room socket of a session that minted no site code for its
+//     page closes (4403) when that session signs out.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -333,6 +335,9 @@ async function run() {
         check(kept.holds === false, `per clax: ${aid}'s object keeps nothing that holds the owner's token`, kept);
       }
     }
+
+    // 10. An app host room socket of a session that minted no site code.
+    await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
   } finally {
     await w.stop();
   }
@@ -495,6 +500,23 @@ async function oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, 
   // A foreign origin is refused before the upgrade, as the instance refused it.
   const foreign = await send(port, "GET", `/api/artifacts/${aid}/room?peer=00000000000000ff`, { host, origin: "http://evil.example", cookie: `clax_session=${ada}`, upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" });
   check(foreign.status === 403 && foreign.json?.error?.code === "forbidden_origin", `${mode}: a foreign origin's room request is refused 403 forbidden_origin`, { status: foreign.status, text: foreign.text.slice(0, 200) });
+}
+
+/** Check 10 (see the top), last, as it ends the owner's session: an app
+ * host room socket of a session that minted no site code for its page
+ * closes when that session signs out. */
+async function unmintedRoom({ mode, port, host, origin, owner, shell, ada }) {
+  const chart = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Tide chart", capabilities: { room: {} }, files: { "index.html": { content: "<h1>Tide chart</h1>", encoding: "utf8" } } });
+  check(chart.status === 201, `${mode}: the owner publishes another page declaring room`, chart.text.slice(0, 300));
+  const unminted = roomSocket(`ws://${host}/api/artifacts/${chart.json.artifact.id}/room?peer=00000000000000uc`, { origin, cookie: `clax_session=${ada}` });
+  await until("the unminted app host room socket is welcomed", async () => {
+    if (unminted.closed()) throw new Error(`closed: ${JSON.stringify(unminted.closed())}`);
+    return unminted.frames.find((f) => f.t === "welcome");
+  });
+  const out = await shell(ada, "POST", "/api/hosted/signout", {});
+  check(out.status < 300, `${mode}: the owner signs out`, { status: out.status, text: out.text.slice(0, 200) });
+  const ended = await until("the unminted app host room socket closes", async () => unminted.closed());
+  check(ended.code === 4403 && ended.reason === "revoked", `${mode}: the app host room socket of a session that minted no site code closes when it signs out, revoked`, ended);
 }
 
 async function complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem, counted }) {
