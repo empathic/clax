@@ -21,7 +21,8 @@
 //    signing out refuses the next site request;
 // 6. a site opened to the world answers a visitor no one admitted, from
 //    its own object, also when its record had not moved to its shell
-//    object (its server has the instance move it);
+//    object (its server has the instance move it), its page's read of its
+//    artifact included, with no call to the instance once it moved;
 //    The owner's token there is answered as the instance answered it
 //    (a site session still needed, a world site served), another token
 //    is the gate's 401;
@@ -35,8 +36,8 @@
 //    app host socket hears a site socket's peer, and the reverse), the app
 //    host's caller decided by the instance once per socket, a foreign
 //    origin refused as the instance refused it; and of all those site
-//    requests only the asset writes, the draft's file and the page's read
-//    of its artifact (answered as the instance answers it) reach the
+//    requests only the asset writes, the draft's file and the owner's
+//    page's read of its artifact (answered as the instance answers it) reach the
 //    instance as requests (`from_claxen` of
 //    `GET /_worker/requests`), the document write as one call telling it
 //    the change, the view as one batch from the clax's alarm, and nothing
@@ -355,6 +356,14 @@ async function run() {
     const visitor = await onSite(open, "/", null);
     check(visitor.status === 200 && visitor.text.includes("Open log"), `${mode}: a visitor nobody admitted reads ${open}'s site`, { status: visitor.status, text: visitor.text.slice(0, 200) });
     check(visitor.headers["x-clax-served-by"] === want, `${mode}: the visitor is answered by the ${want}`, visitor.headers["x-clax-served-by"]);
+    // The page's read of its artifact, a visitor's: its own object's alone.
+    {
+      const before = await counted();
+      const read = await send(port, "GET", "/_clax/api/artifact", { host: siteHost(open), origin: `http://${siteHost(open)}` });
+      check(read.status === 200 && read.json?.artifact?.id === open && read.json?.artifact?.title === "Open log" && read.headers["x-clax-served-by"] === want, `${mode}: a visitor's page reads its artifact from its object`, { status: read.status, text: read.text.slice(0, 300) });
+      const after = await counted();
+      check(after.requests === before.requests, `${mode}: a visitor's read of the artifact reaches the instance not at all`, { before, after });
+    }
 
     // The owner's token on a site host is answered as the instance's site
     // host answered it: no site session (401 `site_session_required`) on a

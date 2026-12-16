@@ -132,8 +132,9 @@
 //!   (`{taken, refused}`), which the object drops, logged.
 //! - `<method> /_internal/clax/site/<site path>`: a site request it cannot
 //!   answer from its copy, an asset uploaded or deleted, a draft's file or
-//!   the page runtime's read of its artifact
-//!   (`clax_http::clax_link::handed`), with the request's headers and body,
+//!   a holder's read of its artifact through the page runtime (a world
+//!   visitor's is its own) (`clax_http::clax_link::handed`), with the
+//!   request's headers and body,
 //!   but its `Authorization` and the Worker's own `x-clax-` headers, and
 //!   three of its own (`x-clax-handed-artifact`, `x-clax-handed-host`,
 //!   `x-clax-handed-caller`: the caller its site's access check found);
