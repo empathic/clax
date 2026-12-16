@@ -79,7 +79,11 @@
 //!    ([`Sends::overtake`]).
 //!
 //! What a flush took off the due list is owed until it is sent: dropped
-//! (its request cancelled), failed or timed out, it stays due.
+//! (its request cancelled), failed or timed out, it stays due. A deleted
+//! artifact's erase is owed in the store too (`clax_erase_owed`, made in
+//! the deletion's own transaction for an artifact whose server was sent a
+//! copy), so it outlives the instance's restart, and [`SiteSync::pass`],
+//! from the alarm, erases what is still owed.
 //!
 //! The clax's half is [`take_in`]: it imports a [`SiteCopy`], keeps its
 //! code, and brings what its server holds in memory in step (the live
@@ -359,7 +363,10 @@ async fn send_copy(s: &crate::state::AppState, aid: &ArtifactId, copy: SiteCopy)
 /// with an admission recorded for each one's holder, so that later changes
 /// to whose reading reach that server as for a code handed off
 /// ([`hand_off`]): the rows to send, and those admissions. `None` once
-/// they were sent.
+/// they were sent. Until then it also records that a copy is about to
+/// leave for the artifact's own server
+/// ([`clax_store::Store::clax_object_made`]), so that the artifact's
+/// deletion owes that server its erase.
 #[allow(clippy::type_complexity)]
 fn first_sessions(
     st: &clax_store::Store,
@@ -368,6 +375,7 @@ fn first_sessions(
     if st.clax_sessions_handed(aid)? {
         return Ok(None);
     }
+    st.clax_object_made(aid)?;
     let (sessions, holders) = st.export_site_sessions(aid)?;
     let mut admitted = Vec::new();
     for (holder, browser) in holders {
@@ -878,9 +886,10 @@ impl SiteSync {
         }
     }
 
-    /// Whether a pass over every artifact is due ([`SiteSync::pass`]): the
-    /// host wants its alarm soon while it is. Reads the store once, then
-    /// what the pass last wrote.
+    /// Whether a pass over every artifact is due, or a deleted artifact's
+    /// erase is owed ([`SiteSync::pass`]): the host wants its alarm soon
+    /// while either is. Reads the store once, then what the pass last
+    /// wrote.
     pub async fn passing(&self, s: &crate::state::AppState) -> bool {
         if s.site_host.served_here() {
             return false;
@@ -890,7 +899,9 @@ impl SiteSync {
         }
         let read = s
             .store
-            .call(|st| Ok(st.clax_sync_state()?.after.is_some()))
+            .call(|st| {
+                Ok(st.clax_sync_state()?.after.is_some() || !st.clax_erases_owed(1)?.is_empty())
+            })
             .await;
         match read {
             Ok(p) => {
@@ -902,18 +913,47 @@ impl SiteSync {
         }
     }
 
-    /// Sends the next batch of at most `limit` artifacts of the running
-    /// pass their copies (each with its admitted holders'), in ID order,
-    /// and records how far it got; the pass ends, recorded, once a batch
+    /// Erases at most `limit` of the deleted artifacts' own servers whose
+    /// erase is owed ([`clax_store::Store::clax_erases_owed`]), then sends
+    /// the next batch of at most `limit` artifacts of the running pass
+    /// their copies (each with its admitted holders'), in ID order, and
+    /// records how far it got; the pass ends, recorded, once a batch
     /// reaches the last artifact. A send that fails stops the batch where
-    /// it is, and the next call resumes there. Whether the pass still runs.
+    /// it is, and the next call resumes there. Whether a pass still runs
+    /// or an erase is still owed.
     pub async fn pass(&self, s: &crate::state::AppState, limit: usize) -> bool {
         if !self.passing(s).await {
             return false;
         }
+        let erasing = self.erase_owed(s, limit).await;
         let running = self.pass_batch(s, limit).await;
-        *self.lock_passing() = Some(running);
-        running
+        let due = erasing || running;
+        *self.lock_passing() = Some(due);
+        due
+    }
+
+    /// [`SiteSync::pass`]'s erases: whether one is still owed.
+    async fn erase_owed(&self, s: &crate::state::AppState, limit: usize) -> bool {
+        let owed = match s.store.call(move |st| st.clax_erases_owed(limit)).await {
+            Ok(owed) => owed,
+            Err(e) => {
+                tracing::warn!(error = %e, "the erases owed were not read");
+                return true;
+            }
+        };
+        let more = owed.len() >= limit;
+        for aid in owed {
+            let erased = match ArtifactId::parse(&aid) {
+                Ok(id) => erase_one(s, &id, Wait::Bounded).await.map(drop),
+                // Never an artifact's ID: nothing to erase.
+                Err(_) => s.store.call(move |st| st.clax_forget(&aid)).await,
+            };
+            if let Err(e) = erased {
+                tracing::warn!(error = %e, "a deleted artifact's own site was not erased; the pass tries again");
+                return true;
+            }
+        }
+        more
     }
 
     /// [`SiteSync::pass`]'s copies: whether the pass still runs.
@@ -1046,6 +1086,7 @@ pub async fn pull(s: &crate::state::AppState, aid: &ArtifactId) -> Result<Pulled
 }
 
 /// Erases deleted artifact `id`'s own server and forgets its admissions
+/// and its owed erase
 /// (an erase is idempotent): `Ok(true)` once done,
 /// `Ok(false)` when another send holds it and `wait` is [`Wait::Never`]
 /// (the erase is left due again for that send's request).

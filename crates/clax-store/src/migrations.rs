@@ -2715,6 +2715,11 @@ pub const MIGRATIONS: &[&str] = &[
     // handed the instance, each by its name with its days' sums as JSON,
     // written in the transaction that writes the batch's seen rows
     // (`Store::analytics_record_out`), oldest first by `seq`.
+    // `clax_erase_owed` holds, in the instance's store, each deleted
+    // artifact whose own store took a copy (`install`'s `clax_object:` or
+    // `clax_sessions_handed:` key of it) and is owed its erase, written by
+    // a trigger in the transaction that marks it deleted, however it was
+    // deleted; `Store::clax_forget` removes it once erased.
     //
     // `clax_admissions` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE clax_admissions (
@@ -2739,7 +2744,18 @@ pub const MIGRATIONS: &[&str] = &[
         seq INTEGER PRIMARY KEY,
         batch_id TEXT NOT NULL UNIQUE,
         days TEXT NOT NULL
-    );",
+    );
+    CREATE TABLE clax_erase_owed (
+        artifact_id TEXT PRIMARY KEY
+    );
+    CREATE TRIGGER clax_erase_owed_on_delete
+    AFTER UPDATE OF deleted_at ON artifacts
+    WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM install
+                   WHERE k IN ('clax_object:' || NEW.id, 'clax_sessions_handed:' || NEW.id))
+    BEGIN
+        INSERT OR IGNORE INTO clax_erase_owed (artifact_id) VALUES (NEW.id);
+    END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -6320,6 +6336,8 @@ mod tests {
                 "DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
                  DROP TABLE clax_views_out;
+                 DROP TRIGGER clax_erase_owed_on_delete;
+                 DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6395,6 +6413,8 @@ mod tests {
                 "DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
                  DROP TABLE clax_views_out;
+                 DROP TRIGGER clax_erase_owed_on_delete;
+                 DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6449,6 +6469,8 @@ mod tests {
                 "DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
                  DROP TABLE clax_views_out;
+                 DROP TRIGGER clax_erase_owed_on_delete;
+                 DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;

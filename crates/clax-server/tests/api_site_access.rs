@@ -3567,6 +3567,50 @@ async fn a_revocation_while_its_artifact_is_held_is_sent_or_due_never_neither() 
     assert!(!sync.behind());
 }
 
+/// A deleted artifact whose erase failed is owed it in the store: an
+/// instance that starts again (a sync with nothing in memory) finds it due
+/// and its pass erases it, once, then owes nothing.
+#[tokio::test]
+async fn a_deleted_artifacts_owed_erase_outlives_the_instance() {
+    use std::sync::atomic::Ordering;
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    assert_eq!(copies_of(&sites, &aid), 1, "its server took a copy");
+    sites.erase_failing.store(1, Ordering::SeqCst);
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .delete(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    sync.flush(state).await;
+    assert!(sites.erased.lock().unwrap().is_empty(), "the erase failed");
+    // The instance starts again: what it had in memory is gone.
+    drop(sync);
+    let fresh = clax_http::site_host::SiteSync::new(state);
+    assert!(
+        fresh.passing(state).await,
+        "the owed erase brings the alarm"
+    );
+    while fresh.pass(state, 10).await {}
+    assert_eq!(
+        *sites.erased.lock().unwrap(),
+        [aid.clone()],
+        "the pass erased it"
+    );
+    assert!(!fresh.passing(state).await, "nothing is owed after");
+    while fresh.pass(state, 10).await {}
+    assert_eq!(sites.erased.lock().unwrap().len(), 1, "once");
+}
+
 /// A deleted artifact is gone for sending: once its deletion erased its own
 /// server, a pull from that server, a change marked due and a pass over
 /// every artifact each send it no copy and leave nothing due, the pull

@@ -12,6 +12,15 @@
 //! `install`): the instance sends each artifact's copy at its creation and
 //! at each change, and sends the artifacts made before that in passes of
 //! bounded batches, resumable after the last artifact sent.
+//!
+//! Which deleted artifacts' stores are owed their erase
+//! (`clax_erase_owed`, migration 74): an artifact whose store was sent a
+//! copy ([`Store::clax_object_made`], or its site sessions handed,
+//! [`Store::clax_sessions_hand`]) owes one from the transaction that
+//! deletes it (a trigger on `artifacts.deleted_at`, so every way of
+//! deleting one does), until [`Store::clax_forget`] records it done. It
+//! outlives a restart of the instance, which erases what is owed from its
+//! alarm.
 
 use super::Store;
 use crate::site_sessions::Holder;
@@ -59,6 +68,10 @@ const SYNC_COMPLETE_AT: &str = "clax_sync_complete_at";
 /// first sent the site sessions this store made for it
 /// ([`Store::clax_sessions_handed`]).
 const SESSIONS_HANDED: &str = "clax_sessions_handed:";
+/// `install`'s key, before an artifact's ID, of when a first copy left for
+/// its own server ([`Store::clax_object_made`]). Migration 74's trigger
+/// reads it by this spelling.
+const OBJECT_MADE: &str = "clax_object:";
 /// `install`'s key of the instance's copy epoch ([`Store::clax_copy_epoch_next`]).
 const COPY_EPOCH: &str = "clax_copy_epoch";
 /// `install`'s key, in an artifact's own store, of the sequence of the
@@ -412,8 +425,45 @@ impl Store {
         })
     }
 
-    /// Forgets every admission of artifact `aid` (it was deleted, and its
-    /// own store erased).
+    /// Records that a copy is about to leave for artifact `aid`'s own
+    /// store (its first, until its site sessions were handed): from now
+    /// on its deletion owes that store its erase
+    /// ([`Store::clax_erases_owed`]). A second record keeps the first's
+    /// time.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_object_made(&self, aid: &ArtifactId) -> Result<()> {
+        let now = self.now();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO install (k, v) VALUES (?1, ?2)",
+                params![format!("{OBJECT_MADE}{}", aid.as_str()), now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// At most `limit` deleted artifacts, in ID order, whose own store is
+    /// owed its erase (see the module docs).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_erases_owed(&self, limit: usize) -> Result<Vec<String>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id LIMIT ?1",
+            )?;
+            let ids = stmt
+                .query_map(params![limit as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(ids)
+        })
+    }
+
+    /// Forgets every admission of artifact `aid`, its owed erase and that
+    /// its own store was sent a copy (it was deleted, and that store
+    /// erased).
     ///
     /// # Errors
     /// The database's.
@@ -422,6 +472,17 @@ impl Store {
             tx.execute(
                 "DELETE FROM clax_admissions WHERE artifact_id = ?1",
                 params![aid],
+            )?;
+            tx.execute(
+                "DELETE FROM clax_erase_owed WHERE artifact_id = ?1",
+                params![aid],
+            )?;
+            tx.execute(
+                "DELETE FROM install WHERE k IN (?1, ?2)",
+                params![
+                    format!("{OBJECT_MADE}{aid}"),
+                    format!("{SESSIONS_HANDED}{aid}")
+                ],
             )?;
             Ok(())
         })
@@ -496,6 +557,38 @@ mod tests {
         );
         assert_eq!(st.clax_copy_epoch_past(4).unwrap(), 11, "never back");
         assert_eq!(st.clax_copy_epoch_next().unwrap(), 12);
+    }
+
+    #[test]
+    fn a_deleted_artifact_whose_store_took_a_copy_owes_its_erase_until_forgotten() {
+        let (_d, st) = store();
+        let ctx = clax_core::audit::AuditCtx::DAEMON;
+        let copied = artifact(&st, None);
+        let handed = artifact(&st, None);
+        let never = artifact(&st, None);
+        st.clax_object_made(&copied).unwrap();
+        st.clax_object_made(&copied).unwrap();
+        st.clax_sessions_hand(&handed).unwrap();
+        assert!(st.clax_erases_owed(10).unwrap().is_empty(), "none deleted");
+        for a in [&copied, &handed, &never] {
+            st.delete_artifact(&ctx, a).unwrap();
+        }
+        let mut want = vec![copied.as_str().to_string(), handed.as_str().to_string()];
+        want.sort();
+        assert_eq!(
+            st.clax_erases_owed(10).unwrap(),
+            want,
+            "the two whose store took a copy, in the deletion's own transaction"
+        );
+        assert_eq!(st.clax_erases_owed(1).unwrap(), want[..1]);
+        st.clax_forget(copied.as_str()).unwrap();
+        assert_eq!(st.clax_erases_owed(10).unwrap(), [handed.as_str()]);
+        assert!(
+            !st.clax_sessions_handed(&copied).unwrap(),
+            "nothing of it is kept"
+        );
+        st.clax_forget(handed.as_str()).unwrap();
+        assert!(st.clax_erases_owed(10).unwrap().is_empty());
     }
 
     #[test]
