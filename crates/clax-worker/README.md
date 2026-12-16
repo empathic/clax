@@ -64,9 +64,7 @@ open to the world, db documents written from a site, a room, threads, an
 inbox, a tag, a deleted artifact), then a fixed list of requests with each
 actor's own cookies and tokens, replayed on this Worker with no new
 sign-in, at once and again after its pass over every artifact completes,
-once with `CLAX_PER_CLAX` on (`CLAX_PER_CLAX_BACKFILLED` off, the
-switch-over's first step) and once with it off (`CLAX_UPGRADE_MODES`
-picks: `per_clax`, `instance`), then a few writes and a sign-out. The
+then a few writes and a sign-out. The
 script's header says what it compares and how; a difference the change
 intends goes in its `ALLOWED`, citing where it is documented.
 

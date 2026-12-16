@@ -18,18 +18,14 @@
 //    credentials, is recorded: status, the headers that matter, the body.
 // 2. The old Worker stops. As a control, it starts again on a copy of its
 //    state and the list is replayed: what main itself answers differently
-//    after any restart (an ETag, a once-per-session notice). Then the state
-//    is copied once per mode of the
-//    new Worker (CLAX_UPGRADE_MODES, default `per_clax,instance`):
-//    `per_clax` is CLAX_PER_CLAX=1 with CLAX_PER_CLAX_BACKFILLED=0, the
-//    first step of the switch-over src/clax.rs documents; `instance` is
-//    CLAX_PER_CLAX=0. For each, this checkout's Worker (CLAX_WORKER_BUNDLE,
-//    else target/clax-worker/build) starts on the copy with the same port,
-//    the same cookies and tokens and no new sign-in, replays the list at
-//    once (before the instance's alarm has had a chance to finish a pass),
-//    then waits until its pass over every artifact reports complete
-//    (`GET /_worker/requests`, `site_copies.complete_at`; nothing to wait
-//    for with `instance`) and replays it again. Then it checks that writes
+//    after any restart (an ETag, a once-per-session notice). Then this
+//    checkout's Worker (CLAX_WORKER_BUNDLE, else target/clax-worker/build),
+//    which serves each artifact's site from its own object (src/clax.rs),
+//    starts on a copy of the state with the same port, the same cookies
+//    and tokens and no new sign-in, replays the list at once (before the
+//    instance's alarm has had a chance to finish a pass), then waits until
+//    its pass over every artifact reports complete (`GET /_worker/requests`,
+//    `site_copies.complete_at`) and replays it again. Then it checks that writes
 //    still work: a comment, a version, a document written from a site, and
 //    a sign-out that refuses the browser's next request.
 // 3. Every answer is compared with the old Worker's after normalisation
@@ -61,11 +57,8 @@ const ROOT = join(STATE, "e2e-upgrade");
 const TOKEN = "upgrade-owner-token-" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
 const SECRET = "upgrade setup secret " + Math.random().toString(36).slice(2);
 const OLD = process.env.CLAX_UPGRADE_OLD ? resolve(process.env.CLAX_UPGRADE_OLD) : "";
-const MODES = (process.env.CLAX_UPGRADE_MODES || "per_clax,instance").split(",").map((m) => m.trim()).filter(Boolean);
-const MODE_VARS = {
-  per_clax: { CLAX_PER_CLAX: "1", CLAX_PER_CLAX_BACKFILLED: "0" },
-  instance: { CLAX_PER_CLAX: "0", CLAX_PER_CLAX_BACKFILLED: "0" },
-};
+/** The one way this checkout's Worker serves the old state. */
+const MODES = ["per_clax"];
 
 /** Differences the branch intends, each documented where `where` says.
  * An entry matches a difference by its mode (or "*"), its request key (a
@@ -709,7 +702,6 @@ async function main() {
   if (!OLD || !existsSync(join(OLD, "worker", "index.js"))) {
     throw new Error("CLAX_UPGRADE_OLD must name a directory upgrade-base.sh made (worker/index.js, web-dist/, wrangler.jsonc): `crates/clax-worker/upgrade-base.sh` prints it");
   }
-  for (const m of MODES) if (!MODE_VARS[m]) throw new Error(`CLAX_UPGRADE_MODES: no mode ${m} (${Object.keys(MODE_VARS).join(", ")})`);
   await build();
   pruneRuns(ROOT, 3);
   const dir = join(ROOT, `run-${Date.now()}-${process.pid}`);
@@ -754,24 +746,22 @@ async function main() {
     running = null;
     writeFileSync(join(outputs, "upgrade-control-answers.json"), JSON.stringify(control, null, 1));
 
-    // 2. The new Worker, on a copy of that state per mode.
+    // 2. The new Worker, on a copy of that state.
     const newBase = { base: join(HERE, "wrangler.jsonc"), worker: BUILD, web: resolve(HERE, baseConfig().assets.directory) };
     for (const mode of MODES) {
       const modeDir = join(dir, mode);
       mkdirSync(modeDir, { recursive: true });
       cpSync(pristine, join(modeDir, "state"), { recursive: true });
-      const config = configFor(modeDir, "wrangler.json", newBase, { ...vars, ...MODE_VARS[mode] });
+      const config = configFor(modeDir, "wrangler.json", newBase, vars);
       running = await start(modeDir, config, mode, port);
       const before = await siteCopies(w);
       const first = await replay(w, list);
       const between = await siteCopies(w);
       report.differences.push(...differences(mode, "at once", list, was, first, control));
-      if (mode === "per_clax") {
-        await until("the new Worker's pass over every artifact completes", async () => {
-          const c = await siteCopies(w);
-          return c?.complete_at && !c.passing && c;
-        });
-      }
+      await until("the new Worker's pass over every artifact completes", async () => {
+        const c = await siteCopies(w);
+        return c?.complete_at && !c.passing && c;
+      });
       const after = await siteCopies(w);
       const second = await replay(w, list);
       report.differences.push(...differences(mode, "after the passes", list, was, second, control));
