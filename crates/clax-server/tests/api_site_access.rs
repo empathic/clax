@@ -2977,6 +2977,116 @@ async fn a_clax_with_no_copy_pulls_it_and_hears_whether_every_artifact_has_one()
     );
 }
 
+/// A site session the instance's own store made before the artifact's own
+/// server took any copy (as every session made before each site was served
+/// by its artifact's own server) goes with the first copy, and that server
+/// then answers its cookie as the instance did: a read, a document write
+/// and a room socket's opening. It is sent once: a later copy carries none,
+/// so none comes back there. Its browser session ending at the instance
+/// refuses it there at the next sync, as for a session made after.
+#[tokio::test]
+async fn a_site_session_made_before_the_first_copy_goes_with_it() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts", site.ts.base)),
+        )
+        .json(&json!({"contract": "clax@1.0", "title": "Board",
+            "capabilities": {"db": {}, "room": {}},
+            "files": {"index.html": {"content": "<h1>Board</h1>", "encoding": "utf8"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let aid = r.json::<Value>().await.unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    // Made at the instance, as the instance made every site session before.
+    let st = site.ts.store.clone();
+    let browser = clax_core::secret::sha256_hex(owner.cookie.as_deref().unwrap());
+    let code = st
+        .site_code_mint(
+            &id,
+            &clax_store::site_sessions::Holder::Owner,
+            Some(&browser),
+            true,
+            STATE,
+        )
+        .unwrap();
+    let (session, _, _) = st
+        .site_code_redeem(&code, &id, Some(STATE))
+        .unwrap()
+        .expect("it redeems at the instance");
+    let cookie = format!("clax_site={session}");
+    assert_eq!(
+        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
+        401,
+        "its server holds no copy yet"
+    );
+    clax_http::site_host::pull(&site.ts.state, &id)
+        .await
+        .unwrap();
+    {
+        let sent = sites.sent.lock().unwrap();
+        let first = sent.iter().rfind(|(c, _)| c.artifact == aid).unwrap();
+        assert!(first.0.sessions.is_some(), "the first copy carries them");
+    }
+    assert!(st.clax_sessions_handed(&id).unwrap());
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
+    let (s, b) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "PUT",
+        "/_clax/api/docs/notes/n1",
+        &cookie,
+        Some(("application/json", br#"{"data": {"t": 1}}"#.to_vec())),
+    )
+    .await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+    // The room's access check lets it in (no upgrade here: what follows
+    // is the socket's own refusal of a plain GET), and refuses no cookie.
+    let room = "/_clax/api/room?peer=0123456789abcdef";
+    let (s, b) = on_clax(&site, &clax, &aid, "GET", room, &cookie, None).await;
+    assert!(
+        ![401, 403, 404].contains(&s),
+        "{s} {}",
+        String::from_utf8_lossy(&b)
+    );
+    assert_eq!(
+        on_clax(&site, &clax, &aid, "GET", room, "", None).await.0,
+        401
+    );
+    // A later copy carries none.
+    clax_http::site_host::pull(&site.ts.state, &id)
+        .await
+        .unwrap();
+    {
+        let sent = sites.sent.lock().unwrap();
+        let last = sent.iter().rfind(|(c, _)| c.artifact == aid).unwrap();
+        assert!(last.0.sessions.is_none(), "sent once");
+    }
+    // The browser session behind it ends at the instance.
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::POST,
+            "/api/hosted/signout",
+            json!({}),
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s}");
+    sync.flush(&site.ts.state).await;
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    assert!(!sync.behind());
+}
+
 /// The artifacts made before the sync heard of them are sent by a pass,
 /// a bounded batch at a time in ID order, resumed by a sync made after a
 /// restart where the last one stopped, and its end is recorded.

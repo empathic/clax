@@ -35,6 +35,17 @@
 //! Copies of one artifact are read and sent one at a time ([`Sends`]), so
 //! a copy read later never arrives before one read earlier.
 //!
+//! The first copy the instance sends an artifact's own server (by
+//! [`SiteSync`], [`pull`] or [`hand_off`]) carries the site sessions the
+//! instance's own store made for it before ([`first_sessions`]: each by
+//! the SHA-256 of its ID alone), with an admission recorded for each
+//! one's holder, so its visitors stay signed in and a later change to
+//! whose reading reaches them there; no later copy carries them, and the
+//! server takes them in only while it holds no copy, so neither can bring
+//! back a session that ended. The first whole copy also moves a live
+//! artifact's app data to its own store first, as a code handed off does,
+//! since its server never moves it.
+//!
 //! The clax's half is [`take_in`]: it imports a [`SiteCopy`], keeps its
 //! code, and brings what its server holds in memory in step (the live
 //! page set, a page a join merged away included,
@@ -65,6 +76,11 @@ pub struct SiteCopy {
     pub rows: Vec<ClaxRows>,
     #[serde(default)]
     pub code: Option<SiteCode>,
+    /// With the first copy the instance sends, the site sessions its own
+    /// store made for the artifact before ([`first_sessions`]): its server
+    /// takes them in only while it holds no copy ([`take_in`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<ClaxRows>,
 }
 
 /// Where artifacts' sites are served (see the module docs).
@@ -148,23 +164,103 @@ async fn send_code(
     }
     let _one = s.site_sends.hold(aid.as_str()).await;
     let id = aid.clone();
-    let rows = s
+    let (rows, sessions) = s
         .store
         .call(move |st| {
             st.clax_admit(&id, &holder, browser.as_deref())?;
-            Ok(vec![
+            let mut rows = vec![
                 st.export_clax(&id)?,
                 st.export_holder(&holder, browser.as_deref())?,
-            ])
+            ];
+            let sessions = match first_sessions(st, &id)? {
+                Some((sessions, holders)) => {
+                    for a in holders {
+                        rows.push(st.export_holder(&a.holder, a.browser_session.as_deref())?);
+                    }
+                    Some(sessions)
+                }
+                None => None,
+            };
+            Ok((rows, sessions))
         })
         .await?;
+    let handed = sessions.is_some();
     let copy = SiteCopy {
         artifact: aid.as_str().to_string(),
         keys: s.visitor_keys(),
         rows,
         code: Some(code),
+        sessions,
     };
-    s.site_host.send(aid, copy).await
+    s.site_host.send(aid, copy).await?;
+    sessions_handed(s, aid, handed).await
+}
+
+/// The site sessions the instance's own store made for artifact `aid` and
+/// has not yet sent its own server ([`clax_store::Store::clax_sessions_handed`]),
+/// with an admission recorded for each one's holder, so that later changes
+/// to whose reading reach that server as for a code handed off
+/// ([`hand_off`]): the rows to send, and those admissions. `None` once
+/// they were sent.
+#[allow(clippy::type_complexity)]
+fn first_sessions(
+    st: &clax_store::Store,
+    aid: &ArtifactId,
+) -> Result<Option<(ClaxRows, Vec<Admission>)>> {
+    if st.clax_sessions_handed(aid)? {
+        return Ok(None);
+    }
+    let (sessions, holders) = st.export_site_sessions(aid)?;
+    let mut admitted = Vec::new();
+    for (holder, browser) in holders {
+        st.clax_admit(aid, &holder, browser.as_deref())?;
+        admitted.push(Admission {
+            artifact_id: aid.as_str().to_string(),
+            holder,
+            browser_session: browser,
+            admitted_at: String::new(),
+        });
+    }
+    Ok(Some((sessions, admitted)))
+}
+
+/// Records, once a copy that carried them was taken (`handed`), that
+/// artifact `aid`'s own server holds the site sessions the instance made
+/// for it: no later copy carries them.
+async fn sessions_handed(s: &crate::state::AppState, aid: &ArtifactId, handed: bool) -> Result<()> {
+    if !handed {
+        return Ok(());
+    }
+    let id = aid.clone();
+    s.store.call(move |st| st.clax_sessions_hand(&id)).await
+}
+
+/// Moves live artifact `aid`'s app data to its own store, when it has not
+/// moved, before a copy whose server reads it is sent: that server never
+/// moves it (its app data host refuses an import,
+/// `app_data_host::NoImport`). A move that fails is logged, and tried
+/// again before the next copy.
+async fn move_app_data(s: &crate::state::AppState, aid: &ArtifactId) {
+    let id = aid.clone();
+    let due = s
+        .store
+        .call(move |st| Ok(st.get_artifact(&id)?.is_some() && !st.app_data_state(&id)?.moved))
+        .await;
+    match due {
+        Ok(true) => {
+            if let Err(e) = s
+                .app_data
+                .call(aid, clax_store::app_data::AppDataOp::FoldMark)
+                .await
+            {
+                tracing::warn!(artifact = aid.as_str(), error = %e, "an artifact's app data did not move before its copy");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!(artifact = aid.as_str(), error = %e, "whether an artifact's app data moved was not read")
+        }
+    }
 }
 
 /// What a [`SiteSync`] has to do: send these artifacts their copies (with
@@ -635,16 +731,27 @@ async fn send_rows(
     whole: bool,
 ) -> Result<bool> {
     let id = ArtifactId::parse(aid).map_err(|_| CoreError::NotFound)?;
+    if whole {
+        move_app_data(s, &id).await;
+    }
     let _one = s.site_sends.hold(aid).await;
     let lookup = id.clone();
     let admitted = !list.is_empty();
     let read = s
         .store
         .call(move |st| {
+            let mut list = list;
             let mut rows = if whole {
                 vec![st.export_clax(&lookup)?]
             } else {
                 Vec::new()
+            };
+            let sessions = match whole.then(|| first_sessions(st, &lookup)).transpose()? {
+                Some(Some((sessions, holders))) => {
+                    list.extend(holders);
+                    Some(sessions)
+                }
+                _ => None,
             };
             let mut ended = Vec::new();
             let mut seen = BTreeSet::new();
@@ -664,10 +771,10 @@ async fn send_rows(
                 }
                 rows.push(held);
             }
-            Ok((rows, ended))
+            Ok((rows, ended, sessions))
         })
         .await;
-    let (rows, ended) = match read {
+    let (rows, ended, sessions) = match read {
         Ok(r) => r,
         Err(CoreError::NotFound) if admitted => {
             s.site_host.erase(&id).await?;
@@ -680,13 +787,16 @@ async fn send_rows(
         Err(CoreError::NotFound) => return Ok(false),
         Err(e) => return Err(e),
     };
+    let handed = sessions.is_some();
     let copy = SiteCopy {
         artifact: aid.to_string(),
         keys: s.visitor_keys(),
         rows,
         code: None,
+        sessions,
     };
     s.site_host.send(&id, copy).await?;
+    sessions_handed(s, &id, handed).await?;
     if !ended.is_empty() {
         s.store
             .call(move |st| {
@@ -725,8 +835,14 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
     let (live, world) = s
         .store
         .call(move |st| {
+            // The sessions the instance made, taken in once: a copy after
+            // the first never brings back one this server since ended.
+            let first = !st.clax_holds(&id)?;
             for rows in &copy.rows {
                 st.import_clax(rows)?;
+            }
+            if let Some(sessions) = copy.sessions.as_ref().filter(|_| first) {
+                st.import_clax(sessions)?;
             }
             if let Some(code) = &copy.code {
                 st.site_code_put(code)?;

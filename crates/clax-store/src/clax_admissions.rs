@@ -55,6 +55,10 @@ pub struct SyncPass {
 const SYNC_AFTER: &str = "clax_sync_after";
 /// `install`'s key of when a pass first sent every artifact.
 const SYNC_COMPLETE_AT: &str = "clax_sync_complete_at";
+/// `install`'s key, before an artifact's ID, of when its own server was
+/// first sent the site sessions this store made for it
+/// ([`Store::clax_sessions_handed`]).
+const SESSIONS_HANDED: &str = "clax_sessions_handed:";
 
 const SELECT: &str =
     "SELECT artifact_id, holder_kind, holder, browser_session, admitted_at FROM clax_admissions";
@@ -297,6 +301,38 @@ impl Store {
     pub fn clax_sync_restart(&self) -> Result<()> {
         self.with_tx(|tx| {
             put_install(tx, SYNC_AFTER, "")?;
+            Ok(())
+        })
+    }
+
+    /// Whether artifact `aid`'s own server was sent the site sessions this
+    /// store made for it ([`Store::export_site_sessions`]): they are sent
+    /// once, with its first copy, and live there alone after.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_sessions_handed(&self, aid: &ArtifactId) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM install WHERE k = ?1)",
+                params![format!("{SESSIONS_HANDED}{}", aid.as_str())],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Records that artifact `aid`'s own server took the site sessions this
+    /// store made for it, now; a second record keeps the first's time.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_sessions_hand(&self, aid: &ArtifactId) -> Result<()> {
+        let now = self.now();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO install (k, v) VALUES (?1, ?2)",
+                params![format!("{SESSIONS_HANDED}{}", aid.as_str()), now],
+            )?;
             Ok(())
         })
     }

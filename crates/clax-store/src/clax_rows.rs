@@ -176,6 +176,21 @@ pub const CLAX_TABLES: &[ClaxTable] = &[
     },
 ];
 
+/// The tables an artifact's first copy carries besides
+/// ([`Store::export_site_sessions`]): the site sessions the instance's own
+/// store made for it before a store of its own served its site, each by
+/// the SHA-256 of its ID alone (never the ID), `?1` the artifact's ID and
+/// `?2` now. They are taken in beside the target's own, which an import
+/// never deletes.
+pub const SESSION_TABLES: &[ClaxTable] = &[ClaxTable {
+    name: "site_sessions",
+    rows: "artifact_id = ?1 AND expires_at > ?2",
+    take: Take::Put,
+    why: "the sessions its site's visitors signed in with on the instance \
+          (site_session_of_hash), so they stay signed in when its own store \
+          serves the site",
+}];
+
 /// The tables [`Store::export_holder`] carries, `?1` its holder's public
 /// ID (null for the owner, or no one) and `?2` the browser session's
 /// cookie SHA-256 (null for none). `browser_sessions` is replaced by that
@@ -288,6 +303,7 @@ fn spec_of(name: &str) -> Option<&'static ClaxTable> {
     CLAX_TABLES
         .iter()
         .chain(HOLDER_TABLES)
+        .chain(SESSION_TABLES)
         .find(|t| t.name == name)
 }
 
@@ -392,6 +408,63 @@ impl Store {
                 .map(|t| select(c, t, Some(id), &[&id]))
                 .collect::<Result<_>>()?;
             Ok(ClaxRows { tables })
+        })
+    }
+
+    /// Whether this store holds a row of artifact `aid` (deleted or not):
+    /// in a store that serves one artifact's site, whether it took a copy.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_holds(&self, aid: &ArtifactId) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1)",
+                params![aid.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Artifact `aid`'s site sessions that have not expired
+    /// ([`SESSION_TABLES`]), and each one's holder with the browser session
+    /// it is bound to (its cookie's SHA-256), once each, read in one
+    /// snapshot.
+    ///
+    /// # Errors
+    /// The database's.
+    #[allow(clippy::type_complexity)]
+    pub fn export_site_sessions(
+        &self,
+        aid: &ArtifactId,
+    ) -> Result<(
+        ClaxRows,
+        Vec<(crate::site_sessions::Holder, Option<String>)>,
+    )> {
+        let now = self.now();
+        self.with_read(|c| {
+            let id = aid.as_str();
+            let rows = select(c, &SESSION_TABLES[0], Some(id), &[&id, &now])?;
+            let mut stmt = c.prepare(
+                "SELECT DISTINCT holder_kind, holder, browser_session FROM site_sessions
+                  WHERE artifact_id = ?1 AND expires_at > ?2
+                  ORDER BY holder_kind, holder, browser_session",
+            )?;
+            let holders = stmt
+                .query_map(params![id, now], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter_map(|(kind, who, browser)| {
+                    crate::site_sessions::Holder::from_parts(&kind, who).map(|h| (h, browser))
+                })
+                .collect();
+            Ok((ClaxRows { tables: vec![rows] }, holders))
         })
     }
 
