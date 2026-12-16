@@ -439,7 +439,7 @@ pub(crate) struct Host {
     pub(crate) absent: RefCell<Option<Rc<Instance>>>,
     /// In the artifact role, what is to be sent to the instance and is not
     /// yet (`crate::clax`), read from its storage at its first use.
-    pub(crate) outbox: RefCell<Option<clax_http::clax_link::ClaxOutbox>>,
+    pub(crate) outbox: clax_http::clax_link::Outbox,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -2306,7 +2306,7 @@ impl Host {
             refused: Cell::new(false),
             sync_complete: Cell::new(false),
             absent: RefCell::new(None),
-            outbox: RefCell::new(None),
+            outbox: clax_http::clax_link::Outbox::default(),
         }
     }
 

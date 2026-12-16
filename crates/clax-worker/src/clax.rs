@@ -579,7 +579,7 @@ impl Host {
             old.let_go_of_sockets();
         }
         *self.artifact.borrow_mut() = None;
-        *self.outbox.borrow_mut() = None;
+        self.outbox.forget();
         self.refused.set(false);
         self.state.storage().delete_all().await?;
         Response::ok("forgotten")
@@ -857,92 +857,133 @@ async fn to_instance(env: &Env, path: &str, body: String) -> Result<()> {
     Ok(())
 }
 
-impl Host {
-    /// What waits for the instance, read from storage at its first use.
-    fn outbox_taken(&self) -> ClaxOutbox {
-        if let Some(o) = self.outbox.borrow_mut().take() {
-            return o;
-        }
-        crate::instance::kv_get(&self.state, OUTBOX_KEY)
+/// The object's storage of what waits for the instance ([`OUTBOX_KEY`]).
+struct KeptOutbox<'a>(&'a State);
+
+impl KeptOutbox<'_> {
+    fn read(&self) -> ClaxOutbox {
+        crate::instance::kv_get(self.0, OUTBOX_KEY)
             .ok()
             .flatten()
             .and_then(|j| serde_json::from_str(&j).ok())
             .unwrap_or_default()
     }
 
-    /// Keeps `o` as what waits for the instance: in memory, and in storage
-    /// when it changed what storage held.
-    fn outbox_kept(&self, o: ClaxOutbox, stored: &ClaxOutbox) {
-        if &o != stored {
-            let json = serde_json::to_string(&o).unwrap_or_default();
-            if let Err(e) = crate::instance::kv_put(&self.state, OUTBOX_KEY, &json) {
-                worker::console_warn!("what waits for the instance was not kept: {e}");
-            }
+    fn write(&self, o: &ClaxOutbox) {
+        let json = serde_json::to_string(o).unwrap_or_default();
+        if let Err(e) = crate::instance::kv_put(self.0, OUTBOX_KEY, &json) {
+            worker::console_warn!("what waits for the instance was not kept: {e}");
         }
-        *self.outbox.borrow_mut() = Some(o);
+    }
+}
+
+impl clax_http::clax_link::OutboxKeep for KeptOutbox<'_> {
+    fn load_docs(&self) -> Vec<clax_store::docs::DocChange> {
+        self.read().docs
     }
 
+    fn keep_docs(&self, docs: &[clax_store::docs::DocChange]) {
+        let mut o = self.read();
+        if o.docs != docs {
+            o.docs = docs.to_vec();
+            self.write(&o);
+        }
+    }
+
+    async fn add_views(&self, batches: Vec<clax_http::analytics::ViewBatch>) {
+        let mut o = self.read();
+        o.views.extend(batches);
+        self.write(&o);
+    }
+
+    async fn views_out(&self, limit: usize) -> Vec<clax_http::analytics::ViewBatch> {
+        self.read().views.into_iter().take(limit).collect()
+    }
+
+    async fn views_done(&self, names: &[String]) {
+        let mut o = self.read();
+        o.views.retain(|b| !names.contains(&b.name));
+        self.write(&o);
+    }
+}
+
+/// A clax's object's calls to the instance for its outbox, naming its
+/// artifact.
+struct ToInstance<'a> {
+    env: &'a Env,
+    aid: &'a str,
+}
+
+impl ToInstance<'_> {
+    async fn post<T: serde::Serialize>(&self, path: &str, body: T) -> std::result::Result<(), String> {
+        let call = FromClax {
+            artifact: self.aid.to_string(),
+            body,
+        };
+        let body = serde_json::to_string(&call).map_err(|e| e.to_string())?;
+        to_instance(self.env, path, body)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
+    async fn docs(&self, changes: &[clax_store::docs::DocChange]) -> std::result::Result<(), String> {
+        self.post(
+            DOCS_PATH,
+            clax_http::clax_link::DocsChanged {
+                changes: changes.to_vec(),
+            },
+        )
+        .await
+    }
+
+    async fn views(
+        &self,
+        batches: &[clax_http::analytics::ViewBatch],
+    ) -> std::result::Result<(), String> {
+        self.post(
+            VIEWS_PATH,
+            Views {
+                batches: batches.to_vec(),
+            },
+        )
+        .await
+    }
+}
+
+impl Host {
     /// Whether something waits for the instance (the alarm comes soon).
     pub(crate) fn outbox_waiting(&self) -> bool {
-        self.outbox.borrow().as_ref().is_some_and(|o| !o.is_empty())
+        self.outbox.waiting()
     }
 
     /// Tells the instance what a clax's server has for it (see the module
     /// docs' Calls to the instance): the document changes its own bus
     /// carried since the last time, and, `with_views` (from its alarm),
-    /// its views' sums due, as named batches. What is not taken stays,
-    /// kept in storage, for the next time; a failure fails nothing else.
+    /// its views' sums due, as named batches. One send runs at a time
+    /// (`clax_http::clax_link::Outbox`); what is not taken stays, kept in
+    /// storage, for the next time; a failure fails nothing else.
     pub(crate) async fn tell_instance(&self, inst: &Instance, with_views: bool) {
         let Some(aid) = self.artifact.borrow().clone() else {
             return;
         };
-        let stored = self.outbox_taken();
-        let mut o = stored.clone();
-        if let Some(h) = &inst.heard {
-            o.docs.extend(h.take());
-        }
+        let keep = KeptOutbox(&self.state);
+        let heard = inst.heard.as_ref().map(|h| h.take()).unwrap_or_default();
         if with_views {
             let handed = inst.app.analytics.take_handed();
             if !handed.is_empty() {
-                o.views
-                    .extend(clax_http::analytics::view_batches(handed, || {
-                        crate::instance::random_hex(12).unwrap_or_default()
-                    }));
+                let batches = clax_http::analytics::view_batches(handed, || {
+                    crate::instance::random_hex(12).unwrap_or_default()
+                });
+                self.outbox.add_views(&keep, batches).await;
             }
         }
-        if !o.docs.is_empty() {
-            let call = FromClax {
-                artifact: aid.clone(),
-                body: clax_http::clax_link::DocsChanged {
-                    changes: o.docs.clone(),
-                },
-            };
-            match serde_json::to_string(&call) {
-                Ok(body) => match to_instance(&self.env, DOCS_PATH, body).await {
-                    Ok(()) => o.docs.clear(),
-                    Err(e) => {
-                        worker::console_warn!("the instance was not told of {aid}'s documents: {e}")
-                    }
-                },
-                Err(e) => worker::console_warn!("{e}"),
-            }
-        }
-        if with_views && !o.views.is_empty() {
-            let call = FromClax {
-                artifact: aid.clone(),
-                body: Views {
-                    batches: o.views.clone(),
-                },
-            };
-            match serde_json::to_string(&call) {
-                Ok(body) => match to_instance(&self.env, VIEWS_PATH, body).await {
-                    Ok(()) => o.views.clear(),
-                    Err(e) => worker::console_warn!("{aid}'s views were not handed over: {e}"),
-                },
-                Err(e) => worker::console_warn!("{e}"),
-            }
-        }
-        self.outbox_kept(o, &stored);
+        let link = ToInstance {
+            env: &self.env,
+            aid: &aid,
+        };
+        self.outbox.tell(&link, &keep, heard, with_views).await;
     }
 
     /// A call of a clax's own server to the instance (see the module docs'

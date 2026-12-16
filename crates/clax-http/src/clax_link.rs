@@ -82,6 +82,181 @@ impl ClaxOutbox {
     }
 }
 
+/// A clax's server's way to the instance for what its [`Outbox`] sends.
+#[allow(async_fn_in_trait)]
+pub trait OutboxLink {
+    /// Tells the instance of `changes` ([`DocsChanged`]); `Ok` once it
+    /// took them.
+    async fn docs(&self, changes: &[DocChange]) -> std::result::Result<(), String>;
+
+    /// Hands the instance `batches` ([`crate::analytics::take_views`]);
+    /// `Ok` once it took them.
+    async fn views(&self, batches: &[crate::analytics::ViewBatch]) -> std::result::Result<(), String>;
+}
+
+/// Where an [`Outbox`] keeps what waits, so it outlives the process.
+#[allow(async_fn_in_trait)]
+pub trait OutboxKeep {
+    /// The document changes kept, in order.
+    fn load_docs(&self) -> Vec<DocChange>;
+    /// Keeps `docs` as the document changes that wait, in place of those
+    /// kept before.
+    fn keep_docs(&self, docs: &[DocChange]);
+    /// Keeps `batches` after the view batches that wait.
+    async fn add_views(&self, batches: Vec<crate::analytics::ViewBatch>);
+    /// The oldest `limit` view batches that wait, oldest first.
+    async fn views_out(&self, limit: usize) -> Vec<crate::analytics::ViewBatch>;
+    /// Forgets the view batches named `names`: the instance answered them.
+    async fn views_done(&self, names: &[String]);
+}
+
+/// What a clax's server has for the instance and sends it ([`Outbox::tell`]):
+/// its document changes, kept in order, and its view batches, kept by an
+/// [`OutboxKeep`]. One send runs at a time: a caller that comes while one
+/// runs keeps what it brings, then waits its turn and sends what is left,
+/// so nothing is sent twice by two callers and nothing one adds is lost
+/// to another's answer. What a send delivered is forgotten by position
+/// (each change's place in the order it was added) and by batch name,
+/// never by what a caller read before it awaited. Failed sends are tried
+/// again from the host's alarm.
+#[derive(Default)]
+pub struct Outbox {
+    inner: Mutex<OutboxInner>,
+    turn: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct OutboxInner {
+    /// The document changes that wait, each with its place; `None` until
+    /// read from the keep.
+    docs: Option<Vec<(u64, DocChange)>>,
+    /// The place the next change added takes.
+    next: u64,
+    /// Whether view batches may wait: set as they are added, cleared once
+    /// a send found none left.
+    views: bool,
+}
+
+impl OutboxInner {
+    fn docs(&mut self, keep: &impl OutboxKeep) -> &mut Vec<(u64, DocChange)> {
+        if self.docs.is_none() {
+            let loaded = keep.load_docs();
+            let mut docs = Vec::with_capacity(loaded.len());
+            for d in loaded {
+                docs.push((self.next, d));
+                self.next += 1;
+            }
+            self.docs = Some(docs);
+        }
+        self.docs.get_or_insert_with(Vec::new)
+    }
+
+    fn keep(&self, keep: &impl OutboxKeep) {
+        let docs: Vec<DocChange> = self
+            .docs
+            .iter()
+            .flatten()
+            .map(|(_, d)| d.clone())
+            .collect();
+        keep.keep_docs(&docs);
+    }
+}
+
+impl Outbox {
+    fn lock(&self) -> std::sync::MutexGuard<'_, OutboxInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Forgets what waits in memory (the keep was emptied).
+    pub fn forget(&self) {
+        let mut g = self.lock();
+        g.docs = None;
+        g.views = false;
+    }
+
+    /// Adds `changes` after the document changes that wait, and keeps
+    /// them.
+    pub fn add_docs(&self, keep: &impl OutboxKeep, changes: Vec<DocChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        let mut g = self.lock();
+        let mut next = g.next;
+        let docs = g.docs(keep);
+        for c in changes {
+            docs.push((next, c));
+            next += 1;
+        }
+        g.next = next;
+        g.keep(keep);
+    }
+
+    /// Adds `batches` after the view batches that wait ([`OutboxKeep::add_views`]).
+    pub async fn add_views(
+        &self,
+        keep: &impl OutboxKeep,
+        batches: Vec<crate::analytics::ViewBatch>,
+    ) {
+        if batches.is_empty() {
+            return;
+        }
+        keep.add_views(batches).await;
+        self.lock().views = true;
+    }
+
+    /// Whether something waits for the instance.
+    pub fn waiting(&self) -> bool {
+        let g = self.lock();
+        g.views || g.docs.as_ref().is_some_and(|d| !d.is_empty())
+    }
+
+    /// Adds `heard` and sends what waits: the document changes, and, with
+    /// `with_views`, the view batches. What the instance took is
+    /// forgotten, here and in the keep; what failed stays for the next
+    /// send.
+    pub async fn tell(
+        &self,
+        link: &impl OutboxLink,
+        keep: &impl OutboxKeep,
+        heard: Vec<DocChange>,
+        with_views: bool,
+    ) {
+        self.add_docs(keep, heard);
+        let _turn = self.turn.lock().await;
+        let sent: Vec<(u64, DocChange)> = self.lock().docs(keep).clone();
+        if let Some((last, _)) = sent.last() {
+            let changes: Vec<DocChange> = sent.iter().map(|(_, d)| d.clone()).collect();
+            match link.docs(&changes).await {
+                Ok(()) => {
+                    let mut g = self.lock();
+                    g.docs(keep).retain(|(at, _)| at > last);
+                    g.keep(keep);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "the instance was not told of a clax's document changes");
+                }
+            }
+        }
+        if with_views {
+            let batches = keep.views_out(usize::MAX).await;
+            if batches.is_empty() {
+                self.lock().views = false;
+            } else {
+                match link.views(&batches).await {
+                    Ok(()) => {
+                        let names: Vec<String> = batches.iter().map(|b| b.name.clone()).collect();
+                        keep.views_done(&names).await;
+                        self.lock().views = false;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "a clax's view batches were not handed over");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The document changes of one artifact a clax's server publishes on its
 /// own bus, heard from when it is made (see the module docs).
 pub struct DocsHeard {
@@ -361,5 +536,200 @@ mod tests {
         assert_eq!(got[0].private_to.as_deref(), Some("u_x"));
         assert_eq!(got[0].read_level, Level::Interact);
         assert!(heard.take().is_empty(), "each once");
+    }
+
+    /// A call the fake instance received: what it carried, and whether it
+    /// was answered with success.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Call {
+        Docs(Vec<String>),
+        Views(Vec<String>),
+    }
+
+    /// The instance, held open until the test answers each call in turn.
+    #[derive(Default)]
+    struct Held {
+        calls: Mutex<Vec<Call>>,
+        answers: Mutex<std::collections::VecDeque<tokio::sync::oneshot::Sender<bool>>>,
+    }
+
+    impl Held {
+        async fn answer_of(&self, call: Call) -> bool {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.calls.lock().unwrap().push(call);
+            self.answers.lock().unwrap().push_back(tx);
+            rx.await.unwrap_or(false)
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        /// Waits, by yielding, until `n` calls were made, then answers the
+        /// oldest unanswered one `ok`.
+        async fn answer(&self, n: usize, ok: bool) {
+            for _ in 0..10_000 {
+                if self.calls.lock().unwrap().len() >= n {
+                    let tx = self.answers.lock().unwrap().pop_front().expect("a call");
+                    let _ = tx.send(ok);
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("call {n} never came: {:?}", self.calls());
+        }
+    }
+
+    impl OutboxLink for Held {
+        async fn docs(&self, changes: &[DocChange]) -> std::result::Result<(), String> {
+            let paths = changes.iter().map(|c| c.path.clone()).collect();
+            match self.answer_of(Call::Docs(paths)).await {
+                true => Ok(()),
+                false => Err("refused".into()),
+            }
+        }
+
+        async fn views(
+            &self,
+            batches: &[crate::analytics::ViewBatch],
+        ) -> std::result::Result<(), String> {
+            let names = batches.iter().map(|b| b.name.clone()).collect();
+            match self.answer_of(Call::Views(names)).await {
+                true => Ok(()),
+                false => Err("refused".into()),
+            }
+        }
+    }
+
+    /// The object's storage.
+    #[derive(Default)]
+    struct Kept {
+        docs: Mutex<Vec<DocChange>>,
+        views: Mutex<Vec<crate::analytics::ViewBatch>>,
+    }
+
+    impl OutboxKeep for Kept {
+        fn load_docs(&self) -> Vec<DocChange> {
+            self.docs.lock().unwrap().clone()
+        }
+        fn keep_docs(&self, docs: &[DocChange]) {
+            *self.docs.lock().unwrap() = docs.to_vec();
+        }
+        async fn add_views(&self, batches: Vec<crate::analytics::ViewBatch>) {
+            self.views.lock().unwrap().extend(batches);
+        }
+        async fn views_out(&self, limit: usize) -> Vec<crate::analytics::ViewBatch> {
+            self.views.lock().unwrap().iter().take(limit).cloned().collect()
+        }
+        async fn views_done(&self, names: &[String]) {
+            self.views.lock().unwrap().retain(|b| !names.contains(&b.name));
+        }
+    }
+
+    fn change(path: &str) -> DocChange {
+        DocChange {
+            path: path.into(),
+            version: Some(1),
+            private_to: None,
+            read_level: Level::Interact,
+            self_read: None,
+        }
+    }
+
+    fn batch(name: &str) -> crate::analytics::ViewBatch {
+        crate::analytics::ViewBatch {
+            name: name.into(),
+            days: Vec::new(),
+        }
+    }
+
+    fn docs(paths: &[&str]) -> Call {
+        Call::Docs(paths.iter().map(|p| p.to_string()).collect())
+    }
+
+    fn views(names: &[&str]) -> Call {
+        Call::Views(names.iter().map(|p| p.to_string()).collect())
+    }
+
+    /// What waits in storage and in memory agree, and is `paths`.
+    fn agree(outbox: &Outbox, kept: &Kept, paths: &[&str]) {
+        let stored: Vec<String> = kept.load_docs().into_iter().map(|c| c.path).collect();
+        assert_eq!(stored, paths, "storage");
+        let memory: Vec<String> = outbox
+            .lock()
+            .docs
+            .iter()
+            .flatten()
+            .map(|(_, c)| c.path.clone())
+            .collect();
+        assert_eq!(memory, paths, "memory");
+        assert_eq!(outbox.waiting(), !paths.is_empty() || !kept.views.lock().unwrap().is_empty());
+    }
+
+    /// An alarm's send and a request's send that overlap, in each order and
+    /// with the first failing or not: nothing is lost, nothing is sent
+    /// twice, and storage and memory agree afterwards.
+    #[tokio::test]
+    async fn overlapping_sends_lose_nothing_and_send_nothing_twice() {
+        for (alarm_first, first_ok) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("alarm first {alarm_first}, first ok {first_ok}");
+            let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
+            outbox.add_views(&kept, vec![batch("v1")]).await;
+            let alarm = outbox.tell(&link, &kept, vec![change("a")], true);
+            let request = outbox.tell(&link, &kept, vec![change("b")], false);
+            let drive = async {
+                if alarm_first {
+                    // The alarm sends "a" and is held; the request adds "b"
+                    // meanwhile and waits its turn.
+                    link.answer(1, first_ok).await;
+                    link.answer(2, true).await; // the alarm's views
+                    link.answer(3, true).await; // the request's documents
+                } else {
+                    link.answer(1, first_ok).await; // the request's "b"
+                    link.answer(2, true).await; // the alarm's documents
+                    link.answer(3, true).await; // the alarm's views
+                }
+            };
+            if alarm_first {
+                tokio::join!(alarm, request, drive);
+            } else {
+                tokio::join!(request, alarm, drive);
+            }
+            let calls = link.calls();
+            let want = match (alarm_first, first_ok) {
+                (true, true) => vec![docs(&["a"]), views(&["v1"]), docs(&["b"])],
+                (true, false) => vec![docs(&["a"]), views(&["v1"]), docs(&["a", "b"])],
+                (false, true) => vec![docs(&["b"]), docs(&["a"]), views(&["v1"])],
+                (false, false) => vec![docs(&["b"]), docs(&["b", "a"]), views(&["v1"])],
+            };
+            assert_eq!(calls, want, "{case}");
+            agree(&outbox, &kept, &[]);
+            assert!(!outbox.waiting(), "{case}");
+        }
+    }
+
+    /// A change added while a send is in flight rides the next send, and
+    /// what the failed one carried stays, in storage as in memory.
+    #[tokio::test]
+    async fn a_failed_send_keeps_what_it_carried_and_what_came_meanwhile() {
+        let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
+        let send = outbox.tell(&link, &kept, vec![change("a")], false);
+        let drive = async {
+            link.answer(1, false).await;
+        };
+        tokio::join!(send, drive, async {
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+        });
+        agree(&outbox, &kept, &["a"]);
+        outbox.add_docs(&kept, vec![change("b")]);
+        agree(&outbox, &kept, &["a", "b"]);
+        // A later object life reads them back from storage.
+        let woken = Outbox::default();
+        let send = woken.tell(&link, &kept, Vec::new(), false);
+        tokio::join!(send, link.answer(2, true));
+        assert_eq!(link.calls()[1], docs(&["a", "b"]));
+        agree(&woken, &kept, &[]);
     }
 }
