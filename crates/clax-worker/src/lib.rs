@@ -224,11 +224,11 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 .is_some_and(|v| v.eq_ignore_ascii_case("script"));
             match site_first(&path, worker_script) {
                 SiteFirst::PageView => {
-                    let req = SyncComplete::told(&env, with_country(req)?).await?;
+                    let req = SyncComplete::told(&env, with_country(req)?, true).await?;
                     return SyncComplete::heard(to_object(&env, Some(site), req).await?);
                 }
                 SiteFirst::Object => {
-                    let req = SyncComplete::told(&env, req).await?;
+                    let req = SyncComplete::told(&env, req, true).await?;
                     return SyncComplete::heard(to_object(&env, Some(site), req).await?);
                 }
                 SiteFirst::Files => {}
@@ -243,7 +243,7 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 site_static_headers(res.headers_mut(), public.as_deref(), &host);
                 return Response::try_from(res);
             }
-            let req = SyncComplete::told(&env, req).await?;
+            let req = SyncComplete::told(&env, req, true).await?;
             return SyncComplete::heard(to_object(&env, Some(site), req).await?);
         }
         Route::App => {}
@@ -254,7 +254,7 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
         let stub = env
             .durable_object(clax::CLAX_BINDING)?
             .get_by_name(aid.as_str())?;
-        let req = SyncComplete::told(&env, req).await?;
+        let req = SyncComplete::told(&env, req, false).await?;
         return SyncComplete::heard(to_object(&env, Some(stub), req).await?);
     }
     // A hosted instance's gate decides who gets the gallery pages (a
@@ -333,11 +333,21 @@ fn reheaded(req: Request, change: impl FnOnce(&worker::Headers) -> Result<()>) -
 /// answers as for an artifact that does not exist without asking the
 /// instance (`clax`'s Before a copy). The Worker keeps no state but this
 /// isolate's memory: it asks the instance at most once per isolate
-/// (`GET /_internal/site-copies`, at its first request to a clax's object),
+/// (`GET /_internal/worker-facts`, at its first request to a clax's object),
 /// and learns it besides from any object's answer that carries the header,
 /// which it removes. Once known it stays known: the instance records when a
 /// pass first sent every artifact and keeps it.
+///
+/// The same question gives the SHA-256 of the instance owner's token: a
+/// request to a clax's object that presents that token (`Authorization:
+/// Bearer`) goes with `clax::OWNER_HEADER` in its place, and the object
+/// serves it as its own owner's, as the instance's site host served the
+/// owner's token; the object never sees the token.
 struct SyncComplete;
+
+/// The SHA-256 of the instance owner's token, as the instance answered
+/// [`SyncComplete`]'s question.
+static OWNER_TOKEN_SHA256: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// [`SyncComplete`]'s state: not yet asked, asked and not complete, or
 /// complete.
@@ -359,7 +369,7 @@ impl SyncComplete {
             Err(SYNC_DONE) => true,
             Err(_) => false,
             Ok(_) => {
-                let done = site_copies_complete(env).await.unwrap_or_else(|e| {
+                let done = worker_facts(env).await.unwrap_or_else(|e| {
                     worker::console_warn!("where the copies stand was not read: {e}");
                     false
                 });
@@ -372,15 +382,33 @@ impl SyncComplete {
     }
 
     /// `req`, for a clax's object, carrying the header when every artifact
-    /// has its copy and never the one it came with.
-    async fn told(env: &Env, req: Request) -> Result<Request> {
+    /// has its copy and never the one it came with; on a site host
+    /// (`site`), the owner's token replaced by the owner's mark.
+    async fn told(env: &Env, req: Request, site: bool) -> Result<Request> {
         let done = Self::known(env).await;
         reheaded(req, |h| {
             if done {
-                h.set(clax::SYNC_COMPLETE_HEADER, "1")
+                h.set(clax::SYNC_COMPLETE_HEADER, "1")?;
             } else {
-                h.delete(clax::SYNC_COMPLETE_HEADER)
+                h.delete(clax::SYNC_COMPLETE_HEADER)?;
             }
+            h.delete(clax::OWNER_HEADER)?;
+            let presented = h
+                .get("authorization")?
+                .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string));
+            let owner = OWNER_TOKEN_SHA256.get().is_some_and(|known| {
+                presented.is_some_and(|t| {
+                    clax_core::secret::constant_time_eq(
+                        clax_core::secret::sha256_hex(t.trim()).as_bytes(),
+                        known.as_bytes(),
+                    )
+                })
+            });
+            if site && owner {
+                h.delete("authorization")?;
+                h.set(clax::OWNER_HEADER, "1")?;
+            }
+            Ok(())
         })
     }
 
@@ -408,15 +436,19 @@ impl SyncComplete {
 }
 
 /// Whether the instance says a pass has sent every artifact its copy
-/// (`GET /_internal/site-copies`, `complete_at`).
-async fn site_copies_complete(env: &Env) -> Result<bool> {
+/// (`GET /_internal/worker-facts`), keeping the SHA-256 of the owner's
+/// token it names ([`OWNER_TOKEN_SHA256`]).
+async fn worker_facts(env: &Env) -> Result<bool> {
     let req = Request::new(
-        &format!("http://{INSTANCE_INTERNAL}{}", instance::SITE_COPIES_PATH),
+        &format!("http://{INSTANCE_INTERNAL}{}", instance::WORKER_FACTS_PATH),
         worker::Method::Get,
     )?;
     let mut res = instance_stub(env)?.fetch_with_request(req).await?;
     let v: Value = res.json().await?;
-    Ok(v.get("complete_at").is_some_and(|c| !c.is_null()))
+    if let Some(h) = v["owner_token_sha256"].as_str() {
+        let _ = OWNER_TOKEN_SHA256.set(h.to_string());
+    }
+    Ok(v["complete"].as_bool().unwrap_or(false))
 }
 
 /// The `CF-IPCountry` the Worker forwards for a client Cloudflare places

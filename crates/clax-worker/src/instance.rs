@@ -421,7 +421,7 @@ pub(crate) struct Host {
     /// hosted sessions checked again.
     pub(crate) from_claxen: Cell<[u64; 6]>,
     /// In the instance role, the times the Worker asked where the claxen's
-    /// copies stand ([`SITE_COPIES_PATH`]) since it was made.
+    /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
     /// In the artifact role with no copy, the one call for it to the
     /// instance in flight, which every request meanwhile awaits
@@ -2337,8 +2337,18 @@ impl Host {
         };
         let url = req.url()?;
         if url.host_str() == Some(crate::INSTANCE_INTERNAL) {
-            if url.path() == SITE_COPIES_PATH {
+            if url.path() == WORKER_FACTS_PATH {
                 self.asked.set(self.asked.get() + 1);
+                let copies = match self.site_copies(&inst).await {
+                    Ok(v) => v,
+                    Err(e) => return Response::error(format!("{e}"), 503),
+                };
+                return Response::from_json(&serde_json::json!({
+                    "complete": !copies["complete_at"].is_null(),
+                    "owner_token_sha256": clax_core::secret::sha256_hex(&inst.app.token),
+                }));
+            }
+            if url.path() == SITE_COPIES_PATH {
                 return match self.site_copies(&inst).await {
                     Ok(v) => Response::from_json(&v),
                     Err(e) => Response::error(format!("{e}"), 503),
@@ -2416,10 +2426,11 @@ impl Host {
             Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
         };
         let mut hold = self.bodies.hold();
-        let req = match http_request(req, &mut hold).await? {
+        let mut req = match http_request(req, &mut hold).await? {
             Ok(r) => r,
             Err(refused) => return Ok(refused),
         };
+        crate::clax::as_owner(&mut req, &inst.app.token);
         self.revive(&inst).await;
         let mut res = inst.router.clone().call(req).await.map_err(rust_err)?;
         // Before the answer leaves: the instance hears what the page's
@@ -2708,6 +2719,12 @@ struct PushedCall {
 /// The instance's internal path of where the claxen's copies stand
 /// ([`Host::site_copies`]).
 pub(crate) const SITE_COPIES_PATH: &str = "/_internal/site-copies";
+/// The instance's internal path of what the Worker asks once per isolate
+/// (`crate::SyncComplete`): `{complete, owner_token_sha256}`, whether a
+/// pass has sent every artifact its copy, and the SHA-256 of the owner's
+/// token, by which the Worker knows that token on a site host without
+/// holding it.
+pub(crate) const WORKER_FACTS_PATH: &str = "/_internal/worker-facts";
 
 impl Host {
     /// Where the claxen's own sites' copies stand: `{passing, after,

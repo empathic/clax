@@ -282,10 +282,7 @@ function siteRefused(r) {
   if (r.status !== 401) return false;
   try {
     const code = JSON.parse(r.text)?.error?.code;
-    // The owner's bearer token on a site host is refused by the hosted
-    // gate of the clax's object (401 `unauthorized`), which holds a token
-    // of its own (crates/clax-worker/src/clax.rs, record 03131c22).
-    return code === "site_session_required" || code === "unauthorized";
+    return code === "site_session_required";
   } catch {
     return false;
   }

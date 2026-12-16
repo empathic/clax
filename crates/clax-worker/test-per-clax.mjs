@@ -18,6 +18,9 @@
 //    site request: the instance kept who it admitted;
 // 6. a site opened to the world answers a visitor no one admitted, from
 //    its own object;
+//    The owner's token there is answered as the instance answered it
+//    (a site session still needed, a world site served), another token
+//    is the gate's 401;
 // 7. the site host is complete: a page's document write on its site
 //    reaches the owner's stream on the app host (a `doc` event on
 //    `docs:<ID>`) and the instance's audit history; a page view reported
@@ -253,6 +256,20 @@ async function run() {
     const visitor = await onSite(open, "/", null);
     check(visitor.status === 200 && visitor.text.includes("Open log"), `${mode}: a visitor nobody admitted reads ${open}'s site`, { status: visitor.status, text: visitor.text.slice(0, 200) });
     check(visitor.headers["x-clax-served-by"] === want, `${mode}: the visitor is answered by the ${want}`, visitor.headers["x-clax-served-by"]);
+
+    // The owner's token on a site host is answered as the instance's site
+    // host answered it: no site session (401 `site_session_required`) on a
+    // private site, a site open to the world served, a site of no artifact
+    // refused alike; another token is the gate's 401.
+    const bearer = { authorization: `Bearer ${TOKEN}` };
+    const ownersPrivate = await onSite(a, "/", null, bearer);
+    check(refusedAsMissing(ownersPrivate), `${mode}: the owner's token on a private site host still needs a site session`, { status: ownersPrivate.status, text: ownersPrivate.text.slice(0, 200) });
+    const ownersOpen = await onSite(open, "/", null, bearer);
+    check(ownersOpen.status === 200 && ownersOpen.text.includes("Open log"), `${mode}: the owner's token on a site open to the world is served`, { status: ownersOpen.status, text: ownersOpen.text.slice(0, 200) });
+    const ownersMissing = await onSite(missing(1)[0], "/", null, bearer);
+    check(refusedAsMissing(ownersMissing), `${mode}: the owner's token on a site of no artifact still needs a site session`, { status: ownersMissing.status, text: ownersMissing.text.slice(0, 200) });
+    const otherToken = await onSite(open, "/", null, { authorization: "Bearer not-the-owners-token-0123456789abcdef" });
+    check(otherToken.status === 401 && otherToken.json?.error?.code === "unauthorized", `${mode}: another token on a site host is the gate's 401`, { status: otherToken.status, text: otherToken.text.slice(0, 200) });
 
     // 7. The site host is complete.
     await complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem, counted });

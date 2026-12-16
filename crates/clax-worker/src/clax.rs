@@ -175,6 +175,23 @@ const HEALTH_PATH: &str = "/_clax/healthz";
 /// The test route that makes the object forget its copy (see the module
 /// docs).
 const FORGET_PATH: &str = "/_worker/clax-forget";
+/// The header the Worker sets, in place of the `Authorization` that
+/// carried it, on a site request that presented the instance owner's token
+/// (`crate::SyncComplete`): the object never sees that token.
+pub(crate) const OWNER_HEADER: &str = "x-clax-owner";
+
+/// `req`, a site request, as the owner's when the Worker marked it so
+/// ([`OWNER_HEADER`]): it carries `token`, the token the server it goes to
+/// serves with, as the instance's site host was presented the instance's,
+/// and so is answered as that one was. The mark goes either way.
+pub(crate) fn as_owner(req: &mut axum::http::Request<axum::body::Body>, token: &str) {
+    let h = req.headers_mut();
+    let owner = h.remove(OWNER_HEADER).is_some_and(|v| v == "1");
+    if owner && let Ok(v) = axum::http::HeaderValue::from_str(&format!("Bearer {token}")) {
+        h.insert(axum::http::header::AUTHORIZATION, v);
+    }
+}
+
 /// The header the Worker sets on each request it sends a clax's object,
 /// and the object on its answers, when every artifact has its copy
 /// (`crate::SyncComplete`); the Worker removes any a request came with.
@@ -523,10 +540,11 @@ impl Host {
             Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
         };
         let mut hold = self.bodies.hold();
-        let req = match crate::instance::http_request(req, &mut hold).await? {
+        let mut req = match crate::instance::http_request(req, &mut hold).await? {
             Ok(r) => r,
             Err(refused) => return Ok(refused),
         };
+        as_owner(&mut req, &inst.app.token);
         use tower_service::Service;
         let res = inst
             .router
