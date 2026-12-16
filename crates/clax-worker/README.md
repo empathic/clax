@@ -36,7 +36,12 @@ changes), then
   `src/clax.rs`) over HTTP on a hosted instance: the frame handshake and
   version files answered by the artifact's own object, a share removed, a
   link turned off and a sign-out refusing the next site request, across a
-  restart, and the same checks answered by the instance with it off;
+  restart; a page's document write heard on the owner's stream and kept in
+  the instance's history, a page view counted in the instance's totals, a
+  page's asset upload and deletion kept by the instance and listed on the
+  site at once, an agent's draft served on the site, and of those only the
+  asset writes and the draft's file reaching the instance as requests; and
+  the same checks answered by the instance with it off;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;
@@ -385,7 +390,7 @@ npx wrangler queues subscription create clax-artifacts-events --source artifacts
 | `REPO_STORE` | `artifacts` (or `memory`) | Where versions are kept |
 | `GIT_SMART_HTTP` | `0` with `artifacts` | `1` serves the stand-in over git smart HTTP at `/git/*` |
 | `CLAX_INSTANCE` | empty | The instance object's name (`default`) |
-| `CLAX_PER_CLAX` | `0` | `1` serves each artifact's site from an object of its own (`CLAX_DO`, `src/clax.rs`), handed a copy of its rows at its creation and at each change by the instance, and those made before in a pass from the instance's alarm; anything else serves every site from the instance |
+| `CLAX_PER_CLAX` | `0` | `1` serves each artifact's site from an object of its own (`CLAX_DO`, `src/clax.rs`), handed a copy of its rows at its creation and at each change by the instance, and those made before in a pass from the instance's alarm; the object tells the instance of its page's document changes after each request that made one, hands it its page views in batches from its alarm, and hands it only a page's asset uploads and deletions and a draft's files as requests; an artifact's room on the app host is then 410 `room_on_site` (its site's is its one room); anything else serves every site from the instance |
 | `CLAX_PER_CLAX_BACKFILLED` | `0`; `1` once `GET /_diag/per-clax` names a `complete_at` | With `CLAX_PER_CLAX`, a clax's object that holds no copy answers 404 (the artifact does not exist) rather than 503 `not_ready` (the pass may not have reached it); set back to `0` whenever `CLAX_PER_CLAX` is |
 | `CLAX_LIVE_PEOPLE_SEATS`, `CLAX_LIVE_GUEST_SEATS`, `CLAX_LIVE_AGENT_SEATS`, `CLAX_LIVE_SEAT_IDLE_S` | empty | Live seats per artifact and the idle release; empty takes 100, 20, 20 and 180 s |
 | `CLAX_TEST_ROUTES`, `CLAX_TEST_WEB`, `REPO_DEV_ROUTES` | `0` | Test-only routes, and ClaxBot's scripted web source; never `1` on a deploy |

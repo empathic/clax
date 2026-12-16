@@ -49,6 +49,41 @@
 //!   (`deleteAll`), for an artifact that was deleted; it answers 404 from
 //!   then on.
 //!
+//! # Calls to the instance
+//!
+//! A clax's object calls the instance's object at
+//! `crate::INSTANCE_INTERNAL`, under [`FROM_CLAX_PREFIX`], naming the
+//! artifact it holds and nothing else (`clax_http::clax_link`, whose
+//! module docs state what the instance trusts of them):
+//!
+//! - `POST /_internal/clax/docs` `{artifact, changes}`: after a site
+//!   request whose page changed its documents, before the answer leaves,
+//!   the changes its own bus carried (`clax_http::clax_link::DocsHeard`);
+//!   the instance publishes them and makes up its audit copies of them
+//!   (204).
+//! - `POST /_internal/clax/views` `{artifact, batches}`: from its alarm,
+//!   its page views' sums due, as named batches
+//!   (`clax_http::analytics::view_batches`); the instance takes each in
+//!   once (`{taken}`).
+//! - `<method> /_internal/clax/site/<site path>`: a site request it cannot
+//!   answer from its copy, an asset uploaded or deleted or a draft's file
+//!   (`clax_http::clax_link::handed`), with the request's headers and body
+//!   and three of its own (`x-clax-handed-artifact`, `x-clax-handed-host`,
+//!   `x-clax-handed-caller`: the caller its site's access check found);
+//!   the instance answers it as its own site host would
+//!   (`clax_server::routes::site::serve_handed`) and sends the clax its
+//!   copy again before it answers, so the page's next request sees what
+//!   it changed.
+//!
+//! These handed requests are the only site requests that reach the
+//! instance as requests; a document write tells it once, after the
+//! request, and page views reach it in batches from the alarm, never per
+//! view. What a call to the instance fails to deliver waits in the
+//! object's storage (`outbox`, `clax_http::clax_link::ClaxOutbox`) and is
+//! sent again by its next request's or its alarm's call (the alarm comes
+//! soon while anything waits); the page's own request never fails for
+//! it. A batch of views sent again is taken in once.
+//!
 //! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
 //! on its site host answers what the object keeps, read without a write
 //! or a server: `{tables, built, holds}`, its storage's tables, whether
@@ -57,11 +92,14 @@
 //! In its clax role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep and no
 //! git remotes, and its alarm covers only what its own state needs
-//! (`AppState::next_sweep_in`, read from memory): a plain `GET` makes no
-//! storage write and reads nothing beyond what its route reads.
+//! (`AppState::next_sweep_in`, read from memory) and what waits for the
+//! instance: a plain `GET` makes no storage write, reads nothing beyond
+//! what its route reads, and calls nothing.
 
 use clax_core::{ArtifactId, CoreError};
+use clax_http::clax_link::ClaxOutbox;
 use clax_http::site_host::{SiteCopy, SiteHost};
+use std::rc::Rc;
 use worker::{DurableObject, Env, Request, Response, Result, State, durable_object};
 
 use crate::instance::{Host, Instance, Role};
@@ -398,6 +436,363 @@ impl SiteHost for WorkerSites {
             self.post(aid, ERASE_PATH, String::new()).await.map_err(io)
         })
         .await
+    }
+}
+
+/// Where the calls of claxen's own servers to the instance go, at
+/// [`crate::INSTANCE_INTERNAL`] (see the module docs' Calls to the
+/// instance).
+pub(crate) const FROM_CLAX_PREFIX: &str = "/_internal/clax/";
+/// The instance's call for a clax's documents' changes.
+const DOCS_PATH: &str = "/_internal/clax/docs";
+/// The instance's call for a clax's view batches.
+const VIEWS_PATH: &str = "/_internal/clax/views";
+/// The instance's prefix of a site request a clax handed over, before the
+/// request's own path.
+const SITE_PATH: &str = "/_internal/clax/site";
+/// The header naming the artifact a handed request is of.
+const HANDED_ARTIFACT: &str = "x-clax-handed-artifact";
+/// The header naming the site host a handed request came to.
+const HANDED_HOST: &str = "x-clax-handed-host";
+/// The header carrying a handed request's caller
+/// (`clax_http::clax_link::WireSiteCaller`, as JSON).
+const HANDED_CALLER: &str = "x-clax-handed-caller";
+/// The object's storage key of what waits for the instance.
+const OUTBOX_KEY: &str = "outbox";
+/// The most bytes of a handed request's body or of the instance's answer
+/// to it: a page's upload's limit, with room.
+const HANDED_BODY_MAX: usize = clax_http::limits::UPLOAD_BODY_LIMIT + (64 << 10);
+
+/// A call that names an artifact and carries what changed of it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FromClax<T> {
+    artifact: String,
+    #[serde(flatten)]
+    body: T,
+}
+
+/// [`FromClax`]'s view batches.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Views {
+    batches: Vec<clax_http::analytics::ViewBatch>,
+}
+
+/// POSTs `body` as JSON to `path` on the instance's object; `Ok` when it
+/// answers 2xx.
+async fn to_instance(env: &Env, path: &str, body: String) -> Result<()> {
+    let mut init = worker::RequestInit::new();
+    init.with_method(worker::Method::Post)
+        .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+    let req = Request::new_with_init(&format!("http://{}{path}", crate::INSTANCE_INTERNAL), &init)?;
+    let mut res = crate::instance_stub(env)?.fetch_with_request(req).await?;
+    if !(200..300).contains(&res.status_code()) {
+        let text = res.text().await.unwrap_or_default();
+        return Err(worker::Error::RustError(format!(
+            "the instance answered {path} with {}: {text}",
+            res.status_code()
+        )));
+    }
+    Ok(())
+}
+
+impl Host {
+    /// What waits for the instance, read from storage at its first use.
+    fn outbox_taken(&self) -> ClaxOutbox {
+        if let Some(o) = self.outbox.borrow_mut().take() {
+            return o;
+        }
+        crate::instance::kv_get(&self.state, OUTBOX_KEY)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keeps `o` as what waits for the instance: in memory, and in storage
+    /// when it changed what storage held.
+    fn outbox_kept(&self, o: ClaxOutbox, stored: &ClaxOutbox) {
+        if &o != stored {
+            let json = serde_json::to_string(&o).unwrap_or_default();
+            if let Err(e) = crate::instance::kv_put(&self.state, OUTBOX_KEY, &json) {
+                worker::console_warn!("what waits for the instance was not kept: {e}");
+            }
+        }
+        *self.outbox.borrow_mut() = Some(o);
+    }
+
+    /// Whether something waits for the instance (the alarm comes soon).
+    pub(crate) fn outbox_waiting(&self) -> bool {
+        self.outbox.borrow().as_ref().is_some_and(|o| !o.is_empty())
+    }
+
+    /// Tells the instance what a clax's server has for it (see the module
+    /// docs' Calls to the instance): the document changes its own bus
+    /// carried since the last time, and, `with_views` (from its alarm),
+    /// its views' sums due, as named batches. What is not taken stays,
+    /// kept in storage, for the next time; a failure fails nothing else.
+    pub(crate) async fn tell_instance(&self, inst: &Instance, with_views: bool) {
+        let Some(aid) = self.artifact.borrow().clone() else {
+            return;
+        };
+        let stored = self.outbox_taken();
+        let mut o = stored.clone();
+        if let Some(h) = &inst.heard {
+            o.docs.extend(h.take());
+        }
+        if with_views {
+            let handed = inst.app.analytics.take_handed();
+            if !handed.is_empty() {
+                o.views
+                    .extend(clax_http::analytics::view_batches(handed, || {
+                        crate::instance::random_hex(12).unwrap_or_default()
+                    }));
+            }
+        }
+        if !o.docs.is_empty() {
+            let call = FromClax {
+                artifact: aid.clone(),
+                body: clax_http::clax_link::DocsChanged {
+                    changes: o.docs.clone(),
+                },
+            };
+            match serde_json::to_string(&call) {
+                Ok(body) => match to_instance(&self.env, DOCS_PATH, body).await {
+                    Ok(()) => o.docs.clear(),
+                    Err(e) => {
+                        worker::console_warn!("the instance was not told of {aid}'s documents: {e}")
+                    }
+                },
+                Err(e) => worker::console_warn!("{e}"),
+            }
+        }
+        if with_views && !o.views.is_empty() {
+            let call = FromClax {
+                artifact: aid.clone(),
+                body: Views {
+                    batches: o.views.clone(),
+                },
+            };
+            match serde_json::to_string(&call) {
+                Ok(body) => match to_instance(&self.env, VIEWS_PATH, body).await {
+                    Ok(()) => o.views.clear(),
+                    Err(e) => worker::console_warn!("{aid}'s views were not handed over: {e}"),
+                },
+                Err(e) => worker::console_warn!("{e}"),
+            }
+        }
+        self.outbox_kept(o, &stored);
+    }
+
+    /// A call of a clax's own server to the instance (see the module docs'
+    /// Calls to the instance); the instance's own changes are flushed to
+    /// the claxen before it answers.
+    pub(crate) async fn answer_clax(
+        &self,
+        inst: &Rc<Instance>,
+        url: &worker::Url,
+        mut req: Request,
+    ) -> Result<Response> {
+        let path = url.path();
+        let count = |i: usize| {
+            let mut c = self.from_claxen.get();
+            c[i] += 1;
+            self.from_claxen.set(c);
+        };
+        let out = if path == DOCS_PATH && req.method() == worker::Method::Post {
+            count(1);
+            let call: FromClax<clax_http::clax_link::DocsChanged> = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let Ok(aid) = ArtifactId::parse(&call.artifact) else {
+                return Response::error("not an artifact ID", 400);
+            };
+            match clax_http::clax_link::docs_changed(&inst.app, &aid, call.body.changes).await {
+                Ok(()) => Response::empty().map(|r| r.with_status(204)),
+                // Published already: the audit copies are made up later.
+                Err(e) => {
+                    worker::console_warn!("{aid}'s audit records were not made up: {e}");
+                    Response::empty().map(|r| r.with_status(204))
+                }
+            }
+        } else if path == VIEWS_PATH && req.method() == worker::Method::Post {
+            count(2);
+            let call: FromClax<Views> = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let Ok(aid) = ArtifactId::parse(&call.artifact) else {
+                return Response::error("not an artifact ID", 400);
+            };
+            let batches = call.body.batches;
+            let taken = inst
+                .app
+                .store
+                .call(move |st| clax_http::analytics::take_views(st, &aid, &batches))
+                .await;
+            match taken {
+                Ok(n) => Response::from_json(&serde_json::json!({ "taken": n })),
+                Err(CoreError::Invalid { message, .. }) => Response::error(message, 400),
+                Err(e) => Response::error(format!("{e}"), 503),
+            }
+        } else if let Some(site_path) = path.strip_prefix(SITE_PATH) {
+            count(0);
+            self.serve_handed(inst, url, site_path, req).await
+        } else {
+            Response::error("Not found", 404)
+        };
+        self.flush(inst).await;
+        inst.settle().await;
+        self.schedule(inst).await;
+        out
+    }
+
+    /// A site request a clax's server handed over (see the module docs):
+    /// served by the instance's own router for the caller it names, on the
+    /// artifact it names (`clax_server::routes::site::serve_handed`).
+    async fn serve_handed(
+        &self,
+        inst: &Rc<Instance>,
+        url: &worker::Url,
+        site_path: &str,
+        req: Request,
+    ) -> Result<Response> {
+        let header = |n: &str| req.headers().get(n).ok().flatten().unwrap_or_default();
+        let Ok(aid) = ArtifactId::parse(&header(HANDED_ARTIFACT)) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        let host = header(HANDED_HOST);
+        let Some(caller) =
+            serde_json::from_str::<clax_http::clax_link::WireSiteCaller>(&header(HANDED_CALLER))
+                .ok()
+                .and_then(|w| w.caller())
+        else {
+            return Response::error("no caller", 400);
+        };
+        let mut hold = self.bodies.hold();
+        let mut req = match crate::instance::http_request(req, &mut hold).await? {
+            Ok(r) => r,
+            Err(refused) => return Ok(refused),
+        };
+        let query = url.query().map(|q| format!("?{q}")).unwrap_or_default();
+        *req.uri_mut() = format!("{site_path}{query}")
+            .parse()
+            .map_err(|e| worker::Error::RustError(format!("{e}")))?;
+        let h = req.headers_mut();
+        for n in [HANDED_ARTIFACT, HANDED_HOST, HANDED_CALLER] {
+            h.remove(n);
+        }
+        match axum::http::HeaderValue::from_str(&host) {
+            Ok(v) => {
+                h.insert(axum::http::header::HOST, v);
+            }
+            Err(_) => return Response::error("no site host", 400),
+        }
+        let res =
+            clax_server::routes::site::serve_handed(&inst.router, &inst.app, &aid, caller, req)
+                .await;
+        Response::try_from(res)
+    }
+}
+
+/// A clax's server's way to the instance (`clax_http::clax_link`): each
+/// site request it hands over goes to the instance's object at
+/// [`crate::INSTANCE_INTERNAL`], under [`SITE_PATH`], naming its artifact,
+/// its site host and its caller in headers of its own, with the request's
+/// own headers and body.
+pub struct WorkerInstanceLink {
+    env: worker::send::SendWrapper<Env>,
+}
+
+impl WorkerInstanceLink {
+    pub fn new(env: Env) -> WorkerInstanceLink {
+        WorkerInstanceLink {
+            env: worker::send::SendWrapper(env),
+        }
+    }
+
+    async fn handed(
+        &self,
+        aid: &ArtifactId,
+        caller: &clax_http::site_access::SiteCaller,
+        req: axum::http::Request<axum::body::Body>,
+    ) -> Result<axum::http::Response<axum::body::Body>> {
+        let (parts, body) = req.into_parts();
+        let bytes = axum::body::to_bytes(body, HANDED_BODY_MAX)
+            .await
+            .map_err(|e| worker::Error::RustError(format!("{e}")))?;
+        let headers = worker::Headers::new();
+        for (k, v) in &parts.headers {
+            if let Ok(v) = v.to_str() {
+                headers.append(k.as_str(), v)?;
+            }
+        }
+        let host = parts
+            .headers
+            .get(axum::http::header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        headers.set(HANDED_ARTIFACT, aid.as_str())?;
+        headers.set(HANDED_HOST, &host)?;
+        headers.set(
+            HANDED_CALLER,
+            &serde_json::to_string(&clax_http::clax_link::WireSiteCaller::from(caller))
+                .map_err(worker::Error::from)?,
+        )?;
+        let method = worker::Method::from(parts.method.as_str().to_string());
+        let mut init = worker::RequestInit::new();
+        init.with_method(method).with_headers(headers);
+        if !bytes.is_empty() {
+            init.with_body(Some(js_sys::Uint8Array::from(bytes.as_ref()).into()));
+        }
+        let pq = parts
+            .uri
+            .path_and_query()
+            .map_or("/", |p| p.as_str())
+            .to_string();
+        let req = Request::new_with_init(
+            &format!("http://{}{SITE_PATH}{pq}", crate::INSTANCE_INTERNAL),
+            &init,
+        )?;
+        let mut res = crate::instance_stub(&self.env.0)?
+            .fetch_with_request(req)
+            .await?;
+        let mut out = axum::http::Response::builder().status(res.status_code());
+        for (k, v) in res.headers().entries() {
+            out = out.header(k, v);
+        }
+        let body = res.bytes().await?;
+        out.body(axum::body::Body::from(body))
+            .map_err(|e| worker::Error::RustError(format!("{e}")))
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
+    async fn hand(
+        &self,
+        aid: &ArtifactId,
+        caller: &clax_http::site_access::SiteCaller,
+        req: axum::http::Request<axum::body::Body>,
+    ) -> axum::http::Response<axum::body::Body> {
+        use axum::response::IntoResponse;
+        let res = worker::send::SendFuture::new(self.handed(aid, caller, req)).await;
+        match res {
+            Ok(r) => r,
+            Err(e) => {
+                worker::console_error!(
+                    "a site request of {aid} was not handed to the instance: {e}"
+                );
+                clax_http::error::ApiError::new(
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    "instance_unreachable",
+                    "the instance did not answer; try again shortly",
+                )
+                .into_response()
+            }
+        }
     }
 }
 

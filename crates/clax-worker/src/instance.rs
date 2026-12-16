@@ -24,9 +24,15 @@
 //! none of the listeners beyond the stream hub's and the seats'
 //! (`AppState::start_listeners`); its app data host refuses an import
 //! (`clax_http::app_data_host::NoImport`), so only the instance moves an
-//! artifact's documents; it reads its page views' open day as it is built;
-//! and its alarm is set by `AppState::next_sweep_in` alone, read from
-//! memory, and runs `AppState::sweep` alone. With `CLAX_PER_CLAX` = `1`
+//! artifact's documents, and keeps no audit copy of their changes
+//! (`MovingAppData::without_audit`): it tells the instance of them, which
+//! makes the copies; it reads its page views' open day as it is built and
+//! hands their sums to the instance (`Analytics::handing_off`); it hands
+//! the instance the site requests it cannot answer
+//! (`AppState::instance_link`); and its alarm is set by
+//! `AppState::next_sweep_in`, read from memory, and soon while something
+//! waits for the instance, and runs `AppState::sweep` and that call alone
+//! (`crate::clax`'s Calls to the instance). With `CLAX_PER_CLAX` = `1`
 //! the instance's `AppState::site_host` is `crate::clax::WorkerSites`, and
 //! after each request, socket message, alarm and recorded push, before
 //! its answer leaves, it sends the claxen what its changes made due
@@ -312,7 +318,7 @@ struct Socket {
 /// The server: built once per object, rebuilt only by the test route.
 pub(crate) struct Instance {
     pub(crate) app: AppState,
-    router: axum::Router,
+    pub(crate) router: axum::Router,
     sockets: RefCell<HashMap<String, Socket>>,
     /// The seats and presence last written to storage, as written.
     kept: RefCell<String>,
@@ -322,6 +328,9 @@ pub(crate) struct Instance {
     analytics_read: Cell<bool>,
     /// ClaxBot's driver (`crate::bot`); none in the clax role.
     bot: Option<crate::bot::WorkerBot>,
+    /// In the clax role, its artifact's document changes heard on its own
+    /// bus, which the instance is told of (`crate::clax`).
+    pub(crate) heard: Option<clax_http::clax_link::DocsHeard>,
     /// What keeps the admitted claxen's own servers in step
     /// (`clax_http::site_host::SiteSync`): in the instance role with
     /// `CLAX_PER_CLAX` = `1` alone.
@@ -389,7 +398,7 @@ pub(crate) struct Host {
     /// [`CATALOG_RETRY_MS`].
     last_catalog_try: Cell<f64>,
     /// The request bodies the object holds.
-    bodies: BodyBudget,
+    pub(crate) bodies: BodyBudget,
     /// In the clax role, the artifact whose copy the object holds (kept in
     /// its storage at the first copy), `None` before one.
     pub(crate) artifact: RefCell<Option<String>>,
@@ -399,6 +408,13 @@ pub(crate) struct Host {
     /// The requests this object took since it was made, the test route's
     /// own aside (`GET /_worker/requests`).
     served: Cell<u64>,
+    /// In the instance role, the calls the claxen's own servers made of
+    /// it since it was made, by kind (`crate::clax`): site requests handed
+    /// over, document changes told, view batches handed over.
+    pub(crate) from_claxen: Cell<[u64; 3]>,
+    /// In the clax role, what is to be sent to the instance and is not
+    /// yet (`crate::clax`), read from its storage at its first use.
+    pub(crate) outbox: RefCell<Option<clax_http::clax_link::ClaxOutbox>>,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -961,7 +977,9 @@ impl Instance {
             )),
             // The instance moved the artifact's rows before it handed the
             // copy over; this store has none to move, and never imports.
-            Role::Clax => Arc::new(clax_http::app_data_host::MovingAppData::new(
+            // Its changes' audit records are the instance's to copy, when
+            // it is told of them (`crate::clax`).
+            Role::Clax => Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
                 clax_http::app_data_host::NoImport(crate::app_data::WorkerAppData::new(
                     env.clone(),
                 )),
@@ -1017,9 +1035,25 @@ impl Instance {
                 .ok_or_else(|| rust_err("a clax's object holds no visitor keys"))?;
             app.site_keys = Some(serde_json::from_str(&kept).map_err(rust_err)?);
         }
-        if let Some(age) = analytics_batch_age(env) {
-            app.analytics = Arc::new(clax_http::analytics::Analytics::with_max_age(age));
-        }
+        let age = analytics_batch_age(env).unwrap_or(clax_http::analytics::MAX_AGE);
+        app.analytics = Arc::new(match role {
+            Role::Instance => clax_http::analytics::Analytics::with_max_age(age),
+            // Its views' sums are the instance's, handed over from its alarm.
+            Role::Clax => clax_http::analytics::Analytics::handing_off(age),
+        });
+        // What a clax's server cannot answer from its copy goes to the
+        // instance (`clax_http::clax_link`), and its documents' changes are
+        // told there.
+        let heard = match role {
+            Role::Instance => None,
+            Role::Clax => {
+                let aid = kv_get(state, crate::clax::ARTIFACT_KEY)?
+                    .ok_or_else(|| rust_err("a clax's object holds no artifact"))?;
+                app.instance_link =
+                    Some(Arc::new(crate::clax::WorkerInstanceLink::new(env.clone())));
+                Some(clax_http::clax_link::DocsHeard::new(&app.events, &aid))
+            }
+        };
         app.clax_app = Arc::new(clax_app(env)?);
         let per_clax = role == Role::Instance && var(env, "CLAX_PER_CLAX") == "1";
         if role == Role::Instance {
@@ -1106,6 +1140,7 @@ impl Instance {
             graced: Cell::new(false),
             analytics_read: Cell::new(false),
             bot,
+            heard,
             sync,
             web,
             test_web,
@@ -1316,19 +1351,19 @@ fn refused(status: axum::http::StatusCode, code: &'static str, message: &str) ->
 
 /// The bytes of request bodies the object holds (see [`BODY_BUDGET`]).
 #[derive(Default)]
-struct BodyBudget {
+pub(crate) struct BodyBudget {
     held: Cell<usize>,
 }
 
 /// The bytes of a [`BodyBudget`] one request holds, given back when it is
 /// dropped: once the request was answered, or when its future is dropped.
-struct BodyHold<'a> {
+pub(crate) struct BodyHold<'a> {
     budget: &'a BodyBudget,
     held: usize,
 }
 
 impl BodyBudget {
-    fn hold(&self) -> BodyHold<'_> {
+    pub(crate) fn hold(&self) -> BodyHold<'_> {
         BodyHold {
             budget: self,
             held: 0,
@@ -1377,7 +1412,13 @@ fn declared_body(req: &Request) -> Result<Option<(usize, Option<u64>)>> {
         return Ok(None);
     }
     let headers = req.headers();
-    let limit = body_limit(headers.has("authorization")?, headers.has("cookie")?);
+    // A call between objects (a site request a clax's server handed over)
+    // carries what its sender let in.
+    let internal = req.url()?.host_str() == Some(crate::INSTANCE_INTERNAL);
+    let limit = body_limit(
+        internal || headers.has("authorization")?,
+        headers.has("cookie")?,
+    );
     let declared = headers
         .get("content-length")?
         .and_then(|v| v.trim().parse::<u64>().ok());
@@ -1409,7 +1450,7 @@ pub(crate) fn refuse_declared(req: &Request) -> Result<Option<Response>> {
 /// it: the answer is 413 (`Err`), before anything else sees the request;
 /// one that would take the object past [`BODY_BUDGET`] is 429. The body's
 /// bytes stay held in `hold` until it is dropped.
-async fn http_request(
+pub(crate) async fn http_request(
     mut req: Request,
     hold: &mut BodyHold<'_>,
 ) -> Result<std::result::Result<axum::http::Request<axum::body::Body>, Response>> {
@@ -1666,8 +1707,17 @@ impl Host {
         let now = now_ms();
         let want = match self.role {
             Role::Instance => self.next_due(inst).await,
-            // What its own state needs, read from memory alone: no query.
-            Role::Clax => inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64),
+            // What its own state needs, read from memory alone: no query;
+            // and soon while something waits for the instance.
+            Role::Clax => {
+                let sweep = inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64);
+                let waiting =
+                    (self.outbox_waiting() || inst.app.analytics.handed_waiting()).then_some(now);
+                match (sweep, waiting) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            }
         };
         // A copy a clax's server did not take yet is sent again soon.
         let behind = inst
@@ -1836,9 +1886,11 @@ impl Host {
     ///   object_doc}`, the documents the instance's database still holds
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
-    /// - `GET /_worker/requests`: `{requests, site_copies}`, the requests
-    ///   the object took since it was made (this route's aside), and where
-    ///   the claxen's copies stand ([`Host::site_copies`]);
+    /// - `GET /_worker/requests`: `{requests, site_copies, from_claxen:
+    ///   {handed, docs, views}}`, the requests the object took since it was
+    ///   made (this route's aside; the claxen's calls among them), where the
+    ///   claxen's copies stand ([`Host::site_copies`]), and the calls the
+    ///   claxen's own servers made of it by kind (`crate::clax`);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
     ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]).
     ///
@@ -1882,9 +1934,11 @@ impl Host {
                 Ok(v) => v,
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
+            let [handed, docs, views] = self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "site_copies": copies,
+                "from_claxen": {"handed": handed, "docs": docs, "views": views},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2117,6 +2171,8 @@ impl Host {
             artifact: RefCell::new(artifact),
             erased: Cell::new(false),
             served: Cell::new(0),
+            from_claxen: Cell::new([0; 3]),
+            outbox: RefCell::new(None),
         }
     }
 
@@ -2152,6 +2208,9 @@ impl Host {
                     Ok(v) => Response::from_json(&v),
                     Err(e) => Response::error(format!("{e}"), 503),
                 };
+            }
+            if url.path().starts_with(crate::clax::FROM_CLAX_PREFIX) {
+                return self.answer_clax(&inst, &url, req).await;
             }
             if url.path() == "/_internal/reach" {
                 let call: ReachCall = match req.json().await {
@@ -2228,6 +2287,9 @@ impl Host {
         };
         self.revive(&inst).await;
         let mut res = inst.router.clone().call(req).await.map_err(rust_err)?;
+        // Before the answer leaves: the instance hears what the page's
+        // request changed of its documents (`crate::clax`).
+        self.tell_instance(&inst, false).await;
         let out = match Self::opened(&mut res) {
             Some((carried, att)) => self.accept(&inst, carried, att),
             None => {
@@ -2303,8 +2365,10 @@ impl Host {
         };
         self.revive(&inst).await;
         if self.role == Role::Clax {
-            // What its own state needs alone: the in-memory sweeps.
+            // What its own state needs alone: the in-memory sweeps, then
+            // what waits for the instance (its views' sums among them).
             inst.app.sweep().await;
+            self.tell_instance(&inst, true).await;
             inst.settle().await;
             self.schedule(&inst).await;
             return Response::ok("");
