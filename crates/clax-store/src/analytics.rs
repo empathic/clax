@@ -239,8 +239,9 @@ impl Store {
     /// The database's.
     pub fn clax_views_out(&self, limit: usize) -> Result<Vec<(String, String)>> {
         self.with_read(|c| {
-            let mut stmt =
-                c.prepare_cached("SELECT batch_id, days FROM clax_views_out ORDER BY seq LIMIT ?1")?;
+            let mut stmt = c.prepare_cached(
+                "SELECT batch_id, days FROM clax_views_out ORDER BY seq LIMIT ?1",
+            )?;
             let rows = stmt
                 .query_map(params![limit_of(limit)], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -275,7 +276,8 @@ impl Store {
     /// # Errors
     /// The database's.
     pub fn analytics_rollover(&self, batch: &Batch, limit: usize) -> Result<Pass> {
-        self.analytics_rollover_out(batch, limit, &[], 0).map(|(p, _)| p)
+        self.analytics_rollover_out(batch, limit, &[], 0)
+            .map(|(p, _)| p)
     }
 
     /// [`Store::analytics_rollover`], keeping `out` for the instance in the

@@ -2920,7 +2920,7 @@ async fn a_deleted_artifact_is_sent_no_copy_and_left_due_nowhere() {
         .unwrap();
     assert!(r.status().is_success(), "{}", r.status());
     sync.flush(state).await;
-    assert_eq!(*sites.erased.lock().unwrap(), [aid.clone()]);
+    assert_eq!(*sites.erased.lock().unwrap(), std::slice::from_ref(&aid));
     let id = clax_core::ArtifactId::parse(&aid).unwrap();
     // (a) Its server asks for its copy.
     assert_eq!(

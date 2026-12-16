@@ -1799,10 +1799,7 @@ impl Host {
             Role::Artifact => {
                 let sweep = inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64);
                 // Later after each failed send in a row.
-                let retry = self
-                    .outbox
-                    .retry_in()
-                    .map_or(0.0, |d| d.as_millis() as f64);
+                let retry = self.outbox.retry_in().map_or(0.0, |d| d.as_millis() as f64);
                 let waiting = (self.outbox_waiting() || inst.app.analytics.handed_waiting())
                     .then_some(now + retry);
                 match (sweep, waiting) {

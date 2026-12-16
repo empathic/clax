@@ -163,11 +163,7 @@ pub async fn hand_off(
 /// `NotFound` when the session has ended or no longer reads `aid`, or
 /// `aid` was deleted: the socket is refused; the store's and the site
 /// host's.
-pub async fn admit_room(
-    s: &crate::state::AppState,
-    aid: &ArtifactId,
-    session: &str,
-) -> Result<()> {
+pub async fn admit_room(s: &crate::state::AppState, aid: &ArtifactId, session: &str) -> Result<()> {
     if s.site_host.served_here() {
         return Ok(());
     }

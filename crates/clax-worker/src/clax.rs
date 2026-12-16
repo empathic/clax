@@ -1010,7 +1010,11 @@ struct ToInstance<'a> {
 }
 
 impl ToInstance<'_> {
-    async fn post<T: serde::Serialize>(&self, path: &str, body: T) -> std::result::Result<(), String> {
+    async fn post<T: serde::Serialize>(
+        &self,
+        path: &str,
+        body: T,
+    ) -> std::result::Result<(), String> {
         let call = FromClax {
             artifact: self.aid.to_string(),
             body,
@@ -1024,7 +1028,10 @@ impl ToInstance<'_> {
 }
 
 impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
-    async fn docs(&self, changes: &[clax_store::docs::DocChange]) -> std::result::Result<(), String> {
+    async fn docs(
+        &self,
+        changes: &[clax_store::docs::DocChange],
+    ) -> std::result::Result<(), String> {
         self.post(
             DOCS_PATH,
             clax_http::clax_link::DocsChanged {
@@ -1491,7 +1498,14 @@ mod tests {
         ] {
             assert!(!handed_header(name), "{name}");
         }
-        for name in ["cookie", "content-type", "origin", "host", "range", "x-requested-with"] {
+        for name in [
+            "cookie",
+            "content-type",
+            "origin",
+            "host",
+            "range",
+            "x-requested-with",
+        ] {
             assert!(handed_header(name), "{name}");
         }
     }

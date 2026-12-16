@@ -179,12 +179,7 @@ impl OutboxInner {
     }
 
     fn keep(&self, keep: &impl OutboxKeep) {
-        let docs: Vec<DocChange> = self
-            .docs
-            .iter()
-            .flatten()
-            .map(|(_, d)| d.clone())
-            .collect();
+        let docs: Vec<DocChange> = self.docs.iter().flatten().map(|(_, d)| d.clone()).collect();
         keep.keep_docs(&docs);
     }
 }
@@ -684,10 +679,19 @@ mod tests {
             *self.docs.lock().unwrap() = docs.to_vec();
         }
         async fn views_out(&self, limit: usize) -> Vec<crate::analytics::ViewBatch> {
-            self.views.lock().unwrap().iter().take(limit).cloned().collect()
+            self.views
+                .lock()
+                .unwrap()
+                .iter()
+                .take(limit)
+                .cloned()
+                .collect()
         }
         async fn views_done(&self, names: &[String]) {
-            self.views.lock().unwrap().retain(|b| !names.contains(&b.name));
+            self.views
+                .lock()
+                .unwrap()
+                .retain(|b| !names.contains(&b.name));
         }
     }
 
@@ -728,7 +732,10 @@ mod tests {
             .map(|(_, c)| c.path.clone())
             .collect();
         assert_eq!(memory, paths, "memory");
-        assert_eq!(outbox.waiting(), !paths.is_empty() || !kept.views.lock().unwrap().is_empty());
+        assert_eq!(
+            outbox.waiting(),
+            !paths.is_empty() || !kept.views.lock().unwrap().is_empty()
+        );
     }
 
     /// An alarm's send and a request's send that overlap, in each order and
@@ -736,7 +743,8 @@ mod tests {
     /// twice, and storage and memory agree afterwards.
     #[tokio::test]
     async fn overlapping_sends_lose_nothing_and_send_nothing_twice() {
-        for (alarm_first, first_ok) in [(true, true), (true, false), (false, true), (false, false)] {
+        for (alarm_first, first_ok) in [(true, true), (true, false), (false, true), (false, false)]
+        {
             let case = format!("alarm first {alarm_first}, first ok {first_ok}");
             let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
             kept.views.lock().unwrap().extend(vec![batch("v1")]);
@@ -809,16 +817,32 @@ mod tests {
         all.extend((0..VIEW_BATCHES_PER_CALL + 2).map(|i| batch(&format!("v{i:02}"))));
         kept.views.lock().unwrap().extend(all);
         outbox.views_added();
-        tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(1, true));
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), true),
+            link.answer(1, true)
+        );
         let Call::Views(first) = &link.calls()[0] else {
             panic!("views");
         };
         assert_eq!(first.len(), VIEW_BATCHES_PER_CALL);
         assert_eq!(first[0], "bad-1", "the oldest first");
         assert!(outbox.waiting(), "more wait");
-        let left: Vec<String> = kept.views.lock().unwrap().iter().map(|b| b.name.clone()).collect();
-        assert_eq!(left, ["v15", "v16", "v17"], "the refused one is dropped with the taken");
-        tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(2, true));
+        let left: Vec<String> = kept
+            .views
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b.name.clone())
+            .collect();
+        assert_eq!(
+            left,
+            ["v15", "v16", "v17"],
+            "the refused one is dropped with the taken"
+        );
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), true),
+            link.answer(2, true)
+        );
         assert_eq!(link.calls()[1], views(&["v15", "v16", "v17"]));
         assert!(kept.views.lock().unwrap().is_empty());
         tokio::join!(outbox.tell(&link, &kept, Vec::new(), true));
@@ -836,12 +860,18 @@ mod tests {
         assert_eq!(outbox.retry_in(), None);
         let mut waits = Vec::new();
         for n in 1..=10 {
-            tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(n, false));
+            tokio::join!(
+                outbox.tell(&link, &kept, Vec::new(), true),
+                link.answer(n, false)
+            );
             waits.push(outbox.retry_in().unwrap().as_secs());
         }
         assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 600, 600, 600]);
         assert!(outbox.waiting(), "nothing was lost");
-        tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(11, true));
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), true),
+            link.answer(11, true)
+        );
         assert_eq!(outbox.retry_in(), None);
         assert!(!outbox.waiting());
     }
@@ -852,7 +882,9 @@ mod tests {
     #[tokio::test]
     async fn the_document_changes_kept_are_capped_oldest_first() {
         let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
-        let many: Vec<DocChange> = (0..DOCS_KEPT + 3).map(|i| change(&format!("d{i}"))).collect();
+        let many: Vec<DocChange> = (0..DOCS_KEPT + 3)
+            .map(|i| change(&format!("d{i}")))
+            .collect();
         outbox.add_docs(&kept, many);
         let stored = kept.load_docs();
         assert_eq!(stored.len(), DOCS_KEPT);
