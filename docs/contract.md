@@ -2198,9 +2198,10 @@ The `UserPromptSubmit` hook (`clax hook --agent claude prompt`) and the
 and 2 under "Comments and feedback"); the `SessionStart` hook also appends
 comments already waiting for the session to its context. When the daemon
 says no browser is signed in (`GET /api/browser-login`), the `SessionStart`
-hook's context also tells the agent to run `clax open` once before it gives
-the person a link, since until then every link to the daemon opens the
-cold-browser page.
+hook's context also tells the agent to run `clax open` once before it writes
+the person a link in chat, since until then every link to the daemon opens
+the cold-browser page, and not before a tool that opens a page itself
+(`open`, `ask`, `connect_instance`), which signs the browser in.
 
 Without hooks the row is still keyed by the session ID; it ends when the shim
 exits or through the reaper.
