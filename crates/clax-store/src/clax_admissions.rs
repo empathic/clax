@@ -362,6 +362,26 @@ impl Store {
         })
     }
 
+    /// The instance's next copy epoch past `epoch`, recorded: one more
+    /// than the greater of `epoch` and the last ([`Store::clax_copy_epoch_next`]),
+    /// for a sequence that fell behind a server's.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_copy_epoch_past(&self, epoch: u64) -> Result<u64> {
+        let floor = epoch as i64;
+        self.with_tx(|tx| {
+            let n: i64 = tx.query_row(
+                "INSERT INTO install (k, v) VALUES (?1, CAST(?2 + 1 AS TEXT))
+                 ON CONFLICT (k) DO UPDATE SET v = MAX(CAST(v AS INTEGER), ?2) + 1
+                 RETURNING CAST(v AS INTEGER)",
+                params![COPY_EPOCH, floor],
+                |r| r.get(0),
+            )?;
+            Ok(n as u64)
+        })
+    }
+
     /// In an artifact's own store: the sequence of the last copy it took
     /// in (0 before any).
     ///
@@ -469,6 +489,13 @@ mod tests {
         assert_eq!(st.clax_copy_taken().unwrap(), 0);
         st.clax_copy_take(7).unwrap();
         assert_eq!(st.clax_copy_taken().unwrap(), 7);
+        assert_eq!(
+            st.clax_copy_epoch_past(9).unwrap(),
+            10,
+            "past a greater one"
+        );
+        assert_eq!(st.clax_copy_epoch_past(4).unwrap(), 11, "never back");
+        assert_eq!(st.clax_copy_epoch_next().unwrap(), 12);
     }
 
     #[test]

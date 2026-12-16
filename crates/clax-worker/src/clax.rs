@@ -77,7 +77,10 @@
 //!   (`clax_http::site_host::take_in`): 204 once it is taken in, which
 //!   calls nothing first (its room sockets check again what it changed
 //!   after the answer: a check may call the instance, which awaits this
-//!   answer; `clax_http::site_host`'s Who may wait on whom), 409 for
+//!   answer; `clax_http::site_host`'s Who may wait on whom); 200
+//!   `{"taken": n}` for a copy numbered at or below `n`, the last it took
+//!   (`clax_http::site_host::SiteCopy::seq`), answered before anything of
+//!   it is kept; 409 for
 //!   another artifact's than the one the object holds, 400 for a body that
 //!   is no copy, 500 for a copy that is not taken in. The copy carries the
 //!   keys the instance's site visitors are known by, never the owner's
@@ -683,6 +686,19 @@ impl Host {
         if held.is_none() && !clax_http::site_host::carries_artifact(&copy) {
             return Response::error("a first copy carries no row of its artifact", 409);
         }
+        // A copy numbered at or below the last one taken changes nothing,
+        // its keys and the server included: answered at once.
+        if copy.seq != 0
+            && held.is_some()
+            && let Ok(inst) = self.instance()
+        {
+            let last = inst.app.store.call(|st| st.clax_copy_taken()).await;
+            match last {
+                Ok(last) if copy.seq <= last => return refused_as_older(last),
+                Ok(_) => {}
+                Err(e) => return Response::error(format!("the copy was not taken in: {e}"), 500),
+            }
+        }
         let keys = serde_json::to_string(&copy.keys).map_err(worker::Error::from)?;
         if crate::instance::kv_get(&self.state, OWN_TOKEN_KEY)?.is_none() {
             let own = crate::instance::random_hex(32)?;
@@ -718,7 +734,8 @@ impl Host {
             *self.absent.borrow_mut() = None;
         }
         match taken {
-            Ok(()) => Ok(Response::empty()?.with_status(204)),
+            Ok(None) => Ok(Response::empty()?.with_status(204)),
+            Ok(Some(last)) => refused_as_older(last),
             Err(e) => Response::error(format!("the copy was not taken in: {e}"), 500),
         }
     }
@@ -826,6 +843,13 @@ impl Host {
     }
 }
 
+/// The answer to a copy numbered at or below `last`, the last one the
+/// object took in: 200 `{"taken": last}`, nothing taken
+/// (`clax_http::site_host::SiteHost::send`).
+fn refused_as_older(last: u64) -> Result<Response> {
+    Response::from_json(&serde_json::json!({ "taken": last }))
+}
+
 /// What an erased object answers an internal call at `path`: an erase is
 /// done already (200); a copy is refused as gone (410), which the instance
 /// takes as sent ([`taken`]), so a copy that left before the erase is never
@@ -859,8 +883,10 @@ impl WorkerSites {
         }
     }
 
-    /// POSTs `body` to `path` on `aid`'s object; `Ok` when it answers 2xx.
-    async fn post(&self, aid: &ArtifactId, path: &str, body: String) -> Result<()> {
+    /// POSTs `body` to `path` on `aid`'s object; `Ok` when it is done with
+    /// it ([`taken`]), with the copy it holds instead when it answers a
+    /// copy 200 `{"taken": n}` ([`refused_as_older`]).
+    async fn post(&self, aid: &ArtifactId, path: &str, body: String) -> Result<Option<u64>> {
         let stub = self
             .env
             .0
@@ -878,7 +904,11 @@ impl WorkerSites {
                 res.status_code()
             )));
         }
-        Ok(())
+        if path == COPY_PATH && res.status_code() == 200 {
+            let v: serde_json::Value = res.json().await?;
+            return Ok(v["taken"].as_u64());
+        }
+        Ok(None)
     }
 }
 
@@ -896,7 +926,7 @@ impl SiteHost for WorkerSites {
         false
     }
 
-    async fn send(&self, aid: &ArtifactId, copy: SiteCopy) -> clax_core::Result<()> {
+    async fn send(&self, aid: &ArtifactId, copy: SiteCopy) -> clax_core::Result<Option<u64>> {
         let body = serde_json::to_string(&copy).map_err(io)?;
         worker::send::SendFuture::new(
             async move { self.post(aid, COPY_PATH, body).await.map_err(io) },
@@ -906,7 +936,10 @@ impl SiteHost for WorkerSites {
 
     async fn erase(&self, aid: &ArtifactId) -> clax_core::Result<()> {
         worker::send::SendFuture::new(async move {
-            self.post(aid, ERASE_PATH, String::new()).await.map_err(io)
+            self.post(aid, ERASE_PATH, String::new())
+                .await
+                .map(drop)
+                .map_err(io)
         })
         .await
     }
@@ -1252,6 +1285,10 @@ impl Host {
             }
         } else if let Some(site_path) = path.strip_prefix(SITE_PATH) {
             count(0);
+            // A write (an asset uploaded or deleted): what it changed is
+            // its artifact's server's before the answer, so the page's next
+            // request sees it (`clax_http::site_host::SiteSync::flush_one`).
+            let wrote = !matches!(req.method(), worker::Method::Get | worker::Method::Head);
             let handed = req.headers().get(HANDED_ARTIFACT).ok().flatten();
             let res = self.serve_handed(inst, url, site_path, req).await;
             if let (true, Some(sync), Some(aid)) = (wrote, &inst.sync, handed) {
@@ -1264,10 +1301,16 @@ impl Host {
         // The rest of what is due goes after the answer, never waiting for
         // a send of an artifact (`clax_http::site_host`'s Who may wait on
         // whom); the alarm is set while it is due (`SiteSync::behind`).
+        // What it leaves due (a send failed or timed out) has the alarm
+        // set, whatever the schedule below saw while it ran.
         let flushing = inst.clone();
+        let storage = self.state.storage();
         self.state.wait_until(async move {
             if let Some(sync) = &flushing.sync {
                 sync.flush_for_clax(&flushing.app).await;
+                if sync.behind() {
+                    crate::instance::alarm_soon(&storage).await;
+                }
             }
         });
         inst.settle().await;
@@ -1282,10 +1325,6 @@ impl Host {
     /// it gives, and an admission is answered with its decision once a
     /// hosted session's holder was admitted to the artifact's own site
     /// (`clax_http::site_host::admit_room`; 404 when that session stopped
-            // A write (an asset uploaded or deleted): what it changed is
-            // its artifact's server's before the answer, so the page's next
-            // request sees it (`clax_http::site_host::SiteSync::flush_one`).
-            let wrote = !matches!(req.method(), worker::Method::Get | worker::Method::Head);
     /// reading it meanwhile).
     async fn decide_room_here(&self, inst: &Rc<Instance>, req: Request) -> Result<Response> {
         let header = |n: &str| req.headers().get(n).ok().flatten().unwrap_or_default();
@@ -1301,16 +1340,10 @@ impl Host {
             .map_err(|e| worker::Error::RustError(format!("{e}")))?;
         let h = req.headers_mut();
         for n in [HANDED_HOST, HANDED_PATH] {
-        // What it leaves due (a send failed or timed out) has the alarm
-        // set, whatever the schedule below saw while it ran.
             h.remove(n);
-        let storage = self.state.storage();
         }
         match axum::http::HeaderValue::from_str(&host) {
             Ok(v) => {
-                if sync.behind() {
-                    crate::instance::alarm_soon(&storage).await;
-                }
                 h.insert(axum::http::header::HOST, v);
             }
             Err(_) => return Response::error("no host", 400),

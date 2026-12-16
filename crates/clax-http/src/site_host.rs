@@ -74,7 +74,9 @@
 //!    timed out may still arrive: each copy carries a sequence
 //!    ([`SiteCopy::seq`]) and a server takes in none older than the last
 //!    it took, while a copy that failed leaves its artifact's whole copy
-//!    due, which overtakes it.
+//!    due, which overtakes it. A server refusing the copy just sent shows
+//!    the sequence fell behind it: the sequence moves past what it holds
+//!    ([`Sends::overtake`]).
 //!
 //! What a flush took off the due list is owed until it is sent: dropped
 //! (its request cancelled), failed or timed out, it stays due.
@@ -150,9 +152,10 @@ pub trait SiteHost: Send + Sync {
     /// nothing is handed off, and the other calls are never made.
     fn served_here(&self) -> bool;
 
-    /// Hands `copy` to artifact `aid`'s own server, which has taken it in
-    /// when this returns `Ok`.
-    async fn send(&self, aid: &ArtifactId, copy: SiteCopy) -> Result<()>;
+    /// Hands `copy` to artifact `aid`'s own server: `Ok(None)` once it took
+    /// it in; `Ok(Some(taken))` when it holds a copy numbered `taken`, not
+    /// below `copy`'s ([`SiteCopy::seq`]), and took nothing.
+    async fn send(&self, aid: &ArtifactId, copy: SiteCopy) -> Result<Option<u64>>;
 
     /// Erases everything artifact `aid`'s own server keeps (it was
     /// deleted).
@@ -169,8 +172,8 @@ impl SiteHost for LocalSites {
         true
     }
 
-    async fn send(&self, _aid: &ArtifactId, _copy: SiteCopy) -> Result<()> {
-        Ok(())
+    async fn send(&self, _aid: &ArtifactId, _copy: SiteCopy) -> Result<Option<u64>> {
+        Ok(None)
     }
 
     async fn erase(&self, _aid: &ArtifactId) -> Result<()> {
@@ -259,7 +262,7 @@ pub async fn admit_room(s: &crate::state::AppState, aid: &ArtifactId, session: &
         sessions: None,
         seq,
     };
-    let sent = s.site_sends.bounded(s.site_host.send(aid, copy)).await;
+    let sent = send_copy(s, aid, copy).await;
     if sent.is_err() {
         // A copy that may yet arrive late is overtaken by a whole one.
         s.site_sends.again(aid.as_str());
@@ -320,13 +323,35 @@ async fn send_code(
         sessions,
         seq,
     };
-    if let Err(e) = s.site_sends.bounded(s.site_host.send(aid, copy)).await {
+    if let Err(e) = send_copy(s, aid, copy).await {
         // A copy that may yet arrive late is overtaken by a whole one (its
         // code then older than it, and never taken in).
         s.site_sends.again(aid.as_str());
         return Err(e);
     }
     sessions_handed(s, aid, handed).await
+}
+
+/// Sends `copy` to artifact `aid`'s own server, bounded ([`SEND_TIMEOUT`]).
+/// A server that holds a copy numbered past it took nothing: the copies'
+/// sequence fell behind that server's (the instance's store restored or
+/// replaced while the servers kept theirs; a copy merely arriving late is
+/// never this send's), so the sequence moves past it ([`Sends::overtake`])
+/// and the send fails, its artifact left due for a copy numbered after.
+///
+/// # Errors
+/// The site host's, a send that timed out, and `Io` for a copy refused as
+/// numbered behind.
+async fn send_copy(s: &crate::state::AppState, aid: &ArtifactId, copy: SiteCopy) -> Result<()> {
+    let Some(taken) = s.site_sends.bounded(s.site_host.send(aid, copy)).await? else {
+        return Ok(());
+    };
+    let sends = s.site_sends.clone();
+    s.store.call(move |st| sends.overtake(st, taken)).await?;
+    s.site_sends.again(aid.as_str());
+    Err(CoreError::Io(std::io::Error::other(format!(
+        "the own server of {aid} holds a copy numbered {taken}, past the copy sent: the sequence moved past it"
+    ))))
 }
 
 /// The site sessions the instance's own store made for artifact `aid` and
@@ -511,6 +536,21 @@ impl Sends {
         Ok((seq.0 << 32) | (seq.1 & 0xffff_ffff))
     }
 
+    /// Moves the copies' sequence past `taken`, a number a server holds
+    /// that this start has not reached ([`send_copy`]): a new epoch past
+    /// `taken`'s, recorded ([`clax_store::Store::clax_copy_epoch_past`]).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn overtake(&self, st: &clax_store::Store, taken: u64) -> Result<()> {
+        let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        if ((seq.0 << 32) | seq.1) > taken {
+            return Ok(());
+        }
+        *seq = (st.clax_copy_epoch_past(taken >> 32)?, 0);
+        Ok(())
+    }
+
     fn lock_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -627,6 +667,8 @@ pub struct SiteSync {
     /// Whether a pass over every artifact runs, as last read or written;
     /// `None` before the store was read.
     passing: Mutex<Option<bool>>,
+    /// How many flushes hold work taken off the due list ([`Owed`]).
+    owing: std::sync::atomic::AtomicUsize,
 }
 
 impl SiteSync {
@@ -637,6 +679,7 @@ impl SiteSync {
             sends: s.site_sends.clone(),
             due: Mutex::new(Due::default()),
             passing: Mutex::new(None),
+            owing: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -667,8 +710,6 @@ impl SiteSync {
                 artifact_id: Some(artifact_id),
                 ..
             } => {
-    /// How many flushes hold work taken off the due list ([`Owed`]).
-    owing: std::sync::atomic::AtomicUsize,
                 due.artifacts.insert(artifact_id.clone());
             }
             Event::Access {
@@ -679,7 +720,6 @@ impl SiteSync {
                 artifact_id,
                 carriers,
             } => {
-            owing: std::sync::atomic::AtomicUsize::new(0),
                 due.artifacts.extend(artifact_id.iter().cloned());
                 due.artifacts.extend(carriers.iter().cloned());
             }
@@ -757,7 +797,6 @@ impl SiteSync {
     /// the module docs' Who may wait on whom). What fails stays due.
     pub async fn flush_one(&self, s: &crate::state::AppState, aid: &str) {
         if s.site_host.served_here() {
-            drop(self.take());
             return;
         }
         let mut heard = self.take();
@@ -767,6 +806,8 @@ impl SiteSync {
         if deleted {
             return;
         }
+        let mut owed = Owed::new(self, Due::default());
+        owed.due.artifacts.insert(aid.to_string());
         let one = aid.to_string();
         let sent = match s
             .store
@@ -789,6 +830,7 @@ impl SiteSync {
     async fn flush_with(&self, s: &crate::state::AppState, wait: Wait) {
         if s.site_host.served_here() {
             // Nothing is handed off: what is heard is dropped.
+            drop(self.take());
             return;
         }
         // What a round could not send, owed back when the flush ends.
@@ -810,8 +852,6 @@ impl SiteSync {
             left.due.merge(std::mem::take(&mut round.due));
             if !sent {
                 break;
-        let mut owed = Owed::new(self, Due::default());
-        owed.due.artifacts.insert(aid.to_string());
             }
         }
     }
@@ -918,17 +958,23 @@ struct Owed<'a> {
 }
 
 impl<'a> Owed<'a> {
+    /// Counted as behind ([`SiteSync::behind`]) while it lives.
     fn new(sync: &'a SiteSync, due: Due) -> Owed<'a> {
+        sync.owing.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Owed { sync, due }
     }
 }
 
 impl Drop for Owed<'_> {
     fn drop(&mut self) {
+        // Back on the due list before it stops counting as held.
         let due = std::mem::take(&mut self.due);
         if !due.is_empty() {
             self.sync.lock_due().merge(due);
         }
+        self.sync
+            .owing
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -958,23 +1004,17 @@ pub struct Pulled {
 pub async fn pull(s: &crate::state::AppState, aid: &ArtifactId) -> Result<Pulled> {
     let complete = s
         .store
-    /// Counted as behind ([`SiteSync::behind`]) while it lives.
         .call(|st| st.clax_sync_state())
-        sync.owing.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         .await?
         .complete_at
         .is_some();
     let id = aid.as_str().to_string();
     let list = s
         .store
-        // Back on the due list before it stops counting as held.
         .call(move |st| st.clax_admissions(Some(&[id])))
         .await?;
     let found = match send_rows(s, aid.as_str(), list, true, Wait::Bounded).await {
         Ok(found) => found.unwrap_or(false),
-        self.sync
-            .owing
-            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         Err(e) => {
             s.site_sends.again(aid.as_str());
             return Err(e);
@@ -1219,7 +1259,7 @@ async fn send_rows(
         sessions,
         seq,
     };
-    s.site_sends.bounded(s.site_host.send(&id, copy)).await?;
+    send_copy(s, &id, copy).await?;
     sessions_handed(s, &id, handed).await?;
     if !ended.is_empty() {
         s.store
@@ -1250,8 +1290,9 @@ pub fn carries_artifact(copy: &SiteCopy) -> bool {
 /// is open to the world, which closes visitors' sockets of a site closed).
 ///
 /// A copy whose sequence is not greater than the last one taken
-/// ([`SiteCopy::seq`]) arrived late: it is answered `Ok` and changes
-/// nothing.
+/// ([`SiteCopy::seq`]) changes nothing: `Ok(Some(taken))`, the last one
+/// taken (it arrived late, or the instance's sequence fell behind, which
+/// the instance learns from it). `Ok(None)` once taken in.
 ///
 /// A server that holds no copy of the artifact takes as its first only a
 /// copy that carries the artifact's own row: a copy of holders' rows alone
@@ -1261,7 +1302,7 @@ pub fn carries_artifact(copy: &SiteCopy) -> bool {
 /// # Errors
 /// `invalid` for a code of another artifact than the copy's, or a first
 /// copy without the artifact's row; the store's.
-pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
+pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<Option<u64>> {
     let aid = ArtifactId::parse(&copy.artifact)
         .map_err(|_| CoreError::invalid("clax_rows", "not an artifact ID"))?;
     if copy
@@ -1280,8 +1321,9 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
         .call(move |st| {
             // A copy older than the last taken arrived late: a newer one,
             // or one the instance owes to overtake it, holds what it held.
-            if copy.seq != 0 && copy.seq <= st.clax_copy_taken()? {
-                return Ok(None);
+            let last = st.clax_copy_taken()?;
+            if copy.seq != 0 && copy.seq <= last {
+                return Ok(Err(last));
             }
             // The sessions the instance made, taken in once: a copy after
             // the first never brings back one this server since ended.
@@ -1304,11 +1346,12 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
             if copy.seq != 0 {
                 st.clax_copy_take(copy.seq)?;
             }
-            Ok(Some((st.live_origin(&id)?, st.site_open_to_world(&id)?)))
+            Ok(Ok((st.live_origin(&id)?, st.site_open_to_world(&id)?)))
         })
         .await?;
-    let Some((live, world)) = taken else {
-        return Ok(());
+    let (live, world) = match taken {
+        Ok(t) => t,
+        Err(last) => return Ok(Some(last)),
     };
     match live {
         Some(origin) => s.live_ids.insert(aid.as_str(), &origin),
@@ -1322,7 +1365,7 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
         artifact_id: aid.as_str().to_string(),
         world,
     });
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]

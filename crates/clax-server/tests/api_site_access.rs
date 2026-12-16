@@ -2541,7 +2541,7 @@ impl clax_http::site_host::SiteHost for ObjectSites {
         &self,
         aid: &clax_core::ArtifactId,
         copy: clax_http::site_host::SiteCopy,
-    ) -> clax_core::Result<()> {
+    ) -> clax_core::Result<Option<u64>> {
         use std::sync::atomic::Ordering;
         if self
             .failing
@@ -2574,7 +2574,7 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             "the copy carries the keys the instance's visitor secrets and IDs are made with"
         );
         self.sent.lock().unwrap().push((copy.clone(), moved));
-        clax_http::site_host::take_in(self.clax.get().unwrap(), copy).await?;
+        let refused = clax_http::site_host::take_in(self.clax.get().unwrap(), copy).await?;
         let during = self.during.lock().unwrap().take();
         if let Some(f) = during {
             f();
@@ -2584,7 +2584,7 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             let handing = self.handing.get().unwrap();
             handing.session_reads("no-such-session", aid.as_str()).await;
         }
-        Ok(())
+        Ok(refused)
     }
 
     async fn erase(&self, aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
@@ -3181,9 +3181,10 @@ async fn a_copy_that_timed_out_and_arrives_late_never_overwrites_a_newer_one() {
     assert!(!sync.behind());
     // The first copy arrives now.
     let clax_state = sites.clax.get().unwrap();
-    clax_http::site_host::take_in(clax_state, late.clone())
+    let refused = clax_http::site_host::take_in(clax_state, late.clone())
         .await
         .unwrap();
+    assert!(refused.is_some(), "refused as older than the last taken");
     assert_eq!(
         answer_of(&site, &clax, &aid, "/", &cookie).await.0,
         401,
@@ -3255,9 +3256,10 @@ async fn a_late_copy_of_a_holders_rows_never_brings_back_a_session() {
     sync.flush(state).await;
     assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
     assert!(!sync.behind());
-    clax_http::site_host::take_in(sites.clax.get().unwrap(), late)
+    let refused = clax_http::site_host::take_in(sites.clax.get().unwrap(), late)
         .await
         .unwrap();
+    assert!(refused.is_some(), "refused as older than the last taken");
     assert_eq!(
         answer_of(&site, &clax, &aid, "/", &cookie).await.0,
         401,
@@ -3470,6 +3472,32 @@ async fn a_handed_writes_artifact_is_sent_though_another_flush_took_it_first() {
         sent_by_then > before,
         "a copy of X was sent before the write's answer"
     );
+}
+
+/// An instance whose copy sequence fell behind what a clax's server took
+/// (its store restored or replaced while the servers kept theirs) learns
+/// it from the first copy refused: the artifact stays due, and the next
+/// copy is numbered past it and taken.
+#[tokio::test]
+async fn an_instance_whose_sequence_fell_behind_a_server_recovers_at_the_first_refusal() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    let clax_store = sites.clax.get().unwrap().store.clone();
+    let ahead = u64::MAX / 2;
+    clax_store.clax_copy_take(ahead).unwrap();
+    state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
+    sync.flush(state).await;
+    assert_eq!(clax_store.clax_copy_taken().unwrap(), ahead, "refused");
+    assert!(sync.behind(), "the refused copy stays due");
+    sync.flush(state).await;
+    let taken = clax_store.clax_copy_taken().unwrap();
+    assert!(taken > ahead, "the next copy is taken: {taken}");
+    assert!(!sync.behind());
 }
 
 /// A link turned off while another send holds its artifact: the flush
