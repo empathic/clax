@@ -16,11 +16,10 @@
 //!
 //! The same server runs in two roles ([`Role`], [`Instance::build`]):
 //! the instance's ([`InstanceDo`], everything below), and each clax's own
-//! (`crate::clax::ClaxDo`), which serves its artifact's site host over a
-//! copy of its rows in a database named by the object's ID. In the clax
-//! role the server runs no ClaxBot
-//! driver, no price catalog refresh, no quickstart seeding, no session
-//! reaper or grant sweep, no planner refresh and prune, no git remotes and
+//! (`crate::clax::ClaxArtifactDo`), which serves its artifact's site host
+//! over a copy of its rows in a database named by the object's ID. In the
+//! artifact role the server runs no ClaxBot driver, no price catalog
+//! refresh, no quickstart seeding, no session reaper or grant sweep, no planner refresh and prune, no git remotes and
 //! none of the listeners beyond the stream hub's and the seats'
 //! (`AppState::start_listeners`); its app data host refuses an import
 //! (`clax_http::app_data_host::NoImport`), so only the instance moves an
@@ -323,9 +322,9 @@ pub(crate) struct Instance {
     graced: Cell<bool>,
     /// Whether the page views' open day was read (`InstanceDo::revive`).
     analytics_read: Cell<bool>,
-    /// ClaxBot's driver (`crate::bot`); none in the clax role.
+    /// ClaxBot's driver (`crate::bot`); none in the artifact role.
     bot: Option<crate::bot::WorkerBot>,
-    /// In the clax role, its artifact's document changes heard on its own
+    /// In the artifact role, its artifact's document changes heard on its own
     /// bus, which the instance is told of (`crate::clax`).
     pub(crate) heard: Option<clax_http::clax_link::DocsHeard>,
     /// What keeps the claxen's own servers in step
@@ -350,7 +349,7 @@ pub(crate) enum Role {
     /// The instance: the whole server, the system of record.
     Instance,
     /// A clax's own: its site host alone, over a copy of its rows.
-    Clax,
+    Artifact,
 }
 
 impl Role {
@@ -358,7 +357,7 @@ impl Role {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Role::Instance => "instance",
-            Role::Clax => "clax",
+            Role::Artifact => "artifact",
         }
     }
 }
@@ -395,10 +394,10 @@ pub(crate) struct Host {
     last_catalog_try: Cell<f64>,
     /// The request bodies the object holds.
     pub(crate) bodies: BodyBudget,
-    /// In the clax role, the artifact whose copy the object holds (kept in
+    /// In the artifact role, the artifact whose copy the object holds (kept in
     /// its storage at the first copy), `None` before one.
     pub(crate) artifact: RefCell<Option<String>>,
-    /// In the clax role, whether its storage was erased (its artifact was
+    /// In the artifact role, whether its storage was erased (its artifact was
     /// deleted): every request is then 404.
     pub(crate) erased: Cell<bool>,
     /// The requests this object took since it was made, the test route's
@@ -408,7 +407,7 @@ pub(crate) struct Host {
     /// it since it was made, by kind (`crate::clax`): site requests handed
     /// over, document changes told, view batches handed over.
     pub(crate) from_claxen: Cell<[u64; 3]>,
-    /// In the clax role, what is to be sent to the instance and is not
+    /// In the artifact role, what is to be sent to the instance and is not
     /// yet (`crate::clax`), read from its storage at its first use.
     pub(crate) outbox: RefCell<Option<clax_http::clax_link::ClaxOutbox>>,
 }
@@ -957,7 +956,7 @@ impl Instance {
         // at once, and they must not share one in the VFS's registry.
         let file = match role {
             Role::Instance => DB_FILE.to_string(),
-            Role::Clax => format!("clax-{}.db", state.id()),
+            Role::Artifact => format!("clax-{}.db", state.id()),
         };
         let (conn, db) = clax_do_vfs::open(&file, pages)
             .map_err(rust_err)?
@@ -975,7 +974,7 @@ impl Instance {
             // copy over; this store has none to move, and never imports.
             // Its changes' audit records are the instance's to copy, when
             // it is told of them (`crate::clax`).
-            Role::Clax => Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
+            Role::Artifact => Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
                 clax_http::app_data_host::NoImport(crate::app_data::WorkerAppData::new(
                     env.clone(),
                 )),
@@ -986,7 +985,7 @@ impl Instance {
             Role::Instance => owner_token(state, env)?,
             // Its own, made at its first copy (it builds no server before
             // one): never the owner's.
-            Role::Clax => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
+            Role::Artifact => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
                 .ok_or_else(|| rust_err("a clax's object serves only once it holds a copy"))?,
         };
         let public = var(env, "PUBLIC_ORIGIN");
@@ -1026,7 +1025,7 @@ impl Instance {
         app.app_data = app_data;
         // A clax's visitors are the instance's: known by its keys, which
         // its copies carry.
-        if role == Role::Clax {
+        if role == Role::Artifact {
             let kept = kv_get(state, crate::clax::VISITOR_KEYS_KEY)?
                 .ok_or_else(|| rust_err("a clax's object holds no visitor keys"))?;
             app.site_keys = Some(serde_json::from_str(&kept).map_err(rust_err)?);
@@ -1035,14 +1034,14 @@ impl Instance {
         app.analytics = Arc::new(match role {
             Role::Instance => clax_http::analytics::Analytics::with_max_age(age),
             // Its views' sums are the instance's, handed over from its alarm.
-            Role::Clax => clax_http::analytics::Analytics::handing_off(age),
+            Role::Artifact => clax_http::analytics::Analytics::handing_off(age),
         });
         // What a clax's server cannot answer from its copy goes to the
         // instance (`clax_http::clax_link`), and its documents' changes are
         // told there.
         let heard = match role {
             Role::Instance => None,
-            Role::Clax => {
+            Role::Artifact => {
                 let aid = kv_get(state, crate::clax::ARTIFACT_KEY)?
                     .ok_or_else(|| rust_err("a clax's object holds no artifact"))?;
                 app.instance_link =
@@ -1079,7 +1078,7 @@ impl Instance {
                 let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
                 (Some(bot), web, test_web)
             }
-            Role::Clax => (None, None, None),
+            Role::Artifact => (None, None, None),
         };
         app.seats
             .set_limits(clax_core::seats::SeatLimits::from_env(|k| {
@@ -1098,7 +1097,7 @@ impl Instance {
             }
             // The stream hub's and the seats' listeners alone: no git
             // remotes, linked threads, people or jobs listeners.
-            Role::Clax => {
+            Role::Artifact => {
                 let _ = app.start_listeners();
             }
         }
@@ -1106,7 +1105,7 @@ impl Instance {
         // A clax's server reads its page views' open day now, as it is
         // built, never at a request (`InstanceDo::revive` reads the
         // instance's at its first event).
-        if role == Role::Clax
+        if role == Role::Artifact
             && app.hosted.is_some()
             && let Err(e) = app.analytics.sweep(&app.store)
         {
@@ -1492,7 +1491,7 @@ impl Host {
             return built;
         }
         // A clax's object with no copy, or erased, builds nothing.
-        if self.role == Role::Clax && (self.artifact.borrow().is_none() || self.erased.get()) {
+        if self.role == Role::Artifact && (self.artifact.borrow().is_none() || self.erased.get()) {
             return built;
         }
         let again = Instance::build(self.role, &self.state, &self.env, &self.content)
@@ -1690,7 +1689,7 @@ impl Host {
             Role::Instance => self.next_due(inst).await,
             // What its own state needs, read from memory alone: no query;
             // and soon while something waits for the instance.
-            Role::Clax => {
+            Role::Artifact => {
                 let sweep = inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64);
                 let waiting =
                     (self.outbox_waiting() || inst.app.analytics.handed_waiting()).then_some(now);
@@ -2129,9 +2128,9 @@ impl Host {
         // with none opens no database and writes nothing.
         let artifact = match role {
             Role::Instance => None,
-            Role::Clax => kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten(),
+            Role::Artifact => kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten(),
         };
-        let inner = if role == Role::Clax && artifact.is_none() {
+        let inner = if role == Role::Artifact && artifact.is_none() {
             Err(crate::clax::NO_COPY.to_string())
         } else {
             Instance::build(role, &state, &env, &content).map_err(|e| e.to_string())
@@ -2166,7 +2165,7 @@ impl Host {
         }
         let mut res = match self.role {
             Role::Instance => self.serve(req).await?,
-            Role::Clax => self.serve_clax(req).await?,
+            Role::Artifact => self.serve_clax(req).await?,
         };
         if var(&self.env, "CLAX_TEST_ROUTES") == "1" && res.status_code() != 101 {
             let h = res.headers_mut();
@@ -2283,7 +2282,7 @@ impl Host {
     }
 
     /// Sends the claxen's own servers what the instance's changes made due
-    /// (`clax_http::site_host::SiteSync::flush`); nothing in the clax role.
+    /// (`clax_http::site_host::SiteSync::flush`); nothing in the artifact role.
     pub(crate) async fn flush(&self, inst: &Instance) {
         if let Some(sync) = &inst.sync {
             sync.flush(&inst.app).await;
@@ -2344,7 +2343,7 @@ impl Host {
             return Response::ok("");
         };
         self.revive(&inst).await;
-        if self.role == Role::Clax {
+        if self.role == Role::Artifact {
             // What its own state needs alone: the in-memory sweeps, then
             // what waits for the instance (its views' sums among them).
             inst.app.sweep().await;

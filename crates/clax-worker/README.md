@@ -351,7 +351,7 @@ account.
 | `CLAX_INSTANCE_DO` | Durable Object (`InstanceDo`, SQLite-backed) | One Clax instance: its database (through the VFS), its sockets, its alarm |
 | `REPO` | Durable Object (`RepoDO`, SQLite-backed) | The git stand-in's repositories (`REPO_STORE=memory`) and the repository token ledger in both modes |
 | `APP_DATA` | Durable Object (`AppDataDo`, SQLite-backed) | One artifact's app data (the `db` capability's documents, leases and their audit records), one object per artifact named by its ID (`src/app_data.rs`); only the instance's object calls it |
-| `CLAX_DO` | Durable Object (`ClaxDo`, SQLite-backed) | One artifact's site host served by an object of its own, named by its ID, over a copy of its rows the instance's object hands it (`src/clax.rs`) |
+| `CLAX_ARTIFACT_DO` | Durable Object (`ClaxArtifactDo`, SQLite-backed) | One artifact's site host served by an object of its own, named by its ID, over a copy of its rows the instance's object hands it (`src/clax.rs`) |
 | `CLAX_DB` | Durable Object (`ClaxDb`) | The VFS spike; reached only with `CLAX_TEST_ROUTES=1` |
 | `ASSETS` | R2 bucket `clax-assets` | Artifact assets, in both `REPO_STORE` modes |
 | `ARTIFACTS` | Cloudflare Artifacts, namespace `clax` | Artifact versions as git repositories, when `REPO_STORE=artifacts` |

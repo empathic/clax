@@ -1,7 +1,7 @@
-//! Each clax's own server: [`ClaxDo`], a
-//! SQLite-backed Durable Object named by its artifact's ID (`CLAX_DO`,
+//! Each clax's own server: [`ClaxArtifactDo`], a SQLite-backed Durable
+//! Object named by its artifact's ID (`CLAX_ARTIFACT_DO`,
 //! `get_by_name(<artifact ID>)`), runs the same server as the instance
-//! (`crate::instance::Instance::build` in its clax role) over a database
+//! (`crate::instance::Instance::build` in its artifact role) over a database
 //! of its own, and serves that artifact's site host alone
 //! (`<artifact ID>.<site domain>`, which the Worker sends it). The
 //! instance's store stays the system of record: [`WorkerSites`], the
@@ -81,7 +81,7 @@
 //! or a server: `{tables, built, holds}`, its storage's tables, whether
 //! it built its server, and whether any value in them holds `needle`.
 //!
-//! In its clax role the server runs no ClaxBot driver, no price catalog
+//! In its artifact role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep and no
 //! git remotes, and its alarm covers only what its own state needs
 //! (`AppState::next_sweep_in`, read from memory) and what waits for the
@@ -97,7 +97,7 @@ use worker::{DurableObject, Env, Request, Response, Result, State, durable_objec
 use crate::instance::{Host, Instance, Role};
 
 /// The Durable Object binding of the claxen's own servers (`wrangler.jsonc`).
-pub const CLAX_BINDING: &str = "CLAX_DO";
+pub const CLAX_BINDING: &str = "CLAX_ARTIFACT_DO";
 /// The host of calls to a clax's object (see the module docs).
 pub const CLAX_INTERNAL: &str = "clax.internal";
 /// The path of a copy.
@@ -130,14 +130,14 @@ pub(crate) fn no_copy(path: &str) -> (u16, serde_json::Value) {
 
 /// One clax's own server (see the module docs).
 #[durable_object]
-pub struct ClaxDo {
+pub struct ClaxArtifactDo {
     host: Host,
 }
 
-impl DurableObject for ClaxDo {
+impl DurableObject for ClaxArtifactDo {
     fn new(state: State, env: Env) -> Self {
-        ClaxDo {
-            host: Host::new(Role::Clax, state, env),
+        ClaxArtifactDo {
+            host: Host::new(Role::Artifact, state, env),
         }
     }
 
@@ -341,8 +341,8 @@ impl Host {
     }
 }
 
-/// The Worker's claxen's own servers: each artifact's [`ClaxDo`], reached
-/// from the instance's object by `get_by_name(<artifact ID>)`.
+/// The Worker's claxen's own servers: each artifact's [`ClaxArtifactDo`],
+/// reached from the instance's object by `get_by_name(<artifact ID>)`.
 pub struct WorkerSites {
     env: worker::send::SendWrapper<Env>,
 }

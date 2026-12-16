@@ -97,7 +97,7 @@ function setCookie(res, name) {
 /** One run, on fresh state. */
 async function run() {
   const mode = "per clax";
-  const want = "clax";
+  const want = "artifact";
   const dir = join(ROOT, `run-${Date.now()}-${process.pid}`);
   mkdirSync(dir, { recursive: true });
   const port = await freePort();
@@ -257,7 +257,7 @@ async function run() {
       }
       for (const id of ids) {
         const r = await onSite(id, "/", null);
-        check(r.status === 404 && r.headers["x-clax-served-by"] === "clax", `per clax: ${id}, which no artifact has, is 404 from its own object`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+        check(r.status === 404 && r.headers["x-clax-served-by"] === "artifact", `per clax: ${id}, which no artifact has, is 404 from its own object`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
         const health = await onSite(id, "/_clax/healthz", null);
         check(health.status === 200, `per clax: ${id}'s health answers without a copy`, health.status);
       }

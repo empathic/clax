@@ -35,7 +35,7 @@
       // Each artifact's site, served by an object of its own, named by its
       // ID, over a copy of its rows the instance's
       // object hands it (src/clax.rs).
-      { "name": "CLAX_DO", "class_name": "ClaxDo" }
+      { "name": "CLAX_ARTIFACT_DO", "class_name": "ClaxArtifactDo" }
     ]
   },
   // SQLite-backed storage: synchronous ctx.storage.sql and transactionSync.
@@ -44,7 +44,7 @@
     { "tag": "v2", "new_sqlite_classes": ["InstanceDo"] },
     { "tag": "v3", "new_sqlite_classes": ["RepoDO"] },
     { "tag": "v4", "new_sqlite_classes": ["AppDataDo"] },
-    { "tag": "v5", "new_sqlite_classes": ["ClaxDo"] }
+    { "tag": "v5", "new_sqlite_classes": ["ClaxArtifactDo"] }
   ],
 
   // The Worker Loader: ClaxBot's code-mode sandbox runs each script in a

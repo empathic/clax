@@ -1,7 +1,7 @@
 //! A Cloudflare Worker that runs the Clax server: one Durable Object per
 //! Clax instance ([`instance::InstanceDo`]), one per artifact for its app
 //! data ([`app_data::AppDataDo`]), one per artifact serving its site
-//! ([`clax::ClaxDo`]), the web UI from Workers Static Assets,
+//! ([`clax::ClaxArtifactDo`]), the web UI from Workers Static Assets,
 //! and, beside them, the SQLite-on-Durable-Object spike ([`ClaxDb`]) the
 //! VFS was proved with.
 //!
@@ -17,16 +17,17 @@
 //! - a site host, `<artifact ID>.<SITE_DOMAIN>` (`<artifact ID>.localhost`
 //!   without `SITE_DOMAIN` or `HOSTED`; `instance::site_hosts`), is that
 //!   artifact's site: the site routes (`clax_server::routes::site`) in the
-//!   artifact's own object answer every path there ([`clax::ClaxDo`], named
-//!   by its ID, never the instance's), the UI's files under `/_clax/` from
-//!   the static assets as the site routes serve them, with the headers the
-//!   site layer gives every site response (`site_access::site_headers`)
+//!   artifact's own object answer every path there
+//!   ([`clax::ClaxArtifactDo`], named by its ID, never the instance's),
+//!   the UI's files under `/_clax/` from the static assets as the site
+//!   routes serve them, with the headers the site layer gives every site
+//!   response (`site_access::site_headers`)
 //!   and no `Access-Control-Allow-Origin`. A page view's report there
 //!   (`POST /_clax/api/analytics`) goes to that object with
 //!   `CF-IPCountry` set from `request.cf.country`, replacing the client's
 //!   ([`with_country`]). No site request reaches the instance's object but
 //!   the few its artifact's object hands it (an asset uploaded or deleted,
-//!   a draft's file: `clax::ClaxDo`'s Calls to the instance);
+//!   a draft's file: `clax::ClaxArtifactDo`'s Calls to the instance);
 //!   No path-first route below is reached on a site host: `/git/`, `/_diag/`, `/_dev/repos/` and `/do/` are the
 //!   site's own paths, as `/mcp` and `/api/` are;
 //! - with `CLAX_TEST_ROUTES` = `1` (`0` in `wrangler.jsonc`), `/do/{name}/…`
@@ -148,7 +149,7 @@ use worker::{
 use clax_http::host::SiteHosts;
 
 pub use crate::app_data::AppDataDo;
-pub use crate::clax::ClaxDo;
+pub use crate::clax::ClaxArtifactDo;
 pub use crate::instance::InstanceDo;
 
 /// The web UI's static assets (`assets.binding` in `wrangler.jsonc`); the
@@ -207,8 +208,8 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
             return stub.fetch_with_request(req).await;
         }
         Route::Site => {
-            // The artifact's own object serves its site (`clax::ClaxDo`),
-            // never the instance's.
+            // The artifact's own object serves its site
+            // (`clax::ClaxArtifactDo`), never the instance's.
             let site = site_object(&env, &sites, &host)?;
             // A service worker's script, of any path, is the server's
             // answer: Clax's own, which unregisters itself, or on a site
@@ -346,7 +347,7 @@ fn room_on_site() -> Result<Response> {
 }
 
 /// The object a site host's request goes to: its artifact's own
-/// (`clax::ClaxDo`, `get_by_name(<artifact ID>)`).
+/// (`clax::ClaxArtifactDo`, `get_by_name(<artifact ID>)`).
 fn site_object(env: &Env, sites: &SiteHosts, host: &str) -> Result<worker::Stub> {
     let Some(target) = sites.target(host) else {
         return Err(worker::Error::RustError(format!("{host} is no site host")));
@@ -1337,10 +1338,7 @@ mod tests {
             super::site_first(super::PAGE_VIEW_PATH, false),
             super::SiteFirst::PageView
         );
-        assert_eq!(
-            super::site_first("/sw.js", true),
-            super::SiteFirst::Object
-        );
+        assert_eq!(super::site_first("/sw.js", true), super::SiteFirst::Object);
         assert_eq!(
             super::site_first("/_clax/bridge.js", false),
             super::SiteFirst::Files
