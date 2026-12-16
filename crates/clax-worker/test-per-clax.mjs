@@ -566,6 +566,9 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   check(relisted.status === 200 && !relisted.json?.assets?.some((x) => x.id === asset), `${mode}: the site lists it no more`, relisted.text.slice(0, 300));
   const draftFile = await page("GET", `/_clax/draft/${d.agent}/${d.token}/`);
   check(draftFile.status === 200 && draftFile.text.includes("Ledger, drafted"), `${mode}: the draft is served on the site`, { status: draftFile.status, text: draftFile.text.slice(0, 200) });
+  // With the owner's token beside the site session, as main served it.
+  const ownersDraft = await send(port, "GET", `/_clax/draft/${d.agent}/${d.token}/`, { host: siteHost(aid), cookie: `clax_site=${mine}`, authorization: `Bearer ${TOKEN}` });
+  check(ownersDraft.status === 200 && ownersDraft.text.includes("Ledger, drafted"), `${mode}: the draft is served on the site to the owner's token`, { status: ownersDraft.status, text: ownersDraft.text.slice(0, 200) });
   const artifact = await page("GET", "/_clax/api/artifact");
   check(artifact.status === 200 && artifact.json?.artifact?.id === aid, `${mode}: the page reads its artifact on its site, from the instance`, { status: artifact.status, text: artifact.text.slice(0, 300) });
   // The site requests are done: what reached the instance meanwhile.
@@ -591,11 +594,11 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   {
     const delta = (to, k) => (to.from_claxen?.[k] ?? 0) - (before.from_claxen?.[k] ?? 0);
     const requests = mid.requests - before.requests;
-    check(delta(mid, "handed") === 4, "per clax: the asset upload, its deletion, the draft's file and the artifact's read are the site requests handed to the instance", { before, mid });
+    check(delta(mid, "handed") === 5, "per clax: the asset upload, its deletion, the draft's file (twice) and the artifact's read are the site requests handed to the instance", { before, mid });
     check(delta(mid, "docs") === 1, "per clax: the document write tells the instance once", { before, mid });
     check(
       requests === delta(mid, "handed") + delta(mid, "docs") + delta(mid, "views"),
-      "per clax: no other site request reached the instance (twelve site requests, five calls)",
+      "per clax: no other site request reached the instance (thirteen site requests, six calls)",
       { requests, before, mid },
     );
     check(delta(after, "views") >= 1, "per clax: the view reached the instance in a batch from the clax's alarm", { before, after });

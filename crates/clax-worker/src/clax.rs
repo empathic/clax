@@ -112,8 +112,9 @@
 //! - `<method> /_internal/clax/site/<site path>`: a site request it cannot
 //!   answer from its copy, an asset uploaded or deleted, a draft's file or
 //!   the page runtime's read of its artifact
-//!   (`clax_http::clax_link::handed`), with the request's headers and body
-//!   and three of its own (`x-clax-handed-artifact`, `x-clax-handed-host`,
+//!   (`clax_http::clax_link::handed`), with the request's headers and body,
+//!   but its `Authorization` and the Worker's own `x-clax-` headers, and
+//!   three of its own (`x-clax-handed-artifact`, `x-clax-handed-host`,
 //!   `x-clax-handed-caller`: the caller its site's access check found);
 //!   the instance answers it as its own site host would
 //!   (`clax_server::routes::site::serve_handed`) and sends the clax its
@@ -1305,6 +1306,17 @@ impl Host {
     }
 }
 
+/// Whether a site request's header `name` goes with it when the object
+/// hands it to the instance: neither its `Authorization` (for the owner's,
+/// the object's own token, which [`as_owner`] put there and the instance's
+/// gate does not know) nor any of the Worker's own `x-clax-` headers; the
+/// handed ones are set after, and the caller travels in [`HANDED_CALLER`]
+/// alone.
+fn handed_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name != "authorization" && !name.starts_with("x-clax-")
+}
+
 /// A clax's server's way to the instance (`clax_http::clax_link`): each
 /// site request it hands over goes to the instance's object at
 /// [`crate::INSTANCE_INTERNAL`], under [`SITE_PATH`], naming its artifact,
@@ -1333,6 +1345,9 @@ impl WorkerInstanceLink {
             .map_err(|e| worker::Error::RustError(format!("{e}")))?;
         let headers = worker::Headers::new();
         for (k, v) in &parts.headers {
+            if !handed_header(k.as_str()) {
+                continue;
+            }
             if let Ok(v) = v.to_str() {
                 headers.append(k.as_str(), v)?;
             }
@@ -1433,7 +1448,27 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests {
-    use super::{COPY_PATH, ERASE_PATH, erased_status, taken};
+    use super::{COPY_PATH, ERASE_PATH, erased_status, handed_header, taken};
+
+    /// A handed request carries none of the object's own credentials and
+    /// none of the Worker's headers: the instance knows its caller by the
+    /// handed caller alone.
+    #[test]
+    fn a_handed_request_carries_no_authorization_and_no_worker_header() {
+        for name in [
+            "authorization",
+            "Authorization",
+            "x-clax-owner",
+            "x-clax-sync-complete",
+            "X-Clax-Handed-Caller",
+            "x-clax-served-by",
+        ] {
+            assert!(!handed_header(name), "{name}");
+        }
+        for name in ["cookie", "content-type", "origin", "host", "range", "x-requested-with"] {
+            assert!(handed_header(name), "{name}");
+        }
+    }
 
     #[test]
     fn an_erased_object_takes_a_late_copy_as_done_and_an_erase_again() {
