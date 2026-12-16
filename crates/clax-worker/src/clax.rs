@@ -474,8 +474,17 @@ impl Host {
                 c
             }
         };
-        let out = call.await;
-        *self.pulling.borrow_mut() = None;
+        let out = call.clone().await;
+        // Only the call this request awaited is let go: a newer one, made
+        // after it ended, stays for those that await it.
+        let ours = self
+            .pulling
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| futures_util::future::Shared::ptr_eq(c, &call));
+        if ours {
+            *self.pulling.borrow_mut() = None;
+        }
         match out {
             Pull::Found { complete } => {
                 self.sync_complete.set(complete || self.sync_complete.get())
@@ -657,6 +666,11 @@ impl Host {
         // The server's own room sockets check again what the copy changed.
         inst.settle().await;
         self.schedule(&inst).await;
+        if taken.is_ok() {
+            // The server over an empty database answers for no artifact
+            // once the object holds its own.
+            *self.absent.borrow_mut() = None;
+        }
         match taken {
             Ok(()) => Ok(Response::empty()?.with_status(204)),
             Err(e) => Response::error(format!("the copy was not taken in: {e}"), 500),

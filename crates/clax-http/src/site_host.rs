@@ -305,9 +305,11 @@ async fn sessions_handed(s: &crate::state::AppState, aid: &ArtifactId, handed: b
 /// Moves live artifact `aid`'s app data to its own store, when it has not
 /// moved, before a copy whose server reads it is sent: that server never
 /// moves it (its app data host refuses an import,
-/// `app_data_host::NoImport`). A move that fails is logged, and tried
-/// again before the next copy.
-async fn move_app_data(s: &crate::state::AppState, aid: &ArtifactId) {
+/// `app_data_host::NoImport`). A move that fails is logged, and the
+/// artifact left due ([`Sends::again`]), so it is tried again before a copy
+/// sent soon: until then that server refuses every document call. Whether
+/// the app data has moved, or need not.
+async fn move_app_data(s: &crate::state::AppState, aid: &ArtifactId) -> bool {
     let id = aid.clone();
     let due = s
         .store
@@ -321,11 +323,16 @@ async fn move_app_data(s: &crate::state::AppState, aid: &ArtifactId) {
                 .await
             {
                 tracing::warn!(artifact = aid.as_str(), error = %e, "an artifact's app data did not move before its copy");
+                s.site_sends.again(aid.as_str());
+                return false;
             }
+            true
         }
-        Ok(false) => {}
+        Ok(false) => true,
         Err(e) => {
-            tracing::warn!(artifact = aid.as_str(), error = %e, "whether an artifact's app data moved was not read")
+            tracing::warn!(artifact = aid.as_str(), error = %e, "whether an artifact's app data moved was not read");
+            s.site_sends.again(aid.as_str());
+            false
         }
     }
 }
@@ -788,7 +795,9 @@ async fn send_rows(
 ) -> Result<bool> {
     let id = ArtifactId::parse(aid).map_err(|_| CoreError::NotFound)?;
     if whole {
-        move_app_data(s, &id).await;
+        // A move that failed leaves the artifact due again; the copy goes
+        // now all the same.
+        let _ = move_app_data(s, &id).await;
     }
     let _one = s.site_sends.hold(aid).await;
     let lookup = id.clone();
