@@ -36,7 +36,11 @@
 // Empathic's and not a visitor's: your GitHub sign-in is then a new
 // person's sign-up, which agrees to the Terms and gets the quickstart (the
 // owner's gallery is never seeded). The owner's session is kept, and each
-// run prints a fresh owner sign-in link. --owner makes the App owner's
+// run prints a fresh owner sign-in link, and a link that makes a new person
+// each time it is opened, without GitHub: it invites one as the owner
+// (`Newcomer <hex>`, the rights a GitHub member gets) and sends the browser
+// to the invite's `/join/<code>`, whose Join signs the browser in as them,
+// agreeing to the Terms, with the quickstart seeded. --owner makes the App owner's
 // GitHub account the owner instead (OWNER_GITHUB): their first Sign in
 // with GitHub links it. --setup leaves setup open and prints the setup URL
 // and secret, to try /setup itself. The instance's data, its generated
@@ -54,7 +58,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { BuildLog } from "./lib/build.ts";
-import { PersonSession, setupFirstPerson, signinLink, type PersonInfo } from "./lib/http.ts";
+import { PersonSession, invite, setupFirstPerson, signinLink, type PersonInfo } from "./lib/http.ts";
 import { InstanceCannotStart, devLocalVars, startWorker, type RunningWorker } from "./lib/worker.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -266,10 +270,18 @@ try {
 // here from this process, at REEL_URL and REEL_POSTER_URL. It is built in
 // the background once the Worker is up (//web/reel:reel, which records the
 // vignettes on its first build and is cached after), copied to
-// target/clax-dev-local/reel/, and 404 until then.
+// target/clax-dev-local/reel/, and 404 until then. The same server answers
+// /new-person (newPersonJoin).
 const REEL_DIR = join(DIR, "reel");
 const REEL_FILES: Record<string, string> = { "/reel.mp4": "video/mp4", "/reel-poster.jpg": "image/jpeg" };
-const reelServer = createHttpServer((req, res) => {
+const sideServer = createHttpServer((req, res) => {
+  if (req.url === "/new-person") {
+    newPersonJoin().then(
+      (url) => res.writeHead(303, { location: url, "cache-control": "no-store" }).end(),
+      (e: unknown) => res.writeHead(500, { "content-type": "text/plain; charset=utf-8" }).end(`No new person: ${e instanceof Error ? e.message : e}\n`),
+    );
+    return;
+  }
   const type = REEL_FILES[req.url ?? ""];
   const file = type && join(REEL_DIR, req.url!.slice(1));
   if (!file || !existsSync(file)) {
@@ -293,8 +305,8 @@ const reelServer = createHttpServer((req, res) => {
   res.writeHead(200, { ...head, "content-length": size });
   createReadStream(file).pipe(res);
 });
-const reelBase = await new Promise<string>((ok) =>
-  reelServer.listen(0, "127.0.0.1", () => ok(`http://localhost:${(reelServer.address() as AddressInfo).port}`)),
+const sideBase = await new Promise<string>((ok) =>
+  sideServer.listen(0, "127.0.0.1", () => ok(`http://localhost:${(sideServer.address() as AddressInfo).port}`)),
 );
 
 let reelBuild: ChildProcess | null = null;
@@ -356,8 +368,8 @@ const workerOptions = {
   vars: {
     ...devLocalVars({ githubClientId: github.GITHUB_CLIENT_ID, githubClientSecret: github.GITHUB_CLIENT_SECRET, kek: secrets.CLAX_KEK }),
     ...(opts.owner ? { OWNER_GITHUB: github.OWNER_GITHUB } : {}),
-    REEL_URL: `${reelBase}/reel.mp4`,
-    REEL_POSTER_URL: `${reelBase}/reel-poster.jpg`,
+    REEL_URL: `${sideBase}/reel.mp4`,
+    REEL_POSTER_URL: `${sideBase}/reel-poster.jpg`,
   },
 };
 /** Why the Worker did not start; for an instance that cannot open its data
@@ -379,7 +391,7 @@ async function stop(code: number): Promise<never> {
   stopping = true;
   for (const x of watchers) x.close();
   reelBuild?.kill("SIGINT");
-  reelServer.close();
+  sideServer.close();
   await w.stop();
   process.exit(code);
 }
@@ -528,6 +540,14 @@ async function ownerLink(): Promise<string> {
   }
 }
 
+/** Invites a new person as the owner setup made here; answers the invite's
+ * join page. */
+async function newPersonJoin(): Promise<string> {
+  if (!secrets.owner) throw new Error("setup was not done by this script (--fresh starts over)");
+  const owner = new PersonSession(base, secrets.owner.person, secrets.owner.cookie);
+  return (await invite(owner, `Newcomer ${randomBytes(2).toString("hex")}`)).url;
+}
+
 if (opts["no-build"] || opts["no-reel"]) console.log(existsSync(REEL_DIR) ? "The landing page's reel is the one built before." : "No reel is built: the landing page shows none.");
 if (!opts["no-build"]) {
   if (!opts["no-reel"]) buildReel();
@@ -554,6 +574,8 @@ clax.dev is up at ${base}.
 Open it and ${you}
 Another GitHub account in a private window signs up as another person.
 ${opts.owner ? "" : `\nThe owner (People, admin), in another browser profile: ${await ownerLink()}\n  (works once, for 10 minutes; the next run prints a new one)\n`}
+A new person each time it is opened (an invite, no GitHub): ${secrets.owner ? `${sideBase}/new-person` : "none: setup was not done by this script (--fresh starts over)"}
+
 The data is kept for the next run; --fresh starts over (--setup to try setup itself).
 Ctrl-C stops it.`,
 );
