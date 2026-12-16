@@ -49,10 +49,10 @@
 //!   overlay's files its type and any-origin reads (`shell::embed_file`),
 //!   except the bridge and the contract's type definitions, which the
 //!   server answers;
-//! - an artifact's room on the app host (`/api/artifacts/<ID>/room`) is
-//!   410 `room_on_site`: its one room is its site's (`/_clax/api/room`, in
-//!   its own object), which every page's bridge opens, and no product
-//!   client opens the app host's;
+//! - an artifact's room on the app host (`/api/artifacts/<ID>/room`, a
+//!   well-formed ID) goes to its own object too, which holds its one room
+//!   hub, the site's sockets (`/_clax/api/room`) and the app host's alike
+//!   (`clax`'s App host room);
 //! - everything else (the API, `/a/…` with its first-load data, the
 //!   stream's WebSocket) goes to the instance's object, named by
 //!   `CLAX_INSTANCE` (`default` when unset). A file the assets lack goes
@@ -248,10 +248,14 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
         }
         Route::App => {}
     }
-    // An artifact's one room is its site's, in its own object: the app
-    // host's is refused, never a second hub.
-    if app_room(&path) {
-        return room_on_site();
+    // An artifact's room is one hub, in its own object: the app host's
+    // socket goes there too.
+    if let Some(aid) = app_room(&path) {
+        let stub = env
+            .durable_object(clax::CLAX_BINDING)?
+            .get_by_name(aid.as_str())?;
+        let req = SyncComplete::told(&env, req).await?;
+        return SyncComplete::heard(to_object(&env, Some(stub), req).await?);
     }
     // A hosted instance's gate decides who gets the gallery pages (a
     // guest is sent to sign in), so the instance serves them there.
@@ -429,28 +433,13 @@ async fn to_instance(env: &Env, req: Request) -> Result<Response> {
     to_object(env, None, req).await
 }
 
-/// Whether `path` is an artifact's room on the app host,
-/// `/api/artifacts/<ID>/room`.
-fn app_room(path: &str) -> bool {
-    matches!(
-        path.split('/').collect::<Vec<_>>().as_slice(),
-        ["", "api", "artifacts", id, "room"] if !id.is_empty()
-    )
-}
-
-/// 410 `room_on_site`: an artifact's room is its site's alone (`/_clax/api/room`, served by its own object), which every
-/// page's bridge opens; the app host's would be a second hub no page
-/// shares.
-fn room_on_site() -> Result<Response> {
-    use axum::response::IntoResponse;
-    Response::try_from(
-        clax_http::error::ApiError::new(
-            StatusCode::GONE,
-            "room_on_site",
-            "this artifact's room is served on its site alone: /_clax/api/room on its site host",
-        )
-        .into_response(),
-    )
+/// The artifact whose room on the app host `path` is,
+/// `/api/artifacts/<ID>/room` with a well-formed ID.
+pub(crate) fn app_room(path: &str) -> Option<clax_core::ArtifactId> {
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["", "api", "artifacts", id, "room"] => clax_core::ArtifactId::parse(id).ok(),
+        _ => None,
+    }
 }
 
 /// The object a site host's request goes to: its artifact's own
@@ -1309,17 +1298,19 @@ mod tests {
 
     #[test]
     fn only_an_artifacts_room_on_the_app_host_is_its_room() {
-        for p in ["/api/artifacts/abcdefghjkmn/room", "/api/artifacts/x/room"] {
-            assert!(super::app_room(p), "{p}");
-        }
+        assert_eq!(
+            super::app_room("/api/artifacts/abcdefghjkmn/room").map(|a| a.as_str().to_string()),
+            Some("abcdefghjkmn".to_string())
+        );
         for p in [
+            "/api/artifacts/x/room",
             "/api/artifacts//room",
             "/api/artifacts/abcdefghjkmn/room/x",
             "/api/artifacts/abcdefghjkmn/live",
             "/_clax/api/room",
             "/api/artifacts/abcdefghjkmn",
         ] {
-            assert!(!super::app_room(p), "{p}");
+            assert!(super::app_room(p).is_none(), "{p}");
         }
     }
 

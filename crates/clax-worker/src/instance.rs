@@ -417,8 +417,9 @@ pub(crate) struct Host {
     /// In the instance role, the calls the claxen's own servers made of
     /// it since it was made, by kind (`crate::clax`): site requests handed
     /// over, document changes told, view batches handed over, copies
-    /// asked for.
-    pub(crate) from_claxen: Cell<[u64; 4]>,
+    /// asked for, app host room callers decided (and decided again), and
+    /// hosted sessions checked again.
+    pub(crate) from_claxen: Cell<[u64; 6]>,
     /// In the instance role, the times the Worker asked where the claxen's
     /// copies stand ([`SITE_COPIES_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
@@ -1661,6 +1662,38 @@ impl Host {
                     }
                 }
             }
+            // An app host's room socket on a clax's object: its caller is
+            // decided again by the instance, which decided it first.
+            Kind::Room if self.role == Role::Artifact && att.site.is_none() => {
+                let decided =
+                    crate::clax::room_again(&self.env, &att.aid, &att.peer, &att.creds).await;
+                let opened = match decided {
+                    Some(d) => Some(
+                        clax_server::routes::room::RoomSocket::open_decided(
+                            &inst.app, &att.aid, d, &att.rooms,
+                        )
+                        .await,
+                    ),
+                    None => None,
+                };
+                match opened {
+                    Some(Ok((room, first))) => {
+                        for f in first {
+                            let _ = ws.send_with_str(f);
+                        }
+                        att.rooms = room.joined();
+                        Carried::Room(Box::new(room))
+                    }
+                    Some(Err(RoomStep::Close(c, r))) => {
+                        let _ = ws.close(Some(c), Some(r));
+                        return;
+                    }
+                    _ => {
+                        let _ = ws.close(Some(1008), Some("the room could not be reopened"));
+                        return;
+                    }
+                }
+            }
             Kind::Room => {
                 match clax_server::routes::room::reopen(
                     &inst.app,
@@ -1846,6 +1879,47 @@ impl Host {
         Response::from_websocket(pair.client)
     }
 
+    /// An app host's room socket of `aid` on a clax's object, for the
+    /// caller the instance decided (`crate::clax`'s App host room), on
+    /// `inst`'s own rooms; `held`: `inst` is the object's server over its
+    /// copy (else the one over an empty database in memory, whose rooms
+    /// declare nothing: the socket is closed `not_granted` as it opens),
+    /// whose alarm and kept seats follow as after any request.
+    pub(crate) async fn open_decided_room(
+        &self,
+        inst: &Rc<Instance>,
+        aid: &str,
+        d: clax_server::routes::room::RoomDecision,
+        held: bool,
+    ) -> Result<Response> {
+        if held {
+            self.revive(inst).await;
+        }
+        let (peer, creds) = (d.peer.clone(), d.creds.clone());
+        let opened = clax_server::routes::room::RoomSocket::open_decided(&inst.app, aid, d, &[])
+            .await
+            .map(|(r, f)| (Carried::Room(Box::new(r)), f))
+            .map_err(|step| match step {
+                RoomStep::Close(c, r) => (c, r),
+                _ => (1011, "no socket"),
+            });
+        let att = Attachment {
+            kind: Kind::Room,
+            sock: String::new(),
+            stream: String::new(),
+            aid: aid.to_string(),
+            peer,
+            rooms: Vec::new(),
+            site: None,
+            creds,
+        };
+        let out = self.accept(inst, opened, att);
+        if held {
+            self.schedule(inst).await;
+        }
+        out
+    }
+
     /// The socket a response of the router opened, if it opened one: what
     /// it carries (or the close it opened with) and its attachment.
     #[allow(clippy::type_complexity)]
@@ -1932,7 +2006,8 @@ impl Host {
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
     /// - `GET /_worker/requests`: `{requests, site_copies,
-    ///   site_copies_asked, from_claxen: {handed, docs, views, pulls}}`, the
+    ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
+    ///   sessions}}`, the
     ///   requests the object took since it was made (this route's aside; the
     ///   claxen's calls and the Worker's among them), where the claxen's
     ///   copies stand ([`Host::site_copies`]), how often the Worker asked
@@ -1981,12 +2056,12 @@ impl Host {
                 Ok(v) => v,
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
-            let [handed, docs, views, pulls] = self.from_claxen.get();
+            let [handed, docs, views, pulls, rooms, sessions] = self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
-                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls},
+                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2219,7 +2294,7 @@ impl Host {
             artifact: RefCell::new(artifact),
             erased: Cell::new(false),
             served: Cell::new(0),
-            from_claxen: Cell::new([0; 4]),
+            from_claxen: Cell::new([0; 6]),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
             refused: Cell::new(false),

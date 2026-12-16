@@ -42,10 +42,29 @@
 //! learned it yet (its first such call, or, for one that asked before, the
 //! first object's pull it routes after).
 //!
+//! # App host room
+//!
+//! The Worker sends the object its artifact's room on the app host too
+//! (`GET /api/artifacts/<ID>/room`), so that the room is one hub, the
+//! site's sockets and the app host's alike. The object cannot check that
+//! request's credentials (a hosted session, the owner's token, a viewer
+//! cookie): once it holds its copy (Before a copy), it asks the instance to
+//! decide the caller, once per socket opened (`POST /_internal/clax/room`,
+//! below). The instance runs the request through its own router as it
+//! would have served it, refusing it as it would have; it answers an
+//! admission with who the caller is (`clax_server::routes::room::RoomDecision`)
+//! rather than open a socket, and the object opens the socket on its own
+//! rooms for that caller, with the topics its copy declares. A socket
+//! opened with a hosted session is checked again by the instance when the
+//! object's server would check it (an artifact's version, a change to who
+//! may read it: `POST /_internal/clax/session-reads`), never per message;
+//! one the object finds after it lost its server is decided again by the
+//! credentials it was opened with (`POST /_internal/clax/room-again`).
+//!
 //! # Calls
 //!
-//! The object takes outside requests only for its own artifact's site host:
-//! any other host is 404, as is every request once its storage was erased.
+//! The object takes outside requests only for its own artifact's site host,
+//! and its artifact's room on the app host: any other host is 404, as is every request once its storage was erased.
 //! It answers internal calls only at the host [`CLAX_INTERNAL`], which the
 //! instance's object makes and the Worker refuses from outside (it answers
 //! any request for `/_internal/`, or naming that host, with 404):
@@ -94,6 +113,13 @@
 //! - `POST /_internal/clax/pull` `{artifact}`: from an object that holds
 //!   no copy (Before a copy, above): the instance sends the copy, then
 //!   answers `{found, complete}` (`clax_http::site_host::Pulled`).
+//! - `POST /_internal/clax/room`, with an app host's room request's own
+//!   headers and two of its own (`x-clax-handed-host`,
+//!   `x-clax-handed-path`): the caller decided (App host room, above), or
+//!   the refusal; `POST /_internal/clax/room-again` `{artifact, peer,
+//!   creds}`: the same by a socket's kept credentials, or 404;
+//!   `POST /_internal/clax/session-reads` `{session, artifact}`:
+//!   `{reads}`.
 //!
 //! These handed requests and the pulls are the only site requests that
 //! reach the instance as requests; a document write tells it once, after the
@@ -205,6 +231,72 @@ async fn pull_from_instance(env: &Env, aid: &str) -> Pull {
     }
 }
 
+/// The headers of an app host's room request the instance decides by
+/// ([`decide_room`]): its own, but for those of the WebSocket's upgrade,
+/// which this call is not, and the internal ones.
+fn decided_by(h: &worker::Headers) -> Result<worker::Headers> {
+    let out = worker::Headers::new();
+    for (k, v) in h.entries() {
+        let skip = matches!(k.as_str(), "upgrade" | "connection" | "host")
+            || k.starts_with("sec-websocket-")
+            || k.starts_with("x-clax-");
+        if !skip {
+            out.append(&k, &v)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Asks the instance who `req`, an app host's room request to `host`,
+/// speaks for ([`ROOM_PATH`]): its answer, `200` with a
+/// `clax_server::routes::room::RoomDecision`, or the refusal it gives such
+/// a request.
+async fn decide_room(env: &Env, req: &Request, url: &worker::Url, host: &str) -> Result<Response> {
+    let headers = decided_by(req.headers())?;
+    headers.set(HANDED_HOST, host)?;
+    let pq = match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_string(),
+    };
+    headers.set(HANDED_PATH, &pq)?;
+    let mut init = worker::RequestInit::new();
+    init.with_method(worker::Method::Post).with_headers(headers);
+    let call = Request::new_with_init(
+        &format!("http://{}{ROOM_PATH}", crate::INSTANCE_INTERNAL),
+        &init,
+    )?;
+    crate::instance_stub(env)?.fetch_with_request(call).await
+}
+
+/// Asks the instance who a room socket the object held before it lost
+/// its server speaks for now ([`ROOM_AGAIN_PATH`]): `None` when it may no
+/// longer open, or the instance did not answer.
+pub(crate) async fn room_again(
+    env: &Env,
+    aid: &str,
+    peer: &str,
+    creds: &clax_http::identity::SocketCredentials,
+) -> Option<clax_server::routes::room::RoomDecision> {
+    let body = serde_json::json!({"artifact": aid, "peer": peer, "creds": creds}).to_string();
+    let mut init = worker::RequestInit::new();
+    init.with_method(worker::Method::Post)
+        .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+    let call = Request::new_with_init(
+        &format!("http://{}{ROOM_AGAIN_PATH}", crate::INSTANCE_INTERNAL),
+        &init,
+    )
+    .ok()?;
+    let mut res = crate::instance_stub(env)
+        .ok()?
+        .fetch_with_request(call)
+        .await
+        .ok()?;
+    if res.status_code() != 200 {
+        return None;
+    }
+    res.json().await.ok()
+}
+
 /// 502 `instance_unreachable`: the instance did not answer a call this
 /// request needed.
 fn instance_unreachable() -> Result<Response> {
@@ -301,7 +393,11 @@ impl Host {
             Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
         };
         let Some(target) = sites.target(&host).map(|t| t.artifact) else {
-            return Response::error("Not found", 404);
+            // The app host's room of its artifact (see the module docs).
+            return match crate::app_room(url.path()) {
+                Some(aid) => self.serve_app_room(req, &url, &host, aid).await,
+                None => Response::error("Not found", 404),
+            };
         };
         if self.erased.get() {
             return self.serve_absent(req).await;
@@ -356,21 +452,75 @@ impl Host {
         out
     }
 
+    /// `GET /api/artifacts/<aid>/room` on the app host, which the Worker
+    /// sends here (see the module docs' App host room): the copy asked for
+    /// when the object holds none, then the caller decided by the instance
+    /// ([`ROOM_PATH`]), whose refusal is the answer as it gave it; the
+    /// socket opened on this object's own rooms for whoever it decided.
+    async fn serve_app_room(
+        &self,
+        req: Request,
+        url: &worker::Url,
+        host: &str,
+        aid: ArtifactId,
+    ) -> Result<Response> {
+        if self.erased.get() {
+            return Response::error("Not found", 404);
+        }
+        let held = self.artifact.borrow().clone();
+        if held.as_deref().is_some_and(|a| a != aid.as_str()) {
+            return Response::error("Not found", 404);
+        }
+        if held.is_none()
+            && !self.refused.get()
+            && !self.sync_complete.get()
+            && self.pull_copy(&aid).await == Pull::Failed
+        {
+            return instance_unreachable();
+        }
+        let mut res = match decide_room(&self.env, &req, url, host).await {
+            Ok(r) => r,
+            Err(e) => {
+                worker::console_warn!("{aid}'s room caller was not decided: {e}");
+                return instance_unreachable();
+            }
+        };
+        if res.status_code() != 200 {
+            return Ok(res);
+        }
+        let decision: clax_server::routes::room::RoomDecision = res.json().await?;
+        let inst = if self.artifact.borrow().is_some() {
+            self.instance().map_err(worker::Error::RustError)?
+        } else {
+            self.absent_instance()?
+        };
+        let held = self.artifact.borrow().is_some();
+        self.open_decided_room(&inst, aid.as_str(), decision, held)
+            .await
+    }
+
+    /// The server over an empty database in memory
+    /// ([`Instance::build_absent`]), made at its first use.
+    fn absent_instance(&self) -> Result<Rc<Instance>> {
+        let made = self.absent.borrow().clone();
+        match made {
+            Some(i) => Ok(i),
+            None => {
+                let i = Instance::build_absent(&self.state, &self.env, &self.content)?;
+                *self.absent.borrow_mut() = Some(i.clone());
+                Ok(i)
+            }
+        }
+    }
+
     /// `req` answered by the server over an empty database in memory
     /// ([`Instance::build_absent`], made at its first use): what the
     /// instance answered for an artifact it does not hold. Nothing of the
     /// object's storage is read or written, and no alarm set.
     async fn serve_absent(&self, req: Request) -> Result<Response> {
-        let made = self.absent.borrow().clone();
-        let inst = match made {
-            Some(i) => i,
-            None => match Instance::build_absent(&self.state, &self.env, &self.content) {
-                Ok(i) => {
-                    *self.absent.borrow_mut() = Some(i.clone());
-                    i
-                }
-                Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
-            },
+        let inst = match self.absent_instance() {
+            Ok(i) => i,
+            Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
         };
         let mut hold = self.bodies.hold();
         let req = match crate::instance::http_request(req, &mut hold).await? {
@@ -591,6 +741,17 @@ const DOCS_PATH: &str = "/_internal/clax/docs";
 const VIEWS_PATH: &str = "/_internal/clax/views";
 /// The instance's call for a clax's copy, from an object that holds none.
 const PULL_PATH: &str = "/_internal/clax/pull";
+/// The instance's call to decide an app host's room caller.
+const ROOM_PATH: &str = "/_internal/clax/room";
+/// The instance's call to decide again a room socket's caller, by the
+/// credentials it was opened with.
+const ROOM_AGAIN_PATH: &str = "/_internal/clax/room-again";
+/// The instance's call for whether a hosted browser session still reads
+/// an artifact.
+const SESSION_READS_PATH: &str = "/_internal/clax/session-reads";
+/// The header naming the path and query an app host's room request came
+/// to.
+const HANDED_PATH: &str = "x-clax-handed-path";
 /// The instance's prefix of a site request a clax handed over, before the
 /// request's own path.
 const SITE_PATH: &str = "/_internal/clax/site";
@@ -796,6 +957,58 @@ impl Host {
                 Ok(p) => Response::from_json(&p),
                 Err(e) => Response::error(format!("{e}"), 503),
             }
+        } else if path == ROOM_PATH && req.method() == worker::Method::Post {
+            count(4);
+            self.decide_room_here(inst, req).await
+        } else if path == ROOM_AGAIN_PATH && req.method() == worker::Method::Post {
+            count(4);
+            #[derive(serde::Deserialize)]
+            struct Again {
+                artifact: String,
+                peer: String,
+                creds: clax_http::identity::SocketCredentials,
+            }
+            let again: Again = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let creds = again.creds.clone();
+            match clax_server::routes::room::readmit(
+                &inst.app,
+                &again.artifact,
+                &again.peer,
+                &again.creds,
+                None,
+            )
+            .await
+            {
+                Some(a) => {
+                    Response::from_json(&clax_server::routes::room::RoomDecision::of(a, creds))
+                }
+                None => Response::error("Not found", 404),
+            }
+        } else if path == SESSION_READS_PATH && req.method() == worker::Method::Post {
+            count(5);
+            #[derive(serde::Deserialize)]
+            struct Reads {
+                session: String,
+                artifact: String,
+            }
+            let asked: Reads = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let reads = inst
+                .app
+                .store
+                .call(move |st| {
+                    clax_http::clax_link::session_reads(st, &asked.session, &asked.artifact)
+                })
+                .await;
+            match reads {
+                Ok(r) => Response::from_json(&serde_json::json!({ "reads": r })),
+                Err(e) => Response::error(format!("{e}"), 503),
+            }
         } else if let Some(site_path) = path.strip_prefix(SITE_PATH) {
             count(0);
             self.serve_handed(inst, url, site_path, req).await
@@ -806,6 +1019,49 @@ impl Host {
         inst.settle().await;
         self.schedule(inst).await;
         out
+    }
+
+    /// An app host's room request a clax's object asks the instance to
+    /// decide (see the module docs' App host room): the instance's own
+    /// router admits it as it admits its own, with
+    /// `clax_server::routes::room::RoomDecideOnly`, so a refusal is the one
+    /// it gives, and an admission is answered with its decision.
+    async fn decide_room_here(&self, inst: &Rc<Instance>, req: Request) -> Result<Response> {
+        let header = |n: &str| req.headers().get(n).ok().flatten().unwrap_or_default();
+        let (host, pq) = (header(HANDED_HOST), header(HANDED_PATH));
+        let mut hold = self.bodies.hold();
+        let mut req = match crate::instance::http_request(req, &mut hold).await? {
+            Ok(r) => r,
+            Err(refused) => return Ok(refused),
+        };
+        *req.method_mut() = axum::http::Method::GET;
+        *req.uri_mut() = pq
+            .parse()
+            .map_err(|e| worker::Error::RustError(format!("{e}")))?;
+        let h = req.headers_mut();
+        for n in [HANDED_HOST, HANDED_PATH] {
+            h.remove(n);
+        }
+        match axum::http::HeaderValue::from_str(&host) {
+            Ok(v) => {
+                h.insert(axum::http::header::HOST, v);
+            }
+            Err(_) => return Response::error("no host", 400),
+        }
+        h.insert(
+            axum::http::header::UPGRADE,
+            axum::http::HeaderValue::from_static("websocket"),
+        );
+        req.extensions_mut()
+            .insert(clax_server::routes::room::RoomDecideOnly);
+        use tower_service::Service;
+        let res = inst
+            .router
+            .clone()
+            .call(req)
+            .await
+            .map_err(|e| worker::Error::RustError(format!("{e}")))?;
+        Response::try_from(res)
     }
 
     /// A site request a clax's server handed over (see the module docs):
@@ -932,6 +1188,30 @@ impl WorkerInstanceLink {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
+    async fn session_reads(&self, session: &str, aid: &str) -> bool {
+        let body = serde_json::json!({"session": session, "artifact": aid}).to_string();
+        let env = self.env.0.clone();
+        worker::send::SendFuture::new(async move {
+            let asked = async {
+                let mut init = worker::RequestInit::new();
+                init.with_method(worker::Method::Post)
+                    .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+                let call = Request::new_with_init(
+                    &format!("http://{}{SESSION_READS_PATH}", crate::INSTANCE_INTERNAL),
+                    &init,
+                )?;
+                let mut res = crate::instance_stub(&env)?.fetch_with_request(call).await?;
+                let v: serde_json::Value = res.json().await?;
+                Ok::<bool, worker::Error>(v["reads"].as_bool().unwrap_or(false))
+            };
+            asked.await.unwrap_or_else(|e| {
+                worker::console_warn!("whether a session reads its artifact was not asked: {e}");
+                false
+            })
+        })
+        .await
+    }
+
     async fn hand(
         &self,
         aid: &ArtifactId,

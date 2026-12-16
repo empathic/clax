@@ -24,8 +24,11 @@
 //    on the site is counted in the instance's totals; an asset a page
 //    uploads is the instance's and listed on the site at once, and its
 //    deletion likewise; an agent's draft is served on the site; the app
-//    host's room is refused (410 `room_on_site`: the site's is the one
-//    room), and of all those site requests only the asset writes and the
+//    host's room and the site's are one hub in the artifact's object (an
+//    app host socket hears a site socket's peer, and the reverse), the app
+//    host's caller decided by the instance once per socket, a foreign
+//    origin refused as the instance refused it; and of all those site
+//    requests only the asset writes and the
 //    draft's file reach the instance as requests (`from_claxen` of
 //    `GET /_worker/requests`), the document write as one call telling it
 //    the change, the view as one batch from the clax's alarm, and nothing
@@ -252,7 +255,7 @@ async function run() {
     check(visitor.headers["x-clax-served-by"] === want, `${mode}: the visitor is answered by the ${want}`, visitor.headers["x-clax-served-by"]);
 
     // 7. The site host is complete.
-    await complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem });
+    await complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem, counted });
 
     {
       // 9. Every artifact was sent its copy: missing artifacts' sites cost
@@ -421,7 +424,62 @@ function multipart(name, type, content) {
 }
 
 /** Check 7 (see the top): the site host is complete. */
-async function complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem }) {
+/** A room socket: the frames it has carried (each parsed), its close,
+ * and `close`. */
+function roomSocket(url, headers) {
+  const frames = [];
+  let closed = null;
+  const ws = new WebSocket(url, { headers });
+  ws.onmessage = (e) => {
+    try {
+      frames.push(JSON.parse(String(e.data)));
+    } catch {
+      // not JSON
+    }
+  };
+  ws.onclose = (e) => (closed = { code: e.code, reason: e.reason });
+  ws.onerror = (e) => (closed ??= { error: String(e.message ?? e.type) });
+  return { frames, closed: () => closed, close: () => ws.close(), send: (v) => ws.send(JSON.stringify(v)) };
+}
+
+/** Part of check 7: the app host's room and the site's are one hub. */
+async function oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, counted }) {
+  const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Tide board", capabilities: { room: {} }, files: { "index.html": { content: "<h1>Tide board</h1>", encoding: "utf8" } } });
+  check(made.status === 201, `${mode}: the owner publishes a page declaring room`, made.text.slice(0, 300));
+  const aid = made.json.artifact.id;
+  const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
+  const state = setCookie(started, "clax_site_state");
+  const minted = await shell(ada, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
+  const mine = (await redeem(aid, minted.json.src, state)).site;
+  check(mine, `${mode}: the owner's code redeems on the board's site`, minted.text.slice(0, 200));
+  const before = await counted();
+  const app = roomSocket(`ws://${host}/api/artifacts/${aid}/room?peer=00000000000000ap`, { origin, cookie: `clax_session=${ada}` });
+  const welcomed = await until("the app host's room socket is welcomed", async () => {
+    if (app.closed()) throw new Error(`closed: ${JSON.stringify(app.closed())}`);
+    return app.frames.find((f) => f.t === "welcome");
+  });
+  check(welcomed.peer === "00000000000000ap", `${mode}: the app host's room socket opens as before`, welcomed);
+  const site = roomSocket(`ws://${siteHost(aid)}/_clax/api/room?peer=0000000000000ste`, { origin: `http://${siteHost(aid)}`, cookie: `clax_site=${mine}` });
+  await until("the site's room socket is welcomed", async () => {
+    if (site.closed()) throw new Error(`closed: ${JSON.stringify(site.closed())}`);
+    return site.frames.find((f) => f.t === "welcome");
+  });
+  // Each says where it is: a peer's presence reaches every other peer.
+  site.send({ t: "presence", room: null, state: { at: "site" } });
+  app.send({ t: "presence", room: null, state: { at: "app" } });
+  await until("the app host's socket hears the site's peer", async () => app.frames.some((f) => JSON.stringify(f).includes("0000000000000ste")));
+  await until("the site's socket hears the app host's peer", async () => site.frames.some((f) => JSON.stringify(f).includes("00000000000000ap")));
+  check(true, `${mode}: the app host's room socket and the site's share one hub`);
+  const after = await counted();
+  check(after.from_claxen.rooms - before.from_claxen.rooms === 1, `${mode}: the instance decided the app host's caller once`, { before: before.from_claxen, after: after.from_claxen });
+  app.close();
+  site.close();
+  // A foreign origin is refused before the upgrade, as the instance refused it.
+  const foreign = await send(port, "GET", `/api/artifacts/${aid}/room?peer=00000000000000ff`, { host, origin: "http://evil.example", cookie: `clax_session=${ada}`, upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" });
+  check(foreign.status === 403 && foreign.json?.error?.code === "forbidden_origin", `${mode}: a foreign origin's room request is refused 403 forbidden_origin`, { status: foreign.status, text: foreign.text.slice(0, 200) });
+}
+
+async function complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem, counted }) {
   const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Ledger", capabilities: { db: {} }, files: { "index.html": { content: "<h1>Ledger</h1>", encoding: "utf8" } } });
   check(made.status === 201, `${mode}: the owner publishes a page declaring db`, made.text.slice(0, 300));
   const aid = made.json.artifact.id;
@@ -445,7 +503,6 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   const d = drafts.json?.drafts?.[0];
   check(d?.agent && d?.token, `${mode}: the owner lists the draft`, drafts.text.slice(0, 300));
   const stream = await streamOf(port, host, origin, ada, [`docs:${aid}`]);
-  const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
   // Only site requests from here until the counters are read again.
   const before = await counted();
 
@@ -500,8 +557,7 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
       { requests, before, mid },
     );
     check(delta(after, "views") >= 1, "per clax: the view reached the instance in a batch from the clax's alarm", { before, after });
-    const room = await send(port, "GET", `/api/artifacts/${aid}/room?peer=0123456789abcdef`, { host, origin, cookie: `clax_session=${ada}` });
-    check(room.status === 410 && room.json?.error?.code === "room_on_site", "per clax: the app host's room is refused; the site's is the one room", { status: room.status, text: room.text.slice(0, 200) });
+    await oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, counted });
   }
 }
 

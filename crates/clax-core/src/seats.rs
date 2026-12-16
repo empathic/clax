@@ -120,14 +120,16 @@ impl SeatLimits {
 }
 
 /// Which pool a seat comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Pool {
     People,
     Agents,
 }
 
-/// Who asks for a seat.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Who asks for a seat (as JSON where one server decides it for another's
+/// socket: `clax_server::routes::room::RoomDecision`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Claim {
     /// `owner`, `person:<public ID>`, `guest:<public ID>` or `agent:<ID>`.
     pub key: String,

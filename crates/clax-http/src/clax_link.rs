@@ -240,6 +240,25 @@ pub trait InstanceLink: Send + Sync {
         caller: &SiteCaller,
         req: axum::http::Request<axum::body::Body>,
     ) -> axum::http::Response<axum::body::Body>;
+
+    /// Whether the hosted browser session whose cookie's SHA-256 is
+    /// `session` is live and still reads artifact `aid`, as the instance
+    /// answers ([`session_reads`]): what an app host's room socket the
+    /// instance decided is checked again by on a clax's server, which holds
+    /// no hosted session. `false` when the instance did not answer.
+    async fn session_reads(&self, session: &str, aid: &str) -> bool;
+}
+
+/// What the instance answers [`InstanceLink::session_reads`] from its own
+/// store `st`.
+///
+/// # Errors
+/// The store's.
+pub fn session_reads(st: &clax_store::Store, session: &str, aid: &str) -> clax_core::Result<bool> {
+    match st.browser_session_of_hash(session)? {
+        Some(sv) => crate::hosted::session_reads(st, &sv, aid),
+        None => Ok(false),
+    }
 }
 
 /// Request extension: the caller a clax's server decided for a site

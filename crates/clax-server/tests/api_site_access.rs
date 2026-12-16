@@ -2605,6 +2605,10 @@ impl clax_http::clax_link::InstanceLink for Handing {
         self.sync.flush(&self.instance).await;
         res
     }
+
+    async fn session_reads(&self, session: &str, aid: &str) -> bool {
+        clax_http::clax_link::session_reads(&self.instance.store, session, aid).unwrap_or(false)
+    }
 }
 
 /// A hosted daemon whose sites are served elsewhere ([`ObjectSites`]): the
