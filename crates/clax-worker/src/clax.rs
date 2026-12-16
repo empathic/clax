@@ -507,11 +507,9 @@ impl Host {
         if held.as_deref().is_some_and(|a| a != aid.as_str()) {
             return Response::error("Not found", 404);
         }
-        if held.is_none()
-            && !self.refused.get()
-            && !self.sync_complete.get()
-            && self.pull_copy(&aid).await == Pull::Failed
-        {
+        // A room is opened on the object's own copy alone: one that holds
+        // none asks for it first, whatever it knows of the others' copies.
+        if held.is_none() && self.pull_copy(&aid).await == Pull::Failed {
             return instance_unreachable();
         }
         let mut res = match decide_room(&self.env, &req, url, host).await {
@@ -525,13 +523,17 @@ impl Host {
             return Ok(res);
         }
         let decision: clax_server::routes::room::RoomDecision = res.json().await?;
-        let inst = if self.artifact.borrow().is_some() {
-            self.instance().map_err(worker::Error::RustError)?
-        } else {
-            self.absent_instance()?
-        };
-        let held = self.artifact.borrow().is_some();
-        self.open_decided_room(&inst, aid.as_str(), decision, held)
+        // Admitted while the object holds no copy (it came after the pull,
+        // or the pull found none): asked for again, and never opened on
+        // the server over an empty database.
+        if self.artifact.borrow().is_none() && self.pull_copy(&aid).await == Pull::Failed {
+            return instance_unreachable();
+        }
+        if self.artifact.borrow().as_deref() != Some(aid.as_str()) {
+            return Response::error("Not found", 404);
+        }
+        let inst = self.instance().map_err(worker::Error::RustError)?;
+        self.open_decided_room(&inst, aid.as_str(), decision, true)
             .await
     }
 
@@ -597,6 +599,12 @@ impl Host {
         }
         if ArtifactId::parse(&copy.artifact).is_err() {
             return Response::error("not an artifact ID", 400);
+        }
+        // A first copy carries the artifact's own row, or it is not taken
+        // (and the instance sends it again): holders' rows alone never make
+        // an object hold its artifact.
+        if held.is_none() && !clax_http::site_host::carries_artifact(&copy) {
+            return Response::error("a first copy carries no row of its artifact", 409);
         }
         let keys = serde_json::to_string(&copy.keys).map_err(worker::Error::from)?;
         if crate::instance::kv_get(&self.state, OWN_TOKEN_KEY)?.is_none() {

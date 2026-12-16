@@ -848,14 +848,29 @@ async fn send_rows(
     Ok(true)
 }
 
+/// Whether `copy` carries its artifact's own row (`artifacts`).
+pub fn carries_artifact(copy: &SiteCopy) -> bool {
+    copy.rows.iter().any(|r| {
+        r.tables
+            .iter()
+            .any(|t| t.table == "artifacts" && !t.rows.is_empty())
+    })
+}
+
 /// Takes `copy` in on an artifact's own server `s` (see the module docs):
 /// its rows imported in order and its code kept, then the live page set
 /// brought in step and the server's own room sockets told to check again
 /// (`Access` naming the artifact, and `SiteAccess` with whether its site
 /// is open to the world, which closes visitors' sockets of a site closed).
 ///
+/// A server that holds no copy of the artifact takes as its first only a
+/// copy that carries the artifact's own row: a copy of holders' rows alone
+/// ([`admit_room`]'s, or a change of whose reading) is refused, imports
+/// nothing, and is sent again.
+///
 /// # Errors
-/// `invalid` for a code of another artifact than the copy's; the store's.
+/// `invalid` for a code of another artifact than the copy's, or a first
+/// copy without the artifact's row; the store's.
 pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
     let aid = ArtifactId::parse(&copy.artifact)
         .map_err(|_| CoreError::invalid("clax_rows", "not an artifact ID"))?;
@@ -876,6 +891,12 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<()> {
             // The sessions the instance made, taken in once: a copy after
             // the first never brings back one this server since ended.
             let first = !st.clax_holds(&id)?;
+            if first && !carries_artifact(&copy) {
+                return Err(CoreError::invalid(
+                    "clax_rows",
+                    "a first copy that carries no row of its artifact",
+                ));
+            }
             for rows in &copy.rows {
                 st.import_clax(rows)?;
             }

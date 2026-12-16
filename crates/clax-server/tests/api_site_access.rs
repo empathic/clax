@@ -3189,6 +3189,48 @@ async fn a_clax_with_no_copy_pulls_it_and_hears_whether_every_artifact_has_one()
     );
 }
 
+/// A server that holds no copy of its artifact never takes a copy of
+/// holders' rows alone (an app host room's admission sends one) as its
+/// first: it is refused and imports nothing, and the whole copy is taken.
+#[tokio::test]
+async fn a_first_copy_of_holders_rows_alone_is_refused() {
+    let (site, sites, _clax, _sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Held by none").await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let state = &site.ts.state;
+    let clax = sites.clax.get().unwrap();
+    assert!(!clax.store.clax_holds(&id).unwrap());
+    let holders = state
+        .store
+        .export_holder(&clax_store::site_sessions::Holder::Owner, None)
+        .unwrap();
+    let copy = clax_http::site_host::SiteCopy {
+        artifact: aid.clone(),
+        keys: state.visitor_keys(),
+        rows: vec![holders],
+        code: None,
+        sessions: None,
+    };
+    assert!(!clax_http::site_host::carries_artifact(&copy));
+    let refused = clax_http::site_host::take_in(clax, copy).await;
+    assert!(
+        matches!(refused, Err(clax_core::CoreError::Invalid { .. })),
+        "{refused:?}"
+    );
+    assert!(!clax.store.clax_holds(&id).unwrap(), "nothing imported");
+    let whole = clax_http::site_host::SiteCopy {
+        artifact: aid.clone(),
+        keys: state.visitor_keys(),
+        rows: vec![state.store.export_clax(&id).unwrap()],
+        code: None,
+        sessions: None,
+    };
+    assert!(clax_http::site_host::carries_artifact(&whole));
+    clax_http::site_host::take_in(clax, whole).await.unwrap();
+    assert!(clax.store.clax_holds(&id).unwrap());
+}
+
 /// A site session the instance's own store made before the artifact's own
 /// server took any copy (as every session made before each site was served
 /// by its artifact's own server) goes with the first copy, and that server
