@@ -149,6 +149,9 @@ struct OutboxInner {
     views: bool,
     /// Failed sends in a row.
     failures: u32,
+    /// Sends begun outside the host's alarm and not yet done
+    /// ([`Outbox::sending`]).
+    sending: u32,
 }
 
 /// The most view batches one call hands the instance; more wait for the
@@ -232,6 +235,30 @@ impl Outbox {
     pub fn waiting(&self) -> bool {
         let g = self.lock();
         g.views || g.docs.as_ref().is_some_and(|d| !d.is_empty())
+    }
+
+    /// Notes that a send of what waits begins outside the host's alarm, on
+    /// a task of its own; [`Outbox::sent`] when it is done.
+    pub fn sending(&self) {
+        let mut g = self.lock();
+        g.sending = g.sending.saturating_add(1);
+    }
+
+    /// Notes that a send [`Outbox::sending`] noted is done.
+    pub fn sent(&self) {
+        let mut g = self.lock();
+        g.sending = g.sending.saturating_sub(1);
+    }
+
+    /// Whether the host wants its alarm for what waits: view batches,
+    /// which its alarm alone sends, or document changes that a send failed
+    /// or that no send under way carries. A document change a send under
+    /// way delivers wants none.
+    pub fn due(&self) -> bool {
+        let g = self.lock();
+        g.views
+            || (g.docs.as_ref().is_some_and(|d| !d.is_empty())
+                && (g.failures > 0 || g.sending == 0))
     }
 
     /// How long the host waits before it tries again while something
@@ -848,6 +875,39 @@ mod tests {
         tokio::join!(outbox.tell(&link, &kept, Vec::new(), true));
         assert!(!outbox.waiting(), "a call that finds none left clears it");
         assert_eq!(link.calls().len(), 2, "no empty call");
+    }
+
+    /// A send under way on a task of its own wants no alarm for the
+    /// changes it carries; once it went through none is wanted, and once
+    /// it failed the alarm is, as it is for view batches.
+    #[tokio::test]
+    async fn a_send_under_way_wants_no_alarm_and_a_failed_one_does() {
+        let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
+        outbox.add_docs(&kept, vec![change("a")]);
+        assert!(outbox.due(), "kept, and no send under way");
+        outbox.sending();
+        assert!(!outbox.due(), "its send is under way");
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), false),
+            link.answer(1, true)
+        );
+        outbox.sent();
+        assert!(!outbox.waiting() && !outbox.due(), "delivered: no alarm");
+        outbox.add_docs(&kept, vec![change("b")]);
+        outbox.sending();
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), false),
+            link.answer(2, false)
+        );
+        outbox.sent();
+        assert!(outbox.due(), "a failed send wants the alarm");
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), false),
+            link.answer(3, true)
+        );
+        assert!(!outbox.due());
+        outbox.views_added();
+        assert!(outbox.due(), "view batches go from the alarm");
     }
 
     /// Each failure in a row waits twice as long, up to the cap; a send

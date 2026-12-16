@@ -160,12 +160,13 @@
 //!
 //! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
 //! on its site host answers what the object keeps, read without a write
-//! or a server: `{tables, built, holds, copy_taken, copy_stored}`, its
-//! storage's tables, whether it built its server, whether its storage as
-//! a whole (every value of every table, one after another, as one string
+//! or a server: `{tables, built, holds, copy_taken, copy_stored, alarm}`,
+//! its storage's tables, whether it built its server, whether its storage
+//! as a whole (every value of every table, one after another, as one string
 //! of bytes) holds `needle`, the last copy's number its storage keeps
 //! (`COPY_TAKEN_KEY`) and the one its built server's store recorded (each
-//! `null` when there is none); `POST /_worker/clax-forget` there makes the object forget its
+//! `null` when there is none), and whether its alarm is set;
+//! `POST /_worker/clax-forget` there makes the object forget its
 //! copy, its storage deleted, as an object made before any copy was sent
 //! holds none; and `POST /_worker/clax-alarm` there runs its alarm now.
 //!
@@ -466,7 +467,7 @@ impl Host {
         }
         let test_routes = crate::instance::var(&self.env, "CLAX_TEST_ROUTES") == "1";
         if test_routes && url.path() == STORAGE_PATH {
-            return self.storage_probe(&url);
+            return self.storage_probe(&url).await;
         }
         if test_routes && url.path() == FORGET_PATH && req.method() == worker::Method::Post {
             return self.forget_copy().await;
@@ -834,7 +835,7 @@ impl Host {
     /// the storage as a whole holds the `needle` query parameter: every
     /// value of every table, in order, as one string of bytes, so a needle
     /// split across two of the database's pages is found too.
-    fn storage_probe(&self, url: &worker::Url) -> Result<Response> {
+    async fn storage_probe(&self, url: &worker::Url) -> Result<Response> {
         let needle = url
             .query_pairs()
             .find(|(k, _)| k == "needle")
@@ -889,6 +890,7 @@ impl Host {
             "holds": holds,
             "copy_taken": copy_taken,
             "copy_stored": copy_stored,
+            "alarm": self.state.storage().get_alarm().await?.is_some(),
         }))
     }
 
@@ -1216,9 +1218,11 @@ impl clax_http::clax_link::OutboxLink for ToInstance {
 }
 
 impl Host {
-    /// Whether something waits for the instance (the alarm comes soon).
-    pub(crate) fn outbox_waiting(&self) -> bool {
-        self.outbox.waiting()
+    /// Whether something waits for the instance that the alarm is to send
+    /// (`clax_http::clax_link::Outbox::due`): not what a send under way
+    /// carries.
+    pub(crate) fn outbox_due(&self) -> bool {
+        self.outbox.due()
     }
 
     /// Tells the instance what a clax's server has for it (see the module
@@ -1248,8 +1252,9 @@ impl Host {
     /// on a task of their own, so the request's answer neither waits for
     /// the instance nor fails with it. One send runs at a time
     /// (`clax_http::clax_link::Outbox`): the changes of requests that come
-    /// while one runs go together in the next. What fails stays kept, and
-    /// the alarm (set while anything waits) sends it again.
+    /// while one runs go together in the next. No alarm is set for what
+    /// that task sends: one that went through leaves none; what fails stays
+    /// kept, and the task sets the alarm for it, which sends it again.
     pub(crate) fn tell_instance_soon(&self, inst: &Instance) {
         let Some(aid) = self.artifact.borrow().clone() else {
             return;
@@ -1263,13 +1268,22 @@ impl Host {
             return;
         }
         self.outbox.add_docs(&keep, heard);
+        self.outbox.sending();
         let outbox = self.outbox.clone();
+        let alarm = self.alarm_known();
         let link = ToInstance {
             env: self.env.clone(),
             aid,
         };
         self.state.wait_until(async move {
             outbox.tell(&link, &keep, Vec::new(), false).await;
+            outbox.sent();
+            if outbox.due() {
+                let wait = outbox
+                    .retry_in()
+                    .unwrap_or(clax_http::clax_link::RETRY_FIRST);
+                crate::instance::alarm_within(&keep.0, wait, &alarm).await;
+            }
         });
     }
 

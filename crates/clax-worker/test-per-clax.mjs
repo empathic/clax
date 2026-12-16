@@ -653,8 +653,12 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   // Only site requests from here until the counters are read again.
   const before = await counted();
 
+  const alarmBefore = (await send(port, "GET", "/_worker/clax-storage", { host: siteHost(aid) })).json;
   const wrote = await page("PUT", "/_clax/api/docs/notes/n1", JSON.stringify({ data: { t: 1 } }));
   check(wrote.status === 200 && wrote.headers["x-clax-served-by"] === want, `${mode}: the page writes a document on its site, answered by the ${want}`, { status: wrote.status, by: wrote.headers["x-clax-served-by"], text: wrote.text.slice(0, 200) });
+  await until("the instance is told of the page's first document write", async () => (await counted()).from_claxen.docs - before.from_claxen.docs >= 1);
+  const alarmAfter = (await send(port, "GET", "/_worker/clax-storage", { host: siteHost(aid) })).json;
+  check(alarmBefore?.alarm === false && alarmAfter?.alarm === false, `${mode}: a document write whose notice was delivered leaves the clax's alarm unset`, { alarmBefore, alarmAfter });
   const read = await page("GET", "/_clax/api/docs/notes/n1");
   check(read.status === 200 && read.json?.doc?.data?.t === 1, `${mode}: and reads it back there`, read.text.slice(0, 200));
   const viewed = await page("POST", "/_clax/api/analytics", JSON.stringify({ file: "index.html", version: 1 }));
