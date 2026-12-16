@@ -82,8 +82,10 @@
 //!   server was built with, builds the server again over the same
 //!   database.
 //! - `POST /_internal/clax/erase`: deletes everything the object keeps
-//!   (`deleteAll`), for an artifact that was deleted; it answers 404 from
-//!   then on.
+//!   (`deleteAll`), for an artifact that was deleted, but that it was
+//!   erased, so it stays erased after an eviction. From then on it answers
+//!   an erase 200, a copy 410 (which the instance takes as sent: the
+//!   artifact is gone), and any other internal call 404.
 //!
 //! # Calls to the instance
 //!
@@ -169,6 +171,9 @@ pub(crate) const VISITOR_KEYS_KEY: &str = "visitor_keys";
 pub(crate) const OWN_TOKEN_KEY: &str = "own_token";
 /// The object's storage key of its artifact's ID.
 pub(crate) const ARTIFACT_KEY: &str = "artifact";
+/// The object's storage key that it was erased, the one thing an erase
+/// keeps.
+pub(crate) const ERASED_KEY: &str = "erased";
 /// Why an object has no server: it holds no copy.
 pub(crate) const NO_COPY: &str = "no copy";
 /// The site's health, which answers without a copy.
@@ -379,8 +384,14 @@ impl Host {
     pub(crate) async fn serve_clax(&self, mut req: Request) -> Result<Response> {
         let url = req.url()?;
         if url.host_str() == Some(CLAX_INTERNAL) {
-            if req.method() != worker::Method::Post || self.erased.get() {
+            if req.method() != worker::Method::Post {
                 return Response::error("Not found", 404);
+            }
+            if self.erased.get() {
+                return match erased_status(url.path()) {
+                    200 => Response::ok("erased"),
+                    status => Response::error("erased", status),
+                };
             }
             return match url.path() {
                 COPY_PATH => {
@@ -674,14 +685,37 @@ impl Host {
         }))
     }
 
-    /// Deletes everything the object keeps; it answers 404 from then on.
+    /// Deletes everything the object keeps but that it was erased
+    /// ([`ERASED_KEY`]), so it stays erased after an eviction: from then on
+    /// it answers internal calls as [`erased_status`] says.
     async fn erase(&self) -> Result<Response> {
         self.erased.set(true);
         // The server and its connection go before the storage does.
         let _ = self.inner.replace(Err("erased".into()));
         self.state.storage().delete_all().await?;
+        crate::instance::kv_put(&self.state, ERASED_KEY, "1")?;
         Response::ok("erased")
     }
+}
+
+/// What an erased object answers an internal call at `path`: an erase is
+/// done already (200); a copy is refused as gone (410), which the instance
+/// takes as sent ([`taken`]), so a copy that left before the erase is never
+/// sent again; anything else is 404.
+fn erased_status(path: &str) -> u16 {
+    match path {
+        ERASE_PATH => 200,
+        COPY_PATH => 410,
+        _ => 404,
+    }
+}
+
+/// Whether a clax's object that answered `status` to a call at `path` is
+/// done with it: any 2xx, and for a copy an erased object's 410
+/// ([`erased_status`]): its artifact was deleted, and nothing is left to
+/// send it.
+fn taken(path: &str, status: u16) -> bool {
+    (200..300).contains(&status) || (path == COPY_PATH && status == 410)
 }
 
 /// The Worker's claxen's own servers: each artifact's [`ClaxArtifactDo`],
@@ -709,7 +743,7 @@ impl WorkerSites {
             .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
         let req = Request::new_with_init(&format!("http://{CLAX_INTERNAL}{path}"), &init)?;
         let mut res = stub.fetch_with_request(req).await?;
-        if !(200..300).contains(&res.status_code()) {
+        if !taken(path, res.status_code()) {
             let text = res.text().await.unwrap_or_default();
             return Err(worker::Error::RustError(format!(
                 "the own server of {aid} answered {}: {text}",
@@ -1252,6 +1286,28 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
                 )
                 .into_response()
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::{COPY_PATH, ERASE_PATH, erased_status, taken};
+
+    #[test]
+    fn an_erased_object_takes_a_late_copy_as_done_and_an_erase_again() {
+        assert_eq!(erased_status(ERASE_PATH), 200);
+        assert_eq!(erased_status(COPY_PATH), 410);
+        assert_eq!(erased_status("/_internal/clax/other"), 404);
+        for path in [COPY_PATH, ERASE_PATH] {
+            let answer = erased_status(path);
+            assert!(taken(path, answer), "{path}: never sent again");
+        }
+        assert!(taken(COPY_PATH, 204));
+        assert!(!taken(ERASE_PATH, 410), "an erase is done by a 2xx alone");
+        for status in [404, 409, 500, 502] {
+            assert!(!taken(COPY_PATH, status), "{status}");
         }
     }
 }

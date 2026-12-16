@@ -167,6 +167,9 @@ async fn send_code(
     let (rows, sessions) = s
         .store
         .call(move |st| {
+            if st.clax_deleted(&id)? {
+                return Err(CoreError::NotFound);
+            }
             st.clax_admit(&id, &holder, browser.as_deref())?;
             let mut rows = vec![
                 st.export_clax(&id)?,
@@ -595,7 +598,8 @@ pub struct Pulled {
 /// Artifact `aid`'s own server asks for its copy: sends it, with its
 /// admitted holders' rows, as [`SiteSync`] sends any copy (one at a time
 /// per artifact, [`Sends`], so a pull read before a later change never
-/// arrives after it), unless the instance holds no row of it.
+/// arrives after it), unless the instance holds no row of it or it was
+/// deleted (then `found` is false).
 ///
 /// # Errors
 /// The store's and the site host's: nothing was sent.
@@ -623,6 +627,8 @@ async fn send_due(s: &crate::state::AppState, due: Due) -> Due {
             continue;
         };
         let forget = aid.clone();
+        // After every copy read before it, as copies are sent ([`Sends`]).
+        let _one = s.site_sends.hold(aid).await;
         let erased = match s.site_host.erase(&id).await {
             Ok(()) => s.store.call(move |st| st.clax_forget(&forget)).await,
             Err(e) => Err(e),
@@ -723,7 +729,9 @@ async fn resend(s: &crate::state::AppState, aid: &str, list: Vec<Admission>) -> 
 /// [`resend`], with the artifact's own rows only when `whole`: without
 /// them, the holders' rows alone are sent (their reading changed, the
 /// artifact did not). Whether the instance holds the artifact (and so
-/// sent something).
+/// sent something). A deleted artifact is sent nothing: its server is
+/// erased (again: an erase is idempotent) and its admissions forgotten,
+/// so nothing about it is left due.
 async fn send_rows(
     s: &crate::state::AppState,
     aid: &str,
@@ -740,6 +748,9 @@ async fn send_rows(
     let read = s
         .store
         .call(move |st| {
+            if st.clax_deleted(&lookup)? {
+                return Ok(None);
+            }
             let mut list = list;
             let mut rows = if whole {
                 vec![st.export_clax(&lookup)?]
@@ -771,11 +782,17 @@ async fn send_rows(
                 }
                 rows.push(held);
             }
-            Ok((rows, ended, sessions))
+            Ok(Some((rows, ended, sessions)))
         })
         .await;
     let (rows, ended, sessions) = match read {
-        Ok(r) => r,
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            s.site_host.erase(&id).await?;
+            let forget = aid.to_string();
+            s.store.call(move |st| st.clax_forget(&forget)).await?;
+            return Ok(false);
+        }
         Err(CoreError::NotFound) if admitted => {
             s.site_host.erase(&id).await?;
             let forget = aid.to_string();

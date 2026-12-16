@@ -426,6 +426,22 @@ impl Store {
         })
     }
 
+    /// Whether this store holds a row of artifact `aid` that was deleted
+    /// (a deleted artifact is never undeleted): one its own server is sent
+    /// no copy of.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_deleted(&self, aid: &ArtifactId) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1 AND deleted_at IS NOT NULL)",
+                params![aid.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// Artifact `aid`'s site sessions that have not expired
     /// ([`SESSION_TABLES`]), and each one's holder with the browser session
     /// it is bound to (its cookie's SHA-256), once each, read in one
@@ -610,6 +626,17 @@ mod tests {
                 assert_eq!(n, 1, "{} is replaced by one rule alone", t.name);
             }
         }
+    }
+
+    #[test]
+    fn a_deleted_artifact_is_held_and_deleted() {
+        let (_a, a, _, aid, _) = source();
+        let never = ArtifactId::parse("zzzzzzzzzzzz").unwrap();
+        assert!(!a.clax_deleted(&aid).unwrap());
+        assert!(!a.clax_deleted(&never).unwrap());
+        a.delete_artifact(DAEMON, &aid).unwrap();
+        assert!(a.clax_deleted(&aid).unwrap());
+        assert!(a.clax_holds(&aid).unwrap(), "its row is kept");
     }
 
     #[test]

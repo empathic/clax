@@ -2875,6 +2875,72 @@ async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
     assert!(site.ts.store.clax_admissions(None).unwrap().is_empty());
 }
 
+/// A deleted artifact is gone for sending: once its deletion erased its own
+/// server, a pull from that server, a change marked due and a pass over
+/// every artifact each send it no copy and leave nothing due, the pull
+/// answering that the instance holds no such artifact. Each erases its
+/// server again (an erase is idempotent) rather than send.
+#[tokio::test]
+async fn a_deleted_artifact_is_sent_no_copy_and_left_due_nowhere() {
+    use clax_http::site_host::{Pulled, SiteSync, pull};
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    let copies = || {
+        sites
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| c.artifact == aid)
+            .count()
+    };
+    assert_eq!(copies(), 1, "its copy at its creation");
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .delete(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    sync.flush(state).await;
+    assert_eq!(*sites.erased.lock().unwrap(), [aid.clone()]);
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    // (a) Its server asks for its copy.
+    assert_eq!(
+        pull(state, &id).await.unwrap(),
+        Pulled {
+            found: false,
+            complete: false
+        }
+    );
+    assert_eq!(copies(), 1, "a pull sends no copy");
+    // (b) A change to its site's rows marked due.
+    state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
+    sync.flush(state).await;
+    assert_eq!(copies(), 1, "a marked flush sends no copy");
+    assert!(!sync.behind(), "nothing is left due");
+    // (c) A pass over every artifact.
+    state.store.clax_sync_restart().unwrap();
+    let pass = SiteSync::new(state);
+    while pass.pass(state, 10).await {}
+    assert_eq!(copies(), 1, "a pass sends no copy");
+    assert!(!pass.behind());
+    assert!(
+        sites.erased.lock().unwrap().iter().all(|e| *e == aid),
+        "only it was erased"
+    );
+    assert!(site.ts.store.clax_admissions(None).unwrap().is_empty());
+}
+
 /// Every artifact is sent its copy at its creation, admitted or not: a
 /// site opened to the world answers a visitor no one admitted.
 #[tokio::test]

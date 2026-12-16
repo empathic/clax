@@ -409,7 +409,7 @@ pub(crate) struct Host {
     /// its storage at the first copy), `None` before one.
     pub(crate) artifact: RefCell<Option<String>>,
     /// In the artifact role, whether its storage was erased (its artifact was
-    /// deleted): every request is then 404.
+    /// deleted), as kept there (`crate::clax::ERASED_KEY`).
     pub(crate) erased: Cell<bool>,
     /// The requests this object took since it was made, the test route's
     /// own aside (`GET /_worker/requests`).
@@ -2273,6 +2273,12 @@ impl Host {
             Role::Instance => None,
             Role::Artifact => kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten(),
         };
+        // An erase keeps that it was one, and nothing else.
+        let erased = role == Role::Artifact
+            && kv_peek(&state, crate::clax::ERASED_KEY)
+                .ok()
+                .flatten()
+                .is_some();
         let inner = if role == Role::Artifact && artifact.is_none() {
             Err(crate::clax::NO_COPY.to_string())
         } else {
@@ -2292,7 +2298,7 @@ impl Host {
             last_catalog_try: Cell::new(f64::NEG_INFINITY),
             bodies: BodyBudget::default(),
             artifact: RefCell::new(artifact),
-            erased: Cell::new(false),
+            erased: Cell::new(erased),
             served: Cell::new(0),
             from_claxen: Cell::new([0; 6]),
             asked: Cell::new(0),
