@@ -1,9 +1,13 @@
-//! The tools of Antigravity's shim. An `agy` process starts one MCP server
-//! and shares it between its conversations and their subagents, naming the
-//! caller in each `tools/call`'s `_meta`; each root conversation gets a Clax
-//! session of its own, and a subagent acts in its root's.
+//! The tools of Antigravity's and opencode's shims. An `agy` process starts
+//! one MCP server and shares it between its conversations and their
+//! subagents, naming the caller in each `tools/call`'s `_meta`; each root
+//! conversation gets a Clax session of its own, and a subagent acts in its
+//! root's. opencode starts one per project directory and names the calling
+//! opencode session the same way; each opencode session, a subagent's
+//! included, gets a Clax session of its own.
 
 use crate::client::DaemonClient;
+use crate::shim::Harness;
 use crate::tools::ClaxTools;
 use clax_core::RegisterSession;
 use clax_core::antigravity::{META_CONVERSATION, META_ROOT};
@@ -24,14 +28,25 @@ pub struct Caller {
     pub subagent: bool,
 }
 
-/// `None` when neither key holds a non-empty string. `root` is META_ROOT,
-/// else META_CONVERSATION; `subagent` when both are present and differ.
-pub fn caller(meta: &RequestMetaObject) -> Option<Caller> {
+/// The `_meta` key under which opencode names the calling session.
+pub const META_OPENCODE_SESSION: &str = "ai.opencode/sessionID";
+
+/// `None` when no key the harness names holds a non-empty string. Under
+/// opencode `root` is [`META_OPENCODE_SESSION`], never a subagent. Under
+/// Antigravity `root` is META_ROOT, else META_CONVERSATION; `subagent` when
+/// both are present and differ.
+pub fn caller(harness: Harness, meta: &RequestMetaObject) -> Option<Caller> {
     let key = |k: &str| {
         meta.get(k)
             .and_then(serde_json::Value::as_str)
             .filter(|v| !v.is_empty())
     };
+    if harness == Harness::Opencode {
+        return key(META_OPENCODE_SESSION).map(|s| Caller {
+            root: s.to_string(),
+            subagent: false,
+        });
+    }
     let (root, conversation) = (key(META_ROOT), key(META_CONVERSATION));
     Some(Caller {
         root: root.or(conversation)?.to_string(),
@@ -39,13 +54,15 @@ pub fn caller(meta: &RequestMetaObject) -> Option<Caller> {
     })
 }
 
-/// The tools of one `agy` process: a Clax session per root conversation.
+/// The tools of one `agy` or opencode process: a Clax session per root
+/// conversation or opencode session.
 pub struct Conversations {
+    harness: Harness,
     template: ClaxTools,
     base: RegisterSession,
     connect: Arc<dyn Fn(RegisterSession) -> DaemonClient + Send + Sync>,
     heartbeat: Duration,
-    held: Mutex<Held>,
+    held: Arc<Mutex<Held>>,
 }
 
 #[derive(Default)]
@@ -62,27 +79,32 @@ struct Conversation {
 }
 
 impl Conversations {
-    /// The tools of each conversation are `template`'s, on a client
-    /// `connect` makes for `base` with the conversation's root ID as its
-    /// harness session ID, heartbeated every `heartbeat`.
+    /// The tools of each conversation of `harness` are `template`'s, on a
+    /// client `connect` makes for `base` with the conversation's root ID as
+    /// its harness session ID, heartbeated every `heartbeat`.
     pub fn new(
+        harness: Harness,
         template: ClaxTools,
         base: RegisterSession,
         connect: Arc<dyn Fn(RegisterSession) -> DaemonClient + Send + Sync>,
         heartbeat: Duration,
     ) -> Conversations {
         Conversations {
+            harness,
             template,
             base,
             connect,
             heartbeat,
-            held: Mutex::default(),
+            held: Arc::default(),
         }
     }
 
     /// The tools of `root`'s session (of the session with no harness
     /// session ID for `None`), made and heartbeated on first use; `None`
-    /// once [`Conversations::end_all`] has run.
+    /// once [`Conversations::end_all`] or [`Conversations::leave_all`] has
+    /// run. Under opencode, a session
+    /// that someone else ends (the plugin's `session-end` hook) is dropped
+    /// at its next heartbeat, so its next call makes it anew.
     pub fn tools_for(&self, root: Option<&str>) -> Option<ClaxTools> {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         if held.closed {
@@ -96,7 +118,21 @@ impl Conversations {
                     harness_session_id: root.map(str::to_string),
                     ..self.base.clone()
                 });
-                let beat = tokio::spawn(crate::shim::beat(client.clone(), self.heartbeat));
+                let beat = if self.harness == Harness::Opencode {
+                    let (client, every) = (client.clone(), self.heartbeat);
+                    let (held, root) = (Arc::downgrade(&self.held), root.map(str::to_string));
+                    tokio::spawn(async move {
+                        crate::shim::beat(client, every, true).await;
+                        if let Some(held) = held.upgrade() {
+                            held.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .by_root
+                                .remove(&root);
+                        }
+                    })
+                } else {
+                    tokio::spawn(crate::shim::beat(client.clone(), self.heartbeat, false))
+                };
                 Conversation {
                     tools: self.template.for_client(client),
                     beat,
@@ -111,20 +147,35 @@ impl Conversations {
     /// returns the root conversation IDs it held. No conversation is made
     /// after it starts.
     pub async fn end_all(&self, within: Duration) -> Vec<String> {
-        let held = {
-            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            held.closed = true;
-            std::mem::take(&mut held.by_root)
-        };
         let mut ending = tokio::task::JoinSet::new();
         let mut roots = Vec::new();
-        for (root, c) in held {
+        for (root, c) in self.close() {
             c.beat.abort();
             roots.extend(root);
             ending.spawn(async move { crate::shim::end(&c.tools, within).await });
         }
         ending.join_all().await;
         roots
+    }
+
+    /// Settles reports and stops heartbeating every session, each within
+    /// `within`, and leaves the sessions live: the next shim's first call
+    /// for one takes it up, and one never called again ends idle. No
+    /// conversation is made after it starts.
+    pub async fn leave_all(&self, within: Duration) {
+        let mut settling = tokio::task::JoinSet::new();
+        for (_, c) in self.close() {
+            c.beat.abort();
+            settling.spawn(async move { crate::shim::settle(&c.tools, within).await });
+        }
+        settling.join_all().await;
+    }
+
+    /// Takes every conversation; none is made from now on.
+    fn close(&self) -> BTreeMap<Option<String>, Conversation> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.closed = true;
+        std::mem::take(&mut held.by_root)
     }
 }
 
@@ -139,7 +190,8 @@ impl ServerHandler for Conversations {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let who = caller(&context.meta).or_else(|| request.meta.as_ref().and_then(caller));
+        let who = caller(self.harness, &context.meta)
+            .or_else(|| request.meta.as_ref().and_then(|m| caller(self.harness, m)));
         let Some(tools) = self.tools_for(who.as_ref().map(|c| c.root.as_str())) else {
             return Ok(crate::render::error(
                 "shutting_down",
@@ -196,7 +248,24 @@ mod tests {
     }
 
     fn of(v: Value) -> Option<(String, bool)> {
-        caller(&meta(v)).map(|c| (c.root, c.subagent))
+        caller(Harness::Antigravity, &meta(v)).map(|c| (c.root, c.subagent))
+    }
+
+    #[test]
+    fn an_opencode_call_names_its_session_and_nothing_else_counts() {
+        let opencode = |v: Value| caller(Harness::Opencode, &meta(v)).map(|c| (c.root, c.subagent));
+        assert_eq!(
+            opencode(json!({META_OPENCODE_SESSION: "ses_1", "progressToken": "t"})),
+            Some(("ses_1".into(), false))
+        );
+        assert_eq!(opencode(json!({META_OPENCODE_SESSION: ""})), None);
+        assert_eq!(opencode(json!({META_OPENCODE_SESSION: 7})), None);
+        assert_eq!(
+            opencode(json!({META_ROOT: "r1", META_CONVERSATION: "c1"})),
+            None,
+            "Antigravity's keys name no opencode caller"
+        );
+        assert_eq!(of(json!({META_OPENCODE_SESSION: "ses_1"})), None);
     }
 
     #[test]
@@ -237,6 +306,7 @@ mod tests {
         };
         let template = ClaxTools::new(client(), String::new(), None, Default::default());
         let conversations = Conversations::new(
+            Harness::Antigravity,
             template,
             RegisterSession::default(),
             connect,

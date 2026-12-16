@@ -2228,6 +2228,23 @@ impl DaemonClient {
     /// in is used from then on). When the session has ended or no longer exists
     /// (404), registers again and returns the new row. Never starts a daemon.
     pub async fn heartbeat(&self) -> Result<Session> {
+        let (stale, beat) = self.beat().await?;
+        match beat {
+            Some(session) => Ok(session),
+            None => self.reregister(stale, Mode::DiscoverOnly).await,
+        }
+    }
+
+    /// [`DaemonClient::heartbeat`], except that a managed client's session
+    /// that has ended is left ended: `Ok(None)`. One that no longer exists
+    /// (404) is still registered again.
+    pub async fn heartbeat_unless_ended(&self) -> Result<Option<Session>> {
+        Ok(self.beat().await?.1)
+    }
+
+    /// The heartbeat of [`DaemonClient::heartbeat`], with what its state was
+    /// before it; `None` for a managed client's session that has ended.
+    async fn beat(&self) -> Result<(Stale, Option<Session>)> {
         self.ensure(Mode::DiscoverOnly).await?;
         let stale = Stale::of(&self.state());
         let res = self
@@ -2239,12 +2256,13 @@ impl DaemonClient {
         let session = match res {
             Ok(res) => session_of(body_json(res).await?)?,
             Err(ClientError::Api { status: 404, .. }) if self.inner.managed.is_some() => {
-                return self.reregister(stale, Mode::DiscoverOnly).await;
+                let session = self.reregister(stale.clone(), Mode::DiscoverOnly).await?;
+                return Ok((stale, Some(session)));
             }
             Err(e) => return Err(e),
         };
         if session.ended_at.is_some() && self.inner.managed.is_some() {
-            return self.reregister(stale, Mode::DiscoverOnly).await;
+            return Ok((stale, None));
         }
         self.update(|st| {
             if st.session_id.as_deref() == Some(session.id.as_str()) {
@@ -2258,7 +2276,7 @@ impl DaemonClient {
                 .sessions
                 .touch(&self.credential_keys(&session), &session.id);
         }
-        Ok(session)
+        Ok((stale, Some(session)))
     }
 
     /// `PATCH /api/sessions/<id>` `{"ended": true}` for the registered session.

@@ -1,0 +1,93 @@
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("@npm_opencode//:defs.bzl", "npm_link_all_packages")
+load("//bazel/js:defs.bzl", "npm_script_test")
+
+# The plugin for opencode: one source file, with no packages at run time.
+# Its tests run under Node's own test runner (package.json's "test"); the
+# packages of pnpm-lock.yaml are for its type-check alone.
+
+npm_link_all_packages(name = "node_modules")
+
+exports_files([
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+])
+
+copy_to_bin(
+    name = "files",
+    srcs = glob(
+        [
+            "scripts/**",
+            "skills/**",
+            "test/**",
+        ],
+        exclude = ["**/.qual"],
+    ) + [
+        "README.md",
+        "package.json",
+        "server.ts",
+        "tsconfig.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The files clax embeds (crates/clax-embedded/src/plugins.rs), which
+# `clax init --agent opencode` installs.
+filegroup(
+    name = "embedded",
+    srcs = glob(
+        [
+            "scripts/**",
+            "skills/**",
+        ],
+        exclude = ["**/.qual"],
+    ) + [
+        "README.md",
+        "package.json",
+        "server.ts",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# clax-embedded's compile inputs include generated directories (the web
+# builds), so rules_rust places its sources in bazel-bin, and its
+# include_str!s of files outside the crate resolve there: these are those
+# files, copied beside it.
+copy_to_bin(
+    name = "embedded_bin",
+    srcs = [":embedded"],
+    visibility = ["//visibility:public"],
+)
+
+npm_script_test(
+    name = "typecheck",
+    data = [
+        ":files",
+        ":node_modules",
+        "//plugins/pi:fake_exe",
+    ],
+    script = "typecheck",
+)
+
+npm_script_test(
+    name = "test",
+    data = [
+        ":files",
+        "//plugins/pi:fake_exe",
+    ],
+    script = "test",
+)
+
+# The files the release script test copies (scripts/test-release.files).
+exports_files(
+    glob(
+        [
+            "README.md",
+            "package.json",
+            "scripts/**",
+            "skills/**",
+        ],
+        exclude = ["**/.qual"],
+    ),
+    visibility = ["//scripts:__pkg__"],
+)

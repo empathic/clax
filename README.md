@@ -74,7 +74,7 @@ clax init
 
 `install.sh` puts `clax` in `~/.local/bin` after checking it against the
 release's checksums. `clax init` registers the Clax plugin with Claude
-Code, Codex, Pi and Grok Build, whichever are installed, and sets up the
+Code, Codex, Pi, Grok Build and opencode, whichever are installed, and sets up the
 Chrome extension. Start a new session in each harness afterwards. Run the
 same two commands again to upgrade.
 
@@ -84,8 +84,9 @@ A few things differ by harness:
   `clax init` offers, once, to approve those for you.
 - **Grok Build** asks before every tool call. For headless runs, pass
   `--always-approve` or `--allow 'MCPTool(clax_grok__*)'`.
-- **Pi** and **Codex** start a new turn when you send them a comment, even
-  when the session is idle.
+- **Pi**, **Codex** and **opencode** start a new turn when you send them a
+  comment, even when the session is idle.
+- **opencode** gets its plugin only from `clax init`.
 
 You can also install each plugin from a clone of this repository, with no
 build needed. See [Install](docs/usage.md#install) in the usage guide.

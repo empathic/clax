@@ -306,7 +306,7 @@ fn from_extension(method: &Method, h: &HeaderMap, origin: &str) -> bool {
         Some(v) => v.to_str().ok() == Some(origin),
         None => {
             method == Method::GET
-                && h.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("none")
+                && crate::caller::Initiator::of(h) == crate::caller::Initiator::Direct
                 && authorizations(h).any(|v| has_scheme(v, SCHEME))
         }
     }

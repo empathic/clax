@@ -1,6 +1,7 @@
-//! `clax init` / `clax uninit` against fake `claude`, `codex`, `grok`, `agy`
-//! and `pi` commands and scratch harness configuration directories. The real
-//! harnesses and their real configuration are never touched.
+//! `clax init` / `clax uninit` against fake `claude`, `codex`, `grok`, `agy`,
+//! `opencode` and `pi` commands and scratch harness configuration
+//! directories. The real harnesses and their real configuration are never
+//! touched.
 
 use assert_cmd::Command;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,7 @@ impl Env {
             .env_remove("ANTIGRAVITY_AGENT")
             .env_remove("ANTIGRAVITY_CONVERSATION_ID")
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("OPENCODE_CONFIG_DIR")
             .env(
                 "CLAX_NATIVE_HOST_DIRS",
                 format!("chrome={}", self.p("browsers/chrome").display()),
@@ -159,6 +161,10 @@ fn init_writes_the_embedded_plugins_as_a_marketplace() {
                 "BUILD.bazel"
             ]
         )
+    );
+    assert_eq!(
+        tree(&root.join("plugins/opencode"), &[]),
+        tree(&repo.join("plugins/opencode"), &["test", "BUILD.bazel"])
     );
     for m in [
         ".claude-plugin/marketplace.json",
@@ -821,6 +827,35 @@ fn a_machine_with_only_agy_registers_clax_antigravity() {
         rec["harnesses"]["antigravity"],
         serde_json::json!({"plugin": "clax-antigravity", "source": dir})
     );
+}
+
+#[test]
+fn a_machine_with_only_opencode_gets_the_plugin_in_its_config_directory() {
+    let e = Env::new(&["opencode"]);
+    let (ok, v) = e.json(&["init"]);
+    assert!(ok, "{v}");
+    for other in ["claude", "codex", "grok", "antigravity", "pi"] {
+        assert_eq!(status(&v, other), "skipped", "{v}");
+    }
+    assert_eq!(status(&v, "opencode"), "registered", "{v}");
+    assert!(
+        e.calls().is_empty(),
+        "opencode's CLI is not run: {:?}",
+        e.calls()
+    );
+    let dir = e.p(".config/opencode/plugins/clax");
+    assert_eq!(
+        tree(&dir, &[]),
+        tree(&e.root().join("plugins/opencode"), &[]),
+        "the marketplace's copy"
+    );
+    assert!(dir.join("server.ts").is_file());
+    assert!(dir.join("skills/clax/SKILL.md").is_file());
+
+    let (ok, v) = e.json(&["uninit", "--agent", "opencode"]);
+    assert!(ok, "{v}");
+    assert_eq!(status(&v, "opencode"), "removed", "{v}");
+    assert!(!dir.exists());
 }
 
 #[test]

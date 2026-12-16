@@ -10,9 +10,11 @@
 //!   browser holds in a cookie of the site host, so a code minted for one
 //!   browser signs no other in (login CSRF).
 //! - **A site session** names its [`Holder`] for one artifact. It lasts
-//!   [`SITE_SESSION_TTL_SECS`] from its last use, each use renewing it
-//!   ([`Store::site_session`]; a socket open on it, as it is used:
-//!   [`Store::site_session_renew`]), and ends with the browser session it was
+//!   [`SITE_SESSION_TTL_SECS`] from its last renewal, and a use renews it
+//!   unless it was renewed within [`SITE_SESSION_RENEW_SECS`]: most uses
+//!   write nothing, and a session unused for the difference of the two
+//!   may have ended ([`Store::site_session`]; a socket open on it, as it
+//!   is used: [`Store::site_session_renew`]). It ends with the browser session it was
 //!   made from (`browser_sessions`), when it was made from one. Whether the
 //!   holder may still read the artifact is not the store's to say: the
 //!   caller checks it on every request.
@@ -29,8 +31,10 @@ use rusqlite::{OptionalExtension, params};
 pub const SITE_CODE_TTL_SECS: i64 = 60;
 /// How long a site session lasts unused.
 pub const SITE_SESSION_TTL_SECS: i64 = 3600;
-/// How often a socket in use on a site session renews it at most
-/// ([`Store::site_session_renew`]): well inside [`SITE_SESSION_TTL_SECS`].
+/// How often a use of a site session renews it at most: a request's
+/// ([`Store::site_session_of_hash`]) and a socket's
+/// ([`Store::site_session_renew`], throttled by its host). Well inside
+/// [`SITE_SESSION_TTL_SECS`].
 pub const SITE_SESSION_RENEW_SECS: i64 = 300;
 
 /// The `remote_id` of a `push_approvals` row that approves opening its
@@ -268,7 +272,8 @@ impl Store {
     }
 
     /// The holder of site session `id` on artifact `aid`'s host, renewing
-    /// it for [`SITE_SESSION_TTL_SECS`] from now; `None` when it is unknown,
+    /// it for [`SITE_SESSION_TTL_SECS`] from now unless it was renewed
+    /// within [`SITE_SESSION_RENEW_SECS`]; `None` when it is unknown,
     /// expired, another artifact's, or its browser session has ended.
     ///
     /// # Errors
@@ -286,31 +291,40 @@ impl Store {
     /// The database's.
     pub fn site_session_of_hash(&self, hash: &str, aid: &ArtifactId) -> Result<Option<Holder>> {
         let now = self.now();
-        let row: Option<(String, Option<String>, Option<String>)> = self.with_read(|c| {
-            Ok(c.query_row(
-                "SELECT holder_kind, holder, browser_session FROM site_sessions
-                 WHERE id_hash = ?1 AND artifact_id = ?2 AND expires_at > ?3",
-                params![hash, aid.as_str(), now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?)
-        })?;
-        let Some((kind, who, browser)) = row else {
+        let row: Option<(String, Option<String>, Option<String>, String)> =
+            self.with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT holder_kind, holder, browser_session, expires_at FROM site_sessions
+                     WHERE id_hash = ?1 AND artifact_id = ?2 AND expires_at > ?3",
+                    params![hash, aid.as_str(), now],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?)
+            })?;
+        let Some((kind, who, browser, expires_at)) = row else {
             return Ok(None);
         };
         if !bound_session_live(self, browser.as_deref())? {
             return Ok(None);
         }
-        let expires = clax_core::time::stamp(
-            self.now_utc() + chrono::Duration::seconds(SITE_SESSION_TTL_SECS),
+        // Renewed within SITE_SESSION_RENEW_SECS: its expiry is later than
+        // a renewal that long ago would have set, and nothing is written.
+        let fresh = clax_core::time::stamp(
+            self.now_utc()
+                + chrono::Duration::seconds(SITE_SESSION_TTL_SECS - SITE_SESSION_RENEW_SECS),
         );
-        self.with_tx(|tx| {
-            tx.execute(
-                "UPDATE site_sessions SET expires_at = ?2 WHERE id_hash = ?1",
-                params![hash, expires],
-            )?;
-            Ok(())
-        })?;
+        if expires_at <= fresh {
+            let expires = clax_core::time::stamp(
+                self.now_utc() + chrono::Duration::seconds(SITE_SESSION_TTL_SECS),
+            );
+            self.with_tx(|tx| {
+                tx.execute(
+                    "UPDATE site_sessions SET expires_at = ?2 WHERE id_hash = ?1",
+                    params![hash, expires],
+                )?;
+                Ok(())
+            })?;
+        }
         Ok(Holder::from_parts(&kind, who))
     }
 
@@ -591,6 +605,35 @@ mod tests {
         assert!(st.site_session(&id, &a).unwrap().is_some(), "renewed");
         clock.advance(SITE_SESSION_TTL_SECS);
         assert!(st.site_session(&id, &a).unwrap().is_none(), "unused");
+    }
+
+    #[test]
+    fn a_use_soon_after_a_renewal_writes_no_other() {
+        let clock = Arc::new(ManualClock::at("2026-10-22T10:00:00Z"));
+        let (_d, st) = store_with_clock(clock.clone());
+        let a = artifact(&st);
+        let code = st
+            .site_code_mint(&a, &Holder::Guest("g1".into()), None, false, "st")
+            .unwrap();
+        let (id, _, _) = st.site_code_redeem(&code, &a, Some("st")).unwrap().unwrap();
+        // A use inside the renewal interval leaves the expiry where the
+        // redemption set it.
+        clock.advance(SITE_SESSION_RENEW_SECS - 1);
+        assert!(st.site_session(&id, &a).unwrap().is_some());
+        clock.advance(SITE_SESSION_TTL_SECS - SITE_SESSION_RENEW_SECS + 1);
+        assert!(
+            st.site_session(&id, &a).unwrap().is_none(),
+            "the early use renewed nothing"
+        );
+        // A use past the interval renews for the whole lifetime.
+        let code = st
+            .site_code_mint(&a, &Holder::Guest("g1".into()), None, false, "st")
+            .unwrap();
+        let (id, _, _) = st.site_code_redeem(&code, &a, Some("st")).unwrap().unwrap();
+        clock.advance(SITE_SESSION_RENEW_SECS);
+        assert!(st.site_session(&id, &a).unwrap().is_some());
+        clock.advance(SITE_SESSION_TTL_SECS - 1);
+        assert!(st.site_session(&id, &a).unwrap().is_some(), "renewed");
     }
 
     #[test]

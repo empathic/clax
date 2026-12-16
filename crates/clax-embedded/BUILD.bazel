@@ -6,6 +6,7 @@ load("//bazel:cargo.bzl", "cargo_package")
 EMBEDDED = [
     "//:marketplaces",
     "//plugins:embedded",
+    "//plugins/opencode:embedded",
     "//plugins/pi:embedded",
     "//web:dist",
     "//web:dist_extension",
@@ -31,6 +32,7 @@ cargo_package(
     compile_data = [
         "//:marketplaces_bin",
         "//plugins:embedded_bin",
+        "//plugins/opencode:embedded_bin",
         "//plugins/pi:embedded_bin",
         "//scripts:ensure_clax_bin",
         "//web:dist",

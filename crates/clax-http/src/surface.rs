@@ -213,12 +213,12 @@ pub fn where_to_ask_reply(
     }}))
 }
 
-/// The harnesses no hook reports a prompt for (Codex, Grok Build, and
+/// The harnesses no hook reports a prompt for (Codex, Grok Build,
 /// Antigravity, whose turn-start hook also runs for a turn a background
-/// result starts): each Stop with no Clax delivery since the last stands
-/// for one, and so does the first poll from within a turn after such a
-/// Stop.
-pub const INFERRED: [&str; 3] = ["codex", "grok", "antigravity"];
+/// result starts, and opencode): each Stop with no Clax delivery since the
+/// last stands for one, and so does the first poll from within a turn
+/// after such a Stop.
+pub const INFERRED: [&str; 4] = ["codex", "grok", "antigravity", "opencode"];
 
 /// Records what a feedback poll of live session `sid` at `tier` says of
 /// its person: `prompt`, they typed to it (Claude Code's prompt hook),

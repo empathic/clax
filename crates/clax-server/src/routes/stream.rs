@@ -141,22 +141,11 @@ pub async fn open_stream(
 /// `Origin` on every WebSocket handshake and apply no CORS to it, so a
 /// page of any other origin (an artifact's `<id>.localhost`, or another
 /// site the viewer's cookie is sent from) could otherwise read the viewer's
-/// stream. Admitted: no `Origin` (a script, curl) unless `Sec-Fetch-Site`
-/// names another origin, or an `Origin` of `http://` or `https://` and the
-/// request's own `Host`, when that host is not an artifact's.
+/// stream. Admitted: the shell's own origin alone
+/// ([`clax_http::caller::from_shells_origin`]).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn socket_origin_allowed(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN) else {
-        return !clax_http::viewer::fetched_from_elsewhere(headers);
-    };
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
-    match (origin.to_str().ok(), host) {
-        (Some(o), Some(h)) if !h.is_empty() && clax_http::host::artifact_host(h).is_none() => o
-            .strip_prefix("http://")
-            .or_else(|| o.strip_prefix("https://"))
-            .is_some_and(|rest| rest.eq_ignore_ascii_case(h)),
-        _ => false,
-    }
+    clax_http::caller::from_shells_origin(headers)
 }
 
 /// A stream opened for a socket: the response of `GET /api/stream` on

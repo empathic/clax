@@ -27,28 +27,30 @@ describe("RemoteRequestCard", () => {
     expect([...card.querySelectorAll(".acts button")].map(b => b.textContent!.trim())).toEqual(["Connect", "Not now", "Never for this instance"]);
   });
 
-  it("Connect starts the sign-in and opens the instance's approval page in a new tab", async () => {
-    const calls = stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234" }) });
-    const tab = { opener: {}, location: { href: "" }, close: vi.fn() };
-    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
-    const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
+  it("Connect starts the sign-in and goes to the instance's approval page in this tab, opening none", async () => {
+    const calls = stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", user_code: "ABCD-1234", return_to_kept: true }) });
+    const open = vi.spyOn(window, "open");
+    const go = vi.fn();
+    const m = mount(RemoteRequestCard, { item: item("remote_request"), now, go });
     click(button(m.root, "Connect")!);
     await settle();
-    expect(open).toHaveBeenCalledWith("", "_blank");
     expect(calls).toEqual([{ url: `/api/remotes/requests/${ID}/answer`, method: "POST", body: { answer: "connect" } }]);
-    expect(tab.location.href).toBe("https://clax.example/device?code=ABCD-1234");
-    expect(tab.opener).toBeNull();
-    expect(m.root.querySelector(".outcome")!.textContent).toContain("Approve on Acme Clax in the new tab");
+    expect(go).toHaveBeenCalledExactlyOnceWith("https://clax.example/device?code=ABCD-1234");
+    expect(open).not.toHaveBeenCalled();
+    expect(m.root.querySelector(".outcome")!.textContent).toContain("Approve on Acme Clax;");
     expect(m.root.querySelector(".acts")).toBeNull();
   });
 
-  it("links the approval page when the browser kept the tab from opening", async () => {
-    stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234" }) });
-    vi.spyOn(window, "open").mockReturnValue(null);
-    const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
+  it("links the approval page of an instance that sends no one back, and stays here", async () => {
+    stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: false }) });
+    const open = vi.spyOn(window, "open");
+    const go = vi.fn();
+    const m = mount(RemoteRequestCard, { item: item("remote_request"), now, go });
     click(button(m.root, "Connect")!);
     await settle();
     expect(m.root.querySelector<HTMLAnchorElement>(".rcard a[target=_blank]")!.href).toBe("https://clax.example/device?code=ABCD-1234");
+    expect(go).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("Not now and Never answer, and say how it went", async () => {
@@ -75,7 +77,7 @@ describe("RemoteRequestCard", () => {
     expect(button(m.root, "Connect")).not.toBeNull();
   });
 
-  it("a held answer says where to confirm, and answering again presents the confirmation", async () => {
+  it("a held answer says where to confirm, moves the person nowhere, and answering again presents the confirmation", async () => {
     const URL = "http://localhost:7480/inbox?confirm=cf_01";
     for (const [label, answer, done] of [["Connect", "connect", { request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234" }], ["Not now", "not_now", { request: { status: "dismissed" } }], ["Never for this instance", "never", { request: { status: "muted" } }]] as const) {
       const sent: { body: unknown; confirm: string | null }[] = [];
@@ -87,21 +89,24 @@ describe("RemoteRequestCard", () => {
           ? new Response(JSON.stringify(done))
           : new Response(JSON.stringify({ status: "confirmation_pending", confirmation_id: "cf_01", confirm_url: URL }), { status: 202 });
       }));
-      const tab = { opener: {}, location: { href: "" }, close: vi.fn() };
-      vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
-      const m = mount(RemoteRequestCard, { item: item("remote_request"), now });
+      const open = vi.spyOn(window, "open");
+      const go = vi.fn();
+      const m = mount(RemoteRequestCard, { item: item("remote_request"), now, go });
       click(button(m.root, label)!);
       // A held answer first asks whether a passkey confirms it here.
       await vi.waitFor(() => { flush(); expect(m.root.querySelector(".held")?.textContent).toContain(`Confirm in your browser: ${URL}`); });
       expect(m.root.querySelector('[role="alert"]')).toBeNull();
       expect(m.root.querySelector(".rcard")!.getAttribute("data-status")).toBe("open");
-      if (answer === "connect") expect(tab.close).toHaveBeenCalled();
+      // The person is still here, where the answer is made again.
+      expect(go).not.toHaveBeenCalled();
       click(button(m.root, label)!);
       await settle();
       expect(sent).toEqual([{ body: { answer }, confirm: null }, { body: { answer }, confirm: "cf_01" }]);
       expect(m.root.querySelector(".acts")).toBeNull();
       expect(m.root.querySelector(".held")).toBeNull();
-      if (answer === "connect") expect(tab.location.href).toBe("https://clax.example/device?code=ABCD-1234");
+      if (answer === "connect") expect(m.root.querySelector<HTMLAnchorElement>(".rcard a[target=_blank]")!.href).toBe("https://clax.example/device?code=ABCD-1234");
+      expect(go).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
       document.body.replaceChildren();
       vi.restoreAllMocks();
     }
@@ -128,6 +133,17 @@ describe("RemoteRequestCard", () => {
     await settle();
     expect(sent).toEqual([null, "cf_01", null]);
     expect(m.root.querySelector(".held")!.textContent).toContain(`Confirm in your browser: ${URL}`);
+  });
+
+  it("a request whose sign-in is waiting says so, and Connect continues it", async () => {
+    const base = item("remote_request").remote_request!;
+    stubFetch({ [`POST /api/remotes/requests/${ID}/answer`]: () => ({ request: { status: "open" }, verification_url: "https://clax.example/device?code=ABCD-1234", return_to_kept: false }) });
+    const m = mount(RemoteRequestCard, { item: item("remote_request", { remote_request: { ...base, remote_id: "r_1" } }), now, go: vi.fn() });
+    expect(m.root.querySelector(".pending")!.textContent).toContain("Waiting for you to approve on Acme Clax.");
+    expect(button(m.root, "Connect")).toBeNull();
+    click(button(m.root, "Continue on Acme Clax")!);
+    await settle();
+    expect(m.root.querySelector<HTMLAnchorElement>(".rcard a[target=_blank]")!.href).toBe("https://clax.example/device?code=ABCD-1234");
   });
 
   it("an answered or expired request says so, without the answers", () => {

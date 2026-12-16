@@ -23,10 +23,15 @@ const PLUGIN_DIRS: &[&str] = &[
     "pi/src",
     "pi/skills",
     "pi/scripts",
+    "opencode/skills",
+    "opencode/scripts",
 ];
 const FILES: &[&str] = &[
     "plugins/pi/package.json",
     "plugins/pi/README.md",
+    "plugins/opencode/server.ts",
+    "plugins/opencode/package.json",
+    "plugins/opencode/README.md",
     ".claude-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
     ".grok-plugin/marketplace.json",
