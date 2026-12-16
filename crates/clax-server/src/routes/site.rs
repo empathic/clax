@@ -32,8 +32,9 @@
 //! pages (`clax_http::live_access::sees_live_pages`), as a missing one does.
 //!
 //! On a clax's own server, which serves the site from a copy of its rows
-//! (`clax_http::site_host`), an asset uploaded or deleted and a draft's
-//! file are the instance's to answer: once the access check let the
+//! (`clax_http::site_host`), an asset uploaded or deleted, a draft's file
+//! and the page runtime's read of its artifact are the instance's to
+//! answer: once the access check let the
 //! caller in, they are handed to the instance with that caller
 //! (`clax_http::clax_link`), which serves them as this module does
 //! ([`serve_handed`]).

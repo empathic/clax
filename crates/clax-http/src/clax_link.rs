@@ -22,8 +22,11 @@
 //!   ([`crate::analytics::take_views`]).
 //! - **Site requests it cannot answer** ([`InstanceLink`]): an asset
 //!   uploaded or deleted by a page, whose quota and record are the
-//!   instance's, and an agent's draft revision, which only the instance
-//!   holds in memory ([`handed`]). The clax's server decides who calls
+//!   instance's, an agent's draft revision, which only the instance
+//!   holds in memory, and the page runtime's read of its artifact
+//!   (`/_clax/api/artifact`), whose answer reads rows a copy does not carry
+//!   (its threads' participants and attention, its versions' agents, a
+//!   fork's source and count, a maker's card, a join's fields) ([`handed`]). The clax's server decides who calls
 //!   (its site's access check) and hands the request over with that
 //!   caller ([`WireSiteCaller`]); the instance serves it as its own site
 //!   host would for that caller (`HandedCaller`, checked again there).
@@ -206,15 +209,17 @@ impl WireSiteCaller {
 
 /// Whether a site request of `method` for `path` is one a clax's server
 /// hands the instance (see the module docs): `POST /_clax/api/assets`,
-/// `DELETE /_clax/api/assets/<asset ID>`, and `GET` or `HEAD` of a draft's
-/// file, `/_clax/draft/<agent>/<token>/…` (its root without the slash is
-/// a redirect the clax answers).
+/// `DELETE /_clax/api/assets/<asset ID>`, `GET` or `HEAD` of
+/// `/_clax/api/artifact`, and `GET` or `HEAD` of a draft's file,
+/// `/_clax/draft/<agent>/<token>/…` (its root without the slash is a
+/// redirect the clax answers).
 pub fn handed(method: &str, path: &str) -> bool {
     match method {
         "POST" => path == "/_clax/api/assets",
         "DELETE" => path
             .strip_prefix("/_clax/api/assets/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/')),
+        "GET" | "HEAD" if path == "/_clax/api/artifact" => true,
         "GET" | "HEAD" => path.strip_prefix("/_clax/draft/").is_some_and(|rest| {
             let mut segs = rest.splitn(3, '/');
             matches!(
@@ -276,8 +281,10 @@ mod tests {
     use clax_core::db::Level;
 
     #[test]
-    fn only_asset_writes_and_draft_files_are_handed() {
+    fn only_asset_writes_draft_files_and_the_artifact_are_handed() {
         for (m, p) in [
+            ("GET", "/_clax/api/artifact"),
+            ("HEAD", "/_clax/api/artifact"),
             ("POST", "/_clax/api/assets"),
             ("DELETE", "/_clax/api/assets/01J0000000000000000000000A"),
             ("GET", "/_clax/draft/a_x/tok/"),
@@ -293,6 +300,9 @@ mod tests {
             ("DELETE", "/_clax/api/assets/a/b"),
             ("PUT", "/_clax/api/docs/notes/1"),
             ("POST", "/_clax/api/analytics"),
+            ("GET", "/_clax/api/whoami"),
+            ("GET", "/_clax/api/artifact/x"),
+            ("POST", "/_clax/api/artifact"),
             ("GET", "/_clax/draft/a_x/tok"),
             ("GET", "/_clax/draft//tok/"),
             ("POST", "/_clax/draft/a_x/tok/"),

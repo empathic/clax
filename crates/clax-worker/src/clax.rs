@@ -102,7 +102,8 @@
 //!   (`clax_http::analytics::view_batches`); the instance takes each in
 //!   once (`{taken}`).
 //! - `<method> /_internal/clax/site/<site path>`: a site request it cannot
-//!   answer from its copy, an asset uploaded or deleted or a draft's file
+//!   answer from its copy, an asset uploaded or deleted, a draft's file or
+//!   the page runtime's read of its artifact
 //!   (`clax_http::clax_link::handed`), with the request's headers and body
 //!   and three of its own (`x-clax-handed-artifact`, `x-clax-handed-host`,
 //!   `x-clax-handed-caller`: the caller its site's access check found);

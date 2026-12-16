@@ -27,7 +27,8 @@
 //!   `CF-IPCountry` set from `request.cf.country`, replacing the client's
 //!   ([`with_country`]). No site request reaches the instance's object but
 //!   the few its artifact's object hands it (an asset uploaded or deleted,
-//!   a draft's file, and its copy when it holds none:
+//!   a draft's file, the page runtime's read of its artifact, and its copy
+//!   when it holds none:
 //!   `clax::ClaxArtifactDo`'s Calls to the instance). Each request the
 //!   Worker sends a clax's object says whether every artifact has its copy
 //!   (`SyncComplete`);
