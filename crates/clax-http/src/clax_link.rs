@@ -90,8 +90,11 @@ pub trait OutboxLink {
     async fn docs(&self, changes: &[DocChange]) -> std::result::Result<(), String>;
 
     /// Hands the instance `batches` ([`crate::analytics::take_views`]);
-    /// `Ok` once it took them.
-    async fn views(&self, batches: &[crate::analytics::ViewBatch]) -> std::result::Result<(), String>;
+    /// its answer once it took them.
+    async fn views(
+        &self,
+        batches: &[crate::analytics::ViewBatch],
+    ) -> std::result::Result<ViewsTaken, String>;
 }
 
 /// Where an [`Outbox`] keeps what waits, so it outlives the process.
@@ -110,6 +113,16 @@ pub trait OutboxKeep {
     async fn views_done(&self, names: &[String]);
 }
 
+/// The instance's answer to a clax's view batches
+/// ([`crate::analytics::take_views`]): how many it took in now, and the
+/// names of those it refused as malformed, which are never sent again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewsTaken {
+    pub taken: usize,
+    #[serde(default)]
+    pub refused: Vec<String>,
+}
+
 /// What a clax's server has for the instance and sends it ([`Outbox::tell`]):
 /// its document changes, kept in order, and its view batches, kept by an
 /// [`OutboxKeep`]. One send runs at a time: a caller that comes while one
@@ -118,7 +131,8 @@ pub trait OutboxKeep {
 /// to another's answer. What a send delivered is forgotten by position
 /// (each change's place in the order it was added) and by batch name,
 /// never by what a caller read before it awaited. Failed sends are tried
-/// again from the host's alarm.
+/// again from the host's alarm, later after each failure in a row
+/// ([`Outbox::retry_in`]).
 #[derive(Default)]
 pub struct Outbox {
     inner: Mutex<OutboxInner>,
@@ -135,7 +149,22 @@ struct OutboxInner {
     /// Whether view batches may wait: set as they are added, cleared once
     /// a send found none left.
     views: bool,
+    /// Failed sends in a row.
+    failures: u32,
 }
+
+/// The most view batches one call hands the instance; more wait for the
+/// next call.
+pub const VIEW_BATCHES_PER_CALL: usize = 16;
+/// The most document changes kept for the instance; past it the oldest are
+/// dropped, logged: whoever was not told of them reads the documents
+/// again at its next reconnect or reload.
+pub const DOCS_KEPT: usize = 10_000;
+/// The wait after the first failed send in a row; each further failure
+/// doubles it, up to [`RETRY_MAX`].
+pub const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(5);
+/// The longest wait between failed sends.
+pub const RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(600);
 
 impl OutboxInner {
     fn docs(&mut self, keep: &impl OutboxKeep) -> &mut Vec<(u64, DocChange)> {
@@ -172,10 +201,11 @@ impl Outbox {
         let mut g = self.lock();
         g.docs = None;
         g.views = false;
+        g.failures = 0;
     }
 
     /// Adds `changes` after the document changes that wait, and keeps
-    /// them.
+    /// them; past [`DOCS_KEPT`] the oldest are dropped, logged.
     pub fn add_docs(&self, keep: &impl OutboxKeep, changes: Vec<DocChange>) {
         if changes.is_empty() {
             return;
@@ -186,6 +216,14 @@ impl Outbox {
         for c in changes {
             docs.push((next, c));
             next += 1;
+        }
+        let over = docs.len().saturating_sub(DOCS_KEPT);
+        if over > 0 {
+            docs.drain(..over);
+            tracing::warn!(
+                dropped = over,
+                "a clax's document changes waited past the cap: the oldest are not told to the instance; its views read the documents again at their next reconnect or reload"
+            );
         }
         g.next = next;
         g.keep(keep);
@@ -210,10 +248,23 @@ impl Outbox {
         g.views || g.docs.as_ref().is_some_and(|d| !d.is_empty())
     }
 
+    /// How long the host waits before it tries again while something
+    /// waits: `None` after a send that did not fail; after `n` failures in
+    /// a row, [`RETRY_FIRST`] doubled `n - 1` times, at most [`RETRY_MAX`].
+    pub fn retry_in(&self) -> Option<std::time::Duration> {
+        let n = self.lock().failures;
+        if n == 0 {
+            return None;
+        }
+        let doubled = RETRY_FIRST.saturating_mul(1u32 << (n - 1).min(16));
+        Some(doubled.min(RETRY_MAX))
+    }
+
     /// Adds `heard` and sends what waits: the document changes, and, with
-    /// `with_views`, the view batches. What the instance took is
-    /// forgotten, here and in the keep; what failed stays for the next
-    /// send.
+    /// `with_views`, at most [`VIEW_BATCHES_PER_CALL`] view batches, the
+    /// oldest. What the instance took is forgotten, here and in the keep;
+    /// a batch it refused is dropped, logged; what failed stays for the
+    /// next send.
     pub async fn tell(
         &self,
         link: &impl OutboxLink,
@@ -223,8 +274,11 @@ impl Outbox {
     ) {
         self.add_docs(keep, heard);
         let _turn = self.turn.lock().await;
+        let mut tried = false;
+        let mut failed = false;
         let sent: Vec<(u64, DocChange)> = self.lock().docs(keep).clone();
         if let Some((last, _)) = sent.last() {
+            tried = true;
             let changes: Vec<DocChange> = sent.iter().map(|(_, d)| d.clone()).collect();
             match link.docs(&changes).await {
                 Ok(()) => {
@@ -234,25 +288,41 @@ impl Outbox {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "the instance was not told of a clax's document changes");
+                    failed = true;
                 }
             }
         }
         if with_views {
-            let batches = keep.views_out(usize::MAX).await;
+            let batches = keep.views_out(VIEW_BATCHES_PER_CALL).await;
             if batches.is_empty() {
                 self.lock().views = false;
             } else {
+                tried = true;
                 match link.views(&batches).await {
-                    Ok(()) => {
+                    Ok(answer) => {
+                        for name in &answer.refused {
+                            tracing::warn!(
+                                batch = name.as_str(),
+                                "the instance refused a clax's view batch as malformed: it is dropped"
+                            );
+                        }
                         let names: Vec<String> = batches.iter().map(|b| b.name.clone()).collect();
                         keep.views_done(&names).await;
-                        self.lock().views = false;
+                        // A full call may have left more.
+                        self.lock().views = batches.len() >= VIEW_BATCHES_PER_CALL;
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "a clax's view batches were not handed over");
+                        failed = true;
                     }
                 }
             }
+        }
+        let mut g = self.lock();
+        if failed {
+            g.failures = g.failures.saturating_add(1);
+        } else if tried {
+            g.failures = 0;
         }
     }
 }
@@ -592,10 +662,17 @@ mod tests {
         async fn views(
             &self,
             batches: &[crate::analytics::ViewBatch],
-        ) -> std::result::Result<(), String> {
+        ) -> std::result::Result<ViewsTaken, String> {
             let names = batches.iter().map(|b| b.name.clone()).collect();
             match self.answer_of(Call::Views(names)).await {
-                true => Ok(()),
+                true => Ok(ViewsTaken {
+                    taken: batches.len(),
+                    refused: batches
+                        .iter()
+                        .filter(|b| b.name.starts_with("bad"))
+                        .map(|b| b.name.clone())
+                        .collect(),
+                }),
                 false => Err("refused".into()),
             }
         }
@@ -731,5 +808,79 @@ mod tests {
         tokio::join!(send, link.answer(2, true));
         assert_eq!(link.calls()[1], docs(&["a", "b"]));
         agree(&woken, &kept, &[]);
+    }
+
+    /// At most [`VIEW_BATCHES_PER_CALL`] batches a call, the oldest first;
+    /// one the instance refused is dropped and holds back none of the
+    /// others; while more wait, the outbox says so.
+    #[tokio::test]
+    async fn view_batches_go_a_bounded_call_at_a_time_and_a_refused_one_is_dropped() {
+        let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
+        let mut all: Vec<crate::analytics::ViewBatch> = vec![batch("bad-1")];
+        all.extend((0..VIEW_BATCHES_PER_CALL + 2).map(|i| batch(&format!("v{i:02}"))));
+        outbox.add_views(&kept, all).await;
+        tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(1, true));
+        let Call::Views(first) = &link.calls()[0] else {
+            panic!("views");
+        };
+        assert_eq!(first.len(), VIEW_BATCHES_PER_CALL);
+        assert_eq!(first[0], "bad-1", "the oldest first");
+        assert!(outbox.waiting(), "more wait");
+        let left: Vec<String> = kept.views.lock().unwrap().iter().map(|b| b.name.clone()).collect();
+        assert_eq!(left, ["v15", "v16", "v17"], "the refused one is dropped with the taken");
+        tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(2, true));
+        assert_eq!(link.calls()[1], views(&["v15", "v16", "v17"]));
+        assert!(kept.views.lock().unwrap().is_empty());
+        tokio::join!(outbox.tell(&link, &kept, Vec::new(), true));
+        assert!(!outbox.waiting(), "a call that finds none left clears it");
+        assert_eq!(link.calls().len(), 2, "no empty call");
+    }
+
+    /// Each failure in a row waits twice as long, up to the cap; a send
+    /// that goes through ends the wait.
+    #[tokio::test]
+    async fn failed_sends_back_off_and_a_success_resets() {
+        let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
+        outbox.add_views(&kept, vec![batch("v1")]).await;
+        assert_eq!(outbox.retry_in(), None);
+        let mut waits = Vec::new();
+        for n in 1..=10 {
+            tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(n, false));
+            waits.push(outbox.retry_in().unwrap().as_secs());
+        }
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 600, 600, 600]);
+        assert!(outbox.waiting(), "nothing was lost");
+        tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(11, true));
+        assert_eq!(outbox.retry_in(), None);
+        assert!(!outbox.waiting());
+    }
+
+    /// Past [`DOCS_KEPT`] the oldest document changes are dropped; one
+    /// added while a send is in flight is never dropped by that send's
+    /// answer.
+    #[tokio::test]
+    async fn the_document_changes_kept_are_capped_oldest_first() {
+        let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
+        let many: Vec<DocChange> = (0..DOCS_KEPT + 3).map(|i| change(&format!("d{i}"))).collect();
+        outbox.add_docs(&kept, many);
+        let stored = kept.load_docs();
+        assert_eq!(stored.len(), DOCS_KEPT);
+        assert_eq!(stored[0].path, "d3");
+        let send = outbox.tell(&link, &kept, Vec::new(), false);
+        let more = async {
+            link.answer(1, true).await;
+        };
+        // While the send is held, more changes come and push past the cap.
+        let add = async {
+            for _ in 0..10_000 {
+                if !link.calls().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            outbox.add_docs(&kept, vec![change("late-1"), change("late-2")]);
+        };
+        tokio::join!(send, add, more);
+        agree(&outbox, &kept, &["late-1", "late-2"]);
     }
 }

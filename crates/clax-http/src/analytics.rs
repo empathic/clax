@@ -672,26 +672,34 @@ fn batch_of(aid: &ArtifactId, b: &ViewBatch) -> clax_core::Result<Batch> {
 }
 
 /// The instance's half of a clax's view batches (see the module docs):
-/// each added to artifact `aid`'s totals once, by its name
+/// each well-formed one added to artifact `aid`'s totals once, by its name
 /// ([`clax_store::Store::analytics_record_once`]); every sum is `aid`'s,
 /// whatever the clax counted. How many were taken in now (a batch taken
-/// in before counts none).
+/// in before counts none), and the names of the malformed ones, refused:
+/// one batch the instance cannot read never holds back the others.
 ///
 /// # Errors
-/// `invalid` (`views`) when a batch is malformed, before any is taken in;
-/// the store's.
-pub fn take_views(st: &Store, aid: &ArtifactId, batches: &[ViewBatch]) -> clax_core::Result<usize> {
-    let parsed = batches
-        .iter()
-        .map(|b| Ok((b.name.as_str(), batch_of(aid, b)?)))
-        .collect::<clax_core::Result<Vec<_>>>()?;
-    let mut taken = 0;
-    for (name, batch) in parsed {
-        if st.analytics_record_once(aid.as_str(), name, &batch)? {
-            taken += 1;
+/// The store's.
+pub fn take_views(
+    st: &Store,
+    aid: &ArtifactId,
+    batches: &[ViewBatch],
+) -> clax_core::Result<crate::clax_link::ViewsTaken> {
+    let mut out = crate::clax_link::ViewsTaken::default();
+    for b in batches {
+        let batch = match batch_of(aid, b) {
+            Ok(batch) => batch,
+            Err(e) => {
+                tracing::warn!(artifact = aid.as_str(), batch = b.name.as_str(), error = %e, "a clax's view batch was refused");
+                out.refused.push(b.name.clone());
+                continue;
+            }
+        };
+        if st.analytics_record_once(aid.as_str(), &b.name, &batch)? {
+            out.taken += 1;
         }
     }
-    Ok(taken)
+    Ok(out)
 }
 
 /// Whether `headers` carry Global Privacy Control (`Sec-GPC: 1`).
@@ -1015,14 +1023,22 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&batches).unwrap()).unwrap();
         // The instance (here the same store's tables, which the clax left
         // without sums).
-        assert_eq!(take_views(&clax, &a, &wire).unwrap(), 1);
-        assert_eq!(take_views(&clax, &a, &wire).unwrap(), 0, "sent again");
+        assert_eq!(take_views(&clax, &a, &wire).unwrap().taken, 1);
+        assert_eq!(take_views(&clax, &a, &wire).unwrap().taken, 0, "sent again");
         assert_eq!(day(&clax, &a, "2026-11-19"), (2, 1));
-        let mut bad = wire.clone();
-        bad[0].name = "b-2".into();
-        bad[0].days[0].dims.push(("nope".into(), "x".into(), 1, 1));
-        assert!(take_views(&clax, &a, &bad).is_err());
-        assert_eq!(day(&clax, &a, "2026-11-19"), (2, 1), "nothing of it");
+        // A malformed batch is refused by name, and holds back none of the
+        // well-formed ones sent with it.
+        let mut bad = wire[0].clone();
+        bad.name = "b-2".into();
+        bad.days[0].dims.push(("nope".into(), "x".into(), 1, 1));
+        let mut nameless = wire[0].clone();
+        nameless.name = String::new();
+        let mut good = wire[0].clone();
+        good.name = "b-3".into();
+        let answer = take_views(&clax, &a, &[bad, nameless, good]).unwrap();
+        assert_eq!(answer.taken, 1, "the well-formed one");
+        assert_eq!(answer.refused, ["b-2", ""]);
+        assert_eq!(day(&clax, &a, "2026-11-19"), (4, 2), "the good one alone");
     }
 
     #[test]

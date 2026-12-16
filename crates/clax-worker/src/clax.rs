@@ -105,8 +105,10 @@
 //!   (204).
 //! - `POST /_internal/clax/views` `{artifact, batches}`: from its alarm,
 //!   its page views' sums due, as named batches
-//!   (`clax_http::analytics::view_batches`); the instance takes each in
-//!   once (`{taken}`).
+//!   (`clax_http::analytics::view_batches`), at most
+//!   `clax_http::clax_link::VIEW_BATCHES_PER_CALL` a call; the instance
+//!   takes each well-formed one in once and names those it refused
+//!   (`{taken, refused}`), which the object drops, logged.
 //! - `<method> /_internal/clax/site/<site path>`: a site request it cannot
 //!   answer from its copy, an asset uploaded or deleted, a draft's file or
 //!   the page runtime's read of its artifact
@@ -134,8 +136,9 @@
 //! view. What a call to the instance fails to deliver waits in the
 //! object's storage (`outbox`, `clax_http::clax_link::ClaxOutbox`) and is
 //! sent again by its next request's or its alarm's call (the alarm comes
-//! soon while anything waits); the page's own request never fails for
-//! it. A batch of views sent again is taken in once.
+//! soon while anything waits, later after each failure in a row, up to
+//! `clax_http::clax_link::RETRY_MAX`); the page's own request never fails
+//! for it. A batch of views sent again is taken in once.
 //!
 //! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
 //! on its site host answers what the object keeps, read without a write
@@ -839,9 +842,9 @@ struct Views {
     batches: Vec<clax_http::analytics::ViewBatch>,
 }
 
-/// POSTs `body` as JSON to `path` on the instance's object; `Ok` when it
-/// answers 2xx.
-async fn to_instance(env: &Env, path: &str, body: String) -> Result<()> {
+/// POSTs `body` as JSON to `path` on the instance's object; its answer
+/// when it is 2xx.
+async fn to_instance(env: &Env, path: &str, body: String) -> Result<Response> {
     let mut init = worker::RequestInit::new();
     init.with_method(worker::Method::Post)
         .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
@@ -854,7 +857,7 @@ async fn to_instance(env: &Env, path: &str, body: String) -> Result<()> {
             res.status_code()
         )));
     }
-    Ok(())
+    Ok(res)
 }
 
 /// The object's storage of what waits for the instance ([`OUTBOX_KEY`]).
@@ -923,6 +926,7 @@ impl ToInstance<'_> {
         let body = serde_json::to_string(&call).map_err(|e| e.to_string())?;
         to_instance(self.env, path, body)
             .await
+            .map(drop)
             .map_err(|e| e.to_string())
     }
 }
@@ -941,14 +945,18 @@ impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
     async fn views(
         &self,
         batches: &[clax_http::analytics::ViewBatch],
-    ) -> std::result::Result<(), String> {
-        self.post(
-            VIEWS_PATH,
-            Views {
+    ) -> std::result::Result<clax_http::clax_link::ViewsTaken, String> {
+        let call = FromClax {
+            artifact: self.aid.to_string(),
+            body: Views {
                 batches: batches.to_vec(),
             },
-        )
-        .await
+        };
+        let body = serde_json::to_string(&call).map_err(|e| e.to_string())?;
+        let mut res = to_instance(self.env, VIEWS_PATH, body)
+            .await
+            .map_err(|e| e.to_string())?;
+        res.json().await.map_err(|e| e.to_string())
     }
 }
 
@@ -973,9 +981,8 @@ impl Host {
         if with_views {
             let handed = inst.app.analytics.take_handed();
             if !handed.is_empty() {
-                let batches = clax_http::analytics::view_batches(handed, || {
-                    crate::instance::random_hex(12).unwrap_or_default()
-                });
+                let batches =
+                    clax_http::analytics::view_batches(handed, clax_core::ids::new_ulid);
                 self.outbox.add_views(&keep, batches).await;
             }
         }
@@ -1034,8 +1041,7 @@ impl Host {
                 .call(move |st| clax_http::analytics::take_views(st, &aid, &batches))
                 .await;
             match taken {
-                Ok(n) => Response::from_json(&serde_json::json!({ "taken": n })),
-                Err(CoreError::Invalid { message, .. }) => Response::error(message, 400),
+                Ok(answer) => Response::from_json(&answer),
                 Err(e) => Response::error(format!("{e}"), 503),
             }
         } else if path == PULL_PATH && req.method() == worker::Method::Post {
