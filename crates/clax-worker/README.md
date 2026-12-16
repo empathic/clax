@@ -32,16 +32,15 @@ changes), then
 - `node test-feedback.mjs`: clax.dev's own feedback path over HTTP on a
   hosted instance, from the config and token routes to the overlay's
   same-origin reporter reads (`docs/feedback.md`, "What is clax.dev's own");
-- `node test-per-clax.mjs`: each clax's own site server (`CLAX_PER_CLAX`,
-  `src/clax.rs`) over HTTP on a hosted instance: the frame handshake and
+- `node test-per-clax.mjs`: each clax's own site server (`src/clax.rs`)
+  over HTTP on a hosted instance: the frame handshake and
   version files answered by the artifact's own object, a share removed, a
   link turned off and a sign-out refusing the next site request, across a
   restart; a page's document write heard on the owner's stream and kept in
   the instance's history, a page view counted in the instance's totals, a
   page's asset upload and deletion kept by the instance and listed on the
   site at once, an agent's draft served on the site, and of those only the
-  asset writes and the draft's file reaching the instance as requests; and
-  the same checks answered by the instance with it off;
+  asset writes and the draft's file reaching the instance as requests;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;
@@ -352,7 +351,7 @@ account.
 | `CLAX_INSTANCE_DO` | Durable Object (`InstanceDo`, SQLite-backed) | One Clax instance: its database (through the VFS), its sockets, its alarm |
 | `REPO` | Durable Object (`RepoDO`, SQLite-backed) | The git stand-in's repositories (`REPO_STORE=memory`) and the repository token ledger in both modes |
 | `APP_DATA` | Durable Object (`AppDataDo`, SQLite-backed) | One artifact's app data (the `db` capability's documents, leases and their audit records), one object per artifact named by its ID (`src/app_data.rs`); only the instance's object calls it |
-| `CLAX_DO` | Durable Object (`ClaxDo`, SQLite-backed) | With `CLAX_PER_CLAX=1`, one artifact's site host served by an object of its own, named by its ID, over a copy of its rows the instance's object hands it (`src/clax.rs`) |
+| `CLAX_DO` | Durable Object (`ClaxDo`, SQLite-backed) | One artifact's site host served by an object of its own, named by its ID, over a copy of its rows the instance's object hands it (`src/clax.rs`) |
 | `CLAX_DB` | Durable Object (`ClaxDb`) | The VFS spike; reached only with `CLAX_TEST_ROUTES=1` |
 | `ASSETS` | R2 bucket `clax-assets` | Artifact assets, in both `REPO_STORE` modes |
 | `ARTIFACTS` | Cloudflare Artifacts, namespace `clax` | Artifact versions as git repositories, when `REPO_STORE=artifacts` |
@@ -390,8 +389,6 @@ npx wrangler queues subscription create clax-artifacts-events --source artifacts
 | `REPO_STORE` | `artifacts` (or `memory`) | Where versions are kept |
 | `GIT_SMART_HTTP` | `0` with `artifacts` | `1` serves the stand-in over git smart HTTP at `/git/*` |
 | `CLAX_INSTANCE` | empty | The instance object's name (`default`) |
-| `CLAX_PER_CLAX` | `0` | `1` serves each artifact's site from an object of its own (`CLAX_DO`, `src/clax.rs`), handed a copy of its rows at its creation and at each change by the instance, and those made before in a pass from the instance's alarm; the object tells the instance of its page's document changes after each request that made one, hands it its page views in batches from its alarm, and hands it only a page's asset uploads and deletions and a draft's files as requests; an artifact's room on the app host is then 410 `room_on_site` (its site's is its one room); anything else serves every site from the instance |
-| `CLAX_PER_CLAX_BACKFILLED` | `0`; `1` once `GET /_diag/per-clax` names a `complete_at` | With `CLAX_PER_CLAX`, a clax's object that holds no copy answers 404 (the artifact does not exist) rather than 503 `not_ready` (the pass may not have reached it); set back to `0` whenever `CLAX_PER_CLAX` is |
 | `CLAX_LIVE_PEOPLE_SEATS`, `CLAX_LIVE_GUEST_SEATS`, `CLAX_LIVE_AGENT_SEATS`, `CLAX_LIVE_SEAT_IDLE_S` | empty | Live seats per artifact and the idle release; empty takes 100, 20, 20 and 180 s |
 | `CLAX_TEST_ROUTES`, `CLAX_TEST_WEB`, `REPO_DEV_ROUTES` | `0` | Test-only routes, and ClaxBot's scripted web source; never `1` on a deploy |
 | `CLAX_TEST_RESUME_AFTER_MS`, `CLAX_TEST_ANALYTICS_BATCH_MS` | empty | Tests only, with `CLAX_TEST_ROUTES`: how far ahead ClaxBot keeps the alarm, and how old a batch of page views is written |

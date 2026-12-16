@@ -301,32 +301,6 @@ impl Store {
         })
     }
 
-    /// Forgets every pass, so the next is the first: the copies are no
-    /// longer kept up to date. Writes nothing when nothing is recorded;
-    /// whether something was.
-    ///
-    /// # Errors
-    /// The database's.
-    pub fn clax_sync_forget(&self) -> Result<bool> {
-        let held = self.with_read(|c| {
-            Ok(c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM install WHERE k IN (?1, ?2))",
-                params![SYNC_AFTER, SYNC_COMPLETE_AT],
-                |r| r.get::<_, bool>(0),
-            )?)
-        })?;
-        if held {
-            self.with_tx(|tx| {
-                tx.execute(
-                    "DELETE FROM install WHERE k IN (?1, ?2)",
-                    params![SYNC_AFTER, SYNC_COMPLETE_AT],
-                )?;
-                Ok(())
-            })?;
-        }
-        Ok(held)
-    }
-
     /// Forgets every admission of artifact `aid` (it was deleted, and its
     /// own store erased).
     ///
@@ -433,15 +407,5 @@ mod tests {
         );
         st.clax_sync_finish().unwrap();
         assert_eq!(st.clax_sync_state().unwrap().complete_at, Some(when));
-        // Forgotten (the copies are no longer kept): the next pass is the first.
-        assert!(st.clax_sync_forget().unwrap());
-        assert!(!st.clax_sync_forget().unwrap(), "nothing left to forget");
-        assert_eq!(
-            st.clax_sync_state().unwrap(),
-            SyncPass {
-                after: Some(String::new()),
-                complete_at: None
-            }
-        );
     }
 }

@@ -1,8 +1,7 @@
 //! Where each artifact's site is served: by this server's own store (the
-//! daemon, and the Worker unless `CLAX_PER_CLAX` is `1`), or by a server of
-//! the artifact's own over a store of its own (each clax's Durable Object
-//! on the Worker), which the instance's store hands a copy of the rows its
-//! site reads ([`clax_store::clax_rows`]) while it stays the system of
+//! daemon), or by a server of the artifact's own over a store of its own
+//! (each clax's Durable Object on the Worker), which the instance's store
+//! hands a copy of the rows its site reads ([`clax_store::clax_rows`]) while it stays the system of
 //! record. A [`SiteHost`] is that hand-off: [`LocalSites`] does nothing.
 //!
 //! The instance's half:

@@ -15,10 +15,10 @@
 //! # Roles
 //!
 //! The same server runs in two roles ([`Role`], [`Instance::build`]):
-//! the instance's ([`InstanceDo`], everything below), and, with
-//! `CLAX_PER_CLAX` = `1`, each clax's own (`crate::clax::ClaxDo`), which
-//! serves its artifact's site host over a copy of its rows in a database
-//! named by the object's ID. In the clax role the server runs no ClaxBot
+//! the instance's ([`InstanceDo`], everything below), and each clax's own
+//! (`crate::clax::ClaxDo`), which serves its artifact's site host over a
+//! copy of its rows in a database named by the object's ID. In the clax
+//! role the server runs no ClaxBot
 //! driver, no price catalog refresh, no quickstart seeding, no session
 //! reaper or grant sweep, no planner refresh and prune, no git remotes and
 //! none of the listeners beyond the stream hub's and the seats'
@@ -32,17 +32,14 @@
 //! (`AppState::instance_link`); and its alarm is set by
 //! `AppState::next_sweep_in`, read from memory, and soon while something
 //! waits for the instance, and runs `AppState::sweep` and that call alone
-//! (`crate::clax`'s Calls to the instance). With `CLAX_PER_CLAX` = `1`
-//! the instance's `AppState::site_host` is `crate::clax::WorkerSites`, and
-//! after each request, socket message, alarm and recorded push, before
+//! (`crate::clax`'s Calls to the instance). The instance's
+//! `AppState::site_host` is `crate::clax::WorkerSites`, and after each
+//! request, socket message, alarm and recorded push, before
 //! its answer leaves, it sends the claxen what its changes made due
 //! (`clax_http::site_host::SiteSync`), and each alarm sends the next
 //! [`PASS_BATCH`] artifacts of the pass over every artifact
 //! (`SiteSync::pass`); the alarm comes back soon while a send failed or a
-//! pass runs. With `CLAX_PER_CLAX` off the instance forgets its passes
-//! (`clax_store::Store::clax_sync_forget`), so turning it on again sends
-//! every artifact again. A clax's object that holds no copy builds no
-//! server (`crate::clax`). `GET /_internal/site-copies` at
+//! pass runs. A clax's object that holds no copy builds no server (`crate::clax`). `GET /_internal/site-copies` at
 //! `crate::INSTANCE_INTERNAL` answers where the copies stand
 //! ([`Host::site_copies`]). With `CLAX_TEST_ROUTES` = `1` every answer
 //! names the role that served it (`x-clax-served-by`) and the object
@@ -331,9 +328,8 @@ pub(crate) struct Instance {
     /// In the clax role, its artifact's document changes heard on its own
     /// bus, which the instance is told of (`crate::clax`).
     pub(crate) heard: Option<clax_http::clax_link::DocsHeard>,
-    /// What keeps the admitted claxen's own servers in step
-    /// (`clax_http::site_host::SiteSync`): in the instance role with
-    /// `CLAX_PER_CLAX` = `1` alone.
+    /// What keeps the claxen's own servers in step
+    /// (`clax_http::site_host::SiteSync`): in the instance role alone.
     sync: Option<clax_http::site_host::SiteSync>,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
@@ -1055,29 +1051,14 @@ impl Instance {
             }
         };
         app.clax_app = Arc::new(clax_app(env)?);
-        let per_clax = role == Role::Instance && var(env, "CLAX_PER_CLAX") == "1";
         if role == Role::Instance {
             erase_deleted(&app);
-            // With the copies no longer kept current, the next time they
-            // are a pass sends every artifact again.
-            if !per_clax {
-                match app.store.clax_sync_forget() {
-                    Ok(true) => worker::console_log!(
-                        "CLAX_PER_CLAX is off: the claxen's copies are no longer sent; a pass sends every one again when it is on"
-                    ),
-                    Ok(false) => {}
-                    Err(e) => {
-                        worker::console_warn!("forgetting the pass over every artifact failed: {e}")
-                    }
-                }
-            }
             // Each person new to the instance is seeded with the web
             // build's quickstart, when the build carries one (no Worker
             // setting turns it off).
             app.quickstart = clax_core::quickstart::Release::from_tree(&*app.web).map(Arc::new);
-            if per_clax {
-                app.site_host = Arc::new(crate::clax::WorkerSites::new(env.clone()));
-            }
+            // Each artifact's site is its own object's.
+            app.site_host = Arc::new(crate::clax::WorkerSites::new(env.clone()));
         }
         // A test's scripted provider listens on a loopback http port; only
         // the test vars, never a setting an admin reaches, let the key go
@@ -1121,7 +1102,7 @@ impl Instance {
                 let _ = app.start_listeners();
             }
         }
-        let sync = per_clax.then(|| clax_http::site_host::SiteSync::new(&app));
+        let sync = (role == Role::Instance).then(|| clax_http::site_host::SiteSync::new(&app));
         // A clax's server reads its page views' open day now, as it is
         // built, never at a request (`InstanceDo::revive` reads the
         // instance's at its first event).
@@ -2301,9 +2282,8 @@ impl Host {
         out
     }
 
-    /// Sends the admitted claxen's own servers what the instance's changes
-    /// made due (`clax_http::site_host::SiteSync::flush`); nothing without
-    /// `CLAX_PER_CLAX`.
+    /// Sends the claxen's own servers what the instance's changes made due
+    /// (`clax_http::site_host::SiteSync::flush`); nothing in the clax role.
     pub(crate) async fn flush(&self, inst: &Instance) {
         if let Some(sync) = &inst.sync {
             sync.flush(&inst.app).await;
@@ -2576,19 +2556,15 @@ struct PushedCall {
 pub(crate) const SITE_COPIES_PATH: &str = "/_internal/site-copies";
 
 impl Host {
-    /// Where the claxen's own sites' copies stand: `{per_clax, passing,
-    /// after, complete_at}`: whether `CLAX_PER_CLAX` sends them, whether a
-    /// pass over every artifact runs and the artifact ID it resumes after,
-    /// and when a pass first sent every artifact (`null` before one has).
-    /// An operator sets `CLAX_PER_CLAX_BACKFILLED` once `complete_at` is
-    /// set (`crate::clax`).
+    /// Where the claxen's own sites' copies stand: `{passing, after,
+    /// complete_at}`: whether a pass over every artifact runs and the
+    /// artifact ID it resumes after, and when a pass first sent every
+    /// artifact (`null` before one has).
     async fn site_copies(&self, inst: &Instance) -> clax_core::Result<serde_json::Value> {
         let state = inst.app.store.call(|st| st.clax_sync_state()).await?;
-        let per_clax = inst.sync.is_some();
         Ok(serde_json::json!({
-            "per_clax": per_clax,
-            "passing": per_clax && state.after.is_some(),
-            "after": state.after.filter(|_| per_clax),
+            "passing": state.after.is_some(),
+            "after": state.after,
             "complete_at": state.complete_at,
         }))
     }

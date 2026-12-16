@@ -72,7 +72,7 @@ try {
     assert.equal("CONTENT_ORIGIN" in r.config.vars, false, JSON.stringify(r.config.vars));
   });
 
-  check("every object is bound and migrated, the claxen's own with their sites off", () => {
+  check("every object is bound and migrated, the claxen's own among them", () => {
     const r = deploy(["--public", "clax.example.com", "--site-domain", "example.run"]);
     assert.equal(r.status, 0, r.text);
     const bound = Object.fromEntries(r.config.durable_objects.bindings.map((b) => [b.name, b.class_name]));
@@ -80,8 +80,8 @@ try {
     const migrated = r.config.migrations.flatMap((m) => m.new_sqlite_classes ?? []);
     assert.deepEqual(migrated, ["ClaxDb", "InstanceDo", "RepoDO", "AppDataDo", "ClaxDo"]);
     assert.equal(r.config.migrations.at(-1).tag, "v5");
-    assert.equal(r.config.vars.CLAX_PER_CLAX, "0", "the instance serves every site until a deploy turns it on");
-    assert.equal(r.config.vars.CLAX_PER_CLAX_BACKFILLED, "0", "no clax's object takes a missing copy for a missing artifact until an operator says every one was sent");
+    assert.equal(r.config.vars.CLAX_PER_CLAX, undefined, "no var chooses who serves a site");
+    assert.equal(r.config.vars.CLAX_PER_CLAX_BACKFILLED, undefined, "no var says every artifact has its copy");
   });
 
   check("CLAX_BUILD_COMMIT names the checked-out commit, or is absent without one", () => {

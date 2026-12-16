@@ -1,8 +1,7 @@
 //! A Cloudflare Worker that runs the Clax server: one Durable Object per
 //! Clax instance ([`instance::InstanceDo`]), one per artifact for its app
-//! data ([`app_data::AppDataDo`]), with `CLAX_PER_CLAX` = `1` one per
-//! artifact serving its site ([`clax::ClaxDo`]), the web UI from Workers
-//! Static Assets,
+//! data ([`app_data::AppDataDo`]), one per artifact serving its site
+//! ([`clax::ClaxDo`]), the web UI from Workers Static Assets,
 //! and, beside them, the SQLite-on-Durable-Object spike ([`ClaxDb`]) the
 //! VFS was proved with.
 //!
@@ -17,19 +16,17 @@
 //!   Pushes), as is any request whose `Host` names a port that is no number;
 //! - a site host, `<artifact ID>.<SITE_DOMAIN>` (`<artifact ID>.localhost`
 //!   without `SITE_DOMAIN` or `HOSTED`; `instance::site_hosts`), is that
-//!   artifact's site: the instance's site routes answer every path there
-//!   (`clax_server::routes::site`), or with `CLAX_PER_CLAX` = `1` the same
-//!   routes in the artifact's own object ([`clax::ClaxDo`], named by its ID,
-//!   never the instance's), the UI's files under `/_clax/` from the
-//!   static assets as the site routes serve them, with the headers the site
-//!   layer gives every site response (`site_access::site_headers`) and no
-//!   `Access-Control-Allow-Origin`. A page view's report there (`POST
-//!   /_clax/api/analytics`) goes to the object serving the site with
+//!   artifact's site: the site routes (`clax_server::routes::site`) in the
+//!   artifact's own object answer every path there ([`clax::ClaxDo`], named
+//!   by its ID, never the instance's), the UI's files under `/_clax/` from
+//!   the static assets as the site routes serve them, with the headers the
+//!   site layer gives every site response (`site_access::site_headers`)
+//!   and no `Access-Control-Allow-Origin`. A page view's report there
+//!   (`POST /_clax/api/analytics`) goes to that object with
 //!   `CF-IPCountry` set from `request.cf.country`, replacing the client's
-//!   ([`with_country`]). With `CLAX_PER_CLAX` = `1` no site request
-//!   reaches the instance's object but the few its artifact's object hands
-//!   it (an asset uploaded or deleted, a draft's file: `clax::ClaxDo`'s
-//!   Calls to the instance);
+//!   ([`with_country`]). No site request reaches the instance's object but
+//!   the few its artifact's object hands it (an asset uploaded or deleted,
+//!   a draft's file: `clax::ClaxDo`'s Calls to the instance);
 //!   No path-first route below is reached on a site host: `/git/`, `/_diag/`, `/_dev/repos/` and `/do/` are the
 //!   site's own paths, as `/mcp` and `/api/` are;
 //! - with `CLAX_TEST_ROUTES` = `1` (`0` in `wrangler.jsonc`), `/do/{name}/…`
@@ -48,10 +45,10 @@
 //!   overlay's files its type and any-origin reads (`shell::embed_file`),
 //!   except the bridge and the contract's type definitions, which the
 //!   server answers;
-//! - with `CLAX_PER_CLAX` = `1`, an artifact's room on the app host
-//!   (`/api/artifacts/<ID>/room`) is 410 `room_on_site`: its one room is
-//!   its site's (`/_clax/api/room`, in its own object), which every page's
-//!   bridge opens, and no product client opens the app host's;
+//! - an artifact's room on the app host (`/api/artifacts/<ID>/room`) is
+//!   410 `room_on_site`: its one room is its site's (`/_clax/api/room`, in
+//!   its own object), which every page's bridge opens, and no product
+//!   client opens the app host's;
 //! - everything else (the API, `/a/…` with its first-load data, the
 //!   stream's WebSocket) goes to the instance's object, named by
 //!   `CLAX_INSTANCE` (`default` when unset). A file the assets lack goes
@@ -210,8 +207,8 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
             return stub.fetch_with_request(req).await;
         }
         Route::Site => {
-            // With `CLAX_PER_CLAX` on, the artifact's own object serves its
-            // site (`clax::ClaxDo`), never the instance's.
+            // The artifact's own object serves its site (`clax::ClaxDo`),
+            // never the instance's.
             let site = site_object(&env, &sites, &host)?;
             // A service worker's script, of any path, is the server's
             // answer: Clax's own, which unregisters itself, or on a site
@@ -222,8 +219,10 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 .get("service-worker")?
                 .is_some_and(|v| v.eq_ignore_ascii_case("script"));
             match site_first(&path, worker_script) {
-                SiteFirst::PageView => return to_object(&env, site, with_country(req)?).await,
-                SiteFirst::Instance => return to_object(&env, site, req).await,
+                SiteFirst::PageView => {
+                    return to_object(&env, Some(site), with_country(req)?).await;
+                }
+                SiteFirst::Object => return to_object(&env, Some(site), req).await,
                 SiteFirst::Files => {}
             }
             if let Some(mut res) = static_asset(&env, &path, false).await? {
@@ -236,13 +235,13 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 site_static_headers(res.headers_mut(), public.as_deref(), &host);
                 return Response::try_from(res);
             }
-            return to_object(&env, site, req).await;
+            return to_object(&env, Some(site), req).await;
         }
         Route::App => {}
     }
-    // With `CLAX_PER_CLAX` on, an artifact's one room is its site's, in
-    // its own object: the app host's is refused, never a second hub.
-    if per_clax(&env) && app_room(&path) {
+    // An artifact's one room is its site's, in its own object: the app
+    // host's is refused, never a second hub.
+    if app_room(&path) {
         return room_on_site();
     }
     // A hosted instance's gate decides who gets the gallery pages (a
@@ -264,9 +263,10 @@ enum SiteFirst {
     /// A page view's report: to the object serving the site with
     /// Cloudflare's country ([`with_country`]).
     PageView,
-    /// A service worker's script: to the instance as it came.
-    Instance,
-    /// The static files, then the instance.
+    /// A service worker's script: to the object serving the site as it
+    /// came.
+    Object,
+    /// The static files, then the object serving the site.
     Files,
 }
 
@@ -274,12 +274,12 @@ enum SiteFirst {
 /// it carries `Service-Worker: script`. A page view's report goes with
 /// Cloudflare's country whatever else it carries: anyone may send a
 /// `Service-Worker` header, and a report sent with one must not take the
-/// client's own `CF-IPCountry` to the instance.
+/// client's own `CF-IPCountry` to the object serving the site.
 fn site_first(path: &str, worker_script: bool) -> SiteFirst {
     if path == PAGE_VIEW_PATH {
         SiteFirst::PageView
     } else if worker_script {
-        SiteFirst::Instance
+        SiteFirst::Object
     } else {
         SiteFirst::Files
     }
@@ -291,8 +291,8 @@ const COUNTRY_HEADER: &str = "cf-ipcountry";
 /// `req`, a page view's report, with `CF-IPCountry` set to the country
 /// Cloudflare places the client in (`request.cf.country`,
 /// [`forwarded_country`]), replacing whatever the client sent, and removed
-/// where Cloudflare names none: the instance's object, whose request has no
-/// `cf` of its own, takes the header as given
+/// where Cloudflare names none: the object serving the site, whose request
+/// has no `cf` of its own, takes the header as given
 /// (`clax_http::hosted::Hosted::country`). The runtime's request cannot be
 /// changed, so it is made anew over the same body.
 fn with_country(req: Request) -> Result<Request> {
@@ -321,11 +321,6 @@ async fn to_instance(env: &Env, req: Request) -> Result<Response> {
     to_object(env, None, req).await
 }
 
-/// Whether `CLAX_PER_CLAX` is `1`: each clax's own object serves its site.
-fn per_clax(env: &Env) -> bool {
-    env.var("CLAX_PER_CLAX").is_ok_and(|v| v.to_string() == "1")
-}
-
 /// Whether `path` is an artifact's room on the app host,
 /// `/api/artifacts/<ID>/room`.
 fn app_room(path: &str) -> bool {
@@ -335,8 +330,7 @@ fn app_room(path: &str) -> bool {
     )
 }
 
-/// 410 `room_on_site`: with `CLAX_PER_CLAX` on, an artifact's room is its
-/// site's alone (`/_clax/api/room`, served by its own object), which every
+/// 410 `room_on_site`: an artifact's room is its site's alone (`/_clax/api/room`, served by its own object), which every
 /// page's bridge opens; the app host's would be a second hub no page
 /// shares.
 fn room_on_site() -> Result<Response> {
@@ -351,19 +345,14 @@ fn room_on_site() -> Result<Response> {
     )
 }
 
-/// The object a site host's request goes to: with `CLAX_PER_CLAX` = `1`,
-/// its artifact's own (`clax::ClaxDo`, `get_by_name(<artifact ID>)`), else
-/// `None`, the instance's.
-fn site_object(env: &Env, sites: &SiteHosts, host: &str) -> Result<Option<worker::Stub>> {
-    if !per_clax(env) {
-        return Ok(None);
-    }
+/// The object a site host's request goes to: its artifact's own
+/// (`clax::ClaxDo`, `get_by_name(<artifact ID>)`).
+fn site_object(env: &Env, sites: &SiteHosts, host: &str) -> Result<worker::Stub> {
     let Some(target) = sites.target(host) else {
         return Err(worker::Error::RustError(format!("{host} is no site host")));
     };
     env.durable_object(clax::CLAX_BINDING)?
         .get_by_name(target.artifact.as_str())
-        .map(Some)
 }
 
 /// `req` for `object` (the instance's with `None`), unless its declared
@@ -383,7 +372,7 @@ async fn to_object(env: &Env, object: Option<worker::Stub>, req: Request) -> Res
     stub.fetch_with_request(req).await
 }
 
-/// `req`, whose body declares no length, for the instance's object, its
+/// `req`, whose body declares no length, for `stub`'s object, its
 /// body relayed by the Worker ([`Relay`]) rather than handed on whole. The
 /// object may answer before it has read the whole body (413 past its
 /// limit, or 429), and the runtime fails any read of the Worker's request
@@ -451,8 +440,9 @@ enum Route<'a> {
     /// `/do/{name}/…` with the test routes on: the spike's object `name`
     /// (`None` when the path names none).
     Spike(Option<&'a str>),
-    /// A site host's request: the instance's site routes, and nothing
-    /// else, answer it (the UI's static files under `/_clax/` among them).
+    /// A site host's request: the site routes in its artifact's own
+    /// object, and nothing else, answer it (the UI's static files under
+    /// `/_clax/` among them).
     Site,
     /// The retired content origin's (`RETIRED_CONTENT_ORIGIN`): the
     /// instance alone, which redirects an asset's old address to its site
@@ -1324,7 +1314,7 @@ mod tests {
         );
     }
 
-    /// A page view's report goes to the instance on a site host, with the
+    /// A page view's report goes to the object serving the site, with the
     /// country Cloudflare names, never the client's.
     #[test]
     fn a_page_views_country_is_cloudflares_alone() {
@@ -1349,7 +1339,7 @@ mod tests {
         );
         assert_eq!(
             super::site_first("/sw.js", true),
-            super::SiteFirst::Instance
+            super::SiteFirst::Object
         );
         assert_eq!(
             super::site_first("/_clax/bridge.js", false),

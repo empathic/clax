@@ -7,7 +7,7 @@
 # sandbox conformance suite on that build, test-bot.mjs, a ClaxBot run
 # driven by the instance's alarm against a scripted Messages API, across a
 # restart, test-feedback.mjs, clax.dev's own feedback path over HTTP, and
-# test-per-clax.mjs, each clax's own site server (CLAX_PER_CLAX) over HTTP.
+# test-per-clax.mjs, each clax's own site server over HTTP.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."

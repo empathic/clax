@@ -32,8 +32,8 @@
       // object per artifact named by its ID (src/app_data.rs); only the
       // instance's object calls it.
       { "name": "APP_DATA", "class_name": "AppDataDo" },
-      // With CLAX_PER_CLAX "1", each artifact's site served by an object of
-      // its own, named by its ID, over a copy of its rows the instance's
+      // Each artifact's site, served by an object of its own, named by its
+      // ID, over a copy of its rows the instance's
       // object hands it (src/clax.rs).
       { "name": "CLAX_DO", "class_name": "ClaxDo" }
     ]
@@ -123,14 +123,6 @@
     "CLAX_LIVE_GUEST_SEATS": "",
     "CLAX_LIVE_AGENT_SEATS": "",
     "CLAX_LIVE_SEAT_IDLE_S": "",
-    // "1" serves each artifact's site from an object of its own (CLAX_DO,
-    // src/clax.rs) instead of the instance's; anything else, the instance.
-    "CLAX_PER_CLAX": "0",
-    // "1" once the instance says every artifact was sent its copy
-    // (GET /_diag/per-clax, complete_at): a clax's object with no copy then
-    // answers 404 rather than 503 (src/clax.rs). Back to "0" with
-    // CLAX_PER_CLAX.
-    "CLAX_PER_CLAX_BACKFILLED": "0",
     // "1" turns on the test routes (POST /_worker/hibernate, /do/*).
     "CLAX_TEST_ROUTES": "0",
     // "1", with CLAX_TEST_ROUTES, lets ClaxBot's base_url be a loopback

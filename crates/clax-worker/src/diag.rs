@@ -29,9 +29,8 @@
 //!   does, and answers its status, for an artifact within the owner's
 //!   reach alone (404 otherwise).
 //! - `GET /_diag/per-clax`: where the claxen's own sites' copies stand, as
-//!   the instance answers it (`{per_clax, passing, after, complete_at}`):
-//!   what an operator reads before setting `CLAX_PER_CLAX_BACKFILLED`
-//!   (`crate::clax`).
+//!   the instance answers it (`{passing, after, complete_at}`,
+//!   `crate::clax`).
 
 use serde_json::{Value, json};
 

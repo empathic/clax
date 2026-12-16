@@ -2497,10 +2497,10 @@ async fn a_copy_of_an_artifacts_site_rows_answers_its_site_as_the_original() {
 }
 
 /// The sites of a hosted daemon served by each artifact's own server, as
-/// the Worker's `CLAX_PER_CLAX` serves them: every copy handed off is
-/// taken in by one server over a store of its own ([`ObjectSites::clax`],
-/// set once the daemon is up), and recorded with whether the artifact's app
-/// data had moved by then.
+/// the Worker serves them: every copy handed off is taken in by one server
+/// over a store of its own ([`ObjectSites::clax`], set once the daemon is
+/// up), and recorded with whether the artifact's app data had moved by
+/// then.
 #[derive(Default)]
 struct ObjectSites {
     dir: std::sync::OnceLock<tempfile::TempDir>,
@@ -2554,8 +2554,8 @@ impl clax_http::site_host::SiteHost for ObjectSites {
 }
 
 /// What a clax's own server hands the instance in these tests, as the
-/// Worker's `CLAX_PER_CLAX` hands it (`clax_http::clax_link`): each handed
-/// site request is rebuilt as the instance's object receives it (method,
+/// Worker hands it (`clax_http::clax_link`): each handed site request is
+/// rebuilt as the instance's object receives it (method,
 /// path, headers and body, the clax's extensions left behind) and served
 /// by the instance's router, then the instance's sync runs before the
 /// answer goes back, as `Host::serve` flushes before its answer leaves.

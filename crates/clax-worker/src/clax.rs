@@ -1,4 +1,4 @@
-//! Each clax's own server (`CLAX_PER_CLAX` = `1`): [`ClaxDo`], a
+//! Each clax's own server: [`ClaxDo`], a
 //! SQLite-backed Durable Object named by its artifact's ID (`CLAX_DO`,
 //! `get_by_name(<artifact ID>)`), runs the same server as the instance
 //! (`crate::instance::Instance::build` in its clax role) over a database
@@ -15,15 +15,7 @@
 //! An object that never took a copy (or whose storage was erased) builds
 //! no server, opens no database and writes nothing to its storage: it
 //! answers every outside request at once, without calling the instance
-//! ([`no_copy`]): `GET /_clax/healthz` 200, and anything else 404 once
-//! `CLAX_PER_CLAX_BACKFILLED` is `1` (every artifact has its copy, so one
-//! with none does not exist), else 503 `not_ready` with `Retry-After`
-//! (the pass may not have reached it yet). An operator turns
-//! `CLAX_PER_CLAX` on, waits until the instance says a pass sent every
-//! artifact (`GET /_diag/per-clax`, `complete_at`), then sets
-//! `CLAX_PER_CLAX_BACKFILLED` to `1`; turning `CLAX_PER_CLAX` off again
-//! needs `CLAX_PER_CLAX_BACKFILLED` set back to `0` with it, and the
-//! instance then forgets its passes, so turning it on again starts over.
+//! ([`no_copy`]): `GET /_clax/healthz` 200, and anything else 404.
 //!
 //! # Calls
 //!
@@ -124,35 +116,15 @@ pub(crate) const ARTIFACT_KEY: &str = "artifact";
 pub(crate) const NO_COPY: &str = "no copy";
 /// The test route of what the object keeps (see the module docs).
 const STORAGE_PATH: &str = "/_worker/clax-storage";
-/// How long a client waits before asking again a site whose object holds
-/// no copy before the pass over every artifact completed.
-const NOT_READY_RETRY_S: u32 = 30;
-
 /// What an object with no copy answers an outside request for `path`
-/// (see the module docs): the status, its body, and the `Retry-After` it
-/// carries, if any. `backfilled`: `CLAX_PER_CLAX_BACKFILLED` is `1`.
-pub(crate) fn no_copy(path: &str, backfilled: bool) -> (u16, serde_json::Value, Option<u32>) {
+/// (see the module docs): the status and its body.
+pub(crate) fn no_copy(path: &str) -> (u16, serde_json::Value) {
     if path == "/_clax/healthz" {
-        return (
-            200,
-            serde_json::json!({"version": clax_server::VERSION}),
-            None,
-        );
-    }
-    if backfilled {
-        return (
-            404,
-            serde_json::json!({"error": {"code": "not_found", "message": "not found"}}),
-            None,
-        );
+        return (200, serde_json::json!({"version": clax_server::VERSION}));
     }
     (
-        503,
-        serde_json::json!({"error": {
-            "code": "not_ready",
-            "message": "this site is not served here yet; try again shortly",
-        }}),
-        Some(NOT_READY_RETRY_S),
+        404,
+        serde_json::json!({"error": {"code": "not_found", "message": "not found"}}),
     )
 }
 
@@ -228,13 +200,9 @@ impl Host {
             return self.storage_probe(&url);
         }
         if self.artifact.borrow().is_none() {
-            let backfilled = crate::instance::var(&self.env, "CLAX_PER_CLAX_BACKFILLED") == "1";
-            let (status, body, retry) = no_copy(url.path(), backfilled);
+            let (status, body) = no_copy(url.path());
             let headers = worker::Headers::new();
             headers.set("cache-control", "no-store")?;
-            if let Some(r) = retry {
-                headers.set("retry-after", &r.to_string())?;
-            }
             return Ok(Response::from_json(&body)?
                 .with_status(status)
                 .with_headers(headers));
@@ -802,21 +770,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_object_with_no_copy_answers_by_whether_every_artifact_was_sent() {
-        for backfilled in [false, true] {
-            let (status, body, retry) = no_copy("/_clax/healthz", backfilled);
-            assert_eq!((status, retry), (200, None));
-            assert_eq!(body["version"], clax_server::VERSION);
+    fn an_object_with_no_copy_answers_its_health_and_nothing_else() {
+        let (status, body) = no_copy("/_clax/healthz");
+        assert_eq!(status, 200);
+        assert_eq!(body["version"], clax_server::VERSION);
+        for path in ["/", "/_clax/session/start"] {
+            let (status, body) = no_copy(path);
+            assert_eq!(status, 404, "{path}");
+            assert_eq!(body["error"]["code"], "not_found");
         }
-        let (status, body, retry) = no_copy("/", true);
-        assert_eq!((status, retry), (404, None), "it does not exist");
-        assert_eq!(body["error"]["code"], "not_found");
-        let (status, body, retry) = no_copy("/_clax/session/start", false);
-        assert_eq!(
-            (status, retry),
-            (503, Some(NOT_READY_RETRY_S)),
-            "the pass may not have reached it"
-        );
-        assert_eq!(body["error"]["code"], "not_ready");
     }
 }

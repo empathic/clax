@@ -47,9 +47,9 @@
 //   seated and Sam still a spectator before any browser subscribes again,
 //   and comments still arrive live;
 // - room sockets a page opens on its site host through its site session
-//   (Sam's, on a board shared with him, and the owner's) reopen across the
-//   wake as their holders, and removing Sam's share closes his (4403
-//   `revoked`) and leaves the owner's open;
+//   (Sam's, on a board shared with him, and the owner's), held by the
+//   board's own object, stay open across the instance's wake, and removing
+//   Sam's share closes his (4403 `revoked`) and leaves the owner's open;
 // - a world visitor's load of a counted page (its bridge tag marked
 //   `data-count`) is reported through the Worker to the instance and
 //   counted once, its country the one workerd's `request.cf` names, never
@@ -60,9 +60,8 @@
 //
 // Prints one line per check and a JSON summary; exits non-zero on the first
 // failure. `node e2e-hosted.mjs --no-build` skips the build;
-// CLAX_E2E_SHOTS=<dir> saves screenshots there; CLAX_E2E_PER_CLAX=1 runs
-// the same checks with each artifact's site served by its own object
-// (`CLAX_PER_CLAX`, src/clax.rs).
+// CLAX_E2E_SHOTS=<dir> saves screenshots there. Each artifact's site is
+// served by its own object (src/clax.rs).
 
 import { mkdirSync } from "node:fs";
 import { request } from "node:http";
@@ -77,7 +76,6 @@ const ROOT = join(STATE, "e2e-hosted");
 const TOKEN = "e2e-owner-token-" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
 const SECRET = "e2e setup secret " + Math.random().toString(36).slice(2);
 const SHOTS = process.env.CLAX_E2E_SHOTS ?? "";
-const PER_CLAX = process.env.CLAX_E2E_PER_CLAX === "1";
 
 function check(ok, what, detail) {
   if (!ok) throw new Error(`FAIL ${what}: ${JSON.stringify(detail)}`);
@@ -284,10 +282,10 @@ function siteRefused(r) {
   if (r.status !== 401) return false;
   try {
     const code = JSON.parse(r.text)?.error?.code;
-    // Per clax, the owner's bearer token on a site host is refused by the
-    // hosted gate of the clax's object (401 `unauthorized`), which holds a
-    // token of its own (crates/clax-worker/src/clax.rs, record 03131c22).
-    return code === "site_session_required" || (PER_CLAX && code === "unauthorized");
+    // The owner's bearer token on a site host is refused by the hosted
+    // gate of the clax's object (401 `unauthorized`), which holds a token
+    // of its own (crates/clax-worker/src/clax.rs, record 03131c22).
+    return code === "site_session_required" || code === "unauthorized";
   } catch {
     return false;
   }
@@ -328,8 +326,6 @@ async function main() {
     // A batch of page views is written once 1 ms old, by the alarm that
     // follows (MIN_ALARM_MS ahead), rather than a minute on.
     CLAX_TEST_ANALYTICS_BATCH_MS: "1",
-    CLAX_PER_CLAX: PER_CLAX ? "1" : "0",
-    CLAX_PER_CLAX_BACKFILLED: PER_CLAX ? "1" : "0",
   });
   const browser = await chromium.launch();
   let w;
@@ -338,7 +334,7 @@ async function main() {
     if (w) await w.stop();
   };
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => void cleanup().then(() => process.exit(130)));
-  const summary = { ok: false, dir, per_clax: PER_CLAX };
+  const summary = { ok: false, dir };
   const pages = [];
   try {
     w = await start(dir, config, 1, port);
@@ -846,19 +842,18 @@ async function main() {
 
     {
       const { board, share, samRoom, adaRoom, welcomes, roomState, joined } = siteRooms;
-      // Reopened as who their site sessions name, each is welcomed again.
-      // Per clax they are the board's own object's, which the instance's
-      // wake leaves as they were: open, welcomed once.
-      const welcomed = PER_CLAX ? 1 : 2;
+      // They are the board's own object's, which the instance's wake
+      // leaves as they were: open, welcomed once.
+      const welcomed = 1;
       for (const [who, p] of [["Sam's", samRoom], ["the owner's", adaRoom]]) {
-        await until(`${who} site room socket reopened after the wake`, async () => {
+        await until(`${who} site room socket stays open after the wake`, async () => {
           const s = await roomState(p);
           if (s.closed) throw new Error(`closed: ${JSON.stringify(s)}`);
           return (await welcomes(p)) === welcomed;
         });
         await joined(p, `${who} site room socket answers after the wake`);
       }
-      check(true, PER_CLAX ? "after the instance's wake the site room sockets, the board's own object's, stay open and answer" : "after the wake the site room sockets reopen as their holders, a person's and the owner's");
+      check(true, "after the instance's wake the site room sockets, the board's own object's, stay open and answer");
       const removed = await call(ada, "DELETE", `/api/hosted/artifacts/${board.id}/shares/${share}`);
       check(removed.status === 200, "the owner removes Sam's share of the board", removed);
       const gone = await until("Sam's site room socket closes", async () => (await roomState(samRoom)).closed);

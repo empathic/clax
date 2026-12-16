@@ -1,17 +1,15 @@
-// Each clax's own site server (CLAX_PER_CLAX, src/clax.rs) under
-// `wrangler dev --local` as a hosted Clax (HOSTED=1, `http://localhost:<port>`
-// its public origin, `localhost` its site domain), over HTTP as a browser
-// makes the requests. Run twice, with CLAX_PER_CLAX "1" and then "0", it
-// checks that
+// Each clax's own site server (src/clax.rs) under `wrangler dev --local`
+// as a hosted Clax (HOSTED=1, `http://localhost:<port>` its public origin,
+// `localhost` its site domain), over HTTP as a browser makes the requests.
+// It checks that
 //
 // 1. a signed-in person's frame handshake (`/_clax/session/start` on the
 //    site host, the shell's `POST /api/artifacts/<id>/site-code`, the
 //    code's redemption) signs them in, and the page and its version files
 //    are served;
-// 2. with "1", those site requests are answered by the artifact's own
-//    object and not the instance's (the test mode's `x-clax-served-by`),
-//    a second artifact's by an object of its own (`x-clax-object`); with
-//    "0", every one by the instance;
+// 2. those site requests are answered by the artifact's own object and not
+//    the instance's (the test mode's `x-clax-served-by`), a second
+//    artifact's by an object of its own (`x-clax-object`);
 // 3. removing the share refuses the next site request, and leaves the
 //    person's site of another artifact served;
 // 4. turning the link off refuses a link viewer's next site request (a
@@ -19,25 +17,25 @@
 // 5. wrangler restarts on the same state, and signing out refuses the next
 //    site request: the instance kept who it admitted;
 // 6. a site opened to the world answers a visitor no one admitted, from
-//    its own object with "1";
+//    its own object;
 // 7. the site host is complete: a page's document write on its site
 //    reaches the owner's stream on the app host (a `doc` event on
 //    `docs:<ID>`) and the instance's audit history; a page view reported
 //    on the site is counted in the instance's totals; an asset a page
 //    uploads is the instance's and listed on the site at once, and its
-//    deletion likewise; an agent's draft is served on the site; with "1",
-//    the app host's room is refused (410 `room_on_site`: the site's is
-//    the one room), and of all those site requests only the asset writes
-//    and the draft's file reach the instance as requests (`from_claxen`
-//    of `GET /_worker/requests`), the document write as one call telling
-//    it the change, the view as one batch from the clax's alarm, and
-//    nothing else;
-// 8. with "1", the pass over every artifact completes, and requests to
-//    well-formed site hosts of artifacts that do not exist are answered
-//    404 by their objects at once: the instance takes no request for them
-//    and the objects build no server and keep no table
-//    (`GET /_worker/requests`, `GET /_worker/clax-storage`), and no
-//    artifact's object keeps the owner's token anywhere in its storage.
+//    deletion likewise; an agent's draft is served on the site; the app
+//    host's room is refused (410 `room_on_site`: the site's is the one
+//    room), and of all those site requests only the asset writes and the
+//    draft's file reach the instance as requests (`from_claxen` of
+//    `GET /_worker/requests`), the document write as one call telling it
+//    the change, the view as one batch from the clax's alarm, and nothing
+//    else;
+// 8. the pass over every artifact completes, and requests to well-formed
+//    site hosts of artifacts that do not exist are answered 404 by their
+//    objects at once: the instance takes no request for them and the
+//    objects build no server and keep no table (`GET /_worker/requests`,
+//    `GET /_worker/clax-storage`), and no artifact's object keeps the
+//    owner's token anywhere in its storage.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -96,11 +94,11 @@ function setCookie(res, name) {
   return "";
 }
 
-/** One run with CLAX_PER_CLAX `perClax`, on fresh state. */
-async function run(perClax) {
-  const mode = perClax ? "per clax" : "instance";
-  const want = perClax ? "clax" : "instance";
-  const dir = join(ROOT, `run-${Date.now()}-${process.pid}-${perClax ? 1 : 0}`);
+/** One run, on fresh state. */
+async function run() {
+  const mode = "per clax";
+  const want = "clax";
+  const dir = join(ROOT, `run-${Date.now()}-${process.pid}`);
   mkdirSync(dir, { recursive: true });
   const port = await freePort();
   const host = `localhost:${port}`;
@@ -112,13 +110,11 @@ async function run(perClax) {
     SETUP_SECRET: SECRET,
     CLAX_TOKEN: TOKEN,
     CLAX_TEST_ROUTES: "1",
-    CLAX_PER_CLAX: perClax ? "1" : "0",
-    CLAX_PER_CLAX_BACKFILLED: perClax ? "1" : "0",
     // A batch of page views is due 1 ms after its first view.
     CLAX_TEST_ANALYTICS_BATCH_MS: "1",
   };
   const config = writeConfig(dir, vars);
-  let w = await start(dir, config, perClax ? 1 : 2, port);
+  let w = await start(dir, config, 1, port);
   try {
     const owner = (method, path, body) =>
       send(port, method, path, { host, authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body === undefined ? undefined : JSON.stringify(body));
@@ -198,11 +194,7 @@ async function run(perClax) {
     const objB = await served(b, samB, "Tide tables");
     const app = await owner("GET", "/api/artifacts");
     check(app.headers["x-clax-served-by"] === "instance", `${mode}: the app host is the instance's`, app.headers["x-clax-served-by"]);
-    if (perClax) {
-      check(objA !== objB && objA !== app.headers["x-clax-object"] && objB !== app.headers["x-clax-object"], "per clax: each artifact's site has an object of its own, not the instance's", { objA, objB, instance: app.headers["x-clax-object"] });
-    } else {
-      check(objA === objB && objA === app.headers["x-clax-object"], "instance: every site is the instance's object", { objA, objB, instance: app.headers["x-clax-object"] });
-    }
+    check(objA !== objB && objA !== app.headers["x-clax-object"] && objB !== app.headers["x-clax-object"], "per clax: each artifact's site has an object of its own, not the instance's", { objA, objB, instance: app.headers["x-clax-object"] });
 
     // 3. Removing the share refuses the next request; the other site stays.
     const removed = await shell(ada, "DELETE", `/api/hosted/artifacts/${a}/shares/${shareA}`);
@@ -228,7 +220,7 @@ async function run(perClax) {
 
     // 5. A restart, then signing out.
     await w.stop();
-    w = await start(dir, config, perClax ? 3 : 4, port);
+    w = await start(dir, config, 2, port);
     const still = await onSite(b, "/", samB);
     check(still.status === 200, `${mode}: after a restart Sam's site of ${b} is served`, { status: still.status, text: still.text.slice(0, 200) });
     const out = await shell(sam, "POST", "/api/hosted/signout", {});
@@ -245,9 +237,9 @@ async function run(perClax) {
     check(visitor.headers["x-clax-served-by"] === want, `${mode}: the visitor is answered by the ${want}`, visitor.headers["x-clax-served-by"]);
 
     // 7. The site host is complete.
-    await complete({ mode, want, perClax, port, host, origin, owner, shell, ada, siteHost, redeem });
+    await complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem });
 
-    if (perClax) {
+    {
       // 8. Every artifact was sent its copy; missing artifacts' sites cost
       // the instance nothing.
       const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
@@ -255,7 +247,6 @@ async function run(perClax) {
         const c = await counted();
         return c?.site_copies?.complete_at && !c.site_copies.passing && c;
       });
-      check(done.site_copies.per_clax === true, "per clax: the instance sends the copies", done.site_copies);
       const before = (await counted()).requests;
       const letters = "abcdefghjkmnpqrstvwxyz23456789";
       const ids = [];
@@ -325,7 +316,7 @@ function multipart(name, type, content) {
 }
 
 /** Check 7 (see the top): the site host is complete. */
-async function complete({ mode, want, perClax, port, host, origin, owner, shell, ada, siteHost, redeem }) {
+async function complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem }) {
   const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Ledger", capabilities: { db: {} }, files: { "index.html": { content: "<h1>Ledger</h1>", encoding: "utf8" } } });
   check(made.status === 201, `${mode}: the owner publishes a page declaring db`, made.text.slice(0, 300));
   const aid = made.json.artifact.id;
@@ -393,7 +384,7 @@ async function complete({ mode, want, perClax, port, host, origin, owner, shell,
   check(audit.status === 200 && JSON.stringify(records).includes("doc.write"), `${mode}: the instance's history holds the page's document write`, audit.text.slice(0, 400));
   const assets = await owner("GET", `/api/artifacts/${aid}/assets`);
   check(assets.status === 200 && !assets.json?.assets?.some((x) => x.id === asset), `${mode}: the instance holds the asset's deletion`, assets.text.slice(0, 300));
-  if (perClax) {
+  {
     const delta = (to, k) => (to.from_claxen?.[k] ?? 0) - (before.from_claxen?.[k] ?? 0);
     const requests = mid.requests - before.requests;
     check(delta(mid, "handed") === 3, "per clax: the asset upload, its deletion and the draft's file are the site requests handed to the instance", { before, mid });
@@ -414,10 +405,7 @@ async function main() {
   pruneRuns(ROOT, 4);
   let stopping = false;
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => (stopping = true));
-  for (const perClax of [true, false]) {
-    if (stopping) break;
-    await run(perClax);
-  }
+  if (!stopping) await run();
   summary.ok = true;
 }
 

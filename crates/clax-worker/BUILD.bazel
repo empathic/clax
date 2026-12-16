@@ -165,9 +165,8 @@ js_test(
     timeout = "long",
 )
 
-# Each clax's own site server (CLAX_PER_CLAX) on a hosted Clax, over HTTP,
-# and the same checks served by the instance with it off, across a restart
-# (test-per-clax.mjs).
+# Each clax's own site server on a hosted Clax, over HTTP, across a
+# restart (test-per-clax.mjs).
 js_test(
     name = "per_clax_test",
     args = ["--no-build"],
@@ -180,7 +179,7 @@ js_test(
     entry_point = ":test-per-clax_mjs",
     env = {"CLAX_WORKER_BUNDLE": "$(rootpath :bundle)"},
     patch_node_fs = False,
-    # It starts wrangler and workerd four times.
+    # It starts wrangler and workerd more than once, across a restart.
     tags = ["cpu:2"],
     timeout = "long",
 )
