@@ -352,6 +352,10 @@ pub struct AppState {
     /// clax's own server, [`crate::site_host`]); `None` makes them from
     /// [`AppState::token`] ([`AppState::visitor_keys`]).
     pub site_keys: Option<crate::site_access::VisitorKeys>,
+    /// A clax's own server's way to the instance it serves its site for
+    /// ([`crate::clax_link`]): the site requests it cannot answer from its
+    /// copy go there. `None` on every other server.
+    pub instance_link: Option<Arc<dyn crate::clax_link::InstanceLink>>,
     /// The queue owner of each job client ([`crate::jobs_owner`]), in
     /// memory only: empty at every start.
     pub jobs_owners: Arc<crate::jobs_owner::JobsOwners>,
@@ -614,6 +618,7 @@ impl AppState {
             site_host: Arc::new(crate::site_host::LocalSites),
             site_sends: Arc::default(),
             site_keys: None,
+            instance_link: None,
             web: p.web,
             quickstart: None,
             embed: p.embed,

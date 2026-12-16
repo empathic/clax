@@ -880,6 +880,11 @@ pub async fn caller_holder(
 
 /// The access check of a site request (see the module docs): inserts
 /// [`SiteCaller`], or answers. A request on no site host passes untouched.
+/// A request a clax's own server handed over
+/// ([`crate::clax_link::HandedCaller`]) is its decided caller's, read from
+/// no cookie, once that caller still reads the artifact by this store's
+/// rows (a holder by [`holder_reads`], a visitor while the site is open to
+/// the world); else 403 `not_admitted`.
 pub async fn site_access_layer(
     State(s): State<AppState>,
     mut req: Request<Body>,
@@ -888,6 +893,42 @@ pub async fn site_access_layer(
     let Some(site) = req.extensions().get::<SiteRequest>().cloned() else {
         return next.run(req).await;
     };
+    if let Some(crate::clax_link::HandedCaller(caller)) =
+        req.extensions_mut()
+            .remove::<crate::clax_link::HandedCaller>()
+    {
+        let (aid, hosted, who) = (site.artifact.clone(), s.hosted.is_some(), caller.clone());
+        let reads = s
+            .store_call(move |st| {
+                let world = st.site_open_to_world(&aid)?;
+                let reads = match &who {
+                    SiteCaller::Holder(h) => holder_reads(st, hosted, h, &aid)?,
+                    SiteCaller::Visitor(_) => world,
+                };
+                Ok((reads, world))
+            })
+            .await;
+        let world = match reads {
+            Ok((true, world)) => world,
+            Ok((false, _)) => {
+                let mut res = ApiError::forbidden(
+                    "not_admitted",
+                    "the caller this request was handed over with does not read this artifact's site",
+                )
+                .into_response();
+                res.extensions_mut().insert(SiteAnswer::default());
+                return res;
+            }
+            Err(e) => return e.into_response(),
+        };
+        req.extensions_mut().insert(caller);
+        let mut res = next.run(req).await;
+        res.extensions_mut().insert(SiteAnswer {
+            world,
+            public: false,
+        });
+        return res;
+    }
     let holder = match caller_holder(&s, req.headers(), &site.artifact).await {
         Ok(h) => h,
         Err(e) => return e.into_response(),

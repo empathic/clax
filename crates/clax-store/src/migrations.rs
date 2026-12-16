@@ -2707,7 +2707,10 @@ pub const MIGRATIONS: &[&str] = &[
     // instance re-sends these holders' rows to that store when who may read
     // changes: by holder for a person's change, by browser session for a
     // session's end, and the admitted artifacts a person made by
-    // `artifacts_by_person`.
+    // `artifacts_by_person`. `clax_view_batches` names each batch of page
+    // views a clax's own store handed the instance, with the day it was
+    // taken in (`Store::analytics_record_once`), so a batch sent again adds
+    // nothing; kept a week (`Store::analytics_prune`).
     //
     // `clax_admissions` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE clax_admissions (
@@ -2720,7 +2723,14 @@ pub const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX clax_admissions_by_holder ON clax_admissions(holder, holder_kind);
     CREATE INDEX clax_admissions_by_browser ON clax_admissions(browser_session);
-    CREATE INDEX artifacts_by_person ON artifacts(person);",
+    CREATE INDEX artifacts_by_person ON artifacts(person);
+    CREATE TABLE clax_view_batches (
+        artifact_id TEXT NOT NULL,
+        batch_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        PRIMARY KEY (artifact_id, batch_id)
+    );
+    CREATE INDEX clax_view_batches_by_day ON clax_view_batches(day);",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -6299,6 +6309,7 @@ mod tests {
             // queue requests), with an artifact.
             c.execute_batch(
                 "DROP TABLE clax_admissions;
+                 DROP TABLE clax_view_batches;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6372,6 +6383,7 @@ mod tests {
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
                 "DROP TABLE clax_admissions;
+                 DROP TABLE clax_view_batches;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6424,6 +6436,7 @@ mod tests {
             // kind it took and a queue with members.
             c.execute_batch(&format!(
                 "DROP TABLE clax_admissions;
+                 DROP TABLE clax_view_batches;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;

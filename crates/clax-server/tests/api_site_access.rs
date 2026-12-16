@@ -2510,6 +2510,8 @@ struct ObjectSites {
     owner_token: std::sync::OnceLock<String>,
     sent: std::sync::Mutex<Vec<(clax_http::site_host::SiteCopy, bool)>>,
     erased: std::sync::Mutex<Vec<String>>,
+    /// The clax's way to the instance.
+    handing: std::sync::OnceLock<Arc<Handing>>,
 }
 
 #[async_trait::async_trait]
@@ -2551,9 +2553,65 @@ impl clax_http::site_host::SiteHost for ObjectSites {
     }
 }
 
+/// What a clax's own server hands the instance in these tests, as the
+/// Worker's `CLAX_PER_CLAX` hands it (`clax_http::clax_link`): each handed
+/// site request is rebuilt as the instance's object receives it (method,
+/// path, headers and body, the clax's extensions left behind) and served
+/// by the instance's router, then the instance's sync runs before the
+/// answer goes back, as `Host::serve` flushes before its answer leaves.
+struct Handing {
+    instance: clax_http::state::AppState,
+    router: axum::Router,
+    sync: clax_http::site_host::SiteSync,
+    /// The site requests handed over.
+    handed: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl clax_http::clax_link::InstanceLink for Handing {
+    async fn hand(
+        &self,
+        aid: &clax_core::ArtifactId,
+        caller: &clax_http::site_access::SiteCaller,
+        req: axum::http::Request<axum::body::Body>,
+    ) -> axum::http::Response<axum::body::Body> {
+        let (parts, body) = req.into_parts();
+        self.handed
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", parts.method, parts.uri.path()));
+        let bytes = axum::body::to_bytes(body, 64 << 20).await.unwrap();
+        let mut b = axum::http::Request::builder()
+            .method(parts.method)
+            .uri(parts.uri);
+        for (k, v) in &parts.headers {
+            b = b.header(k, v);
+        }
+        let req = b
+            .extension(axum::extract::ConnectInfo(clax_http::auth::Conn {
+                peer: std::net::SocketAddr::from(([127, 0, 0, 1], 50_000)),
+                local: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            }))
+            .body(axum::body::Body::from(bytes))
+            .unwrap();
+        let res = clax_server::routes::site::serve_handed(
+            &self.router,
+            &self.instance,
+            aid,
+            caller.clone(),
+            req,
+        )
+        .await;
+        self.sync.flush(&self.instance).await;
+        res
+    }
+}
+
 /// A hosted daemon whose sites are served elsewhere ([`ObjectSites`]): the
 /// site, the sites, the router of the clax's own server, and the sync the
-/// Worker runs after each request.
+/// Worker runs after each request. The clax's server keeps no audit copy
+/// of its documents' changes, holds no draft of its own, and hands the
+/// instance what it cannot answer ([`Handing`]).
 async fn served_elsewhere() -> (
     Site,
     Arc<ObjectSites>,
@@ -2604,6 +2662,22 @@ async fn served_elsewhere() -> (
     clax.wrap_cache = Arc::new(clax_http::wrap_cache::WrapCache::new(
         clax_http::wrap_cache::DEFAULT_MAX_BYTES,
     ));
+    clax.app_data = Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
+        clax_http::app_data_host::NoImport(clax_http::app_data_host::LocalAppData::new(
+            a.home().clone(),
+            a.clock(),
+        )),
+        b.clone(),
+    ));
+    clax.drafts = Arc::new(clax_core::drafts::Drafts::new(site.clock.clone()));
+    let handing = Arc::new(Handing {
+        instance: site.ts.state.clone(),
+        router: clax_server::router::build_router(site.ts.state.clone()),
+        sync: clax_http::site_host::SiteSync::new(&site.ts.state),
+        handed: std::sync::Mutex::default(),
+    });
+    clax.instance_link = Some(handing.clone());
+    assert!(sites.handing.set(handing).is_ok());
     let router = clax_server::router::build_router(clax.clone());
     assert!(sites.clax.set(clax).is_ok());
     assert!(sites.dir.set(dir).is_ok());
@@ -3086,4 +3160,363 @@ async fn a_write_that_publishes_no_other_event_reaches_a_site_served_elsewhere()
         "the asset deleted"
     );
     assert!(!sync.behind());
+}
+
+/// A request through `router` on `aid`'s site host, from its own origin,
+/// with site cookie `cookie`: its status and body.
+async fn on_clax(
+    site: &Site,
+    router: &axum::Router,
+    aid: &str,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: Option<(&str, Vec<u8>)>,
+) -> (u16, Vec<u8>) {
+    use tower::ServiceExt as _;
+    let host = site.site_host(aid);
+    let mut req = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", &host)
+        .header("origin", format!("http://{host}"))
+        .header("cookie", cookie)
+        .extension(axum::extract::ConnectInfo(clax_http::auth::Conn {
+            peer: std::net::SocketAddr::from(([127, 0, 0, 1], 50_000)),
+            local: site.ts.addr,
+        }));
+    let body = match body {
+        Some((ty, bytes)) => {
+            req = req.header("content-type", ty);
+            axum::body::Body::from(bytes)
+        }
+        None => axum::body::Body::empty(),
+    };
+    let res = router
+        .clone()
+        .oneshot(req.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    let bytes = axum::body::to_bytes(res.into_body(), 64 << 20)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, bytes)
+}
+
+/// The owner's artifact `title` declaring `db`, and the owner's site
+/// session on it served elsewhere (through `clax`).
+async fn owners_db_site(
+    site: &Site,
+    owner: &Browser,
+    clax: &axum::Router,
+    title: &str,
+) -> (String, String) {
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts", site.ts.base)),
+        )
+        .json(
+            &json!({"contract": "clax@1.0", "title": title, "capabilities": {"db": {}},
+            "files": {"index.html": {"content": format!("<h1>{title}</h1>"), "encoding": "utf8"}}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let aid = r.json::<Value>().await.unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, src) = site.code(owner, &aid, json!({"partitioned": true})).await;
+    assert_eq!(s, 200);
+    let cookie = redeem_on(site, clax, &aid, &src).await.expect("it redeems");
+    (aid, cookie)
+}
+
+/// A page's document write on a site served elsewhere reaches the
+/// instance once the clax's server tells it (`clax_link::docs_changed`):
+/// the instance's bus carries the `doc` event, and its history the write's
+/// audit record, which the clax's own store never holds.
+#[tokio::test]
+async fn a_pages_document_write_on_a_site_served_elsewhere_reaches_the_instance() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let (aid, cookie) = owners_db_site(&site, &owner, &clax, "Notes").await;
+    sync.flush(&site.ts.state).await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let clax_state = sites.clax.get().unwrap();
+    let heard = clax_http::clax_link::DocsHeard::new(&clax_state.events, &aid);
+    let mut instance_bus = site.ts.state.events.subscribe();
+    let (s, b) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "PUT",
+        "/_clax/api/docs/notes/n1",
+        &cookie,
+        Some(("application/json", br#"{"data": {"t": 1}}"#.to_vec())),
+    )
+    .await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+    let changes = heard.take();
+    assert_eq!(
+        changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+        ["notes/n1"]
+    );
+    let doc_writes = |st: &clax_store::Store| {
+        st.events_after(0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == "doc.write" && r.ids.artifact.as_deref() == Some(aid.as_str()))
+            .count()
+    };
+    assert_eq!(
+        doc_writes(&clax_state.store),
+        0,
+        "the clax's store keeps no copy"
+    );
+    assert_eq!(doc_writes(&site.ts.store), 0, "not told yet");
+    clax_http::clax_link::docs_changed(&site.ts.state, &id, changes)
+        .await
+        .unwrap();
+    let mut heard_there = Vec::new();
+    while let Ok(e) = instance_bus.try_recv() {
+        if let clax_core::Event::Doc {
+            artifact_id, path, ..
+        } = e.event
+        {
+            heard_there.push((artifact_id, path));
+        }
+    }
+    assert_eq!(heard_there, [(aid.clone(), "notes/n1".to_string())]);
+    assert_eq!(
+        doc_writes(&site.ts.store),
+        1,
+        "the instance's history holds it"
+    );
+    clax_http::clax_link::docs_changed(&site.ts.state, &id, Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(doc_writes(&site.ts.store), 1, "once");
+}
+
+/// A page's asset upload and deletion on a site served elsewhere are
+/// handed to the instance (`clax_link::InstanceLink`), which keeps the
+/// asset; its copy is back on the clax's server before the answer, so the
+/// page's next list has it; and another site's caller or host is refused
+/// there.
+#[tokio::test]
+async fn a_pages_asset_writes_on_a_site_served_elsewhere_are_the_instances() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let (aid, cookie) = owners_db_site(&site, &owner, &clax, "Album").await;
+    sync.flush(&site.ts.state).await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let boundary = "XboundaryX";
+    let form = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"n.txt\"\r\nContent-Type: text/plain\r\n\r\nnotes\r\n--{boundary}--\r\n"
+    );
+    let ty = format!("multipart/form-data; boundary={boundary}");
+    let (s, b) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "POST",
+        "/_clax/api/assets",
+        &cookie,
+        Some((&ty, form.into_bytes())),
+    )
+    .await;
+    assert_eq!(s, 201, "{}", String::from_utf8_lossy(&b));
+    let asset = serde_json::from_slice::<Value>(&b).unwrap()["asset"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        site.ts.store.list_assets(&id).unwrap().len(),
+        1,
+        "the instance keeps it"
+    );
+    let (s, b) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "GET",
+        "/_clax/api/assets",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(s, 200);
+    let listed = serde_json::from_slice::<Value>(&b).unwrap();
+    assert_eq!(listed["assets"][0]["id"], asset.as_str(), "{listed}");
+    let (s, _) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "GET",
+        &format!("/_clax/blob/{asset}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(s, 200, "its bytes are served there");
+    let (s, _) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "DELETE",
+        &format!("/_clax/api/assets/{asset}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(s, 204);
+    assert!(site.ts.store.list_assets(&id).unwrap().is_empty());
+    let (_, b) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "GET",
+        "/_clax/api/assets",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b).unwrap()["assets"],
+        json!([])
+    );
+    let handing = sites.handing.get().unwrap();
+    assert_eq!(
+        *handing.handed.lock().unwrap(),
+        [
+            "POST /_clax/api/assets".to_string(),
+            format!("DELETE /_clax/api/assets/{asset}"),
+        ],
+        "only the writes were handed over"
+    );
+    // The instance serves a handed request on the named artifact's own
+    // site alone, for a caller who reads it now.
+    let other = site.artifact("Elsewhere").await;
+    let req = |host: String| {
+        axum::http::Request::builder()
+            .method("DELETE")
+            .uri("/_clax/api/assets/01J0000000000000000000000A")
+            .header("host", host)
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let owner_caller =
+        clax_http::site_access::SiteCaller::Holder(clax_store::site_sessions::Holder::Owner);
+    let res = clax_server::routes::site::serve_handed(
+        &handing.router,
+        &site.ts.state,
+        &id,
+        owner_caller.clone(),
+        req(site.site_host(&other)),
+    )
+    .await;
+    assert_eq!(res.status(), 403, "another artifact's site host");
+    let stranger = clax_http::site_access::SiteCaller::Holder(
+        clax_store::site_sessions::Holder::Person("u_00000000000000000000zz".into()),
+    );
+    let res = clax_server::routes::site::serve_handed(
+        &handing.router,
+        &site.ts.state,
+        &id,
+        stranger,
+        req(site.site_host(&aid)),
+    )
+    .await;
+    assert_eq!(res.status(), 403, "a caller who does not read it");
+    let res = clax_server::routes::site::serve_handed(
+        &handing.router,
+        &site.ts.state,
+        &id,
+        owner_caller,
+        axum::http::Request::builder()
+            .method("PUT")
+            .uri("/_clax/api/docs/notes/n1")
+            .header("host", site.site_host(&aid))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), 404, "a request no clax hands over");
+}
+
+/// An agent's draft revision, which only the instance holds, is served on
+/// a site served elsewhere through the instance.
+#[tokio::test]
+async fn a_draft_on_a_site_served_elsewhere_is_served_by_the_instance() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let sid = site.ts.register_session("claude", "h1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts", site.ts.base)),
+        )
+        .header("x-clax-session", &sid)
+        .json(&json!({"contract": "clax@1.0", "title": "Plan",
+            "files": {"index.html": {"content": "<h1>Plan</h1>", "encoding": "utf8"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let aid = r.json::<Value>().await.unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .put(format!("{}/api/sessions/{sid}/drafts/{aid}", site.ts.base)),
+        )
+        .json(&json!({"files": {"index.html": {"content": "<h1>Plan, drafted</h1>", "encoding": "utf8"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+    let (s, listed) = site
+        .send(
+            &owner,
+            reqwest::Method::GET,
+            &format!("/api/artifacts/{aid}/drafts"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{listed}");
+    let d = &listed["drafts"][0];
+    let url = format!(
+        "/_clax/draft/{}/{}/",
+        d["agent"].as_str().unwrap(),
+        d["token"].as_str().unwrap()
+    );
+    sync.flush(&site.ts.state).await;
+    let (s, src) = site.code(&owner, &aid, json!({"partitioned": true})).await;
+    assert_eq!(s, 200);
+    let cookie = redeem_on(&site, &clax, &aid, &src)
+        .await
+        .expect("it redeems");
+    let (s, b) = on_clax(&site, &clax, &aid, "GET", &url, &cookie, None).await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+    assert!(String::from_utf8_lossy(&b).contains("Plan, drafted"));
+    assert_eq!(
+        *sites.handing.get().unwrap().handed.lock().unwrap(),
+        [format!("GET {url}")]
+    );
 }

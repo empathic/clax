@@ -34,6 +34,15 @@ pub trait AppDataHost: Send + Sync {
     async fn erase(&self, _aid: &ArtifactId) -> Result<()> {
         Ok(())
     }
+
+    /// Copies into the instance's history every audit record of artifact
+    /// `aid`'s store it does not hold yet ([`AppDataOp::AuditSince`] from
+    /// where its copies stand): the records of changes another server made
+    /// there (a clax's own, `crate::site_host`). A host that copies no
+    /// records does nothing.
+    async fn catch_up_audit(&self, _aid: &ArtifactId) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Each artifact's store as a SQLite file in the home
@@ -150,11 +159,23 @@ impl<H: AppDataHost> AppDataHost for NoImport<H> {
 ///
 /// The copies of a store's audit records keep up as each change answers;
 /// a copy lost (the process stopped between the change and its copy) is
-/// made up at the artifact's first call after a start, and at the next
-/// change, which finds the copies behind ([`AppDataOp::AuditSince`]).
+/// made up at the artifact's first call after a start, at the next
+/// change, which finds the copies behind ([`AppDataOp::AuditSince`]), and
+/// when the host is told another server changed the store
+/// ([`AppDataHost::catch_up_audit`]).
+///
+/// [`MovingAppData::without_audit`] is a clax's own server's
+/// (`crate::site_host`), over a store holding a copy of the artifact's
+/// site rows: it copies no audit record into that store, and makes none
+/// up, so the instance's history is the only one; the instance makes the
+/// records of its changes up when the clax tells it
+/// (`crate::site_host::docs_changed`).
 pub struct MovingAppData<H: AppDataHost> {
     inner: H,
     store: Arc<Store>,
+    /// Whether the audit records each change makes are copied into
+    /// `store`'s history.
+    audit: bool,
     moving: ArtifactLocks,
     copying: ArtifactLocks,
     /// Each artifact store's fold mark, as it last answered.
@@ -165,9 +186,20 @@ pub struct MovingAppData<H: AppDataHost> {
 
 impl<H: AppDataHost> MovingAppData<H> {
     pub fn new(inner: H, store: Arc<Store>) -> MovingAppData<H> {
+        Self::made(inner, store, true)
+    }
+
+    /// `inner` over `store`, copying no audit record into it (see the type's
+    /// docs).
+    pub fn without_audit(inner: H, store: Arc<Store>) -> MovingAppData<H> {
+        Self::made(inner, store, false)
+    }
+
+    fn made(inner: H, store: Arc<Store>, audit: bool) -> MovingAppData<H> {
         MovingAppData {
             inner,
             store,
+            audit,
             moving: ArtifactLocks::default(),
             copying: ArtifactLocks::default(),
             marks: Mutex::new(HashMap::new()),
@@ -194,7 +226,7 @@ impl<H: AppDataHost> MovingAppData<H> {
     /// `op` on `aid`'s store, its audit records copied to the instance.
     async fn send(&self, aid: &ArtifactId, op: AppDataOp) -> Result<AppDataReply> {
         let (reply, audit) = self.inner.call(aid, op).await?.audited();
-        if !audit.is_empty() {
+        if self.audit && !audit.is_empty() {
             // The change committed: a copy that fails is made up later,
             // never the caller's failure.
             if let Err(e) = self.copy_audit(aid, audit).await {
@@ -289,7 +321,7 @@ impl<H: AppDataHost> MovingAppData<H> {
     /// Makes up `aid`'s audit copies once after a start, from where the
     /// instance's stand (`audit_seq`).
     async fn copies_once(&self, aid: &ArtifactId, audit_seq: i64) -> Result<()> {
-        if self.caught_up.lock().unwrap().contains(aid.as_str()) {
+        if !self.audit || self.caught_up.lock().unwrap().contains(aid.as_str()) {
             return Ok(());
         }
         {
@@ -321,6 +353,20 @@ impl<H: AppDataHost> AppDataHost for MovingAppData<H> {
 
     async fn erase(&self, aid: &ArtifactId) -> Result<()> {
         self.inner.erase(aid).await
+    }
+
+    /// Copies the records of `aid`'s store after where the instance's
+    /// copies stand, once its rows moved; nothing without audit copies.
+    async fn catch_up_audit(&self, aid: &ArtifactId) -> Result<()> {
+        if !self.audit {
+            return Ok(());
+        }
+        let _held = self.copying.lock(aid).await;
+        let state = self.state(aid).await?;
+        if !state.moved {
+            return Ok(());
+        }
+        self.copy_after(aid, state.audit_seq).await
     }
 }
 
@@ -717,6 +763,37 @@ mod tests {
         assert_eq!(copied(&st, &aid), ["\"a\"", "\"b\"", "\"c\"", "\"d\""]);
         restarted.call(&aid, set("t/e")).await.unwrap();
         assert_eq!(copied(&st, &aid).len(), 5, "each copied once");
+    }
+
+    /// A clax's own server (`MovingAppData::without_audit`, over a store
+    /// holding a copy of the artifact's site rows) copies no audit record
+    /// into that store; the instance makes its records up when told, each
+    /// once.
+    #[tokio::test]
+    async fn a_clax_server_keeps_no_audit_copy_and_the_instance_makes_them_up_when_told() {
+        let (_d, st, aid) = store();
+        let instance = MovingAppData::new(local(&st), st.clone());
+        instance.call(&aid, set("t/a")).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let copy = Arc::new(
+            Store::open_with_clock(&clax_core::Home::at(dir.path().join("ax")), st.clock())
+                .unwrap(),
+        );
+        copy.import_clax(&st.export_clax(&aid).unwrap()).unwrap();
+        let clax = MovingAppData::without_audit(NoImport(local(&st)), copy.clone());
+        clax.call(&aid, set("t/b")).await.unwrap();
+        assert!(
+            copied(&copy, &aid).is_empty(),
+            "the clax's store keeps none"
+        );
+        assert_eq!(copied(&st, &aid), ["\"a\""], "not yet the instance's");
+        clax.catch_up_audit(&aid).await.unwrap();
+        assert_eq!(copied(&st, &aid), ["\"a\""], "the clax makes none up");
+        instance.catch_up_audit(&aid).await.unwrap();
+        assert_eq!(copied(&st, &aid), ["\"a\"", "\"b\""]);
+        instance.catch_up_audit(&aid).await.unwrap();
+        instance.call(&aid, set("t/c")).await.unwrap();
+        assert_eq!(copied(&st, &aid).len(), 3, "each copied once");
     }
 
     #[tokio::test]
