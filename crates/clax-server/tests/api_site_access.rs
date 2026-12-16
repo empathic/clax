@@ -2941,6 +2941,148 @@ async fn a_deleted_artifact_is_sent_no_copy_and_left_due_nowhere() {
     assert!(site.ts.store.clax_admissions(None).unwrap().is_empty());
 }
 
+/// `b`'s request through the app host of a daemon whose sites are served
+/// elsewhere, as the Worker's instance serves it (`Host::serve`,
+/// crates/clax-worker/src/instance.rs): the router answers it, then the
+/// sync sends what its events made due before the answer leaves. Its
+/// status.
+async fn as_the_worker(
+    site: &Site,
+    sync: &clax_http::site_host::SiteSync,
+    b: &Browser,
+    method: reqwest::Method,
+    path: &str,
+    body: Value,
+) -> u16 {
+    let (s, _) = site.send(b, method, path, body).await;
+    sync.flush(&site.ts.state).await;
+    s
+}
+
+/// A write under an artifact's API paths that is refused (a caller signed
+/// in or not, who may not make it) makes the instance send its own server
+/// nothing and leaves nothing due, on every path that changes rows its site
+/// reads; an accepted one sends its copy.
+#[tokio::test]
+async fn a_refused_write_sends_an_artifacts_server_nothing() {
+    use reqwest::Method;
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    sync.flush(&site.ts.state).await;
+    let copies = || {
+        sites
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| c.artifact == aid)
+            .count()
+    };
+    let before = copies();
+    let asset = "01J0000000000000000000000A";
+    let writes = [
+        (
+            Method::PATCH,
+            format!("/api/artifacts/{aid}"),
+            json!({"title": "Mine"}),
+        ),
+        (Method::DELETE, format!("/api/artifacts/{aid}"), Value::Null),
+        (
+            Method::POST,
+            format!("/api/artifacts/{aid}/assets"),
+            Value::Null,
+        ),
+        (
+            Method::DELETE,
+            format!("/api/artifacts/{aid}/assets/{asset}"),
+            Value::Null,
+        ),
+        (
+            Method::POST,
+            format!("/api/artifacts/{aid}/installs"),
+            json!({"install": "x"}),
+        ),
+        (
+            Method::PUT,
+            format!("/api/artifacts/{aid}/capability-approval"),
+            json!({}),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/artifacts/{aid}/capability-approval/net"),
+            Value::Null,
+        ),
+        (
+            Method::POST,
+            format!("/api/artifacts/{aid}/permissions"),
+            Value::Null,
+        ),
+        (
+            Method::PUT,
+            format!("/api/artifacts/{aid}/tags"),
+            json!({"tags": ["mine"]}),
+        ),
+        (
+            Method::POST,
+            format!("/api/artifacts/{aid}/head"),
+            Value::Null,
+        ),
+        (
+            Method::POST,
+            format!("/api/artifacts/{aid}/versions"),
+            json!({"if_version": 1, "files": {"index.html": {"content": "<h1>Mine</h1>", "encoding": "utf8"}}}),
+        ),
+        (
+            Method::POST,
+            format!("/api/artifacts/{aid}/versions:restore"),
+            json!({"version": 1}),
+        ),
+        (
+            Method::PUT,
+            format!("/api/hosted/artifacts/{aid}/link"),
+            json!({"access": "viewer"}),
+        ),
+        (
+            Method::PUT,
+            format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": sam_pid, "access": "editor"}),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/hosted/artifacts/{aid}/shares/x"),
+            Value::Null,
+        ),
+        (
+            Method::PUT,
+            format!("/api/hosted/artifacts/{aid}/comments"),
+            json!({"comments": false}),
+        ),
+    ];
+    for b in [&Browser::default(), &sam] {
+        for (method, path, body) in &writes {
+            let s = as_the_worker(&site, &sync, b, method.clone(), path, body.clone()).await;
+            assert!(s >= 400, "{method} {path} was refused: {s}");
+            assert_eq!(copies(), before, "{method} {path} ({s}) sends no copy");
+            assert!(!sync.behind(), "{method} {path} leaves nothing due");
+        }
+    }
+    // Accepted: sharing it sends its copy.
+    let s = as_the_worker(
+        &site,
+        &sync,
+        &owner,
+        Method::PUT,
+        &format!("/api/hosted/artifacts/{aid}/shares"),
+        json!({"person": sam_pid, "access": "viewer"}),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(copies(), before + 1, "a share sends the artifact its copy");
+    assert!(!sync.behind());
+}
+
 /// Every artifact is sent its copy at its creation, admitted or not: a
 /// site opened to the world answers a visitor no one admitted.
 #[tokio::test]
@@ -3310,7 +3452,9 @@ async fn a_visitor_is_the_same_on_the_instance_and_on_a_clax_holding_only_its_ke
     let aid = site.artifact("Open plan").await;
     let id = clax_core::ArtifactId::parse(&aid).unwrap();
     site.ts.store.set_site_open_to_world(&id, true).unwrap();
-    sync.request("PATCH", &format!("/api/artifacts/{aid}"));
+    site.ts.state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
     sync.flush(&site.ts.state).await;
     let instance = clax_server::router::build_router(site.ts.state.clone());
     for (mints, takes) in [(&instance, &clax), (&clax, &instance)] {
@@ -3347,7 +3491,9 @@ async fn a_write_that_publishes_no_other_event_reaches_a_site_served_elsewhere()
     let aid = site.artifact("Open plan").await;
     let id = clax_core::ArtifactId::parse(&aid).unwrap();
     site.ts.store.set_site_open_to_world(&id, true).unwrap();
-    sync.request("PATCH", &format!("/api/artifacts/{aid}"));
+    site.ts.state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
     sync.flush(&site.ts.state).await;
     let title_there = |body: &[u8]| -> String {
         let v: Value = serde_json::from_slice(body).unwrap();

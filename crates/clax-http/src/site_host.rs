@@ -8,14 +8,14 @@
 //!
 //! - [`SiteSync`] sends every artifact's rows, with its admitted holders',
 //!   to its own server at its creation and whenever what its site reads
-//!   changes: on the events of [`SiteSync::hear`], and on a request that
-//!   may write under the artifact's API paths ([`SiteSync::request`]). A
-//!   change of whose reading (a person's, or a browser session's end,
+//!   changes: on the events of [`SiteSync::hear`], which every write of
+//!   those rows publishes, however it arrived; a request refused before it
+//!   wrote publishes none, and so sends nothing. A change of whose reading
+//!   (a person's, or a browser session's end,
 //!   `clax_core::events::AccessOf`) sends that holder's rows alone, to the
 //!   artifacts it was admitted to (`clax_admissions_by_holder`,
 //!   `clax_admissions_by_browser`), and a person's own admitted artifacts
-//!   whole. The
-//!   host calls [`SiteSync::flush`] after each request and before its
+//!   whole. The host calls [`SiteSync::flush`] after each request and before its
 //!   answer leaves, so the next site request after a revocation's answer
 //!   is refused. The artifacts made before the sync ran are sent by
 //!   [`SiteSync::pass`], a bounded batch at a time from the host's alarm,
@@ -291,20 +291,6 @@ impl Due {
     }
 }
 
-/// The paths under `/api/artifacts/<ID>` whose writes change rows its
-/// site reads ([`clax_store::clax_rows::CLAX_TABLES`]), whether or not they
-/// publish an event ([`SiteSync::request`]).
-pub const SITE_ROW_PATHS: &[&str] = &[
-    "assets",
-    "installs",
-    "capability-approval",
-    "permissions",
-    "tags",
-    "head",
-    "versions",
-    "versions:restore",
-];
-
 /// The copies being sent, one at a time per artifact ([`Sends::hold`]):
 /// a copy is read and sent while its artifact is held, so one read later
 /// never arrives at the artifact's server before one read earlier.
@@ -353,8 +339,7 @@ impl Drop for Held<'_> {
 /// module docs). It hears the instance's events from when it is made.
 pub struct SiteSync {
     rx: Mutex<tokio::sync::broadcast::Receiver<clax_core::events::Stamped>>,
-    /// What is due and not yet sent: heard from requests, and what a
-    /// failed send left.
+    /// What is due and not yet sent: what a failed send left.
     due: Mutex<Due>,
     /// Whether a pass over every artifact runs, as last read or written;
     /// `None` before the store was read.
@@ -378,7 +363,8 @@ impl SiteSync {
     /// its approved declaration, its tags (a tag of the list changed: the
     /// artifacts carrying it), its Comments switch, and any other change
     /// to the rows its site reads (`SiteRows`: its metadata, its assets,
-    /// an app bundle or install, a live page re-keyed or merged away),
+    /// an app bundle or install, a share added or changed, a live page
+    /// re-keyed or merged away),
     /// however the write arrived (a request, a tool call on `/mcp`, a
     /// site request the instance was handed). These are what the site
     /// routes and the page runtime read of the copy, and what a site room
@@ -414,35 +400,6 @@ impl SiteSync {
         }
     }
 
-    /// Marks the artifact a request names due, when it may write (not
-    /// `GET` or `HEAD`) the rows its site reads: `/api/artifacts/<ID>`
-    /// itself (a metadata edit, a delete) or one of [`SITE_ROW_PATHS`]
-    /// under it (an asset uploaded or deleted, an install, which publish no
-    /// event), or anything under `/api/hosted/artifacts/<ID>` (its sharing).
-    /// Its documents, threads, site codes and the rest are not the site's
-    /// rows: they make nothing due.
-    pub fn request(&self, method: &str, path: &str) {
-        if matches!(method, "GET" | "HEAD") {
-            return;
-        }
-        let id = if let Some(rest) = path.strip_prefix("/api/hosted/artifacts/") {
-            rest.split('/').next()
-        } else if let Some(rest) = path.strip_prefix("/api/artifacts/") {
-            let mut segs = rest.split('/');
-            let id = segs.next();
-            match segs.next() {
-                None => id,
-                Some(seg) if SITE_ROW_PATHS.contains(&seg) => id,
-                Some(_) => None,
-            }
-        } else {
-            None
-        };
-        if let Some(id) = id.filter(|id| ArtifactId::parse(id).is_ok()) {
-            self.lock_due().artifacts.insert(id.to_string());
-        }
-    }
-
     fn lock_due(&self) -> std::sync::MutexGuard<'_, Due> {
         self.due.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -456,8 +413,8 @@ impl SiteSync {
         !self.lock_due().is_empty()
     }
 
-    /// What the events heard since the last flush, and the requests, made
-    /// due; a receiver that fell behind makes every admitted artifact due,
+    /// What the events heard since the last flush made due, with what a
+    /// failed send left; a receiver that fell behind makes every admitted artifact due,
     /// and another pass.
     fn take(&self) -> Due {
         use tokio::sync::broadcast::error::TryRecvError;
@@ -893,40 +850,6 @@ mod tests {
             SiteSync::hear(e, &mut due);
         }
         due
-    }
-
-    #[test]
-    fn a_write_to_the_rows_a_site_reads_makes_its_artifact_due() {
-        let (tx, _) = tokio::sync::broadcast::channel(1);
-        let sync = SiteSync {
-            rx: Mutex::new(tx.subscribe()),
-            due: Mutex::new(Due::default()),
-            passing: Mutex::new(None),
-        };
-        let a = "abcdefghjkmn";
-        for (method, path) in [
-            ("PATCH", format!("/api/artifacts/{a}")),
-            ("POST", format!("/api/artifacts/{a}/assets")),
-            ("DELETE", format!("/api/artifacts/{a}/assets/x")),
-            ("PUT", format!("/api/hosted/artifacts/{a}/link")),
-        ] {
-            sync.request(method, &path);
-            assert_eq!(
-                std::mem::take(&mut *sync.lock_due()).artifacts.len(),
-                1,
-                "{method} {path}"
-            );
-        }
-        for (method, path) in [
-            ("GET", format!("/api/artifacts/{a}")),
-            ("PUT", format!("/api/artifacts/{a}/docs/notes/1")),
-            ("POST", format!("/api/artifacts/{a}/site-code")),
-            ("POST", format!("/api/artifacts/{a}/threads")),
-            ("POST", "/api/artifacts/not-an-id".to_string()),
-        ] {
-            sync.request(method, &path);
-            assert!(!sync.behind(), "{method} {path}");
-        }
     }
 
     #[test]

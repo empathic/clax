@@ -50,8 +50,8 @@ pub enum Event {
     },
     /// What artifact `artifact_id`'s site reads changed in a way no other
     /// event says: its metadata, an asset uploaded or deleted, an app
-    /// bundle or install recorded, a live page re-keyed or merged away by
-    /// a join. A clax's own server is sent its copy again on it
+    /// bundle or install recorded, a share added or changed, a live page
+    /// re-keyed or merged away by a join. A clax's own server is sent its copy again on it
     /// (`clax_http::site_host::SiteSync`). No stream carries it.
     SiteRows {
         artifact_id: String,

@@ -2401,9 +2401,6 @@ impl Host {
         ) {
             self.wrote.set(true);
         }
-        if let Some(sync) = &inst.sync {
-            sync.request(req.method().as_str(), req.uri().path());
-        }
         let mut res = inst.router.clone().call(req).await.map_err(rust_err)?;
         inst.start_wanted_web_check();
         if let Some(bot) = &inst.bot {

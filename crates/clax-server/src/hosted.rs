@@ -1093,6 +1093,11 @@ async fn put_share(
         })
         .await
         .map_err(forbidden_code)?;
+    // Its shares are what its site reads: a clax's own server takes them
+    // again.
+    s.events.publish(clax_core::Event::SiteRows {
+        artifact_id: page.as_str().to_string(),
+    });
     // A lowered share loses the git tokens it no longer allows.
     if clax_http::git_remotes::recheck(&s, Some(&page))
         .await
