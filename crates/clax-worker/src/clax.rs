@@ -1301,10 +1301,16 @@ impl Host {
             .map_err(|e| worker::Error::RustError(format!("{e}")))?;
         let h = req.headers_mut();
         for n in [HANDED_HOST, HANDED_PATH] {
+        // What it leaves due (a send failed or timed out) has the alarm
+        // set, whatever the schedule below saw while it ran.
             h.remove(n);
+        let storage = self.state.storage();
         }
         match axum::http::HeaderValue::from_str(&host) {
             Ok(v) => {
+                if sync.behind() {
+                    crate::instance::alarm_soon(&storage).await;
+                }
                 h.insert(axum::http::header::HOST, v);
             }
             Err(_) => return Response::error("no host", 400),

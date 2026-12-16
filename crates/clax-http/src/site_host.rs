@@ -624,8 +624,8 @@ pub struct SiteSync {
     sends: Arc<Sends>,
     /// What is due and not yet sent: what a failed send left.
     due: Mutex<Due>,
-    /// Whether a pass over every artifact runs or an erase is owed, as
-    /// last read or written; `None` before the store was read.
+    /// Whether a pass over every artifact runs, as last read or written;
+    /// `None` before the store was read.
     passing: Mutex<Option<bool>>,
 }
 
@@ -667,6 +667,8 @@ impl SiteSync {
                 artifact_id: Some(artifact_id),
                 ..
             } => {
+    /// How many flushes hold work taken off the due list ([`Owed`]).
+    owing: std::sync::atomic::AtomicUsize,
                 due.artifacts.insert(artifact_id.clone());
             }
             Event::Access {
@@ -677,6 +679,7 @@ impl SiteSync {
                 artifact_id,
                 carriers,
             } => {
+            owing: std::sync::atomic::AtomicUsize::new(0),
                 due.artifacts.extend(artifact_id.iter().cloned());
                 due.artifacts.extend(carriers.iter().cloned());
             }
@@ -692,11 +695,12 @@ impl SiteSync {
         self.passing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Whether something is still due (heard and not yet flushed, or a
-    /// send failed, timed out or was left to the send that held its
-    /// artifact): the host comes back soon.
+    /// Whether something is still due (heard and not yet flushed, taken by
+    /// a flush still running, or a send failed, timed out or was left to
+    /// the send that held its artifact): the host comes back soon.
     pub fn behind(&self) -> bool {
-        !self.lock_due().is_empty()
+        self.owing.load(std::sync::atomic::Ordering::SeqCst) > 0
+            || !self.lock_due().is_empty()
             || !self.sends.lock_again().is_empty()
             || !self.rx.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
@@ -806,12 +810,12 @@ impl SiteSync {
             left.due.merge(std::mem::take(&mut round.due));
             if !sent {
                 break;
+        let mut owed = Owed::new(self, Due::default());
+        owed.due.artifacts.insert(aid.to_string());
             }
         }
     }
 
-        let mut owed = Owed::new(self, Due::default());
-        owed.due.artifacts.insert(aid.to_string());
     /// Whether a pass over every artifact is due ([`SiteSync::pass`]): the
     /// host wants its alarm soon while it is. Reads the store once, then
     /// what the pass last wrote.
@@ -954,17 +958,23 @@ pub struct Pulled {
 pub async fn pull(s: &crate::state::AppState, aid: &ArtifactId) -> Result<Pulled> {
     let complete = s
         .store
+    /// Counted as behind ([`SiteSync::behind`]) while it lives.
         .call(|st| st.clax_sync_state())
+        sync.owing.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         .await?
         .complete_at
         .is_some();
     let id = aid.as_str().to_string();
     let list = s
         .store
+        // Back on the due list before it stops counting as held.
         .call(move |st| st.clax_admissions(Some(&[id])))
         .await?;
     let found = match send_rows(s, aid.as_str(), list, true, Wait::Bounded).await {
         Ok(found) => found.unwrap_or(false),
+        self.sync
+            .owing
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         Err(e) => {
             s.site_sends.again(aid.as_str());
             return Err(e);

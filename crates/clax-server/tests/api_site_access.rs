@@ -3406,6 +3406,36 @@ async fn a_revocation_made_while_a_handed_write_waits_is_sent_by_its_own_request
     );
 }
 
+/// A flush whose send is in flight, then times out, counts as behind
+/// throughout: the host keeps its alarm wanted while it runs and after.
+#[tokio::test]
+async fn a_flush_whose_send_times_out_keeps_the_alarm_wanted_throughout() {
+    use clax_http::site_host::SEND_TIMEOUT;
+    use std::sync::atomic::Ordering;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, _clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    assert!(!sync.behind());
+    sites.stall.store(true, Ordering::SeqCst);
+    state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
+    let (_, during) = tokio::join!(
+        clax_testkit::within("the flush after a clax's call", sync.flush_for_clax(state)),
+        async {
+            timer.wait_for(SEND_TIMEOUT, 1).await;
+            let during = sync.behind();
+            timer.fire(SEND_TIMEOUT);
+            during
+        }
+    );
+    assert!(during, "behind while its send is in flight");
+    assert!(sync.behind(), "and after it timed out");
+}
+
 /// A handed write's own artifact is sent to its server before the write
 /// is answered even when another flush took that artifact off the due
 /// list first and has not sent it yet.

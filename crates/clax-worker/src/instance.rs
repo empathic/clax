@@ -479,6 +479,22 @@ fn secret(env: &Env, name: &str) -> String {
         .unwrap_or_else(|_| var(env, name))
 }
 
+/// Sets the object's alarm [`MIN_ALARM_MS`] from now unless one is set
+/// sooner: for work left due outside a request's own schedule (the flush
+/// a clax's call runs after its answer, `crate::clax`).
+pub(crate) async fn alarm_soon(storage: &worker::Storage) {
+    let soon = now_ms() + MIN_ALARM_MS;
+    if let Ok(Some(at)) = storage.get_alarm().await
+        && (at as f64) <= soon
+    {
+        return;
+    }
+    let delay = std::time::Duration::from_millis(MIN_ALARM_MS as u64);
+    if let Err(e) = storage.set_alarm(delay).await {
+        worker::console_warn!("the alarm for what is left due was not set: {e}");
+    }
+}
+
 fn now_ms() -> f64 {
     js_sys::Date::now()
 }
