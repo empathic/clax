@@ -2710,7 +2710,11 @@ pub const MIGRATIONS: &[&str] = &[
     // `artifacts_by_person`. `clax_view_batches` names each batch of page
     // views a clax's own store handed the instance, with the day it was
     // taken in (`Store::analytics_record_once`), so a batch sent again adds
-    // nothing; kept a week (`Store::analytics_prune`).
+    // nothing; kept a week (`Store::analytics_prune`). `clax_views_out`
+    // holds, in a clax's own store, the view batches it has not yet
+    // handed the instance, each by its name with its days' sums as JSON,
+    // written in the transaction that writes the batch's seen rows
+    // (`Store::analytics_record_out`), oldest first by `seq`.
     //
     // `clax_admissions` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE clax_admissions (
@@ -2730,7 +2734,12 @@ pub const MIGRATIONS: &[&str] = &[
         day TEXT NOT NULL,
         PRIMARY KEY (artifact_id, batch_id)
     );
-    CREATE INDEX clax_view_batches_by_day ON clax_view_batches(day);",
+    CREATE INDEX clax_view_batches_by_day ON clax_view_batches(day);
+    CREATE TABLE clax_views_out (
+        seq INTEGER PRIMARY KEY,
+        batch_id TEXT NOT NULL UNIQUE,
+        days TEXT NOT NULL
+    );",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -6310,6 +6319,7 @@ mod tests {
             c.execute_batch(
                 "DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
+                 DROP TABLE clax_views_out;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6384,6 +6394,7 @@ mod tests {
             c.execute_batch(
                 "DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
+                 DROP TABLE clax_views_out;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;
@@ -6437,6 +6448,7 @@ mod tests {
             c.execute_batch(&format!(
                 "DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
+                 DROP TABLE clax_views_out;
                  DROP INDEX artifacts_by_person;
                  DROP TABLE access_grants;
                  DROP TABLE queue_member_invites;

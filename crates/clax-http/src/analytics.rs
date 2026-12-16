@@ -26,12 +26,15 @@
 //!   batch not yet written, at most [`MAX_AGE`] of them, with their seen
 //!   rows, so they are lost whole, never half-counted.
 //! - **A clax's own server hands its views over**
-//!   ([`Analytics::handing_off`], `crate::clax_link`): its batch's seen
-//!   rows are written to its own store as above (its day's secret is its
-//!   own), and its sums are kept for the instance ([`Analytics::take_handed`]),
-//!   which its host sends from its alarm as named batches
-//!   ([`view_batches`]); the instance takes each in once
-//!   ([`take_views`]), so the instance's totals, reads and prune hold them.
+//!   ([`Analytics::handing_off`], `crate::clax_link`): when its batch is
+//!   written, its sums are kept for the instance as named batches
+//!   ([`view_batches`]) in its own store, in the transaction that writes
+//!   the batch's seen rows (`Store::analytics_record_out`; its day's secret
+//!   is its own), so an eviction or a rebuild after it loses neither; its
+//!   host sends them from its alarm ([`views_out`], [`views_done`]) and the
+//!   instance takes each in once ([`take_views`]), so the instance's
+//!   totals, reads and prune hold them. Past [`VIEWS_OUT_KEPT`] batches
+//!   kept, the oldest are dropped, logged.
 
 use crate::error::ApiError;
 use axum::http::{HeaderMap, StatusCode};
@@ -271,8 +274,9 @@ struct Inner {
     seen: HashSet<([u8; 16], String)>,
     /// `day`'s secret, once read.
     secret: Option<[u8; 32]>,
-    /// Sums due and kept for the instance ([`Analytics::take_handed`]).
-    handed: Batch,
+    /// Whether view batches were kept for the instance since the last
+    /// [`Analytics::take_handed_out`].
+    handed_out: bool,
     /// The earliest day whose secret or seen rows are stored
     /// (`Store::analytics_open_day`); `None` until it is read.
     stored_open: Option<Option<String>>,
@@ -319,8 +323,8 @@ impl Analytics {
 
     /// A clax's own server's (see the module docs): as
     /// [`Analytics::with_max_age`], but a batch's sums are kept for the
-    /// instance ([`Analytics::take_handed`]) rather than written; its seen
-    /// rows are written as ever.
+    /// instance as view batches ([`views_out`]) rather than added to its
+    /// totals; its seen rows are written as ever, in the same transaction.
     pub fn handing_off(max_age: Duration) -> Self {
         Self {
             hand_off: true,
@@ -328,15 +332,26 @@ impl Analytics {
         }
     }
 
-    /// The sums due and kept for the instance since the last take
-    /// ([`Analytics::handing_off`]); empty otherwise.
-    pub fn take_handed(&self) -> Batch {
-        std::mem::take(&mut self.lock().handed)
+    /// Whether view batches were kept for the instance since the last
+    /// take ([`Analytics::handing_off`]), and clears it.
+    pub fn take_handed_out(&self) -> bool {
+        std::mem::take(&mut self.lock().handed_out)
     }
 
-    /// Whether sums wait for the instance ([`Analytics::take_handed`]).
+    /// Whether view batches were kept for the instance since the last
+    /// [`Analytics::take_handed_out`].
     pub fn handed_waiting(&self) -> bool {
-        !self.lock().handed.is_empty()
+        self.lock().handed_out
+    }
+
+    /// Writes the batch now, due or not: what a server that is to be built
+    /// again over the same store does first, so it carries nothing in
+    /// memory across.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn write_now(&self, st: &Store) -> clax_core::Result<()> {
+        self.write_at(st, st.now_utc(), true)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -496,29 +511,48 @@ impl Analytics {
 
     /// [`Analytics::sweep`]'s and [`Analytics::count`]'s writes at `now`.
     fn write_due(&self, st: &Store, now: DateTime<Utc>) -> clax_core::Result<()> {
+        self.write_at(st, now, false)
+    }
+
+    /// [`Analytics::write_due`], the batch written whether due or not with
+    /// `force`.
+    fn write_at(&self, st: &Store, now: DateTime<Utc>, force: bool) -> clax_core::Result<()> {
         let today = day_key(now);
-        let (batch, rollover) = {
+        let (batch, rollover, out) = {
             let mut g = self.lock();
             let rollover = g.rollover_due(&today);
-            if !rollover && !g.batch_due(now, self.max_age) {
+            let forced = force && !g.batch.is_empty();
+            if !rollover && !forced && !g.batch_due(now, self.max_age) {
                 return Ok(());
             }
             g.turn_to(&today);
             let mut batch = std::mem::take(&mut g.batch);
             g.views = 0;
             g.since = None;
-            if self.hand_off {
-                // The sums are the instance's; the seen rows stay here.
-                merge(&mut g.handed, std::mem::take(&mut batch.sums));
+            // The sums are the instance's: kept for it in the transaction
+            // that writes the seen rows, which stay here.
+            let out = if self.hand_off {
+                let sums = Batch {
+                    sums: std::mem::take(&mut batch.sums),
+                    seen: Vec::new(),
+                };
+                out_rows(view_batches(sums, clax_core::ids::new_ulid))
+            } else {
+                Vec::new()
+            };
+            if !out.is_empty() {
+                g.handed_out = true;
             }
-            (batch, rollover)
+            (batch, rollover, out)
         };
         let written = if rollover {
-            self.roll_over(st, batch, &today)
+            self.roll_over(st, batch, &today, &out)
         } else {
-            split(batch, ROWS_PER_TX)
-                .iter()
-                .try_for_each(|part| st.analytics_record(part))
+            let mut parts = split(batch, ROWS_PER_TX).into_iter();
+            let first = parts.next().unwrap_or_default();
+            st.analytics_record_out(&first, &out, VIEWS_OUT_KEPT)
+                .map(dropped_out)
+                .and_then(|()| parts.try_for_each(|part| st.analytics_record(&part)))
         };
         let mut g = self.lock();
         // Everything counted so far is in the store: lookups may go there.
@@ -533,14 +567,27 @@ impl Analytics {
     /// out, which the pass deletes), deletes the old days' secrets and at
     /// most [`ROWS_PER_TX`] of their seen rows, runs one retention pass,
     /// and reads the open day again.
-    fn roll_over(&self, st: &Store, mut batch: Batch, today: &str) -> clax_core::Result<()> {
+    fn roll_over(
+        &self,
+        st: &Store,
+        mut batch: Batch,
+        today: &str,
+        out: &[(String, String)],
+    ) -> clax_core::Result<()> {
         batch.seen.retain(|r| r.day.as_str() >= today);
         let mut parts = split(batch, ROWS_PER_TX);
         let last = parts.pop().unwrap_or_default();
+        // The sums kept for the instance go with the first transaction.
+        let mut out = Some(out);
         for part in &parts {
-            st.analytics_record(part)?;
+            match out.take() {
+                Some(o) => dropped_out(st.analytics_record_out(part, o, VIEWS_OUT_KEPT)?),
+                None => st.analytics_record(part)?,
+            }
         }
-        st.analytics_rollover(&last, ROWS_PER_TX)?;
+        let (_, dropped) =
+            st.analytics_rollover_out(&last, ROWS_PER_TX, out.unwrap_or(&[]), VIEWS_OUT_KEPT)?;
+        dropped_out(dropped);
         st.analytics_prune(ROWS_PER_TX)?;
         let open = st.analytics_open_day()?;
         self.lock().stored_open = Some(open);
@@ -548,21 +595,57 @@ impl Analytics {
     }
 }
 
-/// Adds `sums` to `into`'s.
-fn merge(into: &mut Batch, sums: std::collections::BTreeMap<(String, String), DaySums>) {
-    for (key, s) in sums {
-        let e = into.sums.entry(key).or_default();
-        e.views = e.views.saturating_add(s.views);
-        e.visitors = e.visitors.saturating_add(s.visitors);
-        e.framed = e.framed.saturating_add(s.framed);
-        for (k, c) in s.dims {
-            e.dims.entry(k).or_default().add(c);
-        }
-        for (k, n) in s.timings {
-            let t = e.timings.entry(k).or_default();
-            *t = t.saturating_add(n);
+/// The most view batches a clax's own store keeps for the instance; past
+/// it the oldest are dropped, logged.
+pub const VIEWS_OUT_KEPT: usize = 10_000;
+
+/// `batches` as the store keeps them: each one's name and days as JSON.
+fn out_rows(batches: Vec<ViewBatch>) -> Vec<(String, String)> {
+    batches
+        .into_iter()
+        .filter_map(|b| Some((b.name, serde_json::to_string(&b.days).ok()?)))
+        .collect()
+}
+
+/// Logs `n` view batches dropped past [`VIEWS_OUT_KEPT`].
+fn dropped_out(n: usize) {
+    if n > 0 {
+        tracing::warn!(
+            dropped = n,
+            "a clax's view batches waited past the cap: the oldest are dropped, uncounted"
+        );
+    }
+}
+
+/// The oldest `limit` view batches a clax's own store keeps for the
+/// instance (see the module docs), oldest first; one whose days cannot be
+/// read is dropped, logged.
+///
+/// # Errors
+/// The store's.
+pub fn views_out(st: &Store, limit: usize) -> clax_core::Result<Vec<ViewBatch>> {
+    let mut out = Vec::new();
+    let mut unread = Vec::new();
+    for (name, days) in st.clax_views_out(limit)? {
+        match serde_json::from_str(&days) {
+            Ok(days) => out.push(ViewBatch { name, days }),
+            Err(e) => {
+                tracing::warn!(batch = name.as_str(), error = %e, "a kept view batch was not read: it is dropped");
+                unread.push(name);
+            }
         }
     }
+    st.clax_views_done(&unread)?;
+    Ok(out)
+}
+
+/// Forgets the view batches named `names` a clax's own store kept for the
+/// instance: it answered them.
+///
+/// # Errors
+/// The store's.
+pub fn views_done(st: &Store, names: &[String]) -> clax_core::Result<()> {
+    st.clax_views_done(names)
 }
 
 /// A batch of one artifact's page views a clax's own server hands the
@@ -593,7 +676,7 @@ pub struct ViewDay {
 /// The longest name a [`ViewBatch`] may have.
 pub const VIEW_BATCH_NAME_MAX: usize = 64;
 
-/// `handed` ([`Analytics::take_handed`]) as named batches, each at most
+/// `handed`'s sums as named batches, each at most
 /// [`ROWS_PER_TX`] rows so the instance takes it in one transaction,
 /// named by `name` called once a batch.
 pub fn view_batches(handed: Batch, mut name: impl FnMut() -> String) -> Vec<ViewBatch> {
@@ -1008,12 +1091,8 @@ mod tests {
                 .first_of_day,
             "the seen rows are written here"
         );
-        assert!(an.handed_waiting());
-        let mut n = 0;
-        let batches = view_batches(an.take_handed(), || {
-            n += 1;
-            format!("b-{n}")
-        });
+        assert!(an.take_handed_out());
+        let batches = views_out(&clax, 16).unwrap();
         assert!(!an.handed_waiting() && batches.len() == 1);
         assert_eq!(
             (batches[0].days[0].views, batches[0].days[0].visitors),
@@ -1039,6 +1118,53 @@ mod tests {
         assert_eq!(answer.taken, 1, "the well-formed one");
         assert_eq!(answer.refused, ["b-2", ""]);
         assert_eq!(day(&clax, &a, "2026-11-19"), (4, 2), "the good one alone");
+    }
+
+    /// A clax's sums due are kept in its store with their seen rows: an
+    /// eviction, or a server built again, before the alarm hands them over
+    /// loses none of them, the instance takes them in once, and the
+    /// visitor's later views that day are not counted as new.
+    #[test]
+    fn a_clax_servers_sums_due_outlive_an_eviction_before_the_alarm() {
+        let clock = Arc::new(ManualClock::at("2026-11-19T10:00:00Z"));
+        let (_d, clax) = store(clock.clone());
+        let a = artifact(&clax);
+        let an = Analytics::handing_off(Duration::from_secs(2));
+        an.sweep(&clax).unwrap();
+        an.count(&clax, &a, ip("192.0.2.1"), UA, view("index.html"))
+            .unwrap();
+        an.count(&clax, &a, ip("192.0.2.2"), UA, view("index.html"))
+            .unwrap();
+        clock.advance(2);
+        an.sweep(&clax).unwrap();
+        // Evicted (or built again) before its alarm.
+        drop(an);
+        let woken = Analytics::handing_off(Duration::from_secs(2));
+        woken.sweep(&clax).unwrap();
+        let out = views_out(&clax, 16).unwrap();
+        assert_eq!(out.len(), 1, "the sums due were kept");
+        assert_eq!((out[0].days[0].views, out[0].days[0].visitors), (2, 2));
+        assert_eq!(take_views(&clax, &a, &out).unwrap().taken, 1);
+        assert_eq!(take_views(&clax, &a, &out).unwrap().taken, 0, "once");
+        let names: Vec<String> = out.iter().map(|b| b.name.clone()).collect();
+        views_done(&clax, &names).unwrap();
+        assert!(views_out(&clax, 16).unwrap().is_empty());
+        assert_eq!(day(&clax, &a, "2026-11-19"), (2, 2));
+        // The same visitor later that day is no new visitor.
+        woken
+            .count(&clax, &a, ip("192.0.2.1"), UA, view("index.html"))
+            .unwrap();
+        clock.advance(2);
+        woken.sweep(&clax).unwrap();
+        let out = views_out(&clax, 16).unwrap();
+        assert_eq!((out[0].days[0].views, out[0].days[0].visitors), (1, 0));
+        // A batch not yet due is written by a server about to be built
+        // again, rather than lost.
+        woken
+            .count(&clax, &a, ip("192.0.2.3"), UA, view("index.html"))
+            .unwrap();
+        woken.write_now(&clax).unwrap();
+        assert_eq!(views_out(&clax, 16).unwrap().len(), 2);
     }
 
     #[test]

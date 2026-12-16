@@ -105,8 +105,6 @@ pub trait OutboxKeep {
     /// Keeps `docs` as the document changes that wait, in place of those
     /// kept before.
     fn keep_docs(&self, docs: &[DocChange]);
-    /// Keeps `batches` after the view batches that wait.
-    async fn add_views(&self, batches: Vec<crate::analytics::ViewBatch>);
     /// The oldest `limit` view batches that wait, oldest first.
     async fn views_out(&self, limit: usize) -> Vec<crate::analytics::ViewBatch>;
     /// Forgets the view batches named `names`: the instance answered them.
@@ -229,16 +227,9 @@ impl Outbox {
         g.keep(keep);
     }
 
-    /// Adds `batches` after the view batches that wait ([`OutboxKeep::add_views`]).
-    pub async fn add_views(
-        &self,
-        keep: &impl OutboxKeep,
-        batches: Vec<crate::analytics::ViewBatch>,
-    ) {
-        if batches.is_empty() {
-            return;
-        }
-        keep.add_views(batches).await;
+    /// Notes that view batches were added to the keep
+    /// ([`crate::analytics::Analytics::take_handed_out`]).
+    pub fn views_added(&self) {
         self.lock().views = true;
     }
 
@@ -692,9 +683,6 @@ mod tests {
         fn keep_docs(&self, docs: &[DocChange]) {
             *self.docs.lock().unwrap() = docs.to_vec();
         }
-        async fn add_views(&self, batches: Vec<crate::analytics::ViewBatch>) {
-            self.views.lock().unwrap().extend(batches);
-        }
         async fn views_out(&self, limit: usize) -> Vec<crate::analytics::ViewBatch> {
             self.views.lock().unwrap().iter().take(limit).cloned().collect()
         }
@@ -751,7 +739,8 @@ mod tests {
         for (alarm_first, first_ok) in [(true, true), (true, false), (false, true), (false, false)] {
             let case = format!("alarm first {alarm_first}, first ok {first_ok}");
             let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
-            outbox.add_views(&kept, vec![batch("v1")]).await;
+            kept.views.lock().unwrap().extend(vec![batch("v1")]);
+            outbox.views_added();
             let alarm = outbox.tell(&link, &kept, vec![change("a")], true);
             let request = outbox.tell(&link, &kept, vec![change("b")], false);
             let drive = async {
@@ -818,7 +807,8 @@ mod tests {
         let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
         let mut all: Vec<crate::analytics::ViewBatch> = vec![batch("bad-1")];
         all.extend((0..VIEW_BATCHES_PER_CALL + 2).map(|i| batch(&format!("v{i:02}"))));
-        outbox.add_views(&kept, all).await;
+        kept.views.lock().unwrap().extend(all);
+        outbox.views_added();
         tokio::join!(outbox.tell(&link, &kept, Vec::new(), true), link.answer(1, true));
         let Call::Views(first) = &link.calls()[0] else {
             panic!("views");
@@ -841,7 +831,8 @@ mod tests {
     #[tokio::test]
     async fn failed_sends_back_off_and_a_success_resets() {
         let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
-        outbox.add_views(&kept, vec![batch("v1")]).await;
+        kept.views.lock().unwrap().extend(vec![batch("v1")]);
+        outbox.views_added();
         assert_eq!(outbox.retry_in(), None);
         let mut waits = Vec::new();
         for n in 1..=10 {

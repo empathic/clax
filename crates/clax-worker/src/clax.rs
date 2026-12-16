@@ -614,6 +614,7 @@ impl Host {
             .ok()
             .map(|i| i.app.site_keys.as_ref() == Some(&copy.keys));
         if built_with != Some(true) {
+            self.carry_over().await;
             crate::instance::kv_put(&self.state, VISITOR_KEYS_KEY, &keys)?;
             self.rebuild().map_err(worker::Error::RustError)?;
         }
@@ -625,6 +626,27 @@ impl Host {
         match taken {
             Ok(()) => Ok(Response::empty()?.with_status(204)),
             Err(e) => Response::error(format!("the copy was not taken in: {e}"), 500),
+        }
+    }
+
+    /// What the server about to be built again holds in memory, kept first:
+    /// its views not yet written (written now, their sums kept for the
+    /// instance with their seen rows) and the document changes its bus
+    /// carried (added to what waits for the instance).
+    async fn carry_over(&self) {
+        let Ok(old) = self.inner.borrow().clone() else {
+            return;
+        };
+        let a = old.app.analytics.clone();
+        if let Err(e) = old.app.store.call(move |st| a.write_now(st)).await {
+            worker::console_warn!("the views not yet written were not written: {e}");
+        }
+        if old.app.analytics.take_handed_out() {
+            self.outbox.views_added();
+        }
+        if let Some(h) = &old.heard {
+            self.outbox
+                .add_docs(&KeptOutbox(&self.state, &old.app), h.take());
         }
     }
 
@@ -860,8 +882,10 @@ async fn to_instance(env: &Env, path: &str, body: String) -> Result<Response> {
     Ok(res)
 }
 
-/// The object's storage of what waits for the instance ([`OUTBOX_KEY`]).
-struct KeptOutbox<'a>(&'a State);
+/// The object's storage of what waits for the instance: its document
+/// changes at [`OUTBOX_KEY`], its view batches in its server's store
+/// (`clax_http::analytics::views_out`).
+struct KeptOutbox<'a>(&'a State, &'a clax_http::state::AppState);
 
 impl KeptOutbox<'_> {
     fn read(&self) -> ClaxOutbox {
@@ -893,20 +917,28 @@ impl clax_http::clax_link::OutboxKeep for KeptOutbox<'_> {
         }
     }
 
-    async fn add_views(&self, batches: Vec<clax_http::analytics::ViewBatch>) {
-        let mut o = self.read();
-        o.views.extend(batches);
-        self.write(&o);
-    }
-
     async fn views_out(&self, limit: usize) -> Vec<clax_http::analytics::ViewBatch> {
-        self.read().views.into_iter().take(limit).collect()
+        let read = self
+            .1
+            .store
+            .call(move |st| clax_http::analytics::views_out(st, limit))
+            .await;
+        read.unwrap_or_else(|e| {
+            worker::console_warn!("the view batches kept for the instance were not read: {e}");
+            Vec::new()
+        })
     }
 
     async fn views_done(&self, names: &[String]) {
-        let mut o = self.read();
-        o.views.retain(|b| !names.contains(&b.name));
-        self.write(&o);
+        let names = names.to_vec();
+        let done = self
+            .1
+            .store
+            .call(move |st| clax_http::analytics::views_done(st, &names))
+            .await;
+        if let Err(e) = done {
+            worker::console_warn!("the view batches the instance answered were not forgotten: {e}");
+        }
     }
 }
 
@@ -976,15 +1008,10 @@ impl Host {
         let Some(aid) = self.artifact.borrow().clone() else {
             return;
         };
-        let keep = KeptOutbox(&self.state);
+        let keep = KeptOutbox(&self.state, &inst.app);
         let heard = inst.heard.as_ref().map(|h| h.take()).unwrap_or_default();
-        if with_views {
-            let handed = inst.app.analytics.take_handed();
-            if !handed.is_empty() {
-                let batches =
-                    clax_http::analytics::view_batches(handed, clax_core::ids::new_ulid);
-                self.outbox.add_views(&keep, batches).await;
-            }
+        if inst.app.analytics.take_handed_out() {
+            self.outbox.views_added();
         }
         let link = ToInstance {
             env: &self.env,

@@ -208,6 +208,64 @@ impl Store {
         })
     }
 
+    /// Writes `batch` as [`Store::analytics_record`] does and, in the same
+    /// transaction, keeps `out` (each a view batch's name and its days as
+    /// JSON) for the instance, after those kept before: what a clax's own
+    /// store counted and has not yet handed over, so its seen rows are
+    /// never kept without its sums. Past `cap` batches kept, the oldest are
+    /// deleted: how many.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn analytics_record_out(
+        &self,
+        batch: &Batch,
+        out: &[(String, String)],
+        cap: usize,
+    ) -> Result<usize> {
+        if batch.is_empty() && out.is_empty() {
+            return Ok(0);
+        }
+        self.with_tx(|tx| {
+            record_in(tx, batch)?;
+            out_in(tx, out, cap)
+        })
+    }
+
+    /// The oldest `limit` view batches kept for the instance
+    /// ([`Store::analytics_record_out`]): each one's name and days.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_views_out(&self, limit: usize) -> Result<Vec<(String, String)>> {
+        self.with_read(|c| {
+            let mut stmt =
+                c.prepare_cached("SELECT batch_id, days FROM clax_views_out ORDER BY seq LIMIT ?1")?;
+            let rows = stmt
+                .query_map(params![limit_of(limit)], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Forgets the view batches named `names` kept for the instance: it
+    /// answered them.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_views_done(&self, names: &[String]) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        self.with_tx(|tx| {
+            let mut del = tx.prepare_cached("DELETE FROM clax_views_out WHERE batch_id = ?1")?;
+            for n in names {
+                del.execute(params![n])?;
+            }
+            Ok(())
+        })
+    }
+
     /// The day's rollover, in one transaction: writes `batch` (the old
     /// day's views not yet written, or an empty one), then deletes the
     /// secret of every day before today and at most `limit` of those days'
@@ -217,9 +275,26 @@ impl Store {
     /// # Errors
     /// The database's.
     pub fn analytics_rollover(&self, batch: &Batch, limit: usize) -> Result<Pass> {
+        self.analytics_rollover_out(batch, limit, &[], 0).map(|(p, _)| p)
+    }
+
+    /// [`Store::analytics_rollover`], keeping `out` for the instance in the
+    /// same transaction as [`Store::analytics_record_out`] does: the pass,
+    /// and how many of the oldest batches kept past `cap` were deleted.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn analytics_rollover_out(
+        &self,
+        batch: &Batch,
+        limit: usize,
+        out: &[(String, String)],
+        cap: usize,
+    ) -> Result<(Pass, usize)> {
         let today = day_key(self.now_utc());
         self.with_tx(|tx| {
             record_in(tx, batch)?;
+            let dropped = out_in(tx, out, cap)?;
             let mut deleted = tx.execute(
                 "DELETE FROM analytics_day_secrets WHERE day < ?1",
                 params![today],
@@ -237,7 +312,7 @@ impl Store {
                 )
                 .optional()?
                 .is_some();
-            Ok(Pass { deleted, more })
+            Ok((Pass { deleted, more }, dropped))
         })
     }
 
@@ -475,6 +550,32 @@ fn pruned(table: &str) -> String {
 }
 
 /// [`Store::analytics_record`]'s writes, in `tx`.
+/// Keeps `out` in `clax_views_out` after what is kept, then deletes the
+/// oldest past `cap` (none when `out` is empty): how many.
+fn out_in(tx: &Transaction<'_>, out: &[(String, String)], cap: usize) -> Result<usize> {
+    if out.is_empty() {
+        return Ok(0);
+    }
+    let mut ins = tx.prepare_cached(
+        "INSERT INTO clax_views_out (batch_id, days) VALUES (?1, ?2)
+         ON CONFLICT (batch_id) DO NOTHING",
+    )?;
+    for (name, days) in out {
+        ins.execute(params![name, days])?;
+    }
+    let held: i64 = tx.query_row("SELECT count(*) FROM clax_views_out", [], |r| r.get(0))?;
+    let over = held.saturating_sub(limit_of(cap)).max(0);
+    if over == 0 {
+        return Ok(0);
+    }
+    let n = tx.execute(
+        "DELETE FROM clax_views_out WHERE seq IN
+            (SELECT seq FROM clax_views_out ORDER BY seq LIMIT ?1)",
+        params![over],
+    )?;
+    Ok(n)
+}
+
 fn record_in(tx: &Transaction<'_>, batch: &Batch) -> Result<()> {
     let mut live =
         tx.prepare_cached("SELECT 1 FROM artifacts WHERE id = ?1 AND deleted_at IS NULL")?;
