@@ -35,7 +35,7 @@
 //    of its artifact (answered as the instance answers it) reach the
 //    instance as requests (`from_claxen` of
 //    `GET /_worker/requests`), the document write as one call telling it
-//    the change, the view as one batch from the clax's alarm, and nothing
+//    the change after the write's answer left, the view as one batch from the clax's alarm, and nothing
 //    else;
 //    each object keeps the number of the last copy it took in its own
 //    storage, as its store recorded it (checked under 9);
@@ -678,7 +678,9 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   check(ownersDraft.status === 200 && ownersDraft.text.includes("Ledger, drafted"), `${mode}: the draft is served on the site to the owner's token`, { status: ownersDraft.status, text: ownersDraft.text.slice(0, 200) });
   const artifact = await page("GET", "/_clax/api/artifact");
   check(artifact.status === 200 && artifact.json?.artifact?.id === aid, `${mode}: the page reads its artifact on its site, from the instance`, { status: artifact.status, text: artifact.text.slice(0, 300) });
-  // The site requests are done: what reached the instance meanwhile.
+  // The site requests are done: what reached the instance meanwhile, once
+  // the document write's tell, sent after its answer left, has arrived.
+  await until("the instance is told of the page's document write", async () => (await counted()).from_claxen.docs - before.from_claxen.docs >= 1);
   const mid = await counted();
 
   const heard = await until("the owner's stream hears the page's document write", async () =>

@@ -36,8 +36,8 @@ changes), then
   over HTTP on a hosted instance: the frame handshake and
   version files answered by the artifact's own object, a share removed, a
   link turned off and a sign-out refusing the next site request, across a
-  restart; a page's document write heard on the owner's stream and kept in
-  the instance's history, a page view counted in the instance's totals, a
+  restart; a page's document write heard on the owner's stream (told after
+  its answer left) and kept in the instance's history, a page view counted in the instance's totals, a
   page's asset upload and deletion kept by the instance and listed on the
   site at once, an agent's draft served on the site, and of those only the
   asset writes, the draft's file and the page's read of its artifact
