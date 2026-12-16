@@ -20,7 +20,19 @@
 //    site request: the instance kept who it admitted;
 // 6. a site opened to the world answers a visitor no one admitted, from
 //    its own object with "1";
-// 7. with "1", the pass over every artifact completes, and requests to
+// 7. the site host is complete: a page's document write on its site
+//    reaches the owner's stream on the app host (a `doc` event on
+//    `docs:<ID>`) and the instance's audit history; a page view reported
+//    on the site is counted in the instance's totals; an asset a page
+//    uploads is the instance's and listed on the site at once, and its
+//    deletion likewise; an agent's draft is served on the site; with "1",
+//    the app host's room is refused (410 `room_on_site`: the site's is
+//    the one room), and of all those site requests only the asset writes
+//    and the draft's file reach the instance as requests (`from_claxen`
+//    of `GET /_worker/requests`), the document write as one call telling
+//    it the change, the view as one batch from the clax's alarm, and
+//    nothing else;
+// 8. with "1", the pass over every artifact completes, and requests to
 //    well-formed site hosts of artifacts that do not exist are answered
 //    404 by their objects at once: the instance takes no request for them
 //    and the objects build no server and keep no table
@@ -102,6 +114,8 @@ async function run(perClax) {
     CLAX_TEST_ROUTES: "1",
     CLAX_PER_CLAX: perClax ? "1" : "0",
     CLAX_PER_CLAX_BACKFILLED: perClax ? "1" : "0",
+    // A batch of page views is due 1 ms after its first view.
+    CLAX_TEST_ANALYTICS_BATCH_MS: "1",
   };
   const config = writeConfig(dir, vars);
   let w = await start(dir, config, perClax ? 1 : 2, port);
@@ -230,8 +244,11 @@ async function run(perClax) {
     check(visitor.status === 200 && visitor.text.includes("Open log"), `${mode}: a visitor nobody admitted reads ${open}'s site`, { status: visitor.status, text: visitor.text.slice(0, 200) });
     check(visitor.headers["x-clax-served-by"] === want, `${mode}: the visitor is answered by the ${want}`, visitor.headers["x-clax-served-by"]);
 
+    // 7. The site host is complete.
+    await complete({ mode, want, perClax, port, host, origin, owner, shell, ada, siteHost, redeem });
+
     if (perClax) {
-      // 7. Every artifact was sent its copy; missing artifacts' sites cost
+      // 8. Every artifact was sent its copy; missing artifacts' sites cost
       // the instance nothing.
       const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
       const done = await until("the pass over every artifact completes", async () => {
@@ -268,6 +285,127 @@ async function run(perClax) {
     }
   } finally {
     await w.stop();
+  }
+}
+
+/** The owner's stream on the app host, subscribed to `topics`: the
+ * events it has carried (`{name, data}`), and `close`. */
+async function streamOf(port, host, origin, cookie, topics) {
+  // The app host by name (its `Host` is the instance's public origin's);
+  // the browser's cookie and origin as the shell sends them.
+  const ws = new WebSocket(`ws://${host}/api/stream`, { headers: { origin, cookie: `clax_session=${cookie}` } });
+  const events = [];
+  let id = null;
+  let ended = null;
+  ws.onclose = (e) => (ended = { code: e.code, reason: e.reason });
+  ws.onerror = (e) => (ended = { error: String(e.message ?? e.type) });
+  ws.onmessage = (e) => {
+    const text = String(e.data);
+    const name = /^event: (.*)$/m.exec(text)?.[1];
+    const data = /^data: (.*)$/m.exec(text)?.[1];
+    if (!name || !data) return;
+    const parsed = JSON.parse(data);
+    if (name === "ready") id = parsed.stream;
+    events.push({ name, data: parsed });
+  };
+  await until("the owner's stream is ready", async () => {
+    if (ended) throw new Error(`the owner's stream ended: ${JSON.stringify(ended)}`);
+    return id;
+  });
+  const r = await send(port, "POST", `/api/stream/${id}`, { host, origin, "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `clax_session=${cookie}` }, JSON.stringify({ subscribe: topics, unsubscribe: [] }));
+  if (r.status !== 200) throw new Error(`the stream did not subscribe: ${r.status} ${r.text}`);
+  return { events, close: () => ws.close() };
+}
+
+/** A multipart body of one `file` field. */
+function multipart(name, type, content) {
+  const boundary = "per-clax-" + Math.random().toString(36).slice(2);
+  const body = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n${content}\r\n--${boundary}--\r\n`);
+  return { type: `multipart/form-data; boundary=${boundary}`, body };
+}
+
+/** Check 7 (see the top): the site host is complete. */
+async function complete({ mode, want, perClax, port, host, origin, owner, shell, ada, siteHost, redeem }) {
+  const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Ledger", capabilities: { db: {} }, files: { "index.html": { content: "<h1>Ledger</h1>", encoding: "utf8" } } });
+  check(made.status === 201, `${mode}: the owner publishes a page declaring db`, made.text.slice(0, 300));
+  const aid = made.json.artifact.id;
+  const site = `http://${siteHost(aid)}`;
+  const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
+  const state = setCookie(started, "clax_site_state");
+  const minted = await shell(ada, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
+  check(minted.status === 200 && minted.json?.src, `${mode}: the owner's shell mints a code for the Ledger`, minted.text.slice(0, 300));
+  const mine = (await redeem(aid, minted.json.src, state)).site;
+  check(mine, `${mode}: the owner's code redeems on the Ledger's site`, mine);
+  // A page's own calls on its site, from its origin.
+  const page = (method, path, body, type = "application/json") =>
+    send(port, method, path, { host: siteHost(aid), origin: site, cookie: `clax_site=${mine}`, ...(body === undefined ? {} : { "content-type": type }), "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:127.0) Gecko/20100101 Firefox/127.0" }, body);
+  // An agent's draft of it, made on the app host.
+  const session = await owner("POST", "/api/sessions", { harness: "claude", cwd: "/w" });
+  const sid = session.json?.id ?? session.json?.session?.id;
+  check(session.status < 300 && sid, `${mode}: an agent session is registered`, session.text.slice(0, 300));
+  const drafted = await owner("PUT", `/api/sessions/${sid}/drafts/${aid}`, { files: { "index.html": { content: "<h1>Ledger, drafted</h1>", encoding: "utf8" } } });
+  check(drafted.status === 200, `${mode}: the agent drafts the Ledger`, drafted.text.slice(0, 300));
+  const drafts = await shell(ada, "GET", `/api/artifacts/${aid}/drafts`);
+  const d = drafts.json?.drafts?.[0];
+  check(d?.agent && d?.token, `${mode}: the owner lists the draft`, drafts.text.slice(0, 300));
+  const stream = await streamOf(port, host, origin, ada, [`docs:${aid}`]);
+  const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
+  // Only site requests from here until the counters are read again.
+  const before = await counted();
+
+  const wrote = await page("PUT", "/_clax/api/docs/notes/n1", JSON.stringify({ data: { t: 1 } }));
+  check(wrote.status === 200 && wrote.headers["x-clax-served-by"] === want, `${mode}: the page writes a document on its site, answered by the ${want}`, { status: wrote.status, by: wrote.headers["x-clax-served-by"], text: wrote.text.slice(0, 200) });
+  const read = await page("GET", "/_clax/api/docs/notes/n1");
+  check(read.status === 200 && read.json?.doc?.data?.t === 1, `${mode}: and reads it back there`, read.text.slice(0, 200));
+  const viewed = await page("POST", "/_clax/api/analytics", JSON.stringify({ file: "index.html", version: 1 }));
+  check(viewed.status === 204, `${mode}: the page reports a view on its site`, { status: viewed.status, text: viewed.text });
+  const file = multipart("n.txt", "text/plain", "ledger notes");
+  const up = await page("POST", "/_clax/api/assets", file.body, file.type);
+  check(up.status === 201 && up.json?.asset?.id, `${mode}: the page uploads an asset on its site`, { status: up.status, text: up.text.slice(0, 300) });
+  const asset = up.json.asset.id;
+  const listed = await page("GET", "/_clax/api/assets");
+  check(listed.status === 200 && listed.json?.assets?.some((x) => x.id === asset), `${mode}: the site lists the asset at once`, listed.text.slice(0, 300));
+  const blob = await page("GET", `/_clax/blob/${asset}`);
+  check(blob.status === 200 && blob.text === "ledger notes", `${mode}: the site serves its bytes`, { status: blob.status, text: blob.text.slice(0, 100) });
+  const gone = await page("DELETE", `/_clax/api/assets/${asset}`);
+  check(gone.status === 204, `${mode}: the page deletes the asset`, { status: gone.status, text: gone.text.slice(0, 200) });
+  const relisted = await page("GET", "/_clax/api/assets");
+  check(relisted.status === 200 && !relisted.json?.assets?.some((x) => x.id === asset), `${mode}: the site lists it no more`, relisted.text.slice(0, 300));
+  const draftFile = await page("GET", `/_clax/draft/${d.agent}/${d.token}/`);
+  check(draftFile.status === 200 && draftFile.text.includes("Ledger, drafted"), `${mode}: the draft is served on the site`, { status: draftFile.status, text: draftFile.text.slice(0, 200) });
+  // The site requests are done: what reached the instance meanwhile.
+  const mid = await counted();
+
+  const heard = await until("the owner's stream hears the page's document write", async () =>
+    stream.events.find((e) => e.name === "doc" && e.data.artifact_id === aid && e.data.path === "notes/n1"),
+  );
+  check(heard.data.version >= 1, `${mode}: the owner's stream on the app host carries the doc event`, heard);
+  stream.close();
+  const views = await until("the view is in the instance's totals", async () => {
+    const r = await owner("GET", `/api/artifacts/${aid}/analytics`);
+    return r.json?.totals?.views === 1 && r.json;
+  });
+  check(views.totals.visitors === 1, `${mode}: the instance counts the site's view once`, views.totals);
+  const after = await counted();
+
+  const audit = await shell(ada, "GET", `/api/audit?artifact=${aid}&limit=100`);
+  const records = audit.json?.events ?? [];
+  check(audit.status === 200 && JSON.stringify(records).includes("doc.write"), `${mode}: the instance's history holds the page's document write`, audit.text.slice(0, 400));
+  const assets = await owner("GET", `/api/artifacts/${aid}/assets`);
+  check(assets.status === 200 && !assets.json?.assets?.some((x) => x.id === asset), `${mode}: the instance holds the asset's deletion`, assets.text.slice(0, 300));
+  if (perClax) {
+    const delta = (to, k) => (to.from_claxen?.[k] ?? 0) - (before.from_claxen?.[k] ?? 0);
+    const requests = mid.requests - before.requests;
+    check(delta(mid, "handed") === 3, "per clax: the asset upload, its deletion and the draft's file are the site requests handed to the instance", { before, mid });
+    check(delta(mid, "docs") === 1, "per clax: the document write tells the instance once", { before, mid });
+    check(
+      requests === delta(mid, "handed") + delta(mid, "docs") + delta(mid, "views"),
+      "per clax: no other site request reached the instance (eleven site requests, four calls)",
+      { requests, before, mid },
+    );
+    check(delta(after, "views") >= 1, "per clax: the view reached the instance in a batch from the clax's alarm", { before, after });
+    const room = await send(port, "GET", `/api/artifacts/${aid}/room?peer=0123456789abcdef`, { host, origin, cookie: `clax_session=${ada}` });
+    check(room.status === 410 && room.json?.error?.code === "room_on_site", "per clax: the app host's room is refused; the site's is the one room", { status: room.status, text: room.text.slice(0, 200) });
   }
 }
 

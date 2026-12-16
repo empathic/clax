@@ -60,7 +60,9 @@
 //
 // Prints one line per check and a JSON summary; exits non-zero on the first
 // failure. `node e2e-hosted.mjs --no-build` skips the build;
-// CLAX_E2E_SHOTS=<dir> saves screenshots there.
+// CLAX_E2E_SHOTS=<dir> saves screenshots there; CLAX_E2E_PER_CLAX=1 runs
+// the same checks with each artifact's site served by its own object
+// (`CLAX_PER_CLAX`, src/clax.rs).
 
 import { mkdirSync } from "node:fs";
 import { request } from "node:http";
@@ -75,6 +77,7 @@ const ROOT = join(STATE, "e2e-hosted");
 const TOKEN = "e2e-owner-token-" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
 const SECRET = "e2e setup secret " + Math.random().toString(36).slice(2);
 const SHOTS = process.env.CLAX_E2E_SHOTS ?? "";
+const PER_CLAX = process.env.CLAX_E2E_PER_CLAX === "1";
 
 function check(ok, what, detail) {
   if (!ok) throw new Error(`FAIL ${what}: ${JSON.stringify(detail)}`);
@@ -321,6 +324,8 @@ async function main() {
     // A batch of page views is written once 1 ms old, by the alarm that
     // follows (MIN_ALARM_MS ahead), rather than a minute on.
     CLAX_TEST_ANALYTICS_BATCH_MS: "1",
+    CLAX_PER_CLAX: PER_CLAX ? "1" : "0",
+    CLAX_PER_CLAX_BACKFILLED: PER_CLAX ? "1" : "0",
   });
   const browser = await chromium.launch();
   let w;
@@ -329,7 +334,7 @@ async function main() {
     if (w) await w.stop();
   };
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => void cleanup().then(() => process.exit(130)));
-  const summary = { ok: false, dir };
+  const summary = { ok: false, dir, per_clax: PER_CLAX };
   const pages = [];
   try {
     w = await start(dir, config, 1, port);
