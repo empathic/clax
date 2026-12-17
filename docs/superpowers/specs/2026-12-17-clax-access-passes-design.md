@@ -1,0 +1,111 @@
+# Access lives with the clax: passes, tickets and generations
+
+Status: approved to build, 2026-12-17. Not built. This is the protocol that
+replaces the copy of each clax's access the instance pushes to its object
+(`crates/clax-http/src/site_host.rs`).
+
+## Parts
+
+- **Instance** (one Durable Object): people, sign-in sessions, agents, the
+  gallery and inbox. The authority for whether a session is live.
+- **Shell object** (one per clax): the clax's access record (shares, link,
+  open to the world). It decides every change to it and issues passes.
+- **App object** (one per clax): serves `<ID>.clax.run`. It keeps two facts
+  about access: the largest generation it has seen, and whether the site is
+  open to the world. It keeps no access list.
+- **Worker**: routes; keeps no state.
+
+## Credentials
+
+- **Session cookie**: long-lived, read by the instance alone.
+- **Ticket**: signed by the instance for one live session: session, person,
+  issue time. Lives 5 minutes. The instance issues none for an ended session.
+- **Pass**: signed by the shell object for its own clax: clax, person,
+  level, session, the clax's generation when issued, and `proved`, the issue
+  time of the ticket it was last proved with. A pass for one clax is refused
+  at every other.
+
+Signatures use key pairs. The Worker and the app object only verify.
+
+## Rules
+
+1. **Generation.** The shell object raises its clax's generation, in the
+   transaction that changes its record, whenever someone loses access or
+   has it lowered. It keeps the number in storage.
+2. **Serving.** The app object serves a request whose pass verifies, names
+   its clax, carries a generation no smaller than the largest it has seen,
+   and was proved within the limits below. It serves a request with no pass
+   only while the site is open to the world.
+3. **Largest wins.** The app object takes a generation only if it is larger
+   than its own, and keeps it in storage before it answers. The
+   open-to-the-world fact travels with the generation that set it; closing
+   the site raises the generation, and opening it does too, so that the two
+   facts have one order.
+4. **Answering a change.** The shell object answers a change that takes
+   access away only once its app object has kept the new generation, or
+   answers that the change is kept and the site has not confirmed it. The
+   unconfirmed number is sent again from its alarm until it is taken.
+5. **Issuing and renewing.** The shell object issues or renews a pass only
+   for someone its record admits, and never for a session it was told has
+   ended. A renewal of a pass proved longer ago than the re-proof limit
+   needs a fresh ticket. A renewal without one keeps the old `proved`.
+6. **First pass.** Before a shell object hands a session its first pass, the
+   instance has recorded "this session has a pass at this clax". The
+   instance refuses to record it for an ended session, and no pass is
+   issued then.
+7. **Ending a session.** The instance marks the session ended, stops its
+   tickets, and owes a notice to every clax recorded under rule 6, all in
+   one transaction. A shell object that takes the notice remembers the
+   session as ended and raises its generation.
+8. **Changing a person.** Removing a person, or lowering their rights, owes a
+   notice carrying that person's revision to each clax they can see. A shell
+   object ignores a revision no larger than the one it holds.
+9. **Notices** are kept until taken, and sent again after a failure. Each can
+   arrive late, twice or out of order.
+10. **Sockets.** The app object closes a socket whose pass it would no longer
+    serve: when it takes a larger generation, and when the pass's limit
+    passes.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| A ticket's life | 5 minutes |
+| Re-proof: the age of `proved` past which a renewal needs a ticket | 1 hour |
+| Hard limit: the age of `proved` past which no pass is served | 24 hours |
+
+The hard limit covers a tab of its own that never loads a page: such a tab
+cannot re-prove, and is refused after 24 hours until it reloads.
+
+## Invariants
+
+1. Once a change that takes access away is answered as confirmed, no request
+   with a pass issued before it is served.
+2. Once a session ends, no pass of it is served when its `proved` is older
+   than the hard limit, whatever notices were lost; and none is renewed past
+   the re-proof limit.
+3. A notice taken twice, late or out of order changes nothing that its first,
+   timely delivery would not have.
+4. No request to a clax's site makes the instance do work, other than a
+   first pass (rule 6) and a ticket.
+5. Once faults stop, everyone the record admits can get a pass and be
+   served, and everyone it does not is refused.
+
+## Decisions
+
+The owner decided these on 2026-12-17:
+
+- The three limits above.
+- The instance records a session's first pass at a clax before the pass is
+  handed out. A first visit waits for the instance once; in return, a
+  sign-out finds every clax the session has a pass for.
+- The gallery and inbox are built from a summary each shell object sends, and
+  may lag a share. The share itself works at once.
+
+## Not decided here
+
+- Where drafts live once the shell object exists.
+- What a page's read of its own artifact returns to a holder: today the
+  answer names the agents at work, which only the instance knows.
+- Folding `AppDataDo` into the app object, and reading versions from the
+  clax's repository. Both follow this work.
