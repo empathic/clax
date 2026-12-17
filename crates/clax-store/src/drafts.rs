@@ -78,7 +78,7 @@ impl HiddenIds {
         Ok(HiddenIds(std::sync::RwLock::new(ids)))
     }
 
-    fn insert(&self, id: &str) {
+    pub(super) fn insert(&self, id: &str) {
         self.0
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

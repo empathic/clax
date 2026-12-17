@@ -200,7 +200,11 @@ pub async fn callback(
         );
     }
     let old = clax_http::hosted::cookie_value(&headers, h.cookie_name());
-    let replaced = old.is_some();
+    let ended: Vec<_> = old
+        .as_deref()
+        .map(crate::hosted::browser_of)
+        .into_iter()
+        .collect();
     let legal = h.legal.as_ref().map(|l| l.version().to_string());
     let signed = s
         .store_call(move |st| {
@@ -231,9 +235,9 @@ pub async fn callback(
         }
         Err(e) => return e.into_response(),
     };
-    if replaced {
+    if !ended.is_empty() {
         // The session it replaced ended, and its site sessions with it.
-        crate::hosted::access_changed(&s, None);
+        crate::hosted::access_changed_of(&s, ended);
     }
     if outcome == GitHubOutcome::New {
         crate::routes::grants::announce(

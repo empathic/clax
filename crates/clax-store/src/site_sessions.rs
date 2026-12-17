@@ -99,7 +99,7 @@ pub enum Holder {
 }
 
 impl Holder {
-    fn parts(&self) -> (&'static str, Option<&str>) {
+    pub(crate) fn parts(&self) -> (&'static str, Option<&str>) {
         match self {
             Holder::Owner => ("owner", None),
             Holder::Person(p) => ("person", Some(p)),
@@ -108,7 +108,7 @@ impl Holder {
         }
     }
 
-    fn from_parts(kind: &str, holder: Option<String>) -> Option<Holder> {
+    pub(crate) fn from_parts(kind: &str, holder: Option<String>) -> Option<Holder> {
         match (kind, holder) {
             ("owner", _) => Some(Holder::Owner),
             ("person", Some(p)) => Some(Holder::Person(p)),
@@ -141,6 +141,22 @@ type CodeRow = (
     String,
 );
 
+/// A site code's row as a store keeps it: the code's SHA-256, never the
+/// code. [`Store::site_code_new`] makes one without keeping it, so another
+/// store of the same schema (an artifact's own, which serves its site) can
+/// keep it ([`Store::site_code_put`]) and redeem the code there alone.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SiteCode {
+    pub code_hash: String,
+    pub artifact_id: String,
+    pub holder_kind: String,
+    pub holder: Option<String>,
+    pub browser_session: Option<String>,
+    pub partitioned: bool,
+    pub state_hash: String,
+    pub expires_at: String,
+}
+
 impl Store {
     /// A new site code for `holder` on artifact `aid`, bound to the browser
     /// session whose cookie's SHA-256 is `browser_session` (when made from
@@ -158,11 +174,47 @@ impl Store {
         partitioned: bool,
         state: &str,
     ) -> Result<String> {
+        let (code, row) = self.site_code_new(aid, holder, browser_session, partitioned, state);
+        self.site_code_put(&row)?;
+        Ok(code)
+    }
+
+    /// [`Store::site_code_mint`]'s code and the row that redeems it, which
+    /// this store does not keep: whichever store keeps the row
+    /// ([`Store::site_code_put`]) redeems the code, and no other. It
+    /// expires [`SITE_CODE_TTL_SECS`] from now by this store's clock.
+    pub fn site_code_new(
+        &self,
+        aid: &ArtifactId,
+        holder: &Holder,
+        browser_session: Option<&str>,
+        partitioned: bool,
+        state: &str,
+    ) -> (String, SiteCode) {
         let code = secret::token("");
         let (kind, who) = holder.parts();
+        let row = SiteCode {
+            code_hash: code.sha256_hex(),
+            artifact_id: aid.as_str().to_string(),
+            holder_kind: kind.to_string(),
+            holder: who.map(str::to_string),
+            browser_session: browser_session.map(str::to_string),
+            partitioned,
+            state_hash: sha256_hex(state),
+            expires_at: clax_core::time::stamp(
+                self.now_utc() + chrono::Duration::seconds(SITE_CODE_TTL_SECS),
+            ),
+        };
+        (code.expose().to_string(), row)
+    }
+
+    /// Keeps site code `row` ([`Store::site_code_new`]), so its code
+    /// redeems here; expired codes and sessions are swept as it is kept.
+    ///
+    /// # Errors
+    /// The database's (a holder kind the table does not take among them).
+    pub fn site_code_put(&self, row: &SiteCode) -> Result<()> {
         let now = self.now();
-        let expires =
-            clax_core::time::stamp(self.now_utc() + chrono::Duration::seconds(SITE_CODE_TTL_SECS));
         self.with_tx(|tx| {
             tx.execute(
                 "DELETE FROM site_codes WHERE expires_at <= ?1",
@@ -177,19 +229,18 @@ impl Store {
                     browser_session, partitioned, state_hash, expires_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
-                    code.sha256_hex(),
-                    aid.as_str(),
-                    kind,
-                    who,
-                    browser_session,
-                    partitioned,
-                    sha256_hex(state),
-                    expires
+                    row.code_hash,
+                    row.artifact_id,
+                    row.holder_kind,
+                    row.holder,
+                    row.browser_session,
+                    row.partitioned,
+                    row.state_hash,
+                    row.expires_at
                 ],
             )?;
             Ok(())
-        })?;
-        Ok(code.expose().to_string())
+        })
     }
 
     /// Redeems site code `code` on artifact `aid`'s host: the new site

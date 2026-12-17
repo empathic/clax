@@ -177,6 +177,13 @@ async fn join_batch(
     if !merged.is_empty() || !rekeyed.is_empty() {
         announce_site(s, st, key)?;
     }
+    // A page merged away or re-keyed is a live page still, under another
+    // row: what its own site reads of it changed.
+    for aid in merged.iter().chain(&rekeyed) {
+        s.events.publish(clax_core::Event::SiteRows {
+            artifact_id: aid.clone(),
+        });
+    }
     if !moves.is_empty() {
         return Ok((moved, remaining));
     }

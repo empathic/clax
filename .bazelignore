@@ -15,3 +15,4 @@ apps/clax_app/build-native
 apps/clax_app/.dart_tool
 apps/clax_app/android/.gradle
 apps/clax_app/macos/Flutter/ephemeral
+build

@@ -33,15 +33,33 @@ fn end_replaced(
     Ok(())
 }
 
-/// Tells the room sockets of site holders that who may read changed
-/// (`Event::Access`): at artifact `aid`, or at any (`None`: a browser
-/// session ended, and the site sessions made from it with it; a person
-/// removed or their rights changed). Each checks again that its holder
+/// Tells the room sockets of site holders, and the claxen's own sites
+/// (`clax_http::site_host::SiteSync`), that who may read artifact `aid`
+/// changed (`Event::Access`). Each socket checks again that its holder
 /// still reads its artifact.
-pub(crate) fn access_changed(s: &AppState, aid: Option<&str>) {
+pub(crate) fn access_changed(s: &AppState, aid: &str) {
     s.events.publish(clax_core::Event::Access {
-        artifact_id: aid.map(str::to_string),
+        artifact_id: Some(aid.to_string()),
+        of: Vec::new(),
     });
+}
+
+/// [`access_changed`] at every artifact, for those whose reading changed
+/// (`of`): a browser session ended, and the site sessions made from it
+/// with it; a person removed, their rights changed or returned to a
+/// plain viewer. Empty when no site holder's did. The claxen's own sites
+/// are sent the rows of those holders alone.
+pub(crate) fn access_changed_of(s: &AppState, of: Vec<clax_core::events::AccessOf>) {
+    s.events.publish(clax_core::Event::Access {
+        artifact_id: None,
+        of,
+    });
+}
+
+/// The browser session a cookie value `token` named, as site holders'
+/// admissions name it (its SHA-256).
+pub(crate) fn browser_of(token: &str) -> clax_core::events::AccessOf {
+    clax_core::events::AccessOf::Browser(clax_core::secret::sha256_hex(token))
 }
 
 fn hosted_of(s: &AppState) -> std::sync::Arc<Hosted> {
@@ -309,7 +327,7 @@ async fn setup(
         return Err(ApiError::not_found());
     }
     let old = session_token(&headers, h.cookie_name());
-    let replaced = old.is_some();
+    let ended: Vec<_> = old.as_deref().map(browser_of).into_iter().collect();
     let legal = legal_version(&h);
     let signed = s
         .store_call(move |st| {
@@ -320,8 +338,8 @@ async fn setup(
             Ok(signed)
         })
         .await?;
-    if replaced {
-        access_changed(&s, None);
+    if !ended.is_empty() {
+        access_changed_of(&s, ended);
     }
     Ok(signed_in_response(&h, signed, json!({}), "person"))
 }
@@ -406,7 +424,7 @@ async fn accept_invite(
         return Err(session_exists(current));
     }
     let old = session_token(&headers, h.cookie_name());
-    let replaced = old.is_some();
+    let ended: Vec<_> = old.as_deref().map(browser_of).into_iter().collect();
     let legal = legal_version(&h);
     let signed = s
         .store_call(move |st| {
@@ -421,8 +439,8 @@ async fn accept_invite(
             "invalid_invite" => ApiError::not_found(),
             _ => e,
         })?;
-    if replaced {
-        access_changed(&s, None);
+    if !ended.is_empty() {
+        access_changed_of(&s, ended);
     }
     crate::routes::grants::announce(
         &s,
@@ -528,7 +546,7 @@ async fn accept_signin_link(
         }
     }
     let old = session_token(&headers, h.cookie_name());
-    let replaced = old.is_some();
+    let ended: Vec<_> = old.as_deref().map(browser_of).into_iter().collect();
     let legal = legal_version(&h);
     let signed = s
         .store_call(move |st| {
@@ -539,8 +557,8 @@ async fn accept_signin_link(
             Ok(signed)
         })
         .await?;
-    if replaced {
-        access_changed(&s, None);
+    if !ended.is_empty() {
+        access_changed_of(&s, ended);
     }
     // A person's quickstart moves to the current release (a seed that
     // failed is retried); the owner's and a guest's gallery is not seeded.
@@ -560,10 +578,11 @@ async fn sign_out(
     browser_only(&headers)?;
     let h = hosted_of(&s);
     if let Some(t) = session_token(&headers, h.cookie_name()) {
+        let ended = browser_of(&t);
         s.store_call(move |st| st.end_browser_session(&audit.resolve(st)?, &t, "sign_out"))
             .await?;
         // Its site sessions end with it, and the room sockets opened on them.
-        access_changed(&s, None);
+        access_changed_of(&s, vec![ended]);
     }
     let mut res = no_store(StatusCode::NO_CONTENT.into_response());
     res.headers_mut()
@@ -818,7 +837,7 @@ async fn set_link(
         .map_err(forbidden_code)?;
     // A link viewer's and a guest's site sessions read while it is shared
     // by link.
-    access_changed(&s, Some(&id));
+    access_changed(&s, &id);
     // A person whose rights there came from the link, and the link's own
     // read tokens, lose their git tokens before this answers; when the
     // host fails, the next settle retries. Stopping sharing rechecks every
@@ -1074,6 +1093,11 @@ async fn put_share(
         })
         .await
         .map_err(forbidden_code)?;
+    // Its shares are what its site reads: a clax's own server takes them
+    // again.
+    s.events.publish(clax_core::Event::SiteRows {
+        artifact_id: page.as_str().to_string(),
+    });
     // A lowered share loses the git tokens it no longer allows.
     if clax_http::git_remotes::recheck(&s, Some(&page))
         .await
@@ -1111,7 +1135,7 @@ async fn delete_share(
         })
         .await
         .map_err(forbidden_code)?;
-    access_changed(&s, Some(&page));
+    access_changed(&s, &page);
     if clax_http::git_remotes::recheck(&s, None).await.is_err() {
         s.git_remotes.recheck_soon();
     }

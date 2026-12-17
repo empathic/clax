@@ -8966,7 +8966,9 @@ socket opens, as for the `db` routes: a valid token from a browser (the
 owner or events cookie, or a viewer cookie) is `admin`, as the owner; a
 valid token from no browser is `owner`; without the token, the viewer the
 request speaks for is `interact` when named and `view` otherwise, and
-anything else is `view`.
+anything else is `view`. On the Worker, which serves each artifact's site
+from an object of its own, that object holds the artifact's one room: the
+site's sockets and the public host's share it.
 
 Refused before the upgrade: 403 `forbidden_origin` (a foreign `Origin`), 403
 `forbidden_host` (the `/api` host rule), 400 `invalid_argument` (a bad label

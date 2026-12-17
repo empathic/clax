@@ -1408,6 +1408,11 @@ pub async fn patch(
                 },
             )?;
             super::permissions::tell_if_narrowed(st, &events, &id, approved.as_ref())?;
+            // Its title, description, declaration and settings are what its
+            // site reads: a clax's own server takes them again.
+            events.publish(clax_core::Event::SiteRows {
+                artifact_id: id.as_str().to_string(),
+            });
             let mut view = json!(a);
             let vis = vf.build(st)?;
             vis.filter_artifact(st, &a, &[], &mut view)?;

@@ -734,16 +734,30 @@ pub fn keyed_mac(token: &str, label: &str, msg: &str) -> String {
     keyed(token, label, msg)
 }
 
-fn keyed(token: &str, label: &str, msg: &str) -> String {
-    let key = Sha256::new()
+/// The key [`keyed_mac`] makes from the daemon token `token` for `label`:
+/// the SHA-256 of `label`, a newline and `token`. A server handed it, and
+/// not the token, makes the same MACs for that label alone
+/// ([`mac_with_key`]).
+pub fn mac_key(token: &str, label: &str) -> [u8; 32] {
+    Sha256::new()
         .chain_update(label.as_bytes())
         .chain_update(b"\n")
         .chain_update(token.as_bytes())
-        .finalize();
-    hmac_sha256(&key, msg.as_bytes())[..16]
+        .finalize()
+        .into()
+}
+
+/// [`keyed_mac`] under key `key` ([`mac_key`]): the first 128 bits of the
+/// HMAC of `msg`, in lowercase hex.
+pub fn mac_with_key(key: &[u8; 32], msg: &str) -> String {
+    hmac_sha256(key, msg.as_bytes())[..16]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+fn keyed(token: &str, label: &str, msg: &str) -> String {
+    mac_with_key(&mac_key(token, label), msg)
 }
 
 /// The URL asset `asset_id` is served at, relative to its artifact's site

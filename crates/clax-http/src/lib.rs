@@ -23,6 +23,7 @@ pub mod bot_joins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_surfaces;
 pub mod caller;
+pub mod clax_link;
 pub mod confirm;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod conn;
@@ -57,6 +58,7 @@ pub mod reporter;
 pub mod seats;
 pub mod settings;
 pub mod site_access;
+pub mod site_host;
 pub mod socket_caps;
 pub mod state;
 pub mod surface;
