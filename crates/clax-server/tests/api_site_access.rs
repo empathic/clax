@@ -3603,7 +3603,7 @@ async fn a_deleted_artifacts_owed_erase_outlives_the_instance() {
     while fresh.pass(state, 10).await {}
     assert_eq!(
         *sites.erased.lock().unwrap(),
-        [aid.clone()],
+        std::slice::from_ref(&aid),
         "the pass erased it"
     );
     assert!(!fresh.passing(state).await, "nothing is owed after");
