@@ -2527,6 +2527,9 @@ struct ObjectSites {
     stall: std::sync::atomic::AtomicBool,
     stalled: tokio::sync::Notify,
     late: std::sync::Mutex<Option<clax_http::site_host::SiteCopy>>,
+    /// When set, the next send is held open until the test sends on its
+    /// other end (or drops it), `stalled` notified, and then taken in.
+    pause: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// How many erases from now fail, undone.
     erase_failing: std::sync::atomic::AtomicUsize,
     /// Whether the instance's app data moves (`AppDataOp::FoldMark`) never
@@ -2591,6 +2594,11 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             *self.late.lock().unwrap() = Some(copy.clone());
             self.stalled.notify_one();
             std::future::pending::<()>().await;
+        }
+        let pause = self.pause.lock().unwrap().take();
+        if let Some(open) = pause {
+            self.stalled.notify_one();
+            let _ = open.await;
         }
         let moved = self
             .instance
@@ -3397,7 +3405,9 @@ async fn a_handed_upload_answers_once_its_artifacts_server_holds_the_asset() {
 
 /// A page's upload handed to the instance waits for its own artifact's
 /// send; a link turned off on another artifact meanwhile is sent by its own
-/// request's flush, not held back behind that wait.
+/// request's flush, not held back behind that wait. That flush then waits
+/// for the upload's artifact too (another flush holds it taken), and
+/// returns once its send lets go.
 #[tokio::test]
 async fn a_revocation_made_while_a_handed_write_waits_is_sent_by_its_own_request() {
     use clax_http::site_host::HOLD_TIMEOUT;
@@ -3442,10 +3452,19 @@ async fn a_revocation_made_while_a_handed_write_waits_is_sent_by_its_own_request
     );
     let ((s, _), refused) = tokio::join!(upload, async {
         timer.wait_for(HOLD_TIMEOUT, 1).await;
-        // The link-off request's own flush, while the upload waits.
-        clax_testkit::within("the revocation's flush", sync.flush(state)).await;
-        let refused = answer_of(&site, &clax, &y, "/", &viewer).await.0;
-        drop(held);
+        // The link-off request's own flush, while the upload waits: Y's
+        // copy goes first, then it waits for X beside the upload.
+        let (refused, ()) = tokio::join!(
+            async {
+                timer.wait_for(HOLD_TIMEOUT, 2).await;
+                let refused = answer_of(&site, &clax, &y, "/", &viewer).await.0;
+                drop(held);
+                refused
+            },
+            async {
+                clax_testkit::within("the revocation's flush", sync.flush(state)).await;
+            }
+        );
         refused
     });
     assert_eq!(s, 201);
@@ -3610,6 +3629,198 @@ async fn a_revocation_while_its_artifact_is_held_is_sent_or_due_never_neither() 
         }
     );
     assert_eq!(copies_of(&sites, &aid), before + 1);
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    assert!(!sync.behind());
+}
+
+/// An artifact shared by link, sent to its own server, with a link
+/// viewer signed in there: the owner, the artifact, its link's address
+/// and the viewer's `Cookie` header.
+async fn shared_by_link(
+    site: &Site,
+    clax: &axum::Router,
+    sync: &clax_http::site_host::SiteSync,
+) -> (Browser, String, String, String) {
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let link = format!("/api/hosted/artifacts/{aid}/link");
+    let (s, _) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &link,
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    sync.flush(&site.ts.state).await;
+    let cookie = link_viewer_on(site, clax, &aid).await;
+    assert_eq!(answer_of(site, clax, &aid, "/", &cookie).await.0, 200);
+    (owner, aid, link, cookie)
+}
+
+/// The link at `link` turned off by `owner`, answered 200.
+async fn link_off(site: &Site, owner: &Browser, link: &str) {
+    let (s, _) = site
+        .send(owner, reqwest::Method::PUT, link, json!({"access": null}))
+        .await;
+    assert_eq!(s, 200);
+}
+
+/// A link turned off while another flush's copy of its artifact, read with
+/// the link on, is in flight, and a third flush took the change off the
+/// due list and waits for that send: the link-off's own flush returns only
+/// once the artifact's server refuses the link's viewer. A flush after a
+/// call from a clax's object meanwhile waits for none of it.
+#[tokio::test]
+async fn a_change_another_flush_took_reaches_its_server_before_its_own_flush_returns() {
+    use clax_http::site_host::HOLD_TIMEOUT;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let (owner, aid, link, cookie) = shared_by_link(&site, &clax, &sync).await;
+    let state = &site.ts.state;
+    // A: a copy read with the link on, held open at its server.
+    let (go, paused) = tokio::sync::oneshot::channel::<()>();
+    *sites.pause.lock().unwrap() = Some(paused);
+    state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
+    let mut go = Some(go);
+    let ((), refused) = tokio::join!(
+        async {
+            clax_testkit::within("A's flush", sync.flush(state)).await;
+        },
+        async {
+            sites.stalled.notified().await;
+            link_off(&site, &owner, &link).await;
+            // C takes the link-off and waits for A's send.
+            let ((), refused) = tokio::join!(
+                async {
+                    clax_testkit::within("C's flush", sync.flush(state)).await;
+                },
+                async {
+                    timer.wait_for(HOLD_TIMEOUT, 1).await;
+                    // B: the link-off's own flush, which finds nothing due.
+                    let b = sync.flush(state);
+                    tokio::pin!(b);
+                    tokio::select! {
+                        () = &mut b => {}
+                        () = timer.wait_for(HOLD_TIMEOUT, 2) => {
+                            clax_testkit::within(
+                                "a flush after a clax's call",
+                                sync.flush_for_clax(state),
+                            )
+                            .await;
+                            drop(go.take());
+                            clax_testkit::within("B's flush", b).await;
+                        }
+                    }
+                    let refused = answer_of(&site, &clax, &aid, "/", &cookie).await.0;
+                    drop(go.take());
+                    refused
+                }
+            );
+            refused
+        }
+    );
+    assert_eq!(
+        refused, 401,
+        "the link turned off reached its server before its own flush returned"
+    );
+    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
+    assert!(!sync.behind(), "nothing is left due");
+}
+
+/// A link turned off whose change another flush took and reads only after
+/// the link-off's own flush began (another send held the artifact): that
+/// flush waits for the other's copy, which carries the change, to land,
+/// and sends nothing of its own.
+#[tokio::test]
+async fn a_change_another_flush_took_and_reads_later_is_waited_for_not_sent_twice() {
+    use clax_http::site_host::HOLD_TIMEOUT;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let (owner, aid, link, cookie) = shared_by_link(&site, &clax, &sync).await;
+    let state = &site.ts.state;
+    let before = copies_of(&sites, &aid);
+    let mut held = Some(state.site_sends.hold(&aid).await.unwrap());
+    link_off(&site, &owner, &link).await;
+    let ((), refused) = tokio::join!(
+        async {
+            // A takes the link-off and waits for the send holding it.
+            clax_testkit::within("A's flush", sync.flush(state)).await;
+        },
+        async {
+            timer.wait_for(HOLD_TIMEOUT, 1).await;
+            let b = sync.flush(state);
+            tokio::pin!(b);
+            tokio::select! {
+                () = &mut b => {}
+                () = timer.wait_for(HOLD_TIMEOUT, 2) => {
+                    drop(held.take());
+                    clax_testkit::within("B's flush", b).await;
+                }
+            }
+            let refused = answer_of(&site, &clax, &aid, "/", &cookie).await.0;
+            drop(held.take());
+            refused
+        }
+    );
+    assert_eq!(
+        refused, 401,
+        "the link turned off reached its server before its own flush returned"
+    );
+    assert_eq!(copies_of(&sites, &aid), before + 1, "A's copy alone");
+    assert!(!sync.behind());
+}
+
+/// A link turned off whose change another flush took, whose send then
+/// times out: the link-off's own flush sends a copy of its own, read after
+/// the change; when that times out too, the artifact is left due, never
+/// neither, and the next flush refuses the viewer.
+#[tokio::test]
+async fn a_change_whose_other_send_times_out_is_sent_by_its_own_flush_or_left_due() {
+    use clax_http::site_host::{HOLD_TIMEOUT, SEND_TIMEOUT};
+    use std::sync::atomic::Ordering;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let (owner, aid, link, cookie) = shared_by_link(&site, &clax, &sync).await;
+    let state = &site.ts.state;
+    link_off(&site, &owner, &link).await;
+    sites.stall.store(true, Ordering::SeqCst);
+    let ((), (others, own)) =
+        tokio::join!(
+            async {
+                // A takes the link-off, and its send never answers.
+                clax_testkit::within("A's flush", sync.flush(state)).await;
+            },
+            async {
+                timer.wait_for(SEND_TIMEOUT, 1).await;
+                let others = sites.late.lock().unwrap().take().expect("A's copy");
+                let b = sync.flush(state);
+                tokio::pin!(b);
+                tokio::select! {
+                    () = &mut b => {}
+                    () = async {
+                        timer.wait_for(HOLD_TIMEOUT, 1).await;
+                        assert_eq!(timer.fire(SEND_TIMEOUT), 1, "A's send times out");
+                        timer.wait_for(SEND_TIMEOUT, 1).await;
+                        assert_eq!(timer.fire(SEND_TIMEOUT), 1, "B's own send times out");
+                    } => {
+                        clax_testkit::within("B's flush", b).await;
+                    }
+                }
+                let own =
+                    sites.late.lock().unwrap().take().expect(
+                        "the link-off's own flush sent a copy of its own before it returned",
+                    );
+                (others, own)
+            }
+        );
+    assert!(own.seq > others.seq, "read after A's");
+    assert!(sync.behind(), "neither copy was taken: the artifact is due");
+    sites.stall.store(false, Ordering::SeqCst);
+    sync.flush(state).await;
     assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
     assert!(!sync.behind());
 }

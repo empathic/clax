@@ -55,7 +55,11 @@
 //     instance), two changes to it at once, a publish and the link turned
 //     off, both reach its object: the new version is served there, a link
 //     viewer is refused, the socket stays open, and a third request for
-//     the artifact is answered.
+//     the artifact is answered;
+// 12. a publish and the link turned off sent at once for one artifact,
+//     round after round: once the link-off is answered, whatever the
+//     publish's own request is doing, the link viewer's next site request
+//     is refused.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -346,6 +350,9 @@ async function run() {
     // socket is open on.
     await racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, onSite });
 
+    // 12. A publish and the link turned off at once, many times.
+    await linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, onSite });
+
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
   } finally {
@@ -561,6 +568,40 @@ async function racingChanges({ mode, port, host, origin, owner, shell, ada, site
   check(third.status === 200, `${mode}: a third request for ${aid} is answered`, { status: third.status, text: third.text.slice(0, 200) });
   check(!socket.closed(), `${mode}: the owner's room socket on ${aid} stays open`, socket.closed());
   socket.close();
+}
+
+/** Check 12 (see the top): a publish and the link turned off sent at once
+ * for one artifact, `ROUNDS` times. The link-off's answer is awaited
+ * alone and the viewer's next request sent at once, so another request's
+ * flush (the publish's) may have taken the link-off off the instance's due
+ * list and still be sending it. */
+async function linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, onSite }) {
+  const ROUNDS = 12;
+  const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Neap", files: { "index.html": { content: "<h1>Neap 1</h1>", encoding: "utf8" } } });
+  check(made.status === 201, `${mode}: the owner publishes a page to turn its link off while publishing`, made.text.slice(0, 300));
+  const aid = made.json.artifact.id;
+  let refusedEvery = true;
+  const seen = [];
+  for (let n = 1; n <= ROUNDS; n++) {
+    const on = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/link`, { access: "viewer" });
+    const state = `per-clax-neap-${n}`;
+    const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(aid))}&next=%2F&state=${state}`, { host: `localhost:${port}` });
+    const viewer = (await redeem(aid, signin.headers.location ?? "", state)).site;
+    const read = viewer ? await onSite(aid, "/", viewer) : { status: 0 };
+    if (on.status !== 200 || read.status !== 200) {
+      check(false, `${mode}: round ${n}: the link is on and its viewer reads ${aid}'s site`, { on: on.status, signin: signin.status, read: read.status });
+    }
+    const published = owner("POST", `/api/artifacts/${aid}/versions`, { if_version: n, files: { "index.html": { content: `<h1>Neap ${n + 1}</h1>`, encoding: "utf8" } } });
+    const off = await answered(`round ${n}'s link-off`, shell(ada, "PUT", `/api/hosted/artifacts/${aid}/link`, { access: null }));
+    const next = await answered(`round ${n}'s viewer's next request`, onSite(aid, "/", viewer));
+    const pub = await answered(`round ${n}'s publish`, published);
+    seen.push({ n, off: off.status, next: next.status, publish: pub.status });
+    if (off.status !== 200 || pub.status !== 201) {
+      check(false, `${mode}: round ${n}: the publish and the link-off are both answered`, { off: off.status, publish: pub.status, text: pub.text.slice(0, 200) });
+    }
+    refusedEvery &&= next.status === 401;
+  }
+  check(refusedEvery, `${mode}: ${ROUNDS} times a link turned off while a publish runs refuses the viewer's next site request once its answer is in`, seen);
 }
 
 /** Check 10 (see the top), last, as it ends the owner's session: an app
