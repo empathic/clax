@@ -36,11 +36,13 @@
 //! claims. The claims are, in order (IDs as one length byte and 1 to
 //! [`MAX_ID_LEN`] bytes of printable ASCII, integers big-endian):
 //!
-//! - ticket: session ID, person ID, the person's revision (u64), rights (1
-//!   byte: 0 for none, else [`Level`]'s byte), issue time (i64), session
-//!   expiry (i64);
-//! - pass: clax ID, level (1 byte: 1 view, 2 interact, 3 admin, 4
-//!   owner; never public), generation (u64), `proved` (i64), then the holder: `1`, person
+//! - ticket: session ID, person ID, the person's revision (u64), whether
+//!   they have a display name (1 byte: 0 or 1), their rights (1 byte: 0
+//!   once removed; else 1, then the length (u16) and the bytes of the
+//!   rights' JSON access array, [`Rights::to_json`], at most
+//!   [`MAX_RIGHTS_LEN`] bytes), issue time (i64), session expiry (i64);
+//! - pass: clax ID, level (1 byte: 0 public, 1 view, 2 interact, 3 admin,
+//!   4 owner), generation (u64), `proved` (i64), then the holder: `1`, person
 //!   ID, session ID and session expiry (i64) for a session; `2` alone for
 //!   the link.
 //!
@@ -57,6 +59,7 @@
 //! session_expires` nothing of it verifies, is served or is renewed.
 
 use crate::db::Level;
+use crate::rights::Rights;
 use base64::Engine as _;
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
 use sha2::{Digest, Sha256};
@@ -77,9 +80,17 @@ pub const HARD_LIMIT_S: i64 = 24 * 60 * 60;
 pub const MAX_SKEW_S: i64 = 60;
 /// The longest ID (session, person or clax) a credential carries, in bytes.
 pub const MAX_ID_LEN: usize = 64;
-/// The longest credential string verification reads, in characters. The
-/// longest is a session's pass: 295 bytes, 394 characters.
-pub const MAX_ENCODED_LEN: usize = 512;
+/// The longest rights a ticket carries: the JSON of a person's rights, in
+/// bytes. A client's rights array holds at most
+/// [`crate::rights::MAX_ACCESS`] objects of at most
+/// [`crate::rights::MAX_LOCATIONS`] locations of at most
+/// [`crate::rights::MAX_LOCATION_BYTES`] bytes, which [`Rights::to_json`]
+/// writes in under 19,000 bytes (merging only shortens them).
+pub const MAX_RIGHTS_LEN: usize = 20 * 1024;
+/// The longest credential string verification reads, in characters: it
+/// holds a ticket with the longest IDs and rights. The longest pass is 295
+/// bytes, 394 characters.
+pub const MAX_ENCODED_LEN: usize = 28 * 1024;
 /// The one version of the encoding.
 pub const VERSION: u8 = 1;
 /// The length of a key ID in bytes.
@@ -131,29 +142,29 @@ pub enum Refused {
 }
 
 /// Claims that cannot be signed: an ID that is empty, longer than
-/// [`MAX_ID_LEN`] or not printable ASCII, or the level `public`.
+/// [`MAX_ID_LEN`] or not printable ASCII, or rights longer than
+/// [`MAX_RIGHTS_LEN`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the credential cannot carry this {field}")]
 pub struct InvalidClaims {
-    /// `session`, `person`, `clax`, `level` or `rights`.
+    /// `session`, `person`, `clax` or `rights`.
     pub field: &'static str,
 }
 
-/// A level's byte in a credential; `None` for [`Level::Public`], an
-/// anonymous visitor's, which no one is admitted at by name and so no
-/// credential carries.
-fn level_byte(level: Level) -> Option<u8> {
+/// A level's byte in a credential.
+fn level_byte(level: Level) -> u8 {
     match level {
-        Level::Public => None,
-        Level::View => Some(1),
-        Level::Interact => Some(2),
-        Level::Admin => Some(3),
-        Level::Owner => Some(4),
+        Level::Public => 0,
+        Level::View => 1,
+        Level::Interact => 2,
+        Level::Admin => 3,
+        Level::Owner => 4,
     }
 }
 
 fn level_from_byte(b: u8) -> Option<Level> {
     match b {
+        0 => Some(Level::Public),
         1 => Some(Level::View),
         2 => Some(Level::Interact),
         3 => Some(Level::Admin),
@@ -162,13 +173,15 @@ fn level_from_byte(b: u8) -> Option<Level> {
     }
 }
 
-/// A person's revision and rights on the instance: the highest level any
-/// share can give them, `None` once they are removed. A larger revision is
-/// newer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the instance says of a person at one revision (a larger one is
+/// newer): their rights as set on the instance, without their shares
+/// (`None` once they are removed), and whether they have a display name,
+/// without which a site reads them at `view` rather than `interact`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonRights {
     pub revision: u64,
-    pub rights: Option<Level>,
+    pub rights: Option<Rights>,
+    pub named: bool,
 }
 
 /// What a ticket says.
@@ -348,16 +361,28 @@ impl SigningKey {
     /// Signs a ticket.
     ///
     /// # Errors
-    /// [`InvalidClaims`] for an ID or a level it cannot carry.
+    /// [`InvalidClaims`] for an ID or rights it cannot carry.
     pub fn sign_ticket(&self, claims: &TicketClaims) -> Result<SignedTicket, InvalidClaims> {
         let mut w = Vec::new();
         put_id(&mut w, &claims.session, "session")?;
         put_id(&mut w, &claims.person, "person")?;
-        w.extend_from_slice(&claims.person_rights.revision.to_be_bytes());
-        w.push(match claims.person_rights.rights {
-            None => 0,
-            Some(l) => level_byte(l).ok_or(InvalidClaims { field: "rights" })?,
-        });
+        let person = &claims.person_rights;
+        w.extend_from_slice(&person.revision.to_be_bytes());
+        w.push(u8::from(person.named));
+        match &person.rights {
+            None => w.push(0),
+            Some(rights) => {
+                let json = serde_json::to_vec(&rights.to_json())
+                    .map_err(|_| InvalidClaims { field: "rights" })?;
+                let len = u16::try_from(json.len())
+                    .ok()
+                    .filter(|n| usize::from(*n) <= MAX_RIGHTS_LEN)
+                    .ok_or(InvalidClaims { field: "rights" })?;
+                w.push(1);
+                w.extend_from_slice(&len.to_be_bytes());
+                w.extend_from_slice(&json);
+            }
+        }
         w.extend_from_slice(&claims.issued.to_be_bytes());
         w.extend_from_slice(&claims.session_expires.to_be_bytes());
         Ok(SignedTicket(self.seal(KIND_TICKET, &w)))
@@ -366,11 +391,11 @@ impl SigningKey {
     /// Signs a pass.
     ///
     /// # Errors
-    /// [`InvalidClaims`] for an ID or a level it cannot carry.
+    /// [`InvalidClaims`] for an ID it cannot carry.
     pub fn sign_pass(&self, claims: &PassClaims) -> Result<SignedPass, InvalidClaims> {
         let mut w = Vec::new();
         put_id(&mut w, &claims.clax, "clax")?;
-        w.push(level_byte(claims.level).ok_or(InvalidClaims { field: "level" })?);
+        w.push(level_byte(claims.level));
         w.extend_from_slice(&claims.generation.to_be_bytes());
         w.extend_from_slice(&claims.proved.to_be_bytes());
         match &claims.holder {
@@ -445,6 +470,35 @@ impl<'a> Reader<'a> {
 
     fn i64(&mut self) -> Result<i64, Refused> {
         Ok(i64::from_be_bytes(self.eight()?))
+    }
+
+    fn u16(&mut self) -> Result<u16, Refused> {
+        let b = self.take(2)?;
+        Ok(u16::from_be_bytes([b[0], b[1]]))
+    }
+
+    fn flag(&mut self) -> Result<bool, Refused> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Refused::Malformed),
+        }
+    }
+
+    /// Rights as [`SigningKey::sign_ticket`] writes them.
+    fn rights(&mut self) -> Result<Option<Rights>, Refused> {
+        if !self.flag()? {
+            return Ok(None);
+        }
+        let n = usize::from(self.u16()?);
+        if n > MAX_RIGHTS_LEN {
+            return Err(Refused::Malformed);
+        }
+        let json: serde_json::Value =
+            serde_json::from_slice(self.take(n)?).map_err(|_| Refused::Malformed)?;
+        Rights::parse_internal(&json)
+            .map(Some)
+            .map_err(|_| Refused::Malformed)
     }
 
     fn level(&mut self) -> Result<Level, Refused> {
@@ -527,10 +581,8 @@ pub fn verify_ticket(
     let session = r.id()?;
     let person = r.id()?;
     let revision = r.u64()?;
-    let rights = match r.byte()? {
-        0 => None,
-        b => Some(level_from_byte(b).ok_or(Refused::Malformed)?),
-    };
+    let named = r.flag()?;
+    let rights = r.rights()?;
     let issued = r.i64()?;
     let session_expires = r.i64()?;
     r.end()?;
@@ -546,7 +598,11 @@ pub fn verify_ticket(
     Ok(Verified(TicketClaims {
         session,
         person,
-        person_rights: PersonRights { revision, rights },
+        person_rights: PersonRights {
+            revision,
+            rights,
+            named,
+        },
         issued,
         session_expires,
     }))
@@ -782,7 +838,8 @@ mod tests {
             person: "per_1".into(),
             person_rights: PersonRights {
                 revision: 7,
-                rights: Some(Level::Admin),
+                rights: Rights::preset(crate::rights::PRESET_COLLABORATOR),
+                named: true,
             },
             issued: NOW,
             session_expires: NOW + 30 * 86_400,
@@ -902,25 +959,93 @@ mod tests {
         assert_eq!(at.map(Verified::into_claims), Ok(c));
     }
 
+    /// The largest rights array a client may set: every object as long as
+    /// the limits let it be, none merging with another (distinct action
+    /// sets and locations).
+    fn longest_rights() -> Rights {
+        use crate::rights::{COMMENT_ACTIONS, MAX_ACCESS, MAX_LOCATION_BYTES, MAX_LOCATIONS};
+        let mut sets: Vec<Vec<&str>> = vec![COMMENT_ACTIONS.to_vec()];
+        for skip in 0..COMMENT_ACTIONS.len() {
+            let mut five = COMMENT_ACTIONS.to_vec();
+            five.remove(skip);
+            sets.push(five);
+        }
+        'pairs: for a in 0..COMMENT_ACTIONS.len() {
+            for b in a + 1..COMMENT_ACTIONS.len() {
+                if sets.len() == MAX_ACCESS {
+                    break 'pairs;
+                }
+                let four: Vec<&str> = (COMMENT_ACTIONS.iter().enumerate())
+                    .filter(|(i, _)| *i != a && *i != b)
+                    .map(|(_, x)| *x)
+                    .collect();
+                sets.push(four);
+            }
+        }
+        let objects: Vec<serde_json::Value> = (sets.iter().enumerate())
+            .map(|(i, actions)| {
+                let locations: Vec<String> = (0..MAX_LOCATIONS)
+                    .map(|l| format!("{i:02}{l:02}{}", "x".repeat(MAX_LOCATION_BYTES - 4)))
+                    .collect();
+                serde_json::json!({
+                    "type": "clax-comments",
+                    "actions": actions,
+                    "locations": locations,
+                })
+            })
+            .collect();
+        assert_eq!(objects.len(), MAX_ACCESS);
+        Rights::parse(&serde_json::Value::Array(objects)).unwrap()
+    }
+
     #[test]
-    fn rights_none_and_every_level_round_trip() {
-        for rights in [
-            None,
-            Some(Level::View),
-            Some(Level::Interact),
-            Some(Level::Admin),
-            Some(Level::Owner),
+    fn rights_and_the_display_name_round_trip() {
+        use crate::rights::{PRESET_FULL, PRESET_READER};
+        let one_clax = Rights::parse(&serde_json::json!([
+            {"type": "clax-artifacts", "actions": ["read"], "locations": [CLAX]},
+            {"type": "clax-db", "actions": ["read", "write"], "locations": ["own"], "level": "admin"},
+        ]))
+        .unwrap();
+        for (rights, named) in [
+            (None, false),
+            (Rights::preset(PRESET_READER), true),
+            (Rights::preset(PRESET_FULL), false),
+            (Some(Rights::default()), true),
+            (Some(one_clax), true),
+            (Some(longest_rights()), true),
         ] {
             let c = TicketClaims {
                 person_rights: PersonRights {
                     revision: u64::MAX,
                     rights,
+                    named,
                 },
                 ..ticket_claims()
             };
             let t = instance().sign_ticket(&c).unwrap();
             assert_eq!(check_ticket(t.expose(), NOW), Ok(c));
         }
+    }
+
+    #[test]
+    fn the_longest_ticket_fits() {
+        let rights = longest_rights();
+        let json = serde_json::to_vec(&rights.to_json()).unwrap();
+        assert!(json.len() < 19_000, "{} bytes", json.len());
+        let long = "x".repeat(MAX_ID_LEN);
+        let c = TicketClaims {
+            session: long.clone(),
+            person: long,
+            person_rights: PersonRights {
+                revision: 1,
+                rights: Some(rights),
+                named: true,
+            },
+            ..ticket_claims()
+        };
+        let t = instance().sign_ticket(&c).unwrap();
+        assert!(t.expose().len() <= MAX_ENCODED_LEN, "{}", t.expose().len());
+        assert_eq!(check_ticket(t.expose(), NOW), Ok(c));
     }
 
     #[test]
@@ -1075,7 +1200,7 @@ mod tests {
         let c = claims_bytes(&pass());
         // The level byte follows the clax ID.
         let at = 1 + CLAX.len();
-        for bad in [0, 5, 0xff] {
+        for bad in [5, 6, 0xff] {
             let mut c = c.clone();
             c[at] = bad;
             let p = seal(&shell(), VERSION, KIND_PASS, &c);
@@ -1095,14 +1220,35 @@ mod tests {
             check_pass(&seal(&shell(), VERSION, KIND_PASS, &control), NOW),
             Err(Refused::Malformed)
         );
-        // A ticket's rights byte past the last level.
-        let mut t = claims_bytes(&ticket());
-        let rights_at = 1 + "ses_1".len() + 1 + "per_1".len() + 8;
-        t[rights_at] = 5;
-        assert_eq!(
-            check_ticket(&seal(&instance(), VERSION, KIND_TICKET, &t), NOW),
-            Err(Refused::Malformed)
-        );
+        // A ticket's display-name and rights flags other than 0 or 1; a
+        // rights length past the bytes there, or past the limit; rights that
+        // are no JSON, or no rights.
+        let t = claims_bytes(&ticket());
+        let named_at = 1 + "ses_1".len() + 1 + "per_1".len() + 8;
+        let sealed = |t: &[u8]| check_ticket(&seal(&instance(), VERSION, KIND_TICKET, t), NOW);
+        for at in [named_at, named_at + 1] {
+            let mut t = t.clone();
+            t[at] = 2;
+            assert_eq!(sealed(&t), Err(Refused::Malformed));
+        }
+        let len_at = named_at + 2;
+        for len in [u16::MAX, (MAX_RIGHTS_LEN + 1) as u16] {
+            let mut t = t.clone();
+            t[len_at..len_at + 2].copy_from_slice(&len.to_be_bytes());
+            assert_eq!(sealed(&t), Err(Refused::Malformed));
+        }
+        for json in [
+            &b"[{"[..],
+            &b"[{\"type\":\"clax-nothing\"}]"[..],
+            &b"{}"[..],
+        ] {
+            let mut bad = t[..len_at].to_vec();
+            bad.extend_from_slice(&(json.len() as u16).to_be_bytes());
+            bad.extend_from_slice(json);
+            bad.extend_from_slice(&NOW.to_be_bytes());
+            bad.extend_from_slice(&(NOW + 30 * 86_400).to_be_bytes());
+            assert_eq!(sealed(&bad), Err(Refused::Malformed));
+        }
     }
 
     #[test]
@@ -1467,26 +1613,19 @@ mod tests {
         );
     }
 
-    /// No credential says `public`: a pass or a ticket that would is not
-    /// signed.
+    /// A pass carries every level, `public` (a link holder's, a guest's)
+    /// among them.
     #[test]
-    fn public_is_no_level_a_credential_carries() {
-        let key = SigningKey::from_seed(&[7; 32]);
-        let pass = PassClaims::link(CLAX, Level::Public, 4, NOW);
-        assert_eq!(key.sign_pass(&pass), Err(InvalidClaims { field: "level" }));
-        let ticket = TicketClaims {
-            session: "s".into(),
-            person: "p".into(),
-            person_rights: PersonRights {
-                revision: 1,
-                rights: Some(Level::Public),
-            },
-            issued: NOW,
-            session_expires: NOW + 10,
-        };
-        assert_eq!(
-            key.sign_ticket(&ticket),
-            Err(InvalidClaims { field: "rights" })
-        );
+    fn a_pass_carries_every_level() {
+        for level in [
+            Level::Public,
+            Level::View,
+            Level::Interact,
+            Level::Admin,
+            Level::Owner,
+        ] {
+            let c = PassClaims::link(CLAX, level, 4, NOW);
+            assert_eq!(verified_pass(c.clone()).into_claims(), c);
+        }
     }
 }
