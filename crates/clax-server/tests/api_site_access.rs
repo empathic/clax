@@ -3407,7 +3407,8 @@ async fn a_handed_upload_answers_once_its_artifacts_server_holds_the_asset() {
 /// send; a link turned off on another artifact meanwhile is sent by its own
 /// request's flush, not held back behind that wait. That flush then waits
 /// for the upload's artifact too (another flush holds it taken), and
-/// returns once its send lets go.
+/// returns once its send lets go: the upload's change to X was made while
+/// the link-off's flush ran, so it falls among what it catches up on.
 #[tokio::test]
 async fn a_revocation_made_while_a_handed_write_waits_is_sent_by_its_own_request() {
     use clax_http::site_host::HOLD_TIMEOUT;
@@ -3432,6 +3433,7 @@ async fn a_revocation_made_while_a_handed_write_waits_is_sent_by_its_own_request
     assert_eq!(answer_of(&site, &clax, &y, "/", &viewer).await.0, 200);
     let held = state.site_sends.hold(&x).await.unwrap();
     // Y's link goes off: heard, its request's own flush not yet run.
+    let mark = sync.mark(state);
     let (s, _) = site
         .send(&owner, reqwest::Method::PUT, &link, json!({"access": null}))
         .await;
@@ -3462,7 +3464,7 @@ async fn a_revocation_made_while_a_handed_write_waits_is_sent_by_its_own_request
                 refused
             },
             async {
-                clax_testkit::within("the revocation's flush", sync.flush(state)).await;
+                clax_testkit::within("the revocation's flush", sync.flush_since(state, mark)).await;
             }
         );
         refused
@@ -3692,6 +3694,7 @@ async fn a_change_another_flush_took_reaches_its_server_before_its_own_flush_ret
         },
         async {
             sites.stalled.notified().await;
+            let mark = sync.mark(state);
             link_off(&site, &owner, &link).await;
             // C takes the link-off and waits for A's send.
             let ((), refused) = tokio::join!(
@@ -3701,7 +3704,7 @@ async fn a_change_another_flush_took_reaches_its_server_before_its_own_flush_ret
                 async {
                     timer.wait_for(HOLD_TIMEOUT, 1).await;
                     // B: the link-off's own flush, which finds nothing due.
-                    let b = sync.flush(state);
+                    let b = sync.flush_since(state, mark);
                     tokio::pin!(b);
                     tokio::select! {
                         () = &mut b => {}
@@ -3744,6 +3747,7 @@ async fn a_change_another_flush_took_and_reads_later_is_waited_for_not_sent_twic
     let state = &site.ts.state;
     let before = copies_of(&sites, &aid);
     let mut held = Some(state.site_sends.hold(&aid).await.unwrap());
+    let mark = sync.mark(state);
     link_off(&site, &owner, &link).await;
     let ((), refused) = tokio::join!(
         async {
@@ -3752,7 +3756,7 @@ async fn a_change_another_flush_took_and_reads_later_is_waited_for_not_sent_twic
         },
         async {
             timer.wait_for(HOLD_TIMEOUT, 1).await;
-            let b = sync.flush(state);
+            let b = sync.flush_since(state, mark);
             tokio::pin!(b);
             tokio::select! {
                 () = &mut b => {}
@@ -3786,6 +3790,7 @@ async fn a_change_whose_other_send_times_out_is_sent_by_its_own_flush_or_left_du
     let (site, sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
     let (owner, aid, link, cookie) = shared_by_link(&site, &clax, &sync).await;
     let state = &site.ts.state;
+    let mark = sync.mark(state);
     link_off(&site, &owner, &link).await;
     sites.stall.store(true, Ordering::SeqCst);
     let ((), (others, own)) =
@@ -3797,7 +3802,7 @@ async fn a_change_whose_other_send_times_out_is_sent_by_its_own_flush_or_left_du
             async {
                 timer.wait_for(SEND_TIMEOUT, 1).await;
                 let others = sites.late.lock().unwrap().take().expect("A's copy");
-                let b = sync.flush(state);
+                let b = sync.flush_since(state, mark);
                 tokio::pin!(b);
                 tokio::select! {
                     () = &mut b => {}
@@ -3823,6 +3828,147 @@ async fn a_change_whose_other_send_times_out_is_sent_by_its_own_flush_or_left_du
     sync.flush(state).await;
     assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
     assert!(!sync.behind());
+}
+
+/// A hosted daemon whose sites are served elsewhere, with artifacts X and
+/// Y sent, and a flush (A) whose copy of X is held open at X's server
+/// until `go` is dropped or sent on: `a` is that flush, on a task.
+struct XInFlight {
+    site: Site,
+    sites: Arc<ObjectSites>,
+    sync: Arc<clax_http::site_host::SiteSync>,
+    timer: Arc<clax_testkit::ManualSleeper>,
+    owner: Browser,
+    x: String,
+    y: String,
+    go: Option<tokio::sync::oneshot::Sender<()>>,
+    a: tokio::task::JoinHandle<()>,
+}
+
+async fn x_in_flight() -> XInFlight {
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, _clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let owner = site.owner().await;
+    let x = site.artifact("Plan").await;
+    let y = site.artifact("Notes").await;
+    let state = site.ts.state.clone();
+    sync.flush(&state).await;
+    let (go, paused) = tokio::sync::oneshot::channel::<()>();
+    *sites.pause.lock().unwrap() = Some(paused);
+    state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: x.clone(),
+    });
+    let a = tokio::spawn({
+        let sync = sync.clone();
+        async move { sync.flush(&state).await }
+    });
+    sites.stalled.notified().await;
+    XInFlight {
+        site,
+        sites,
+        sync,
+        timer,
+        owner,
+        x,
+        y,
+        go: Some(go),
+        a,
+    }
+}
+
+impl XInFlight {
+    /// Runs `flush` to its end, failing should it wait for a send's hold
+    /// (X's, held by A's send all the while).
+    async fn without_waiting(&self, what: &str, flush: impl std::future::Future<Output = ()>) {
+        use clax_http::site_host::HOLD_TIMEOUT;
+        tokio::select! {
+            () = flush => {}
+            () = self.timer.wait_for(HOLD_TIMEOUT, 1) => {
+                panic!("{what} waited for X's send, which its request did not change")
+            }
+        }
+    }
+
+    /// Lets A's copy of X land, and A end; then nothing is left due once
+    /// a flush sends what came after.
+    async fn land(mut self) {
+        drop(self.go.take());
+        clax_testkit::within("A's flush", self.a).await.unwrap();
+        self.sync.flush(&self.site.ts.state).await;
+        assert!(!self.sync.behind());
+    }
+}
+
+/// While another flush's send of X is held open, a read's flush and the
+/// flush of a write to Y alone return without waiting for it: a request's
+/// flush waits only for what changed while it was handled.
+#[tokio::test]
+async fn a_read_and_a_write_elsewhere_never_wait_on_another_artifacts_send() {
+    let t = x_in_flight().await;
+    let state = &t.site.ts.state;
+    let mark = t.sync.mark(state);
+    let (s, _) = t
+        .site
+        .send(
+            &t.owner,
+            reqwest::Method::GET,
+            "/api/artifacts",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200);
+    t.without_waiting("a read's flush", t.sync.flush_since(state, mark))
+        .await;
+    let before = copies_of(&t.sites, &t.y);
+    let mark = t.sync.mark(state);
+    let (s, _) = t
+        .site
+        .send(
+            &t.owner,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{}/link", t.y),
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    t.without_waiting("a write to Y's flush", t.sync.flush_since(state, mark))
+        .await;
+    assert!(copies_of(&t.sites, &t.y) > before, "Y's change was sent");
+    assert_eq!(copies_of(&t.sites, &t.x), 1, "X's held copy has not landed");
+    t.land().await;
+}
+
+/// A write to X refused while another flush's send of X is held open
+/// changed nothing, so its flush waits on nothing.
+#[tokio::test]
+async fn a_refused_write_waits_on_no_send() {
+    let t = x_in_flight().await;
+    let state = &t.site.ts.state;
+    let mark = t.sync.mark(state);
+    let (s, _) = t
+        .site
+        .send(
+            &Browser::default(),
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{}/link", t.x),
+            json!({"access": "viewer"}),
+        )
+        .await;
+    assert!(s == 401 || s == 403, "{s}");
+    t.without_waiting("a refused write's flush", t.sync.flush_since(state, mark))
+        .await;
+    t.land().await;
+}
+
+/// A flush of no request of its own (the alarm's, a socket message's, a
+/// push's) catches up on nothing another flush holds.
+#[tokio::test]
+async fn a_flush_of_no_request_waits_on_no_other_flushs_send() {
+    let t = x_in_flight().await;
+    let state = &t.site.ts.state;
+    t.without_waiting("the alarm's flush", t.sync.flush(state))
+        .await;
+    t.land().await;
 }
 
 /// A deleted artifact whose erase failed is owed it in the store: an

@@ -15,10 +15,10 @@
 //!   `clax_core::events::AccessOf`) sends that holder's rows alone, to the
 //!   artifacts it was admitted to (`clax_admissions_by_holder`,
 //!   `clax_admissions_by_browser`), and a person's own admitted artifacts
-//!   whole. The host calls [`SiteSync::flush`] after each request and before its
-//!   answer leaves, so the next site request after a revocation's answer
-//!   is refused, even when another request's flush took the revocation
-//!   off the due list first ([`SiteSync::catch_up`]). The artifacts made before the sync ran are sent by
+//!   whole. The host calls [`SiteSync::flush_since`] after each request and
+//!   before its answer leaves, so the next site request after a
+//!   revocation's answer is refused, even when another flush took the
+//!   revocation off the due list first ([`SiteSync::catch_up`]). The artifacts made before the sync ran are sent by
 //!   [`SiteSync::pass`], a bounded batch at a time from the host's alarm,
 //!   resumed after the last artifact sent ([`clax_store::Store::clax_sync_state`]);
 //!   the store records when a pass first sent every artifact.
@@ -71,19 +71,23 @@
 //!    admission, a code handed off) leaves what became due meanwhile to
 //!    the next flush or the alarm.
 //!
-//!    The due list is one for all flushes, so a change made before a
-//!    flush began may have been taken by another flush still sending
-//!    it. Last, then, that flush catches up ([`SiteSync::catch_up`]): for
-//!    each artifact other flushes held taken when it began, it waits for
-//!    that artifact's send, bounded, and sends a copy read after it began
-//!    unless one was taken in meanwhile. Only flushes that serve no call
-//!    from an artifact's own server take this wait (a request's on the
-//!    instance, a socket message's, a push's, the alarm's; never
-//!    [`SiteSync::flush_for_clax`] nor [`SiteSync::flush_one`]); it holds
+//!    The due list is one for all flushes, so a change a request made may
+//!    have been taken by another flush still sending it. Last, then, the
+//!    request's own flush ([`SiteSync::flush_since`]) catches up
+//!    ([`SiteSync::catch_up`]): for each artifact that what changed while
+//!    the request was handled names and another flush held taken when it
+//!    began, it waits for that artifact's send, bounded, and sends a copy
+//!    read after it began unless one was taken in meanwhile. A request
+//!    that changed nothing waits on no other send, nor does a flush of no
+//!    request (the alarm's, a socket message's, a push's). Only a
+//!    request's flush on the instance takes this wait, never
+//!    [`SiteSync::flush_for_clax`] nor [`SiteSync::flush_one`]; it holds
 //!    no artifact while it waits, and the send it waits for waits on
 //!    nothing that waits on it (rule 2), so it closes no cycle. Each
 //!    artifact is caught up once, so a stream of changes cannot keep it
-//!    going.
+//!    going. A request's answer waits so at most [`HOLD_TIMEOUT`] and
+//!    [`SEND_TIMEOUT`] (twice that where its app data has to move) for
+//!    each artifact changed while it was handled that another flush holds.
 //! 5. Every wait is bounded, and what does not end in time is left due:
 //!    the alarm comes back for it ([`SiteSync::behind`]). A send that
 //!    timed out may still arrive: each copy carries a sequence
@@ -113,7 +117,7 @@ use clax_store::clax_admissions::Admission;
 use clax_store::clax_rows::ClaxRows;
 use clax_store::site_sessions::{Holder, SiteCode};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -132,6 +136,10 @@ pub const HOLD_TIMEOUT: Duration = Duration::from_secs(20);
 /// became due during the one before, so what a send held back is sent
 /// before the flush ends. What is due after the last stays due.
 pub const FLUSH_ROUNDS: usize = 4;
+
+/// The most events a [`SiteSync`] remembers what each made due, newest
+/// kept ([`SiteSync::flush_since`]).
+pub const HEARD_LOG: usize = 1024;
 
 /// One call to an artifact's own server: the rows it takes in, in order
 /// ([`clax_store::Store::import_clax`]), the code it is to redeem, if any,
@@ -482,6 +490,72 @@ impl Due {
         self.holders.extend(other.holders);
         self.deleted.extend(other.deleted);
     }
+
+    /// What of `self` (what other flushes hold, [`Flying::due`]) `made`
+    /// names: its artifacts, deleted or not, and its holders.
+    fn within(self, made: &Due) -> Due {
+        Due {
+            all: self.all && made.all,
+            artifacts: self
+                .artifacts
+                .into_iter()
+                .filter(|a| made.artifacts.contains(a) || made.deleted.contains(a))
+                .collect(),
+            holders: self
+                .holders
+                .into_iter()
+                .filter(|h| made.holders.contains(h))
+                .collect(),
+            deleted: BTreeSet::new(),
+        }
+    }
+}
+
+/// What the events a [`SiteSync`] heard made due, by event ID, the last
+/// [`HEARD_LOG`] of those that made anything due: complete for the IDs past
+/// `from`, and for none while `lagged` (the receiver fell behind and the
+/// events it lost are not known yet).
+#[derive(Default)]
+struct Heard {
+    log: VecDeque<(u64, Due)>,
+    from: u64,
+    lagged: bool,
+}
+
+impl Heard {
+    /// Event `id` heard, making `due` due.
+    fn note(&mut self, id: u64, due: &Due) {
+        if self.lagged {
+            // The events lost were those before this one.
+            self.from = self.from.max(id.saturating_sub(1));
+            self.lagged = false;
+        }
+        if due.is_empty() {
+            return;
+        }
+        if self.log.len() >= HEARD_LOG
+            && let Some((old, _)) = self.log.pop_front()
+        {
+            self.from = self.from.max(old);
+        }
+        self.log.push_back((id, due.clone()));
+    }
+
+    /// What the events published after event `mark` made due; `None` when
+    /// that is no longer known in full.
+    fn since(&self, mark: u64) -> Option<Due> {
+        if self.lagged || mark < self.from {
+            return None;
+        }
+        let mut made = Due::default();
+        for (id, due) in self.log.iter().rev() {
+            if *id <= mark {
+                break;
+            }
+            made.merge(due.clone());
+        }
+        Some(made)
+    }
 }
 
 /// The copies being sent, one at a time per artifact ([`Sends::hold`]):
@@ -808,6 +882,9 @@ pub struct SiteSync {
     /// What flushes took off the due list and still hold ([`Owed`]), for
     /// a flush that began after to catch up on ([`SiteSync::catch_up`]).
     flying: Mutex<Flying>,
+    /// What the events heard made due, for a request's flush to know what
+    /// changed while it was handled ([`SiteSync::flush_since`]).
+    heard: Mutex<Heard>,
 }
 
 /// What flushes took off the due list and still hold, each with how many
@@ -870,6 +947,7 @@ impl SiteSync {
             passing: Mutex::new(None),
             owing: std::sync::atomic::AtomicUsize::new(0),
             flying: Mutex::default(),
+            heard: Mutex::default(),
         }
     }
 
@@ -962,10 +1040,19 @@ impl SiteSync {
         let mut due = std::mem::take(&mut *self.lock_due());
         due.merge(std::mem::take(&mut *self.sends.lock_again()));
         let mut rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match rx.try_recv() {
-                Ok(e) => Self::hear(&e.event, &mut due),
-                Err(TryRecvError::Lagged(_)) => due.all = true,
+                Ok(e) => {
+                    let mut made = Due::default();
+                    Self::hear(&e.event, &mut made);
+                    heard.note(e.id, &made);
+                    due.merge(made);
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    due.all = true;
+                    heard.lagged = true;
+                }
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
@@ -978,14 +1065,35 @@ impl SiteSync {
     /// most [`HOLD_TIMEOUT`]. It goes on while a round sent something and
     /// something is due, at most [`FLUSH_ROUNDS`] rounds, so what became
     /// due while a copy was in flight goes before it returns, or stays due
-    /// with the alarm set. Then it catches up on what other flushes had
-    /// taken off the due list when it began ([`SiteSync::catch_up`]), so a
-    /// change made before it began is its artifact's server's when it
-    /// returns, even when another flush took it first. What fails,
-    /// times out or is not reached stays due ([`SiteSync::behind`]), also
-    /// when the flush itself is dropped.
+    /// with the alarm set. What fails, times out or is not reached stays
+    /// due ([`SiteSync::behind`]), also when the flush itself is dropped.
+    /// What another flush holds is that flush's to send or give back: this
+    /// one, of no request's change (the alarm's, a socket message's, a
+    /// push's), catches up on none of it.
     pub async fn flush(&self, s: &crate::state::AppState) {
-        self.flush_with(s, Wait::Bounded).await;
+        self.flush_with(s, Wait::Bounded, None).await;
+    }
+
+    /// Where the instance's events stand ([`clax_core::EventBus::last_id`]):
+    /// taken before a request is handled, for [`SiteSync::flush_since`].
+    pub fn mark(&self, s: &crate::state::AppState) -> u64 {
+        s.events.last_id()
+    }
+
+    /// [`SiteSync::flush`] after a request handled from `mark`
+    /// ([`SiteSync::mark`]), before its answer leaves: then it catches up
+    /// ([`SiteSync::catch_up`]) on what the events published since `mark`
+    /// made due that other flushes held taken when it began, so what the
+    /// request changed is its artifacts' servers' when it returns, even
+    /// when another flush took it first. A request that published no such
+    /// event (a read, a refused write) waits on no other flush's send. The
+    /// events of other requests handled meanwhile fall in that window too.
+    /// When the sync no longer knows every event since `mark` ([`HEARD_LOG`]
+    /// events since, or its receiver fell behind), it catches up on all
+    /// that other flushes hold: a change of the request's may be among
+    /// them, neither sent nor due.
+    pub async fn flush_since(&self, s: &crate::state::AppState, mark: u64) {
+        self.flush_with(s, Wait::Bounded, Some(mark)).await;
     }
 
     /// [`SiteSync::flush`] for a call from an artifact's own server
@@ -994,7 +1102,7 @@ impl SiteSync {
     /// request's flush or the alarm (see the module docs' Who may wait on
     /// whom).
     pub async fn flush_for_clax(&self, s: &crate::state::AppState) {
-        self.flush_with(s, Wait::Never).await;
+        self.flush_with(s, Wait::Never, None).await;
     }
 
     /// Sends artifact `aid`'s whole copy now, read after this call, due
@@ -1044,7 +1152,7 @@ impl SiteSync {
         }
     }
 
-    async fn flush_with(&self, s: &crate::state::AppState, wait: Wait) {
+    async fn flush_with(&self, s: &crate::state::AppState, wait: Wait, since: Option<u64>) {
         if s.site_host.served_here() {
             // Nothing is handed off: what is heard is dropped.
             drop(self.take());
@@ -1058,7 +1166,7 @@ impl SiteSync {
         // What a round could not send, owed back when the flush ends.
         let mut left = Owed::new(self, Due::default());
         for i in 0..FLUSH_ROUNDS {
-            let first = i == 0 && wait == Wait::Bounded;
+            let first = i == 0 && since.is_some();
             let mut round = self.take_owed(first.then_some(&mut watch));
             if round.due.is_empty() {
                 break;
@@ -1077,7 +1185,17 @@ impl SiteSync {
                 break;
             }
         }
-        if wait == Wait::Bounded {
+        if let Some(mark) = since {
+            let made = self
+                .heard
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .since(mark);
+            // Unknown in full: all that other flushes hold.
+            let watch = match made {
+                Some(made) => watch.within(&made),
+                None => watch,
+            };
             self.catch_up(s, watch, floor, &mut left.due).await;
         }
         // An artifact whose app data did not move is due for the next
@@ -1086,7 +1204,8 @@ impl SiteSync {
     }
 
     /// Makes sure each artifact `watch` names (what other flushes held
-    /// taken when this flush began: artifacts, and those the holders it
+    /// taken when this flush began, of what changed while its request was
+    /// handled ([`SiteSync::flush_since`]): artifacts, and those the holders it
     /// names were admitted to, a person's own admitted artifacts and with
     /// `all` every admitted artifact) holds a whole copy minted after
     /// `floor`: a change made before the flush began may be among them,

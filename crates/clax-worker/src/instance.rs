@@ -2435,6 +2435,9 @@ impl Host {
         ) {
             self.wrote.set(true);
         }
+        // Where the events stand before the request: its flush catches up
+        // on what changed from here alone.
+        let mark = inst.sync.as_ref().map(|s| s.mark(&inst.app));
         let mut res = inst.router.clone().call(req).await.map_err(rust_err)?;
         inst.start_wanted_web_check();
         if let Some(bot) = &inst.bot {
@@ -2442,7 +2445,9 @@ impl Host {
         }
         // Before the answer leaves: the claxen's own servers take what this
         // request changed, so the next site request after it sees it.
-        self.flush(&inst).await;
+        if let (Some(sync), Some(mark)) = (&inst.sync, mark) {
+            sync.flush_since(&inst.app, mark).await;
+        }
         let out = match Self::opened(&mut res) {
             Some((carried, att)) => self.accept(&inst, carried, att),
             None => {
