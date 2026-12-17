@@ -90,15 +90,19 @@ answer.
 9. **Notices** are kept until taken, and sent again after a failure. Each can
    arrive late, twice or out of order.
 10. **Sockets.** The app object closes a socket whose pass it would no longer
-    serve: when it takes a larger generation, when it learns the
-    pass's session ended, and when the pass's limit passes.
-
+    serve: when it learns the pass's session ended, when the session expires,
+    and when the hard limit passes. When it takes a larger generation it
+    renews each socket's pass in place (rule 11), and neither sends to the
+    socket nor takes from it until the answer: a renewed one goes on, and a
+    refused one is closed.
 11. **Who starts a renewal or a re-proof.** A change to one person's access
     must not interrupt the others, so a pass refused only for a smaller
     generation is renewed in place: the app object asks its own shell object
     to renew it by rule 5, answers the request with the renewed pass's
     authority, and hands the browser the new pass. Whoever lost access is
-    refused by that renewal. It asks once for a given pass and generation.
+    refused by that renewal. It has one
+    ask at a time for a given pass and generation, and asks again if no answer
+    comes.
     Past the re-proof limit, or once the pass's session expiry has passed, a
     ticket is needed. A page framed by the shell: the shell page gets one, and
     a new pass, in the background before the limit, when a request is refused,
@@ -113,14 +117,18 @@ answer.
 13. **Taking a maker down.** Removing a person also takes down every clax they
     made, and reinstating them brings those back. Each owes a notice, with the
     person's revision, to every clax the person made. The shell object then
-    admits no one and raises its generation, or admits by its record again.
+    admits no one, or admits by its record again, and raises its generation
+    either way. It keeps this notice's revision apart from rule 8's, since one
+    removal can owe the same clax both.
 
 ## The record during and after the move
 
 The instance keeps its own rows of a clax's access as a replica, written only
 from its shell object's answer, before the change is answered. Its gallery,
-agents' reads and git tokens go on reading them. After a crash between the
-shell object's commit and the replica's write, the larger generation wins.
+agents' reads and git tokens go on reading them. The
+shell object raises a record version with every change, those that raise no
+generation included; the replica takes only a larger version. The shell
+object sends its record again from its alarm until the instance has kept it.
 Neither the replica nor the instance decides a request to a clax's site.
 
 ## Limits
@@ -162,12 +170,14 @@ With those four closed it finds none within its bounds. That is a search, not
 a proof.
 
 The model covers a session's expiry, link passes, rules 11 to 13 and the
-replica. In them it finds these, each pinned with its shortest schedule
-in `tests/holes.rs`: a lost renewal ask is never made again
-(rule 11), a change closes everyone's sockets (rule 10), an open site
-stays closed at its app object after its maker is reinstated (rule 13),
-and the replica keeps an older answer of the same generation, or misses a
-lost one.
+replica. Earlier wordings of these broke there too, each pinned with its
+shortest schedule in `tests/holes.rs`: a lost renewal ask never made again
+(rule 11), a change that closed everyone's sockets (rule 10), an open site
+that stayed closed after its maker was reinstated (rule 13), a takedown
+ignored for sharing rule 8's revision (rule 13), and a replica that kept an
+older answer or missed a lost one. The rules above close all of them. All but
+rule 10's, whose sockets renewed in place are not modelled yet, were searched
+as they now stand and none broke within the bounds.
 
 ## Decisions
 
