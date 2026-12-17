@@ -30,7 +30,13 @@ replaces the copy of each clax's access the instance pushes to its object
   session; `proved` is when the shell object last found the link on. Rules 6
   and 7 do not concern it: turning the link off raises the generation.
 
-Signatures use key pairs. The Worker and the app object only verify.
+Signatures use key pairs. Each shell object makes its own random key and keeps
+it in its storage, so one object's storage signs for one clax alone. It tells
+its app object the public key with each generation, and again when the app
+object asks (rule 3). The app object verifies; the Worker only routes, since
+it keeps no state to hold a clax's key in. The instance signs tickets with a
+key of its own, whose public key it gives a shell object with each notice and
+answer.
 
 ## Rules
 
@@ -96,6 +102,19 @@ Signatures use key pairs. The Worker and the app object only verify.
 12. **A newer pass on an open socket.** A browser may present a newer pass of
     the same session on an open socket, which then lives by the newer one.
 
+13. **Taking a maker down.** Removing a person also takes down every clax they
+    made, and reinstating them brings those back. Each owes a notice, with the
+    person's revision, to every clax the person made. The shell object then
+    admits no one and raises its generation, or admits by its record again.
+
+## The record during and after the move
+
+The instance keeps its own rows of a clax's access as a replica, written only
+from its shell object's answer, before the change is answered. Its gallery,
+agents' reads and git tokens go on reading them. After a crash between the
+shell object's commit and the replica's write, the larger generation wins.
+Neither the replica nor the instance decides a request to a clax's site.
+
 ## Limits
 
 | Limit | Value |
@@ -134,7 +153,8 @@ had, each with its shortest schedule: no answer to an erased app object
 With those four closed it finds none within its bounds. That is a search, not
 a proof.
 
-The model does not cover a session's expiry, link passes, or rules 11 and 12.
+The model does not cover a session's expiry, link passes, rules 11 to 13, or
+the replica.
 
 ## Decisions
 
