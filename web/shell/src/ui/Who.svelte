@@ -63,7 +63,7 @@
 </script>
 
 <button type="button" class="who" aria-haspopup="dialog" aria-expanded={p.s.menu === "people"} aria-label="People and agents" onclick={() => p.ctl.openMenu("people")}>
-  <Roster people={roster(parts.people, p.s.presence)} agents={parts.agents} working={p.s.working} me={p.s.me?.public_id ?? null} max={p.s.narrow ? 1 : 5} presence={presenceMap(p.s.presence)} />
+  <Roster people={roster(parts.people, p.s.presence, p.s.me ?? null)} agents={parts.agents} working={p.s.working} me={p.s.me?.public_id ?? null} max={p.s.narrow ? 1 : 5} presence={presenceMap(p.s.presence)} />
   {#if viewing}<span class="viewing" title="Everyone viewing, including people beyond the live seats">{viewing}</span>{/if}
   <WorkingSummary s={sum} />
 </button>
