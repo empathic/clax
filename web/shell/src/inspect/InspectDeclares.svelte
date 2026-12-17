@@ -6,24 +6,29 @@
   // panel reads them, `GET …/permissions`). The route is for whoever
   // approves the clax's capabilities: to anyone else it answers a refusal,
   // and the part shows nothing. Read-only: approving and withdrawing stay
-  // in the Permissions panel.
-  import { permissions } from "./api";
+  // in the Permissions panel. It holds its pane's reveal until the answer
+  // is on screen, read from the page's bootstrap block (`seeds`) where it
+  // has it.
+  import { holdReveal } from "../settings/first-data";
+  import { type Seeds, permissions } from "./api";
   import { capabilityLines } from "./model";
+  import InspectWait from "./InspectWait.svelte";
 
-  let { id }: { id: string } = $props();
+  let { id, seeds = null }: { id: string; seeds?: Seeds | null } = $props();
   let loaded = $state(false);
   let error = $state<string | null>(null);
   let perms = $state<Awaited<ReturnType<typeof permissions>>>(null);
+  const shown = holdReveal();
   $effect(() => {
     let gone = false;
-    void permissions(id).then(p => { if (gone) return; perms = p; loaded = true; }, e => { if (!gone) { error = `This part could not load: ${e instanceof Error ? e.message : String(e)}`; loaded = true; } });
+    void permissions(id, seeds).then(p => { if (gone) return; perms = p; loaded = true; shown(); }, (e: unknown) => { if (!gone) { error = `This part could not load: ${e instanceof Error ? e.message : String(e)}`; loaded = true; shown(); } });
     return () => { gone = true; };
   });
   const caps = $derived(perms ? capabilityLines(perms) : []);
 </script>
 
 {#if !loaded}
-  <p class="inone">Loading…</p>
+  <InspectWait />
 {:else if error}
   <p class="ierr" role="alert">{error}</p>
 {:else if !caps.length}
