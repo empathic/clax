@@ -184,7 +184,9 @@ These come from the tool layer itself, not the daemon:
   connected remote, which this tool does not change there (`publish` and
   its updates, `publish_public`, the `db_*` tools, `delete`, `tag`, `pin`
   and `unpin`, `asset_upload`, `fork`, `git_remote`, `working`, `draft`,
-  `ask`). Extra fields `origin`, `name` and `url`.
+  `ask`). Extra fields `origin`, `name` and `url`. The daemon answers it
+  too (400) for the `db_*` tools and `asset_upload` on a page pulled from a
+  remote (**Pulling a remote artifact**).
 
 Any error the daemon returns is passed through unchanged as `error`. The
 daemon codes a tool can surface in normal operation:
@@ -1522,6 +1524,33 @@ later; watched again within the week, the same mirror is followed again
 (the follow and the watch are one transaction, and neither the unfollow
 nor the drop happens while a live session watches it).
 
+**Pulling a remote artifact.** When the remote's `GET
+/api/artifacts/<artifact_id>` says the token's person may resolve its
+threads (`may_resolve`: its maker, its editors and the remote's owner),
+it is a page (not a live one) and every file of its current version is
+theirs to read, `PUT /api/sessions/<sid>/remote-watches` pulls it
+instead of following it: its mirror (made when there is none) becomes a
+local artifact whose version 1 is the current version there (its files,
+label, note, title, description and icon; the legacy root for a version
+whose `clax.json` names none), linked to it (`remote_links.pulled`) with
+agents' new versions pushed without asking. Its threads, comments and
+what was delivered of them stay, each thread on version 1. The session
+watches it, and the answer is `{watch, pulled: {artifact_id, version,
+remote_version}, artifact_id, url, remote}`, `artifact_id` and `url`
+the artifact's there, with no `mirror`. Its URL there then names the
+local artifact. A publish to it (`POST /api/artifacts/<id>/versions`)
+first takes, while its current version is the link's base, each version
+published there since as its next local version, by no session, so a
+publish on the earlier version is `409 conflict`; a version that cannot
+be read (the remote not reached, files withheld from the token's agents)
+takes nothing more, and the automatic push is refused `remote_moved`.
+On a pulled artifact the documents routes (`/api/artifacts/<id>/docs…`,
+`docs:acquire`, `docs:collections`) and `POST /api/artifacts/<id>/assets`
+answer 400 `not_on_remote` `{origin, name, url}`: its shared data and
+assets are there. The MCP and Pi `watch` answer `{artifact_id, url,
+pulled_from: {url, remote, version}, watching, replies_armed, note,
+wake}`, naming the local artifact.
+
 A comment on a followed artifact takes every route a local comment takes
 (notices, `wait_for_feedback`, tool results, hooks, push, acknowledgement
 and resend), named as it is there: a notice's or feedback item's
@@ -1578,13 +1607,17 @@ hosted one):
   browser on another origin). `connect` runs `POST /api/remotes`'s device
   sign-in for the request's origin and answers `{request,
   verification_url, user_code, expires_at, interval, remote,
-  return_to_kept}`: with `return_to_kept` the shell goes to
-  `verification_url` in the same tab, where the person approves as
-  themselves, and the approval page then sends them back to the card
-  (`/inbox?remote_request=<id>` on the origin the answer came to, as
-  `POST /api/remotes`'s `return_to`); without it (an instance that sends
-  no one back, or a sign-in that was waiting already) the card links the
-  page. No tab is opened. The daemon then polls the sign-in
+  return_to_kept}`: the shell takes the same tab to `verification_url`,
+  where the person approves as themselves. When the page the request
+  named is on the connected origin, the shell adds its path there as
+  `next`, and the approval page opens it after Approve. Otherwise, and on
+  Deny, the approval page sends them back to the request's own page
+  (`/inbox?connect=<id>` on the origin the answer came to, as `POST
+  /api/remotes`'s `return_to`), which goes on to the page the request
+  named once it is connected, when that page is on the connected origin
+  (`return_to_kept` false: the shell links
+  the approval page and waits; false too for a Connect pressed again while
+  its sign-in waits). The daemon then polls the sign-in
   itself, every `interval`, and settles the request `connected` when it
   is approved, `dismissed` when it is denied (holding the origin off as a
   Not now) or expires; the waiting agents are woken. A Connect pressed
@@ -1605,9 +1638,9 @@ The MCP tool `connect_instance {url_or_origin | request_id, reason?,
 timeout_s?}` posts the request and waits for its answer in polls of at
 most 50 s (up to `timeout_s`: 600 by default, 50 under Codex), returning
 the route's answer with `waited_s` and `call_again`; while it is open,
-`url` (`/inbox?remote_request=<id>`, which focuses the card) and
+`url` (`/inbox?connect=<id>`, the request's own page) and
 `tell_terminal`; with `retry_after_s` it returns at once to be called
-again. The call that posts the request also opens the card in the
+again. The call that posts the request also opens that page in the
 person's browser, as `open` opens an artifact (on a local daemon through a
 one-use login link, so a browser not yet the owner's becomes one, never
 named in the result), and says whether it did (`opened`), so they answer
