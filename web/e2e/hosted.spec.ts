@@ -472,7 +472,7 @@ test("another machine's Clax signs in by device code: the page names it, warns w
       await owner.goto(verification_uri_complete);
       await expect(owner).toHaveURL(`${origin}/device`);
       await expect(owner.getByRole("heading", { name: "Connect a Clax" })).toBeVisible();
-      await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop, from 203.0.113.9, asks to publish here as you, Ada.");
+      await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop wants to work on your pages here as you, Ada.");
       await expect(owner.locator(".signin code")).toHaveText(user_code);
       await expect(owner.getByTestId("other-address")).toContainText("Approve only if you started this sign-in yourself");
       expect(asked, withBlock ? "the route, with the block" : "the route, without it").toBe(withBlock ? 0 : 1);
@@ -483,7 +483,7 @@ test("another machine's Clax signs in by device code: the page names it, warns w
     await owner.unroute("**/api/hosted/device/*");
     await owner.goto(verification_uri_complete);
     expect(await owner.evaluate(() => !!document.getElementById("clax-boot")), "the device page's block").toBe(true);
-    await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop, from ");
+    await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop wants to work on your pages here as you, Ada.");
     await expect(owner.getByTestId("other-address")).toHaveCount(0);
     await owner.getByRole("button", { name: "Approve" }).click();
     await expect(owner.locator(".signin")).toContainText("Clax on alex-laptop is signed in as you.");
