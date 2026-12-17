@@ -6,18 +6,26 @@
   // collection open (`c` in the address) shows its documents the viewer
   // may read (`GET …/docs`), a page at a time, each its path, version and
   // data as JSON text. A route that refuses the viewer shows
-  // nothing, and nothing says what exists. Read-only.
+  // nothing, and nothing says what exists. Read-only. It holds its pane's
+  // reveal until the collections and the open collection's first page are
+  // on screen, read from the page's bootstrap block (`seeds`) where it has
+  // them; `pick` is the collection the page is moving to, marked at once.
   import { shownText } from "../caps/shown-text";
-  import { collections, docs } from "./api";
+  import { holdReveal } from "../settings/first-data";
+  import { type Seeds, collections, docs } from "./api";
   import { type Doc, docText } from "./model";
+  import InspectWait from "./InspectWait.svelte";
 
-  let { id, collection, onCollection }: { id: string; collection: string | null; onCollection(c: string | null): void } = $props();
+  let { id, collection, pick = collection, seeds = null, onCollection }: { id: string; collection: string | null; pick?: string | null; seeds?: Seeds | null; onCollection(c: string | null): void } = $props();
   let loaded = $state(false);
   let error = $state<string | null>(null);
   let cols = $state<Awaited<ReturnType<typeof collections>>>(null);
+  const listed = holdReveal();
+  // svelte-ignore state_referenced_locally
+  const paged = collection ? holdReveal() : () => {};
   $effect(() => {
     let gone = false;
-    void collections(id).then(c => { if (gone) return; cols = c; loaded = true; }, e => { if (!gone) { error = `This part could not load: ${e instanceof Error ? e.message : String(e)}`; loaded = true; } });
+    void collections(id, seeds).then(c => { if (gone) return; cols = c; loaded = true; listed(); }, (e: unknown) => { if (!gone) { error = `This part could not load: ${e instanceof Error ? e.message : String(e)}`; loaded = true; listed(); } });
     return () => { gone = true; };
   });
 
@@ -32,7 +40,7 @@
     const mine = ++token;
     reading = true; docError = null;
     try {
-      const p = await docs(id, c, cursor);
+      const p = await docs(id, c, cursor, seeds);
       if (mine !== token) return;
       if (!p) { refused = true; return; }
       list = cursor ? [...list, ...p.docs] : p.docs;
@@ -40,7 +48,7 @@
     } catch (e) {
       if (mine === token) docError = `The documents could not load: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
-      if (mine === token) reading = false;
+      if (mine === token) { reading = false; paged(); }
     }
   }
   $effect(() => {
@@ -52,7 +60,7 @@
 </script>
 
 {#if !loaded}
-  <p class="inone">Loading…</p>
+  <InspectWait />
 {:else if error}
   <p class="ierr" role="alert">{error}</p>
 {:else if nothing}
@@ -62,7 +70,7 @@
     <h3>Documents</h3>
     <ul class="icols" aria-label="Collections">
       {#each cols.collections as c (c.path)}
-        <li><button type="button" class="ghost" aria-pressed={c.path === collection} onclick={() => onCollection(c.path === collection ? null : c.path)}><code>{shownText(c.path)}</code><small>{c.count} {c.count === 1 ? "document" : "documents"}</small></button></li>
+        <li><button type="button" class="ghost" aria-pressed={c.path === pick} onclick={() => onCollection(c.path === pick ? null : c.path)}><code>{shownText(c.path)}</code><small>{c.count} {c.count === 1 ? "document" : "documents"}</small></button></li>
       {/each}
     </ul>
   {/if}
@@ -74,10 +82,10 @@
         {#each list as d (d.path)}
           <li><details><summary><code>{shownText(d.path)}</code><small>v{d.version}</small></summary><pre>{shownText(docText(d.data))}</pre></details></li>
         {:else}
-          {#if !reading && !docError}<li class="inone">Nothing to show here.</li>{/if}
+          {#if reading}<li><InspectWait /></li>{:else if !docError}<li class="inone">Nothing to show here.</li>{/if}
         {/each}
       </ul>
-      {#if next}<button type="button" class="imore" disabled={reading} onclick={() => void page(collection!, next)}>{reading ? "Loading…" : "More"}</button>{/if}
+      {#if next}<button type="button" class="imore" disabled={reading} aria-busy={reading ? "true" : undefined} onclick={() => void page(collection!, next)}>More</button>{/if}
     {:else}
       <p class="inone">Nothing to show here.</p>
     {/if}
