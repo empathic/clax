@@ -15,9 +15,10 @@
 //!   `clax_core::events::AccessOf`) sends that holder's rows alone, to the
 //!   artifacts it was admitted to (`clax_admissions_by_holder`,
 //!   `clax_admissions_by_browser`), and a person's own admitted artifacts
-//!   whole. The host calls [`SiteSync::flush`] after each request and before its
-//!   answer leaves, so the next site request after a revocation's answer
-//!   is refused. The artifacts made before the sync ran are sent by
+//!   whole. The host calls [`SiteSync::flush_since`] after each request and
+//!   before its answer leaves, so the next site request after a
+//!   revocation's answer is refused, even when another flush took the
+//!   revocation off the due list first ([`SiteSync::catch_up`]). The artifacts made before the sync ran are sent by
 //!   [`SiteSync::pass`], a bounded batch at a time from the host's alarm,
 //!   resumed after the last artifact sent ([`clax_store::Store::clax_sync_state`]);
 //!   the store records when a pass first sent every artifact.
@@ -69,6 +70,24 @@
 //!    alarm set. A send that does not flush after it (a pull, a room
 //!    admission, a code handed off) leaves what became due meanwhile to
 //!    the next flush or the alarm.
+//!
+//!    The due list is one for all flushes, so a change a request made may
+//!    have been taken by another flush still sending it. Last, then, the
+//!    request's own flush ([`SiteSync::flush_since`]) catches up
+//!    ([`SiteSync::catch_up`]): for each artifact that what changed while
+//!    the request was handled names and another flush held taken when it
+//!    began, it waits for that artifact's send, bounded, and sends a copy
+//!    read after it began unless one was taken in meanwhile. A request
+//!    that changed nothing waits on no other send, nor does a flush of no
+//!    request (the alarm's, a socket message's, a push's). Only a
+//!    request's flush on the instance takes this wait, never
+//!    [`SiteSync::flush_for_clax`] nor [`SiteSync::flush_one`]; it holds
+//!    no artifact while it waits, and the send it waits for waits on
+//!    nothing that waits on it (rule 2), so it closes no cycle. Each
+//!    artifact is caught up once, so a stream of changes cannot keep it
+//!    going. A request's answer waits so at most [`HOLD_TIMEOUT`] and
+//!    [`SEND_TIMEOUT`] (twice that where its app data has to move) for
+//!    each artifact changed while it was handled that another flush holds.
 //! 5. Every wait is bounded, and what does not end in time is left due:
 //!    the alarm comes back for it ([`SiteSync::behind`]). A send that
 //!    timed out may still arrive: each copy carries a sequence
@@ -98,7 +117,7 @@ use clax_store::clax_admissions::Admission;
 use clax_store::clax_rows::ClaxRows;
 use clax_store::site_sessions::{Holder, SiteCode};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -117,6 +136,10 @@ pub const HOLD_TIMEOUT: Duration = Duration::from_secs(20);
 /// became due during the one before, so what a send held back is sent
 /// before the flush ends. What is due after the last stays due.
 pub const FLUSH_ROUNDS: usize = 4;
+
+/// The most events a [`SiteSync`] remembers what each made due, newest
+/// kept ([`SiteSync::flush_since`]).
+pub const HEARD_LOG: usize = 1024;
 
 /// One call to an artifact's own server: the rows it takes in, in order
 /// ([`clax_store::Store::import_clax`]), the code it is to redeem, if any,
@@ -448,7 +471,7 @@ async fn move_app_data(s: &crate::state::AppState, aid: &ArtifactId) -> bool {
 /// `all`, every admitted artifact, and another pass over every artifact),
 /// send these holders' rows where they were admitted, and erase the
 /// artifacts deleted.
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Due {
     pub all: bool,
     pub artifacts: BTreeSet<String>,
@@ -467,6 +490,72 @@ impl Due {
         self.holders.extend(other.holders);
         self.deleted.extend(other.deleted);
     }
+
+    /// What of `self` (what other flushes hold, [`Flying::due`]) `made`
+    /// names: its artifacts, deleted or not, and its holders.
+    fn within(self, made: &Due) -> Due {
+        Due {
+            all: self.all && made.all,
+            artifacts: self
+                .artifacts
+                .into_iter()
+                .filter(|a| made.artifacts.contains(a) || made.deleted.contains(a))
+                .collect(),
+            holders: self
+                .holders
+                .into_iter()
+                .filter(|h| made.holders.contains(h))
+                .collect(),
+            deleted: BTreeSet::new(),
+        }
+    }
+}
+
+/// What the events a [`SiteSync`] heard made due, by event ID, the last
+/// [`HEARD_LOG`] of those that made anything due: complete for the IDs past
+/// `from`, and for none while `lagged` (the receiver fell behind and the
+/// events it lost are not known yet).
+#[derive(Default)]
+struct Heard {
+    log: VecDeque<(u64, Due)>,
+    from: u64,
+    lagged: bool,
+}
+
+impl Heard {
+    /// Event `id` heard, making `due` due.
+    fn note(&mut self, id: u64, due: &Due) {
+        if self.lagged {
+            // The events lost were those before this one.
+            self.from = self.from.max(id.saturating_sub(1));
+            self.lagged = false;
+        }
+        if due.is_empty() {
+            return;
+        }
+        if self.log.len() >= HEARD_LOG
+            && let Some((old, _)) = self.log.pop_front()
+        {
+            self.from = self.from.max(old);
+        }
+        self.log.push_back((id, due.clone()));
+    }
+
+    /// What the events published after event `mark` made due; `None` when
+    /// that is no longer known in full.
+    fn since(&self, mark: u64) -> Option<Due> {
+        if self.lagged || mark < self.from {
+            return None;
+        }
+        let mut made = Due::default();
+        for (id, due) in self.log.iter().rev() {
+            if *id <= mark {
+                break;
+            }
+            made.merge(due.clone());
+        }
+        Some(made)
+    }
 }
 
 /// The copies being sent, one at a time per artifact ([`Sends::hold`]):
@@ -478,7 +567,9 @@ impl Due {
 /// artifact), which [`SiteSync`] takes as due; and it bounds each wait
 /// ([`SEND_TIMEOUT`], [`HOLD_TIMEOUT`]) on its timer.
 pub struct Sends {
-    held: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Each artifact held or waited for, with the number of the last whole
+    /// copy its server took in while it was ([`Held::landed`]).
+    held: Mutex<HashMap<String, Arc<tokio::sync::Mutex<u64>>>>,
     /// The artifacts' copies (`artifacts`) and erases (`deleted`) due
     /// again.
     again: Mutex<Due>,
@@ -501,7 +592,40 @@ impl Default for Sends {
 pub struct Held<'a> {
     sends: &'a Sends,
     aid: String,
-    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<u64>>,
+}
+
+impl Held<'_> {
+    /// The number of the last whole copy of the artifact its server took
+    /// in ([`SiteCopy::seq`]; `u64::MAX` once its server was erased),
+    /// remembered while the artifact is held, waited for or pinned
+    /// ([`Sends::pin`]); 0 when none was since.
+    fn landed(&self) -> u64 {
+        self.guard.as_deref().copied().unwrap_or(0)
+    }
+
+    /// Records that the artifact's server took in the whole copy numbered
+    /// `seq`, or was erased (`u64::MAX`).
+    fn land(&mut self, seq: u64) {
+        if let Some(g) = self.guard.as_mut() {
+            **g = (**g).max(seq);
+        }
+    }
+}
+
+/// Artifact `aid`'s entry among the sends kept while this lives
+/// ([`Sends::pin`]).
+struct Pinned<'a> {
+    sends: &'a Sends,
+    aid: String,
+    slot: Option<Arc<tokio::sync::Mutex<u64>>>,
+}
+
+impl Drop for Pinned<'_> {
+    fn drop(&mut self) {
+        drop(self.slot.take());
+        self.sends.forget_idle(&self.aid);
+    }
 }
 
 /// Whether a flush waits for a send's hold: an outside request's does,
@@ -593,8 +717,37 @@ impl Sends {
         Ok(())
     }
 
-    fn lock_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
+    /// The last copy number minted ([`Sends::mint`]), 0 before the first
+    /// of this start: a copy numbered past it was minted after this call,
+    /// and [`send_rows`] mints before it reads.
+    fn minted(&self) -> u64 {
+        let seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        (seq.0 << 32) | seq.1
+    }
+
+    fn lock_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Mutex<u64>>>> {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Keeps artifact `aid`'s entry while the result lives, so what its
+    /// server takes in meanwhile is still known to a hold made after
+    /// ([`Held::landed`]).
+    fn pin(&self, aid: &str) -> Pinned<'_> {
+        let slot = self.lock_map().entry(aid.to_string()).or_default().clone();
+        Pinned {
+            sends: self,
+            aid: aid.to_string(),
+            slot: Some(slot),
+        }
+    }
+
+    /// Forgets artifact `aid`'s entry when nothing holds, waits for or
+    /// pins it.
+    fn forget_idle(&self, aid: &str) {
+        let mut map = self.lock_map();
+        if map.get(aid).is_some_and(|l| Arc::strong_count(l) == 1) {
+            map.remove(aid);
+        }
     }
 
     fn lock_again(&self) -> std::sync::MutexGuard<'_, Due> {
@@ -678,7 +831,7 @@ impl Sends {
         }
     }
 
-    fn held(&self, aid: &str, guard: tokio::sync::OwnedMutexGuard<()>) -> Held<'_> {
+    fn held(&self, aid: &str, guard: tokio::sync::OwnedMutexGuard<u64>) -> Held<'_> {
         Held {
             sends: self,
             aid: aid.to_string(),
@@ -708,14 +861,7 @@ impl Sends {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         drop(self.guard.take());
-        let mut map = self.sends.lock_map();
-        // Nobody else holds or waits for it: the map forgets it.
-        if map
-            .get(&self.aid)
-            .is_some_and(|l| Arc::strong_count(l) == 1)
-        {
-            map.remove(&self.aid);
-        }
+        self.sends.forget_idle(&self.aid);
     }
 }
 
@@ -729,10 +875,67 @@ pub struct SiteSync {
     /// What is due and not yet sent: what a failed send left.
     due: Mutex<Due>,
     /// Whether a pass over every artifact runs, as last read or written;
-    /// `None` before the store was read.
+    /// `None` before the store was read. Whether an erase is owed is never
+    /// kept here: a deletion that owes one may publish no event.
     passing: Mutex<Option<bool>>,
     /// How many flushes hold work taken off the due list ([`Owed`]).
     owing: std::sync::atomic::AtomicUsize,
+    /// What flushes took off the due list and still hold ([`Owed`]), for
+    /// a flush that began after to catch up on ([`SiteSync::catch_up`]).
+    flying: Mutex<Flying>,
+    /// What the events heard made due, for a request's flush to know what
+    /// changed while it was handled ([`SiteSync::flush_since`]).
+    heard: Mutex<Heard>,
+}
+
+/// What flushes took off the due list and still hold, each with how many
+/// hold it: the artifacts (copies and erases alike), the holders, and
+/// whether every admitted artifact is.
+#[derive(Default)]
+struct Flying {
+    artifacts: BTreeMap<String, usize>,
+    holders: BTreeMap<AccessOf, usize>,
+    all: usize,
+}
+
+impl Flying {
+    fn count<K: Ord + Clone>(m: &mut BTreeMap<K, usize>, k: &K, up: bool) {
+        if up {
+            *m.entry(k.clone()).or_default() += 1;
+        } else if let Some(n) = m.get_mut(k) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(k);
+            }
+        }
+    }
+
+    /// Counts `due` as held (`up`) or no longer held.
+    fn add(&mut self, due: &Due, up: bool) {
+        if due.all {
+            self.all = if up {
+                self.all + 1
+            } else {
+                self.all.saturating_sub(1)
+            };
+        }
+        for a in due.artifacts.iter().chain(&due.deleted) {
+            Self::count(&mut self.artifacts, a, up);
+        }
+        for h in &due.holders {
+            Self::count(&mut self.holders, h, up);
+        }
+    }
+
+    /// What is held, as due: the deleted among `artifacts`.
+    fn due(&self) -> Due {
+        Due {
+            all: self.all > 0,
+            artifacts: self.artifacts.keys().cloned().collect(),
+            holders: self.holders.keys().cloned().collect(),
+            deleted: BTreeSet::new(),
+        }
+    }
 }
 
 impl SiteSync {
@@ -744,6 +947,8 @@ impl SiteSync {
             due: Mutex::new(Due::default()),
             passing: Mutex::new(None),
             owing: std::sync::atomic::AtomicUsize::new(0),
+            flying: Mutex::default(),
+            heard: Mutex::default(),
         }
     }
 
@@ -799,6 +1004,24 @@ impl SiteSync {
         self.passing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn lock_flying(&self) -> std::sync::MutexGuard<'_, Flying> {
+        self.flying.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [`SiteSync::take`], owed ([`Owed`]) and counted as held in the same
+    /// step; with `watch`, what other flushes held just before is put in
+    /// it.
+    fn take_owed(&self, watch: Option<&mut Due>) -> Owed<'_> {
+        let mut flying = self.lock_flying();
+        if let Some(w) = watch {
+            *w = flying.due();
+        }
+        let due = self.take();
+        flying.add(&due, true);
+        drop(flying);
+        Owed::held(self, due)
+    }
+
     /// Whether something is still due (heard and not yet flushed, taken by
     /// a flush still running, or a send failed, timed out or was left to
     /// the send that held its artifact): the host comes back soon.
@@ -810,6 +1033,37 @@ impl SiteSync {
             || !self.rx.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
+    /// Which of what [`SiteSync::behind`] reads is not empty, by name:
+    /// `owing` (work a flush holds), `due`, `again`, `unmoved` and
+    /// `events` (heard and not yet taken), with what each holds. For a
+    /// test to say what it expects left.
+    #[doc(hidden)]
+    pub fn behind_by(&self) -> Vec<String> {
+        let mut by = Vec::new();
+        let owing = self.owing.load(std::sync::atomic::Ordering::SeqCst);
+        if owing > 0 {
+            by.push(format!("owing {owing}"));
+        }
+        let due = self.lock_due();
+        if !due.is_empty() {
+            by.push(format!("due {due:?}"));
+        }
+        drop(due);
+        let again = self.sends.lock_again();
+        if !again.is_empty() {
+            by.push(format!("again {again:?}"));
+        }
+        drop(again);
+        if self.sends.any_unmoved() {
+            by.push("unmoved".to_string());
+        }
+        let rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+        if !rx.is_empty() {
+            by.push(format!("events {}", rx.len()));
+        }
+        by
+    }
+
     /// What the events heard since the last flush made due, with what a
     /// failed send left and what is due again; a receiver that fell behind
     /// makes every admitted artifact due, and another pass.
@@ -818,10 +1072,19 @@ impl SiteSync {
         let mut due = std::mem::take(&mut *self.lock_due());
         due.merge(std::mem::take(&mut *self.sends.lock_again()));
         let mut rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match rx.try_recv() {
-                Ok(e) => Self::hear(&e.event, &mut due),
-                Err(TryRecvError::Lagged(_)) => due.all = true,
+                Ok(e) => {
+                    let mut made = Due::default();
+                    Self::hear(&e.event, &mut made);
+                    heard.note(e.id, &made);
+                    due.merge(made);
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    due.all = true;
+                    heard.lagged = true;
+                }
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
@@ -834,20 +1097,44 @@ impl SiteSync {
     /// most [`HOLD_TIMEOUT`]. It goes on while a round sent something and
     /// something is due, at most [`FLUSH_ROUNDS`] rounds, so what became
     /// due while a copy was in flight goes before it returns, or stays due
-    /// with the alarm set. What fails,
-    /// times out or is not reached stays due ([`SiteSync::behind`]), also
-    /// when the flush itself is dropped.
+    /// with the alarm set. What fails, times out or is not reached stays
+    /// due ([`SiteSync::behind`]), also when the flush itself is dropped.
+    /// What another flush holds is that flush's to send or give back: this
+    /// one, of no request's change (the alarm's, a socket message's, a
+    /// push's), catches up on none of it.
     pub async fn flush(&self, s: &crate::state::AppState) {
-        self.flush_with(s, Wait::Bounded).await;
+        self.flush_with(s, Wait::Bounded, None).await;
+    }
+
+    /// Where the instance's events stand ([`clax_core::EventBus::last_id`]):
+    /// taken before a request is handled, for [`SiteSync::flush_since`].
+    pub fn mark(&self, s: &crate::state::AppState) -> u64 {
+        s.events.last_id()
+    }
+
+    /// [`SiteSync::flush`] after a request handled from `mark`
+    /// ([`SiteSync::mark`]), before its answer leaves: then it catches up
+    /// ([`SiteSync::catch_up`]) on what the events published since `mark`
+    /// made due that other flushes held taken when it began, so what the
+    /// request changed is its artifacts' servers' when it returns, even
+    /// when another flush took it first. A request that published no such
+    /// event (a read, a refused write) waits on no other flush's send. The
+    /// events of other requests handled meanwhile fall in that window too.
+    /// When the sync no longer knows every event since `mark` ([`HEARD_LOG`]
+    /// events since, or its receiver fell behind), it catches up on all
+    /// that other flushes hold: a change of the request's may be among
+    /// them, neither sent nor due.
+    pub async fn flush_since(&self, s: &crate::state::AppState, mark: u64) {
+        self.flush_with(s, Wait::Bounded, Some(mark)).await;
     }
 
     /// [`SiteSync::flush`] for a call from an artifact's own server
     /// (`clax_link`), run after its answer: it never waits for a send's
-    /// hold. An artifact another send holds is left due, for that send's
+    /// hold, and catches up on nothing. An artifact another send holds is left due, for that send's
     /// request's flush or the alarm (see the module docs' Who may wait on
     /// whom).
     pub async fn flush_for_clax(&self, s: &crate::state::AppState) {
-        self.flush_with(s, Wait::Never).await;
+        self.flush_with(s, Wait::Never, None).await;
     }
 
     /// Sends artifact `aid`'s whole copy now, read after this call, due
@@ -864,22 +1151,27 @@ impl SiteSync {
         if s.site_host.served_here() {
             return;
         }
-        let mut heard = self.take();
-        let deleted = heard.deleted.contains(aid);
-        heard.artifacts.remove(aid);
-        self.lock_due().merge(heard);
-        if deleted {
-            return;
+        let mut one = Due::default();
+        one.artifacts.insert(aid.to_string());
+        {
+            let mut flying = self.lock_flying();
+            let mut heard = self.take();
+            let deleted = heard.deleted.contains(aid);
+            heard.artifacts.remove(aid);
+            self.lock_due().merge(heard);
+            if deleted {
+                return;
+            }
+            flying.add(&one, true);
         }
-        let mut owed = Owed::new(self, Due::default());
-        owed.due.artifacts.insert(aid.to_string());
+        let mut owed = Owed::held(self, one);
         let one = aid.to_string();
         let sent = match s
             .store
             .call(move |st| st.clax_admissions(Some(&[one])))
             .await
         {
-            Ok(list) => send_rows(s, aid, list, true, Wait::Bounded).await,
+            Ok(list) => send_rows(s, aid, list, true, Wait::Bounded, None).await,
             Err(e) => Err(e),
         };
         match sent {
@@ -892,16 +1184,24 @@ impl SiteSync {
         }
     }
 
-    async fn flush_with(&self, s: &crate::state::AppState, wait: Wait) {
+    async fn flush_with(&self, s: &crate::state::AppState, wait: Wait, since: Option<u64>) {
         if s.site_host.served_here() {
             // Nothing is handed off: what is heard is dropped.
             drop(self.take());
             return;
         }
-        // What a round could not send, owed back when the flush ends.
-        let mut left = Owed::new(self, Due::default());
-        for _ in 0..FLUSH_ROUNDS {
-            let mut round = Owed::new(self, self.take());
+        // What a copy minted after this point was read after: past every
+        // change made before the flush began.
+        let floor = self.sends.minted();
+        // What other flushes held taken when this one began.
+        let mut watch = Due::default();
+        // What a round could not send, owed back when the flush ends and
+        // counted as held until then, so a request's flush catches up on
+        // it meanwhile.
+        let mut left = Owed::held(self, Due::default());
+        for i in 0..FLUSH_ROUNDS {
+            let first = i == 0 && since.is_some();
+            let mut round = self.take_owed(first.then_some(&mut watch));
             if round.due.is_empty() {
                 break;
             }
@@ -914,41 +1214,146 @@ impl SiteSync {
                 }
             }
             let sent = send_due(s, &mut round.due, wait).await;
-            left.due.merge(std::mem::take(&mut round.due));
+            // Counted in `left` before the round stops counting it.
+            left.hold(std::mem::take(&mut round.due));
             if !sent {
                 break;
             }
+        }
+        if let Some(mark) = since {
+            let made = self
+                .heard
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .since(mark);
+            // Unknown in full: all that other flushes hold.
+            let watch = match made {
+                Some(made) => watch.within(&made),
+                None => watch,
+            };
+            let mut failed = Due::default();
+            self.catch_up(s, watch, floor, &mut failed).await;
+            left.hold(failed);
         }
         // An artifact whose app data did not move is due for the next
         // flush, not tried again in this one.
         left.due.artifacts.extend(self.sends.take_unmoved());
     }
 
-    /// Whether a pass over every artifact is due, or a deleted artifact's
-    /// erase is owed ([`SiteSync::pass`]): the host wants its alarm soon
-    /// while either is. Reads the store once, then what the pass last
-    /// wrote.
-    pub async fn passing(&self, s: &crate::state::AppState) -> bool {
+    /// Makes sure each artifact `watch` names (what other flushes held
+    /// taken when this flush began, of what changed while its request was
+    /// handled ([`SiteSync::flush_since`]): artifacts, and those the holders it
+    /// names were admitted to, a person's own admitted artifacts and with
+    /// `all` every admitted artifact) holds a whole copy minted after
+    /// `floor`: a change made before the flush began may be among them,
+    /// taken off the due list by that other flush and not yet sent. For
+    /// each, once its send is held (bounded, [`HOLD_TIMEOUT`]), the copy
+    /// its server took in last while it was held, waited for or pinned
+    /// ([`Held::landed`]) does when it was minted after `floor`; else one
+    /// read now is sent (a deleted artifact's server is erased). Each is
+    /// caught up once. What fails or times out is put in `left`, owed back
+    /// as due.
+    async fn catch_up(&self, s: &crate::state::AppState, watch: Due, floor: u64, left: &mut Due) {
+        if watch.is_empty() {
+            return;
+        }
+        // What lands for them meanwhile is remembered.
+        let _pins: Vec<Pinned<'_>> = watch
+            .artifacts
+            .iter()
+            .map(|a| s.site_sends.pin(a))
+            .collect();
+        let mut artifacts = watch.artifacts;
+        if watch.all || !watch.holders.is_empty() {
+            let holders: Vec<AccessOf> = watch.holders.iter().cloned().collect();
+            let all = watch.all;
+            let read = s
+                .store
+                .call(move |st| {
+                    let mut of = BTreeSet::new();
+                    if all {
+                        of.extend(st.clax_admissions(None)?.into_iter().map(|a| a.artifact_id));
+                    }
+                    for h in &holders {
+                        let list = match h {
+                            AccessOf::Person(pid) => {
+                                of.extend(st.clax_admitted_made_by(pid)?);
+                                st.clax_admissions_of_person(pid)?
+                            }
+                            AccessOf::Browser(sha) => st.clax_admissions_of_browser(sha)?,
+                        };
+                        of.extend(list.into_iter().map(|a| a.artifact_id));
+                    }
+                    Ok(of)
+                })
+                .await;
+            match read {
+                Ok(of) => artifacts.extend(of),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the admissions of whose reading another flush holds were not read");
+                    left.holders.extend(watch.holders);
+                    left.all |= watch.all;
+                }
+            }
+        }
+        for aid in artifacts {
+            let id = aid.clone();
+            let sent = match s
+                .store
+                .call(move |st| st.clax_admissions(Some(&[id])))
+                .await
+            {
+                Ok(list) => send_rows(s, &aid, list, true, Wait::Bounded, Some(floor)).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = sent {
+                tracing::warn!(artifact = aid.as_str(), error = %e, "an artifact another flush held was not brought up to date");
+                left.artifacts.insert(aid);
+            }
+        }
+    }
+
+    /// When the host wants its alarm for [`SiteSync::pass`], by the
+    /// store's clock: now while a pass over every artifact runs, else when
+    /// the next owed erase is due ([`clax_store::Store::clax_erase_next_try`]:
+    /// one that failed waits); `None` when neither. Whether a pass runs is
+    /// read from the store once, then is what the pass last wrote; the
+    /// owed erases are read from the store each time (one read of an
+    /// index), as some deletions that owe one publish no event (a draft
+    /// deleted for good).
+    pub async fn pass_due(
+        &self,
+        s: &crate::state::AppState,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
         if s.site_host.served_here() {
-            return false;
+            return None;
         }
-        if let Some(p) = *self.lock_passing() {
-            return p;
-        }
+        let known = *self.lock_passing();
         let read = s
             .store
-            .call(|st| {
-                Ok(st.clax_sync_state()?.after.is_some() || !st.clax_erases_owed(1)?.is_empty())
+            .call(move |st| {
+                let running = match known {
+                    Some(r) => r,
+                    None => st.clax_sync_state()?.after.is_some(),
+                };
+                Ok((running, st.clax_erase_next_try()?))
             })
             .await;
+        let now = s.store.now_utc();
         match read {
-            Ok(p) => {
-                *self.lock_passing() = Some(p);
-                p
+            Ok((running, next)) => {
+                *self.lock_passing() = Some(running);
+                if running { Some(now) } else { next }
             }
             // Unknown: the alarm comes back and reads again.
-            Err(_) => true,
+            Err(_) => Some(now),
         }
+    }
+
+    /// Whether [`SiteSync::pass`] has work now ([`SiteSync::pass_due`]).
+    pub async fn passing(&self, s: &crate::state::AppState) -> bool {
+        let due = self.pass_due(s).await;
+        due.is_some_and(|t| t <= s.store.now_utc())
     }
 
     /// Erases at most `limit` of the deleted artifacts' own servers whose
@@ -965,12 +1370,13 @@ impl SiteSync {
         }
         let erasing = self.erase_owed(s, limit).await;
         let running = self.pass_batch(s, limit).await;
-        let due = erasing || running;
-        *self.lock_passing() = Some(due);
-        due
+        *self.lock_passing() = Some(running);
+        erasing || running
     }
 
-    /// [`SiteSync::pass`]'s erases: whether one is still owed.
+    /// [`SiteSync::pass`]'s erases, of those due now: whether more may be
+    /// due. One that fails is put off ([`clax_store::Store::clax_erase_failed`])
+    /// and the next one is tried.
     async fn erase_owed(&self, s: &crate::state::AppState, limit: usize) -> bool {
         let owed = match s.store.call(move |st| st.clax_erases_owed(limit)).await {
             Ok(owed) => owed,
@@ -979,16 +1385,23 @@ impl SiteSync {
                 return true;
             }
         };
-        let more = owed.len() >= limit;
+        // A pass of none (a limit of 0) lists none and leaves none more.
+        let more = limit > 0 && owed.len() >= limit;
         for aid in owed {
             let erased = match ArtifactId::parse(&aid) {
                 Ok(id) => erase_one(s, &id, Wait::Bounded).await.map(drop),
                 // Never an artifact's ID: nothing to erase.
-                Err(_) => s.store.call(move |st| st.clax_forget(&aid)).await,
+                Err(_) => {
+                    let forget = aid.clone();
+                    s.store.call(move |st| st.clax_forget(&forget)).await
+                }
             };
             if let Err(e) = erased {
-                tracing::warn!(error = %e, "a deleted artifact's own site was not erased; the pass tries again");
-                return true;
+                tracing::warn!(artifact = aid.as_str(), error = %e, "a deleted artifact's own site was not erased; it is tried again later");
+                let id = aid.clone();
+                if let Err(e) = s.store.call(move |st| st.clax_erase_failed(&id)).await {
+                    tracing::warn!(artifact = aid.as_str(), error = %e, "a failed erase was not put off");
+                }
             }
         }
         more
@@ -1055,13 +1468,56 @@ impl SiteSync {
 struct Owed<'a> {
     sync: &'a SiteSync,
     due: Due,
+    /// What it was counted as holding ([`SiteSync::take_owed`]), counted
+    /// no longer when it is dropped.
+    flying: Due,
 }
 
 impl<'a> Owed<'a> {
     /// Counted as behind ([`SiteSync::behind`]) while it lives.
     fn new(sync: &'a SiteSync, due: Due) -> Owed<'a> {
         sync.owing.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Owed { sync, due }
+        Owed {
+            sync,
+            due,
+            flying: Due::default(),
+        }
+    }
+
+    /// [`Owed::new`] for `due`, already counted as held ([`Flying`]).
+    fn held(sync: &'a SiteSync, due: Due) -> Owed<'a> {
+        let mut owed = Owed::new(sync, due);
+        owed.flying = owed.due.clone();
+        owed
+    }
+
+    /// Owes `more` too, counted as held ([`Flying`]): what it counts
+    /// already is not counted twice, so its drop leaves the count as it
+    /// found it.
+    fn hold(&mut self, more: Due) {
+        let fresh = Due {
+            all: more.all && !self.flying.all,
+            artifacts: more
+                .artifacts
+                .difference(&self.flying.artifacts)
+                .cloned()
+                .collect(),
+            holders: more
+                .holders
+                .difference(&self.flying.holders)
+                .cloned()
+                .collect(),
+            deleted: more
+                .deleted
+                .difference(&self.flying.deleted)
+                .cloned()
+                .collect(),
+        };
+        if !fresh.is_empty() {
+            self.sync.lock_flying().add(&fresh, true);
+            self.flying.merge(fresh);
+        }
+        self.due.merge(more);
     }
 }
 
@@ -1071,6 +1527,10 @@ impl Drop for Owed<'_> {
         let due = std::mem::take(&mut self.due);
         if !due.is_empty() {
             self.sync.lock_due().merge(due);
+        }
+        let flying = std::mem::take(&mut self.flying);
+        if !flying.is_empty() {
+            self.sync.lock_flying().add(&flying, false);
         }
         self.sync
             .owing
@@ -1113,7 +1573,7 @@ pub async fn pull(s: &crate::state::AppState, aid: &ArtifactId) -> Result<Pulled
         .store
         .call(move |st| st.clax_admissions(Some(&[id])))
         .await?;
-    let found = match send_rows(s, aid.as_str(), list, true, Wait::Bounded).await {
+    let found = match send_rows(s, aid.as_str(), list, true, Wait::Bounded, None).await {
         Ok(found) => found.unwrap_or(false),
         Err(e) => {
             s.site_sends.again(aid.as_str());
@@ -1129,10 +1589,11 @@ pub async fn pull(s: &crate::state::AppState, aid: &ArtifactId) -> Result<Pulled
 /// `Ok(false)` when another send holds it and `wait` is [`Wait::Never`]
 /// (the erase is left due again for that send's request).
 async fn erase_one(s: &crate::state::AppState, id: &ArtifactId, wait: Wait) -> Result<bool> {
-    let Some(_one) = s.site_sends.hold_for(id.as_str(), wait, Owe::Erase).await? else {
+    let Some(mut one) = s.site_sends.hold_for(id.as_str(), wait, Owe::Erase).await? else {
         return Ok(false);
     };
     s.site_sends.bounded(s.site_host.erase(id)).await?;
+    one.land(u64::MAX);
     let forget = id.as_str().to_string();
     s.store.call(move |st| st.clax_forget(&forget)).await?;
     Ok(true)
@@ -1212,7 +1673,7 @@ async fn send_due(s: &crate::state::AppState, due: &mut Due, wait: Wait) -> bool
                     if due.artifacts.contains(&aid) || deleted.contains(&aid) {
                         continue;
                     }
-                    match send_rows(s, &aid, list, false, wait).await {
+                    match send_rows(s, &aid, list, false, wait, None).await {
                         Ok(Some(_)) => sent = true,
                         // Its whole copy is due again, for the send that
                         // holds it.
@@ -1238,7 +1699,7 @@ async fn send_due(s: &crate::state::AppState, due: &mut Due, wait: Wait) -> bool
             .call(move |st| st.clax_admissions(Some(&[id])))
             .await
         {
-            Ok(list) => send_rows(s, &aid, list, true, wait).await,
+            Ok(list) => send_rows(s, &aid, list, true, wait, None).await,
             Err(e) => Err(e),
         };
         match done {
@@ -1262,7 +1723,9 @@ async fn send_due(s: &crate::state::AppState, due: &mut Due, wait: Wait) -> bool
 /// one it held and purged, with admissions left, is erased there. It waits
 /// for another send of the artifact, bounded.
 async fn resend(s: &crate::state::AppState, aid: &str, list: Vec<Admission>) -> Result<()> {
-    send_rows(s, aid, list, true, Wait::Bounded).await.map(drop)
+    send_rows(s, aid, list, true, Wait::Bounded, None)
+        .await
+        .map(drop)
 }
 
 /// [`resend`], with the artifact's own rows only when `whole`: without
@@ -1272,13 +1735,16 @@ async fn resend(s: &crate::state::AppState, aid: &str, list: Vec<Admission>) -> 
 /// [`Wait::Never`]: its whole copy is left due again for that send's
 /// request. A deleted artifact is sent nothing: its server is erased
 /// (again: an erase is idempotent) and its admissions forgotten, so
-/// nothing about it is left due.
+/// nothing about it is left due. With `after`, nothing is sent when its
+/// server took in a whole copy minted after it, or was erased, while the
+/// artifact was held, waited for or pinned ([`Held::landed`]).
 async fn send_rows(
     s: &crate::state::AppState,
     aid: &str,
     list: Vec<Admission>,
     whole: bool,
     wait: Wait,
+    after: Option<u64>,
 ) -> Result<Option<bool>> {
     let id = ArtifactId::parse(aid).map_err(|_| CoreError::NotFound)?;
     if whole {
@@ -1286,15 +1752,21 @@ async fn send_rows(
         // now all the same.
         let _ = move_app_data(s, &id).await;
     }
-    let Some(_one) = s.site_sends.hold_for(aid, wait, Owe::Copy).await? else {
+    let Some(mut one) = s.site_sends.hold_for(aid, wait, Owe::Copy).await? else {
         return Ok(None);
     };
+    if after.is_some_and(|floor| one.landed() > floor) {
+        return Ok(Some(true));
+    }
     let lookup = id.clone();
     let admitted = !list.is_empty();
     let sends = s.site_sends.clone();
     let read = s
         .store
         .call(move |st| {
+            // Minted before the rows are read, so a number past a flush's
+            // floor ([`Sends::minted`]) is a read after it began.
+            let seq = sends.mint(st)?;
             if st.clax_deleted(&lookup)? {
                 return Ok(None);
             }
@@ -1329,19 +1801,21 @@ async fn send_rows(
                 }
                 rows.push(held);
             }
-            Ok(Some((rows, ended, sessions, sends.mint(st)?)))
+            Ok(Some((rows, ended, sessions, seq)))
         })
         .await;
     let (rows, ended, sessions, seq) = match read {
         Ok(Some(r)) => r,
         Ok(None) => {
             s.site_sends.bounded(s.site_host.erase(&id)).await?;
+            one.land(u64::MAX);
             let forget = aid.to_string();
             s.store.call(move |st| st.clax_forget(&forget)).await?;
             return Ok(Some(false));
         }
         Err(CoreError::NotFound) if admitted => {
             s.site_sends.bounded(s.site_host.erase(&id)).await?;
+            one.land(u64::MAX);
             let forget = aid.to_string();
             s.store.call(move |st| st.clax_forget(&forget)).await?;
             return Ok(Some(false));
@@ -1361,6 +1835,9 @@ async fn send_rows(
         seq,
     };
     send_copy(s, &id, copy).await?;
+    if whole {
+        one.land(seq);
+    }
     sessions_handed(s, &id, handed).await?;
     if !ended.is_empty() {
         s.store

@@ -157,10 +157,12 @@
 //!
 //! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
 //! on its site host answers what the object keeps, read without a write
-//! or a server: `{tables, built, holds}`, its storage's tables, whether
-//! it built its server, and whether its storage as a whole (every value
-//! of every table, one after another, as one string of bytes) holds
-//! `needle`; `POST /_worker/clax-forget` there makes the object forget its
+//! or a server: `{tables, built, holds, copy_taken, copy_stored}`, its
+//! storage's tables, whether it built its server, whether its storage as
+//! a whole (every value of every table, one after another, as one string
+//! of bytes) holds `needle`, the last copy's number its storage keeps
+//! (`COPY_TAKEN_KEY`) and the one its built server's store recorded (each
+//! `null` when there is none); `POST /_worker/clax-forget` there makes the object forget its
 //! copy, its storage deleted, as an object made before any copy was sent
 //! holds none; and `POST /_worker/clax-alarm` there runs its alarm now.
 //!
@@ -736,11 +738,12 @@ impl Host {
             // once the object holds its own.
             *self.absent.borrow_mut() = None;
         }
-        if matches!(taken, Ok(None)) && seq != 0 && seq > self.copy_taken() {
-            // Kept beside the store's own record, to be read with no server.
-            if let Err(e) = crate::instance::kv_put(&self.state, COPY_TAKEN_KEY, &seq.to_string()) {
-                worker::console_warn!("the last copy taken was not kept: {e}");
-            }
+        // Kept beside the store's own record, to be read with no server.
+        if matches!(taken, Ok(None))
+            && let Some(keep) = copy_taken_to_keep(seq, self.copy_taken_kept())
+            && let Err(e) = crate::instance::kv_put(&self.state, COPY_TAKEN_KEY, &keep.to_string())
+        {
+            worker::console_warn!("the last copy taken was not kept: {e}");
         }
         match taken {
             Ok(None) => Ok(Response::empty()?.with_status(204)),
@@ -755,11 +758,7 @@ impl Host {
     /// server's store's own record when that is greater and the server is
     /// built. 0 before any.
     fn copy_taken(&self) -> u64 {
-        let kept = crate::instance::kv_get(&self.state, COPY_TAKEN_KEY)
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
+        let kept = self.copy_taken_kept();
         let stored = self
             .inner
             .borrow()
@@ -768,6 +767,16 @@ impl Host {
             .and_then(|i| i.app.store.clax_copy_taken().ok())
             .unwrap_or(0);
         kept.max(stored)
+    }
+
+    /// The sequence of the last copy taken as the object's storage alone
+    /// keeps it ([`COPY_TAKEN_KEY`]); 0 before any.
+    fn copy_taken_kept(&self) -> u64 {
+        crate::instance::kv_get(&self.state, COPY_TAKEN_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     /// The last copy taken, when `copy` is numbered at or below it and the
@@ -863,10 +872,20 @@ impl Host {
             }
             holds = whole.windows(n.len()).any(|w| w == n.as_bytes());
         }
+        let copy_taken = crate::instance::kv_peek(&self.state, COPY_TAKEN_KEY)?
+            .and_then(|v| v.parse::<u64>().ok());
+        let copy_stored = self
+            .inner
+            .borrow()
+            .as_ref()
+            .ok()
+            .and_then(|i| i.app.store.clax_copy_taken().ok());
         Response::from_json(&serde_json::json!({
             "tables": tables,
             "built": self.inner.borrow().is_ok(),
             "holds": holds,
+            "copy_taken": copy_taken,
+            "copy_stored": copy_stored,
         }))
     }
 
@@ -888,6 +907,15 @@ impl Host {
 /// (`clax_http::site_host::SiteHost::send`).
 fn refused_as_older(last: u64) -> Result<Response> {
     Response::from_json(&serde_json::json!({ "taken": last }))
+}
+
+/// What the object's storage keeps as the last copy taken
+/// ([`COPY_TAKEN_KEY`]) once copy `seq` was taken in, given what it kept
+/// before (`kept`): `seq` when numbered and above `kept`, else nothing to
+/// write. Compared with the storage's own value alone: by then the store
+/// has recorded `seq` itself.
+fn copy_taken_to_keep(seq: u64, kept: u64) -> Option<u64> {
+    (seq != 0 && seq > kept).then_some(seq)
 }
 
 /// What an erased object answers an internal call at `path`: an erase is
@@ -1629,7 +1657,7 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests {
-    use super::{COPY_PATH, ERASE_PATH, erased_status, handed_header, taken};
+    use super::{COPY_PATH, ERASE_PATH, copy_taken_to_keep, erased_status, handed_header, taken};
 
     /// A handed request carries none of the object's own credentials and
     /// none of the Worker's headers: the instance knows its caller by the
@@ -1656,6 +1684,18 @@ mod tests {
         ] {
             assert!(handed_header(name), "{name}");
         }
+    }
+
+    /// Every numbered copy taken above what the storage keeps is kept, the
+    /// first included: the store has already recorded it when this is
+    /// asked, so only the storage's own value is compared.
+    #[test]
+    fn every_numbered_copy_taken_above_the_storages_is_kept() {
+        assert_eq!(copy_taken_to_keep(1, 0), Some(1));
+        assert_eq!(copy_taken_to_keep(7, 3), Some(7));
+        assert_eq!(copy_taken_to_keep(7, 7), None, "kept already");
+        assert_eq!(copy_taken_to_keep(3, 7), None, "never lowered");
+        assert_eq!(copy_taken_to_keep(0, 0), None, "an unnumbered copy");
     }
 
     #[test]
