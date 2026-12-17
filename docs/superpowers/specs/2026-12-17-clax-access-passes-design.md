@@ -187,9 +187,13 @@ shortest schedule in `tests/holes.rs`: a lost renewal ask never made again
 that stayed closed after its maker was reinstated (rule 13), a takedown
 ignored for sharing rule 8's revision (rule 13), and a replica that kept an
 older answer or missed a lost one. The rules above close all of them. All
-were searched as they now stand, rule 10's sockets renewed in place and an
-app object waking from hibernation included, and none broke within the
-bounds.
+were searched as they now stand, rule 10's sockets renewed in place, an
+app object waking from hibernation, rule 2's refused pass served as a
+visitor's and rule 11's raised level included. One breach remains: rule
+10 closes a socket whose renewal is refused even when the refusal answers
+an ask made at an older generation and its holder was let back in since.
+With that refusal asked again at the current generation instead, none
+broke within the bounds.
 
 ## Decisions
 
