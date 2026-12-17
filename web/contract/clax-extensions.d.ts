@@ -549,8 +549,9 @@ declare namespace ClaxExtensions {
    * which agent works on the artifact, or any credential.
    */
   namespace Shell {
-    /** `comment`: the Comment button. `threads`: the Threads button.
-     * `versions`: the version menu's button. `publish`: Publish (or the
+    /** `comment`: the Comment button. `threads`: what shows the threads:
+     * the closed sidebar's strip, the Threads tab on a phone, else the more
+     * menu's button (its menu's Show threads). `versions`: the version menu's button. `publish`: Publish (or the
      * linked site's button). `fork`: Fork. `send`: the first Send to agent
      * in the threads sidebar. */
     type Control = "comment" | "threads" | "versions" | "publish" | "fork" | "send";

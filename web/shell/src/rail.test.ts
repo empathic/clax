@@ -24,7 +24,7 @@ const versions = (n: number, older = 0): Line[] => Array.from({ length: n }, (_,
   ids: [], here: [], pending: 2, waiting: 1,
 }));
 
-function rail(t: Timeline, more: Partial<{ side: "left" | "right"; working: boolean; height: number }> = {}) {
+function rail(t: Timeline, more: Partial<{ side: "left" | "right"; working: boolean; asking: boolean; height: number }> = {}) {
   const onOpen = vi.fn();
   const m = mount(Rail, { tl: t, side: "right" as "left" | "right", working: false, height: 400, onOpen, ...more });
   const button = m.root.querySelector<HTMLButtonElement>("button.rail")!;
@@ -119,6 +119,29 @@ describe("Rail", () => {
     const busy = rail(tl(2, 0), { working: true });
     expect(busy.svg.querySelector(".rail-dot.on")).not.toBeNull();
     busy.m.unmount();
+  });
+
+  it("shows a dot in the waiting colour on the inner edge, and says so, while a question waits", () => {
+    const quiet = rail(tl(2, 1));
+    expect(quiet.svg.querySelector(".rail-q.on")).toBeNull();
+    expect(quiet.button.getAttribute("aria-label")).toBe("Threads: 2 pending, 1 needs you. Show threads");
+    quiet.m.unmount();
+    for (const side of ["right", "left"] as const) {
+      // The tally at its widest and an agent at work: the dot keeps clear of both, inside the plot.
+      const r = rail(tl(9, 1), { side, asking: true, working: true });
+      const q = r.svg.querySelector(".rail-q.on")!;
+      expect(q).not.toBeNull();
+      expect(r.button.getAttribute("aria-label")).toBe("Threads: 9 pending, 1 needs you, a question for you. Show threads");
+      const cx = Number(q.getAttribute("cx")), rq = Number(q.getAttribute("r"));
+      expect(cx - rq).toBeGreaterThanOrEqual(0);
+      expect(cx + rq).toBeLessThanOrEqual(55);
+      const dot = Number(r.svg.querySelector(".rail-dot")!.getAttribute("cx"));
+      const marks = xsOf(r.svg.querySelector("path.rail-mark:not(.waits)")).concat(xsOf(r.svg.querySelector("path.rail-mark.waits")));
+      for (const x of [dot, ...marks]) expect(Math.abs(x - cx)).toBeGreaterThan(rq + 2);
+      // Inside the SVG, drawn or not: it adds no element as it comes and goes.
+      expect(r.svg.querySelectorAll(".rail-q")).toHaveLength(1);
+      r.m.unmount();
+    }
   });
 
   it("draws the band newest first, a step per line, with its labels, all hidden from assistive technology", () => {
@@ -276,6 +299,23 @@ describe("the sidebar island with the panel closed", () => {
     expect(button.getAttribute("aria-label")).toBe("Threads: 1 pending, 1 needs you. Show threads");
     flush(() => button.click());
     expect(ctl.togglePanel).toHaveBeenCalledTimes(1);
+    m.unmount();
+  });
+
+  it("shows the question's dot as <html data-questions> comes and goes, the strip's box unchanged", async () => {
+    const { m } = island();
+    const button = await strip(m);
+    expect(button.querySelector(".rail-q.on")).toBeNull();
+    const svg = button.querySelector("svg")!;
+    document.documentElement.toggleAttribute("data-questions", true);
+    try {
+      await vi.waitFor(() => { flush(); expect(button.querySelector(".rail-q.on")).not.toBeNull(); });
+      expect(button.getAttribute("aria-label")).toBe("Threads: 1 pending, 1 needs you, a question for you. Show threads");
+      // The same button and drawing: the dot is drawn in place.
+      expect(m.root.querySelector("button.rail")).toBe(button);
+      expect(button.querySelector("svg")).toBe(svg);
+    } finally { document.documentElement.removeAttribute("data-questions"); }
+    await vi.waitFor(() => { flush(); expect(button.querySelector(".rail-q.on")).toBeNull(); });
     m.unmount();
   });
 

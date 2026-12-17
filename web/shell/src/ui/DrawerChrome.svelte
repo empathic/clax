@@ -18,6 +18,7 @@
   import { type Snippet, tick } from "svelte";
   import { type DrawerLayout, type Grip, LAYOUTS, type Rect, type Size, keyMove, moved, reset, sizeOf } from "../view/drawer-model";
   import { drawer } from "./drawer.svelte";
+  import { findControl } from "./shell-controls";
 
   let { onClose, children }: { onClose(): void; children: Snippet } = $props();
   const p = $derived(drawer.prefs);
@@ -148,11 +149,13 @@
   }
 
   const choose = (layout: DrawerLayout) => drawer.set({ ...p, layout });
-  // Hiding takes the focused button away with the drawer: focus goes to the
-  // top bar's Threads toggle, which opens it again.
+  // Hiding takes the focused button away with the drawer: focus goes to what
+  // opens it again, as a page's `shell.highlight("threads")` finds it: the
+  // strip the drawer leaves, else the phone's Threads tab, else the top
+  // bar's more menu button (`shell-controls.ts`).
   const hide = () => {
     onClose();
-    void tick().then(() => document.querySelector<HTMLElement>(".topbar button.threads")?.focus());
+    void tick().then(() => findControl("threads")?.focus());
   };
   const barDown = (e: PointerEvent) => {
     if (p.layout === "float" && !(e.target as Element).closest("button")) drag(e, "move");

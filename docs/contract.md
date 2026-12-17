@@ -8901,7 +8901,7 @@ The controls a page names:
 | Name | Wider than 700 px | 700 px or narrower |
 |---|---|---|
 | `comment` | the top bar's Comment button | the same |
-| `threads` | the top bar's Threads button | the Threads tab |
+| `threads` | the closed sidebar's strip; where it does not show (the sidebar open, no threads, the sidebar at the bottom or floating), the more menu's button, whose menu has Show threads | the Threads tab |
 | `versions` | the version menu's button | not shown (in the more menu) |
 | `publish` | Publish, or the linked site's button on the owner's local daemon | not shown |
 | `fork` | the top bar's Fork button | not shown |

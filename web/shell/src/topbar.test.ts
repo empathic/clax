@@ -173,6 +173,81 @@ describe("Echo top bar parts", () => {
     vi.unstubAllGlobals();
   });
 
+  it("wider than a phone the more menu leads with Show threads or Hide threads and the open count, which toggles the threads and closes the menu with focus back", async () => {
+    stubWidth(901);
+    const toggle = vi.fn();
+    const items = async (open: boolean) => {
+      const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: { open, count: 3, toggle } });
+      const b = m.root.querySelector<HTMLButtonElement>("button.icon")!;
+      flush(() => b.click());
+      await new Promise(r => setTimeout(r));
+      return { m, b, items: Array.from(m.root.querySelectorAll<HTMLElement>("[role=menuitem]")) };
+    };
+    const closed = await items(false);
+    expect(closed.items.map(i => i.textContent!.replace(/\s+/g, " "))).toEqual(["Show threads 3", "Open raw", "Copy link"]);
+    expect(closed.items[0].getAttribute("aria-label")).toBe("Show threads, 3 open");
+    expect(closed.items[0].getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(closed.items[0]);
+    // Down and Up move from it as from any item.
+    flush(() => closed.items[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(document.activeElement).toBe(closed.items[1]);
+    flush(() => closed.items[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    flush(() => closed.items[0].click());
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(closed.m.root.querySelector("[role=menu]")).toBeNull();
+    expect(document.activeElement).toBe(closed.b);
+    closed.m.unmount();
+    const open = await items(true);
+    expect(open.items[0].textContent!.replace(/\s+/g, " ")).toBe("Hide threads 3");
+    expect(open.items[0].getAttribute("aria-label")).toBe("Hide threads, 3 open");
+    open.m.unmount();
+    // At phone width the Threads tab stands in: no item.
+    stubWidth(700);
+    const phone = await items(false);
+    expect(phone.items.map(i => i.textContent)).toEqual(["Versions", "Open raw", "Copy link"]);
+    phone.m.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("the more menu's button stands in for the threads, and carries a dot over its corner while a question waits with the threads hidden", async () => {
+    stubWidth(901);
+    const html = document.documentElement;
+    const threads = (open: boolean) => ({ open, count: 2, toggle: vi.fn() });
+    const quiet = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: threads(false) });
+    const qb = quiet.root.querySelector<HTMLButtonElement>("button.icon")!;
+    expect(qb.dataset.shellFallback).toBe("threads");
+    expect(quiet.root.querySelector(".more")!.classList.contains("asks")).toBe(false);
+    expect(qb.getAttribute("aria-label")).toBe("More");
+    html.toggleAttribute("data-questions", true);
+    try {
+      // It follows the attribute as it comes.
+      await vi.waitFor(() => { flush(); expect(quiet.root.querySelector(".more")!.classList.contains("asks")).toBe(true); });
+      expect(qb.getAttribute("aria-label")).toBe("More, a question for you");
+      flush(() => qb.click());
+      await new Promise(r => setTimeout(r));
+      expect(quiet.root.querySelector("[role=menuitem]")!.getAttribute("aria-label")).toBe("Show threads, 2 open, a question for you");
+      quiet.unmount();
+      // With the threads shown, no dot.
+      const shown = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: threads(true) });
+      expect(shown.root.querySelector(".more")!.classList.contains("asks")).toBe(false);
+      expect(shown.root.querySelector("button.icon")!.getAttribute("aria-label")).toBe("More");
+      shown.unmount();
+      // A menu with no Threads item (none passed, or in the Clax app, whose bar has Threads) stands in for nothing.
+      const bare = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn() });
+      expect(bare.root.querySelector("button.icon")!.hasAttribute("data-shell-fallback")).toBe(false);
+      expect(bare.root.querySelector(".more")!.classList.contains("asks")).toBe(false);
+      bare.unmount();
+      Object.defineProperty(window, "claxTransport", { configurable: true, value: Object.freeze({ embed: Object.freeze({ transport: "host", shell: "clax://app", content: "clax://{id}.c" }) }) });
+      try {
+        const app = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: threads(false), onClone: vi.fn() });
+        expect(app.root.querySelector("button.icon")!.hasAttribute("data-shell-fallback")).toBe(false);
+        flush(() => app.root.querySelector<HTMLButtonElement>("button.icon")!.click());
+        expect(Array.from(app.root.querySelectorAll("[role=menuitem]")).map(i => i.textContent)).toEqual(["Clone with git…"]);
+        app.unmount();
+      } finally { delete (window as { claxTransport?: unknown }).claxTransport; }
+    } finally { html.removeAttribute("data-questions"); vi.unstubAllGlobals(); }
+  });
+
   it("the more menu keeps a disabled, focusable open raw for a deleted artifact", async () => {
     const m = mount(MoreMenu, { rawHref: null, canCopy: false, onCopy: vi.fn() });
     flush(() => (m.root.querySelector("button.icon") as HTMLButtonElement).click());

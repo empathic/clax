@@ -21,9 +21,13 @@ export type PublishOpener = { label: string; open(): void };
  * page that details them. `text` is shown, `label` is its accessible name
  * and `title` its hover text. */
 export type UsageItem = { href: string; text: string; label: string; title: string; warn: boolean; out: boolean };
+/** The more menu's Threads item, wider than a phone (where the Threads tab
+ * stands in): whether the sidebar shows, the open threads' count, and what
+ * shows or hides it. */
+export type ThreadsItem = { open: boolean; count: number; toggle(): void };
 /** A hosted Clax's Terms of Service and Privacy Policy, which the more menu links. */
 export type LegalLinks = { terms_url: string; privacy_url: string };
-type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null; inspectHref?: string | null }>;
+type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null; inspectHref?: string | null; threads?: ThreadsItem | null }>;
 type CloneT = Component<{ id: string }>;
 type GetT = Component<{ id: string; ghost?: boolean }>;
 type ForkT = Component<{ shown: number; disabled: boolean; onFork(): void }>;
