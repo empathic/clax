@@ -875,7 +875,8 @@ pub struct SiteSync {
     /// What is due and not yet sent: what a failed send left.
     due: Mutex<Due>,
     /// Whether a pass over every artifact runs, as last read or written;
-    /// `None` before the store was read.
+    /// `None` before the store was read. Whether an erase is owed is never
+    /// kept here: a deletion that owes one may publish no event.
     passing: Mutex<Option<bool>>,
     /// How many flushes hold work taken off the due list ([`Owed`]).
     owing: std::sync::atomic::AtomicUsize,
@@ -1314,25 +1315,29 @@ impl SiteSync {
 
     /// Whether a pass over every artifact is due, or a deleted artifact's
     /// erase is owed ([`SiteSync::pass`]): the host wants its alarm soon
-    /// while either is. Reads the store once, then what the pass last
-    /// wrote.
+    /// while either is. Whether a pass runs is read from the store once,
+    /// then is what the pass last wrote; whether an erase is owed is read
+    /// from the store each time (one read of its primary key), as some
+    /// deletions that owe one publish no event (a draft deleted for good).
     pub async fn passing(&self, s: &crate::state::AppState) -> bool {
         if s.site_host.served_here() {
             return false;
         }
-        if let Some(p) = *self.lock_passing() {
-            return p;
-        }
+        let known = *self.lock_passing();
         let read = s
             .store
-            .call(|st| {
-                Ok(st.clax_sync_state()?.after.is_some() || !st.clax_erases_owed(1)?.is_empty())
+            .call(move |st| {
+                let running = match known {
+                    Some(r) => r,
+                    None => st.clax_sync_state()?.after.is_some(),
+                };
+                Ok((running, !st.clax_erases_owed(1)?.is_empty()))
             })
             .await;
         match read {
-            Ok(p) => {
-                *self.lock_passing() = Some(p);
-                p
+            Ok((running, owed)) => {
+                *self.lock_passing() = Some(running);
+                running || owed
             }
             // Unknown: the alarm comes back and reads again.
             Err(_) => true,
@@ -1353,9 +1358,8 @@ impl SiteSync {
         }
         let erasing = self.erase_owed(s, limit).await;
         let running = self.pass_batch(s, limit).await;
-        let due = erasing || running;
-        *self.lock_passing() = Some(due);
-        due
+        *self.lock_passing() = Some(running);
+        erasing || running
     }
 
     /// [`SiteSync::pass`]'s erases: whether one is still owed.

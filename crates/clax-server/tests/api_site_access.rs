@@ -4112,15 +4112,9 @@ async fn a_deleted_artifacts_owed_erase_outlives_the_instance() {
     assert_eq!(sites.erased.lock().unwrap().len(), 1, "once");
 }
 
-/// A hidden draft whose own store took a copy owes its erase when its row
-/// is deleted for good, though no event says so: the pass erases its
-/// store by its ID alone and forgets it, keys included.
-#[tokio::test]
-async fn a_draft_deleted_for_good_has_its_store_erased_by_the_pass() {
-    let (site, sites, _clax, sync) = served_elsewhere().await;
-    let _owner = site.owner().await;
-    let state = &site.ts.state;
-    let st = &site.ts.store;
+/// A hidden draft whose own store took a copy, deleted for good
+/// (`Store::delete_draft`), which no event tells of: its ID.
+fn purged_draft(st: &clax_store::Store) -> clax_core::ArtifactId {
     let ctx = clax_core::audit::AuditCtx::DAEMON;
     let p = clax_core::publish::validate(
         serde_json::from_value(json!({
@@ -4135,6 +4129,19 @@ async fn a_draft_deleted_for_good_has_its_store_erased_by_the_pass() {
     let did = clax_core::ArtifactId::parse(&d.artifact.id).unwrap();
     st.clax_object_made(&did).unwrap();
     assert!(st.delete_draft(&ctx, &did).unwrap());
+    did
+}
+
+/// A hidden draft whose own store took a copy owes its erase when its row
+/// is deleted for good, though no event says so: the pass erases its
+/// store by its ID alone and forgets it, keys included.
+#[tokio::test]
+async fn a_draft_deleted_for_good_has_its_store_erased_by_the_pass() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    let st = &site.ts.store;
+    let did = purged_draft(st);
     sync.flush(state).await;
     assert!(
         sites.erased.lock().unwrap().is_empty(),
@@ -4145,6 +4152,26 @@ async fn a_draft_deleted_for_good_has_its_store_erased_by_the_pass() {
     assert_eq!(*sites.erased.lock().unwrap(), [did.as_str()]);
     assert!(st.clax_erases_owed(10).unwrap().is_empty());
     assert!(!st.clax_sessions_handed(&did).unwrap());
+}
+
+/// An erase owed after a pass found none, by a deletion no event tells of,
+/// is erased by a later alarm's pass in the same run: whether one is owed
+/// is read from the store each time, never remembered.
+#[tokio::test]
+async fn an_erase_owed_with_no_event_after_a_pass_is_erased_without_a_restart() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    let st = &site.ts.store;
+    sync.flush(state).await;
+    while sync.pass(state, 10).await {}
+    assert!(!sync.passing(state).await, "nothing is owed");
+    let did = purged_draft(st);
+    sync.flush(state).await;
+    assert!(sync.passing(state).await, "the owed erase brings the alarm");
+    while sync.pass(state, 10).await {}
+    assert_eq!(*sites.erased.lock().unwrap(), [did.as_str()]);
+    assert!(!sync.passing(state).await);
 }
 
 /// An artifact's app data move before its first copy that never answers
