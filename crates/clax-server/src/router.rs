@@ -10,8 +10,8 @@ use crate::routes::{
     feedback, git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, passkeys,
     people, perf, permissions, questions, queue_agent, queue_consumers, queue_reporter,
     queue_requests, queues, remote_apps, remote_artifacts, remote_requests, remotes, resolve, room,
-    sample, sessions, settings, site_signin, sites, snapshot, stream, surface, tags, threads, token,
-    toolpath, viewers, watches, working,
+    sample, sessions, settings, site_signin, sites, snapshot, stream, surface, tags, threads,
+    token, toolpath, viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::routes::{bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net};
