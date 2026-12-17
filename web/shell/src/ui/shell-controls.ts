@@ -1,6 +1,11 @@
 // The shell's own controls a page may point at: each is marked in its
 // component with `data-shell-control="<name>"`, and one is found by name,
-// among the elements the viewer can see now.
+// among the elements the viewer can see now. Where none of a name shows, a
+// control that reaches it is found instead, marked `data-shell-fallback`:
+// the threads have no button in the top bar (the closed sidebar's strip and
+// the phone's Threads tab are theirs), and the more menu's button, whose
+// menu shows or hides them, stands in where neither shows (the sidebar
+// open, an artifact with no threads, the drawer at the bottom or floating).
 
 export const SHELL_CONTROLS = ["comment", "threads", "versions", "publish", "fork", "send"] as const;
 export type ShellControl = (typeof SHELL_CONTROLS)[number];
@@ -24,9 +29,12 @@ export function isShown(el: Element): boolean {
   return el.closest('[inert], [aria-hidden="true"]') === null;
 }
 
-/** The first `[data-shell-control="<c>"]` in document order that `shown` accepts, or `null`. */
+/** The first `[data-shell-control="<c>"]` in document order that `shown`
+ * accepts, else the first such `[data-shell-fallback="<c>"]`, or `null`. */
 export function findControl(c: ShellControl, doc: Document = document, shown: (el: Element) => boolean = isShown): HTMLElement | null {
-  for (const el of doc.querySelectorAll<HTMLElement>(`[data-shell-control="${c}"]`)) if (shown(el)) return el;
+  for (const attr of ["data-shell-control", "data-shell-fallback"]) {
+    for (const el of doc.querySelectorAll<HTMLElement>(`[${attr}="${c}"]`)) if (shown(el)) return el;
+  }
   return null;
 }
 

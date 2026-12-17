@@ -59,7 +59,7 @@ export const decided = {
 };
 
 /** Records whether this browser has an inbox, and marks the root
- * (`data-inbox`: the threads controls keep their question dot's place). */
+ * (`data-inbox`: the phone's Threads tab keeps its question dot's place). */
 function setInbox(has: boolean): void {
   known.inbox = has;
   if (!has) known.questions = true;

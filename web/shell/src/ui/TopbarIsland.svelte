@@ -3,13 +3,16 @@
   // this artifact's count of calls to Claude today, first; the roster and the
   // working summary, loaded after the first paint, which opens the people
   // panel (its own lazy chunk, holding the viewer's name); Reload when what
-  // the page uses changed under it; Comment, Threads, the version control
+  // the page uses changed under it; Comment, the version control
   // (`Latest ▾`, or a split button whose main part reads `Reload for latest`
   // once a newer version is out, or `v12 of 46` on an older version, and
   // goes to the latest, beside the ▾ that opens its changelog menu), Share
   // (an icon) on a hosted Clax where the viewer may share the artifact
   // (loaded after the first paint; at phone width the more menu lists it),
-  // and the more menu with open raw and copy link, Clone with git where the
+  // and the more menu, led wider than a phone by Show threads or Hide threads
+  // (the bar has no Threads button: the closed sidebar's strip, the menu's
+  // item and on a phone the Threads tab reach the threads), with open raw
+  // and copy link, Clone with git where the
   // viewer may clone the artifact (the bar has no Clone button; the Clone
   // dialog's host loads after the first paint), Usage with the week's
   // ClaxBot credits while ClaxBot is on for the viewer, and the theme switch,
@@ -138,7 +141,6 @@
   <button class="comment" data-shell-control="comment" aria-pressed={s.commenting} disabled={s.deleted || !!live || !!s.spectator || off || s.showDraft !== null}
     title={live ? "Comment on the live page with the Clax extension" : s.spectator ? "Commenting is paused while you're viewing" : off ? COMMENTS_OFF : s.showDraft !== null ? "Comments go on published versions" : undefined}
     onclick={() => ctl.toggleComment()}>Comment <span class="kc" aria-hidden="true">C</span></button>
-  <button class="threads hide-sm" data-shell-control="threads" aria-pressed={s.panel} onclick={() => ctl.togglePanel()}>Threads <span class="cnt">{ctl.openCount(s)}</span></button>
   <VersionMenu {shown} {latest} newer={s.deleted ? null : s.newer} onLatest={s.deleted ? undefined : () => ctl.reloadLatest()} live={!!live} dot={s.decided?.dot ?? false} open={s.menu === "versions"} onToggle={() => ctl.openMenu("versions")}
     input={() => ({ versions: s.data.versions, latest, shown, now: new Date(), threads: s.threads, numbers: ctl.numbers(s), me: s.me?.public_id ?? null, live: !!live })}
     hrefFor={n => ctl.here(n === latest ? null : n, s)} onChoose={n => { ctl.closeMenu(); ctl.chooseVersion(n); }} />
@@ -152,7 +154,7 @@
   <!-- The feedback menu's place while its integration starts, where the page knows it will (its button's box). -->
   <span class="slot" use:late>{#if feedbackMenu.current}<feedbackMenu.current />{:else if known.feedback && feedbackDeciding.current}<span class="fb fb-wait" aria-hidden="true"></span>{/if}</span>
   {#if MoreMenu}
-    <MoreMenu rawHref={s.deleted ? null : ctl.rawHref(s)} canCopy={!!navigator.clipboard && !s.deleted} onCopy={() => ctl.copyLink()} getHref={s.data.artifact.app && !s.deleted ? `/a/${encodeURIComponent(ctl.id)}/get` : null} onVersions={() => ctl.openMenu("versions")} pageHref={live?.page_url} onFork={forkable && !forking ? () => fork(shown) : undefined} onClone={live || s.deleted ? null : cloneOpen.current} onShare={s.deleted ? null : shareOpen.current} onPublish={live || s.deleted ? null : publishOpen.current} onPermissions={mayApprove ? permissionsOpen.current : null} onAnalytics={analyticsOpen.current} onPeople={Who ? () => ctl.openMenu("people") : null} onBot={botOpen.current} usage={usage.current} legal={legal.current} inspectHref={inspectable.current && !s.deleted ? `/inspect/${ctl.id}${shown < latest ? `?v=${shown}` : ""}` : null} />
+    <MoreMenu rawHref={s.deleted ? null : ctl.rawHref(s)} canCopy={!!navigator.clipboard && !s.deleted} onCopy={() => ctl.copyLink()} getHref={s.data.artifact.app && !s.deleted ? `/a/${encodeURIComponent(ctl.id)}/get` : null} onVersions={() => ctl.openMenu("versions")} pageHref={live?.page_url} onFork={forkable && !forking ? () => fork(shown) : undefined} onClone={live || s.deleted ? null : cloneOpen.current} onShare={s.deleted ? null : shareOpen.current} onPublish={live || s.deleted ? null : publishOpen.current} onPermissions={mayApprove ? permissionsOpen.current : null} onAnalytics={analyticsOpen.current} onPeople={Who ? () => ctl.openMenu("people") : null} onBot={botOpen.current} usage={usage.current} legal={legal.current} inspectHref={inspectable.current && !s.deleted ? `/inspect/${ctl.id}${shown < latest ? `?v=${shown}` : ""}` : null} threads={{ open: s.panel, count: ctl.openCount(s), toggle: () => ctl.togglePanel() }} />
   {:else}
     <span class="more-slot"></span>
   {/if}

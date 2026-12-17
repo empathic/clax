@@ -7,7 +7,9 @@
   // on a person; on the outer edge a tally of the pending threads, the
   // waiting ones beyond the agents' as in the band, at most the band's
   // MAX_UNITS marks with the waiting share kept, and a dot beside it while
-  // an agent works; then the band (band-model.ts), from the counts now at
+  // an agent works; on the inner edge, level with the tally, a dot in the
+  // waiting colour while an agent's question about the artifact is open
+  // (`asking`: "needs you" counts threads only, never questions); then the band (band-model.ts), from the counts now at
   // the top down through the timeline's lines newest first, a fixed step per
   // line and a longer one, with a dotted break and the earlier day's short
   // name, where the day changes; labelled with the versions and the counts.
@@ -18,7 +20,7 @@
   import { type BandRow, MAX_UNITS, band, strokes } from "../view/band-model";
   import { type Timeline, days } from "../view/timeline-model";
 
-  type Props = { tl: Timeline; side: "left" | "right"; working: boolean; height: number; onOpen(): void };
+  type Props = { tl: Timeline; side: "left" | "right"; working: boolean; asking?: boolean; height: number; onOpen(): void };
   let p: Props = $props();
 
   /** The plot's width (the strip's 56 px less its 1 px border toward the
@@ -29,7 +31,7 @@
   const pending = $derived(p.tl.pending.length);
   const waiting = $derived(p.tl.waiting.length);
   const needs = (n: number) => (n === 1 ? "needs you" : "need you");
-  const label = $derived(`Threads: ${pending} pending${waiting ? `, ${waiting} ${needs(waiting)}` : ""}. Show threads`);
+  const label = $derived(`Threads: ${pending} pending${waiting ? `, ${waiting} ${needs(waiting)}` : ""}${p.asking ? ", a question for you" : ""}. Show threads`);
   const right = $derived(p.side === "right");
   // The edge: the spine's 1 px stroke centred half a pixel in, so all of it is inside the plot.
   const x0 = $derived(right ? W - 0.5 : 0.5);
@@ -78,6 +80,7 @@
     <svg width={W} height={p.height}>
       <path class="rail-mark" d={tally.agents} /><path class="rail-mark waits" d={tally.waits} />
       <circle class={["rail-dot", p.working && "on"]} cx={x0 - dir * (marks * UNIT + 6)} cy="8" r="2" />
+      <circle class={["rail-q", p.asking && "on"]} cx={right ? 7 : W - 7} cy="8" r="3.5" />
       <path class="rail-band-a" d={drawn.agent} /><path class="rail-band-w" d={drawn.waiting} /><path class="rail-spine" d={lines.spine} /><path class="rail-tick" d={lines.ticks} /><path class="rail-gap" d={gaps} />
     </svg>
     <span class={["rail-labels", drawn.anchor]}>
@@ -104,6 +107,7 @@
     .rail-spine, .rail-tick, .rail-gap { fill: none; stroke-width: 1; }
     .rail-spine, .rail-gap { stroke: var(--border-strong); } .rail-tick { stroke: var(--fg); } .rail-gap { stroke-dasharray: 1 3; }
     .rail-dot { fill: var(--fg); } .rail-dot:not(.on) { display: none; }
+    .rail-q { fill: var(--you); } .rail-q:not(.on) { display: none; }
     @media (prefers-reduced-motion: no-preference) { .rail-dot { animation: rail-pulse 1.6s ease-in-out infinite; } }
     @keyframes rail-pulse { 50% { opacity: .2; } }
     .rail-l { position: absolute; transform: translate(-100%, -50%); font: 10px/1 var(--font); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
