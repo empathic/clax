@@ -288,8 +288,11 @@ async fn send_code(
         // The move runs here, at the instance, which holds the rows: the
         // clax's own server never runs one (its app data host refuses an
         // import, `app_data_host::NoImport`).
-        s.app_data
-            .call(aid, clax_store::app_data::AppDataOp::FoldMark)
+        s.site_sends
+            .bounded(
+                s.app_data
+                    .call(aid, clax_store::app_data::AppDataOp::FoldMark),
+            )
             .await?;
     }
     let _one = s.site_sends.hold(aid.as_str()).await?;
@@ -416,13 +419,18 @@ async fn move_app_data(s: &crate::state::AppState, aid: &ArtifactId) -> bool {
         .await;
     match due {
         Ok(true) => {
+            // Bounded as a send is ([`SEND_TIMEOUT`]): one that ends late
+            // has moved it, and a later copy finds it moved.
             if let Err(e) = s
-                .app_data
-                .call(aid, clax_store::app_data::AppDataOp::FoldMark)
+                .site_sends
+                .bounded(
+                    s.app_data
+                        .call(aid, clax_store::app_data::AppDataOp::FoldMark),
+                )
                 .await
             {
                 tracing::warn!(artifact = aid.as_str(), error = %e, "an artifact's app data did not move before its copy");
-                s.site_sends.again(aid.as_str());
+                s.site_sends.unmoved(aid.as_str());
                 return false;
             }
             true
@@ -430,7 +438,7 @@ async fn move_app_data(s: &crate::state::AppState, aid: &ArtifactId) -> bool {
         Ok(false) => true,
         Err(e) => {
             tracing::warn!(artifact = aid.as_str(), error = %e, "whether an artifact's app data moved was not read");
-            s.site_sends.again(aid.as_str());
+            s.site_sends.unmoved(aid.as_str());
             false
         }
     }
@@ -474,6 +482,9 @@ pub struct Sends {
     /// The artifacts' copies (`artifacts`) and erases (`deleted`) due
     /// again.
     again: Mutex<Due>,
+    /// The artifacts whose app data did not move before their copy left
+    /// ([`Sends::unmoved`]): due again after the flush that found them.
+    unmoved: Mutex<BTreeSet<String>>,
     timer: Arc<dyn clax_realtime::questions::Sleeper>,
     /// This start's copy epoch (0 before the first copy) and the last
     /// number minted in it ([`Sends::mint`]).
@@ -526,6 +537,7 @@ impl Sends {
         Sends {
             held: Mutex::default(),
             again: Mutex::default(),
+            unmoved: Mutex::default(),
             timer,
             seq: Mutex::default(),
         }
@@ -587,6 +599,28 @@ impl Sends {
 
     fn lock_again(&self) -> std::sync::MutexGuard<'_, Due> {
         self.again.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Makes artifact `aid`'s copy due again for the flush after the one
+    /// that runs (its app data did not move): the move is not tried twice
+    /// in one flush ([`SiteSync::flush`] takes these when it ends).
+    pub fn unmoved(&self, aid: &str) {
+        self.unmoved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(aid.to_string());
+    }
+
+    fn take_unmoved(&self) -> BTreeSet<String> {
+        std::mem::take(&mut *self.unmoved.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn any_unmoved(&self) -> bool {
+        !self
+            .unmoved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// Makes artifact `aid`'s copy due again ([`SiteSync::flush`] sends it).
@@ -772,6 +806,7 @@ impl SiteSync {
         self.owing.load(std::sync::atomic::Ordering::SeqCst) > 0
             || !self.lock_due().is_empty()
             || !self.sends.lock_again().is_empty()
+            || self.sends.any_unmoved()
             || !self.rx.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
@@ -884,6 +919,9 @@ impl SiteSync {
                 break;
             }
         }
+        // An artifact whose app data did not move is due for the next
+        // flush, not tried again in this one.
+        left.due.artifacts.extend(self.sends.take_unmoved());
     }
 
     /// Whether a pass over every artifact is due, or a deleted artifact's

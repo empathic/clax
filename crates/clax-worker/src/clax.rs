@@ -253,8 +253,9 @@ pub(crate) type Pulling =
 /// objects before answering is one send of the caller's own artifact: a
 /// pull, a room admission or a handed request's copy waits at most
 /// `clax_http::site_host::HOLD_TIMEOUT` (20 s) for another send of it,
-/// then at most `clax_http::site_host::SEND_TIMEOUT` (10 s) for its own:
-/// 30 s, and this leaves as much again for the call's own work.
+/// then `SEND_TIMEOUT` again for its own: 40 s, and this leaves 20 s for
+/// the call's own work.
+/// `clax_http::site_host::SEND_TIMEOUT` (10 s) for its app data's move,
 pub(crate) const INSTANCE_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `call` to the instance, failed when it has not ended within

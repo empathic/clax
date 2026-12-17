@@ -2529,6 +2529,43 @@ struct ObjectSites {
     late: std::sync::Mutex<Option<clax_http::site_host::SiteCopy>>,
     /// How many erases from now fail, undone.
     erase_failing: std::sync::atomic::AtomicUsize,
+    /// Whether the instance's app data moves (`AppDataOp::FoldMark`) never
+    /// answer ([`StallFold`]).
+    fold_stall: std::sync::atomic::AtomicBool,
+}
+
+/// The instance's app data host in these tests: its own, but for an app
+/// data move that never answers while [`ObjectSites::fold_stall`] is set.
+struct StallFold {
+    inner: Arc<dyn clax_http::app_data_host::AppDataHost>,
+    sites: Arc<ObjectSites>,
+}
+
+#[async_trait::async_trait]
+impl clax_http::app_data_host::AppDataHost for StallFold {
+    async fn call(
+        &self,
+        aid: &clax_core::ArtifactId,
+        op: clax_store::app_data::AppDataOp,
+    ) -> clax_core::Result<clax_store::app_data::AppDataReply> {
+        if matches!(op, clax_store::app_data::AppDataOp::FoldMark)
+            && self
+                .sites
+                .fold_stall
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
+        self.inner.call(aid, op).await
+    }
+
+    async fn erase(&self, aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
+        self.inner.erase(aid).await
+    }
+
+    async fn catch_up_audit(&self, aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
+        self.inner.catch_up_audit(aid).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -2700,6 +2737,10 @@ async fn served_elsewhere_timed(
     let clock = Arc::new(ManualClock::at("2026-10-22T10:00:00Z"));
     let host = sites.clone();
     let ts = TestServer::spawn_hosted_with(clock.clone(), Some(SECRET), move |s| {
+        s.app_data = Arc::new(StallFold {
+            inner: s.app_data.clone(),
+            sites: host.clone(),
+        });
         s.site_host = host;
         if let Some(t) = timer {
             s.site_sends = Arc::new(clax_http::site_host::Sends::on(t));
@@ -3096,6 +3137,12 @@ async fn a_send_or_a_wait_that_never_ends_fails_in_time_and_stays_due() {
     let _owner = site.owner().await;
     let aid = site.artifact("Plan").await;
     let state = &site.ts.state;
+    // Its first copy (and its app data's move), before any send stalls.
+    sync.flush(state).await;
+    let before = copies_of(&sites, &aid);
+    state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
     sites.stall.store(true, Ordering::SeqCst);
     let (_, fired) = tokio::join!(
         clax_testkit::within("the flush", sync.flush(state)),
@@ -3117,11 +3164,11 @@ async fn a_send_or_a_wait_that_never_ends_fails_in_time_and_stays_due() {
         }
     );
     assert_eq!(fired, 1);
-    assert_eq!(copies_of(&sites, &aid), 0);
+    assert_eq!(copies_of(&sites, &aid), before);
     assert!(sync.behind(), "still due");
     drop(held);
     sync.flush(state).await;
-    assert_eq!(copies_of(&sites, &aid), 1);
+    assert_eq!(copies_of(&sites, &aid), before + 1);
     assert!(!sync.behind());
 }
 
@@ -3609,6 +3656,39 @@ async fn a_deleted_artifacts_owed_erase_outlives_the_instance() {
     assert!(!fresh.passing(state).await, "nothing is owed after");
     while fresh.pass(state, 10).await {}
     assert_eq!(sites.erased.lock().unwrap().len(), 1, "once");
+}
+
+/// An artifact's app data move before its first copy that never answers
+/// fails after [`SEND_TIMEOUT`]: the copy goes all the same, the artifact
+/// stays due for the move, and the next flush moves it.
+///
+/// [`SEND_TIMEOUT`]: clax_http::site_host::SEND_TIMEOUT
+#[tokio::test]
+async fn an_app_data_move_that_never_answers_fails_in_time() {
+    use clax_http::site_host::SEND_TIMEOUT;
+    use std::sync::atomic::Ordering;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, _clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    assert!(!state.store.app_data_state(&id).unwrap().moved, "not yet");
+    sites.fold_stall.store(true, Ordering::SeqCst);
+    let (_, fired) = tokio::join!(
+        clax_testkit::within("the flush", sync.flush(state)),
+        async {
+            timer.wait_for(SEND_TIMEOUT, 1).await;
+            timer.fire(SEND_TIMEOUT)
+        }
+    );
+    assert_eq!(fired, 1);
+    assert_eq!(copies_of(&sites, &aid), 1, "the copy went all the same");
+    assert!(sync.behind(), "the move stays due");
+    sites.fold_stall.store(false, Ordering::SeqCst);
+    sync.flush(state).await;
+    assert!(state.store.app_data_state(&id).unwrap().moved);
+    assert!(!sync.behind());
 }
 
 /// A deleted artifact is gone for sending: once its deletion erased its own
