@@ -33,13 +33,16 @@ async function firstBackground(page: Page, path: string): Promise<string> {
   return page.evaluate(() => (window as unknown as { firstBg: string }).firstBg);
 }
 
-test("both entries name the Echo mark as their icon, and it is served", async ({ page }) => {
-  const { artifact } = await publishWith(d.base, d.token, "Icon", PAGE, {});
+// On a daemon of its own: the shell dots the icon while the inbox holds
+// anything unread (shell/src/q/badge.ts), and the worker's daemon carries
+// the questions and threads other specs leave unread.
+test("both entries name the Echo mark as their icon, and it is served", async ({ freshDaemon: own, page }) => {
+  const { artifact } = await publishWith(own.base, own.token, "Icon", PAGE, {});
   for (const path of ["/", `/a/${artifact.id}`]) {
-    await page.goto(`${d.base}${path}`);
+    await page.goto(`${own.base}${path}`);
     await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/_clax/mark.svg");
   }
-  const res = await page.request.get(`${d.base}/_clax/mark.svg`);
+  const res = await page.request.get(`${own.base}/_clax/mark.svg`);
   expect(res.status()).toBe(200);
   expect(res.headers()["content-type"]).toContain("image/svg+xml");
 });
@@ -114,14 +117,14 @@ test("C and ? are the shell's only letter keys: T, J, K, S, R and Enter do nothi
   const card = page.locator(`[data-thread="${t.id}"]`);
   await card.locator(".card-head").click();
   await expect(card).toHaveClass(/selected/);
-  const threads = page.getByRole("button", { name: /^Threads/ });
-  const panel = await threads.getAttribute("aria-pressed");
+  const sidebar = page.locator("aside.sidebar");
+  const panel = await sidebar.isVisible();
   await page.locator(".topbar h1").click();
   const writes = threadWrites(page, artifact.id);
   for (const k of ["t", "j", "k", "s", "r", "Shift+S", "Enter"]) await page.keyboard.press(k);
   await settle(page);
   expect(writes()).toEqual([]);
-  await expect(threads).toHaveAttribute("aria-pressed", panel!);
+  await expect(sidebar).toBeVisible({ visible: panel });
   await expect(card).toHaveClass(/selected/);
   await expect(card.getByRole("textbox", { name: "Reply" })).not.toBeFocused();
   const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; sent_to_agent: boolean }[] };
@@ -189,8 +192,8 @@ test("a consent prompt raised while the viewer types takes the keys: C, ? and th
   await card.locator(".card-head").click();
   await expect(card).toHaveClass(/selected/);
   const comment = page.getByRole("button", { name: "Comment", exact: true });
-  const threads = page.getByRole("button", { name: /^Threads/ });
-  const panel = await threads.getAttribute("aria-pressed");
+  const sidebar = page.locator("aside.sidebar");
+  const panel = await sidebar.isVisible();
   // The page listens for keys.
   await expect(frame.locator("body")).toHaveAttribute("data-ready", "yes");
   await frame.locator("p").click();
@@ -205,7 +208,7 @@ test("a consent prompt raised while the viewer types takes the keys: C, ? and th
   await expect(dialog).toHaveCount(1);
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toHaveCount(0);
   await expect(comment).toHaveAttribute("aria-pressed", "false");
-  await expect(threads).toHaveAttribute("aria-pressed", panel!);
+  await expect(sidebar).toBeVisible({ visible: panel });
   const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; sent_to_agent: boolean }[] };
   expect(list.find(x => x.id === t.id)).toMatchObject({ status: "open", sent_to_agent: false });
   await dialog.getByRole("button", { name: "Don't allow" }).click();
@@ -226,8 +229,8 @@ for (const closer of ["Space", "Enter", "Escape"]) {
     await card.locator(".card-head").click();
     await expect(card).toHaveClass(/selected/);
     const comment = page.getByRole("button", { name: "Comment", exact: true });
-    const threads = page.getByRole("button", { name: /^Threads/ });
-    const panel = await threads.getAttribute("aria-pressed");
+    const sidebar = page.locator("aside.sidebar");
+    const panel = await sidebar.isVisible();
     // The page listens for keys.
     await expect(frame.locator("body")).toHaveAttribute("data-ready", "yes");
     await frame.locator("p").click();
@@ -242,7 +245,7 @@ for (const closer of ["Space", "Enter", "Escape"]) {
     expect(writes()).toEqual([]);
     await expect(dialog).toHaveCount(0);
     await expect(comment).toHaveAttribute("aria-pressed", "false");
-    await expect(threads).toHaveAttribute("aria-pressed", panel!);
+    await expect(sidebar).toBeVisible({ visible: panel });
     await expect(card).toHaveClass(/selected/);
     await expect(page.locator(`[data-thread="${other.id}"]`)).not.toHaveClass(/selected/);
     const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; sent_to_agent: boolean }[] };
@@ -265,8 +268,8 @@ async function promptRaised(page: Page, title: string) {
   await card.locator(".card-head").click();
   await expect(card).toHaveClass(/selected/);
   const comment = page.getByRole("button", { name: "Comment", exact: true });
-  const threads = page.getByRole("button", { name: /^Threads/ });
-  const panel = await threads.getAttribute("aria-pressed");
+  const sidebar = page.locator("aside.sidebar");
+  const panel = await sidebar.isVisible();
   // The page listens for keys.
   await expect(frame.locator("body")).toHaveAttribute("data-ready", "yes");
   await frame.locator("p").click();
@@ -287,7 +290,7 @@ async function promptRaised(page: Page, title: string) {
     expect(writes()).toEqual([]);
     await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toHaveCount(0);
     await expect(comment).toHaveAttribute("aria-pressed", "false");
-    await expect(threads).toHaveAttribute("aria-pressed", panel!);
+    await expect(sidebar).toBeVisible({ visible: panel });
     await expect(card).toHaveClass(/selected/);
     const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; sent_to_agent: boolean }[] };
     expect(list.find(x => x.id === t.id)).toMatchObject({ status: "open", sent_to_agent: false });

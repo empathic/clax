@@ -121,7 +121,8 @@ crate.from_specs(
 include("//bazel/wasm:crates.MODULE.bazel")
 
 # What the Worker's bundle runs after rustc: wasm-bindgen, wasm-opt, esbuild
-# and worker-build's shim (bazel/wasm/worker.bzl).
+# and worker-build's shim (bazel/wasm/worker.bzl); and the clang and llvm-ar
+# its build scripts compile C for wasm32 with (bazel/wasm/c_tools.bzl).
 include("//bazel/wasm:tools.MODULE.bazel")
 
 # The Android NDK, fetched by checksum (no ANDROID_NDK_HOME): its C
@@ -179,8 +180,8 @@ crate.annotation(
     repositories = ["crates"],
 )
 
-# The C that ring and SQLite (sqlite-wasm-rs) compile for wasm32, with the
-# NDK's clang and llvm-ar (bazel/wasm/c_tools.bzl).
+# The C that ring and SQLite (sqlite-wasm-rs) compile for wasm32, with
+# wasi-sdk's clang and llvm-ar (bazel/wasm/c_tools.bzl).
 crate.annotation(
     build_script_env = {
         "AR_wasm32_unknown_unknown": "$(WASM32_AR)",

@@ -20,8 +20,17 @@
   // addressed to the viewer (`QueueRequestCard`), shown only while there
   // are some: an approval lists the queues again, so the new one shows. A
   // daemon without the route shows no section.
+  // Each view is a
+  // pane made when its address is shown and laid out with no height until
+  // it shows its first data (the list: the queues, each one's counts and the requests; a
+  // queue's or a report's view: its own data, and the queues, which name
+  // it), or for at most `VIEW_WAIT_MS` once the queues are in; the view
+  // shown stays until then.
+  // The page is ready (`onready`) once its first pane is.
   import { onMount } from "svelte";
+  import { after } from "../clock";
   import type { EventStream } from "../stream";
+  import { VIEW_WAIT_MS } from "../view/view-wait";
   import * as api from "./api";
   import { type Counts, countReports, countsText, queueHref, queuesRoute, refusal } from "./model";
   import QueueAdmin from "./QueueAdmin.svelte";
@@ -30,10 +39,12 @@
   import ReportView from "./ReportView.svelte";
   import type { QueueRequest } from "../api";
 
-  /** `onready`: called once the page shows its first data (the queues, or why they did not load). */
+  /** `onready`: called once the page shows its first data, and again each time it shows another view in place. */
   const p: { stream?: EventStream; onready?: () => void } = $props();
   // The pending requests for a queue as listed, each kept, decided, until the list is fetched again.
   let requests = $state<QueueRequest[]>([]);
+  // Whether the requests' first answer is in: the list shows with its Requests section, or with none.
+  let requestsRead = $state(false);
   let queues = $state<api.ListedQueue[] | null>(null);
   // Whether New queue shows: until the daemon says otherwise, it does (the daemon refuses a queue it does not allow).
   let mayMake = $state(true);
@@ -46,8 +57,38 @@
   let managing = $state<Record<string, boolean>>({});
   let path = $state(location.pathname);
   const route = $derived(queuesRoute(path));
-  // The queue a sub-view is of: `null` while the list loads, `undefined` when the viewer has none of that ID.
-  const current = $derived(route.view === "list" ? null : queues ? queues.find(q => q.id === route.qid) : null);
+  // The queue a view is of: `null` while the list loads, `undefined` when the viewer has none of that ID.
+  const queueOf = (qid: string) => (queues ? queues.find(q => q.id === qid) : null);
+  const current = $derived(route.view === "list" ? null : queueOf(route.qid));
+  // The views' panes, by address: the one shown and the one the address
+  // asks for while it gets its first data; `own` is whether a view's own
+  // data is in (the list's is the page's).
+  type Pane = { key: string; ready: boolean; own: boolean };
+  let panes = $state<Pane[]>([]);
+  $effect(() => {
+    const key = path;
+    if (panes.at(-1)?.key === key) return;
+    // Back to the view still shown: the one on its way is dropped.
+    const shown = panes.find(x => x.key === key && x.ready);
+    panes = shown ? [shown] : [...panes.filter(x => x.ready), { key, ready: false, own: queuesRoute(key).view === "list" }];
+  });
+  // The pane asked for shows once its data and the queues (and on the list
+  // each one's counts and the requests) are in; or, once the queues are, `VIEW_WAIT_MS` after
+  // it was asked for (`view/view-wait.ts`), saying what it still reads.
+  const counted = $derived(!!queues && queues.every(q => q.id in counts));
+  const waiting = $derived(panes.at(-1)?.ready === false ? panes.at(-1)!.key : null);
+  let waited = $state<string | null>(null);
+  $effect(() => { const key = waiting; if (key) return after(VIEW_WAIT_MS, () => { waited = key; }); });
+  $effect(() => {
+    const want = panes.at(-1);
+    if (!want || want.ready || want.key !== path || (!queues && !loadError)) return;
+    const late = waited === want.key;
+    if (!want.own && !late) return;
+    if (queuesRoute(want.key).view === "list" && queues && !(counted && requestsRead) && !late) return;
+    panes = [{ ...want, ready: true }];
+    p.onready?.();
+  });
+  const viewReady = (key: string) => { panes = panes.map(x => (x.key === key ? { ...x, own: true } : x)); };
 
   /** Follows a plain click on a link to another of the page's views in place. */
   function nav(e: MouseEvent) {
@@ -79,6 +120,7 @@
   /** Fetches the pending queue requests; a refusal (an older daemon has no such route) leaves none. */
   async function loadRequests() {
     try { requests = (await api.listPendingQueueRequests()).requests; } catch { requests = []; }
+    requestsRead = true;
   }
   /** A request decided on its card: an approval made a queue, so the list is fetched again. */
   const decided = (r: QueueRequest) => { if (r.status === "approved") void load(); };
@@ -120,7 +162,8 @@
   });
 
   onMount(() => {
-    void Promise.all([load(), loadRequests()]).then(() => p.onready?.());
+    void load();
+    void loadRequests();
     const back = () => moved();
     addEventListener("popstate", back);
     const off = p.stream?.watch(["gallery"], e => { if (e.type === "ready" || e.type === "resync") { void load(); void loadRequests(); } });
@@ -128,10 +171,13 @@
   });
 </script>
 
-{#if route.view === "queue"}
-  {#key route.qid}<QueueView qid={route.qid} queue={current} {nav} stream={p.stream} />{/key}
-{:else if route.view === "report"}
-  {#key `${route.qid}/${route.tid}`}<ReportView qid={route.qid} tid={route.tid} queue={current} {nav} stream={p.stream} />{/key}
+{#each panes as pane (pane.key)}
+{@const at = queuesRoute(pane.key)}
+<div class={pane.ready ? "qpane" : "qpane held"}>
+{#if at.view === "queue"}
+  <QueueView qid={at.qid} queue={queueOf(at.qid)} {nav} stream={p.stream} onready={() => viewReady(pane.key)} />
+{:else if at.view === "report"}
+  <ReportView qid={at.qid} tid={at.tid} queue={queueOf(at.qid)} {nav} stream={p.stream} onready={() => viewReady(pane.key)} />
 {:else}
 <section class="queues" aria-labelledby="queues-h">
   <header class="qh">
@@ -192,8 +238,12 @@
   {/if}
 </section>
 {/if}
+</div>
+{/each}
 
 <style>
+  /* A view laid out with no height until it shows its first data. */
+  .held { height: 0; overflow: hidden; visibility: hidden; }
   .queues { max-width: 880px; margin: 0 auto; min-width: 0; }
   .qh { display: flex; align-items: center; gap: 8px 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
   .qh h2 { margin: 0; font-size: 22px; line-height: 1.2; }

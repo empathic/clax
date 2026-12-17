@@ -38,7 +38,7 @@ check-wasm *ARGS:
 check-wasm-native *ARGS:
     CLAX_BUILD=native ./scripts/run.sh check-wasm "$@"
 
-# Run crates/clax-worker's checks: its and its VFS's format check, tests and clippy, deploy.mjs's generated config, and the wasm Worker under `wrangler dev --local` (test-wasm.mjs, test-sandbox.mjs, test-bot.mjs, test-feedback.mjs) and in browsers (e2e.mjs, e2e-hosted.mjs)
+# Run crates/clax-worker's checks: its and its VFS's format check, tests and clippy, deploy.mjs's generated config, and the wasm Worker under `wrangler dev --local` (test-wasm.mjs, test-sandbox.mjs, test-bot.mjs, test-feedback.mjs, test-per-clax.mjs) and in browsers (e2e.mjs, e2e-hosted.mjs)
 worker-test:
     ./scripts/run.sh worker-test
 
@@ -302,9 +302,13 @@ hosted-demo *ARGS:
 remote-e2e *ARGS:
     node demo/remote-e2e.ts "$@"
 
-# Run clax.dev on this machine (demo/clax-dev-local.ts): the Worker under `wrangler dev --local` on the first free port of 8788-8797 with a production deploy's settings (GitHub sign-in against real GitHub, the bundled Terms and Privacy Policy) and nothing seeded, an owner of its own (a sign-in link printed each run) so that your GitHub sign-in is a new person's sign-up with the Terms and the quickstart, its data kept in target/clax-dev-local/; the first run on a machine registers a GitHub App in two clicks in the browser, kept in ~/.config/clax/local/github.env for every worktree rebuilding and restarting the Worker when web/ or crates/ change (args: --fresh to start over, --owner to make your GitHub account the owner, --setup to leave setup open, --port, --no-build to build nothing and watch nothing, --no-reel to skip building the landing page's reel)
+# Run clax.dev on this machine (demo/clax-dev-local.ts): the Worker under `wrangler dev --local` on the first free port of 8788-8797 with a production deploy's settings (GitHub sign-in against real GitHub, the bundled Terms and Privacy Policy) and nothing seeded, an owner of its own (a sign-in link printed each run, and a link that signs a browser in as a new person, without GitHub, each time it is opened) so that your GitHub sign-in is a new person's sign-up with the Terms and the quickstart, its data kept in target/clax-dev-local/; the first run on a machine registers a GitHub App in two clicks in the browser, kept in ~/.config/clax/local/github.env for every worktree rebuilding and restarting the Worker when web/ or crates/ change (args: --fresh to start over, --owner to make your GitHub account the owner, --setup to leave setup open, --port, --no-build to build nothing and watch nothing, --no-reel to skip building the landing page's reel)
 clax-dev-local *ARGS:
     node demo/clax-dev-local.ts "$@"
+
+# Run both sides of onboarding in one terminal: clax.dev's stand-in (no reel, its output in target/onboarding/stand-in.log) and this checkout's dev Clax (`just watch`), both stopped on exit (each run starts both over, deleting the stand-in's data and this checkout's dev home; --keep keeps them; --port for the stand-in's)
+onboarding *ARGS:
+    ./scripts/onboarding.sh "$@"
 
 # Deploy hosted Clax to the Cloudflare account `npx wrangler login` signed in to (crates/clax-worker/deploy.mjs): bucket, queue, Artifacts namespace, secrets, the public host as a custom domain and the site domain as the route *.<site domain>/*, build, deploy, wait for /healthz and check a site host (args: --zone, --public, --site-domain, --store artifacts|memory, --dry-run, --config-only, --out, --diag, --no-build, --rotate-secrets)
 hosted-deploy *ARGS:

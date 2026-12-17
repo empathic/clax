@@ -4,12 +4,16 @@
 // to its results (under Bazel, with the test's outputs, which CI keeps for a
 // failed run): the crashed pages and the last lines of their consoles, how
 // each process ended as the browser reports it (its termination status, and
-// for a crash the signal: a failed CHECK or an out-of-memory abort is 4,
-// SIGILL, on Linux x86-64 and 5, SIGTRAP, on macOS arm64; 11 is a segfault,
-// 7 on Linux a bus error; a process the kernel's
-// out-of-memory killer ends reads "killed"), and, for a browser launched
-// `withChromiumLog`, the end of Chromium's own log, which names a renderer's
-// V8 out-of-memory death ("V8 javascript OOM").
+// for a crash its error code: the signal on macOS, 128 plus the signal on
+// Linux. A failed CHECK or an out-of-memory abort is SIGTRAP: 5 on macOS
+// arm64, 133 on Linux x86-64; a segfault is 11, or 139; a process the
+// kernel's out-of-memory killer ends reads "killed"), and, for a browser
+// launched `withChromiumLog`, the end of Chromium's own log. Its renderers
+// write there too, but the pinned build (Chrome for Testing, an official
+// build) logs nothing when a CHECK fails or memory is exhausted
+// (chrome://checkcrash and chrome://memory-exhaust leave only their own
+// "Intentionally" line), so a SIGTRAP with a silent log is either; the log
+// does name a renderer's V8 out-of-memory death ("V8 javascript OOM").
 import type { Browser, BrowserContext, LaunchOptions, Page, TestInfo } from "@playwright/test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

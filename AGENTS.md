@@ -12,6 +12,13 @@ repository.
   Code, the `pr-walkthrough` skill). It is expected, not required: when you
   cannot make one, say why in the description. Dependency bumps and
   release pull requests are exempt.
+- Link to a pull request on Changeling, never on github.com: whenever you
+  give a person a pull request's address, or open one in their browser,
+  use `https://changeling.io/gh/empathic/clax/pull/<number>`. The same
+  holds for a compare
+  (`https://changeling.io/gh/empathic/clax/compare/<base>...<head>`). `gh`
+  and the GitHub API still take GitHub's own addresses; only what a person
+  opens changes.
 
 ## Quality annotations: qualifier
 

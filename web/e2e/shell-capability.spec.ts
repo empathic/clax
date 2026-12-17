@@ -2,6 +2,7 @@ import { type Frame, type Locator, type Page } from "@playwright/test";
 import { test, expect, type Daemon, CONTRACT, approve, contentFrame, openArtifact, postThread, publishWith, reach, registerSession } from "./fixtures";
 import { hostedDaemon, memberOf, ownerOf, rightsOn } from "./hosted-helpers";
 import { advance, pauseTime, quietEval } from "./time";
+import { hideThreads, moreButton, showThreads, threadsStrip } from "./threads-helpers";
 
 // The shell capability against the real shell in Chromium: the ring is
 // judged on the control's own box, on desktop and on a phone.
@@ -99,7 +100,8 @@ test(`a_ring_goes_after_six_seconds`, async ({ page }) => {
   // test moves past them, however long a loaded machine takes to check it.
   await pauseTime(page);
   expect(await press(page, f, "hl-threads")).toBe("true");
-  await expectRingAround(page, page.locator("button.threads"));
+  // No thread, so no strip: the more menu's button, whose menu shows the threads.
+  await expectRingAround(page, moreButton(page));
   await quietEval(page, `globalThis.claxTestClock.advance(globalThis.claxTestClock.dueIn("coach-mark") - 1)`);
   await expect(ring(page)).toHaveCount(1);
   await advance(page, 1);
@@ -129,7 +131,8 @@ test(`every_desktop_control_the_owner_sees_is_ringable`, async ({ page }) => {
   for (const name of ["comment", "threads", "versions", "fork", "publish"]) {
     expect(await press(page, f, `can-${name}`), name).toBe("true");
     expect(await press(page, f, `hl-${name}`), name).toBe("true");
-    const shown = page.locator(`[data-shell-control="${name}"]:visible`).first();
+    // The threads, with no strip (no thread), are reached by the more menu's button.
+    const shown = name === "threads" ? moreButton(page) : page.locator(`[data-shell-control="${name}"]:visible`).first();
     await expectRingAround(page, shown);
     await advance(page, 6_000);
     await expect(ring(page)).toHaveCount(0);
@@ -145,6 +148,26 @@ test(`on_a_phone_the_menu_controls_read_false_and_threads_is_the_tab`, async ({ 
   }
   expect(await press(page, f, "hl-threads")).toBe("true");
   await expectRingAround(page, page.locator('.phone-tabs [data-shell-control="threads"]'));
+});
+
+test(`threads_rings_the_strip_where_it_shows_else_the_more_button`, async ({ page }) => {
+  const { aid } = await tour(page);
+  await postThread(d.base, aid, "A note on the tour");
+  await page.reload();
+  const frame = await contentFrame(page, aid, 1);
+  await expect(frame.locator("#load")).not.toHaveText("-");
+  // The sidebar open: no strip, so the more menu's button, whose menu hides them.
+  await expect(page.locator("aside.sidebar .thread-card")).toHaveCount(1);
+  expect(await press(page, frame, "can-threads")).toBe("true");
+  expect(await press(page, frame, "hl-threads")).toBe("true");
+  await expectRingAround(page, moreButton(page));
+  await advance(page, 6_000);
+  await expect(ring(page)).toHaveCount(0);
+  // Closed, docked right: the strip it leaves.
+  await hideThreads(page);
+  await expect(threadsStrip(page)).toBeVisible();
+  expect(await press(page, frame, "hl-threads")).toBe("true");
+  await expectRingAround(page, threadsStrip(page));
 });
 
 test(`narrowing_to_a_phone_removes_a_ring_on_fork`, async ({ page }) => {
@@ -181,7 +204,7 @@ test(`the_ring_follows_a_scrolling_container_and_goes_when_its_control_leaves_it
   await page.setViewportSize({ width: 1280, height: 800 });
   const f = await openArtifact(page, freshDaemon.base, artifact.id, 1);
   await expect(f.locator("#load")).not.toHaveText("-");
-  if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+  await showThreads(page);
   const send = page.locator("aside.sidebar button.send-unsent");
   await expect(send).toBeVisible();
   const sidebar = page.locator("aside.sidebar");

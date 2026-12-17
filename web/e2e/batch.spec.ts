@@ -1,4 +1,5 @@
 import { test, expect, type Daemon, api, openArtifact, postThread, proofHeaders, publishAs, registerSession } from "./fixtures";
+import { showThreads } from "./threads-helpers";
 
 // The send controls follow which agents are live on the daemon: each test
 // has a daemon of its own, so no other test's sessions are among them.
@@ -13,7 +14,7 @@ async function fresh(title: string, n: number) {
   return { sid: s.id, aid: artifact.id, ids };
 }
 const panel = async (page: import("@playwright/test").Page) => {
-  if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+  await showThreads(page);
 };
 
 {

@@ -12,6 +12,38 @@
 //! router, its body read whole first (a body the router reads from the
 //! runtime's stream would be read after the response was sent).
 //!
+//! # Roles
+//!
+//! The same server runs in two roles ([`Role`], [`Instance::build`]):
+//! the instance's ([`InstanceDo`], everything below), and each clax's own
+//! (`crate::clax::ClaxArtifactDo`), which serves its artifact's site host
+//! over a copy of its rows in a database named by the object's ID. In the
+//! artifact role the server runs no ClaxBot driver, no price catalog
+//! refresh, no quickstart seeding, no session reaper or grant sweep, no planner refresh and prune, no git remotes and
+//! none of the listeners beyond the stream hub's and the seats'
+//! (`AppState::start_listeners`); its app data host refuses an import
+//! (`clax_http::app_data_host::NoImport`), so only the instance moves an
+//! artifact's documents, and keeps no audit copy of their changes
+//! (`MovingAppData::without_audit`): it tells the instance of them, which
+//! makes the copies; it reads its page views' open day as it is built and
+//! hands their sums to the instance (`Analytics::handing_off`); it hands
+//! the instance the site requests it cannot answer
+//! (`AppState::instance_link`); and its alarm is set by
+//! `AppState::next_sweep_in`, read from memory, and soon while something
+//! waits for the instance, and runs `AppState::sweep` and that call alone
+//! (`crate::clax`'s Calls to the instance). The instance's
+//! `AppState::site_host` is `crate::clax::WorkerSites`, and after each
+//! request, socket message, alarm and recorded push, before
+//! its answer leaves, it sends the claxen what its changes made due
+//! (`clax_http::site_host::SiteSync`), and each alarm sends the next
+//! [`PASS_BATCH`] artifacts of the pass over every artifact
+//! (`SiteSync::pass`); the alarm comes back soon while a send failed or a
+//! pass runs. A clax's object that holds no copy builds no server (`crate::clax`). `GET /_internal/site-copies` at
+//! `crate::INSTANCE_INTERNAL` answers where the copies stand
+//! ([`Host::site_copies`]). With `CLAX_TEST_ROUTES` = `1` every answer
+//! names the role that served it (`x-clax-served-by`) and the object
+//! (`x-clax-object`).
+//!
 //! # Hosted mode
 //!
 //! With `HOSTED` = `1` the instance is a hosted Clax
@@ -215,6 +247,24 @@ const CATALOG_RETRY_MS: f64 = 3_600_000.0;
 const CATALOG_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
 /// The most bytes of one room socket message (as the daemon's room route).
 const MAX_ROOM_MESSAGE: usize = 64 * 1024;
+/// The most artifacts one alarm sends their copies in the pass over every
+/// artifact (`clax_http::site_host::SiteSync::pass`): each is a read of
+/// its rows and one call to its object.
+const PASS_BATCH: usize = 25;
+/// [`PASS_BATCH`], or with the test routes on, `CLAX_TEST_PASS_BATCH`
+/// when it is a number (`0` holds the pass where it is).
+fn pass_batch(env: &Env) -> usize {
+    if var(env, "CLAX_TEST_ROUTES") != "1" {
+        return PASS_BATCH;
+    }
+    var(env, "CLAX_TEST_PASS_BATCH")
+        .parse()
+        .unwrap_or(PASS_BATCH)
+}
+
+/// The test route that counts the object's requests (see
+/// [`Host::test_route`]), itself not counted.
+pub(crate) const REQUESTS_PATH: &str = "/_worker/requests";
 
 /// What a socket carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,9 +323,9 @@ struct Socket {
 }
 
 /// The server: built once per object, rebuilt only by the test route.
-struct Instance {
-    app: AppState,
-    router: axum::Router,
+pub(crate) struct Instance {
+    pub(crate) app: AppState,
+    pub(crate) router: axum::Router,
     sockets: RefCell<HashMap<String, Socket>>,
     /// The seats and presence last written to storage, as written.
     kept: RefCell<String>,
@@ -283,8 +333,14 @@ struct Instance {
     graced: Cell<bool>,
     /// Whether the page views' open day was read (`InstanceDo::revive`).
     analytics_read: Cell<bool>,
-    /// ClaxBot's driver (`crate::bot`).
-    bot: crate::bot::WorkerBot,
+    /// ClaxBot's driver (`crate::bot`); none in the artifact role.
+    bot: Option<crate::bot::WorkerBot>,
+    /// In the artifact role, its artifact's document changes heard on its own
+    /// bus, which the instance is told of (`crate::clax`).
+    pub(crate) heard: Option<clax_http::clax_link::DocsHeard>,
+    /// What keeps the claxen's own servers in step
+    /// (`clax_http::site_host::SiteSync`): in the instance role alone.
+    pub(crate) sync: Option<clax_http::site_host::SiteSync>,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
     web: Option<Arc<dyn clax_bot::WebSource>>,
@@ -298,19 +354,44 @@ struct Instance {
     _db: clax_do_vfs::Registered,
 }
 
+/// Which server an object runs (see the module docs' Roles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// The instance: the whole server, the system of record.
+    Instance,
+    /// A clax's own: its site host alone, over a copy of its rows.
+    Artifact,
+}
+
+impl Role {
+    /// The role's name, as the test mode's `x-clax-served-by` header says it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Role::Instance => "instance",
+            Role::Artifact => "artifact",
+        }
+    }
+}
+
 /// One Clax instance (see the module docs).
 #[durable_object]
 pub struct InstanceDo {
-    state: State,
-    env: Env,
+    host: Host,
+}
+
+/// What an object that runs the server holds, in either role.
+pub(crate) struct Host {
+    pub(crate) role: Role,
+    pub(crate) state: State,
+    pub(crate) env: Env,
     /// The content store, made once per object.
-    content: std::result::Result<Arc<dyn ContentStore>, String>,
-    inner: RefCell<std::result::Result<Rc<Instance>, String>>,
+    pub(crate) content: std::result::Result<Arc<dyn ContentStore>, String>,
+    pub(crate) inner: RefCell<std::result::Result<Rc<Instance>, String>>,
     /// Whether the sockets the object found at its start were reopened.
-    revived: Cell<bool>,
+    pub(crate) revived: Cell<bool>,
     /// The alarm's time (ms) as this object last read or set it: `None`
     /// before it has been read, `Some(None)` with none set.
-    alarm: Cell<Option<Option<f64>>>,
+    pub(crate) alarm: Rc<Cell<Option<Option<f64>>>>,
     /// Whether a request that may write was served since the last planner
     /// refresh.
     wrote: Cell<bool>,
@@ -323,7 +404,42 @@ pub struct InstanceDo {
     /// [`CATALOG_RETRY_MS`].
     last_catalog_try: Cell<f64>,
     /// The request bodies the object holds.
-    bodies: BodyBudget,
+    pub(crate) bodies: BodyBudget,
+    /// In the artifact role, the artifact whose copy the object holds (kept in
+    /// its storage at the first copy), `None` before one.
+    pub(crate) artifact: RefCell<Option<String>>,
+    /// In the artifact role, whether its storage was erased (its artifact was
+    /// deleted), as kept there (`crate::clax::ERASED_KEY`).
+    pub(crate) erased: Cell<bool>,
+    /// The requests this object took since it was made, the test route's
+    /// own aside (`GET /_worker/requests`).
+    served: Cell<u64>,
+    /// In the instance role, the calls the claxen's own servers made of
+    /// it since it was made, by kind (`crate::clax`): site requests handed
+    /// over, document changes told, view batches handed over, copies
+    /// asked for, app host room callers decided (and decided again), and
+    /// hosted sessions checked again.
+    pub(crate) from_claxen: Cell<[u64; 6]>,
+    /// In the instance role, the times the Worker asked where the claxen's
+    /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
+    pub(crate) asked: Cell<u64>,
+    /// In the artifact role with no copy, the one call for it to the
+    /// instance in flight, which every request meanwhile awaits
+    /// (`crate::clax`).
+    pub(crate) pulling: RefCell<Option<crate::clax::Pulling>>,
+    /// In the artifact role, whether the instance answered that it holds
+    /// no such artifact: kept in memory alone, for the object's life.
+    pub(crate) refused: Cell<bool>,
+    /// In the artifact role, whether every artifact has its copy, as the
+    /// instance's answer or the Worker said: kept in memory alone.
+    pub(crate) sync_complete: Cell<bool>,
+    /// In the artifact role, the server over an empty database in memory
+    /// that answers when the object holds no copy
+    /// ([`Instance::build_absent`]), made at its first use.
+    pub(crate) absent: RefCell<Option<Rc<Instance>>>,
+    /// In the artifact role, what is to be sent to the instance and is not
+    /// yet (`crate::clax`), read from its storage at its first use.
+    pub(crate) outbox: clax_http::clax_link::Outbox,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -352,7 +468,7 @@ impl clax_http::bot::AdminWebCheck for AdminWebView {
     }
 }
 
-fn var(env: &Env, name: &str) -> String {
+pub(crate) fn var(env: &Env, name: &str) -> String {
     env.var(name).map(|v| v.to_string()).unwrap_or_default()
 }
 
@@ -363,13 +479,36 @@ fn secret(env: &Env, name: &str) -> String {
         .unwrap_or_else(|_| var(env, name))
 }
 
+/// Sets the object's alarm [`MIN_ALARM_MS`] from now unless one is set
+/// sooner: for work left due outside a request's own schedule (the flush
+/// a clax's call runs after its answer, `crate::clax`). `cached` is the
+/// host's record of its alarm ([`Host::schedule`]'s), kept in step.
+pub(crate) async fn alarm_soon(storage: &worker::Storage, cached: &Cell<Option<Option<f64>>>) {
+    let now = now_ms();
+    if let Ok(Some(at)) = storage.get_alarm().await
+        && (at as f64) <= now + MIN_ALARM_MS
+    {
+        cached.set(Some(Some(at as f64)));
+        return;
+    }
+    let delay = std::time::Duration::from_millis(MIN_ALARM_MS as u64);
+    match storage.set_alarm(delay).await {
+        Ok(()) => cached.set(Some(Some(now + MIN_ALARM_MS))),
+        Err(e) => {
+            // Unknown: the next schedule reads it.
+            cached.set(None);
+            worker::console_warn!("the alarm for what is left due was not set: {e}");
+        }
+    }
+}
+
 fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 
 /// `bytes` random bytes from the platform's cryptographic source
 /// (`crypto.getRandomValues`), in hex.
-fn random_hex(bytes: usize) -> Result<String> {
+pub(crate) fn random_hex(bytes: usize) -> Result<String> {
     let mut b = vec![0u8; bytes];
     getrandom::fill(&mut b).map_err(rust_err)?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -390,7 +529,7 @@ fn kv_table(state: &State) -> Result<worker::SqlStorage> {
     Ok(sql)
 }
 
-fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
+pub(crate) fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
     let sql = kv_table(state)?;
     let row = sql
         .exec_raw(
@@ -406,7 +545,35 @@ fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
     })
 }
 
-fn kv_put(state: &State, key: &str, value: &str) -> Result<()> {
+/// [`kv_get`] that writes nothing: `None` while the table does not exist
+/// (a clax's object that never took a copy holds none).
+pub(crate) fn kv_peek(state: &State, key: &str) -> Result<Option<String>> {
+    let sql = state.storage().sql();
+    let held = sql
+        .exec_raw(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_clax_instance'",
+            vec![],
+        )?
+        .raw()
+        .next()
+        .transpose()?
+        .is_some();
+    if !held {
+        return Ok(None);
+    }
+    kv_get(state, key)
+}
+
+pub(crate) fn kv_delete(state: &State, key: &str) -> Result<()> {
+    let sql = kv_table(state)?;
+    run(
+        &sql,
+        "DELETE FROM _clax_instance WHERE key = ?",
+        vec![JsValue::from(key)],
+    )
+}
+
+pub(crate) fn kv_put(state: &State, key: &str, value: &str) -> Result<()> {
     let sql = kv_table(state)?;
     run(
         &sql,
@@ -836,26 +1003,84 @@ impl Instance {
         }
     }
 
-    fn build(
+    /// The server `role` runs over the object's own database (see the
+    /// module docs' Roles).
+    pub(crate) fn build(
+        role: Role,
         state: &State,
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
     ) -> Result<Rc<Instance>> {
+        Self::build_on(role, state, env, content, false)
+    }
+
+    /// The artifact role's server over an empty database in memory, with a
+    /// token of its own made now: what a clax's object that holds no copy
+    /// answers its site's requests with (`crate::clax`'s Before a copy),
+    /// as the instance answered them for an artifact it does not hold. It
+    /// reads and writes nothing of the object's storage.
+    pub(crate) fn build_absent(
+        state: &State,
+        env: &Env,
+        content: &std::result::Result<Arc<dyn ContentStore>, String>,
+    ) -> Result<Rc<Instance>> {
+        Self::build_on(Role::Artifact, state, env, content, true)
+    }
+
+    /// [`Instance::build`], over a database in memory when `absent`
+    /// ([`Instance::build_absent`]).
+    fn build_on(
+        role: Role,
+        state: &State,
+        env: &Env,
+        content: &std::result::Result<Arc<dyn ContentStore>, String>,
+        absent: bool,
+    ) -> Result<Rc<Instance>> {
         let content = content.clone().map_err(worker::Error::RustError)?;
         let hosted = hosted(env)?;
-        let pages = Rc::new(DoPageStore::new(state.storage())?);
-        let (conn, db) = clax_do_vfs::open(DB_FILE, pages)
+        let pages: Rc<dyn clax_do_vfs::PageStore> = if absent {
+            Rc::new(crate::store::MemPages::default())
+        } else {
+            Rc::new(DoPageStore::new(state.storage())?)
+        };
+        // A clax's file is named by its object's ID: an isolate holds many
+        // at once, and they must not share one in the VFS's registry.
+        let file = match role {
+            Role::Instance => DB_FILE.to_string(),
+            Role::Artifact if absent => format!("absent-{}.db", state.id()),
+            Role::Artifact => format!("clax-{}.db", state.id()),
+        };
+        let (conn, db) = clax_do_vfs::open(&file, pages)
             .map_err(rust_err)?
             .into_parts();
         let home = Home::at("/clax".into());
         let clock: Arc<dyn clax_core::working::Clock> = Arc::new(clax_core::working::SystemClock);
         let store =
             Arc::new(Store::open_on(&home, conn, clock.clone(), content).map_err(rust_err)?);
-        let app_data = Arc::new(clax_http::app_data_host::MovingAppData::new(
-            crate::app_data::WorkerAppData::new(env.clone()),
-            store.clone(),
-        ));
-        let token = owner_token(state, env)?;
+        let app_data: Arc<dyn clax_http::app_data_host::AppDataHost> = match role {
+            Role::Instance => Arc::new(clax_http::app_data_host::MovingAppData::new(
+                crate::app_data::WorkerAppData::new(env.clone()),
+                store.clone(),
+            )),
+            // The instance moved the artifact's rows before it handed the
+            // copy over; this store has none to move, and never imports.
+            // Its changes' audit records are the instance's to copy, when
+            // it is told of them (`crate::clax`).
+            Role::Artifact => Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
+                clax_http::app_data_host::NoImport(crate::app_data::WorkerAppData::new(
+                    env.clone(),
+                )),
+                store.clone(),
+            )),
+        };
+        let token = match role {
+            Role::Instance => owner_token(state, env)?,
+            Role::Artifact if absent => random_hex(32)?,
+            // Its own, made at its first copy (it builds no server before
+            // one): never the owner's.
+            Role::Artifact => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
+                .ok_or_else(|| rust_err("a clax's object serves only once it holds a copy"))?,
+        };
         let public = var(env, "PUBLIC_ORIGIN");
         let base = if public.is_empty() {
             "http://localhost".to_string()
@@ -891,15 +1116,43 @@ impl Instance {
         .map_err(rust_err)?;
         // Each artifact's object, not the default (no stores on wasm32).
         app.app_data = app_data;
-        if let Some(age) = analytics_batch_age(env) {
-            app.analytics = Arc::new(clax_http::analytics::Analytics::with_max_age(age));
+        // A clax's visitors are the instance's: known by its keys, which
+        // its copies carry.
+        if role == Role::Artifact && !absent {
+            let kept = kv_get(state, crate::clax::VISITOR_KEYS_KEY)?
+                .ok_or_else(|| rust_err("a clax's object holds no visitor keys"))?;
+            app.site_keys = Some(serde_json::from_str(&kept).map_err(rust_err)?);
         }
-        erase_deleted(&app);
+        let age = analytics_batch_age(env).unwrap_or(clax_http::analytics::MAX_AGE);
+        app.analytics = Arc::new(match role {
+            Role::Instance => clax_http::analytics::Analytics::with_max_age(age),
+            // Its views' sums are the instance's, handed over from its alarm.
+            Role::Artifact => clax_http::analytics::Analytics::handing_off(age),
+        });
+        // What a clax's server cannot answer from its copy goes to the
+        // instance (`clax_http::clax_link`), and its documents' changes are
+        // told there.
+        let heard = match role {
+            Role::Instance => None,
+            Role::Artifact if absent => None,
+            Role::Artifact => {
+                let aid = kv_get(state, crate::clax::ARTIFACT_KEY)?
+                    .ok_or_else(|| rust_err("a clax's object holds no artifact"))?;
+                app.instance_link =
+                    Some(Arc::new(crate::clax::WorkerInstanceLink::new(env.clone())));
+                Some(clax_http::clax_link::DocsHeard::new(&app.events, &aid))
+            }
+        };
         app.clax_app = Arc::new(clax_app(env)?);
-        // Each person new to the instance is seeded with the web build's
-        // quickstart, when the build carries one (no Worker setting turns
-        // it off).
-        app.quickstart = clax_core::quickstart::Release::from_tree(&*app.web).map(Arc::new);
+        if role == Role::Instance {
+            erase_deleted(&app);
+            // Each person new to the instance is seeded with the web
+            // build's quickstart, when the build carries one (no Worker
+            // setting turns it off).
+            app.quickstart = clax_core::quickstart::Release::from_tree(&*app.web).map(Arc::new);
+            // Each artifact's site is its own object's.
+            app.site_host = Arc::new(crate::clax::WorkerSites::new(env.clone()));
+        }
         // A test's scripted provider listens on a loopback http port; only
         // the test vars, never a setting an admin reaches, let the key go
         // there (the Worker otherwise sends it to public https hosts alone).
@@ -913,20 +1166,49 @@ impl Instance {
         clax_core::set_build_commit(build_commit(&var(env, "CLAX_BUILD_COMMIT")));
         app.build = Some(var(env, "CLAX_BUILD")).filter(|b| !b.is_empty());
         app.feedback = feedback_of(env, &app);
-        let test_web = test_web(state, env)?;
-        let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
+        let (bot, web, test_web) = match role {
+            Role::Instance => {
+                let test_web = test_web(state, env)?;
+                let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
+                (Some(bot), web, test_web)
+            }
+            Role::Artifact => (None, None, None),
+        };
         app.seats
             .set_limits(clax_core::seats::SeatLimits::from_env(|k| {
                 Some(var(env, k)).filter(|v| !v.is_empty())
             }));
         // Before anyone can take a seat or report: what the last server held.
-        let kept_json = kv_get(state, "live")?.unwrap_or_default();
+        let kept_json = if absent {
+            String::new()
+        } else {
+            kv_get(state, "live")?.unwrap_or_default()
+        };
         if let Ok(k) = serde_json::from_str::<Kept>(&kept_json) {
             app.seats.restore(&k.seats);
             app.presence.restore(&k.presence);
         }
-        install_git_remotes(&app, env);
-        clax_server::start_listeners(&app);
+        match role {
+            Role::Instance => {
+                install_git_remotes(&app, env);
+                clax_server::start_listeners(&app);
+            }
+            // The stream hub's and the seats' listeners alone: no git
+            // remotes, linked threads, people or jobs listeners.
+            Role::Artifact => {
+                let _ = app.start_listeners();
+            }
+        }
+        let sync = (role == Role::Instance).then(|| clax_http::site_host::SiteSync::new(&app));
+        // A clax's server reads its page views' open day now, as it is
+        // built, never at a request (`InstanceDo::revive` reads the
+        // instance's at its first event).
+        if role == Role::Artifact
+            && app.hosted.is_some()
+            && let Err(e) = app.analytics.sweep(&app.store)
+        {
+            worker::console_warn!("reading the page views failed: {e}");
+        }
         let router = clax_server::router::build_router(app.clone());
         let inst = Rc::new(Instance {
             app,
@@ -936,6 +1218,8 @@ impl Instance {
             graced: Cell::new(false),
             analytics_read: Cell::new(false),
             bot,
+            heard,
+            sync,
             web,
             test_web,
             _shutdown: shutdown_tx,
@@ -963,11 +1247,17 @@ impl Instance {
         Ok(inst)
     }
 
+    /// Drops what its sockets carry, the sockets kept: what a server built
+    /// anew in its place starts from (they reopen at its first event).
+    pub(crate) fn let_go_of_sockets(&self) {
+        self.sockets.borrow_mut().clear();
+    }
+
     /// Sends every socket what it has; closes those that ended; checks
     /// again the room sockets that asked ([`RoomStep::Recheck`]: a new
     /// version, or for a site holder's a change to who may read), closing
     /// each that no longer [`RoomCheck::stays`].
-    async fn settle(&self) {
+    pub(crate) async fn settle(&self) {
         let recheck = self.drain_all();
         for (key, check) in recheck {
             if !check.stays(&self.app).await {
@@ -1139,19 +1429,19 @@ fn refused(status: axum::http::StatusCode, code: &'static str, message: &str) ->
 
 /// The bytes of request bodies the object holds (see [`BODY_BUDGET`]).
 #[derive(Default)]
-struct BodyBudget {
+pub(crate) struct BodyBudget {
     held: Cell<usize>,
 }
 
 /// The bytes of a [`BodyBudget`] one request holds, given back when it is
 /// dropped: once the request was answered, or when its future is dropped.
-struct BodyHold<'a> {
+pub(crate) struct BodyHold<'a> {
     budget: &'a BodyBudget,
     held: usize,
 }
 
 impl BodyBudget {
-    fn hold(&self) -> BodyHold<'_> {
+    pub(crate) fn hold(&self) -> BodyHold<'_> {
         BodyHold {
             budget: self,
             held: 0,
@@ -1200,7 +1490,13 @@ fn declared_body(req: &Request) -> Result<Option<(usize, Option<u64>)>> {
         return Ok(None);
     }
     let headers = req.headers();
-    let limit = body_limit(headers.has("authorization")?, headers.has("cookie")?);
+    // A call between objects (a site request a clax's server handed over)
+    // carries what its sender let in.
+    let internal = req.url()?.host_str() == Some(crate::INSTANCE_INTERNAL);
+    let limit = body_limit(
+        internal || headers.has("authorization")?,
+        headers.has("cookie")?,
+    );
     let declared = headers
         .get("content-length")?
         .and_then(|v| v.trim().parse::<u64>().ok());
@@ -1232,7 +1528,7 @@ pub(crate) fn refuse_declared(req: &Request) -> Result<Option<Response>> {
 /// it: the answer is 413 (`Err`), before anything else sees the request;
 /// one that would take the object past [`BODY_BUDGET`] is 429. The body's
 /// bytes stay held in `hold` until it is dropped.
-async fn http_request(
+pub(crate) async fn http_request(
     mut req: Request,
     hold: &mut BodyHold<'_>,
 ) -> Result<std::result::Result<axum::http::Request<axum::body::Body>, Response>> {
@@ -1283,17 +1579,21 @@ async fn http_request(
         .map_err(rust_err)
 }
 
-impl InstanceDo {
+impl Host {
     /// The server; one whose build failed is built again first, so a
     /// failure at a start (storage the runtime could not read then) lasts
     /// only until the next event, not until the object is evicted.
-    fn instance(&self) -> std::result::Result<Rc<Instance>, String> {
+    pub(crate) fn instance(&self) -> std::result::Result<Rc<Instance>, String> {
         let built = self.inner.borrow().clone();
         if built.is_ok() {
             return built;
         }
-        let again =
-            Instance::build(&self.state, &self.env, &self.content).map_err(|e| e.to_string());
+        // A clax's object with no copy, or erased, builds nothing.
+        if self.role == Role::Artifact && (self.artifact.borrow().is_none() || self.erased.get()) {
+            return built;
+        }
+        let again = Instance::build(self.role, &self.state, &self.env, &self.content)
+            .map_err(|e| e.to_string());
         if again.is_ok() {
             self.revived.set(false);
         }
@@ -1307,15 +1607,22 @@ impl InstanceDo {
     /// and, once per server, a grace for each open hook question.
     async fn revive(&self, inst: &Rc<Instance>) {
         // ClaxBot's driver starts at the incarnation's first event.
-        inst.bot.start(now_ms()).await;
-        if !inst.graced.replace(true) {
+        if let Some(bot) = &inst.bot {
+            bot.start(now_ms()).await;
+        }
+        // A clax's server holds no hook question, and read its page views'
+        // open day as it was built: it reads nothing here.
+        if self.role == Role::Instance && !inst.graced.replace(true) {
             let _ = clax_http::views::question::arm_open_hooks(&inst.app).await;
         }
         // A server built anew does not know whether a day of page views is
         // still open, and wants a sweep at once until it reads it
         // (`Analytics::next_due_in`): read here, once, at its first event,
         // so a wake sets no alarm for that read alone.
-        if inst.app.hosted.is_some() && !inst.analytics_read.replace(true) {
+        if self.role == Role::Instance
+            && inst.app.hosted.is_some()
+            && !inst.analytics_read.replace(true)
+        {
             let a = inst.app.analytics.clone();
             if let Err(e) = inst.app.store.call(move |st| a.sweep(st)).await {
                 worker::console_warn!("writing the page views failed: {e}");
@@ -1387,6 +1694,38 @@ impl InstanceDo {
                     }
                 }
             }
+            // An app host's room socket on a clax's object: its caller is
+            // decided again by the instance, which decided it first.
+            Kind::Room if self.role == Role::Artifact && att.site.is_none() => {
+                let decided =
+                    crate::clax::room_again(&self.env, &att.aid, &att.peer, &att.creds).await;
+                let opened = match decided {
+                    Some(d) => Some(
+                        clax_server::routes::room::RoomSocket::open_decided(
+                            &inst.app, &att.aid, d, &att.rooms,
+                        )
+                        .await,
+                    ),
+                    None => None,
+                };
+                match opened {
+                    Some(Ok((room, first))) => {
+                        for f in first {
+                            let _ = ws.send_with_str(f);
+                        }
+                        att.rooms = room.joined();
+                        Carried::Room(Box::new(room))
+                    }
+                    Some(Err(RoomStep::Close(c, r))) => {
+                        let _ = ws.close(Some(c), Some(r));
+                        return;
+                    }
+                    _ => {
+                        let _ = ws.close(Some(1008), Some("the room could not be reopened"));
+                        return;
+                    }
+                }
+            }
             Kind::Room => {
                 match clax_server::routes::room::reopen(
                     &inst.app,
@@ -1449,7 +1788,16 @@ impl InstanceDo {
             Ok(t) => t.map(|t| t.timestamp_millis() as f64),
             Err(_) => Some(now),
         };
-        [sweep, grants, leases, optimize, unseen]
+        // The pass sending every artifact its copy, a batch an alarm, and
+        // the owed erases, each when due.
+        let pass = match &inst.sync {
+            Some(sync) => sync
+                .pass_due(&inst.app)
+                .await
+                .map(|t| t.timestamp_millis() as f64),
+            None => None,
+        };
+        [sweep, grants, leases, optimize, unseen, pass]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -1459,7 +1807,7 @@ impl InstanceDo {
     /// alarm set for the next due work, no sooner than [`MIN_ALARM_MS`]
     /// from now, unless one already set fires first; deleted when nothing
     /// is due.
-    async fn schedule(&self, inst: &Instance) {
+    pub(crate) async fn schedule(&self, inst: &Instance) {
         inst.keep(&self.state);
         let storage = self.state.storage();
         let set = match self.alarm.get() {
@@ -1471,12 +1819,39 @@ impl InstanceDo {
         };
         self.alarm.set(Some(set));
         let now = now_ms();
-        let want = self
-            .next_due(inst)
-            .await
-            .map(|at| at.max(now + MIN_ALARM_MS));
+        let want = match self.role {
+            Role::Instance => self.next_due(inst).await,
+            // What its own state needs, read from memory alone: no query;
+            // and soon while something waits for the instance.
+            Role::Artifact => {
+                let sweep = inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64);
+                // Later after each failed send in a row.
+                let retry = self.outbox.retry_in().map_or(0.0, |d| d.as_millis() as f64);
+                let waiting = (self.outbox_waiting() || inst.app.analytics.handed_waiting())
+                    .then_some(now + retry);
+                match (sweep, waiting) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            }
+        };
+        // A copy a clax's server did not take yet is sent again soon.
+        let behind = inst
+            .sync
+            .as_ref()
+            .is_some_and(|s| s.behind())
+            .then_some(now);
+        let want = match (want, behind) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+        .map(|at| at.max(now + MIN_ALARM_MS));
         // ClaxBot's work is wanted when it is due, now included.
-        let bot = inst.bot.due(now).map(|at| at.max(now));
+        let bot = inst
+            .bot
+            .as_ref()
+            .and_then(|b| b.due(now))
+            .map(|at| at.max(now));
         let want = match (want, bot) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1540,6 +1915,47 @@ impl InstanceDo {
         );
         inst.drain(&key);
         Response::from_websocket(pair.client)
+    }
+
+    /// An app host's room socket of `aid` on a clax's object, for the
+    /// caller the instance decided (`crate::clax`'s App host room), on
+    /// `inst`'s own rooms; `held`: `inst` is the object's server over its
+    /// copy (else the one over an empty database in memory, whose rooms
+    /// declare nothing: the socket is closed `not_granted` as it opens),
+    /// whose alarm and kept seats follow as after any request.
+    pub(crate) async fn open_decided_room(
+        &self,
+        inst: &Rc<Instance>,
+        aid: &str,
+        d: clax_server::routes::room::RoomDecision,
+        held: bool,
+    ) -> Result<Response> {
+        if held {
+            self.revive(inst).await;
+        }
+        let (peer, creds) = (d.peer.clone(), d.creds.clone());
+        let opened = clax_server::routes::room::RoomSocket::open_decided(&inst.app, aid, d, &[])
+            .await
+            .map(|(r, f)| (Carried::Room(Box::new(r)), f))
+            .map_err(|step| match step {
+                RoomStep::Close(c, r) => (c, r),
+                _ => (1011, "no socket"),
+            });
+        let att = Attachment {
+            kind: Kind::Room,
+            sock: String::new(),
+            stream: String::new(),
+            aid: aid.to_string(),
+            peer,
+            rooms: Vec::new(),
+            site: None,
+            creds,
+        };
+        let out = self.accept(inst, opened, att);
+        if held {
+            self.schedule(inst).await;
+        }
+        out
     }
 
     /// The socket a response of the router opened, if it opened one: what
@@ -1627,6 +2043,14 @@ impl InstanceDo {
     ///   object_doc}`, the documents the instance's database still holds
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
+    /// - `GET /_worker/requests`: `{requests, site_copies,
+    ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
+    ///   sessions}}`, the
+    ///   requests the object took since it was made (this route's aside; the
+    ///   claxen's calls and the Worker's among them), where the claxen's
+    ///   copies stand ([`Host::site_copies`]), how often the Worker asked
+    ///   that, and the calls the claxen's own servers made of it by kind
+    ///   (`crate::clax`);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
     ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]).
     ///
@@ -1639,7 +2063,11 @@ impl InstanceDo {
         let path = req.uri().path();
         if !matches!(
             path,
-            "/_worker/hibernate" | "/_worker/alarm" | "/_worker/app-data" | "/_worker/sandbox"
+            "/_worker/hibernate"
+                | "/_worker/alarm"
+                | "/_worker/app-data"
+                | "/_worker/sandbox"
+                | REQUESTS_PATH
         ) || var(&self.env, "CLAX_TEST_ROUTES") != "1"
         {
             return None;
@@ -1660,6 +2088,19 @@ impl InstanceDo {
                 self.app_data_probe(inst, req.uri().query().unwrap_or(""))
                     .await,
             );
+        }
+        if path == REQUESTS_PATH {
+            let copies = match self.site_copies(inst).await {
+                Ok(v) => v,
+                Err(e) => return Some(Response::error(format!("{e}"), 500)),
+            };
+            let [handed, docs, views, pulls, rooms, sessions] = self.from_claxen.get();
+            return Some(Response::from_json(&serde_json::json!({
+                "requests": self.served.get(),
+                "site_copies": copies,
+                "site_copies_asked": self.asked.get(),
+                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions},
+            })));
         }
         if path == "/_worker/sandbox" {
             #[cfg(target_arch = "wasm32")]
@@ -1683,7 +2124,7 @@ impl InstanceDo {
             };
             let now = now_ms();
             // When ClaxBot's driver wants the alarm (ms), `null` for never.
-            let bot = inst.bot.due(now).map(|t| t as i64);
+            let bot = inst.bot.as_ref().and_then(|b| b.due(now)).map(|t| t as i64);
             let aid = req
                 .uri()
                 .query()
@@ -1712,7 +2153,7 @@ impl InstanceDo {
         if let Ok(old) = old {
             old.sockets.borrow_mut().clear();
         }
-        let fresh = match Instance::build(&self.state, &self.env, &self.content) {
+        let fresh = match Instance::build(self.role, &self.state, &self.env, &self.content) {
             Ok(i) => i,
             Err(e) => return Some(Response::error(e.to_string(), 500)),
         };
@@ -1819,35 +2260,147 @@ impl InstanceDo {
 
 impl DurableObject for InstanceDo {
     fn new(state: State, env: Env) -> Self {
+        InstanceDo {
+            host: Host::new(Role::Instance, state, env),
+        }
+    }
+
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        self.host.fetch(req).await
+    }
+
+    async fn websocket_message(
+        &self,
+        ws: WebSocket,
+        message: WebSocketIncomingMessage,
+    ) -> Result<()> {
+        self.host.websocket_message(ws, message).await
+    }
+
+    async fn websocket_close(
+        &self,
+        ws: WebSocket,
+        code: usize,
+        reason: String,
+        clean: bool,
+    ) -> Result<()> {
+        self.host.websocket_close(ws, code, reason, clean).await
+    }
+
+    async fn websocket_error(&self, ws: WebSocket, error: worker::Error) -> Result<()> {
+        self.host.websocket_error(ws, error).await
+    }
+
+    async fn alarm(&self) -> Result<Response> {
+        self.host.alarm().await
+    }
+}
+
+impl Host {
+    /// An object of `role` on `state` (see the module docs' Roles).
+    pub(crate) fn new(role: Role, state: State, env: Env) -> Host {
         crate::log::init();
         // The runtime answers the shell's keep-alive without waking us.
         if let Ok(pair) = worker::worker_sys::WebSocketRequestResponsePair::new("ping", "pong") {
             state.set_websocket_auto_response(&pair);
         }
         let content = content_store(&env).map_err(|e| e.to_string());
-        let inner = Instance::build(&state, &env, &content).map_err(|e| e.to_string());
-        InstanceDo {
+        // A clax's object builds its server only once it holds a copy: one
+        // with none opens no database and writes nothing.
+        let artifact = match role {
+            Role::Instance => None,
+            Role::Artifact => kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten(),
+        };
+        // An erase keeps that it was one, and nothing else.
+        let erased = role == Role::Artifact
+            && kv_peek(&state, crate::clax::ERASED_KEY)
+                .ok()
+                .flatten()
+                .is_some();
+        let inner = if role == Role::Artifact && artifact.is_none() {
+            Err(crate::clax::NO_COPY.to_string())
+        } else {
+            Instance::build(role, &state, &env, &content).map_err(|e| e.to_string())
+        };
+        Host {
+            role,
             state,
             env,
             content,
             inner: RefCell::new(inner),
             revived: Cell::new(false),
-            alarm: Cell::new(None),
+            alarm: Rc::new(Cell::new(None)),
             wrote: Cell::new(false),
             last_optimize: Cell::new(now_ms()),
             prune_more: Cell::new(false),
             last_catalog_try: Cell::new(f64::NEG_INFINITY),
             bodies: BodyBudget::default(),
+            artifact: RefCell::new(artifact),
+            erased: Cell::new(erased),
+            served: Cell::new(0),
+            from_claxen: Cell::new([0; 6]),
+            asked: Cell::new(0),
+            pulling: RefCell::new(None),
+            refused: Cell::new(false),
+            sync_complete: Cell::new(false),
+            absent: RefCell::new(None),
+            outbox: clax_http::clax_link::Outbox::default(),
         }
     }
 
-    async fn fetch(&self, mut req: Request) -> Result<Response> {
+    /// Every request, in either role; with `CLAX_TEST_ROUTES` = `1` each
+    /// answer names the role that served it (`x-clax-served-by`) and the
+    /// object (`x-clax-object`, its ID).
+    pub(crate) async fn fetch(&self, req: Request) -> Result<Response> {
+        if req.path() != REQUESTS_PATH {
+            self.served.set(self.served.get() + 1);
+        }
+        let mut res = match self.role {
+            Role::Instance => self.serve(req).await?,
+            Role::Artifact => self.serve_clax(req).await?,
+        };
+        if self.role == Role::Artifact && self.sync_complete.get() && res.status_code() != 101 {
+            // For the Worker, which remembers it ([`crate::SyncComplete`]).
+            let _ = res
+                .headers_mut()
+                .set(crate::clax::SYNC_COMPLETE_HEADER, "1");
+        }
+        if var(&self.env, "CLAX_TEST_ROUTES") == "1" && res.status_code() != 101 {
+            let h = res.headers_mut();
+            let _ = h.set("x-clax-served-by", self.role.name());
+            let _ = h.set("x-clax-object", &self.state.id().to_string());
+        }
+        Ok(res)
+    }
+
+    /// A request to the instance's object.
+    async fn serve(&self, mut req: Request) -> Result<Response> {
         let inst = match self.instance() {
             Ok(i) => i,
             Err(e) => return Response::error(format!("the instance could not start: {e}"), 500),
         };
         let url = req.url()?;
         if url.host_str() == Some(crate::INSTANCE_INTERNAL) {
+            if url.path() == WORKER_FACTS_PATH {
+                self.asked.set(self.asked.get() + 1);
+                let copies = match self.site_copies(&inst).await {
+                    Ok(v) => v,
+                    Err(e) => return Response::error(format!("{e}"), 503),
+                };
+                return Response::from_json(&serde_json::json!({
+                    "complete": !copies["complete_at"].is_null(),
+                    "owner_token_sha256": clax_core::secret::sha256_hex(&inst.app.token),
+                }));
+            }
+            if url.path() == SITE_COPIES_PATH {
+                return match self.site_copies(&inst).await {
+                    Ok(v) => Response::from_json(&v),
+                    Err(e) => Response::error(format!("{e}"), 503),
+                };
+            }
+            if url.path().starts_with(crate::clax::FROM_CLAX_PREFIX) {
+                return self.answer_clax(&inst, &url, req).await;
+            }
             if url.path() == "/_internal/reach" {
                 let call: ReachCall = match req.json().await {
                     Ok(c) => c,
@@ -1863,6 +2416,7 @@ impl DurableObject for InstanceDo {
                 Err(e) => return Response::error(format!("{e}"), 400),
             };
             let out = self.record_pushes(&inst, call).await;
+            self.flush(&inst).await;
             self.schedule(&inst).await;
             return out;
         }
@@ -1885,9 +2439,19 @@ impl DurableObject for InstanceDo {
         ) {
             self.wrote.set(true);
         }
+        // Where the events stand before the request: its flush catches up
+        // on what changed from here alone.
+        let mark = inst.sync.as_ref().map(|s| s.mark(&inst.app));
         let mut res = inst.router.clone().call(req).await.map_err(rust_err)?;
         inst.start_wanted_web_check();
-        inst.bot.take_wakes(now_ms());
+        if let Some(bot) = &inst.bot {
+            bot.take_wakes(now_ms());
+        }
+        // Before the answer leaves: the claxen's own servers take what this
+        // request changed, so the next site request after it sees it.
+        if let (Some(sync), Some(mark)) = (&inst.sync, mark) {
+            sync.flush_since(&inst.app, mark).await;
+        }
         let out = match Self::opened(&mut res) {
             Some((carried, att)) => self.accept(&inst, carried, att),
             None => {
@@ -1899,7 +2463,45 @@ impl DurableObject for InstanceDo {
         out
     }
 
-    async fn websocket_message(
+    /// A site request to a clax's object (`crate::clax`): the router's
+    /// answer, with no test route, no request's write noted for a planner
+    /// refresh and no sync.
+    pub(crate) async fn serve_site(&self, req: Request) -> Result<Response> {
+        let inst = match self.instance() {
+            Ok(i) => i,
+            Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
+        };
+        let mut hold = self.bodies.hold();
+        let mut req = match http_request(req, &mut hold).await? {
+            Ok(r) => r,
+            Err(refused) => return Ok(refused),
+        };
+        crate::clax::as_owner(&mut req, &inst.app.token);
+        self.revive(&inst).await;
+        let mut res = inst.router.clone().call(req).await.map_err(rust_err)?;
+        // Before the answer leaves: the instance hears what the page's
+        // request changed of its documents (`crate::clax`).
+        self.tell_instance(&inst, false).await;
+        let out = match Self::opened(&mut res) {
+            Some((carried, att)) => self.accept(&inst, carried, att),
+            None => {
+                inst.settle().await;
+                Response::try_from(res)
+            }
+        };
+        self.schedule(&inst).await;
+        out
+    }
+
+    /// Sends the claxen's own servers what the instance's changes made due
+    /// (`clax_http::site_host::SiteSync::flush`); nothing in the artifact role.
+    pub(crate) async fn flush(&self, inst: &Instance) {
+        if let Some(sync) = &inst.sync {
+            sync.flush(&inst.app).await;
+        }
+    }
+
+    pub(crate) async fn websocket_message(
         &self,
         ws: WebSocket,
         message: WebSocketIncomingMessage,
@@ -1924,11 +2526,12 @@ impl DurableObject for InstanceDo {
             check.renew(&inst.app).await;
         }
         inst.settle().await;
+        self.flush(&inst).await;
         self.schedule(&inst).await;
         Ok(())
     }
 
-    async fn websocket_close(
+    pub(crate) async fn websocket_close(
         &self,
         ws: WebSocket,
         _code: usize,
@@ -1940,21 +2543,35 @@ impl DurableObject for InstanceDo {
         Ok(())
     }
 
-    async fn websocket_error(&self, ws: WebSocket, _error: worker::Error) -> Result<()> {
+    pub(crate) async fn websocket_error(&self, ws: WebSocket, _error: worker::Error) -> Result<()> {
         self.forget(&ws).await;
         Ok(())
     }
 
-    async fn alarm(&self) -> Result<Response> {
+    pub(crate) async fn alarm(&self) -> Result<Response> {
         // The alarm that woke us is spent.
         self.alarm.set(Some(None));
         let Ok(inst) = self.instance() else {
             return Response::ok("");
         };
         self.revive(&inst).await;
+        if self.role == Role::Artifact {
+            // What its own state needs alone: the in-memory sweeps, then
+            // what waits for the instance (its views' sums among them).
+            inst.app.sweep().await;
+            self.tell_instance(&inst, true).await;
+            inst.settle().await;
+            self.schedule(&inst).await;
+            return Response::ok("");
+        }
         self.timed_work(&inst).await;
-        if inst.bot.is_due(now_ms()) {
-            let bot = &inst.bot;
+        self.flush(&inst).await;
+        if let Some(sync) = &inst.sync {
+            sync.pass(&inst.app, pass_batch(&self.env)).await;
+            // What became due while the pass held an artifact's send.
+            sync.flush(&inst.app).await;
+        }
+        if let Some(bot) = inst.bot.as_ref().filter(|b| b.is_due(now_ms())) {
             let budget = bot.budget();
             bot.begin();
             // The alarm that follows an invocation ended early.
@@ -1994,7 +2611,7 @@ impl DurableObject for InstanceDo {
     }
 }
 
-impl InstanceDo {
+impl Host {
     /// The price catalog, once its cache is a day old by the store's clock
     /// (`clax_server::catalog::refresh_if_stale`), tried at most once in
     /// [`CATALOG_RETRY_MS`] and for at most [`CATALOG_DEADLINE`]; a failure
@@ -2147,7 +2764,30 @@ struct PushedCall {
     session: Option<String>,
 }
 
-impl InstanceDo {
+/// The instance's internal path of where the claxen's copies stand
+/// ([`Host::site_copies`]).
+pub(crate) const SITE_COPIES_PATH: &str = "/_internal/site-copies";
+/// The instance's internal path of what the Worker asks once per isolate
+/// (`crate::SyncComplete`): `{complete, owner_token_sha256}`, whether a
+/// pass has sent every artifact its copy, and the SHA-256 of the owner's
+/// token, by which the Worker knows that token on a site host without
+/// holding it.
+pub(crate) const WORKER_FACTS_PATH: &str = "/_internal/worker-facts";
+
+impl Host {
+    /// Where the claxen's own sites' copies stand: `{passing, after,
+    /// complete_at}`: whether a pass over every artifact runs and the
+    /// artifact ID it resumes after, and when a pass first sent every
+    /// artifact (`null` before one has).
+    async fn site_copies(&self, inst: &Instance) -> clax_core::Result<serde_json::Value> {
+        let state = inst.app.store.call(|st| st.clax_sync_state()).await?;
+        Ok(serde_json::json!({
+            "passing": state.after.is_some(),
+            "after": state.after,
+            "complete_at": state.complete_at,
+        }))
+    }
+
     /// 204 when `call`'s artifact lies within the owner's reach
     /// (`clax_store::Store::reach`: the owner made it), else 404.
     async fn owner_reaches(&self, inst: &Rc<Instance>, call: ReachCall) -> Result<Response> {

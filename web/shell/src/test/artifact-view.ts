@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import { dispatchTrusted } from "../../../bridge/test/trusted";
 import { FakeWorker, artifactStreams } from "./fake-worker";
+import { SKELETON_HTML } from "../view/skeleton-html";
 
 export { waitFor } from "./wait-for";
 
@@ -57,6 +58,8 @@ export async function mountView(fetchImpl: (url: string, init?: RequestInit) => 
   gesture = await import("../caps/gesture");
   gestureModules.add(gesture);
   const root = document.createElement("div");
+  // The page's static layout, as artifact.html carries it.
+  root.innerHTML = `<div class="page">${SKELETON_HTML}</div>`;
   document.body.appendChild(root);
   loadFrames(root);
   const view = mountArtifactView(root, { id: ID, pinnedVersion: pinned, file });
@@ -70,6 +73,16 @@ export async function mountView(fetchImpl: (url: string, init?: RequestInit) => 
 
 export function stubMedia(matches: Record<string, boolean>) {
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: matches[q] ?? false, media: q, addEventListener() {}, removeEventListener() {} }));
+}
+
+/** A window `width` px wide, as `matchMedia` answers its `(max-width: Npx)`
+ * and `(min-width: Npx)` queries (any other query does not match). */
+export function stubWidth(width: number) {
+  vi.stubGlobal("matchMedia", (q: string) => {
+    const max = /\(max-width: (\d+)px\)/.exec(q), min = /\(min-width: (\d+)px\)/.exec(q);
+    const matches = (!!max || !!min) && (!max || width <= Number(max[1])) && (!min || width >= Number(min[1]));
+    return { matches, media: q, addEventListener() {}, removeEventListener() {} };
+  });
 }
 
 /** Whether Post posts when pressed: enabled, and not waiting for the screenshot. */

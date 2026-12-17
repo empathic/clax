@@ -8,6 +8,7 @@ import { mkdirSync } from "node:fs";
 import { type Page } from "@playwright/test";
 import { test, expect, type Daemon, api, contentFrame, publishAs, publishNext, registerSession, setName } from "./fixtures";
 import { settle } from "./time";
+import { showThreads } from "./threads-helpers";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -16,10 +17,7 @@ const SHOTS = process.env.CLAX_WHOLE_SHOTS ?? "";
 
 /** Opens the threads panel if it is closed (a phone shows the page first). */
 async function threads(page: Page) {
-  const phone = page.locator(".phone-tabs button", { hasText: "Threads" });
-  const toggle = (await phone.isVisible()) ? phone : page.locator("button.threads");
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await showThreads(page);
   await expect(page.locator(".new-comment-open")).toBeVisible();
 }
 

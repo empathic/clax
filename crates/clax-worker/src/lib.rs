@@ -1,6 +1,7 @@
 //! A Cloudflare Worker that runs the Clax server: one Durable Object per
 //! Clax instance ([`instance::InstanceDo`]), one per artifact for its app
-//! data ([`app_data::AppDataDo`]), the web UI from Workers Static Assets,
+//! data ([`app_data::AppDataDo`]), one per artifact serving its site
+//! ([`clax::ClaxArtifactDo`]), the web UI from Workers Static Assets,
 //! and, beside them, the SQLite-on-Durable-Object spike ([`ClaxDb`]) the
 //! VFS was proved with.
 //!
@@ -10,17 +11,27 @@
 //! classifies it by its host before its path (`route`):
 //!
 //! - `/_internal/` on any host, and any request naming an internal host
-//!   ([`INSTANCE_INTERNAL`], `app_data::APP_DATA_INTERNAL`), is 404 (see
+//!   ([`INSTANCE_INTERNAL`], `app_data::APP_DATA_INTERNAL`,
+//!   `clax::CLAX_INTERNAL`), is 404 (see
 //!   Pushes), as is any request whose `Host` names a port that is no number;
 //! - a site host, `<artifact ID>.<SITE_DOMAIN>` (`<artifact ID>.localhost`
 //!   without `SITE_DOMAIN` or `HOSTED`; `instance::site_hosts`), is that
-//!   artifact's site: the instance's site routes answer every path there
-//!   (`clax_server::routes::site`), the UI's files under `/_clax/` from the
-//!   static assets as the site routes serve them, with the headers the site
-//!   layer gives every site response (`site_access::site_headers`) and no
-//!   `Access-Control-Allow-Origin`. A page view's report there (`POST
-//!   /_clax/api/analytics`) goes to the instance with `CF-IPCountry` set
-//!   from `request.cf.country`, replacing the client's ([`with_country`]).
+//!   artifact's site: the site routes (`clax_server::routes::site`) in the
+//!   artifact's own object answer every path there
+//!   ([`clax::ClaxArtifactDo`], named by its ID, never the instance's),
+//!   the UI's files under `/_clax/` from the static assets as the site
+//!   routes serve them, with the headers the site layer gives every site
+//!   response (`site_access::site_headers`)
+//!   and no `Access-Control-Allow-Origin`. A page view's report there
+//!   (`POST /_clax/api/analytics`) goes to that object with
+//!   `CF-IPCountry` set from `request.cf.country`, replacing the client's
+//!   ([`with_country`]). No site request reaches the instance's object but
+//!   the few its artifact's object hands it (an asset uploaded or deleted,
+//!   a draft's file, the page runtime's read of its artifact, and its copy
+//!   when it holds none:
+//!   `clax::ClaxArtifactDo`'s Calls to the instance). Each request the
+//!   Worker sends a clax's object says whether every artifact has its copy
+//!   (`SyncComplete`);
 //!   No path-first route below is reached on a site host: `/git/`, `/_diag/`, `/_dev/repos/` and `/do/` are the
 //!   site's own paths, as `/mcp` and `/api/` are;
 //! - with `CLAX_TEST_ROUTES` = `1` (`0` in `wrangler.jsonc`), `/do/{name}/…`
@@ -39,6 +50,10 @@
 //!   overlay's files its type and any-origin reads (`shell::embed_file`),
 //!   except the bridge and the contract's type definitions, which the
 //!   server answers;
+//! - an artifact's room on the app host (`/api/artifacts/<ID>/room`, a
+//!   well-formed ID) goes to its own object too, which holds its one room
+//!   hub, the site's sockets (`/_clax/api/room`) and the app host's alike
+//!   (`clax`'s App host room);
 //! - everything else (the API, `/a/…` with its first-load data, the
 //!   stream's WebSocket) goes to the instance's object, named by
 //!   `CLAX_INSTANCE` (`default` when unset). A file the assets lack goes
@@ -108,6 +123,7 @@
 
 mod app_data;
 pub mod bot;
+mod clax;
 pub mod diag;
 mod instance;
 mod log;
@@ -137,6 +153,7 @@ use worker::{
 use clax_http::host::SiteHosts;
 
 pub use crate::app_data::AppDataDo;
+pub use crate::clax::ClaxArtifactDo;
 pub use crate::instance::InstanceDo;
 
 /// The web UI's static assets (`assets.binding` in `wrangler.jsonc`); the
@@ -195,7 +212,10 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
             return stub.fetch_with_request(req).await;
         }
         Route::Site => {
-            // A service worker's script, of any path, is the instance's
+            // The artifact's own object serves its site
+            // (`clax::ClaxArtifactDo`), never the instance's.
+            let site = site_object(&env, &sites, &host)?;
+            // A service worker's script, of any path, is the server's
             // answer: Clax's own, which unregisters itself, or on a site
             // whose `content_security_policy` is `unrestricted` its own file
             // (`clax_http::host::site_layer`, which reads the setting).
@@ -204,8 +224,14 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 .get("service-worker")?
                 .is_some_and(|v| v.eq_ignore_ascii_case("script"));
             match site_first(&path, worker_script) {
-                SiteFirst::PageView => return to_instance(&env, with_country(req)?).await,
-                SiteFirst::Instance => return to_instance(&env, req).await,
+                SiteFirst::PageView => {
+                    let req = SyncComplete::told(&env, with_country(req)?, true).await?;
+                    return SyncComplete::heard(to_object(&env, Some(site), req).await?);
+                }
+                SiteFirst::Object => {
+                    let req = SyncComplete::told(&env, req, true).await?;
+                    return SyncComplete::heard(to_object(&env, Some(site), req).await?);
+                }
                 SiteFirst::Files => {}
             }
             if let Some(mut res) = static_asset(&env, &path, false).await? {
@@ -218,9 +244,19 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 site_static_headers(res.headers_mut(), public.as_deref(), &host);
                 return Response::try_from(res);
             }
-            return to_instance(&env, req).await;
+            let req = SyncComplete::told(&env, req, true).await?;
+            return SyncComplete::heard(to_object(&env, Some(site), req).await?);
         }
         Route::App => {}
+    }
+    // An artifact's room is one hub, in its own object: the app host's
+    // socket goes there too.
+    if let Some(aid) = app_room(&path) {
+        let stub = env
+            .durable_object(clax::CLAX_BINDING)?
+            .get_by_name(aid.as_str())?;
+        let req = SyncComplete::told(&env, req, false).await?;
+        return SyncComplete::heard(to_object(&env, Some(stub), req).await?);
     }
     // A hosted instance's gate decides who gets the gallery pages (a
     // guest is sent to sign in), so the instance serves them there.
@@ -238,12 +274,13 @@ const PAGE_VIEW_PATH: &str = "/_clax/api/analytics";
 /// Where a site host's request goes before the static files are looked in.
 #[derive(Debug, PartialEq, Eq)]
 enum SiteFirst {
-    /// A page view's report: to the instance with Cloudflare's country
-    /// ([`with_country`]).
+    /// A page view's report: to the object serving the site with
+    /// Cloudflare's country ([`with_country`]).
     PageView,
-    /// A service worker's script: to the instance as it came.
-    Instance,
-    /// The static files, then the instance.
+    /// A service worker's script: to the object serving the site as it
+    /// came.
+    Object,
+    /// The static files, then the object serving the site.
     Files,
 }
 
@@ -251,12 +288,12 @@ enum SiteFirst {
 /// it carries `Service-Worker: script`. A page view's report goes with
 /// Cloudflare's country whatever else it carries: anyone may send a
 /// `Service-Worker` header, and a report sent with one must not take the
-/// client's own `CF-IPCountry` to the instance.
+/// client's own `CF-IPCountry` to the object serving the site.
 fn site_first(path: &str, worker_script: bool) -> SiteFirst {
     if path == PAGE_VIEW_PATH {
         SiteFirst::PageView
     } else if worker_script {
-        SiteFirst::Instance
+        SiteFirst::Object
     } else {
         SiteFirst::Files
     }
@@ -268,20 +305,151 @@ const COUNTRY_HEADER: &str = "cf-ipcountry";
 /// `req`, a page view's report, with `CF-IPCountry` set to the country
 /// Cloudflare places the client in (`request.cf.country`,
 /// [`forwarded_country`]), replacing whatever the client sent, and removed
-/// where Cloudflare names none: the instance's object, whose request has no
-/// `cf` of its own, takes the header as given
+/// where Cloudflare names none: the object serving the site, whose request
+/// has no `cf` of its own, takes the header as given
 /// (`clax_http::hosted::Hosted::country`). The runtime's request cannot be
 /// changed, so it is made anew over the same body.
 fn with_country(req: Request) -> Result<Request> {
+    let country = forwarded_country(req.cf().and_then(worker::Cf::country));
+    reheaded(req, |h| match &country {
+        Some(c) => h.set(COUNTRY_HEADER, c),
+        None => h.delete(COUNTRY_HEADER),
+    })
+}
+
+/// `req` made anew over the same body with its headers as `change` leaves
+/// a copy of them: the runtime's request cannot be changed.
+fn reheaded(req: Request, change: impl FnOnce(&worker::Headers) -> Result<()>) -> Result<Request> {
     let headers = req.headers().clone();
-    match forwarded_country(req.cf().and_then(worker::Cf::country)) {
-        Some(c) => headers.set(COUNTRY_HEADER, &c)?,
-        None => headers.delete(COUNTRY_HEADER)?,
-    }
+    change(&headers)?;
     let init = worker::web_sys::RequestInit::new();
     init.set_headers(headers.as_ref());
     let made = worker::web_sys::Request::new_with_request_and_init(req.inner(), &init)?;
     Ok(Request::from(made))
+}
+
+/// Whether every artifact has its copy, as this isolate knows it: what
+/// the Worker tells each clax's object it sends a request
+/// (`clax::SYNC_COMPLETE_HEADER`), so an object that holds no copy then
+/// answers as for an artifact that does not exist without asking the
+/// instance (`clax`'s Before a copy). The Worker keeps no state but this
+/// isolate's memory: it asks the instance at most once per isolate
+/// (`GET /_internal/worker-facts`, at its first request to a clax's object),
+/// and learns it besides from any object's answer that carries the header,
+/// which it removes. Once known it stays known: the instance records when a
+/// pass first sent every artifact and keeps it.
+///
+/// The same question gives the SHA-256 of the instance owner's token: a
+/// request to a clax's object that presents that token (`Authorization:
+/// Bearer`) goes with `clax::OWNER_HEADER` in its place, and the object
+/// serves it as its own owner's, as the instance's site host served the
+/// owner's token; the object never sees the token.
+struct SyncComplete;
+
+/// The SHA-256 of the instance owner's token, as the instance answered
+/// [`SyncComplete`]'s question.
+static OWNER_TOKEN_SHA256: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// [`SyncComplete`]'s state: not yet asked, asked and not complete, or
+/// complete.
+static SYNC_COMPLETE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const SYNC_UNASKED: u8 = 0;
+const SYNC_ASKED: u8 = 1;
+const SYNC_DONE: u8 = 2;
+
+impl SyncComplete {
+    /// Whether every artifact has its copy, asking the instance the first
+    /// time in this isolate.
+    async fn known(env: &Env) -> bool {
+        match SYNC_COMPLETE.compare_exchange(
+            SYNC_UNASKED,
+            SYNC_ASKED,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Err(SYNC_DONE) => true,
+            Err(_) => false,
+            Ok(_) => {
+                let done = worker_facts(env).await.unwrap_or_else(|e| {
+                    worker::console_warn!("where the copies stand was not read: {e}");
+                    false
+                });
+                if done {
+                    SYNC_COMPLETE.store(SYNC_DONE, Ordering::Relaxed);
+                }
+                done
+            }
+        }
+    }
+
+    /// `req`, for a clax's object, carrying the header when every artifact
+    /// has its copy and never the one it came with; on a site host
+    /// (`site`), the owner's token replaced by the owner's mark.
+    async fn told(env: &Env, req: Request, site: bool) -> Result<Request> {
+        let done = Self::known(env).await;
+        reheaded(req, |h| {
+            if done {
+                h.set(clax::SYNC_COMPLETE_HEADER, "1")?;
+            } else {
+                h.delete(clax::SYNC_COMPLETE_HEADER)?;
+            }
+            h.delete(clax::OWNER_HEADER)?;
+            let presented = h
+                .get("authorization")?
+                .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string));
+            let owner = OWNER_TOKEN_SHA256.get().is_some_and(|known| {
+                presented.is_some_and(|t| {
+                    clax_core::secret::constant_time_eq(
+                        clax_core::secret::sha256_hex(t.trim()).as_bytes(),
+                        known.as_bytes(),
+                    )
+                })
+            });
+            if site && owner {
+                h.delete("authorization")?;
+                h.set(clax::OWNER_HEADER, "1")?;
+            }
+            Ok(())
+        })
+    }
+
+    /// `res`, a clax's object's answer, without the header; one that
+    /// carried it tells this isolate that every artifact has its copy.
+    fn heard(res: Response) -> Result<Response> {
+        if res.status_code() == 101 || res.headers().get(clax::SYNC_COMPLETE_HEADER)?.is_none() {
+            return Ok(res);
+        }
+        SYNC_COMPLETE.store(SYNC_DONE, Ordering::Relaxed);
+        let headers = res.headers().clone();
+        headers.delete(clax::SYNC_COMPLETE_HEADER)?;
+        let status = res.status_code();
+        let inner: worker::web_sys::Response = res.into();
+        let init = worker::web_sys::ResponseInit::new();
+        init.set_status(status);
+        init.set_status_text(&inner.status_text());
+        init.set_headers(headers.as_ref());
+        let made = worker::web_sys::Response::new_with_opt_readable_stream_and_init(
+            inner.body().as_ref(),
+            &init,
+        )?;
+        Ok(Response::from(made))
+    }
+}
+
+/// Whether the instance says a pass has sent every artifact its copy
+/// (`GET /_internal/worker-facts`), keeping the SHA-256 of the owner's
+/// token it names ([`OWNER_TOKEN_SHA256`]).
+async fn worker_facts(env: &Env) -> Result<bool> {
+    let req = Request::new(
+        &format!("http://{INSTANCE_INTERNAL}{}", instance::WORKER_FACTS_PATH),
+        worker::Method::Get,
+    )?;
+    let mut res = instance_stub(env)?.fetch_with_request(req).await?;
+    let v: Value = res.json().await?;
+    if let Some(h) = v["owner_token_sha256"].as_str() {
+        let _ = OWNER_TOKEN_SHA256.set(h.to_string());
+    }
+    Ok(v["complete"].as_bool().unwrap_or(false))
 }
 
 /// The `CF-IPCountry` the Worker forwards for a client Cloudflare places
@@ -293,19 +461,48 @@ fn forwarded_country(cf: Option<String>) -> Option<String> {
         .filter(|c| !c.is_empty() && c.len() <= 8 && c.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-/// `req` for the instance's object, unless its declared body is too large;
-/// a body of no declared length goes through [`forward_undeclared`].
+/// `req` for the instance's object ([`to_object`]).
 async fn to_instance(env: &Env, req: Request) -> Result<Response> {
+    to_object(env, None, req).await
+}
+
+/// The artifact whose room on the app host `path` is,
+/// `/api/artifacts/<ID>/room` with a well-formed ID.
+pub(crate) fn app_room(path: &str) -> Option<clax_core::ArtifactId> {
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["", "api", "artifacts", id, "room"] => clax_core::ArtifactId::parse(id).ok(),
+        _ => None,
+    }
+}
+
+/// The object a site host's request goes to: its artifact's own
+/// (`clax::ClaxArtifactDo`, `get_by_name(<artifact ID>)`).
+fn site_object(env: &Env, sites: &SiteHosts, host: &str) -> Result<worker::Stub> {
+    let Some(target) = sites.target(host) else {
+        return Err(worker::Error::RustError(format!("{host} is no site host")));
+    };
+    env.durable_object(clax::CLAX_BINDING)?
+        .get_by_name(target.artifact.as_str())
+}
+
+/// `req` for `object` (the instance's with `None`), unless its declared
+/// body is too large; a body of no declared length goes through
+/// [`forward_undeclared`].
+async fn to_object(env: &Env, object: Option<worker::Stub>, req: Request) -> Result<Response> {
     if let Some(res) = instance::refuse_declared(&req)? {
         return Ok(res);
     }
+    let stub = match object {
+        Some(s) => s,
+        None => instance_stub(env)?,
+    };
     if instance::undeclared_body(&req)? {
-        return forward_undeclared(env, req).await;
+        return forward_undeclared(stub, req).await;
     }
-    instance_stub(env)?.fetch_with_request(req).await
+    stub.fetch_with_request(req).await
 }
 
-/// `req`, whose body declares no length, for the instance's object, its
+/// `req`, whose body declares no length, for `stub`'s object, its
 /// body relayed by the Worker ([`Relay`]) rather than handed on whole. The
 /// object may answer before it has read the whole body (413 past its
 /// limit, or 429), and the runtime fails any read of the Worker's request
@@ -313,7 +510,7 @@ async fn to_instance(env: &Env, req: Request) -> Result<Response> {
 /// body handed on whole is still being copied then. So once the object
 /// answers, the Worker lets go of the request stream (which cancels it)
 /// before it returns, and the relay ends.
-async fn forward_undeclared(env: &Env, mut req: Request) -> Result<Response> {
+async fn forward_undeclared(stub: worker::Stub, mut req: Request) -> Result<Response> {
     let held = Rc::new(std::cell::RefCell::new(Some(Box::pin(req.stream()?))));
     let body = wasm_streams::ReadableStream::from_stream(Relay(held.clone()));
     let mut init = worker::RequestInit::new();
@@ -321,7 +518,7 @@ async fn forward_undeclared(env: &Env, mut req: Request) -> Result<Response> {
         .with_headers(req.headers().clone())
         .with_body(Some(body.into_raw().into()));
     let relayed = Request::new_with_init(req.url()?.as_str(), &init)?;
-    let res = instance_stub(env)?.fetch_with_request(relayed).await;
+    let res = stub.fetch_with_request(relayed).await;
     drop(held.borrow_mut().take());
     res
 }
@@ -373,8 +570,9 @@ enum Route<'a> {
     /// `/do/{name}/…` with the test routes on: the spike's object `name`
     /// (`None` when the path names none).
     Spike(Option<&'a str>),
-    /// A site host's request: the instance's site routes, and nothing
-    /// else, answer it (the UI's static files under `/_clax/` among them).
+    /// A site host's request: the site routes in its artifact's own
+    /// object, and nothing else, answer it (the UI's static files under
+    /// `/_clax/` among them).
     Site,
     /// The retired content origin's (`RETIRED_CONTENT_ORIGIN`): the
     /// instance alone, which redirects an asset's old address to its site
@@ -453,7 +651,11 @@ fn route<'a>(
     spike: bool,
 ) -> Route<'a> {
     let sites = hosts.sites;
-    let internal = [INSTANCE_INTERNAL, app_data::APP_DATA_INTERNAL];
+    let internal = [
+        INSTANCE_INTERNAL,
+        app_data::APP_DATA_INTERNAL,
+        clax::CLAX_INTERNAL,
+    ];
     if path.starts_with("/_internal/")
         || url_host.is_some_and(|h| internal.contains(&h))
         || internal.iter().any(|h| h.eq_ignore_ascii_case(host))
@@ -486,7 +688,7 @@ fn route<'a>(
 }
 
 /// The instance's object, named by `CLAX_INSTANCE` (`default` when unset).
-fn instance_stub(env: &Env) -> Result<worker::Stub> {
+pub(crate) fn instance_stub(env: &Env) -> Result<worker::Stub> {
     let name = env
         .var("CLAX_INSTANCE")
         .map(|v| v.to_string())
@@ -545,6 +747,17 @@ pub(crate) async fn owner_reaches(env: &Env, artifact: &str) -> Result<bool> {
         .await?
         .status_code()
         == 204)
+}
+
+/// Where the claxen's own sites' copies stand, as the instance answers
+/// it (`GET /_internal/site-copies`; `instance::Host::site_copies`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn site_copies(env: &Env) -> Result<Response> {
+    let req = Request::new(
+        &format!("http://{INSTANCE_INTERNAL}{}", instance::SITE_COPIES_PATH),
+        worker::Method::Get,
+    )?;
+    instance_stub(env)?.fetch_with_request(req).await
 }
 
 /// The consumer of the queue the Artifacts event subscription delivers to
@@ -1117,6 +1330,24 @@ mod tests {
     }
 
     #[test]
+    fn only_an_artifacts_room_on_the_app_host_is_its_room() {
+        assert_eq!(
+            super::app_room("/api/artifacts/abcdefghjkmn/room").map(|a| a.as_str().to_string()),
+            Some("abcdefghjkmn".to_string())
+        );
+        for p in [
+            "/api/artifacts/x/room",
+            "/api/artifacts//room",
+            "/api/artifacts/abcdefghjkmn/room/x",
+            "/api/artifacts/abcdefghjkmn/live",
+            "/_clax/api/room",
+            "/api/artifacts/abcdefghjkmn",
+        ] {
+            assert!(super::app_room(p).is_none(), "{p}");
+        }
+    }
+
+    #[test]
     fn calls_between_objects_are_refused_on_every_host() {
         let sites = SiteHosts::new("clax.run").unwrap();
         for host in [SITE, APP] {
@@ -1125,7 +1356,11 @@ mod tests {
                 Route::Refused
             );
         }
-        for internal in [super::INSTANCE_INTERNAL, super::app_data::APP_DATA_INTERNAL] {
+        for internal in [
+            super::INSTANCE_INTERNAL,
+            super::app_data::APP_DATA_INTERNAL,
+            super::clax::CLAX_INTERNAL,
+        ] {
             assert_eq!(
                 route("/", Some(internal), APP, &sites, true),
                 Route::Refused,
@@ -1211,7 +1446,7 @@ mod tests {
         );
     }
 
-    /// A page view's report goes to the instance on a site host, with the
+    /// A page view's report goes to the object serving the site, with the
     /// country Cloudflare names, never the client's.
     #[test]
     fn a_page_views_country_is_cloudflares_alone() {
@@ -1234,10 +1469,7 @@ mod tests {
             super::site_first(super::PAGE_VIEW_PATH, false),
             super::SiteFirst::PageView
         );
-        assert_eq!(
-            super::site_first("/sw.js", true),
-            super::SiteFirst::Instance
-        );
+        assert_eq!(super::site_first("/sw.js", true), super::SiteFirst::Object);
         assert_eq!(
             super::site_first("/_clax/bridge.js", false),
             super::SiteFirst::Files

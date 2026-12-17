@@ -30,6 +30,14 @@
 //! artifact's access (`clax_http::site_access::site_access_layer`); before
 //! that, a live page's site answers 404 to a caller that may not see live
 //! pages (`clax_http::live_access::sees_live_pages`), as a missing one does.
+//!
+//! On a clax's own server, which serves the site from a copy of its rows
+//! (`clax_http::site_host`), an asset uploaded or deleted, a draft's file
+//! and the page runtime's read of its artifact are the instance's to
+//! answer: once the access check let the
+//! caller in, they are handed to the instance with that caller
+//! (`clax_http::clax_link`), which serves them as this module does
+//! ([`serve_handed`]).
 
 use super::{assets, content, drafts, health};
 use axum::Router;
@@ -66,6 +74,12 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
         .route("/_blob/{asset_id}/{asset}", get(scoped_blob))
         .route("/{*path}", get(current_file))
         .merge(super::site_api::routes(state))
+        // Inside the access check: what a clax's own server cannot answer
+        // goes to the instance with the caller it found.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            hand_to_instance,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             clax_http::site_access::site_access_layer,
@@ -195,6 +209,44 @@ async fn session_start(
 #[derive(serde::Deserialize)]
 struct StartQuery {
     next: Option<String>,
+}
+
+/// On a clax's own server (`AppState::instance_link`), a site request it
+/// cannot answer from its copy (`clax_http::clax_link::handed`: an asset
+/// uploaded or deleted, a draft's file, the page runtime's read of its
+/// artifact) is handed to the instance with the caller the site's access
+/// check found, and the instance's answer is its answer, its
+/// `Content-Security-Policy` the one the instance's site layer gave it. Every other request, and every request on any other server,
+/// goes on.
+async fn hand_to_instance(
+    State(s): State<AppState>,
+    site: Extension<SiteRequest>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let link = match &s.instance_link {
+        Some(l) if clax_http::clax_link::handed(req.method().as_str(), req.uri().path()) => {
+            l.clone()
+        }
+        _ => return next.run(req).await,
+    };
+    let Some(caller) = req
+        .extensions()
+        .get::<clax_http::site_access::SiteCaller>()
+        .cloned()
+    else {
+        return next.run(req).await;
+    };
+    let aid = site.artifact.clone();
+    match clax_rt::spawn(async move { link.hand(&aid, &caller, req).await }).await {
+        // The instance's site layer set its policy: this one adds none.
+        Ok(mut res) => {
+            res.extensions_mut()
+                .insert(clax_http::content_policy::ContentPolicySet);
+            res
+        }
+        Err(_) => ApiError::from(CoreError::TaskFailed).into_response(),
+    }
 }
 
 /// A live page's site is 404 to a caller that may not see live pages.
@@ -453,4 +505,43 @@ async fn scoped_blob(
         return Err(ApiError::not_found());
     }
     serve_current(&s, &site, format!("_blob/{aid}/{asset_id}"), &req).await
+}
+
+/// The instance's half of a site request a clax's own server handed over
+/// (`clax_http::clax_link`): served by `router`, the instance's own, as its
+/// site host serves it, for `caller`, whom the site's access check takes
+/// in place of the request's cookies once they still read the artifact
+/// (`clax_http::clax_link::HandedCaller`; else 403 `not_admitted`). Only a
+/// request a clax hands over (`clax_http::clax_link::handed`) is served,
+/// any other is 404, and only on artifact `aid`'s own site host: a `Host`
+/// that is any other is 403 `another_artifact`.
+pub async fn serve_handed(
+    router: &Router,
+    s: &AppState,
+    aid: &ArtifactId,
+    caller: clax_http::site_access::SiteCaller,
+    mut req: Request,
+) -> Response {
+    use tower::ServiceExt as _;
+    if !clax_http::clax_link::handed(req.method().as_str(), req.uri().path()) {
+        return ApiError::not_found().into_response();
+    }
+    let host = req
+        .headers()
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    if s.sites().target(host).is_none_or(|t| t.artifact != *aid) {
+        return ApiError::forbidden(
+            "another_artifact",
+            "a request handed over is served on its own artifact's site host alone",
+        )
+        .into_response();
+    }
+    req.extensions_mut()
+        .insert(clax_http::clax_link::HandedCaller(caller));
+    match router.clone().oneshot(req).await {
+        Ok(res) => res,
+        Err(never) => match never {},
+    }
 }

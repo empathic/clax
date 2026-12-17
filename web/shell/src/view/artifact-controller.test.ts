@@ -574,6 +574,17 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     ctl.dispose();
   });
 
+  it("opens the stream STREAM_WAIT_MS after the start when the frame has not loaded by then", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { STREAM_WAIT_MS } = await import("./artifact-controller");
+    const { ctl } = await started();
+    await vi.waitFor(() => expect(ctl.state.get().data).not.toBeNull());
+    expect(FakeES.last).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(STREAM_WAIT_MS);
+    await vi.waitFor(() => expect(FakeES.last).toBeDefined());
+    ctl.dispose();
+  });
+
   it("opens the stream once the frame has loaded, so it never competes with the page's first paint", async () => {
     // The fallback, `STREAM_WAIT_MS` after the start, runs on fake time: only the frame's load opens the stream here.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

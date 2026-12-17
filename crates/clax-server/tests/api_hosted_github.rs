@@ -207,14 +207,35 @@ impl Site {
             .send()
             .await
             .unwrap();
-        if res.status() != 303 {
+        if res.status() != 200 {
             return Err(res.status().as_u16());
         }
-        assert_eq!(res.headers()[LOCATION], "/");
-        Ok(format!(
-            "clax_session={}",
-            cookie_of(&res, "clax_session").expect("a session")
-        ))
+        let session = cookie_of(&res, "clax_session").expect("a session");
+        assert_eq!(hop_target(res).await, "/");
+        Ok(format!("clax_session={session}"))
+    }
+
+    /// Signs a new browser in as GitHub account `id` from
+    /// `/auth/github?next=<next>`: its session cookie and where the
+    /// callback sends it.
+    async fn sign_in_next(&self, id: i64, next: &str) -> (String, String) {
+        self.clock.advance(60);
+        let q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("next", next)
+            .finish();
+        let (state, flow) = self.start_at(&format!("/auth/github?{q}")).await;
+        let res = self
+            .get(
+                &format!("/auth/github/callback?code=code-{id}&state={state}"),
+                Some(&flow),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200, "{next:?}");
+        let session = cookie_of(&res, "clax_session").expect("a session");
+        let to = hop_target(res).await;
+        (format!("clax_session={session}"), to)
     }
 
     async fn me(&self, session: &str) -> Value {
@@ -327,7 +348,9 @@ async fn a_new_github_person_starts_with_the_quickstart() {
     let site = Site::with_quickstart("a").await;
     site.account(1, "theowner", None);
     let owner = site.sign_in(1).await.unwrap();
-    assert!(site.listing(&owner).await.is_empty());
+    let mine = site.listing(&owner).await;
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0]["title"], clax_core::quickstart::TITLE);
     site.account(2, "grace", Some("Grace Hopper"));
     let grace = site.sign_in(2).await.unwrap();
     let pid = pid_of(&site, &grace).await;
@@ -350,11 +373,14 @@ async fn a_new_github_person_starts_with_the_quickstart() {
         site.ts.store.version_capabilities(id.as_str(), 1).unwrap()
     );
     // Another sign-in of the same member makes no second one, and the
-    // owner's own listing and sign-in are untouched.
+    // owner's listing holds their own copy alone.
     let again = site.sign_in(2).await.unwrap();
     assert_eq!(site.listing(&again).await.len(), 1);
     let owner = site.sign_in(1).await.unwrap();
-    assert!(site.listing(&owner).await.is_empty());
+    let again = site.listing(&owner).await;
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0]["id"], mine[0]["id"]);
+    assert_ne!(again[0]["id"], list[0]["id"]);
 }
 
 #[tokio::test]
@@ -401,6 +427,90 @@ async fn a_returning_person_gets_the_new_release() {
     let list = site.listing(&grace).await;
     assert_eq!(list.len(), 1, "{list:?}");
     assert_eq!(list[0]["id"], id);
+}
+
+/// A sign-in from the landing page (`next=/start/`) returns to the person's
+/// own quickstart while it is a live artifact of theirs, and to the
+/// gallery once it is not; any other `next`, one like it included, keeps
+/// its destination, and none leaves the origin.
+#[tokio::test]
+async fn a_sign_in_from_the_landing_page_returns_to_the_persons_quickstart() {
+    let site = Site::with_quickstart("a").await;
+    site.account(2, "grace", None);
+    let (grace, to) = site.sign_in_next(2, "/start/").await;
+    let pid = pid_of(&site, &grace).await;
+    let id = site
+        .ts
+        .store
+        .quickstart_of(Some(&pid))
+        .unwrap()
+        .unwrap()
+        .artifact_id
+        .unwrap();
+    let page = format!("/a/{}", id.as_str());
+    assert_eq!(to, page);
+    // Returning, she lands in it again; signing in elsewhere keeps its place.
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, page);
+    site.sign_in(2).await.unwrap();
+    let port = site.ts.addr.port();
+    let cases = [
+        ("/a/7q3k9mzx2b4t".to_string(), "/a/7q3k9mzx2b4t"),
+        ("/start/index.html".into(), "/start/index.html"),
+        (
+            "/start/?next=https://evil.example/".into(),
+            "/start/?next=https://evil.example/",
+        ),
+        ("/start".into(), "/start"),
+        ("//start/".into(), "/"),
+        ("//evil.example/start/".into(), "/"),
+        ("https://evil.example/start/".into(), "/"),
+        (format!("http://localhost:{port}/start/"), "/"),
+    ];
+    for (next, want) in cases {
+        assert_eq!(site.sign_in_next(2, &next).await.1, want, "{next:?}");
+    }
+
+    // Once she deletes it, the landing page's sign-in opens her gallery.
+    site.ts
+        .store
+        .delete_artifact(&clax_core::audit::AuditCtx::DAEMON, &id)
+        .unwrap();
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
+}
+
+/// The site's owner signing in from the landing page lands on their own
+/// quickstart, as anyone else does.
+#[tokio::test]
+async fn the_owner_signing_in_from_the_landing_page_lands_on_their_own_quickstart() {
+    let site = Site::with_quickstart("a").await;
+    site.account(1, "theowner", None);
+    let (owner, to) = site.sign_in_next(1, "/start/").await;
+    assert_eq!(site.me(&owner).await["person"]["owner"], json!(true));
+    let id = site
+        .ts
+        .store
+        .quickstart_of(None)
+        .unwrap()
+        .unwrap()
+        .artifact_id
+        .expect("the owner's quickstart");
+    let page = format!("/a/{}", id.as_str());
+    assert_eq!(to, page);
+    let list = site.listing(&owner).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["id"], id.as_str());
+    // Returning, they land in it again.
+    assert_eq!(site.sign_in_next(1, "/start/").await.1, page);
+}
+
+/// Without a quickstart release (none carried, or `[gallery] quickstart =
+/// false`), a sign-in from the landing page opens the gallery.
+#[tokio::test]
+async fn without_a_quickstart_a_sign_in_from_the_landing_page_opens_the_gallery() {
+    let site = Site::new(2).await;
+    site.account(2, "grace", None);
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
 }
 
 /// The version of `id`'s approval, which Clax recorded.
@@ -661,8 +771,47 @@ async fn a_github_sign_in_returns_to_a_safe_next_and_nowhere_else() {
             .send()
             .await
             .unwrap();
-        assert_eq!(res.status(), 303, "{next:?}");
-        assert_eq!(res.headers()[LOCATION], want, "{next:?}");
+        assert_eq!(res.status(), 200, "{next:?}");
         assert!(cookie_of(&res, "clax_session").is_some(), "{next:?}");
+        assert_eq!(hop_target(res).await, want, "{next:?}");
     }
+}
+
+/// Where a sign-in's answer goes on to: the page that goes there itself, as
+/// a same-origin navigation (`clax_server::github::hop_page`), with the
+/// path in its `data-next`, its script and its refresh alike.
+async fn hop_target(res: reqwest::Response) -> String {
+    assert!(
+        res.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    assert_eq!(res.headers()["x-frame-options"], "DENY");
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let html = res.text().await.unwrap();
+    let at = html.find("data-next=\"").expect("data-next") + "data-next=\"".len();
+    let next = &html[at..at + html[at..].find('"').unwrap()];
+    assert!(
+        html.contains(&format!("content=\"0;url={next}\"")),
+        "{html}"
+    );
+    let unescaped = next
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    assert!(
+        html.contains(&format!(
+            "location.replace({})",
+            serde_json::to_string(&unescaped)
+                .unwrap()
+                .replace('<', "\\u003c")
+                .replace('>', "\\u003e")
+                .replace('&', "\\u0026")
+        )),
+        "{html}"
+    );
+    unescaped
 }

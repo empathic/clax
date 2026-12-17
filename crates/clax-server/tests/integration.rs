@@ -154,6 +154,8 @@ mod api_queues;
 mod api_quickstart;
 #[cfg(any(not(clax_split), clax_split = "api_remote_artifacts"))]
 mod api_remote_artifacts;
+#[cfg(any(not(clax_split), clax_split = "api_remote_pull"))]
+mod api_remote_pull;
 #[cfg(any(not(clax_split), clax_split = "api_remote_requests"))]
 mod api_remote_requests;
 #[cfg(any(not(clax_split), clax_split = "api_remote_watch"))]
@@ -235,6 +237,8 @@ mod sample_anthropic;
 mod shell_boot;
 #[cfg(any(not(clax_split), clax_split = "shell_entries"))]
 mod shell_entries;
+#[cfg(any(not(clax_split), clax_split = "signin_boot"))]
+mod signin_boot;
 
 /// Cargo's test autodiscovery is off for this crate (`autotests = false` in
 /// its manifest), so a file in `tests/`, or a directory there with a

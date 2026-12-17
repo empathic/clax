@@ -23,6 +23,11 @@
 //!   would otherwise delete up to 13 months of rows at once, past the hosted
 //!   Worker's transaction cap.
 //!
+//! - **A batch a clax's own store hands over is taken once**
+//!   ([`Store::analytics_record_once`]): its name is kept beside its
+//!   artifact (`clax_view_batches`) in the transaction that adds it, for
+//!   [`BATCH_NAMES_KEPT_DAYS`] days.
+//!
 //! Every time is the store's clock's ([`Store::now_utc`]); days are UTC.
 
 use super::Store;
@@ -35,6 +40,11 @@ use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::HashMap;
+
+/// How many days the name of a batch of page views a clax's own store
+/// handed over is kept ([`Store::analytics_record_once`]): far longer than
+/// a clax sends one again for.
+pub const BATCH_NAMES_KEPT_DAYS: u64 = 7;
 
 /// What a bounded deletion pass did: how many rows it deleted, and whether
 /// rows it may delete are left for the next pass.
@@ -175,6 +185,88 @@ impl Store {
         self.with_tx(|tx| record_in(tx, batch))
     }
 
+    /// Writes `batch` as [`Store::analytics_record`] does, unless a batch
+    /// named `name` of artifact `artifact` was taken in before: a batch a
+    /// clax's own store handed over, which it sends again until it hears
+    /// it was taken. The name is kept in the same transaction. True when it
+    /// was taken in now.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn analytics_record_once(&self, artifact: &str, name: &str, batch: &Batch) -> Result<bool> {
+        let today = day_key(self.now_utc());
+        self.with_tx(|tx| {
+            let fresh = tx.execute(
+                "INSERT INTO clax_view_batches (artifact_id, batch_id, day) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (artifact_id, batch_id) DO NOTHING",
+                params![artifact, name, today],
+            )? == 1;
+            if fresh {
+                record_in(tx, batch)?;
+            }
+            Ok(fresh)
+        })
+    }
+
+    /// Writes `batch` as [`Store::analytics_record`] does and, in the same
+    /// transaction, keeps `out` (each a view batch's name and its days as
+    /// JSON) for the instance, after those kept before: what a clax's own
+    /// store counted and has not yet handed over, so its seen rows are
+    /// never kept without its sums. Past `cap` batches kept, the oldest are
+    /// deleted: how many.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn analytics_record_out(
+        &self,
+        batch: &Batch,
+        out: &[(String, String)],
+        cap: usize,
+    ) -> Result<usize> {
+        if batch.is_empty() && out.is_empty() {
+            return Ok(0);
+        }
+        self.with_tx(|tx| {
+            record_in(tx, batch)?;
+            out_in(tx, out, cap)
+        })
+    }
+
+    /// The oldest `limit` view batches kept for the instance
+    /// ([`Store::analytics_record_out`]): each one's name and days.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_views_out(&self, limit: usize) -> Result<Vec<(String, String)>> {
+        self.with_read(|c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT batch_id, days FROM clax_views_out ORDER BY seq LIMIT ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![limit_of(limit)], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Forgets the view batches named `names` kept for the instance: it
+    /// answered them.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_views_done(&self, names: &[String]) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        self.with_tx(|tx| {
+            let mut del = tx.prepare_cached("DELETE FROM clax_views_out WHERE batch_id = ?1")?;
+            for n in names {
+                del.execute(params![n])?;
+            }
+            Ok(())
+        })
+    }
+
     /// The day's rollover, in one transaction: writes `batch` (the old
     /// day's views not yet written, or an empty one), then deletes the
     /// secret of every day before today and at most `limit` of those days'
@@ -184,9 +276,27 @@ impl Store {
     /// # Errors
     /// The database's.
     pub fn analytics_rollover(&self, batch: &Batch, limit: usize) -> Result<Pass> {
+        self.analytics_rollover_out(batch, limit, &[], 0)
+            .map(|(p, _)| p)
+    }
+
+    /// [`Store::analytics_rollover`], keeping `out` for the instance in the
+    /// same transaction as [`Store::analytics_record_out`] does: the pass,
+    /// and how many of the oldest batches kept past `cap` were deleted.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn analytics_rollover_out(
+        &self,
+        batch: &Batch,
+        limit: usize,
+        out: &[(String, String)],
+        cap: usize,
+    ) -> Result<(Pass, usize)> {
         let today = day_key(self.now_utc());
         self.with_tx(|tx| {
             record_in(tx, batch)?;
+            let dropped = out_in(tx, out, cap)?;
             let mut deleted = tx.execute(
                 "DELETE FROM analytics_day_secrets WHERE day < ?1",
                 params![today],
@@ -204,7 +314,7 @@ impl Store {
                 )
                 .optional()?
                 .is_some();
-            Ok(Pass { deleted, more })
+            Ok((Pass { deleted, more }, dropped))
         })
     }
 
@@ -259,7 +369,25 @@ impl Store {
                 deleted += n;
                 left -= n.min(left);
             }
-            let more = tx.query_row(
+            // The names of batches handed over, past their keep.
+            let names_cutoff = (self.now_utc().date_naive()
+                - Days::new(BATCH_NAMES_KEPT_DAYS))
+            .format("%Y-%m-%d")
+            .to_string();
+            if left > 0 {
+                let n = tx.execute(
+                    "DELETE FROM clax_view_batches WHERE (artifact_id, batch_id) IN
+                        (SELECT artifact_id, batch_id FROM clax_view_batches WHERE day < ?1 LIMIT ?2)",
+                    params![names_cutoff, limit_of(left)],
+                )?;
+                deleted += n;
+            }
+            let names_left: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM clax_view_batches WHERE day < ?1)",
+                params![names_cutoff],
+                |r| r.get(0),
+            )?;
+            let more: bool = tx.query_row(
                 &format!(
                     "SELECT EXISTS(SELECT 1 FROM analytics_days WHERE {})
                          OR EXISTS(SELECT 1 FROM analytics_dims WHERE {})
@@ -271,7 +399,10 @@ impl Store {
                 params![cutoff],
                 |r| r.get(0),
             )?;
-            Ok(Pass { deleted, more })
+            Ok(Pass {
+                deleted,
+                more: more || names_left,
+            })
         })
     }
 
@@ -421,6 +552,32 @@ fn pruned(table: &str) -> String {
 }
 
 /// [`Store::analytics_record`]'s writes, in `tx`.
+/// Keeps `out` in `clax_views_out` after what is kept, then deletes the
+/// oldest past `cap` (none when `out` is empty): how many.
+fn out_in(tx: &Transaction<'_>, out: &[(String, String)], cap: usize) -> Result<usize> {
+    if out.is_empty() {
+        return Ok(0);
+    }
+    let mut ins = tx.prepare_cached(
+        "INSERT INTO clax_views_out (batch_id, days) VALUES (?1, ?2)
+         ON CONFLICT (batch_id) DO NOTHING",
+    )?;
+    for (name, days) in out {
+        ins.execute(params![name, days])?;
+    }
+    let held: i64 = tx.query_row("SELECT count(*) FROM clax_views_out", [], |r| r.get(0))?;
+    let over = held.saturating_sub(limit_of(cap)).max(0);
+    if over == 0 {
+        return Ok(0);
+    }
+    let n = tx.execute(
+        "DELETE FROM clax_views_out WHERE seq IN
+            (SELECT seq FROM clax_views_out ORDER BY seq LIMIT ?1)",
+        params![over],
+    )?;
+    Ok(n)
+}
+
 fn record_in(tx: &Transaction<'_>, batch: &Batch) -> Result<()> {
     let mut live =
         tx.prepare_cached("SELECT 1 FROM artifacts WHERE id = ?1 AND deleted_at IS NULL")?;
@@ -564,6 +721,41 @@ mod tests {
     fn count(st: &Store, sql: &str) -> i64 {
         st.with_read(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
             .unwrap()
+    }
+
+    /// A batch a clax's own store handed over is taken in once however
+    /// often it is sent; another name adds again; the names go after
+    /// their keep.
+    #[test]
+    fn a_named_batch_is_taken_in_once() {
+        let clock = Arc::new(ManualClock::at("2026-11-19T10:00:00Z"));
+        let (_d, st) = store_with_clock(clock.clone());
+        let a = artifact(&st);
+        let b = batch_of(&a, "2026-11-19", &[view("index.html")]);
+        assert!(st.analytics_record_once(a.as_str(), "b1", &b).unwrap());
+        assert!(
+            !st.analytics_record_once(a.as_str(), "b1", &b).unwrap(),
+            "sent again"
+        );
+        let views = || {
+            st.analytics_range(&a, day("2026-11-19"), day("2026-11-19"))
+                .unwrap()
+                .days[0]
+                .views
+        };
+        assert_eq!(views(), 1);
+        assert!(st.analytics_record_once(a.as_str(), "b2", &b).unwrap());
+        assert_eq!(views(), 2);
+        let names = || count(&st, "SELECT count(*) FROM clax_view_batches");
+        assert_eq!(names(), 2);
+        clock.advance((BATCH_NAMES_KEPT_DAYS as i64 - 1) * 86_400);
+        st.analytics_prune(100).unwrap();
+        assert_eq!(names(), 2, "kept a week");
+        clock.advance(2 * 86_400);
+        let pass = st.analytics_prune(1).unwrap();
+        assert!(pass.more && names() == 1, "bounded: {pass:?}");
+        st.analytics_prune(100).unwrap();
+        assert_eq!(names(), 0);
     }
 
     #[test]

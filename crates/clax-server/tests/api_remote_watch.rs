@@ -13,9 +13,11 @@ use reqwest::header::{COOKIE, HOST, ORIGIN};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// A local daemon connected to a hosted one, on whose owner's artifact
-/// `raid` its agents comment; the sync's timers on `sleeper`, the local
-/// store's clock `clock`.
+/// A local daemon connected to a hosted one as a person there, Sam, who
+/// may comment on its owner's artifact `raid` and not edit it, so a watch
+/// follows it rather than pull it (`api_remote_pull.rs`); the public
+/// browser is Sam's; the sync's timers on `sleeper`, the local store's
+/// clock `clock`.
 struct There {
     public: Public,
     local: TestServer,
@@ -36,8 +38,23 @@ impl There {
             s.linked = Arc::new(Linked::new(sl));
         })
         .await;
-        let remote = connect(&local, &public).await;
+        // The owner's page, which Sam may comment on and not edit: this
+        // Clax signs in as Sam, whose browser the public one is from now.
+        let mut public = public;
         let raid = public.publish().await;
+        let owner = public.cookie.clone();
+        let sam = public.become_person("Sam").await;
+        let sams = std::mem::replace(&mut public.cookie, owner);
+        let (s, v) = public
+            .browser(
+                Method::PUT,
+                &format!("/api/hosted/artifacts/{raid}/shares"),
+                json!({"person": sam, "access": "commenter"}),
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+        public.cookie = sams;
+        let remote = connect(&local, &public).await;
         let url = format!("{}/a/{raid}", public.origin);
         There {
             public,
@@ -90,7 +107,7 @@ impl There {
         v
     }
 
-    /// A thread the hosted owner's browser starts on the artifact there:
+    /// A thread Sam's browser starts on the artifact there:
     /// its ID there.
     async fn thread_there(&self, body: &str) -> String {
         let p = &self.public;
@@ -99,7 +116,7 @@ impl There {
         t["id"].as_str().unwrap().to_string()
     }
 
-    /// The hosted owner sends thread `rtid` there to the agent `to` names
+    /// Sam sends thread `rtid` there to the agent `to` names
     /// (every agent watching it for `None`).
     async fn send_there(&self, rtid: &str, to: Option<&str>) -> (u16, Value) {
         let body = match to {
@@ -526,14 +543,14 @@ async fn a_pushed_artifacts_public_url_is_never_followed() {
     );
 }
 
-/// The comments' bodies of the remote's threads on `raid`, as its owner's
-/// CLI reads them.
+/// The comments' bodies of the remote's threads on `raid`, as Sam's
+/// browser reads them.
 async fn bodies_there(public: &Public, raid: &str) -> Vec<String> {
     let (s, v) = public
-        .cli(
+        .browser(
             Method::GET,
             &format!("/api/artifacts/{raid}/threads?include_resolved=true"),
-            None,
+            json!(null),
         )
         .await;
     assert_eq!(s, 200, "{v}");
@@ -562,7 +579,7 @@ async fn a_refused_follower_is_held_back_alone_while_pushed_links_sync() {
     let sid = t.agent("refused").await;
     t.watch(&sid).await;
     t.agent_there("refused").await;
-    // The owner's thread on the pushed artifact still goes up, and the
+    // Sam's thread on the pushed artifact still goes up, and the
     // remote is not taken for unreachable.
     let res = t
         .local

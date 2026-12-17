@@ -16,6 +16,14 @@ describe("presence-model", () => {
     expect(roster([], [p("u_a", "here"), p("u_b", "away")]).map(x => x.public_id)).toEqual(["u_a", "u_b"]);
     expect(roster([{ public_id: "u_a", display_name: "A", seen: 2 }], [p("u_a", "here"), p("u_c", "gone")])).toEqual([{ public_id: "u_a", display_name: "A", seen: 2 }]);
   });
+  it("lists the viewer before presence says they are here, and once", () => {
+    const p = (id: string) => ({ public_id: id, display_name: id, state: "here" as const, where: null, since: "x" });
+    const me = { public_id: "u_me", display_name: null };
+    expect(roster([], [], me)).toEqual([{ public_id: "u_me", display_name: null, seen: null }]);
+    expect(roster([], [p("u_me")], me).map(x => x.public_id)).toEqual(["u_me"]);
+    expect(roster([{ public_id: "u_me", display_name: "Me", seen: 1 }], [], me)).toEqual([{ public_id: "u_me", display_name: "Me", seen: 1 }]);
+    expect(roster([], [p("u_a")], me).map(x => x.public_id)).toEqual(["u_a", "u_me"]);
+  });
 });
 
 describe("viewingLabel", () => {

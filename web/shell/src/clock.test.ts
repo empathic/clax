@@ -90,6 +90,29 @@ describe("the shell's clock", () => {
     cancel();
   });
 
+  it("in a tab that holds its timers, runs a timer only when the clock is advanced past it, never on real time", () => {
+    sessionStorage.setItem("clax.test-clock.hold", "1");
+    try {
+      const fn = vi.fn();
+      after(3000, fn, "cap");
+      vi.advanceTimersByTime(60_000);
+      expect(fn).not.toHaveBeenCalled();
+      expect(clock().dueIn("cap")).toBeLessThanOrEqual(3000);
+      clock().advance(3000);
+      expect(fn).toHaveBeenCalledOnce();
+      const cancelled = vi.fn();
+      after(100, cancelled)();
+      clock().advance(200);
+      expect(cancelled).not.toHaveBeenCalled();
+    } finally {
+      sessionStorage.removeItem("clax.test-clock.hold");
+    }
+    const real = vi.fn();
+    after(100, real);
+    vi.advanceTimersByTime(100);
+    expect(real).toHaveBeenCalledOnce();
+  });
+
   it("keeps its skew in sessionStorage, so a reload of the tab keeps it", () => {
     const before = clock().skew;
     clock().advance(250);

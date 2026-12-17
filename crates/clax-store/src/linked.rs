@@ -434,16 +434,7 @@ impl Store {
         local_n: u32,
         remote_n: u32,
     ) -> Result<()> {
-        self.with_tx(|tx| {
-            tx.execute(
-                "INSERT INTO remote_versions (remote_id, artifact_id, remote_artifact_id, local_n, remote_n)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (remote_id, remote_artifact_id, remote_n) DO UPDATE SET
-                    artifact_id = excluded.artifact_id, local_n = excluded.local_n",
-                params![rid, aid, raid, local_n, remote_n],
-            )?;
-            Ok(())
-        })
+        self.with_tx(|tx| super::remotes::record_twin_in(tx, rid, aid, raid, local_n, remote_n))
     }
 
     /// How many public copies on remote `rid` local artifact `aid` has had

@@ -639,7 +639,7 @@ pub struct WhereToAskArgs {}
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectInstanceArgs {
-    /// A URL on the Clax instance (the page you want to read), or its origin.
+    /// A URL on the Clax instance (the page you want to work on), or its origin.
     pub url_or_origin: Option<String>,
     /// Why you need it, in a sentence the person reads.
     pub reason: Option<String>,
@@ -662,6 +662,9 @@ pub struct ApprovalArg {
     /// names.
     pub author: Option<String>,
 }
+
+/// The note a `watch` that pulled a page carries.
+const PULLED_NOTE: &str = "This page is now here, linked to its copy there: publish to it as to your own (by this artifact_id or its URL there), and each new version goes up there on its own. Its shared data and assets stay there (db_* and asset_upload answer not_on_remote).";
 
 /// The note every `ask` result carries.
 const ASK_NOTE: &str =
@@ -3257,7 +3260,9 @@ impl ClaxTools {
     /// (`origin`, `name`), at `url` there: the daemon follows it, so its
     /// comments sent to this session arrive as a local artifact's do, and
     /// opens a session there named as this one's agent. The result names
-    /// it by its address there, with `remote: {origin, name}`.
+    /// it by its address there, with `remote: {origin, name}`. One the
+    /// person may edit there the daemon pulls instead: the result names the
+    /// local artifact, with `pulled_from: {url, remote, version}`.
     async fn do_watch_remote(
         &self,
         remote: &str,
@@ -3276,6 +3281,18 @@ impl ClaxTools {
                 .await
                 .map_err(|e| self.fail(e))?;
             let armed = res["watch"]["replies_armed"] == true;
+            if let Some(id) = res["pulled"]["artifact_id"].as_str() {
+                self.client.note_artifact(id);
+                return Ok(json!({
+                    "artifact_id": id,
+                    "url": self.artifact_url(id),
+                    "pulled_from": {"url": res["url"], "remote": instance, "version": res["pulled"]["remote_version"]},
+                    "watching": true,
+                    "replies_armed": res["watch"]["replies_armed"],
+                    "note": PULLED_NOTE,
+                    "wake": self.wake(armed).await,
+                }));
+            }
             Ok(json!({
                 "artifact_id": artifact_id,
                 "url": res["url"],
@@ -3792,9 +3809,9 @@ impl ClaxTools {
                         pages.pop_first();
                     }
                 }
-                // The card opens in the person's browser, signed in to this
-                // Clax, when the request is made: no terminal step.
-                let card = format!("/inbox?remote_request={id}");
+                // The request's own page opens in the person's browser,
+                // signed in to this Clax, when it is made: no terminal step.
+                let card = format!("/inbox?connect={id}");
                 opened = Some(
                     self.open_url(&format!("{}{card}", self.browser_base()), Some(&card))
                         .await,
@@ -3825,7 +3842,7 @@ impl ClaxTools {
             out["opened"] = json!(opened);
         }
         if v["status"] == "open" {
-            let url = format!("{}/inbox?remote_request={id}", self.browser_base());
+            let url = format!("{}/inbox?connect={id}", self.browser_base());
             out["tell_terminal"] = json!(format!(
                 "Asked in Clax to connect {}: {url}",
                 v["name"].as_str().unwrap_or("the instance")
@@ -4882,7 +4899,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Watch an artifact, or a web page by its URL (your dev server's, such as `http://localhost:5173/`, which covers every page under it, on every address of its site when the person joined several into one), so comments sent to the agent on it reach this session (`on`, default true; `on: false` stops). `replies` (default true) lets them end your turn through the Stop hook or wake the session where the harness allows. The result's `wake` says whether a comment wakes this session while it is idle (`when_idle`, `via`) and, when it does not, gives `follow_command` and in `do` the one thing to do next (usually: start `follow_command` in the background): `replies_armed` alone does not mean you will be woken. Publishing an artifact already watches it with replies on.",
+        description = "Watch an artifact, or a web page by its URL (your dev server's, such as `http://localhost:5173/`, which covers every page under it, on every address of its site when the person joined several into one), so comments sent to the agent on it reach this session (`on`, default true; `on: false` stops). `replies` (default true) lets them end your turn through the Stop hook or wake the session where the harness allows. The result's `wake` says whether a comment wakes this session while it is idle (`when_idle`, `via`) and, when it does not, gives `follow_command` and in `do` the one thing to do next (usually: start `follow_command` in the background): `replies_armed` alone does not mean you will be woken. Publishing an artifact already watches it with replies on. A page on a connected Clax instance that the person may edit there is brought here and linked (`pulled_from` in the result): publish to it as to your own, and each new version goes up there on its own.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -4973,7 +4990,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Ask the person to connect this Clax to another Clax instance, so you can read a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the person sees one card, in the inbox and in your thread, and approves on the other instance, or answers Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). You never see a code or a token.",
+        description = "Ask the person to connect this Clax to another Clax instance, so you can work on a page there (a `url_or_id` another tool refused with `remote_sign_in_required`). Pass `url_or_origin` (the page's URL, or the instance's origin) and a short `reason`; the request opens in the person's browser (and shows in their inbox and in your thread), and they approve on the other instance, or answer Not now or Never. Waits for the answer (up to `timeout_s`): `status` is `connected` (with `remote`, and for an artifact's URL `watch`: you are watching it, so you show there and what is sent to you there reaches you; call the refused tool again), `dismissed`, `muted`, `not_now` (with `until`), `expired`, or `open` with `call_again` (call again with `request_id`; write the `tell_terminal` line in chat). You never see a code or a token.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

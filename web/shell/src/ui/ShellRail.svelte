@@ -9,6 +9,7 @@
   import { botView } from "../bot/send.svelte";
   import type { ArtifactController, Loaded, ViewState } from "../view/artifact-controller";
   import { timeline } from "../view/timeline-model";
+  import { asking } from "./asking.svelte";
   import { drawer } from "./drawer.svelte";
   import Rail from "./Rail.svelte";
 
@@ -25,8 +26,8 @@
   let box: HTMLElement | undefined;
   // Showing the threads puts the drawer in the strip's place, taking the
   // strip's button away: when it held focus, focus goes on to the drawer's
-  // Hide threads, which closes it again (as Hide threads hands it to the top
-  // bar's Threads, DrawerChrome.svelte), once the drawer is in the island.
+  // Hide threads, which closes it again (as Hide threads hands it back to
+  // the strip, DrawerChrome.svelte), once the drawer is in the island.
   // It stops looking once the drawer is there, or the strip is back without
   // it, and at the latest once the strip has gone: the drawer takes its
   // place in the same update, so a last look follows that update, and none
@@ -64,5 +65,5 @@
 </script>
 
 <aside class="rail" aria-label="Comment threads" {@attach plot}>
-  <Rail {tl} side={drawer.prefs.layout === "left" ? "left" : "right"} working={s.working.length > 0} {height} onOpen={open} />
+  <Rail {tl} side={drawer.prefs.layout === "left" ? "left" : "right"} working={s.working.length > 0} asking={asking.current} {height} onOpen={open} />
 </aside>

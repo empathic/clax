@@ -78,7 +78,7 @@ impl HiddenIds {
         Ok(HiddenIds(std::sync::RwLock::new(ids)))
     }
 
-    fn insert(&self, id: &str) {
+    pub(super) fn insert(&self, id: &str) {
         self.0
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -771,6 +771,60 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+    }
+
+    /// A draft whose own store took a copy owes its erase when its row
+    /// goes for good, deleted or swept, though no `ArtifactDeleted` is
+    /// published for it; one whose store took none owes nothing. Forgotten,
+    /// none of its keys is left.
+    #[test]
+    fn a_draft_whose_store_took_a_copy_owes_its_erase_when_deleted_or_swept() {
+        let (_d, st) = store();
+        let draft = |title: &str| {
+            let d = st.create_draft(DAEMON, None, publish(title, None)).unwrap();
+            ArtifactId::parse(&d.artifact.id).unwrap()
+        };
+        let deleted = draft("Deleted");
+        let swept = draft("Swept");
+        let never = draft("Never copied");
+        st.clax_object_made(&deleted).unwrap();
+        st.clax_sessions_hand(&swept).unwrap();
+        assert!(st.delete_draft(DAEMON, &deleted).unwrap());
+        assert!(st.delete_draft(DAEMON, &never).unwrap());
+        assert_eq!(st.clax_erases_owed(10).unwrap(), [deleted.as_str()]);
+        st.with_tx(|tx| {
+            tx.execute(
+                "UPDATE artifacts SET created_at = '2026-10-12T09:00:00.000Z' WHERE id = ?1",
+                params![swept.as_str()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let at = chrono::DateTime::parse_from_rfc3339("2026-10-12T11:00:00Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(
+            st.sweep_drafts(DAEMON, at, DRAFT_MAX_AGE).unwrap(),
+            [swept.as_str()]
+        );
+        let mut want = vec![deleted.as_str().to_string(), swept.as_str().to_string()];
+        want.sort();
+        assert_eq!(st.clax_erases_owed(10).unwrap(), want, "its row is gone");
+        for a in &want {
+            st.clax_forget(a).unwrap();
+        }
+        assert!(st.clax_erases_owed(10).unwrap().is_empty());
+        for a in [&deleted, &swept] {
+            assert_eq!(
+                count(
+                    &st,
+                    "SELECT COUNT(*) FROM install WHERE k LIKE '%:' || ?1",
+                    a.as_str()
+                ),
+                0,
+                "no key of {a:?} is kept"
+            );
+        }
     }
 
     /// Every directory under `dir`, `dir` included.

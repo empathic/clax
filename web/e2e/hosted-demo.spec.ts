@@ -14,6 +14,7 @@ import { runDemo } from "../../demo/lib/agents";
 import { acceptInvite, type PersonSession } from "../../demo/lib/http";
 import { HEADING_ANCHOR, seed } from "../../demo/lib/seed";
 import { NO_KEY_CONFIG, expect, setName, startDaemon, test } from "./fixtures";
+import { showThreads } from "./threads-helpers";
 
 const SECRET = "e2e demo secret";
 const BANNER = "Lots of people are here, so you're viewing: comments and live activity are paused.";
@@ -52,7 +53,7 @@ async function shot(p: Page, name: string) {
 
 /** The thread card on `p` whose text has `text`, with the threads panel open. */
 async function card(p: Page, text: string) {
-  if (!(await p.locator("aside.sidebar").isVisible())) await p.getByRole("button", { name: /Threads/ }).first().click();
+  await showThreads(p);
   return p.locator(".thread-card").filter({ hasText: text });
 }
 

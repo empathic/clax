@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { test, expect, type Daemon, CONTRACT, api, openArtifact, postThread, publishAs, publishWith, reach, registerSession, setWorking, skewWorking, setName } from "./fixtures";
 import { advance } from "./time";
+import { showThreads } from "./threads-helpers";
 
 let d: Daemon;
 // The trail of each test's page (the shell's console, its frames'
@@ -68,7 +69,7 @@ const PAGE = "<main><h2>Quarterly goals</h2></main>";
     await expect(line1).toHaveText(`${n} working on 1`);
     await expect(page.locator(".who .agt .tok.work")).toHaveCount(1);
     await expect(page.locator(".topbar")).toHaveClass(/working/);
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
     await expect(card.locator(".st.ag")).toContainText(`${n} is working on it`);
     await expect(card.locator(".hist")).toContainText(`${n} working on it`);

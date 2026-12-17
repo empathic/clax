@@ -30,6 +30,7 @@ import { acceptInvite, type PersonSession } from "../../demo/lib/http";
 import { HEADING_ANCHOR, seed } from "../../demo/lib/seed";
 import { freePort, gitToken, startWorker, type RunningWorker } from "../../demo/lib/worker";
 import { expect, run, setName, test } from "./fixtures";
+import { showThreads } from "./threads-helpers";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SECRET = "e2e worker demo secret";
@@ -75,7 +76,7 @@ async function phoneShots(browser: Browser, origin: string, who: PersonSession, 
 
 /** The thread card on `p` whose text has `text`, with the threads panel open. */
 async function card(p: Page, text: string) {
-  if (!(await p.locator("aside.sidebar").isVisible())) await p.getByRole("button", { name: /Threads/ }).first().click();
+  await showThreads(p);
   return p.locator(".thread-card").filter({ hasText: text });
 }
 

@@ -201,6 +201,7 @@ pub async fn events(
                 | Event::Comments { .. }
                 | Event::FeedbackState { .. }
                 | Event::SiteAccess { .. }
+                | Event::SiteRows { .. }
                 | Event::Access { .. }
         ) {
             return false;

@@ -214,8 +214,11 @@ pub fn session_start_with(
 /// The line telling the agent to sign the person's browser in, when the
 /// daemon says no browser is signed in (`GET /api/browser-login`, read
 /// within [`SIGN_IN_TIMEOUT`]): until one is, every link to the daemon
-/// opens its cold-browser page. None when the daemon cannot say in time,
-/// or at all (a hosted daemon, or one from before the route).
+/// opens its cold-browser page. It is for a link the agent writes in chat:
+/// the tools that open a page do so through a login link of their own, and
+/// a `clax open` before one opens a second tab. None when the daemon
+/// cannot say in time, or at all (a hosted daemon, or one from before the
+/// route).
 fn sign_in_line(daemon: &dyn Daemon, wake: Option<&StartWake>) -> Option<String> {
     let state = take(daemon, "/api/browser-login", Some(SIGN_IN_TIMEOUT)).ok()??;
     if state["signed_in"] != false {
@@ -226,8 +229,10 @@ fn sign_in_line(daemon: &dyn Daemon, wake: Option<&StartWake>) -> Option<String>
         |w| format!("{} open", clax_core::wake::shell_quote(&w.bin)),
     );
     Some(format!(
-        "No browser is signed in to this Clax, so a link to it opens a sign-in page: \
-before you give the person a link, run `{open}` once. It signs their default browser in and opens Clax."
+        "No browser is signed in to this Clax, so a link to it that you write in chat opens a sign-in page: \
+before you write one, run `{open}` once. It signs their default browser in and opens Clax. \
+The tools that open a page for the person (`open`, `ask`, `connect_instance`) sign the browser in themselves: \
+do not run it before them."
     ))
 }
 
@@ -759,8 +764,9 @@ mod tests {
     }
 
     /// With no browser signed in, the start tells the agent to run `clax
-    /// open` (the binary it runs, when known) before it hands out a link;
-    /// with one signed in, or a daemon that cannot say, it says nothing.
+    /// open` (the binary it runs, when known) before it writes a link in
+    /// chat, and not before a tool that opens a page itself; with one
+    /// signed in, or a daemon that cannot say, it says nothing.
     #[test]
     fn a_start_with_no_browser_signed_in_says_to_open_clax() {
         let text = |signed_in: Option<bool>, wake: Option<&StartWake>| {
@@ -778,7 +784,9 @@ mod tests {
         let with_bin = text(Some(false), Some(&w));
         assert!(
             with_bin.contains("No browser is signed in to this Clax")
-                && with_bin.contains("run `'/b/clax' open` once"),
+                && with_bin.contains("run `'/b/clax' open` once")
+                && with_bin
+                    .contains("(`open`, `ask`, `connect_instance`) sign the browser in themselves"),
             "{with_bin}"
         );
         let bare = text(Some(false), None);

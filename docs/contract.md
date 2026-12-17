@@ -184,7 +184,9 @@ These come from the tool layer itself, not the daemon:
   connected remote, which this tool does not change there (`publish` and
   its updates, `publish_public`, the `db_*` tools, `delete`, `tag`, `pin`
   and `unpin`, `asset_upload`, `fork`, `git_remote`, `working`, `draft`,
-  `ask`). Extra fields `origin`, `name` and `url`.
+  `ask`). Extra fields `origin`, `name` and `url`. The daemon answers it
+  too (400) for the `db_*` tools and `asset_upload` on a page pulled from a
+  remote (**Pulling a remote artifact**).
 
 Any error the daemon returns is passed through unchanged as `error`. The
 daemon codes a tool can surface in normal operation:
@@ -1522,6 +1524,33 @@ later; watched again within the week, the same mirror is followed again
 (the follow and the watch are one transaction, and neither the unfollow
 nor the drop happens while a live session watches it).
 
+**Pulling a remote artifact.** When the remote's `GET
+/api/artifacts/<artifact_id>` says the token's person may resolve its
+threads (`may_resolve`: its maker, its editors and the remote's owner),
+it is a page (not a live one) and every file of its current version is
+theirs to read, `PUT /api/sessions/<sid>/remote-watches` pulls it
+instead of following it: its mirror (made when there is none) becomes a
+local artifact whose version 1 is the current version there (its files,
+label, note, title, description and icon; the legacy root for a version
+whose `clax.json` names none), linked to it (`remote_links.pulled`) with
+agents' new versions pushed without asking. Its threads, comments and
+what was delivered of them stay, each thread on version 1. The session
+watches it, and the answer is `{watch, pulled: {artifact_id, version,
+remote_version}, artifact_id, url, remote}`, `artifact_id` and `url`
+the artifact's there, with no `mirror`. Its URL there then names the
+local artifact. A publish to it (`POST /api/artifacts/<id>/versions`)
+first takes, while its current version is the link's base, each version
+published there since as its next local version, by no session, so a
+publish on the earlier version is `409 conflict`; a version that cannot
+be read (the remote not reached, files withheld from the token's agents)
+takes nothing more, and the automatic push is refused `remote_moved`.
+On a pulled artifact the documents routes (`/api/artifacts/<id>/docs…`,
+`docs:acquire`, `docs:collections`) and `POST /api/artifacts/<id>/assets`
+answer 400 `not_on_remote` `{origin, name, url}`: its shared data and
+assets are there. The MCP and Pi `watch` answer `{artifact_id, url,
+pulled_from: {url, remote, version}, watching, replies_armed, note,
+wake}`, naming the local artifact.
+
 A comment on a followed artifact takes every route a local comment takes
 (notices, `wait_for_feedback`, tool results, hooks, push, acknowledgement
 and resend), named as it is there: a notice's or feedback item's
@@ -1578,13 +1607,17 @@ hosted one):
   browser on another origin). `connect` runs `POST /api/remotes`'s device
   sign-in for the request's origin and answers `{request,
   verification_url, user_code, expires_at, interval, remote,
-  return_to_kept}`: with `return_to_kept` the shell goes to
-  `verification_url` in the same tab, where the person approves as
-  themselves, and the approval page then sends them back to the card
-  (`/inbox?remote_request=<id>` on the origin the answer came to, as
-  `POST /api/remotes`'s `return_to`); without it (an instance that sends
-  no one back, or a sign-in that was waiting already) the card links the
-  page. No tab is opened. The daemon then polls the sign-in
+  return_to_kept}`: the shell takes the same tab to `verification_url`,
+  where the person approves as themselves. When the page the request
+  named is on the connected origin, the shell adds its path there as
+  `next`, and the approval page opens it after Approve. Otherwise, and on
+  Deny, the approval page sends them back to the request's own page
+  (`/inbox?connect=<id>` on the origin the answer came to, as `POST
+  /api/remotes`'s `return_to`), which goes on to the page the request
+  named once it is connected, when that page is on the connected origin
+  (`return_to_kept` false: the shell links
+  the approval page and waits; false too for a Connect pressed again while
+  its sign-in waits). The daemon then polls the sign-in
   itself, every `interval`, and settles the request `connected` when it
   is approved, `dismissed` when it is denied (holding the origin off as a
   Not now) or expires; the waiting agents are woken. A Connect pressed
@@ -1605,9 +1638,9 @@ The MCP tool `connect_instance {url_or_origin | request_id, reason?,
 timeout_s?}` posts the request and waits for its answer in polls of at
 most 50 s (up to `timeout_s`: 600 by default, 50 under Codex), returning
 the route's answer with `waited_s` and `call_again`; while it is open,
-`url` (`/inbox?remote_request=<id>`, which focuses the card) and
+`url` (`/inbox?connect=<id>`, the request's own page) and
 `tell_terminal`; with `retry_after_s` it returns at once to be called
-again. The call that posts the request also opens the card in the
+again. The call that posts the request also opens that page in the
 person's browser, as `open` opens an artifact (on a local daemon through a
 one-use login link, so a browser not yet the owner's becomes one, never
 named in the result), and says whether it did (`opened`), so they answer
@@ -1805,10 +1838,12 @@ app's versions with the bundle each carries.
   carry `comments`, and each change is a `comments` event on the
   artifact's stream topic. `GET /api/artifacts/<id>` and the page's
   bootstrap also carry `may_resolve`: whether the caller may resolve the
-  artifact's threads (below), and `may_edit`: whether the caller may edit
+  artifact's threads (below), `may_edit`: whether the caller may edit
   it (the owner, on a hosted daemon when the owner's rights `update` it,
   and a signed-in person whose rights `update` it; never a guest or a
-  person's agent). While it
+  person's agent), and `may_share`: whether the caller's browser may share
+  it on a hosted Clax, as `GET …/sharing` answers `can_share` (false on a
+  local daemon, and for any request with `Authorization`). While it
   is off, a new thread or comment is refused 403 `comments_off` to
   everyone, the owner included (read in the write's own transaction; a
   keyed resend still answers what it made), so Can comment acts as Can
@@ -2196,9 +2231,10 @@ The `UserPromptSubmit` hook (`clax hook --agent claude prompt`) and the
 and 2 under "Comments and feedback"); the `SessionStart` hook also appends
 comments already waiting for the session to its context. When the daemon
 says no browser is signed in (`GET /api/browser-login`), the `SessionStart`
-hook's context also tells the agent to run `clax open` once before it gives
-the person a link, since until then every link to the daemon opens the
-cold-browser page.
+hook's context also tells the agent to run `clax open` once before it writes
+the person a link in chat, since until then every link to the daemon opens
+the cold-browser page, and not before a tool that opens a page itself
+(`open`, `ask`, `connect_instance`), which signs the browser in.
 
 Without hooks the row is still keyed by the session ID; it ends when the shim
 exits or through the reaper.
@@ -7988,8 +8024,7 @@ credential, writes the token or the extension's credential (else 403
   while `remaining` is above 0 the client repeats the request, which is
   idempotent. 409 `joining` while either site has a join not finished
   (repeat that join first), 409 `unmerging` while either has an un-merge
-  under way; 400 `same_origin`, `too_many_origins` (a site joins at most
-  16), `too_many_rules` (64 in force).
+  under way; 400 `same_origin`, `too_many_rules` (64 in force).
 - **`POST /api/live/sites/split`** `{origin}` splits `origin` off its
   site: from then on it is a site of its own, and its new pages and
   threads are its own. What the site holds (pages, threads, rules,
@@ -8286,7 +8321,7 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   `"comment"`, `"threads"`, `"versions"`, `"publish"`, `"fork"` or
   `"send"`, for 6 s or until the viewer presses anywhere in Clax's own bar or panels or presses Escape there (a press in the page does not reach Clax: call `highlight` again to move the ring, or let it lapse), and resolves `false` when that control is not shown to them now
   (on a phone, versions, publish and fork are in a menu); `can(control)`
-  answers the same without drawing; `commentMode(on)` turns comment mode on or off, only from a click or key press in the page (while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it); `address()` resolves `{origin, url}`, the Clax that frames the page and the page's address there (`<origin>/a/<ID>`), or `null` in the Clax app: a page's site sends no referrer, so this is how a page learns them. Declare `{"shell": {}}`.
+  answers the same without drawing; `commentMode(on)` turns comment mode on or off, only from a click or key press in the page (while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it); `address()` resolves `{origin, url, hosted}`, the Clax that frames the page, the page's address there (`<origin>/a/<ID>`), and whether that Clax is a hosted one, or `null` in the Clax app: a page's site sends no referrer, so this is how a page learns them. Declare `{"shell": {}}`.
   Only the owner and editors get it: elsewhere `clax.shell.available` is
   `false`. Types: `shell/1.0/shell.d.ts`.
 - `notify`, `share`, `file`, `camera`, `location`: Clax's device
@@ -8899,7 +8934,7 @@ The controls a page names:
 | Name | Wider than 700 px | 700 px or narrower |
 |---|---|---|
 | `comment` | the top bar's Comment button | the same |
-| `threads` | the top bar's Threads button | the Threads tab |
+| `threads` | the closed sidebar's strip; where it does not show (the sidebar open, no threads, the sidebar at the bottom or floating), the more menu's button, whose menu has Show threads | the Threads tab |
 | `versions` | the version menu's button | not shown (in the more menu) |
 | `publish` | Publish, or the linked site's button on the owner's local daemon | not shown |
 | `fork` | the top bar's Fork button | not shown |
@@ -8924,11 +8959,13 @@ panel or a tab to reach a control.
   the Comment button does, and resolves whether comment mode is on
   afterwards: leaving keeps it on while the viewer's comment holds typed
   text. It needs the viewer's click or key press in the page, as `openComposer` does (see the viewer's gesture under "Runtime capabilities"); while comment mode is on, a click in the page picks what to comment on and never reaches the page, so leave it from a key press; the viewer's Escape or Comment button also leaves it.
-- `address()` resolves `{origin, url}`: `origin` is the origin of the Clax
-  shell that frames the page (`https://clax.dev`, `http://localhost:7480`),
-  and `url` the artifact's address there, `<origin>/a/<ID>`, which shows
-  its latest version (whatever version the frame shows) and is the address
-  to give an agent to watch. It resolves `null` where the shell is not on an
+- `address()` resolves `{origin, url, hosted}`: `origin` is the
+  origin of the Clax shell that frames the page (`https://clax.dev`,
+  `http://localhost:7480`), and `url` the artifact's address there,
+  `<origin>/a/<ID>`, which shows its latest version (whatever version the
+  frame shows) and is the address to give an agent to watch. `hosted` says
+  whether that Clax is a hosted one. It resolves
+  `null` where the shell is not on an
   `http` or `https` origin (the Clax app). The page cannot learn either
   itself: its site answers every request, redirects included, with
   `Referrer-Policy: no-referrer`, so its `document.referrer` is empty, and
@@ -8966,7 +9003,9 @@ socket opens, as for the `db` routes: a valid token from a browser (the
 owner or events cookie, or a viewer cookie) is `admin`, as the owner; a
 valid token from no browser is `owner`; without the token, the viewer the
 request speaks for is `interact` when named and `view` otherwise, and
-anything else is `view`.
+anything else is `view`. On the Worker, which serves each artifact's site
+from an object of its own, that object holds the artifact's one room: the
+site's sockets and the public host's share it.
 
 Refused before the upgrade: 403 `forbidden_origin` (a foreign `Origin`), 403
 `forbidden_host` (the `/api` host rule), 400 `invalid_argument` (a bad label
@@ -9863,12 +9902,12 @@ quickstart = true   # the default
 ```
 
 With `quickstart` true, a hosted daemon seeds the Clax Quickstart into a
-person's gallery at their first sign-in or invite accept, when the gallery
-never held an artifact, and moves an untouched quickstart (one with no
-comment thread, no version but Clax's, no capabilities change by a
-metadata patch and no approval change by a person) to the release the web
-UI carries, at each later sign-in, and on a local daemon at start; a local
-home is never seeded. `false` (`CLAX_GALLERY__QUICKSTART=false`) does
+person's gallery, the owner's included, at their first sign-in (setup
+included) or invite accept, when the gallery never held an artifact, and
+moves an untouched quickstart (one with no comment thread, no version but
+Clax's, no capabilities change by a metadata patch and no approval change
+by a person) to the release the web UI carries, at each later sign-in,
+and on a local daemon at start; a local home is never seeded. `false` (`CLAX_GALLERY__QUICKSTART=false`) does
 neither. A `[gallery]` table that does not check is logged and leaves it
 on. The Worker has no such setting: it carries its build's release.
 
@@ -12538,7 +12577,9 @@ was made; and a run's end, sent until it is acknowledged.
   flow, return to a `next` that is a path on the public origin, ASCII,
   starting with one `/` and holding no backslash or control character,
   and else to the gallery, and `/signin?next=` in a browser already signed
-  in goes on there), sends one without
+  in goes on there; `/auth/github?next=/start/`, the landing page's, returns
+  to the person's own quickstart, `/a/<ID>`, while it is a live artifact of
+  theirs, and else to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
   sent there gets a partitioned session, a hosted Clax's fallback only (a
   local daemon's owner cookie is not sent there). The cookie is

@@ -9,6 +9,8 @@ from the disk cache, so a worktree whose binary came from that cache never
 ran its own file. With no-cache it runs in every build that needs it; once
 macOS has assessed the file that costs one `--version` and a checksum, and
 the stamp's content is unchanged, so nothing that depends on it reruns.
+It runs on this machine always (no-remote-exec): the file is this machine's
+to assess, and a remote worker of another system cannot run it.
 """
 
 def _warm_binary_impl(ctx):
@@ -21,7 +23,7 @@ def _warm_binary_impl(ctx):
         arguments = [bin.path, stamp.path],
         mnemonic = "WarmBinary",
         progress_message = "Running %{input} once",
-        execution_requirements = {"no-cache": "1"},
+        execution_requirements = {"no-cache": "1", "no-remote-exec": "1"},
     )
     return [DefaultInfo(files = depset([stamp]), runfiles = ctx.runfiles(files = [stamp, bin]))]
 

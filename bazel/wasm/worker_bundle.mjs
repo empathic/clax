@@ -4,6 +4,7 @@
 //
 //   node worker_bundle.mjs --wasm M --out DIR --wasm-bindgen B --wasm-opt O
 //       --esbuild E --shim SHIM --sdk-version V --package-json JSON
+//       [--no-wasm-opt]
 //
 // The steps and their arguments are worker-build's for `--release` on a
 // module target with panic recovery (its src/main.rs and src/build/mod.rs):
@@ -15,9 +16,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+const argv = process.argv.slice(2);
+// Last, when given: the module goes on as wasm-bindgen wrote it.
+const optimize = argv.at(-1) !== "--no-wasm-opt";
+if (!optimize) argv.pop();
 const args = {};
-for (let i = 2; i < process.argv.length; i += 2) {
-  args[process.argv[i].replace(/^--/, "")] = process.argv[i + 1];
+for (let i = 0; i < argv.length; i += 2) {
+  args[argv[i].replace(/^--/, "")] = argv[i + 1];
 }
 for (const k of ["wasm", "out", "wasm-bindgen", "wasm-opt", "esbuild", "shim", "sdk-version", "package-json"]) {
   if (!args[k]) throw new Error(`worker_bundle.mjs: --${k} is required`);
@@ -36,7 +41,7 @@ run(args["wasm-bindgen"], [
 // workerd does not read yet) and the names section kept.
 const features = ["mutable-globals", "sign-ext", "nontrapping-float-to-int", "bulk-memory", "multivalue",
   "reference-types", "exception-handling"];
-for (const f of readdirSync(out).filter((f) => f.endsWith(".wasm"))) {
+for (const f of optimize ? readdirSync(out).filter((f) => f.endsWith(".wasm")) : []) {
   const path = join(out, f), tmp = path.replace(/\.wasm$/, ".wasm-opt.wasm");
   run(args["wasm-opt"], [path, "-o", tmp, "-O", ...features.map((x) => `--enable-${x}`), "--debuginfo"]);
   renameSync(tmp, path);
@@ -108,7 +113,7 @@ function withSdk(buf, version) {
     ? Buffer.concat([buf.subarray(0, section.start), encoded, buf.subarray(section.end)])
     : Buffer.concat([buf, encoded]);
 }
-for (const f of readdirSync(out).filter((f) => f.endsWith(".wasm"))) {
+for (const f of optimize ? readdirSync(out).filter((f) => f.endsWith(".wasm")) : []) {
   writeFileSync(join(out, f), withSdk(readFileSync(join(out, f)), args["sdk-version"]));
 }
 

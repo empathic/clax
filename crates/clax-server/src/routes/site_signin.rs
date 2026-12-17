@@ -20,7 +20,10 @@
 //!   and `/a`, so a local frame needs the shell's code.
 //!
 //! Every code is bound to its state: `/_clax/session` redeems it only
-//! beside the state cookie that names it.
+//! beside the state cookie that names it. Where the artifact's site is
+//! served by a store of its own (`AppState::site_host`), the code is handed
+//! to that store with the rows its site reads and redeems there alone
+//! (`clax_http::site_host::hand_off`); the instance keeps no copy of it.
 //!
 //! Both answer `no-store` and `Referrer-Policy: no-referrer`: the code is
 //! in the address they hand out.
@@ -109,20 +112,39 @@ async fn mint(
         return Ok(None);
     }
     let (lookup, hosted) = (aid.clone(), s.hosted.is_some());
+    // Served by the artifact's own store, the code is kept there alone.
+    let here = s.site_host.served_here();
+    let (who, bound) = (holder.clone(), browser.clone());
     let code = s
         .store_call(move |st| {
             st.get_artifact(&lookup)?.ok_or(CoreError::NotFound)?;
             if !holder_reads(st, hosted, &holder, &lookup)? {
                 return Ok(None);
             }
-            st.site_code_mint(&lookup, &holder, browser.as_deref(), partitioned, &state)
-                .map(Some)
+            if here {
+                return st
+                    .site_code_mint(&lookup, &holder, browser.as_deref(), partitioned, &state)
+                    .map(|c| Some((c, None)));
+            }
+            let (code, row) =
+                st.site_code_new(&lookup, &holder, browser.as_deref(), partitioned, &state);
+            Ok(Some((code, Some(row))))
         })
         .await;
     let code = match code {
         Ok(c) => c,
         Err(e) if e.status == StatusCode::NOT_FOUND => None,
         Err(e) => return Err(e),
+    };
+    let code = match code {
+        Some((code, Some(row))) => {
+            match clax_http::site_host::hand_off(s, &aid, who, bound, row).await {
+                Ok(()) => Some(code),
+                Err(CoreError::NotFound) => None,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        other => other.map(|(code, _)| code),
     };
     Ok(code.map(|c| {
         let q = url::form_urlencoded::Serializer::new(String::new())

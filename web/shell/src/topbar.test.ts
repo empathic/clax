@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ID, artifact, artifactViewHooks, mountView, stubMedia, viewer, waitFor } from "./test/artifact-view";
+import { ID, artifact, artifactViewHooks, mountView, stubMedia, stubWidth, viewer, waitFor } from "./test/artifact-view";
 import GetInClax from "./ui/GetInClax.svelte";
 import { flush, mount } from "./test/svelte";
 import { MOUNT_TIMEOUT_MS } from "./test/timeouts";
@@ -141,20 +141,27 @@ describe("Echo top bar parts", () => {
     vi.unstubAllGlobals();
   });
 
-  it("the more menu stands in at phone width for the roster and the ClaxBot button, and at full width does not", () => {
+  it("the more menu stands in at phone width for the roster, 900 px and narrower for the ClaxBot button and Publish, and at full width for neither", () => {
     const onPeople = vi.fn();
     const onBot = { label: "ClaxBot, working", open: vi.fn() };
-    const names = (phone: boolean) => {
-      vi.stubGlobal("matchMedia", (q: string) => ({ matches: phone && q === "(max-width: 700px)" }));
+    const onPublish = { label: "Publish…", open: vi.fn() };
+    const names = (width: number) => {
+      stubWidth(width);
       const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), onPeople, onBot });
       flush(() => (m.root.querySelector("button.icon") as HTMLButtonElement).click());
       const items = [...m.root.querySelectorAll<HTMLElement>("[role=menuitem]")];
       return { m, items, text: items.map(i => i.textContent) };
     };
-    const wide = names(false);
+    const wide = names(901);
     expect(wide.text).toEqual(["Open raw", "Copy link"]);
     wide.m.unmount();
-    const phone = names(true);
+    // Where the bar hides the ClaxBot button and Publish's (`hide-nr`) but shows the roster.
+    stubWidth(900);
+    const narrow = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), onPeople, onBot, onPublish });
+    flush(() => (narrow.root.querySelector("button.icon") as HTMLButtonElement).click());
+    expect([...narrow.root.querySelectorAll("[role=menuitem]")].map(i => i.textContent)).toEqual(["ClaxBot, working", "Open raw", "Copy link", "Publish…"]);
+    narrow.unmount();
+    const phone = names(700);
     expect(phone.text).toEqual(["Versions", "People and agents", "ClaxBot, working", "Open raw", "Copy link"]);
     flush(() => phone.items[1].click());
     expect(onPeople).toHaveBeenCalledTimes(1);
@@ -164,6 +171,81 @@ describe("Echo top bar parts", () => {
     expect(onBot.open).toHaveBeenCalledTimes(1);
     phone.m.unmount();
     vi.unstubAllGlobals();
+  });
+
+  it("wider than a phone the more menu leads with Show threads or Hide threads and the open count, which toggles the threads and closes the menu with focus back", async () => {
+    stubWidth(901);
+    const toggle = vi.fn();
+    const items = async (open: boolean) => {
+      const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: { open, count: 3, toggle } });
+      const b = m.root.querySelector<HTMLButtonElement>("button.icon")!;
+      flush(() => b.click());
+      await new Promise(r => setTimeout(r));
+      return { m, b, items: Array.from(m.root.querySelectorAll<HTMLElement>("[role=menuitem]")) };
+    };
+    const closed = await items(false);
+    expect(closed.items.map(i => i.textContent!.replace(/\s+/g, " "))).toEqual(["Show threads 3", "Open raw", "Copy link"]);
+    expect(closed.items[0].getAttribute("aria-label")).toBe("Show threads, 3 open");
+    expect(closed.items[0].getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(closed.items[0]);
+    // Down and Up move from it as from any item.
+    flush(() => closed.items[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(document.activeElement).toBe(closed.items[1]);
+    flush(() => closed.items[1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    flush(() => closed.items[0].click());
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(closed.m.root.querySelector("[role=menu]")).toBeNull();
+    expect(document.activeElement).toBe(closed.b);
+    closed.m.unmount();
+    const open = await items(true);
+    expect(open.items[0].textContent!.replace(/\s+/g, " ")).toBe("Hide threads 3");
+    expect(open.items[0].getAttribute("aria-label")).toBe("Hide threads, 3 open");
+    open.m.unmount();
+    // At phone width the Threads tab stands in: no item.
+    stubWidth(700);
+    const phone = await items(false);
+    expect(phone.items.map(i => i.textContent)).toEqual(["Versions", "Open raw", "Copy link"]);
+    phone.m.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("the more menu's button stands in for the threads, and carries a dot over its corner while a question waits with the threads hidden", async () => {
+    stubWidth(901);
+    const html = document.documentElement;
+    const threads = (open: boolean) => ({ open, count: 2, toggle: vi.fn() });
+    const quiet = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: threads(false) });
+    const qb = quiet.root.querySelector<HTMLButtonElement>("button.icon")!;
+    expect(qb.dataset.shellFallback).toBe("threads");
+    expect(quiet.root.querySelector(".more")!.classList.contains("asks")).toBe(false);
+    expect(qb.getAttribute("aria-label")).toBe("More");
+    html.toggleAttribute("data-questions", true);
+    try {
+      // It follows the attribute as it comes.
+      await vi.waitFor(() => { flush(); expect(quiet.root.querySelector(".more")!.classList.contains("asks")).toBe(true); });
+      expect(qb.getAttribute("aria-label")).toBe("More, a question for you");
+      flush(() => qb.click());
+      await new Promise(r => setTimeout(r));
+      expect(quiet.root.querySelector("[role=menuitem]")!.getAttribute("aria-label")).toBe("Show threads, 2 open, a question for you");
+      quiet.unmount();
+      // With the threads shown, no dot.
+      const shown = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: threads(true) });
+      expect(shown.root.querySelector(".more")!.classList.contains("asks")).toBe(false);
+      expect(shown.root.querySelector("button.icon")!.getAttribute("aria-label")).toBe("More");
+      shown.unmount();
+      // A menu with no Threads item (none passed, or in the Clax app, whose bar has Threads) stands in for nothing.
+      const bare = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn() });
+      expect(bare.root.querySelector("button.icon")!.hasAttribute("data-shell-fallback")).toBe(false);
+      expect(bare.root.querySelector(".more")!.classList.contains("asks")).toBe(false);
+      bare.unmount();
+      Object.defineProperty(window, "claxTransport", { configurable: true, value: Object.freeze({ embed: Object.freeze({ transport: "host", shell: "clax://app", content: "clax://{id}.c" }) }) });
+      try {
+        const app = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: threads(false), onClone: vi.fn() });
+        expect(app.root.querySelector("button.icon")!.hasAttribute("data-shell-fallback")).toBe(false);
+        flush(() => app.root.querySelector<HTMLButtonElement>("button.icon")!.click());
+        expect(Array.from(app.root.querySelectorAll("[role=menuitem]")).map(i => i.textContent)).toEqual(["Clone with git…"]);
+        app.unmount();
+      } finally { delete (window as { claxTransport?: unknown }).claxTransport; }
+    } finally { html.removeAttribute("data-questions"); vi.unstubAllGlobals(); }
   });
 
   it("the more menu keeps a disabled, focusable open raw for a deleted artifact", async () => {
@@ -203,7 +285,7 @@ describe("Echo top bar parts", () => {
 
   it("at phone width the more menu leads with Versions, which closes it and opens the version menu; wider, it has no Versions item", async () => {
     let phone = true;
-    vi.stubGlobal("matchMedia", (q: string) => ({ matches: phone && q === "(max-width: 700px)" }));
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: phone && /\(max-width: (700|900)px\)/.test(q) }));
     const onVersions = vi.fn();
     const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions });
     const b = m.root.querySelector<HTMLButtonElement>("button.icon")!;
@@ -223,7 +305,7 @@ describe("Echo top bar parts", () => {
   });
 
   it("in the Clax app the more menu has no Open raw or Copy link, and shows at phone width only", async () => {
-    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(max-width: 700px)" }));
+    stubWidth(700);
     const items = async () => {
       const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn() });
       flush(() => m.root.querySelector<HTMLButtonElement>("button.icon")!.click());
@@ -254,7 +336,7 @@ describe("Echo top bar parts", () => {
   });
 
   it("at phone width on a live page the more menu reads Snapshots and lists Open page", async () => {
-    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(max-width: 700px)" }));
+    stubWidth(700);
     const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), pageHref: "http://localhost:5173/settings" });
     flush(() => m.root.querySelector<HTMLButtonElement>("button.icon")!.click());
     await new Promise(r => setTimeout(r));
@@ -266,7 +348,7 @@ describe("Echo top bar parts", () => {
   });
 
   it("at phone width on an app's page the more menu lists Get in Clax first", async () => {
-    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(max-width: 700px)" }));
+    stubWidth(700);
     const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), getHref: "/a/x/get" });
     flush(() => m.root.querySelector<HTMLButtonElement>("button.icon")!.click());
     await new Promise(r => setTimeout(r));
@@ -544,11 +626,15 @@ describe("the top bar and the sidebar with the Comments switch, and an app's hea
 
   it("Get in Clax shows only for apps", async () => {
     const app = await mountView(answer({ app: APP, forks: 2 }));
+    // Its link is one of the bar's chunks.
+    (await import("./ui/more-menu.svelte")).loadMoreMenu();
     const get = await waitFor(() => app.root.querySelector<HTMLAnchorElement>("a.get-in-clax"), "Get in Clax");
     expect(get.textContent?.trim()).toBe("Get in Clax");
     expect(get.getAttribute("href")).toBe(`/a/${ID}/get`);
     // At phone width the bar hides it, and the more menu lists it.
     expect(get.classList.contains("hide-sm")).toBe(true);
+    // The by-line is written as the bar shows its controls.
+    await waitFor(() => app.root.querySelector(".by")?.textContent, "the by-line");
     expect(app.root.querySelector(".by")?.textContent).toBe("v3 by @junp · by @akesling · 12 installs · 2 forks");
     app.unmount();
     const plain = await mountView(answer({ app: null }));

@@ -1,5 +1,6 @@
 import { test, expect, publishAs, registerSession } from "./fixtures";
 import { hostedDaemon, memberOf, openAt, ownerOf, rightsOn, threadIn } from "./hosted-helpers";
+import { showThreads } from "./threads-helpers";
 
 // Two viewers: a local daemon's browsers are all its owner, so the second
 // is a hosted daemon's other person.
@@ -13,7 +14,7 @@ test("two viewers see each other here, the location only in the panel, and away 
     const tid = await threadIn(alex, artifact.id, "Two columns");
     const mia = await memberOf(browser, alex, origin, "Mia", rightsOn(artifact.id));
     await openAt(mia, origin, artifact.id, 1);
-    if (!(await mia.locator("aside.sidebar").isVisible())) await mia.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(mia);
     await mia.locator(`.thread-card[data-thread="${tid}"] .card-head`).click();
     // Mia replies, so she is a participant.
     const replied = await mia.evaluate(async ([id, t]) => (await fetch(`/api/artifacts/${id}/threads/${t}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "Agreed" }) })).status, [artifact.id, tid] as const);

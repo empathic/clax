@@ -120,16 +120,15 @@ test("docked right by default, its edge drags and keys resize it, a double click
   await expect(page.locator(".drawer .drawer-bar")).toBeVisible();
   expect((await box(drawer(page))).width).toBe(442);
   // Hide threads, from the keyboard, closes the drawer, leaving the 56 px
-  // strip on its edge, and leaves focus on the top bar's Threads, which
-  // opens it again.
+  // strip on its edge, and leaves focus on the strip, which opens it again
+  // (and hands focus back to the drawer's Hide threads).
   await page.getByRole("button", { name: "Hide threads" }).focus();
   await page.keyboard.press("Enter");
   await expect(drawer(page)).toHaveCount(0);
   expect((await box(stage(page))).width).toBe(1440 - 56);
-  const toggle = page.locator(".topbar button.threads");
-  await expect(toggle).toBeFocused();
+  await expect(page.locator(".viewer button.rail")).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Hide threads" })).toBeFocused();
   expect((await box(drawer(page))).width).toBe(442);
 });
 
@@ -192,7 +191,8 @@ test("docked left, then at the bottom, each resized by its edge and kept across 
     }).observe(document, { childList: true, subtree: true });
   });
   await page.reload();
-  const placeholder = page.locator('aside.sidebar.drawer[aria-busy="true"]');
+  // The sidebar island's box (the static frame's, `.held`, gives way to it as the view is ready).
+  const placeholder = page.locator('aside.sidebar.drawer:not(.held)[aria-busy="true"]');
   await expect(placeholder).toBeVisible();
   b = await box(placeholder);
   expect([b.x, b.width, b.height, b.y + b.height]).toEqual([viewer.x, viewer.width, 364, viewer.y + viewer.height]);

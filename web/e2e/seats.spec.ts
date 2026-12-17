@@ -1,5 +1,6 @@
 import { test, expect, publish, setName } from "./fixtures";
 import { guestOn, hostedDaemon, ownerOf, shareByLink, threadIn } from "./hosted-helpers";
+import { showThreads } from "./threads-helpers";
 
 // Live seats (spec 2026-10-11-clax-dev-hosted-design §16.1, §16.2): a hosted
 // daemon with one seat for guests, on a page shared by link (a local
@@ -44,7 +45,7 @@ test("a viewer beyond the live seats is a read-only spectator until a seat frees
   await expect(bob.locator(".who .tok.p", { hasText: "AN" })).toHaveCount(1);
   await expect(bob.locator(".who .tok.p", { hasText: "BO" })).toHaveCount(0);
   await expect(bob.getByRole("button", { name: /^Comment/ })).toBeDisabled();
-  if (!(await bob.locator("aside.sidebar").isVisible())) await bob.getByRole("button", { name: /Threads/ }).first().click();
+  await showThreads(bob);
   const card = bob.locator(`.thread-card[data-thread="${t.id}"]`);
   await expect(card).toBeVisible();
   await expect(card.getByRole("button", { name: "Resolve" })).toHaveCount(0);

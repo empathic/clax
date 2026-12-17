@@ -68,8 +68,16 @@ function watchSockets(page) {
 
 /** The threads panel, open. */
 async function threads(page) {
-  const toggle = page.locator("button.threads");
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  // The top bar has no Threads button: the closed sidebar's strip, else the more menu's Show threads.
+  await page.locator(".topbar .more > button.icon").waitFor({ timeout: HANG_MS });
+  if (!(await page.locator("aside.sidebar").isVisible())) {
+    const strip = page.locator(".viewer button.rail");
+    if (await strip.isVisible()) await strip.click();
+    else {
+      await page.locator(".topbar .more > button.icon").click();
+      await page.getByRole("menuitem", { name: /^Show threads/ }).click();
+    }
+  }
   await page.locator(".new-comment-open").waitFor({ timeout: HANG_MS });
 }
 
@@ -145,6 +153,10 @@ async function main() {
     summary.cold_ms = await timed(() => api(base, "/api/artifacts"));
     summary.warm_ms = await timed(() => api(base, "/api/artifacts"));
     check(true, `the instance answers (cold ${summary.cold_ms} ms, warm ${summary.warm_ms} ms)`);
+    // A new instance's first alarm sends every artifact its own object's
+    // copy (none here) and records that the pass is complete; after it,
+    // nothing is due.
+    await until("the pass over every artifact completes", async () => (await api(base, "/_worker/requests")).site_copies?.complete_at);
     check((await alarmIn(base)) === null, "with nothing due the object sets no alarm", await alarmIn(base));
 
     const page = "<title>Tide tables</title><main><h2 id=h>Tide tables</h2><p>High water at 06:12.</p></main>";

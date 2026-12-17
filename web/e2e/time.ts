@@ -98,6 +98,20 @@ export async function pauseTime(page: Page): Promise<void> {
   }
 }
 
+/** From `page`'s next load on, the shell's timers (`after`,
+ * shell/src/clock.ts) run only when a test advances its clock, never as real
+ * time passes: what the shell caps (the top bar's wait for what decides its
+ * optional controls, the thread list's, a page's) stays waiting however
+ * long the test holds an answer, and ends at `advance`. It reaches the
+ * shell's own frames only (the top frame of each load), in the tab's
+ * sessionStorage, so it holds across the tab's reloads. */
+export async function holdShellTimers(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    try { sessionStorage.setItem("clax.test-clock.hold", "1"); } catch { /* storage unavailable: the shell's timers run on real time */ }
+  });
+}
+
 /** The shell's clock now (`performance.now()` plus what tests advanced it). */
 export async function shellNow(page: Page): Promise<number> {
   return quietEval<number>(page, "performance.now() + globalThis.claxTestClock.skew");
