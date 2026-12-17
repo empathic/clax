@@ -31,6 +31,15 @@ pub fn first_draft() -> Rules {
     }
 }
 
+/// The rules as written, with the proposed rule 10 wording: a refusal
+/// answering an ask made at an older generation is asked again, not closed.
+pub fn proposed() -> Rules {
+    Rules {
+        propose_late_refusal_asks_again: true,
+        ..Rules::default()
+    }
+}
+
 /// Ann's browser 0 is a page framed by the shell; the others are tabs of
 /// their own.
 pub fn world(rules: Rules) -> World {
@@ -871,4 +880,57 @@ pub fn everything(rules: Rules) -> (World, Vec<Action>) {
         }
     }
     (w, a)
+}
+
+/// Rule 2's visitor and rule 11's raised level: the site open to the
+/// world, Ann's share removed, re-added at View and raised to Edit, and
+/// her second session signed out, while that tab reads, writes and holds
+/// a socket, and the site closes.
+pub fn visitor(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    ok(
+        &mut w,
+        Action::Share {
+            c: C,
+            p: ANN,
+            level: Level::View,
+        },
+    );
+    ok(&mut w, Action::Open { c: C });
+    settle(&mut w);
+    load(&mut w, ANN_1);
+    ok(&mut w, Action::OpenSocket { b: ANN_1, c: C });
+    Scenario {
+        name: "a refused pass on an open site, and a raised level",
+        start: w,
+        alphabet: vec![
+            Action::Unshare { c: C, p: ANN },
+            Action::Share {
+                c: C,
+                p: ANN,
+                level: Level::Edit,
+            },
+            Action::SignOut { s: 1 },
+            Action::Close { c: C },
+            Action::Request {
+                b: ANN_1,
+                c: C,
+                pick: Pick::Latest,
+                write: false,
+            },
+            Action::Request {
+                b: ANN_1,
+                c: C,
+                pick: Pick::Latest,
+                write: true,
+            },
+            Action::OpenSocket { b: ANN_1, c: C },
+            Action::SocketSend { b: ANN_1, c: C },
+            Action::InstanceAlarm,
+            Action::ShellAlarm { c: C },
+            Action::AppAlarm { c: C },
+        ],
+        budget: faults(),
+        depth,
+    }
 }

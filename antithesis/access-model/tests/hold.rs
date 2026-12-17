@@ -1,11 +1,12 @@
-//! The design as written (`Rules::default()`) breaks no invariant and no
-//! promise of checks 6 to 16 within the bounds: every scenario
+//! The design as written, with the one wording `proposed()` names, breaks no
+//! invariant and no
+//! promise of checks 6 to 18 within the bounds: every scenario
 //! searched breadth first, and seeded random walks over every action.
 //! `DEPTH` and `WALKS` raise the bounds.
 #![warn(clippy::disallowed_methods)]
 
 mod common;
-use access_model::{Rules, search};
+use access_model::search;
 use common::*;
 
 fn depth() -> usize {
@@ -25,72 +26,77 @@ fn holds(s: Scenario) {
 
 #[test]
 fn share_removed_and_re_added() {
-    holds(share_removed(Rules::default(), depth()));
+    holds(share_removed(proposed(), depth()));
 }
 
 #[test]
 fn site_opened_and_closed() {
-    holds(open_close(Rules::default(), depth() + 2));
+    holds(open_close(proposed(), depth() + 2));
 }
 
 #[test]
 fn one_of_two_sessions_signs_out() {
-    holds(sign_out(Rules::default(), depth()));
+    holds(sign_out(proposed(), depth()));
 }
 
 #[test]
 fn first_pass_races_a_sign_out() {
-    holds(first_pass_race(Rules::default(), depth() + 1));
+    holds(first_pass_race(proposed(), depth() + 1));
 }
 
 #[test]
 fn person_lowered_around_a_share() {
-    holds(person_lowered(Rules::default(), depth()));
+    holds(person_lowered(proposed(), depth()));
 }
 
 #[test]
 fn app_object_erased() {
-    holds(app_erased(Rules::default(), depth() + 1));
+    holds(app_erased(proposed(), depth() + 1));
 }
 
 #[test]
 fn a_sign_out_around_an_erased_app_object() {
-    holds(erased_after_sign_out(Rules::default(), depth() + 1));
+    holds(erased_after_sign_out(proposed(), depth() + 1));
 }
 
 #[test]
 fn a_session_extended_signed_out_and_expiring() {
-    holds(expiry(Rules::default(), depth()));
+    holds(expiry(proposed(), depth()));
 }
 
 #[test]
 fn the_link_turned_off_and_on_again() {
-    holds(link(Rules::default(), depth() + 1));
+    holds(link(proposed(), depth() + 1));
 }
 
 #[test]
 fn passes_presented_on_an_open_socket() {
-    holds(socket_passes(Rules::default(), depth()));
+    holds(socket_passes(proposed(), depth()));
 }
 
 #[test]
 fn passes_renewed_in_place_as_shares_change() {
-    holds(renewal(Rules::default(), depth()));
+    holds(renewal(proposed(), depth()));
 }
 
 #[test]
 fn a_maker_taken_down_and_reinstated() {
-    holds(maker(Rules::default(), depth()));
+    holds(maker(proposed(), depth()));
 }
 
 #[test]
 fn the_instance_s_replica() {
-    holds(replica(Rules::default(), depth()));
+    holds(replica(proposed(), depth()));
+}
+
+#[test]
+fn a_refused_pass_on_an_open_site_and_a_raised_level() {
+    holds(visitor(proposed(), depth()));
 }
 
 #[test]
 fn sockets_renewed_in_place() {
-    holds(sockets_renewed(Rules::default(), depth()));
+    holds(sockets_renewed(proposed(), depth()));
 }
 
 #[test]
@@ -99,7 +105,7 @@ fn random_walks() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(3000);
-    let (w, a) = everything(Rules::default());
+    let (w, a) = everything(proposed());
     for seed in 0..walks {
         if let Err(f) = search::walk(&w, &a, seed, 80, 8) {
             panic!("seed {seed}: {f}");

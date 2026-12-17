@@ -41,7 +41,7 @@ fn a_duplicated_sign_out_notice_raises_the_generation_twice() {
             Rules {
                 break_sign_out_raises_generation: true,
                 break_sign_out_raises_each_time: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         )),
@@ -61,7 +61,7 @@ fn a_sign_out_that_raises_the_generation_cuts_off_the_other_session() {
         first_draft(),
         Rules {
             break_sign_out_raises_generation: true,
-            ..Rules::default()
+            ..proposed()
         },
     ] {
         let f = shortest(sign_out(rules, DEPTH));
@@ -90,7 +90,7 @@ fn an_erased_app_object_serves_a_pass_a_confirmed_change_revoked() {
         app_erased(
             Rules {
                 break_app_reads_lost_generation_as_zero: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -100,12 +100,13 @@ fn an_erased_app_object_serves_a_pass_a_confirmed_change_revoked() {
 
 /// A shell object learns a person's rights only from rule 8's notices,
 /// which go to the clax the gallery says the person can see, and only for
-/// a lowering. A raise never reaches it; a lowering made before the
-/// gallery shows a share never reaches it (invariant 5).
+/// a lowering. A raise never reaches it, so the raised person's write is
+/// never served (check 12); a lowering made before the gallery shows a
+/// share never reaches it (invariant 5).
 #[test]
 fn a_person_s_rights_never_reach_a_shell_object() {
     let f = shortest(person_lowered(first_draft(), DEPTH));
-    assert_eq!(f.violation.invariant, 5);
+    assert_eq!(f.violation.invariant, 12);
     assert_eq!(
         f.schedule,
         vec![
@@ -138,11 +139,11 @@ fn a_person_s_rights_never_reach_a_shell_object() {
         person_lowered(
             Rules {
                 break_person_rights_by_gallery_only: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
-        5,
+        12,
     );
 }
 
@@ -159,7 +160,7 @@ fn a_first_pass_is_handed_out_after_the_re_proof_limit() {
         first_pass_race(
             Rules {
                 break_first_pass_after_ticket_expires: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -178,7 +179,7 @@ fn an_ended_session_told_once_and_lost_is_served() {
     let f = shortest(sign_out(
         Rules {
             break_app_told_once: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     ));
@@ -200,7 +201,7 @@ fn an_erased_app_object_that_ignores_an_ended_session_serves_it() {
     let f = shortest(erased_after_sign_out(
         Rules {
             break_erased_app_ignores_ended: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH + 1,
     ));
@@ -227,7 +228,7 @@ fn rule_11_asks_once_and_a_lost_ask_is_never_made_again() {
     let f = shortest(renewal(
         Rules {
             break_asks_once: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     ));
@@ -245,7 +246,7 @@ fn rule_11_asks_once_and_a_lost_ask_is_never_made_again() {
         renewal(
             Rules {
                 break_asks_once: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -261,7 +262,7 @@ fn a_change_to_one_person_closed_everyone_s_socket() {
     let f = shortest(sockets_renewed(
         Rules {
             break_sockets_close_on_generation: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     ));
@@ -279,7 +280,7 @@ fn rule_13_leaves_an_open_site_closed_after_its_maker_is_reinstated() {
     let f = shortest(maker(
         Rules {
             break_reinstate_without_raise: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     ));
@@ -303,7 +304,7 @@ fn rule_13_read_with_one_revision_per_person_never_takes_the_clax_down() {
     let f = shortest(maker(
         Rules {
             break_maker_shares_revision_slot: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     ));
@@ -320,7 +321,7 @@ fn the_replica_takes_an_older_answer_of_the_same_generation() {
     let f = shortest(replica(
         Rules {
             break_replica_by_generation: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     ));
@@ -347,7 +348,7 @@ fn the_replica_takes_an_older_answer_of_the_same_generation() {
 fn the_replica_misses_a_lost_answer() {
     let rules = Rules {
         break_replica_not_resent: true,
-        ..Rules::default()
+        ..proposed()
     };
     let f = shortest(replica(rules, DEPTH));
     assert_eq!(f.violation.invariant, 14);
@@ -361,5 +362,33 @@ fn the_replica_misses_a_lost_answer() {
             },
             Action::Drop { i: 1 }
         ]
+    );
+}
+
+/// Rule 10 as written closes a socket whose renewal is refused, even when
+/// the refusal answers an ask made at an older generation and the holder
+/// has been let back in since (check 18). With `proposed()` the app object
+/// asks again at its current generation instead.
+#[test]
+fn a_late_refusal_closes_a_re_admitted_person_s_socket() {
+    let f = shortest(sockets_renewed(Rules::default(), DEPTH));
+    assert_eq!(f.violation.invariant, 18, "{f}");
+    assert_eq!(
+        f.schedule,
+        vec![
+            Action::Unshare { c: C, p: BO },
+            Action::Unshare { c: C, p: ANN },
+            Action::Deliver { i: 0 },
+            Action::Deliver { i: 5 },
+            Action::Share {
+                c: C,
+                p: BO,
+                level: Level::Edit
+            },
+        ]
+    );
+    assert!(
+        sockets_renewed(proposed(), DEPTH).run().found.is_none(),
+        "the proposed wording still breaks"
     );
 }

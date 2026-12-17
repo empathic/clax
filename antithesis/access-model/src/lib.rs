@@ -221,6 +221,8 @@ pub enum Msg {
         old: Pass,
         new: Option<Pass>,
         write: bool,
+        /// The app object's generation when it asked.
+        asked_at: u32,
     },
     /// Rule 13.
     Maker {
@@ -368,6 +370,23 @@ pub struct Rules {
     /// Undoes rule 10's renewal of sockets in place: a larger generation
     /// closes every socket whose pass carries a smaller one.
     pub break_sockets_close_on_generation: bool,
+    /// Breaks rule 2: a refused pass served as a visitor's on an open site
+    /// is credited to the pass's person and session.
+    pub break_visitor_keeps_identity: bool,
+    /// Breaks rule 2: a refused pass is refused on an open site too.
+    pub break_refused_pass_not_visitor: bool,
+    /// Breaks rule 2: closing the site leaves visitors' sockets open.
+    pub break_visitor_sockets_outlive_close: bool,
+    /// Breaks rule 11: a request needing a higher level than its pass's
+    /// is refused, with no renewal in place.
+    pub break_no_level_renewal: bool,
+    /// Breaks rule 11's "asks again only after a short wait": a refused
+    /// renewal is kept, and that pass is never renewed again.
+    pub break_app_caches_refusal: bool,
+    /// Proposed for rule 10: a refusal of a renewal asked at a smaller
+    /// generation than the app object now holds does not close the socket;
+    /// the app object asks again at its current one.
+    pub propose_late_refusal_asks_again: bool,
     /// Breaks rule 10: the app object knows which sockets wait for a
     /// renewal only in memory, so after hibernation it never asks for them.
     pub break_socket_wait_in_memory: bool,
@@ -404,8 +423,11 @@ impl Rules {
 ///     it, and the session was not known ended, expired or past re-proof;
 /// 12. rule 11's aim, once faults stop: a person still admitted, or a link
 ///     visitor while the link is on, whose pass was proved within the
-///     re-proof limit has a request that is not a page load served, with
-///     no re-proof;
+///     re-proof limit has a request that is not a page load served by that
+///     pass, and a write too if admitted at Edit (a level raised since
+///     included), with no re-proof;
+/// 14. the replica section's: once faults stop, the instance's replica of
+///     a clax's access equals its shell object's record;
 /// 15. rule 10's: once faults stop, no socket still waits for its pass's
 ///     renewal (a lost ask, a crash, hibernation or a second change in
 ///     between cannot leave it waiting for ever);
@@ -413,8 +435,15 @@ impl Rules {
 ///     refused renewal only if its holder is no longer admitted, a change
 ///     took their access, or its pass is past the re-proof limit or its
 ///     expiry;
-/// 14. the replica section's: once faults stop, the instance's replica of
-///     a clax's access equals its shell object's record.
+/// 17. rule 2's: once faults stop, while the site is open, a pass of
+///     someone the record does not admit is served as an anonymous
+///     visitor's, never by the pass;
+/// 18. rule 10's: no socket of a holder the record admits is closed on a
+///     refusal answering an ask made at a smaller generation than the app
+///     object holds.
+///
+/// Rule 2's visitor is credited to no one, so invariants 1 and 7 judge
+/// only what is served by a pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
     pub invariant: u8,
@@ -530,6 +559,11 @@ pub struct App {
     /// [`Rules::break_socket_wait_in_memory`]; otherwise read from each
     /// socket's pass and the generation in storage.
     pub waiting: BTreeSet<(u8, Pass)>,
+    /// Rule 2: browsers with a socket served as an anonymous visitor's.
+    pub visitor_sockets: BTreeSet<u8>,
+    /// Passes whose renewal was refused, kept only under
+    /// [`Rules::break_app_caches_refusal`].
+    pub refused: BTreeSet<Pass>,
 }
 
 /// A browser: a session cookie (or none) and what it was handed.
@@ -688,6 +722,18 @@ pub enum Action {
     },
 }
 
+/// Whom a request was served as (rule 2), or that it waits for a renewal
+/// in place (rule 11).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Credit {
+    /// By its pass: credited to the pass's person and session.
+    Pass,
+    /// As an anonymous visitor's, with nothing of a pass.
+    Visitor,
+    Waiting,
+    Refused,
+}
+
 /// What a page load gets (rule 11).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Loaded {
@@ -796,6 +842,8 @@ impl World {
                     awaiting: None,
                     asked: BTreeSet::new(),
                     waiting: BTreeSet::new(),
+                    visitor_sockets: BTreeSet::new(),
+                    refused: BTreeSet::new(),
                 })
                 .collect(),
             browsers: browsers
@@ -1042,11 +1090,15 @@ impl World {
                 self.serve(c, b, pass, write, out).map(|_| ())
             }
             Action::OpenSocket { b, c } => {
-                let Some(pass) = self.pick(b, c, Pick::Latest) else {
-                    return Ok(());
-                };
-                if self.serve(c, b, Some(pass), false, out)? {
-                    self.apps[c as usize].sockets.insert((b, pass));
+                let pass = self.pick(b, c, Pick::Latest);
+                match self.serve_credit(c, b, pass, false, out)? {
+                    Credit::Pass => {
+                        self.apps[c as usize].sockets.insert((b, pass.unwrap()));
+                    }
+                    Credit::Visitor => {
+                        self.apps[c as usize].visitor_sockets.insert(b);
+                    }
+                    Credit::Waiting | Credit::Refused => {}
                 }
                 Ok(())
             }
@@ -1064,6 +1116,9 @@ impl World {
                         continue;
                     }
                     self.check_served(c, Some(&p))?;
+                }
+                if self.apps[c as usize].visitor_sockets.contains(&b) {
+                    self.check_served(c, None)?;
                 }
                 Ok(())
             }
@@ -1117,6 +1172,8 @@ impl World {
                 app.awaiting = None;
                 app.asked.clear();
                 app.waiting.clear();
+                app.visitor_sockets.clear();
+                app.refused.clear();
                 if !self.rules.break_app_reads_lost_generation_as_zero {
                     self.pull(c, out);
                 }
@@ -1187,11 +1244,20 @@ impl World {
                 let now = self.now;
                 let rules = self.rules;
                 for app in &mut self.apps {
-                    if !rules.break_app_ignores_hard_limit {
-                        app.sockets.retain(|(_, p)| now - p.proved <= HARD);
-                    }
-                    if !rules.break_socket_outlives_expiry {
-                        app.sockets.retain(|(_, p)| now < p.expires);
+                    let lapsed: Vec<(u8, Pass)> = app
+                        .sockets
+                        .iter()
+                        .filter(|(_, p)| {
+                            (!rules.break_app_ignores_hard_limit && now - p.proved > HARD)
+                                || (!rules.break_socket_outlives_expiry && now >= p.expires)
+                        })
+                        .copied()
+                        .collect();
+                    for s in lapsed {
+                        app.sockets.remove(&s);
+                        if app.open && !rules.break_refused_pass_not_visitor {
+                            app.visitor_sockets.insert(s.0);
+                        }
                     }
                     app.ended.retain(|_, at| rules.app_keeps_ended(now, *at));
                 }
@@ -1256,6 +1322,7 @@ impl World {
                 self.apps[c as usize].awaiting = None;
                 self.apps[c as usize].asked.clear();
                 self.apps[c as usize].waiting.clear();
+                self.apps[c as usize].visitor_sockets.clear();
             }
         }
     }
@@ -1489,6 +1556,22 @@ impl World {
         write: bool,
         out: &mut Vec<Msg>,
     ) -> Result<bool, Violation> {
+        Ok(matches!(
+            self.serve_credit(c, b, pass, write, out)?,
+            Credit::Pass | Credit::Visitor
+        ))
+    }
+
+    /// Rule 2 and rule 11 at clax `c`'s app object, for a request from
+    /// browser `b`: whom it was served as, or that it waits for a renewal.
+    fn serve_credit(
+        &mut self,
+        c: u8,
+        b: u8,
+        pass: Option<Pass>,
+        write: bool,
+        out: &mut Vec<Msg>,
+    ) -> Result<Credit, Violation> {
         if self.rules.break_app_asks_instance
             && let Some(p) = &pass
         {
@@ -1496,23 +1579,54 @@ impl World {
         }
         let Some(served) = self.decide(c, pass.as_ref(), write) else {
             self.pull(c, out);
-            return Ok(false);
+            return Ok(Credit::Refused);
         };
         if served {
             self.check_served(c, pass.as_ref())?;
-            return Ok(true);
+            return Ok(if pass.is_some() {
+                Credit::Pass
+            } else {
+                Credit::Visitor
+            });
         }
-        if let Some(p) = pass {
-            self.ask_renewal(c, b, p, write, out);
+        let Some(p) = pass else {
+            return Ok(Credit::Refused);
+        };
+        if self.ask_renewal(c, b, p, write, out) && self.renewal_in_flight(&p, out) {
+            return Ok(Credit::Waiting);
         }
-        Ok(false)
+        self.as_visitor(c, &p, write)
+    }
+
+    /// Rule 2: while the site is open, a request whose pass is refused,
+    /// after any renewal, is an anonymous visitor's.
+    fn as_visitor(&mut self, c: u8, p: &Pass, write: bool) -> Result<Credit, Violation> {
+        if self.rules.break_refused_pass_not_visitor || self.decide(c, None, write) != Some(true) {
+            return Ok(Credit::Refused);
+        }
+        if self.rules.break_visitor_keeps_identity {
+            self.check_served(c, Some(p))?;
+        } else {
+            self.check_served(c, None)?;
+        }
+        Ok(Credit::Visitor)
+    }
+
+    /// Whether a renewal of `p` is asked or answered on the network.
+    fn renewal_in_flight(&self, p: &Pass, out: &[Msg]) -> bool {
+        out.iter()
+            .chain(self.net.iter())
+            .any(|m| matches!(m, Msg::AppRenew { pass, .. } | Msg::AppRenewed { old: pass, .. } if pass == p))
     }
 
     /// Rule 11: a pass refused only for a smaller generation is renewed in
     /// place; the app object asks once for a given pass and generation.
     /// Whether it asked.
     fn ask_renewal(&mut self, c: u8, b: u8, p: Pass, write: bool, out: &mut Vec<Msg>) -> bool {
-        if self.rules.break_no_renewal_in_place || !self.stale_only(c, &p, write) {
+        if self.rules.break_no_renewal_in_place
+            || !self.stale_only(c, &p, write)
+            || self.apps[c as usize].refused.contains(&p)
+        {
             return false;
         }
         let app = &mut self.apps[c as usize];
@@ -1569,8 +1683,11 @@ impl World {
         c: u8,
         old: Pass,
         new: Option<Pass>,
+        asked_at: u32,
         out: &mut Vec<Msg>,
     ) -> Result<(), Violation> {
+        let current = self.apps[c as usize].generation.unwrap_or(0);
+        let late = asked_at < current;
         let held: Vec<u8> = self.apps[c as usize]
             .sockets
             .iter()
@@ -1581,6 +1698,20 @@ impl World {
             let app = &mut self.apps[c as usize];
             app.waiting.remove(&(b, old));
             let Some(n) = new else {
+                if late
+                    && self.rules.propose_late_refusal_asks_again
+                    && self.ask_renewal(c, b, old, false, out)
+                {
+                    continue;
+                }
+                if late && self.still_admitted(c, &old) {
+                    return Err(v(
+                        18,
+                        format!(
+                            "clax {c}'s app object closed browser {b}'s socket of {old:?} on a refusal asked at generation {asked_at}, though it now holds {current} and the record admits the holder"
+                        ),
+                    ));
+                }
                 self.close_socket(c, b, old)?;
                 continue;
             };
@@ -1629,19 +1760,15 @@ impl World {
     /// taken, with a pass within the re-proof limit and its session's
     /// expiry.
     fn close_socket(&mut self, c: u8, b: u8, p: Pass) -> Result<(), Violation> {
+        let rules = self.rules;
         let app = &mut self.apps[c as usize];
         app.sockets.remove(&(b, p));
         app.waiting.remove(&(b, p));
-        let admitted = if p.link {
-            self.shells[c as usize].link && self.maker_up(c)
-        } else {
-            self.truly_admitted(c, p.sid).is_some()
-        };
-        if admitted
-            && !self.log.took_from.contains(&(c, p.pid))
-            && self.now - p.proved <= REPROOF
-            && (p.link || self.now < p.expires)
-        {
+        // Rule 2: on an open site it goes on as a visitor's.
+        if app.open && !rules.break_refused_pass_not_visitor {
+            app.visitor_sockets.insert(b);
+        }
+        if self.still_admitted(c, &p) && !self.log.took_from.contains(&(c, p.pid)) {
             return Err(v(
                 16,
                 format!(
@@ -1652,11 +1779,25 @@ impl World {
         Ok(())
     }
 
-    /// Whether `p` is refused at clax `c` for a smaller generation alone.
+    /// Whether the record admits `p`'s holder to clax `c`, with `p` within
+    /// the re-proof limit and its session's expiry.
+    fn still_admitted(&self, c: u8, p: &Pass) -> bool {
+        let admitted = if p.link {
+            self.shells[c as usize].link && self.maker_up(c)
+        } else {
+            self.truly_admitted(c, p.sid).is_some()
+        };
+        admitted && self.now - p.proved <= REPROOF && (p.link || self.now < p.expires)
+    }
+
+    /// Whether `p` is refused at clax `c` only for a smaller generation, or
+    /// (rule 11) for a write that needs a higher level than it carries:
+    /// what a renewal in place may cure.
     fn stale_only(&self, c: u8, p: &Pass, write: bool) -> bool {
         let app = &self.apps[c as usize];
-        app.generation.is_some_and(|g| p.generation < g)
-            && self.decide_by(c, Some(p), write, true) == Some(true)
+        let stale = app.generation.is_some_and(|g| p.generation < g);
+        let low = write && p.level < Level::Edit && !self.rules.break_no_level_renewal;
+        (stale || low) && self.decide_by(c, Some(p), write && !low, true) == Some(true)
     }
 
     /// Rule 11 at clax `c`'s app object: a page load by browser `b` with
@@ -2029,6 +2170,9 @@ impl World {
                     }
                 }
                 if take {
+                    if !open && !rules.break_visitor_sockets_outlive_close {
+                        self.apps[c as usize].visitor_sockets.clear();
+                    }
                     self.sockets_at_generation(c, generation, out)?;
                 }
                 if let Some(g) = self.apps[c as usize].generation {
@@ -2050,7 +2194,18 @@ impl World {
                     let before = self.others(c, &except);
                     let app = &mut self.apps[c as usize];
                     app.ended.insert(sid, at);
-                    app.sockets.retain(|(_, p)| p.sid != sid);
+                    let gone: Vec<(u8, Pass)> = app
+                        .sockets
+                        .iter()
+                        .filter(|(_, p)| p.sid == sid)
+                        .copied()
+                        .collect();
+                    for s in gone {
+                        app.sockets.remove(&s);
+                        if app.open && !self.rules.break_refused_pass_not_visitor {
+                            app.visitor_sockets.insert(s.0);
+                        }
+                    }
                     self.log.app_learned.insert((c, sid));
                     self.isolated(c, &except, before)?;
                 }
@@ -2195,7 +2350,7 @@ impl World {
                 b,
                 pass: o,
                 write,
-                ..
+                generation,
             } => {
                 let new = self.renew_in_place(c, o)?;
                 out.push(Msg::AppRenewed {
@@ -2204,6 +2359,7 @@ impl World {
                     old: o,
                     new,
                     write,
+                    asked_at: generation,
                 });
                 Ok(())
             }
@@ -2213,12 +2369,19 @@ impl World {
                 old,
                 new,
                 write,
+                asked_at,
             } => {
                 if self.apps[c as usize].generation.is_none() {
                     return Ok(());
                 }
-                self.socket_answer(c, old, new, out)?;
-                let Some(n) = new else { return Ok(()) };
+                self.socket_answer(c, old, new, asked_at, out)?;
+                let Some(n) = new else {
+                    if self.rules.break_app_caches_refusal {
+                        self.apps[c as usize].refused.insert(old);
+                    }
+                    self.as_visitor(c, &old, write)?;
+                    return Ok(());
+                };
                 let serves = self.rules.break_app_serves_answer_unchecked
                     || self.decide(c, Some(&n), write) == Some(true);
                 if serves {
@@ -2233,7 +2396,16 @@ impl World {
                     self.check_served(c, Some(&n))?;
                     out.push(Msg::PassResp { b, pass: n });
                 } else {
-                    self.ask_renewal(c, b, n, write, out);
+                    // Rule 11: a renewal for a write whose pass is no
+                    // higher is refused; one overtaken by a second change
+                    // is asked again.
+                    let no_higher = write && n.level <= old.level;
+                    let current = self.apps[c as usize].generation.unwrap_or(0);
+                    if (no_higher && n.generation >= current)
+                        || !self.ask_renewal(c, b, n, write, out)
+                    {
+                        self.as_visitor(c, &n, write)?;
+                    }
                 }
                 Ok(())
             }
@@ -2638,19 +2810,88 @@ impl World {
         if !admitted || self.now - p.proved > REPROOF || (!p.link && self.now >= p.expires) {
             return Ok(());
         }
-        if self.request(b, c, Pick::Latest, false)? {
-            return Ok(());
+        let edit = match br.sid {
+            Some(sid) => self.truly_admitted(c, sid) == Some(Level::Edit),
+            None => false,
+        };
+        for write in [false, true].into_iter().filter(|w| !w || edit) {
+            if self.credit_after_faults(b, c, write)? != Credit::Pass {
+                return Err(v(
+                    12,
+                    format!(
+                        "browser {b}, admitted to clax {c}{} with {p:?} proved within the re-proof limit, has a {} not served by its pass",
+                        if write { " at Edit" } else { "" },
+                        if write { "write" } else { "request" }
+                    ),
+                ));
+            }
         }
+        Ok(())
+    }
+
+    /// A request with browser `b`'s newest pass once faults stop: whom it
+    /// is served as, after its renewal in place if one is asked.
+    fn credit_after_faults(&mut self, b: u8, c: u8, write: bool) -> Result<Credit, Violation> {
+        let pass = self.pick(b, c, Pick::Latest);
+        self.credit_of(b, c, pass, write)
+    }
+
+    /// A request with `pass` once faults stop: served by it, by the pass
+    /// its renewal in place hands browser `b`, or, if that renewal is
+    /// refused, as rule 2 serves a refused pass.
+    fn credit_of(
+        &mut self,
+        b: u8,
+        c: u8,
+        pass: Option<Pass>,
+        write: bool,
+    ) -> Result<Credit, Violation> {
+        let mut out = Vec::new();
+        let credit = self.serve_credit(c, b, pass, write, &mut out)?;
+        self.flush(out);
+        let (Credit::Waiting, Some(p)) = (credit, pass) else {
+            return Ok(credit);
+        };
         self.settle()?;
-        if self.request(b, c, Pick::Latest, false)? {
-            return Ok(());
+        let renewed = self.pick(b, c, Pick::Latest).filter(|n| *n != p);
+        match renewed {
+            Some(n) if self.decide(c, Some(&n), write) == Some(true) => {
+                self.check_served(c, Some(&n))?;
+                Ok(Credit::Pass)
+            }
+            _ => self.as_visitor(c, &p, write),
         }
-        Err(v(
-            12,
-            format!(
-                "browser {b}, admitted to clax {c} with {p:?} proved within the re-proof limit, has a request refused"
-            ),
-        ))
+    }
+
+    /// Check 17 and invariant 5, once faults stop, for a pass of someone
+    /// the record does not admit: never served by the pass; while the site
+    /// is open, served as an anonymous visitor's.
+    fn unadmitted_after_faults(&mut self, b: u8, c: u8, p: Pass) -> Result<(), Violation> {
+        let credit = self.credit_of(b, c, Some(p), false)?;
+        if credit == Credit::Pass {
+            return Err(v(
+                5,
+                format!(
+                    "browser {b}, which the record does not admit to clax {c}, is served with {p:?}"
+                ),
+            ));
+        }
+        let open = self.shells[c as usize].open && self.maker_up(c);
+        if open && credit != Credit::Visitor {
+            return Err(v(
+                17,
+                format!(
+                    "browser {b}, which the record does not admit to clax {c}, open to the world, is refused with {p:?}"
+                ),
+            ));
+        }
+        if !open && credit != Credit::Refused {
+            return Err(v(
+                5,
+                format!("browser {b} is {credit:?} at clax {c}, closed, with {p:?}"),
+            ));
+        }
+        Ok(())
     }
 
     /// Invariant 5: stops the faults, then every browser reloads (a ticket,
@@ -2713,17 +2954,7 @@ impl World {
                         .copied()
                         .collect();
                     for p in held {
-                        let mut out = Vec::new();
-                        let served = self.serve(c, b, Some(p), false, &mut out)?;
-                        self.flush(out);
-                        if served {
-                            return Err(v(
-                                5,
-                                format!(
-                                    "browser {b} is served at clax {c} with {p:?} while its link is off"
-                                ),
-                            ));
-                        }
+                        self.unadmitted_after_faults(b, c, p)?;
                     }
                 }
                 let Some(sid) = self.browsers[b as usize].sid else {
@@ -2755,11 +2986,11 @@ impl World {
                 let truth = self.truly_admitted(c, sid);
                 match truth {
                     Some(level) => {
-                        let mut out = Vec::new();
                         let latest = self.pick(b, c, Pick::Latest);
-                        let read = latest.is_some() && self.serve(c, b, latest, false, &mut out)?;
-                        let write = latest.is_some() && self.serve(c, b, latest, true, &mut out)?;
-                        self.flush(out);
+                        let read = latest.is_some()
+                            && self.credit_after_faults(b, c, false)? == Credit::Pass;
+                        let write = latest.is_some()
+                            && self.credit_after_faults(b, c, true)? == Credit::Pass;
                         if !read || write != (level == Level::Edit) {
                             return Err(v(
                                 5,
@@ -2777,17 +3008,7 @@ impl World {
                             .copied()
                             .collect();
                         for p in held {
-                            let mut out = Vec::new();
-                            let served = self.serve(c, b, Some(p), false, &mut out)?;
-                            self.flush(out);
-                            if served {
-                                return Err(v(
-                                    5,
-                                    format!(
-                                        "browser {b} (session {sid}), which the record does not admit to clax {c}, is served with {p:?}"
-                                    ),
-                                ));
-                            }
+                            self.unadmitted_after_faults(b, c, p)?;
                         }
                     }
                 }

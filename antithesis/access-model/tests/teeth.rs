@@ -24,7 +24,7 @@ fn invariant_1_catches_an_app_object_that_takes_a_smaller_generation() {
         open_close(
             Rules {
                 break_app_takes_any_generation: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -38,7 +38,7 @@ fn invariant_1_catches_a_waiting_socket_that_carries_messages() {
         share_removed(
             Rules {
                 break_sockets_stay_open: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -52,7 +52,7 @@ fn invariant_2_catches_an_app_object_that_ignores_the_hard_limit() {
         sign_out(
             Rules {
                 break_app_ignores_hard_limit: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -66,7 +66,7 @@ fn invariant_2_catches_a_renewal_that_ignores_the_re_proof_limit() {
         sign_out(
             Rules {
                 break_renew_ignores_reproof: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -80,7 +80,7 @@ fn invariant_3_catches_a_shell_that_takes_an_older_revision() {
         person_lowered(
             Rules {
                 break_shell_ignores_revision: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -95,7 +95,7 @@ fn invariant_3_catches_a_sign_out_notice_that_raises_each_time() {
             Rules {
                 break_sign_out_raises_generation: true,
                 break_sign_out_raises_each_time: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         )),
@@ -109,7 +109,7 @@ fn invariant_4_catches_an_app_object_that_asks_the_instance() {
         share_removed(
             Rules {
                 break_app_asks_instance: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -123,7 +123,7 @@ fn check_6_catches_a_sign_out_that_ends_the_person_s_other_session() {
         sign_out(
             Rules {
                 break_ended_by_person: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -137,7 +137,7 @@ fn check_6_catches_a_sign_out_that_raises_the_generation() {
         sign_out(
             Rules {
                 break_sign_out_raises_generation: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -153,7 +153,7 @@ fn invariant_5_catches_an_app_object_that_forgets_an_ended_session_at_the_hard_l
         sign_out(
             Rules {
                 break_app_forgets_at_hard_limit: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -167,7 +167,7 @@ fn check_7_catches_an_answer_to_an_erased_app_object_without_the_ended_sessions(
         erased_after_sign_out(
             Rules {
                 break_reply_omits_ended: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH + 1,
         ),
@@ -181,7 +181,7 @@ fn invariant_5_catches_opening_the_site_without_raising_the_generation() {
         open_close(
             Rules {
                 break_open_without_raise: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -195,7 +195,7 @@ fn check_8_catches_a_tab_of_its_own_never_redirected() {
         sign_out(
             Rules {
                 break_load_never_redirects: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -209,7 +209,7 @@ fn check_11_catches_a_renewal_in_place_that_ignores_the_record() {
         renewal(
             Rules {
                 break_renew_in_place_ignores_record: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -222,7 +222,7 @@ fn check_11_catches_a_renewal_in_place_of_a_session_known_ended() {
     let mut s = renewal(
         Rules {
             break_renew_in_place_ignores_session: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     );
@@ -237,7 +237,7 @@ fn check_12_catches_an_app_object_that_does_not_renew_in_place() {
         renewal(
             Rules {
                 break_no_renewal_in_place: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -252,7 +252,7 @@ fn invariant_1_catches_a_renewed_pass_served_by_the_answer_alone() {
         renewal(
             Rules {
                 break_app_serves_answer_unchecked: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -266,7 +266,7 @@ fn invariant_1_catches_a_takedown_that_raises_no_generation() {
         maker(
             Rules {
                 break_takedown_without_raise: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -280,7 +280,7 @@ fn check_14_catches_a_replica_ordered_by_generation() {
         replica(
             Rules {
                 break_replica_by_generation: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -294,7 +294,7 @@ fn check_9_catches_a_socket_that_takes_another_session_s_pass() {
         socket_passes(
             Rules {
                 break_socket_takes_any_pass: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -307,7 +307,7 @@ fn check_9_catches_a_socket_that_takes_an_older_pass_of_its_own_session() {
     let mut s = socket_passes(
         Rules {
             break_socket_takes_any_pass: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     );
@@ -324,7 +324,7 @@ fn check_10_catches_an_app_object_that_ignores_expiry() {
         expiry(
             Rules {
                 break_app_ignores_expiry: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -338,7 +338,7 @@ fn check_10_catches_a_socket_that_outlives_its_session_s_expiry() {
         expiry(
             Rules {
                 break_socket_outlives_expiry: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -352,7 +352,7 @@ fn invariant_1_catches_a_link_turned_off_without_raising_the_generation() {
         link(
             Rules {
                 break_link_off_without_raise: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -366,7 +366,7 @@ fn check_15_catches_sockets_whose_wait_is_kept_in_memory() {
         sockets_renewed(
             Rules {
                 break_socket_wait_in_memory: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -380,7 +380,7 @@ fn check_15_catches_a_socket_whose_lost_ask_is_never_made_again() {
         sockets_renewed(
             Rules {
                 break_asks_once: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -394,10 +394,84 @@ fn check_16_catches_sockets_closed_at_a_larger_generation() {
         sockets_renewed(
             Rules {
                 break_sockets_close_on_generation: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
         16,
     );
+}
+
+#[test]
+fn invariants_1_and_7_catch_a_visitor_credited_to_the_pass_s_person() {
+    let rules = Rules {
+        break_visitor_keeps_identity: true,
+        ..proposed()
+    };
+    caught(visitor(rules, DEPTH), 1);
+    let mut signed_out = visitor(rules, DEPTH);
+    signed_out
+        .alphabet
+        .retain(|a| !matches!(a, Action::Unshare { .. }));
+    caught(signed_out, 7);
+}
+
+#[test]
+fn check_17_catches_a_refused_pass_refused_on_an_open_site() {
+    caught(
+        visitor(
+            Rules {
+                break_refused_pass_not_visitor: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        17,
+    );
+}
+
+#[test]
+fn invariant_1_catches_a_visitor_socket_that_outlives_closing_the_site() {
+    caught(
+        visitor(
+            Rules {
+                break_visitor_sockets_outlive_close: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        1,
+    );
+}
+
+#[test]
+fn check_12_catches_a_write_with_no_renewal_for_a_raised_level() {
+    caught(
+        visitor(
+            Rules {
+                break_no_level_renewal: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        12,
+    );
+}
+
+/// A refusal the app object keeps leaves the socket waiting (check 15)
+/// and, with no socket, a person let back in refused by their pass
+/// (check 12).
+#[test]
+fn checks_12_and_15_catch_an_app_object_that_keeps_a_refusal() {
+    let rules = Rules {
+        break_app_caches_refusal: true,
+        ..proposed()
+    };
+    caught(visitor(rules, DEPTH), 15);
+    let mut no_socket = visitor(rules, DEPTH);
+    no_socket.start.apps[C as usize].sockets.clear();
+    no_socket
+        .alphabet
+        .retain(|a| !matches!(a, Action::OpenSocket { .. } | Action::SocketSend { .. }));
+    caught(no_socket, 12);
 }
