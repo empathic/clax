@@ -394,14 +394,14 @@ An agent cannot add a remote (`clax remote add` under a harness answers
 remote request <url>`."). It asks instead:
 
 ```bash
-clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to read the launch plan"
+clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to work on the launch plan"
 ```
 
 The person sees one card in the inbox (and in the agent's thread when it
-was working in one): "<agent> wants to connect to <name> (<origin>) to
-read <url>", with **Connect** (this Clax's device sign-in, approved on the
-other instance in a new tab), **Not now** (no new request for a day) and
-**Never for this instance** (muted until unmuted in Settings, Remotes).
+was working in one): "<agent> wants to work on <name>", with the page it
+asked for, and **Continue to <name>** (this Clax's device sign-in, approved
+on the other instance, where approving opens that page), **Not now** (no new request for a day) and **Never
+for this Clax** (muted until unmuted in Settings, Remotes).
 The command asks as the agent's own Clax session, which it finds from the
 harness (its session variable, else its process), or `--session`; it waits
 (600 s, 50 s under Codex, or `--wait`) and prints the answer: `connected`,
@@ -419,14 +419,19 @@ tool; a private page there answers anyone else not found, with a hint to
 sign in or to connect. The agent then calls `connect_instance` with the
 URL and a reason, and waits:
 
-1. The connection request appears as a card in your inbox, naming the
-   agent, the instance and the page.
-2. You press **Connect** in your browser. While any agent of yours is
-   live, the daemon token alone cannot answer it: it is your browser's
-   decision (and, with passkeys turned on in Settings, your passkey's).
-3. A tab opens on the other instance's device sign-in. Signed in there as
-   the person to read as, check the code and approve.
-4. `connect_instance` answers `connected`.
+1. Your browser opens on the request's own page in this Clax: "Let
+   <agent> work on <name>?", with the agent's reason and the page. The
+   request also waits in your inbox.
+2. You press **Continue to <name>**. While any agent of yours is live, the
+   daemon token alone cannot answer it: it is your browser's decision
+   (and, with passkeys turned on in Settings, your passkey's).
+3. The same tab goes to the other instance's approval page. Signed in
+   there as the person to work as, press **Approve**.
+4. Approving opens the page there, in the same tab. For a request without
+   a page on that instance, or on **Deny**, the tab comes back to the
+   request's page here instead. This Clax finishes connecting by itself;
+   `connect_instance` answers `connected` and watches the page, so the
+   agent shows there.
 
 From then on the agent reads that instance's pages through your Clax, as
 the person who approved: `read`, `open` and the comment tools answer as
@@ -438,6 +443,16 @@ what they send reaches it here as a local comment does (`wait_for_feedback`,
 the `follow_command` the watch answers, channel notifications). Revoking
 this machine's token in Settings, Agents & machines there signs it out; the next
 call answers `remote_sign_in_required` again.
+
+A page there that you may edit (you made it, or it is shared with you to
+edit) is brought here instead when an agent watches it: a local artifact
+linked to the page there, its version 1 the page's current version, with
+the threads it had. The agent works on it as on any page here, by its ID
+or its URL there; each new version goes up there on its own, and versions
+published there meanwhile come down first, so the agent's publish meets
+the usual conflict. If both sides moved, the push is refused and your
+inbox says so. Its shared data and assets stay there: `db_*` and
+`asset_upload` answer `not_on_remote`.
 
 Nothing of this needs the other instance to be on the internet: one on
 this machine (`just clax-dev-local`) connects over `http`, as loopback is

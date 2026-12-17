@@ -8,10 +8,12 @@ import { LANDING_PATH, SIGN_IN_PATH } from "./view/gallery-start";
 
 const target = document.getElementById("app")!;
 // A hosted daemon's sign-in pages (`/setup`, `/device`, `/join/<code>`, `/signin[/<code>]`)
-// load their own chunk, as does its landing page (`/start/`); every other path is the gallery's.
+// load their own chunk, as does its landing page (`/start/`) and a connection request's own
+// page (`/inbox?connect=<id>`); every other path is the gallery's.
 // The entry's static frame (`view/gallery-frame.ts`) shows each its own
-// frame until its chunk is in, and the page takes the frame's place in the
-// task its chunk arrives in: the frame painted last is the page's layout.
+// frame until its chunk is in (the connection request's page, the inbox's),
+// and the page takes the frame's place in the task its chunk arrives in:
+// the frame painted last is the page's layout.
 // Their block's reader (`hosted/signin-boot.ts`) is in their chunks, not
 // the gallery's entry.
 if (SIGN_IN_PATH.test(location.pathname)) {
@@ -28,6 +30,8 @@ if (SIGN_IN_PATH.test(location.pathname)) {
     box.querySelector(":scope > .gbar")?.remove();
     mount(m.default, { target: box, anchor: stage, props: { signedIn } });
   });
+} else if (location.pathname === "/inbox" && /[?&]connect=./.test(location.search)) {
+  void import("./q/ConnectPage.svelte").then(m => { target.replaceChildren(); mount(m.default, { target }); });
 } else {
   const boot = readGalleryBoot();
   // Reporting a problem with Clax (`feedback/`), asked first so the

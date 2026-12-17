@@ -64,6 +64,8 @@ test("an invited person's hosted gallery shows the quickstart, pinned", async ({
     expect(await content.evaluate(() => document.referrer)).toBe("");
     expect(await addressIn(content)).toEqual({ origin, url: `${origin}/a/${aid}`, hosted: true });
     await expect(await watchPrompt(content)).toHaveText(`Watch ${origin}/a/${aid} for my comments.`);
+    // The reader's own Clax connects to this one the first time.
+    await expect(content.locator("#p-body")).toContainText(`The first time, your browser asks if your agent can work on this Clax (${new URL(origin).host}). Press Continue, then Approve. Approving brings you back to this page.`);
   } finally {
     await d.stop();
   }
@@ -95,6 +97,8 @@ test("the quickstart's watch prompt names the shell it is framed in", async ({ p
     const frame = await contentFrame(page, aid, 1);
     expect(await addressIn(frame)).toEqual({ origin: shell, url: `${shell}/a/${aid}`, hosted: false });
     await expect(await watchPrompt(frame)).toHaveText(`Watch ${shell}/a/${aid} for my comments.`);
+    // A copy in the reader's own Clax asks for no connection.
+    await expect(frame.locator("#p-body")).not.toContainText("The first time");
     // Not on clax.dev: step 1 stays as it was.
     await expect(frame.locator("#toast")).toBeHidden();
   } finally {

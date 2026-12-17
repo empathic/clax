@@ -52,7 +52,7 @@ async fn connect_instance_asks_once_and_waits_for_the_answer() {
         v["tell_terminal"]
             .as_str()
             .unwrap()
-            .ends_with(&format!("/inbox?remote_request={id}")),
+            .ends_with(&format!("/inbox?connect={id}")),
         "{v}"
     );
     // The person says Never, in their browser.
@@ -98,13 +98,19 @@ async fn connecting_to_an_artifact_watches_it() {
     let theirs = public.publish().await;
     let t = agent_tools(&local, "ci-watch").await;
     // Connected already: asking for a page there watches it at once, so
-    // the agent shows there and is reached there.
+    // the agent shows there and is reached there. The person signed in
+    // there made it, so it is pulled: a local artifact linked to it.
     let page = format!("{}/a/{theirs}", public.origin);
     let (err, v) = call(&t, json!({"url_or_origin": page})).await;
     assert!(!err, "{v}");
     assert_eq!(v["status"], "connected", "{v}");
     assert_eq!(v["watch"]["watching"], true, "{v}");
-    assert_eq!(v["watch"]["artifact_id"], json!(theirs), "{v}");
+    assert_eq!(v["watch"]["pulled_from"]["url"], json!(page), "{v}");
+    assert_eq!(v["watch"]["pulled_from"]["version"], 1, "{v}");
+    let here = v["watch"]["artifact_id"].as_str().unwrap();
+    assert_ne!(here, theirs, "{v}");
+    let links = local.state.store.remote_links(here).unwrap();
+    assert!(links[0].pulled && links[0].auto, "{links:?}");
     // The instance's origin alone names no page: nothing is watched.
     let (err, v) = call(&t, json!({"url_or_origin": public.origin})).await;
     assert!(!err, "{v}");
@@ -157,7 +163,7 @@ async fn connect_instance_opens_its_card_in_a_signed_in_browser() {
         "{link}"
     );
     assert!(
-        link.ends_with(&format!("next=%2Finbox%3Fremote_request%3D{id}")),
+        link.ends_with(&format!("next=%2Finbox%3Fconnect%3D{id}")),
         "{link}"
     );
     // Waiting on the request again opens nothing more.

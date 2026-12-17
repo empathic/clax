@@ -3,6 +3,9 @@
 //! A caller without the token gets 403 `not_declared` when the artifact's
 //! current declaration does not include `db` (a publish or a metadata edit
 //! can drop it).
+//! On a page pulled from a remote the documents are its public copy's:
+//! every route but the grants' answers 400 `not_on_remote`
+//! ([`crate::pull::refuse_pulled`]).
 //! A document the caller may not read answers 404, like a missing one; a
 //! write the rules refuse answers 404 too. Those 404s name the document's
 //! `path` in the error; a missing artifact's 404 does not. Each change publishes the `doc`
@@ -201,6 +204,7 @@ pub async fn get(
 ) -> Result<Json<Value>, ApiError> {
     let (aid, doc) = path(p)?;
     let id = parse_id(&aid)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     let d = decide(&s, who, &id, VisFor::of(&a.caller, &s)).await?;
     let op = AppDataOp::Get {
         caps: d.caps.clone(),
@@ -228,6 +232,7 @@ pub async fn put(
 ) -> Result<Json<Value>, ApiError> {
     let (aid, doc) = path(p)?;
     let id = parse_id(&aid)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     clax_http::seats::require_seat(&s, &a.caller, &id).await?;
     let b = body(req)?;
     let d = decide(&s, who, &id, VisFor::of(&a.caller, &s)).await?;
@@ -271,6 +276,7 @@ pub async fn patch(
 ) -> Result<Json<Value>, ApiError> {
     let (aid, doc) = path(p)?;
     let id = parse_id(&aid)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     clax_http::seats::require_seat(&s, &a.caller, &id).await?;
     let b = body(req)?;
     let d = decide(&s, who, &id, VisFor::of(&a.caller, &s)).await?;
@@ -322,6 +328,7 @@ pub async fn delete(
 ) -> Result<Json<Value>, ApiError> {
     let (aid, doc) = path(p)?;
     let id = parse_id(&aid)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     clax_http::seats::require_seat(&s, &a.caller, &id).await?;
     let Query(q) = q.map_err(|e| ApiError::bad_request("invalid_argument", e.body_text()))?;
     let d = decide(&s, who, &id, VisFor::of(&a.caller, &s)).await?;
@@ -377,6 +384,7 @@ pub async fn list(
     q: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&path(aid)?)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     let Query(q) = q.map_err(|e| ApiError::bad_request("invalid_argument", e.body_text()))?;
     let filters = match &q.where_ {
         Some(w) => parse_where(&serde_json::from_str(w).map_err(|e| {
@@ -445,6 +453,7 @@ pub async fn batch(
     req: Result<JsonBytes, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&path(aid)?)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     clax_http::seats::require_seat(&s, &a.caller, &id).await?;
     let (ops, writes, lww) = parse_body(req, "the docs batch limit", |b: BatchBody| {
         let ops: Vec<String> = b.writes.iter().map(|w| w.op.clone()).collect();
@@ -532,6 +541,7 @@ pub async fn str_replace(
     req: Result<Json<StrReplaceBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&path(aid)?)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     clax_http::seats::require_seat(&s, &a.caller, &id).await?;
     let b = body(req)?;
     let d = decide(&s, who, &id, VisFor::of(&a.caller, &s)).await?;
@@ -593,6 +603,7 @@ pub async fn acquire(
     req: Result<Json<AcquireBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&path(aid)?)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     clax_http::seats::require_seat(&s, &a.caller, &id).await?;
     let b = body(req)?;
     let d = decide(&s, who, &id, VisFor::of(&a.caller, &s)).await?;
@@ -641,6 +652,7 @@ pub async fn collections(
     aid: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&path(aid)?)?;
+    crate::pull::refuse_pulled(&s, &id).await?;
     if let Some(reader) = reader_of(&headers)? {
         return Err(not_granted(&reader, &id).into());
     }
