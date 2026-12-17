@@ -1032,6 +1032,37 @@ impl SiteSync {
             || !self.rx.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
+    /// Which of what [`SiteSync::behind`] reads is not empty, by name:
+    /// `owing` (work a flush holds), `due`, `again`, `unmoved` and
+    /// `events` (heard and not yet taken), with what each holds. For a
+    /// test to say what it expects left.
+    #[doc(hidden)]
+    pub fn behind_by(&self) -> Vec<String> {
+        let mut by = Vec::new();
+        let owing = self.owing.load(std::sync::atomic::Ordering::SeqCst);
+        if owing > 0 {
+            by.push(format!("owing {owing}"));
+        }
+        let due = self.lock_due();
+        if !due.is_empty() {
+            by.push(format!("due {due:?}"));
+        }
+        drop(due);
+        let again = self.sends.lock_again();
+        if !again.is_empty() {
+            by.push(format!("again {again:?}"));
+        }
+        drop(again);
+        if self.sends.any_unmoved() {
+            by.push("unmoved".to_string());
+        }
+        let rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+        if !rx.is_empty() {
+            by.push(format!("events {}", rx.len()));
+        }
+        by
+    }
+
     /// What the events heard since the last flush made due, with what a
     /// failed send left and what is due again; a receiver that fell behind
     /// makes every admitted artifact due, and another pass.
@@ -1163,8 +1194,10 @@ impl SiteSync {
         let floor = self.sends.minted();
         // What other flushes held taken when this one began.
         let mut watch = Due::default();
-        // What a round could not send, owed back when the flush ends.
-        let mut left = Owed::new(self, Due::default());
+        // What a round could not send, owed back when the flush ends and
+        // counted as held until then, so a request's flush catches up on
+        // it meanwhile.
+        let mut left = Owed::held(self, Due::default());
         for i in 0..FLUSH_ROUNDS {
             let first = i == 0 && since.is_some();
             let mut round = self.take_owed(first.then_some(&mut watch));
@@ -1180,7 +1213,8 @@ impl SiteSync {
                 }
             }
             let sent = send_due(s, &mut round.due, wait).await;
-            left.due.merge(std::mem::take(&mut round.due));
+            // Counted in `left` before the round stops counting it.
+            left.hold(std::mem::take(&mut round.due));
             if !sent {
                 break;
             }
@@ -1196,7 +1230,9 @@ impl SiteSync {
                 Some(made) => watch.within(&made),
                 None => watch,
             };
-            self.catch_up(s, watch, floor, &mut left.due).await;
+            let mut failed = Due::default();
+            self.catch_up(s, watch, floor, &mut failed).await;
+            left.hold(failed);
         }
         // An artifact whose app data did not move is due for the next
         // flush, not tried again in this one.
@@ -1428,6 +1464,35 @@ impl<'a> Owed<'a> {
         let mut owed = Owed::new(sync, due);
         owed.flying = owed.due.clone();
         owed
+    }
+
+    /// Owes `more` too, counted as held ([`Flying`]): what it counts
+    /// already is not counted twice, so its drop leaves the count as it
+    /// found it.
+    fn hold(&mut self, more: Due) {
+        let fresh = Due {
+            all: more.all && !self.flying.all,
+            artifacts: more
+                .artifacts
+                .difference(&self.flying.artifacts)
+                .cloned()
+                .collect(),
+            holders: more
+                .holders
+                .difference(&self.flying.holders)
+                .cloned()
+                .collect(),
+            deleted: more
+                .deleted
+                .difference(&self.flying.deleted)
+                .cloned()
+                .collect(),
+        };
+        if !fresh.is_empty() {
+            self.sync.lock_flying().add(&fresh, true);
+            self.flying.merge(fresh);
+        }
+        self.due.merge(more);
     }
 }
 
