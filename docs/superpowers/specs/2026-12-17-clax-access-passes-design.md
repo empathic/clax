@@ -95,6 +95,10 @@ answer.
     renews each socket's pass in place (rule 11), and neither sends to the
     socket nor takes from it until the answer: a renewed one goes on, and a
     refused one is closed.
+    The pass a socket lives by is kept on the socket itself, so an app object
+    that wakes with sockets open and its memory gone holds each one whose
+    generation is older than the stored one, and asks again. It sets its alarm
+    while any is held.
 11. **Who starts a renewal or a re-proof.** A change to one person's access
     must not interrupt the others, so a pass refused only for a smaller
     generation is renewed in place: the app object asks its own shell object
