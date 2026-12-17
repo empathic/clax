@@ -33,6 +33,7 @@ import { ask } from "./questions-helpers";
 import { CONTENT_MARKS, HEADER_MARKS, type Landmark, type Place, formatShifts, formatTexts, landmarks, layoutShifts, placesDiffer, recordLayoutShifts, recordTexts, shiftTotal, shownTexts, textHistory } from "./layout-shift";
 import { type StageRule, stageLoad } from "./load-stages";
 import { quietEval } from "./time";
+import { walkthroughShot } from "./walkthrough";
 
 const PAGE = "<main><h2>Quarterly goals</h2></main>";
 const SUB = ".gbar .sub";
@@ -291,11 +292,12 @@ for (const [form, use] of FORMS) {
       await page.route(`${d.base}/`, r => r.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: html.slice(0, cut) }));
       await page.goto(`${d.base}/`);
       const part = await landmarks(page, HEADER_MARKS);
+      expect(part.mark, "the mark in the part of the document").not.toBeNull();
+      await walkthroughShot(page, `gallery-bar-before-search-${form.replaceAll(" ", "-")}`, { clip: page.locator(".gbar") });
       await page.unroute(`${d.base}/`);
       await page.goto(`${d.base}/`);
       const whole = await landmarks(page, HEADER_MARKS);
       const marks = HEADER_MARKS.filter(m => m.name === "mark").concat({ ...HEADER_MARKS.find(m => m.name === "header bar")!, keys: ["x", "y", "w"] });
-      expect(part.mark, "the mark in the part of the document").not.toBeNull();
       expect(placesDiffer(marks, part, whole)).toEqual([]);
     });
 
