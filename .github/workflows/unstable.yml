@@ -1,0 +1,83 @@
+name: Unstable
+
+# Every push to main is built and offered as the `clax-unstable` Claude Code
+# marketplace (docs/usage.md, "The unstable marketplace"):
+#
+#   1. release.yml, called with `candidate: true`, builds the release
+#      binaries of the pushed commit and their SHA256SUMS, publishing
+#      nothing (the workflow artifact `release-dist`).
+#   2. Those files become the assets of the prerelease `unstable-<commit>`.
+#      A prerelease is never "latest", so install.sh and the release pin
+#      never see it, and its tag starts no workflow (release.yml runs on v*).
+#   3. scripts/make-unstable.sh pins the plugins to that build and renames
+#      the marketplace, and the result is force-pushed as one commit on top
+#      of the pushed one to the branch `unstable`, which is all that branch
+#      ever holds. A push made with GITHUB_TOKEN starts no workflow.
+#   4. Prereleases of older builds are deleted, but the newest five, with
+#      their tags.
+#
+# A newer push cancels a run still building: only main's head matters.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unstable
+  cancel-in-progress: true
+
+jobs:
+  # contents: write is for release.yml's publish job alone, which a
+  # candidate skips (see staging.yml).
+  binaries:
+    uses: ./.github/workflows/release.yml
+    with: { candidate: true }
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+
+  publish:
+    name: Publish the build and write the unstable branch
+    needs: binaries
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: unstable-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { name: release-dist, path: dist }
+      # A run made again for the same commit replaces its prerelease.
+      - name: Publish the build as a prerelease
+        shell: bash
+        run: |
+          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Clax unstable ${GITHUB_SHA::12}" \
+            --notes "Built from main at $GITHUB_SHA for the clax-unstable marketplace (docs/usage.md, \"The unstable marketplace\"). Not a release."
+      - name: Write the unstable branch
+        shell: bash
+        run: |
+          scripts/make-unstable.sh "$GITHUB_SHA"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "chore(unstable): the clax-unstable marketplace of ${GITHUB_SHA::12}"
+          git push --force origin HEAD:refs/heads/unstable
+      - name: Delete the prereleases of older builds
+        shell: bash
+        run: |
+          gh release list --limit 200 --json tagName,createdAt,isPrerelease \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("unstable-")))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' \
+            | while IFS= read -r old; do
+                gh release delete "$old" --cleanup-tag --yes
+              done

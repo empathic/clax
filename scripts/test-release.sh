@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests check-version.sh, bump-version.sh, package-release.sh and
-# pin-release.sh in a scratch copy of the files they touch, and
+# Tests check-version.sh, bump-version.sh, package-release.sh,
+# pin-release.sh and make-unstable.sh in a scratch copy of the files they touch, and
 # release-exists-check.sh against a fake gh. No network: pin-release.sh
 # fetches from scripts/fake-release-server.py on 127.0.0.1.
 set -uo pipefail
@@ -152,6 +152,17 @@ for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarc
     "$T/scripts/package-release.sh" archive "$V" "$t" "$T/bin/clax-v" "$REL/good/v$V" > /dev/null
 done
 "$T/scripts/package-release.sh" sums "$REL/good/v$V" > /dev/null
+# A build of main at $BUILD: the same archives under its prerelease's tag,
+# its checksums told apart from the release's by one more file.
+BUILD=0123456789abcdef0123456789abcdef01234567
+mkdir -p "$REL/good/unstable-$BUILD"
+cp "$REL/good/v$V"/clax-*.tar.gz "$REL/good/unstable-$BUILD/"
+printf '#!/bin/sh
+echo "clax %s"
+# a build
+' "$V" | fake_exe "$T/bin/clax-b"
+"$T/scripts/package-release.sh" archive "$V" aarch64-apple-darwin "$T/bin/clax-b" "$REL/good/unstable-$BUILD" > /dev/null
+"$T/scripts/package-release.sh" sums "$REL/good/unstable-$BUILD" > /dev/null
 # Only the file names change: a pattern on the whole line could match inside a
 # checksum and write dots into it.
 grep -v aarch64-unknown-linux-musl "$REL/good/v$V/SHA256SUMS" | sed "s/  clax-${V//./\\.}-/  clax-0.0.1-/" > "$REL/good/v0.0.1/SHA256SUMS"
@@ -197,6 +208,59 @@ else fail "a release newer than the checkout is refused (rc=$rc: $out)"; fi
 out="$(cd "$T/pin" && scripts/pin-release.sh 0.3.0 2>&1)"; rc=$?
 if [ "$rc" = 2 ] && echo "$out" | grep "not a release tag" >/dev/null; then pass "pin-release wants a vX.Y.Z tag"
 else fail "pin-release wants a vX.Y.Z tag (rc=$rc: $out)"; fi
+
+# --build pins a build of main: its prerelease's checksums and its commit.
+fresh "$T/pin"
+: > "$T/requests.log"
+out="$(cd "$T/pin" && CLAX_RELEASE_BASE_URL="$BASE/ok" scripts/pin-release.sh "v$V" --build "$BUILD" 2>&1)"; rc=$?
+build_mac="$(awk -v f="clax-$V-aarch64-apple-darwin.tar.gz" '$2 == f { print $1 }' "$REL/good/unstable-$BUILD/SHA256SUMS")"
+ok=1
+for w in $WRAPPERS; do
+    grep -q "^PINNED_VERSION=\"$V\"$" "$T/pin/$w" && grep -q "^PINNED_BUILD=\"$BUILD\"$" "$T/pin/$w" \
+        && grep -q "^SHA256_AARCH64_APPLE_DARWIN=\"$build_mac\"$" "$T/pin/$w" \
+        && grep -q "^SHA256_AARCH64_UNKNOWN_LINUX_MUSL=\"$want_musl\"$" "$T/pin/$w" || ok=0
+done
+if [ "$rc" = 0 ] && [ "$ok" = 1 ] && [ "$build_mac" != "$want_mac" ] && [ "$(cat "$T/requests.log")" = "/ok/unstable-$BUILD/SHA256SUMS" ]; then
+    pass "pin-release --build pins a build of main from its prerelease, in every wrapper copy"
+else fail "pin-release --build pins a build of main (rc=$rc: $out; requests: $(cat "$T/requests.log"))"; fi
+# A release pinned over it is the release again.
+out="$(cd "$T/pin" && CLAX_RELEASE_BASE_URL="$BASE/ok" scripts/pin-release.sh "v$V" 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && grep -q '^PINNED_BUILD=""$' "$T/pin/scripts/ensure-clax.sh" \
+    && grep -q "^SHA256_AARCH64_APPLE_DARWIN=\"$want_mac\"$" "$T/pin/scripts/ensure-clax.sh"; then
+    pass "pinning a release clears a pinned build"
+else fail "pinning a release clears a pinned build (rc=$rc: $out)"; fi
+for bad in "--build abc123" "--commit $BUILD" "--build"; do
+    # shellcheck disable=SC2086 # the words of $bad are separate arguments
+    out="$(cd "$T/pin" && scripts/pin-release.sh "v$V" $bad 2>&1)"; rc=$?
+    if [ "$rc" = 2 ]; then pass "pin-release refuses '$bad'"; else fail "pin-release refuses '$bad' (rc=$rc: $out)"; fi
+done
+
+# --- make-unstable.sh -----------------------------------------------------------
+fresh "$T/unstable"
+out="$(cd "$T/unstable" && CLAX_RELEASE_BASE_URL="$BASE/ok" scripts/make-unstable.sh "$BUILD" 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && python3 - "$T/unstable" "$HERE" "$BUILD" <<'PY'
+import json, pathlib, sys
+made, main, build = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+m = json.loads((made / ".claude-plugin/marketplace.json").read_text())
+was = json.loads((main / ".claude-plugin/marketplace.json").read_text())
+p = json.loads((made / "plugins/claude-code/.claude-plugin/plugin.json").read_text())
+p_was = json.loads((main / "plugins/claude-code/.claude-plugin/plugin.json").read_text())
+ok = m["name"] == "clax-unstable" and was["name"] == "clax" and build[:12] in m["description"]
+ok = ok and [x["name"] for x in m["plugins"]] == [x["name"] for x in was["plugins"]]
+ok = ok and all("version" not in x for x in m["plugins"]) and all("version" in x for x in was["plugins"])
+ok = ok and [x["source"] for x in m["plugins"]] == [x["source"] for x in was["plugins"]]
+# The manifest is main's but for its version.
+ok = ok and "version" not in p and {**p, "version": p_was["version"]} == p_was
+sys.exit(0 if ok else 1)
+PY
+then
+    if grep -q "^PINNED_BUILD=\"$BUILD\"$" "$T/unstable/plugins/claude-code/scripts/ensure-clax.sh"; then
+        pass "make-unstable names the marketplace clax-unstable, drops the plugin's versions and pins the build"
+    else fail "make-unstable pins the build in the Claude Code plugin's wrapper"; fi
+else fail "make-unstable writes the unstable marketplace (rc=$rc: $out)"; fi
+out="$(cd "$T/unstable" && scripts/make-unstable.sh main 2>&1)"; rc=$?
+if [ "$rc" = 2 ] && echo "$out" | grep "not a full commit ID" >/dev/null; then pass "make-unstable wants a full commit ID"
+else fail "make-unstable wants a full commit ID (rc=$rc: $out)"; fi
 
 # The default download base names GH_REPO's releases; a fake curl that
 # fails keeps the request off the network.

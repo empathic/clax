@@ -24,7 +24,8 @@
 #      exact form is read; any other `bin` line there, or a binary that is
 #      not a usable clax, is the error.
 #   3. The managed install of the pinned release:
-#      $CLAX_HOME/bin/<PINNED_VERSION>/clax, used when its sha256 matches
+#      $CLAX_HOME/bin/<PINNED_VERSION>/clax (for a pinned build of main,
+#      <PINNED_VERSION>+<PINNED_BUILD>), used when its sha256 matches
 #      the one recorded beside it (clax.sha256) and its --version is then
 #      exactly `clax <PINNED_VERSION>`. The hash is checked before the
 #      binary runs. Otherwise the release's
@@ -91,11 +92,22 @@ CLAX_VERSION="0.11.0"
 # every copy of this script. They are embedded rather than fetched so that a
 # tampered release is caught at download time. Empty: no release is pinned.
 PINNED_VERSION="0.11.0"
+# The build of PINNED_VERSION the unstable marketplace pins: a commit of
+# main, whose archives are the assets of the prerelease `unstable-<commit>`
+# (docs/usage.md, "The unstable marketplace"). scripts/pin-release.sh
+# --build writes it, on the `unstable` branch alone. Empty: the pin is the
+# release v<PINNED_VERSION>.
+PINNED_BUILD=""
 SHA256_AARCH64_APPLE_DARWIN="6c7d0852c292f5bcbae2f1cee45a2bd49e8f509b776a7431bbe33efc5a605f51"
 SHA256_X86_64_APPLE_DARWIN="21a8e8980d703d37b8d7aeae2ac8a3ba033845b0aef3fc9443e7047f7ed6e4de"
 SHA256_X86_64_UNKNOWN_LINUX_MUSL="f8e4a8b276c9ac3852a8ff0b55009e4146d6217b8d2bbc7951c4f2c71a528ccc"
 SHA256_AARCH64_UNKNOWN_LINUX_MUSL="6944d17ef21f7baf0ba03fc78f5010e265b8c1e1cf9d080eb32eb31bd2e47060"
 REPO="empathic/clax"
+# The pin's directory under $CLAX_HOME/bin and its release tag: a build's
+# are its own, so each build is installed beside the release of its version.
+PIN_DIR="$PINNED_VERSION${PINNED_BUILD:++$PINNED_BUILD}"
+PIN_TAG="v$PINNED_VERSION"
+if [ -n "$PINNED_BUILD" ]; then PIN_TAG="unstable-$PINNED_BUILD"; fi
 # What the Claude Code copy's MCP server says when Grok Build runs it; the
 # same text as GROK_STANDDOWN in crates/clax-mcp/src/standdown.rs.
 GROK_STANDDOWN="This is the Clax plugin for Claude Code, which Grok Build also loads. In Grok, Clax runs from the clax-grok plugin, whose tools are named \`clax_grok__<tool>\` (for example \`clax_grok__publish\`); this server does nothing. If no \`clax_grok\` tools are listed, run \`clax init --agent grok\`. To remove this server from Grok, run \`grok plugin disable clax\`."
@@ -365,11 +377,27 @@ cleanup_old_versions() {
     remove_leftovers
 }
 
+# After a pinned build's install: removes every other build's directory
+# (<version>+<commit>), and stops this home's daemon when it runs another
+# managed install, so that the next client starts this build's. A client
+# replaces only a daemon of an older version, and a build has its
+# release's. Best-effort.
+supersede_other_builds() {
+    local dir info="$CLAX_HOME_DIR/daemon.json"
+    for dir in "$BIN_ROOT"/*+*; do
+        [ -d "$dir" ] || continue
+        if [ "${dir##*/}" != "$PIN_DIR" ]; then rm -rf "$dir" > /dev/null 2>&1 || true; fi
+    done
+    if grep -F "\"$BIN_ROOT/" "$info" > /dev/null 2>&1 && ! grep -F "\"$BIN_ROOT/$PIN_DIR/" "$info" > /dev/null 2>&1; then
+        "$BIN_ROOT/$PIN_DIR/clax" stop > /dev/null 2>&1 || true
+    fi
+}
+
 # Downloads, checks and installs the pinned release as the managed install.
 # Progress goes to stderr. On failure sets REASON and returns 1, leaving
 # nothing installed and nothing removed.
 install_managed() {
-    local target expected actual base url name staging dest="$BIN_ROOT/$PINNED_VERSION" stale c rc=0 code
+    local target expected actual base url name staging dest="$BIN_ROOT/$PIN_DIR" stale c rc=0 code
     if ! target="$(release_target)"; then
         REASON="there is no prebuilt clax for $(uname -s)/$(uname -m). Build one from a Clax checkout with \`just install\`, or set CLAX_BIN to a clax binary."
         return 1
@@ -388,7 +416,7 @@ install_managed() {
     fi
     name="clax-$PINNED_VERSION-$target"
     base="${CLAX_RELEASE_BASE_URL:-https://github.com/$REPO/releases/download}"
-    url="$base/v$PINNED_VERSION/$name.tar.gz"
+    url="$base/$PIN_TAG/$name.tar.gz"
     # Staging lives inside $BIN_ROOT, so the final rename stays on one
     # filesystem; its dot-prefixed name never looks like a version.
     if ! mkdir -p "$BIN_ROOT" 2>/dev/null || ! staging="$(mktemp -d "$BIN_ROOT/.staging.XXXXXX" 2>/dev/null)"; then
@@ -449,6 +477,7 @@ install_managed() {
         fi
     fi
     cleanup_old_versions
+    if [ -n "$PINNED_BUILD" ]; then supersede_other_builds; fi
     log "clax: installed clax $PINNED_VERSION at $dest/clax"
     return 0
 }
@@ -526,7 +555,7 @@ resolve() {
         REASON="this plugin pins no Clax release yet, and neither CLAX_BIN nor the bin setting in $SHOWN_HOME/config.toml names a clax binary. Build and register one from a Clax checkout with \`just install\`, or run \`clax bin set <absolute path of a clax>\`, or set CLAX_BIN to one."
         return 1
     fi
-    dest="$BIN_ROOT/$PINNED_VERSION"
+    dest="$BIN_ROOT/$PIN_DIR"
     if valid_install "$dest"; then
         BIN="$dest/clax" SOURCE=managed
         TRIED="managed $dest/clax: $GOT_VERSION"
