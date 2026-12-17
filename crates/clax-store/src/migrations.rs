@@ -6722,7 +6722,12 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "ALTER TABLE remote_links DROP COLUMN pulled;
+                "DROP TABLE queue_consumers;
+                 ALTER TABLE threads DROP COLUMN consumer_id;
+                 ALTER TABLE threads DROP COLUMN consumer_sent_at;
+                 ALTER TABLE queue_claims DROP COLUMN released_at;
+                 ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP INDEX clax_erase_owed_by_next_try;
                  ALTER TABLE clax_erase_owed DROP COLUMN next_try;
@@ -6738,7 +6743,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::QUEUE_CONSUMERS_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
