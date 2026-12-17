@@ -4112,6 +4112,41 @@ async fn a_deleted_artifacts_owed_erase_outlives_the_instance() {
     assert_eq!(sites.erased.lock().unwrap().len(), 1, "once");
 }
 
+/// A hidden draft whose own store took a copy owes its erase when its row
+/// is deleted for good, though no event says so: the pass erases its
+/// store by its ID alone and forgets it, keys included.
+#[tokio::test]
+async fn a_draft_deleted_for_good_has_its_store_erased_by_the_pass() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    let st = &site.ts.store;
+    let ctx = clax_core::audit::AuditCtx::DAEMON;
+    let p = clax_core::publish::validate(
+        serde_json::from_value(json!({
+            "title": "Draft",
+            "contract": "clax@1.0",
+            "files": {"index.html": {"content": "<h1>Draft</h1>", "encoding": "utf8"}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let d = st.create_draft(&ctx, None, p).unwrap();
+    let did = clax_core::ArtifactId::parse(&d.artifact.id).unwrap();
+    st.clax_object_made(&did).unwrap();
+    assert!(st.delete_draft(&ctx, &did).unwrap());
+    sync.flush(state).await;
+    assert!(
+        sites.erased.lock().unwrap().is_empty(),
+        "no event made it due"
+    );
+    assert!(sync.passing(state).await, "the owed erase brings the alarm");
+    while sync.pass(state, 10).await {}
+    assert_eq!(*sites.erased.lock().unwrap(), [did.as_str()]);
+    assert!(st.clax_erases_owed(10).unwrap().is_empty());
+    assert!(!st.clax_sessions_handed(&did).unwrap());
+}
+
 /// An artifact's app data move before its first copy that never answers
 /// fails after [`SEND_TIMEOUT`]: the copy goes all the same, the artifact
 /// stays due for the move, and the next flush moves it.

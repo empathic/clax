@@ -2756,6 +2756,24 @@ pub const MIGRATIONS: &[&str] = &[
     BEGIN
         INSERT OR IGNORE INTO clax_erase_owed (artifact_id) VALUES (NEW.id);
     END;",
+    // 75 (`CLAX_ERASES_MIGRATION`): an artifact whose row is deleted for
+    // good while not marked deleted (a draft deleted or swept,
+    // `Store::delete_draft`) owes its erase too, as migration 74's trigger
+    // has a marked one owe it: written by a trigger in the deleting
+    // transaction, when its own store took a copy. A row of no version
+    // owes nothing: its ID is written again by the create that replaces
+    // it (`Store::create_artifact_with_comments`), whose own store must not be
+    // erased.
+    //
+    // `clax_erase_owed_on_purge` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TRIGGER clax_erase_owed_on_purge
+    AFTER DELETE ON artifacts
+    WHEN OLD.deleted_at IS NULL AND OLD.current_version > 0
+      AND EXISTS (SELECT 1 FROM install
+                   WHERE k IN ('clax_object:' || OLD.id, 'clax_sessions_handed:' || OLD.id))
+    BEGIN
+        INSERT OR IGNORE INTO clax_erase_owed (artifact_id) VALUES (OLD.id);
+    END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2870,9 +2888,13 @@ pub const QUEUE_ACCESS_MIGRATION: u32 = QUEUE_MAKERS_MIGRATION + 1;
 pub const ACCESS_GRANTS_MIGRATION: u32 = QUEUE_ACCESS_MIGRATION + 1;
 
 /// The migration that adds who was admitted to each artifact's site
-/// served by a store of its own (`clax_admissions`), as a schema version,
-/// and this build's last.
+/// served by a store of its own (`clax_admissions`), as a schema version.
 pub const CLAX_ADMISSIONS_MIGRATION: u32 = ACCESS_GRANTS_MIGRATION + 1;
+
+/// The migration that has an artifact deleted for good owe its own
+/// store's erase (`clax_erase_owed_on_purge`), as a schema version, and
+/// this build's last.
+pub const CLAX_ERASES_MIGRATION: u32 = CLAX_ADMISSIONS_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -2969,6 +2991,8 @@ pub(crate) enum Mark<'a> {
     Column(&'a str, &'a str),
     /// An index the migration makes.
     Index(&'a str),
+    /// A trigger the migration makes.
+    Trigger(&'a str),
     /// For a migration that changes only rows, which a backfill that may
     /// change nothing cannot otherwise be told apart from its absence: the
     /// name its SQL inserts into `migration_marks` through
@@ -2984,6 +3008,7 @@ impl std::fmt::Display for Mark<'_> {
             Mark::Table(name) => write!(f, "table {name}"),
             Mark::Column(table, column) => write!(f, "column {table}.{column}"),
             Mark::Index(name) => write!(f, "index {name}"),
+            Mark::Trigger(name) => write!(f, "trigger {name}"),
             Mark::Marker(name) => write!(f, "marker {name}"),
         }
     }
@@ -3032,11 +3057,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`CLAX_ADMISSIONS_MIGRATION`]. They follow the app's in every
+/// [`CLAX_ERASES_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 25] = [
+const MARKS_AFTER_APP: [Mark<'static>; 26] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3062,6 +3087,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 25] = [
     Mark::Table("queue_member_invites"),
     Mark::Table("access_grants"),
     Mark::Table("clax_admissions"),
+    Mark::Trigger("clax_erase_owed_on_purge"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -3332,6 +3358,11 @@ pub(crate) fn has_mark(conn: &rusqlite::Connection, mark: &Mark<'_>) -> clax_cor
         Mark::Column(table, column) => has_column(conn, table, column),
         Mark::Index(name) => Ok(conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+            [name],
+            |r| r.get(0),
+        )?),
+        Mark::Trigger(name) => Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?1)",
             [name],
             |r| r.get(0),
         )?),
@@ -6163,7 +6194,12 @@ mod tests {
             super::ACCESS_GRANTS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 32].contains("CREATE TABLE clax_admissions ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(
+            super::CLAX_ERASES_MIGRATION,
+            super::CLAX_ADMISSIONS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 33].contains("CREATE TRIGGER clax_erase_owed_on_purge"));
+        assert_eq!(MIGRATIONS.len() as u32, super::CLAX_ERASES_MIGRATION);
     }
 
     #[test]
@@ -6333,7 +6369,8 @@ mod tests {
             // The schema as it was at 67 (without 68's analytics and 69's
             // queue requests), with an artifact.
             c.execute_batch(
-                "DROP TABLE clax_admissions;
+                "DROP TRIGGER clax_erase_owed_on_purge;
+                 DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
                  DROP TABLE clax_views_out;
                  DROP TRIGGER clax_erase_owed_on_delete;
@@ -6363,7 +6400,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6410,7 +6447,8 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "DROP TABLE clax_admissions;
+                "DROP TRIGGER clax_erase_owed_on_purge;
+                 DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
                  DROP TABLE clax_views_out;
                  DROP TRIGGER clax_erase_owed_on_delete;
@@ -6431,7 +6469,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6466,7 +6504,8 @@ mod tests {
             // inbox as migration 70 made it), with an inbox item of each
             // kind it took and a queue with members.
             c.execute_batch(&format!(
-                "DROP TABLE clax_admissions;
+                "DROP TRIGGER clax_erase_owed_on_purge;
+                 DROP TABLE clax_admissions;
                  DROP TABLE clax_view_batches;
                  DROP TABLE clax_views_out;
                  DROP TRIGGER clax_erase_owed_on_delete;
@@ -6556,7 +6595,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6599,6 +6638,52 @@ mod tests {
         );
     }
 
+    /// A database at 74 with an owed erase keeps it at 75; from then on an
+    /// artifact deleted for good owes its erase when its own store took a
+    /// copy, and not when it has no version or was marked deleted first.
+    #[test]
+    fn migration_75_keeps_the_owed_erases_and_has_a_purge_owe_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        drop(Store::open(&home).unwrap());
+        {
+            let c = Connection::open(home.db_path()).unwrap();
+            c.execute_batch(&format!(
+                "DROP TRIGGER clax_erase_owed_on_purge;
+                 INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version, deleted_at)
+                 VALUES ('abcdefghjkmn', 'Gone', 'x', 'x', 1, '1', 'x');
+                 INSERT INTO install (k, v) VALUES ('clax_object:abcdefghjkmn', 'x');
+                 INSERT INTO clax_erase_owed (artifact_id) VALUES ('abcdefghjkmn');
+                 PRAGMA user_version = {};",
+                super::CLAX_ADMISSIONS_MIGRATION
+            ))
+            .unwrap();
+        }
+        drop(Store::open(&home).unwrap());
+        let c = Connection::open(home.db_path()).unwrap();
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
+        let owed = |c: &Connection| -> Vec<String> {
+            c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(owed(&c), ["abcdefghjkmn"], "kept");
+        c.execute_batch(
+            "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
+             VALUES ('bcdefghjkmnp', 'Copied', 'x', 'x', 1, '1'),
+                    ('cdefghjkmnpq', 'Not copied', 'x', 'x', 1, '1'),
+                    ('defghjkmnpqr', 'No version', 'x', 'x', 0, '1');
+             INSERT INTO install (k, v) VALUES ('clax_sessions_handed:bcdefghjkmnp', 'x'),
+                                               ('clax_object:defghjkmnpqr', 'x');
+             DELETE FROM artifacts;",
+        )
+        .unwrap();
+        assert_eq!(owed(&c), ["abcdefghjkmn", "bcdefghjkmnp"]);
+    }
+
     #[test]
     fn a_fresh_database_reaches_64() {
         let dir = tempfile::tempdir().unwrap();
@@ -6633,7 +6718,8 @@ mod tests {
         assert_eq!(super::QUEUE_ACCESS_MIGRATION, 72);
         assert_eq!(super::ACCESS_GRANTS_MIGRATION, 73);
         assert_eq!(super::CLAX_ADMISSIONS_MIGRATION, 74);
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(super::CLAX_ERASES_MIGRATION, 75);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7413,7 +7499,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -7912,15 +7998,15 @@ mod tests {
         // the run bindings' to 64, the surfaces' to 65, the key problem's
         // to 66, the Content Security Policy's to 67, analytics' to 68, the
         // preview fixes' to 69, the queue requests' to 70, the queue makers' to 71,
-        // the queue access's to 72, the grant graph's to 73 and the clax
-        // admissions' to 74.
+        // the queue access's to 72, the grant graph's to 73, the clax
+        // admissions' to 74 and the clax erases' to 75.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+            assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -7928,8 +8014,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::CLAX_ADMISSIONS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 74 after it are one later now"
+            super::CLAX_ERASES_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 75 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -7948,7 +8034,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&copied), super::CLAX_ERASES_MIGRATION);
         assert_eq!(
             every_row(&copied),
             before,
@@ -7962,7 +8048,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::CLAX_ADMISSIONS_MIGRATION + 1, schema, rows)
+            (super::CLAX_ERASES_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8236,7 +8322,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(last, super::CLAX_ERASES_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -8477,10 +8563,17 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT);
-             CREATE INDEX sessions_by_cwd ON sessions(cwd);",
+             CREATE INDEX sessions_by_cwd ON sessions(cwd);
+             CREATE TRIGGER sessions_kept BEFORE DELETE ON sessions
+             BEGIN SELECT RAISE(ABORT, 'kept'); END;",
         )
         .unwrap();
         let held = |m: Mark<'_>| super::has_mark(&c, &m).unwrap();
+        assert!(held(Mark::Trigger("sessions_kept")));
+        assert!(
+            !held(Mark::Trigger("sessions_by_cwd")),
+            "an index is no trigger"
+        );
         assert!(held(Mark::Table("sessions")));
         assert!(!held(Mark::Table("briefs")));
         assert!(held(Mark::Column("sessions", "cwd")));
@@ -8857,7 +8950,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9133,7 +9226,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9223,7 +9316,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9545,7 +9638,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9805,7 +9898,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_ADMISSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::CLAX_ERASES_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9816,7 +9909,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::CLAX_ADMISSIONS_MIGRATION
+                    if found == super::CLAX_ERASES_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

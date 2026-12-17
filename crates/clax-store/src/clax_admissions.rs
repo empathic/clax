@@ -14,13 +14,16 @@
 //! bounded batches, resumable after the last artifact sent.
 //!
 //! Which deleted artifacts' stores are owed their erase
-//! (`clax_erase_owed`, migration 74): an artifact whose store was sent a
-//! copy ([`Store::clax_object_made`], or its site sessions handed,
+//! (`clax_erase_owed`, migrations 74 and 75): an artifact whose store was
+//! sent a copy ([`Store::clax_object_made`], or its site sessions handed,
 //! [`Store::clax_sessions_hand`]) owes one from the transaction that
-//! deletes it (a trigger on `artifacts.deleted_at`, so every way of
-//! deleting one does), until [`Store::clax_forget`] records it done. It
-//! outlives a restart of the instance, which erases what is owed from its
-//! alarm.
+//! deletes it, by triggers on `artifacts`: one marking it deleted
+//! (`deleted_at`), or one deleting its row for good while unmarked (a
+//! draft deleted or swept), but for a row of no version, whose ID the
+//! create that replaces it writes again. It owes it until
+//! [`Store::clax_forget`] records it done, which reads no row of the
+//! artifact. It outlives a restart of the instance, which erases what is
+//! owed from its alarm.
 
 use super::Store;
 use crate::site_sessions::Holder;
