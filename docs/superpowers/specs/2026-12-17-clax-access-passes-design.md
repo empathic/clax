@@ -97,7 +97,8 @@ answer.
     and when the hard limit passes. When it takes a larger generation it
     renews each socket's pass in place (rule 11), and neither sends to the
     socket nor takes from it until the answer: a renewed one goes on, and a
-    refused one is closed.
+    refused one is closed, unless it was asked at a smaller generation than
+    the app object now holds; then it asks again at that one.
     The pass a socket lives by is kept on the socket itself, so an app object
     that wakes with sockets open and its memory gone holds each one whose
     generation is older than the stored one, and asks again. It sets its alarm
@@ -189,11 +190,11 @@ ignored for sharing rule 8's revision (rule 13), and a replica that kept an
 older answer or missed a lost one. The rules above close all of them. All
 were searched as they now stand, rule 10's sockets renewed in place, an
 app object waking from hibernation, rule 2's refused pass served as a
-visitor's and rule 11's raised level included. One breach remains: rule
-10 closes a socket whose renewal is refused even when the refusal answers
-an ask made at an older generation and its holder was let back in since.
-With that refusal asked again at the current generation instead, none
-broke within the bounds.
+visitor's and rule 11's raised level included. The last breach found
+was in rule 10: a socket closed by a refusal that answered an ask made at an
+older generation, after its holder was let back in. The rule above closes it
+(in the model, `proposed()`, which every search runs on), and none broke
+within the bounds.
 
 ## Decisions
 
