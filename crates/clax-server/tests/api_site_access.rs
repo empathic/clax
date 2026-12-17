@@ -2532,6 +2532,8 @@ struct ObjectSites {
     pause: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// How many erases from now fail, undone.
     erase_failing: std::sync::atomic::AtomicUsize,
+    /// The artifacts whose erases fail, undone, until removed.
+    erase_refused: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Whether the instance's app data moves (`AppDataOp::FoldMark`) never
     /// answer ([`StallFold`]).
     fold_stall: std::sync::atomic::AtomicBool,
@@ -2639,6 +2641,7 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             .erase_failing
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
+            || self.erase_refused.lock().unwrap().contains(aid.as_str())
         {
             return Err(clax_core::CoreError::TaskFailed);
         }
@@ -3178,6 +3181,46 @@ async fn a_send_or_a_wait_that_never_ends_fails_in_time_and_stays_due() {
     drop(held);
     sync.flush(state).await;
     assert_eq!(copies_of(&sites, &aid), before + 1);
+    assert!(!sync.behind());
+}
+
+/// An artifact's first copy whose send never answers fails after
+/// [`SEND_TIMEOUT`], its app data having moved first (that move's own
+/// bound let go once it answered): the copy stays due, and is sent once
+/// its server answers.
+///
+/// [`SEND_TIMEOUT`]: clax_http::site_host::SEND_TIMEOUT
+#[tokio::test]
+async fn a_first_copy_whose_send_never_answers_fails_in_time_and_stays_due() {
+    use clax_http::site_host::SEND_TIMEOUT;
+    use std::sync::atomic::Ordering;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, _clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    sites.stall.store(true, Ordering::SeqCst);
+    let (_, fired) = tokio::join!(
+        clax_testkit::within("the flush", sync.flush(state)),
+        async {
+            // The send stalls once the move has answered: the one bound
+            // waiting is the send's.
+            sites.stalled.notified().await;
+            timer.wait_for(SEND_TIMEOUT, 1).await;
+            timer.fire(SEND_TIMEOUT)
+        }
+    );
+    assert_eq!(fired, 1);
+    assert_eq!(copies_of(&sites, &aid), 0);
+    assert!(
+        state.store.app_data_state(&id).unwrap().moved,
+        "the move answered before the send"
+    );
+    assert!(sync.behind(), "the first copy stays due");
+    sites.stall.store(false, Ordering::SeqCst);
+    sync.flush(state).await;
+    assert_eq!(copies_of(&sites, &aid), 1);
     assert!(!sync.behind());
 }
 
@@ -4110,6 +4153,133 @@ async fn a_deleted_artifacts_owed_erase_outlives_the_instance() {
     assert!(!fresh.passing(state).await, "nothing is owed after");
     while fresh.pass(state, 10).await {}
     assert_eq!(sites.erased.lock().unwrap().len(), 1, "once");
+}
+
+/// A hidden draft whose own store took a copy, deleted for good
+/// (`Store::delete_draft`), which no event tells of: its ID.
+fn purged_draft(st: &clax_store::Store) -> clax_core::ArtifactId {
+    let ctx = clax_core::audit::AuditCtx::DAEMON;
+    let p = clax_core::publish::validate(
+        serde_json::from_value(json!({
+            "title": "Draft",
+            "contract": "clax@1.0",
+            "files": {"index.html": {"content": "<h1>Draft</h1>", "encoding": "utf8"}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let d = st.create_draft(&ctx, None, p).unwrap();
+    let did = clax_core::ArtifactId::parse(&d.artifact.id).unwrap();
+    st.clax_object_made(&did).unwrap();
+    assert!(st.delete_draft(&ctx, &did).unwrap());
+    did
+}
+
+/// A hidden draft whose own store took a copy owes its erase when its row
+/// is deleted for good, though no event says so: the pass erases its
+/// store by its ID alone and forgets it, keys included.
+#[tokio::test]
+async fn a_draft_deleted_for_good_has_its_store_erased_by_the_pass() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    let st = &site.ts.store;
+    let did = purged_draft(st);
+    sync.flush(state).await;
+    assert!(
+        sites.erased.lock().unwrap().is_empty(),
+        "no event made it due"
+    );
+    assert!(sync.passing(state).await, "the owed erase brings the alarm");
+    while sync.pass(state, 10).await {}
+    assert_eq!(*sites.erased.lock().unwrap(), [did.as_str()]);
+    assert!(st.clax_erases_owed(10).unwrap().is_empty());
+    assert!(!st.clax_sessions_handed(&did).unwrap());
+}
+
+/// An erase owed after a pass found none, by a deletion no event tells of,
+/// is erased by a later alarm's pass in the same run: whether one is owed
+/// is read from the store each time, never remembered.
+#[tokio::test]
+async fn an_erase_owed_with_no_event_after_a_pass_is_erased_without_a_restart() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    let st = &site.ts.store;
+    sync.flush(state).await;
+    while sync.pass(state, 10).await {}
+    assert!(!sync.passing(state).await, "nothing is owed");
+    let did = purged_draft(st);
+    sync.flush(state).await;
+    assert!(sync.passing(state).await, "the owed erase brings the alarm");
+    while sync.pass(state, 10).await {}
+    assert_eq!(*sites.erased.lock().unwrap(), [did.as_str()]);
+    assert!(!sync.passing(state).await);
+}
+
+/// One deleted artifact whose own store never answers its erase holds up
+/// no other: the pass goes on to the next one owed, and tries the failing
+/// one again only after a wait that doubles with each failure in a row
+/// (30 s, then 60 s), the alarm not wanted before it; once its store
+/// answers, it is erased.
+#[tokio::test]
+async fn a_failing_erase_holds_up_no_other_and_is_tried_again_after_a_growing_wait() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    let st = &site.ts.store;
+    sync.flush(state).await;
+    while sync.pass(state, 10).await {}
+    // Owed at once, the failing one first (in ID order).
+    let (x, y) = (purged_draft(st), purged_draft(st));
+    let (a, b) = if x.as_str() < y.as_str() {
+        (x, y)
+    } else {
+        (y, x)
+    };
+    sites
+        .erase_refused
+        .lock()
+        .unwrap()
+        .insert(a.as_str().to_string());
+    assert!(sync.passing(state).await);
+    sync.pass(state, 10).await;
+    assert_eq!(
+        *sites.erased.lock().unwrap(),
+        [b.as_str()],
+        "b in the same pass"
+    );
+    for wait in [30, 60] {
+        assert!(!sync.passing(state).await, "no alarm before a's next try");
+        site.clock.advance(wait - 1);
+        assert!(!sync.passing(state).await, "nor a second before it");
+        site.clock.advance(1);
+        assert!(sync.passing(state).await, "a's next try is due");
+        sync.pass(state, 10).await;
+        assert_eq!(sites.erased.lock().unwrap().len(), 1, "a failed again");
+    }
+    sites.erase_refused.lock().unwrap().clear();
+    site.clock.advance(120);
+    assert!(sync.passing(state).await);
+    while sync.pass(state, 10).await {}
+    assert_eq!(*sites.erased.lock().unwrap(), [b.as_str(), a.as_str()]);
+    assert!(!sync.passing(state).await, "nothing is owed after");
+}
+
+/// A pass of no artifact (a limit of 0, as the Worker's test routes hold
+/// the pass with `CLAX_TEST_PASS_BATCH`) erases nothing and says nothing
+/// more is due of it, the erase still owed.
+#[tokio::test]
+async fn a_pass_of_none_erases_nothing_and_says_so() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    while sync.pass(state, 10).await {}
+    purged_draft(&site.ts.store);
+    assert!(!sync.pass(state, 0).await, "nothing more of a pass of none");
+    assert!(sites.erased.lock().unwrap().is_empty());
+    assert!(sync.passing(state).await, "the erase is still owed");
 }
 
 /// An artifact's app data move before its first copy that never answers

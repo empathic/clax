@@ -875,7 +875,8 @@ pub struct SiteSync {
     /// What is due and not yet sent: what a failed send left.
     due: Mutex<Due>,
     /// Whether a pass over every artifact runs, as last read or written;
-    /// `None` before the store was read.
+    /// `None` before the store was read. Whether an erase is owed is never
+    /// kept here: a deletion that owes one may publish no event.
     passing: Mutex<Option<bool>>,
     /// How many flushes hold work taken off the due list ([`Owed`]).
     owing: std::sync::atomic::AtomicUsize,
@@ -1312,31 +1313,47 @@ impl SiteSync {
         }
     }
 
-    /// Whether a pass over every artifact is due, or a deleted artifact's
-    /// erase is owed ([`SiteSync::pass`]): the host wants its alarm soon
-    /// while either is. Reads the store once, then what the pass last
-    /// wrote.
-    pub async fn passing(&self, s: &crate::state::AppState) -> bool {
+    /// When the host wants its alarm for [`SiteSync::pass`], by the
+    /// store's clock: now while a pass over every artifact runs, else when
+    /// the next owed erase is due ([`clax_store::Store::clax_erase_next_try`]:
+    /// one that failed waits); `None` when neither. Whether a pass runs is
+    /// read from the store once, then is what the pass last wrote; the
+    /// owed erases are read from the store each time (one read of an
+    /// index), as some deletions that owe one publish no event (a draft
+    /// deleted for good).
+    pub async fn pass_due(
+        &self,
+        s: &crate::state::AppState,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
         if s.site_host.served_here() {
-            return false;
+            return None;
         }
-        if let Some(p) = *self.lock_passing() {
-            return p;
-        }
+        let known = *self.lock_passing();
         let read = s
             .store
-            .call(|st| {
-                Ok(st.clax_sync_state()?.after.is_some() || !st.clax_erases_owed(1)?.is_empty())
+            .call(move |st| {
+                let running = match known {
+                    Some(r) => r,
+                    None => st.clax_sync_state()?.after.is_some(),
+                };
+                Ok((running, st.clax_erase_next_try()?))
             })
             .await;
+        let now = s.store.now_utc();
         match read {
-            Ok(p) => {
-                *self.lock_passing() = Some(p);
-                p
+            Ok((running, next)) => {
+                *self.lock_passing() = Some(running);
+                if running { Some(now) } else { next }
             }
             // Unknown: the alarm comes back and reads again.
-            Err(_) => true,
+            Err(_) => Some(now),
         }
+    }
+
+    /// Whether [`SiteSync::pass`] has work now ([`SiteSync::pass_due`]).
+    pub async fn passing(&self, s: &crate::state::AppState) -> bool {
+        let due = self.pass_due(s).await;
+        due.is_some_and(|t| t <= s.store.now_utc())
     }
 
     /// Erases at most `limit` of the deleted artifacts' own servers whose
@@ -1353,12 +1370,13 @@ impl SiteSync {
         }
         let erasing = self.erase_owed(s, limit).await;
         let running = self.pass_batch(s, limit).await;
-        let due = erasing || running;
-        *self.lock_passing() = Some(due);
-        due
+        *self.lock_passing() = Some(running);
+        erasing || running
     }
 
-    /// [`SiteSync::pass`]'s erases: whether one is still owed.
+    /// [`SiteSync::pass`]'s erases, of those due now: whether more may be
+    /// due. One that fails is put off ([`clax_store::Store::clax_erase_failed`])
+    /// and the next one is tried.
     async fn erase_owed(&self, s: &crate::state::AppState, limit: usize) -> bool {
         let owed = match s.store.call(move |st| st.clax_erases_owed(limit)).await {
             Ok(owed) => owed,
@@ -1367,16 +1385,23 @@ impl SiteSync {
                 return true;
             }
         };
-        let more = owed.len() >= limit;
+        // A pass of none (a limit of 0) lists none and leaves none more.
+        let more = limit > 0 && owed.len() >= limit;
         for aid in owed {
             let erased = match ArtifactId::parse(&aid) {
                 Ok(id) => erase_one(s, &id, Wait::Bounded).await.map(drop),
                 // Never an artifact's ID: nothing to erase.
-                Err(_) => s.store.call(move |st| st.clax_forget(&aid)).await,
+                Err(_) => {
+                    let forget = aid.clone();
+                    s.store.call(move |st| st.clax_forget(&forget)).await
+                }
             };
             if let Err(e) = erased {
-                tracing::warn!(error = %e, "a deleted artifact's own site was not erased; the pass tries again");
-                return true;
+                tracing::warn!(artifact = aid.as_str(), error = %e, "a deleted artifact's own site was not erased; it is tried again later");
+                let id = aid.clone();
+                if let Err(e) = s.store.call(move |st| st.clax_erase_failed(&id)).await {
+                    tracing::warn!(artifact = aid.as_str(), error = %e, "a failed erase was not put off");
+                }
             }
         }
         more
