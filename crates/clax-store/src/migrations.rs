@@ -2763,10 +2763,16 @@ pub const MIGRATIONS: &[&str] = &[
     // transaction, when its own store took a copy. A row of no version
     // owes nothing: its ID is written again by the create that replaces
     // it (`Store::create_artifact_with_comments`), whose own store must not be
-    // erased.
+    // erased. Each owed erase keeps how many times in a row it failed
+    // (`attempts`) and when it is next tried (`next_try`, '' for at once):
+    // a failure puts it off (`Store::clax_erase_failed`), and only those
+    // due are listed (`Store::clax_erases_owed`), soonest first.
     //
     // `clax_erase_owed_on_purge` is the migration's mark (`MARKS_AFTER_APP`).
-    "CREATE TRIGGER clax_erase_owed_on_purge
+    "ALTER TABLE clax_erase_owed ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE clax_erase_owed ADD COLUMN next_try TEXT NOT NULL DEFAULT '';
+    CREATE INDEX clax_erase_owed_by_next_try ON clax_erase_owed(next_try, artifact_id);
+    CREATE TRIGGER clax_erase_owed_on_purge
     AFTER DELETE ON artifacts
     WHEN OLD.deleted_at IS NULL AND OLD.current_version > 0
       AND EXISTS (SELECT 1 FROM install
@@ -6199,6 +6205,7 @@ mod tests {
             super::CLAX_ADMISSIONS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 33].contains("CREATE TRIGGER clax_erase_owed_on_purge"));
+        assert!(MIGRATIONS[first + 33].contains("ADD COLUMN next_try"));
         assert_eq!(MIGRATIONS.len() as u32, super::CLAX_ERASES_MIGRATION);
     }
 
@@ -6638,7 +6645,8 @@ mod tests {
         );
     }
 
-    /// A database at 74 with an owed erase keeps it at 75; from then on an
+    /// A database at 74 with an owed erase keeps it at 75, never tried and
+    /// due now (its attempts and next try defaulted); from then on an
     /// artifact deleted for good owes its erase when its own store took a
     /// copy, and not when it has no version or was marked deleted first.
     #[test]
@@ -6650,6 +6658,9 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
                 "DROP TRIGGER clax_erase_owed_on_purge;
+                 DROP INDEX clax_erase_owed_by_next_try;
+                 ALTER TABLE clax_erase_owed DROP COLUMN next_try;
+                 ALTER TABLE clax_erase_owed DROP COLUMN attempts;
                  INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version, deleted_at)
                  VALUES ('abcdefghjkmn', 'Gone', 'x', 'x', 1, '1', 'x');
                  INSERT INTO install (k, v) VALUES ('clax_object:abcdefghjkmn', 'x');
@@ -6671,6 +6682,16 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(owed(&c), ["abcdefghjkmn"], "kept");
+        let (attempts, next_try): (i64, String) = c
+            .query_row("SELECT attempts, next_try FROM clax_erase_owed", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            (attempts, next_try.as_str()),
+            (0, ""),
+            "never tried: due now"
+        );
         c.execute_batch(
             "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
              VALUES ('bcdefghjkmnp', 'Copied', 'x', 'x', 1, '1'),

@@ -75,6 +75,23 @@ const SESSIONS_HANDED: &str = "clax_sessions_handed:";
 /// its own server ([`Store::clax_object_made`]). Migration 74's trigger
 /// reads it by this spelling.
 const OBJECT_MADE: &str = "clax_object:";
+/// The wait before an owed erase that failed is tried again
+/// ([`Store::clax_erase_failed`]) after its first failure; it doubles after
+/// each failure in a row, up to [`ERASE_RETRY_MAX`].
+pub const ERASE_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(30);
+/// The longest wait before an owed erase that failed is tried again.
+pub const ERASE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The wait before an owed erase is tried again after `failures` failures
+/// in a row (at least 1): [`ERASE_RETRY_BASE`] doubled `failures - 1`
+/// times, at most [`ERASE_RETRY_MAX`].
+fn erase_retry_in(failures: u32) -> std::time::Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    ERASE_RETRY_BASE
+        .saturating_mul(1 << doublings)
+        .min(ERASE_RETRY_MAX)
+}
+
 /// `install`'s key of the instance's copy epoch ([`Store::clax_copy_epoch_next`]).
 const COPY_EPOCH: &str = "clax_copy_epoch";
 /// `install`'s key, in an artifact's own store, of the sequence of the
@@ -447,21 +464,78 @@ impl Store {
         })
     }
 
-    /// At most `limit` deleted artifacts, in ID order, whose own store is
-    /// owed its erase (see the module docs).
+    /// At most `limit` deleted artifacts whose own store is owed its erase
+    /// (see the module docs) and due to be tried now by the store's clock
+    /// ([`Store::clax_erase_failed`]): soonest first, then in ID order.
     ///
     /// # Errors
     /// The database's.
     pub fn clax_erases_owed(&self, limit: usize) -> Result<Vec<String>> {
+        let now = self.now();
         self.with_read(|c| {
             let mut stmt = c.prepare_cached(
-                "SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id LIMIT ?1",
+                "SELECT artifact_id FROM clax_erase_owed WHERE next_try <= ?1
+                  ORDER BY next_try, artifact_id LIMIT ?2",
             )?;
             let ids = stmt
-                .query_map(params![limit as i64], |r| r.get(0))?
+                .query_map(params![now, limit as i64], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
             Ok(ids)
         })
+    }
+
+    /// Records that artifact `aid`'s owed erase failed now: it is not due
+    /// again before a wait of [`ERASE_RETRY_BASE`], doubled after each
+    /// failure in a row, at most [`ERASE_RETRY_MAX`]. Whether an erase of
+    /// `aid` is owed.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_erase_failed(&self, aid: &str) -> Result<bool> {
+        let now = self.now_utc();
+        self.with_tx(|tx| {
+            let failures: Option<u32> = tx
+                .query_row(
+                    "SELECT attempts FROM clax_erase_owed WHERE artifact_id = ?1",
+                    params![aid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(failures) = failures.map(|n| n.saturating_add(1)) else {
+                return Ok(false);
+            };
+            let wait = chrono::Duration::from_std(erase_retry_in(failures))
+                .unwrap_or(chrono::Duration::MAX);
+            let next = clax_core::time::stamp(now.checked_add_signed(wait).unwrap_or(now));
+            tx.execute(
+                "UPDATE clax_erase_owed SET attempts = ?2, next_try = ?3 WHERE artifact_id = ?1",
+                params![aid, failures, next],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// When the next owed erase is due ([`Store::clax_erases_owed`]): now,
+    /// by the store's clock, when one is due already; `None` when none is
+    /// owed.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn clax_erase_next_try(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+        let first: Option<String> = self.with_read(|c| {
+            Ok(
+                c.query_row("SELECT MIN(next_try) FROM clax_erase_owed", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })?;
+        let now = self.now_utc();
+        Ok(first.map(|t| {
+            chrono::DateTime::parse_from_rfc3339(&t)
+                .map(|t| t.to_utc())
+                .unwrap_or(now)
+                .max(now)
+        }))
     }
 
     /// Forgets every admission of artifact `aid`, its owed erase and that
@@ -592,6 +666,54 @@ mod tests {
         );
         st.clax_forget(handed.as_str()).unwrap();
         assert!(st.clax_erases_owed(10).unwrap().is_empty());
+    }
+
+    /// An owed erase that failed is not due again before its wait, 30 s
+    /// after the first failure, doubled after each failure in a row, at
+    /// most an hour; the others owed stay due meanwhile.
+    #[test]
+    fn a_failed_erase_waits_twice_as_long_after_each_failure_up_to_an_hour() {
+        use clax_core::working::ManualClock;
+        let c = std::sync::Arc::new(ManualClock::at("2026-10-16T10:00:00Z"));
+        let (_d, st) = crate::test_util::store_with_clock(c.clone());
+        let ctx = clax_core::audit::AuditCtx::DAEMON;
+        let a = artifact(&st, None);
+        let b = artifact(&st, None);
+        assert_eq!(st.clax_erase_next_try().unwrap(), None, "none owed");
+        for x in [&a, &b] {
+            st.clax_object_made(x).unwrap();
+            st.delete_artifact(&ctx, x).unwrap();
+        }
+        let t0 = st.now_utc();
+        assert_eq!(st.clax_erase_next_try().unwrap(), Some(t0), "due now");
+        assert!(st.clax_erase_failed(a.as_str()).unwrap());
+        assert_eq!(
+            st.clax_erases_owed(10).unwrap(),
+            [b.as_str()],
+            "b alone is due"
+        );
+        assert_eq!(st.clax_erase_next_try().unwrap(), Some(t0));
+        st.clax_forget(b.as_str()).unwrap();
+        let mut wait = 30;
+        for _ in 0..10 {
+            assert_eq!(
+                st.clax_erase_next_try().unwrap(),
+                Some(st.now_utc() + chrono::Duration::seconds(wait))
+            );
+            c.advance(wait - 1);
+            assert!(st.clax_erases_owed(10).unwrap().is_empty(), "not yet");
+            c.advance(1);
+            assert_eq!(st.clax_erases_owed(10).unwrap(), [a.as_str()]);
+            assert!(st.clax_erase_failed(a.as_str()).unwrap());
+            wait = (wait * 2).min(3600);
+        }
+        assert_eq!(wait, 3600, "capped");
+        assert!(
+            !st.clax_erase_failed(b.as_str()).unwrap(),
+            "b is owed nothing"
+        );
+        st.clax_forget(a.as_str()).unwrap();
+        assert_eq!(st.clax_erase_next_try().unwrap(), None);
     }
 
     #[test]

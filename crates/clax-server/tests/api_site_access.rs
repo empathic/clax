@@ -2532,6 +2532,8 @@ struct ObjectSites {
     pause: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// How many erases from now fail, undone.
     erase_failing: std::sync::atomic::AtomicUsize,
+    /// The artifacts whose erases fail, undone, until removed.
+    erase_refused: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Whether the instance's app data moves (`AppDataOp::FoldMark`) never
     /// answer ([`StallFold`]).
     fold_stall: std::sync::atomic::AtomicBool,
@@ -2639,6 +2641,7 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             .erase_failing
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
+            || self.erase_refused.lock().unwrap().contains(aid.as_str())
         {
             return Err(clax_core::CoreError::TaskFailed);
         }
@@ -4172,6 +4175,55 @@ async fn an_erase_owed_with_no_event_after_a_pass_is_erased_without_a_restart() 
     while sync.pass(state, 10).await {}
     assert_eq!(*sites.erased.lock().unwrap(), [did.as_str()]);
     assert!(!sync.passing(state).await);
+}
+
+/// One deleted artifact whose own store never answers its erase holds up
+/// no other: the pass goes on to the next one owed, and tries the failing
+/// one again only after a wait that doubles with each failure in a row
+/// (30 s, then 60 s), the alarm not wanted before it; once its store
+/// answers, it is erased.
+#[tokio::test]
+async fn a_failing_erase_holds_up_no_other_and_is_tried_again_after_a_growing_wait() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    let st = &site.ts.store;
+    sync.flush(state).await;
+    while sync.pass(state, 10).await {}
+    // Owed at once, the failing one first (in ID order).
+    let (x, y) = (purged_draft(st), purged_draft(st));
+    let (a, b) = if x.as_str() < y.as_str() {
+        (x, y)
+    } else {
+        (y, x)
+    };
+    sites
+        .erase_refused
+        .lock()
+        .unwrap()
+        .insert(a.as_str().to_string());
+    assert!(sync.passing(state).await);
+    sync.pass(state, 10).await;
+    assert_eq!(
+        *sites.erased.lock().unwrap(),
+        [b.as_str()],
+        "b in the same pass"
+    );
+    for wait in [30, 60] {
+        assert!(!sync.passing(state).await, "no alarm before a's next try");
+        site.clock.advance(wait - 1);
+        assert!(!sync.passing(state).await, "nor a second before it");
+        site.clock.advance(1);
+        assert!(sync.passing(state).await, "a's next try is due");
+        sync.pass(state, 10).await;
+        assert_eq!(sites.erased.lock().unwrap().len(), 1, "a failed again");
+    }
+    sites.erase_refused.lock().unwrap().clear();
+    site.clock.advance(120);
+    assert!(sync.passing(state).await);
+    while sync.pass(state, 10).await {}
+    assert_eq!(*sites.erased.lock().unwrap(), [b.as_str(), a.as_str()]);
+    assert!(!sync.passing(state).await, "nothing is owed after");
 }
 
 /// An artifact's app data move before its first copy that never answers

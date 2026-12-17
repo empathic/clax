@@ -1788,10 +1788,14 @@ impl Host {
             Ok(t) => t.map(|t| t.timestamp_millis() as f64),
             Err(_) => Some(now),
         };
-        // The pass sending every artifact its copy, a batch an alarm.
+        // The pass sending every artifact its copy, a batch an alarm, and
+        // the owed erases, each when due.
         let pass = match &inst.sync {
-            Some(sync) if sync.passing(&inst.app).await => Some(now),
-            _ => None,
+            Some(sync) => sync
+                .pass_due(&inst.app)
+                .await
+                .map(|t| t.timestamp_millis() as f64),
+            None => None,
         };
         [sweep, grants, leases, optimize, unseen, pass]
             .into_iter()
