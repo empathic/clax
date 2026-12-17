@@ -113,8 +113,7 @@ had, each with its shortest schedule: no answer to an erased app object
 (rule 3), a first pass handed out late (rule 6), a repeated sign-out notice
 (rule 7) and a person's rights that never reached a shell object (rule 8).
 With those four closed it finds none within its bounds. That is a search, not
-a proof. It does not yet model rule 7 as it stands here: it still raises the
-generation at a sign-out.
+a proof.
 
 ## Decisions
 
