@@ -175,9 +175,10 @@ shortest schedule in `tests/holes.rs`: a lost renewal ask never made again
 (rule 11), a change that closed everyone's sockets (rule 10), an open site
 that stayed closed after its maker was reinstated (rule 13), a takedown
 ignored for sharing rule 8's revision (rule 13), and a replica that kept an
-older answer or missed a lost one. The rules above close all of them. All but
-rule 10's, whose sockets renewed in place are not modelled yet, were searched
-as they now stand and none broke within the bounds.
+older answer or missed a lost one. The rules above close all of them. All
+were searched as they now stand, rule 10's sockets renewed in place and an
+app object waking from hibernation included, and none broke within the
+bounds.
 
 ## Decisions
 
