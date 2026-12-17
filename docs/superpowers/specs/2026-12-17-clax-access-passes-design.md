@@ -40,7 +40,10 @@ Signatures use key pairs. The Worker and the app object only verify.
    than its own, and keeps it in storage before it answers. The
    open-to-the-world fact travels with the generation that set it; closing
    the site raises the generation, and opening it does too, so that the two
-   facts have one order.
+   facts have one order. An app object with no generation in storage (new, or
+   its storage erased) serves nothing and ignores generations sent to it: it
+   asks its shell object for the current one and takes only the answer to its
+   own question.
 4. **Answering a change.** The shell object answers a change that takes
    access away only once its app object has kept the new generation, or
    answers that the change is kept and the site has not confirmed it. The
@@ -52,13 +55,18 @@ Signatures use key pairs. The Worker and the app object only verify.
 6. **First pass.** Before a shell object hands a session its first pass, the
    instance has recorded "this session has a pass at this clax". The
    instance refuses to record it for an ended session, and no pass is
-   issued then.
+   issued then. The shell object hands the pass out only while the ticket it
+   was asked with is still alive, checked when the instance's answer arrives.
 7. **Ending a session.** The instance marks the session ended, stops its
    tickets, and owes a notice to every clax recorded under rule 6, all in
    one transaction. A shell object that takes the notice remembers the
-   session as ended and raises its generation.
-8. **Changing a person.** Removing a person, or lowering their rights, owes a
-   notice carrying that person's revision to each clax they can see. A shell
+   session as ended and raises its generation the first time it learns of it,
+   not when the notice comes again.
+8. **Changing a person.** Removing a person, or changing their rights either
+   way, owes a notice carrying that person's revision and rights to each clax
+   the gallery says they can see and each where rule 6 recorded a session of
+   theirs. A ticket and rule 6's answer carry the same two, so a shell object
+   that was never owed a notice still learns them. A shell
    object ignores a revision no larger than the one it holds.
 9. **Notices** are kept until taken, and sent again after a failure. Each can
    arrive late, twice or out of order.
@@ -90,6 +98,17 @@ cannot re-prove, and is refused after 24 hours until it reloads.
    first pass (rule 6) and a ticket.
 5. Once faults stop, everyone the record admits can get a pass and be
    served, and everyone it does not is refused.
+
+## Checked by a model
+
+`antithesis/access-model` searches short schedules of these rules, with
+messages dropped, delayed, repeated and reordered, crashes, and an app
+object's storage erased. Its tests keep the four breaches the first draft
+had, each with its shortest schedule: no answer to an erased app object
+(rule 3), a first pass handed out late (rule 6), a repeated sign-out notice
+(rule 7) and a person's rights that never reached a shell object (rule 8).
+With the rules above it finds none within its bounds. That is a search, not
+a proof.
 
 ## Decisions
 
