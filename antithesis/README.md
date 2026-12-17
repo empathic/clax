@@ -102,3 +102,33 @@ so that a new kind of failure is not lost among them:
 | `no request to an instance that is stopping is answered 500` | a request in flight when the store shuts gets `storage task failed` (`crates/clax-store/src/exec.rs`) |
 | `no request is answered 500` | one more kind is known: a document call that races its artifact's delete gets `database error` (`crates/clax-store/src/app_data/mod.rs`) |
 | `a publish is refused because a version's directory holds content no version records` | a process killed between a publish's content write and its row leaves the artifact refusing every publish (`crates/clax-store/src/artifacts.rs`) |
+
+## access-model
+
+**What it is.** Not a workload: a pure Rust model of the access protocol
+in `docs/superpowers/specs/2026-12-17-clax-access-passes-design.md` (the
+instance, each clax's shell and app objects, browsers), with an injected
+clock, a network that drops, delays, duplicates and reorders every
+message, crashes that lose memory and keep storage, and an app object's
+storage erased. It has no dependencies and a workspace of its own; no
+product crate depends on it.
+
+**What it checks.** The spec's five invariants, after every step and, for
+invariant 5, from every state reached once the faults stop
+(`World::heal`). `Rules::default()` is the design as written; its other
+fields break one rule on purpose or apply one proposed rule change.
+
+| tests | what they show |
+|---|---|
+| `tests/holes.rs` | each breach of the design as written, with its shortest schedule, and that each proposed change is needed |
+| `tests/teeth.rs` | each invariant's check catches a rule broken on purpose |
+| `tests/hold.rs` | with every proposed change, no schedule within the bounds breaks an invariant: each scenario breadth first, and seeded random walks |
+| `tests/lost_notices.rs` | what a sign-out costs when every notice is lost, for a framed page and a tab of its own |
+
+**Run** (in a container; nothing is built in the checkout):
+
+```sh
+antithesis/access-model/scripts/test.sh                    # fmt, clippy, tests
+antithesis/access-model/scripts/test.sh -- --nocapture     # with each search's bounds and counts
+DEPTH=9 WALKS=100000 antithesis/access-model/scripts/test.sh --test hold
+```
