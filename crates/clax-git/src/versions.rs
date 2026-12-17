@@ -177,6 +177,26 @@ async fn read_commit(repo: &impl Repo, id: &ObjectId) -> Result<Option<CommitMet
     repo.read_commit_meta(id).await
 }
 
+/// [`GitVersions::read_file`] in `repo`, opened.
+async fn read_in(repo: &impl Repo, at: &Rev, path: &str) -> Result<Option<Vec<u8>>> {
+    let Some(commit) = commit_of_repo(repo, at).await? else {
+        return Ok(None);
+    };
+    let Some(c) = read_commit(repo, &commit).await? else {
+        return Ok(None);
+    };
+    let Some(entry) = resolve_path(repo, &c.tree, path).await? else {
+        return Ok(None);
+    };
+    if !entry.mode.is_blob() {
+        return Ok(None);
+    }
+    match repo.read_object(&entry.id).await? {
+        Some(o) if o.kind == ObjectKind::Blob => Ok(Some(o.data)),
+        _ => Ok(None),
+    }
+}
+
 impl<H: RepoHost> GitVersions<H> {
     pub fn new(host: H) -> GitVersions<H> {
         GitVersions { host }
@@ -320,26 +340,16 @@ impl<H: RepoHost> GitVersions<H> {
     }
 
     /// The file at `path` in `at`, or `None` when the version, commit or
-    /// path is not there or names no file.
+    /// path is not there or names no file, the repository included: one
+    /// deleted while the read runs (a call on it answering `not_found`)
+    /// is not there, as it is to a read that starts after.
     pub async fn read_file(&self, artifact: &str, at: &Rev, path: &str) -> Result<Option<Vec<u8>>> {
         let Some(repo) = self.host.open(&repo_name(artifact)).await? else {
             return Ok(None);
         };
-        let Some(commit) = commit_of_repo(&repo, at).await? else {
-            return Ok(None);
-        };
-        let Some(c) = read_commit(&repo, &commit).await? else {
-            return Ok(None);
-        };
-        let Some(entry) = resolve_path(&repo, &c.tree, path).await? else {
-            return Ok(None);
-        };
-        if !entry.mode.is_blob() {
-            return Ok(None);
-        }
-        match repo.read_object(&entry.id).await? {
-            Some(o) if o.kind == ObjectKind::Blob => Ok(Some(o.data)),
-            _ => Ok(None),
+        match read_in(&repo, at, path).await {
+            Err(GitError::NotFound(_)) => Ok(None),
+            read => read,
         }
     }
 
