@@ -196,7 +196,7 @@ _run_keyed() {
 if [ "$ci" = 1 ]; then
     # What `pnpm install --frozen-lockfile` refuses: Bazel builds from the
     # lockfile alone, so a dependency missing from it must fail here.
-    _run "package.json and pnpm-lock.yaml agree" ./scripts/pnpm-lock-check.py web plugins/pi crates/clax-worker
+    _run "package.json and pnpm-lock.yaml agree" ./scripts/pnpm-lock-check.py web plugins/pi plugins/opencode crates/clax-worker
     # The quick checks first, so a broken format, lint or script fails in
     # minutes rather than after every test: the format check, clippy (each
     # crate with its own clippy.toml too), the web lint, the script gates
@@ -263,9 +263,9 @@ else
         _pass "rust tests" 'tests(//crates/...)' "$@"
     fi
     if [ "$web" = 1 ]; then
-        _run "package.json and pnpm-lock.yaml agree" ./scripts/pnpm-lock-check.py web plugins/pi
+        _run "package.json and pnpm-lock.yaml agree" ./scripts/pnpm-lock-check.py web plugins/pi plugins/opencode
         _pass "web and pi checks" \
-            'tests(//web/... + //plugins/pi/... + //bazel/js/...) except attr(tags, "\b(manual|exclusive)\b", //...)' "$@"
+            'tests(//web/... + //plugins/pi/... + //plugins/opencode/... + //bazel/js/...) except attr(tags, "\b(manual|exclusive)\b", //...)' "$@"
     fi
 fi
 

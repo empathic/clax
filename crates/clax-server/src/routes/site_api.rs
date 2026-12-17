@@ -219,7 +219,7 @@ fn origin_ok(req: &Request, site: &SiteRequest) -> bool {
     match req.headers().get(header::ORIGIN).map(|o| o.to_str()) {
         Some(Ok(o)) => o == site.origin,
         Some(Err(_)) => false,
-        None => !write && !clax_http::viewer::fetched_from_elsewhere(req.headers()),
+        None => !write && !clax_http::caller::Initiator::of(req.headers()).elsewhere(),
     }
 }
 

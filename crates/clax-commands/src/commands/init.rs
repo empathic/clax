@@ -56,6 +56,12 @@
 //! `deny` rule that names Clax's server, and never rewrites a settings file
 //! it cannot parse. `uninit` leaves the rule and says so.
 //!
+//! opencode cannot register a plugin from a directory through its CLI, so
+//! for it `init` copies the opencode plugin into the directory opencode
+//! loads global plugins from ([`doctor_agent::opencode_plugin_dir`]), and
+//! `uninit` removes that copy when its `package.json` names the Clax
+//! plugin; a directory there that is not Clax's is left alone and named.
+//!
 //! Each harness is one entry in [`HARNESSES`].
 
 use super::doctor_agent::{self, Dirs, PiSource};
@@ -71,6 +77,8 @@ use std::path::{Component, Path, PathBuf};
 const OLD: &str = concat!("arti", "fax");
 /// The Pi package's name.
 const PI_PACKAGE: &str = "@empathic/clax-pi";
+/// The opencode plugin's package name, which marks its installed copy.
+const OPENCODE_PACKAGE: &str = "@empathic/clax-opencode";
 
 /// What a harness's functions read.
 struct Ctx {
@@ -152,6 +160,16 @@ const HARNESSES: &[Harness] = &[
         record: |root| json!({"plugin": ANTIGRAVITY_PLUGIN, "source": antigravity_plugin_dir(root)}),
         uses: antigravity_uses,
         by_hand: |_| format!("agy plugin uninstall {ANTIGRAVITY_PLUGIN}"),
+    },
+    // Installed and removed by `opencode_plugin`, not through its CLI.
+    Harness {
+        name: "opencode",
+        cli: "opencode",
+        removals: |_| Actions::default(),
+        additions: |_, _| Actions::default(),
+        record: |_| json!({"plugin": OPENCODE_PACKAGE}),
+        uses: |_, _| Ok(false),
+        by_hand: |_| String::new(),
     },
     Harness {
         name: "pi",
@@ -717,6 +735,50 @@ fn run_steps(h: &Harness, ctx: &Ctx, actions: Actions, done: &str) -> Value {
     }
     let status = if failed { "failed" } else { done };
     json!({"agent": h.name, "status": status, "detail": notes.join("\n"), "commands": commands})
+}
+
+/// Installs the opencode plugin (or, without `install`, removes it): the
+/// marketplace's `plugins/opencode`, `files`, written to `dir` (its
+/// staging under `dir`'s grandparent, the opencode configuration
+/// directory, which opencode does not load plugins from). A `dir` whose
+/// `package.json` does not name the Clax plugin is left alone: the install
+/// fails and the removal says so. The harness's result as JSON.
+fn opencode_plugin(dir: &Path, files: &[(String, Vec<u8>)], install: bool) -> Value {
+    let ours = || {
+        load_json(&dir.join("package.json"))
+            .ok()
+            .flatten()
+            .is_some_and(|v| v["name"] == OPENCODE_PACKAGE)
+    };
+    let shown = dir.display();
+    let (status, detail) = match (dir.exists(), install) {
+        (true, _) if !ours() => (
+            if install { "failed" } else { "removed" },
+            format!("{shown} is not the Clax plugin, so it is left alone"),
+        ),
+        (_, true) => {
+            let staging = dir.parent().and_then(Path::parent).unwrap_or(dir);
+            match crate::plugins::replace_dir(dir, staging, "clax-plugin", files) {
+                Ok(()) => ("registered", format!("installed in {shown}")),
+                Err(e) => ("failed", format!("writing {shown} failed: {e}")),
+            }
+        }
+        (true, false) => match std::fs::remove_dir_all(dir) {
+            Ok(()) => ("removed", format!("removed {shown}")),
+            Err(e) => ("failed", format!("removing {shown} failed: {e}")),
+        },
+        (false, false) => ("removed", String::new()),
+    };
+    json!({"agent": "opencode", "status": status, "detail": detail, "commands": []})
+}
+
+/// The opencode plugin's files in the marketplace tree `files`, relative to
+/// the plugin's directory.
+fn opencode_files(files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    files
+        .into_iter()
+        .filter_map(|(rel, data)| Some((rel.strip_prefix("plugins/opencode/")?.to_string(), data)))
+        .collect()
 }
 
 /// Whether `answer` (a line the person typed) says yes.
@@ -1309,12 +1371,20 @@ fn run(cli: &crate::Cli, home: &Home, a: &Args, install: bool) -> anyhow::Result
             )
         });
 
-        let mut r = run_steps(
-            h,
-            &ctx,
-            actions,
-            if install { "registered" } else { "removed" },
-        );
+        let mut r = if h.name == "opencode" {
+            opencode_plugin(
+                &doctor_agent::opencode_plugin_dir(&ctx.dirs),
+                &opencode_files(crate::plugins::files()),
+                install,
+            )
+        } else {
+            run_steps(
+                h,
+                &ctx,
+                actions,
+                if install { "registered" } else { "removed" },
+            )
+        };
         if keep && r["status"] == "registered" {
             r["status"] = json!("kept");
         }
@@ -1836,6 +1906,79 @@ mod tests {
         );
     }
 
+    /// The opencode plugin's files in a marketplace tree, as `files` gives them.
+    fn opencode_tree() -> Vec<(String, Vec<u8>)> {
+        opencode_files(vec![
+            (
+                "plugins/opencode/server.ts".into(),
+                b"export default {}".to_vec(),
+            ),
+            (
+                "plugins/opencode/package.json".into(),
+                format!(r#"{{"name": "{OPENCODE_PACKAGE}", "version": "1.0.0"}}"#).into_bytes(),
+            ),
+            (
+                "plugins/opencode/scripts/ensure-clax.sh".into(),
+                b"#!/bin/sh\n".to_vec(),
+            ),
+            ("plugins/pi/package.json".into(), b"{}".to_vec()),
+        ])
+    }
+
+    #[test]
+    fn init_installs_the_opencode_plugin_where_opencode_loads_global_plugins_and_uninit_removes_it()
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let config = d.path().join("opencode");
+        let dir = config.join("plugins/clax");
+        let files = opencode_tree();
+        assert_eq!(files.len(), 3, "only the opencode plugin's files");
+        let r = opencode_plugin(&dir, &files, true);
+        assert_eq!(r["status"], "registered", "{r}");
+        assert_eq!(
+            std::fs::read(dir.join("server.ts")).unwrap(),
+            b"export default {}"
+        );
+        let mode = std::fs::metadata(dir.join("scripts/ensure-clax.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+        // An install again replaces the copy, staged outside the plugins
+        // directory, which holds only the plugin afterwards.
+        std::fs::write(dir.join("stale.ts"), "x").unwrap();
+        assert_eq!(opencode_plugin(&dir, &files, true)["status"], "registered");
+        assert!(!dir.join("stale.ts").exists());
+        let names = |p: &Path| -> Vec<String> {
+            std::fs::read_dir(p)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names(&config.join("plugins")), ["clax"]);
+        assert_eq!(names(&config), ["plugins"]);
+
+        let r = opencode_plugin(&dir, &files, false);
+        assert_eq!(r["status"], "removed", "{r}");
+        assert!(!dir.exists());
+        assert_eq!(opencode_plugin(&dir, &files, false)["status"], "removed");
+    }
+
+    #[test]
+    fn another_plugin_named_clax_in_opencode_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("opencode/plugins/clax");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"name": "someone-elses"}"#).unwrap();
+        let r = opencode_plugin(&dir, &opencode_tree(), true);
+        assert_eq!(r["status"], "failed", "{r}");
+        assert!(r["detail"].as_str().unwrap().contains("left alone"), "{r}");
+        let r = opencode_plugin(&dir, &opencode_tree(), false);
+        assert_eq!(r["status"], "removed", "{r}");
+        assert!(dir.join("package.json").is_file());
+    }
+
     #[test]
     fn only_y_or_yes_is_consent() {
         for a in ["y\n", "Y", " yes \n", "YES"] {
@@ -1858,6 +2001,7 @@ mod tests {
                 pi_dir: d.path().join("pi"),
                 grok_home: d.path().join("grok"),
                 antigravity_root: d.path().to_path_buf(),
+                opencode_config: d.path().join("opencode"),
             },
             home: d.path().to_path_buf(),
             recorded: Map::new(),

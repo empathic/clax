@@ -211,11 +211,7 @@ pub fn answers_as_shell(headers: &HeaderMap, uri: &Uri, extensions: &Extensions)
         || extensions
             .get::<clax_http::hosted::HostedRequest>()
             .is_some();
-    let started_elsewhere = matches!(
-        headers.get("sec-fetch-site").map(HeaderValue::to_str),
-        Some(Ok("same-site" | "cross-site")) | Some(Err(_))
-    );
-    host_ok && !started_elsewhere
+    host_ok && !clax_http::caller::Initiator::of(headers).elsewhere()
 }
 
 /// The request the shell's `fetch` of `path` makes from the page that

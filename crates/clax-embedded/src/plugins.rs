@@ -1,9 +1,10 @@
 //! The plugin trees and marketplaces `clax init` writes out: the layout
 //! matches the repository (`.claude-plugin/marketplace.json`,
 //! `.agents/plugins/marketplace.json`, `.grok-plugin/marketplace.json` and
-//! `plugins/{claude-code,clax,clax-grok,clax-antigravity,pi}`), so the
-//! manifests' `./plugins/<name>` sources resolve. The Pi package carries
-//! what its `package.json` ships.
+//! `plugins/{claude-code,clax,clax-grok,clax-antigravity,pi,opencode}`), so
+//! the manifests' `./plugins/<name>` sources resolve. The Pi package carries
+//! what its `package.json` ships, and the opencode plugin what `clax init`
+//! installs.
 
 use rust_embed::RustEmbed;
 
@@ -34,12 +35,25 @@ plugin_dir!(
 plugin_dir!(PiSrc, "$CLAX_PLUGINS_DIR/pi/src/", "pi/src/");
 plugin_dir!(PiSkills, "$CLAX_PLUGINS_DIR/pi/skills/", "pi/skills/");
 plugin_dir!(PiScripts, "$CLAX_PLUGINS_DIR/pi/scripts/", "pi/scripts/");
+plugin_dir!(
+    OpencodeSkills,
+    "$CLAX_PLUGINS_DIR/opencode/skills/",
+    "opencode/skills/"
+);
+plugin_dir!(
+    OpencodeScripts,
+    "$CLAX_PLUGINS_DIR/opencode/scripts/",
+    "opencode/scripts/"
+);
 
 const CLAUDE_MARKETPLACE: &str = include_str!("../../../.claude-plugin/marketplace.json");
 const CODEX_MARKETPLACE: &str = include_str!("../../../.agents/plugins/marketplace.json");
 const GROK_MARKETPLACE: &str = include_str!("../../../.grok-plugin/marketplace.json");
 const PI_PACKAGE: &[u8] = include_bytes!("../../../plugins/pi/package.json");
 const PI_README: &[u8] = include_bytes!("../../../plugins/pi/README.md");
+const OPENCODE_SERVER: &[u8] = include_bytes!("../../../plugins/opencode/server.ts");
+const OPENCODE_PACKAGE: &[u8] = include_bytes!("../../../plugins/opencode/package.json");
+const OPENCODE_README: &[u8] = include_bytes!("../../../plugins/opencode/README.md");
 
 /// Every file of an embed: (path under `plugins/`, contents).
 fn embedded<E: RustEmbed>() -> impl Iterator<Item = (String, Vec<u8>)> {
@@ -67,6 +81,18 @@ pub fn plugin_files() -> Vec<(String, Vec<u8>)> {
         ),
         ("plugins/pi/package.json".to_string(), PI_PACKAGE.to_vec()),
         ("plugins/pi/README.md".to_string(), PI_README.to_vec()),
+        (
+            "plugins/opencode/server.ts".to_string(),
+            OPENCODE_SERVER.to_vec(),
+        ),
+        (
+            "plugins/opencode/package.json".to_string(),
+            OPENCODE_PACKAGE.to_vec(),
+        ),
+        (
+            "plugins/opencode/README.md".to_string(),
+            OPENCODE_README.to_vec(),
+        ),
     ];
     out.extend(embedded::<ClaudeCode>());
     out.extend(embedded::<Codex>());
@@ -75,6 +101,8 @@ pub fn plugin_files() -> Vec<(String, Vec<u8>)> {
     out.extend(embedded::<PiSrc>());
     out.extend(embedded::<PiSkills>());
     out.extend(embedded::<PiScripts>());
+    out.extend(embedded::<OpencodeSkills>());
+    out.extend(embedded::<OpencodeScripts>());
     out.sort();
     out
 }
@@ -92,9 +120,14 @@ mod tests {
         let watched: Vec<&str> = include_str!(concat!(env!("OUT_DIR"), "/plugin-dirs.txt"))
             .lines()
             .collect();
-        // `plugins` and `plugins/pi` hold files that are not embedded
-        // (`node_modules`, tests), so they are not watched as a whole.
-        let unwatched = [Path::new("plugins"), Path::new("plugins/pi")];
+        // `plugins`, `plugins/pi` and `plugins/opencode` hold files that are
+        // not embedded (`node_modules`, tests), so they are not watched as a
+        // whole.
+        let unwatched = [
+            Path::new("plugins"),
+            Path::new("plugins/pi"),
+            Path::new("plugins/opencode"),
+        ];
         for (rel, _) in plugin_files() {
             if !rel.starts_with("plugins/") {
                 continue;
@@ -139,6 +172,9 @@ mod tests {
             "plugins/clax-antigravity/skills/clax/references/tools.md",
             "plugins/clax-antigravity/skills/clax/references/working-beside-others.md",
             "plugins/pi/package.json",
+            "plugins/opencode/server.ts",
+            "plugins/opencode/scripts/ensure-clax.sh",
+            "plugins/opencode/skills/clax/SKILL.md",
             ".grok-plugin/marketplace.json",
         ] {
             assert!(names.iter().any(|n| n == want), "{want} missing: {names:?}");
