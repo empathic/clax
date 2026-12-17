@@ -391,7 +391,7 @@ pub(crate) struct Host {
     pub(crate) revived: Cell<bool>,
     /// The alarm's time (ms) as this object last read or set it: `None`
     /// before it has been read, `Some(None)` with none set.
-    alarm: Cell<Option<Option<f64>>>,
+    pub(crate) alarm: Rc<Cell<Option<Option<f64>>>>,
     /// Whether a request that may write was served since the last planner
     /// refresh.
     wrote: Cell<bool>,
@@ -481,17 +481,24 @@ fn secret(env: &Env, name: &str) -> String {
 
 /// Sets the object's alarm [`MIN_ALARM_MS`] from now unless one is set
 /// sooner: for work left due outside a request's own schedule (the flush
-/// a clax's call runs after its answer, `crate::clax`).
-pub(crate) async fn alarm_soon(storage: &worker::Storage) {
-    let soon = now_ms() + MIN_ALARM_MS;
+/// a clax's call runs after its answer, `crate::clax`). `cached` is the
+/// host's record of its alarm ([`Host::schedule`]'s), kept in step.
+pub(crate) async fn alarm_soon(storage: &worker::Storage, cached: &Cell<Option<Option<f64>>>) {
+    let now = now_ms();
     if let Ok(Some(at)) = storage.get_alarm().await
-        && (at as f64) <= soon
+        && (at as f64) <= now + MIN_ALARM_MS
     {
+        cached.set(Some(Some(at as f64)));
         return;
     }
     let delay = std::time::Duration::from_millis(MIN_ALARM_MS as u64);
-    if let Err(e) = storage.set_alarm(delay).await {
-        worker::console_warn!("the alarm for what is left due was not set: {e}");
+    match storage.set_alarm(delay).await {
+        Ok(()) => cached.set(Some(Some(now + MIN_ALARM_MS))),
+        Err(e) => {
+            // Unknown: the next schedule reads it.
+            cached.set(None);
+            worker::console_warn!("the alarm for what is left due was not set: {e}");
+        }
     }
 }
 
@@ -2318,7 +2325,7 @@ impl Host {
             content,
             inner: RefCell::new(inner),
             revived: Cell::new(false),
-            alarm: Cell::new(None),
+            alarm: Rc::new(Cell::new(None)),
             wrote: Cell::new(false),
             last_optimize: Cell::new(now_ms()),
             prune_more: Cell::new(false),

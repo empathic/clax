@@ -193,6 +193,9 @@ pub(crate) const VISITOR_KEYS_KEY: &str = "visitor_keys";
 /// The object's storage key of the token its own server serves with: made
 /// by the object at its first copy, never the owner's, never sent.
 pub(crate) const OWN_TOKEN_KEY: &str = "own_token";
+/// The object's storage key of the sequence of the last copy it took
+/// (`Host::copy_taken`).
+pub(crate) const COPY_TAKEN_KEY: &str = "copy_taken";
 /// The object's storage key of its artifact's ID.
 pub(crate) const ARTIFACT_KEY: &str = "artifact";
 /// The object's storage key that it was erased, the one thing an erase
@@ -252,10 +255,10 @@ pub(crate) type Pulling =
 /// each before it flushes what else is due, so the most it waits on other
 /// objects before answering is one send of the caller's own artifact: a
 /// pull, a room admission or a handed request's copy waits at most
+/// `clax_http::site_host::SEND_TIMEOUT` (10 s) for its app data's move,
 /// `clax_http::site_host::HOLD_TIMEOUT` (20 s) for another send of it,
 /// then `SEND_TIMEOUT` again for its own: 40 s, and this leaves 20 s for
 /// the call's own work.
-/// `clax_http::site_host::SEND_TIMEOUT` (10 s) for its app data's move,
 pub(crate) const INSTANCE_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `call` to the instance, failed when it has not ended within
@@ -689,17 +692,10 @@ impl Host {
         }
         // A copy numbered at or below the last one taken changes nothing,
         // its keys and the server included: answered at once.
-        if copy.seq != 0
-            && held.is_some()
-            && let Ok(inst) = self.instance()
-        {
-            let last = inst.app.store.call(|st| st.clax_copy_taken()).await;
-            match last {
-                Ok(last) if copy.seq <= last => return refused_as_older(last),
-                Ok(_) => {}
-                Err(e) => return Response::error(format!("the copy was not taken in: {e}"), 500),
-            }
+        if let Some(last) = self.older_than_taken(&copy) {
+            return refused_as_older(last);
         }
+        let seq = copy.seq;
         let keys = serde_json::to_string(&copy.keys).map_err(worker::Error::from)?;
         if crate::instance::kv_get(&self.state, OWN_TOKEN_KEY)?.is_none() {
             let own = crate::instance::random_hex(32)?;
@@ -717,6 +713,12 @@ impl Host {
             .map(|i| i.app.site_keys.as_ref() == Some(&copy.keys));
         if built_with != Some(true) {
             self.carry_over().await;
+            // Checked again with no wait before the keys are written: a
+            // newer copy may have been taken while the old server's state
+            // was kept.
+            if let Some(last) = self.older_than_taken(&copy) {
+                return refused_as_older(last);
+            }
             crate::instance::kv_put(&self.state, VISITOR_KEYS_KEY, &keys)?;
             self.rebuild().map_err(worker::Error::RustError)?;
         }
@@ -734,11 +736,48 @@ impl Host {
             // once the object holds its own.
             *self.absent.borrow_mut() = None;
         }
+        if matches!(taken, Ok(None)) && seq != 0 && seq > self.copy_taken() {
+            // Kept beside the store's own record, to be read with no server.
+            if let Err(e) = crate::instance::kv_put(&self.state, COPY_TAKEN_KEY, &seq.to_string()) {
+                worker::console_warn!("the last copy taken was not kept: {e}");
+            }
+        }
         match taken {
             Ok(None) => Ok(Response::empty()?.with_status(204)),
             Ok(Some(last)) => refused_as_older(last),
             Err(e) => Response::error(format!("the copy was not taken in: {e}"), 500),
         }
+    }
+
+    /// The sequence of the last copy the object took
+    /// (`clax_http::site_host::SiteCopy::seq`), read with no wait and no
+    /// server built: what its storage keeps ([`COPY_TAKEN_KEY`]), or its
+    /// server's store's own record when that is greater and the server is
+    /// built. 0 before any.
+    fn copy_taken(&self) -> u64 {
+        let kept = crate::instance::kv_get(&self.state, COPY_TAKEN_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let stored = self
+            .inner
+            .borrow()
+            .as_ref()
+            .ok()
+            .and_then(|i| i.app.store.clax_copy_taken().ok())
+            .unwrap_or(0);
+        kept.max(stored)
+    }
+
+    /// The last copy taken, when `copy` is numbered at or below it and the
+    /// object holds its artifact: `copy` changes nothing.
+    fn older_than_taken(&self, copy: &SiteCopy) -> Option<u64> {
+        if copy.seq == 0 || self.artifact.borrow().is_none() {
+            return None;
+        }
+        let last = self.copy_taken();
+        (copy.seq <= last).then_some(last)
     }
 
     /// What the server about to be built again holds in memory, kept first:
@@ -1306,11 +1345,12 @@ impl Host {
         // set, whatever the schedule below saw while it ran.
         let flushing = inst.clone();
         let storage = self.state.storage();
+        let cached = self.alarm.clone();
         self.state.wait_until(async move {
             if let Some(sync) = &flushing.sync {
                 sync.flush_for_clax(&flushing.app).await;
                 if sync.behind() {
-                    crate::instance::alarm_soon(&storage).await;
+                    crate::instance::alarm_soon(&storage, &cached).await;
                 }
             }
         });
