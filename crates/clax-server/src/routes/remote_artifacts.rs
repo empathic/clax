@@ -131,7 +131,7 @@ fn unreachable(r: &Remote, why: &str) -> ApiError {
 /// A request to remote `r` that failed as [`RemoteFail`] `f`, noted
 /// ([`public::note_failure`]: a refused token marks the remote signed
 /// out) and answered as the module comment says.
-pub(super) async fn failed(s: &AppState, r: &Remote, f: RemoteFail) -> ApiError {
+pub(crate) async fn failed(s: &AppState, r: &Remote, f: RemoteFail) -> ApiError {
     public::note_failure(s, r, &f).await;
     match f.status {
         None => unreachable(r, &f.message),

@@ -32,11 +32,13 @@
 
 use super::Store;
 use clax_core::content::ArtifactLock;
-use clax_core::publish::PublishKey;
+use clax_core::model::{Artifact, Version, Watch};
+use clax_core::publish::{PublishKey, ValidatedPublish};
 use clax_core::secret::Secret;
 use clax_core::{CoreError, Result, new_ulid};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// The longest remote name, in characters.
 pub const MAX_REMOTE_NAME_CHARS: usize = 60;
@@ -152,6 +154,9 @@ pub struct RemoteLink {
     /// A followed link no local session watches, since when; `None`
     /// while one does (and for a pushed link).
     pub unwatched_at: Option<String>,
+    /// A pulled link ([`Store::pull_remote`]): the artifact was brought down
+    /// from its public copy, whose shared data and assets stay there.
+    pub pulled: bool,
 }
 
 impl RemoteLink {
@@ -190,7 +195,7 @@ pub struct FollowWatcher {
 }
 
 const LINK_COLS: &str = "artifact_id, remote_id, remote_artifact_id, url, pushed_n, remote_n,
-    auto, created_at, pushed_at, download_only, sync_cursor, followed, unwatched_at";
+    auto, created_at, pushed_at, download_only, sync_cursor, followed, unwatched_at, pulled";
 
 fn row_link(r: &Row<'_>) -> rusqlite::Result<RemoteLink> {
     Ok(RemoteLink {
@@ -207,6 +212,7 @@ fn row_link(r: &Row<'_>) -> rusqlite::Result<RemoteLink> {
         sync_cursor: r.get(10)?,
         followed: r.get(11)?,
         unwatched_at: r.get(12)?,
+        pulled: r.get(13)?,
     })
 }
 
@@ -933,6 +939,98 @@ impl Store {
         })
     }
 
+    /// Pulls public version `remote_n` of artifact `remote_aid` of remote
+    /// `rid` (at `url`), whose files and declaration `p` carries, and has
+    /// session `sid` watch it (`replies_armed`, recorded under `ctx` as
+    /// [`Store::watch`] records it): the artifact's mirror ([`Store::follow_remote`],
+    /// made when there is none) becomes a local artifact whose version 1 is
+    /// `remote_n`, pulled and linked with agents pushing its new versions
+    /// without asking. Its threads and comments, and what was delivered of
+    /// them, stay; each thread is on version 1, a twin only when it is on
+    /// `remote_n` there. The artifact, its version and the watch.
+    ///
+    /// # Errors
+    /// `pushed_here` as [`Store::follow_remote`]; [`Store::watch`]'s;
+    /// a version's ([`Store::publish_version`]). Nothing but the mirror is
+    /// written then.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pull_remote(
+        &self,
+        ctx: &clax_core::audit::AuditCtx,
+        sid: &str,
+        (rid, remote_aid): (&str, &str),
+        url: &str,
+        remote_n: u32,
+        p: ValidatedPublish,
+        replies_armed: bool,
+    ) -> Result<(Artifact, Version, Watch)> {
+        let title = p.title.clone().unwrap_or_default();
+        let m = self.with_tx(|tx| self.follow_in(tx, rid, remote_aid, url, &title))?;
+        let id = clax_core::ArtifactId::parse(&m)?;
+        let (a, v, w) = self
+            .write_version_then_async(ctx, &id, 0, &p, &BTreeMap::new(), None, |tx, n| {
+                let now = self.now();
+                tx.execute(
+                    "UPDATE artifacts SET remote_mirror = 0 WHERE id = ?1",
+                    params![m],
+                )?;
+                tx.execute(
+                    "UPDATE remote_links SET followed = 0, unwatched_at = NULL, pulled = 1,
+                        auto = 1, pushed_n = ?3, remote_n = ?4, pushed_at = ?5
+                     WHERE artifact_id = ?1 AND remote_id = ?2",
+                    params![m, rid, n, remote_n, now],
+                )?;
+                record_twin_in(tx, rid, &m, remote_aid, n, remote_n)?;
+                tx.execute(
+                    "UPDATE threads SET version_n = ?2 WHERE artifact_id = ?1",
+                    params![m, n],
+                )?;
+                tx.execute(
+                    "UPDATE linked_threads SET twin = (remote_version IS ?3)
+                     WHERE artifact_id = ?1 AND remote_id = ?2",
+                    params![m, rid, remote_n],
+                )?;
+                super::watches::watch_in(self, tx, ctx, sid, &id, replies_armed)
+            })
+            .await?;
+        Ok((a, v, w))
+    }
+
+    /// Records public version `remote_n` of pulled link `aid`–`rid`, whose
+    /// files and declaration `p` carries (`p.if_version` the local version
+    /// the link's base is), as the next local version of `aid`, by no
+    /// session: the link's base moves to it. The artifact and its version.
+    ///
+    /// # Errors
+    /// `NotFound` for no pulled link of `aid` on `rid` at `remote_aid`, or
+    /// one whose base is not `p.if_version` (moved since it was read);
+    /// [`Store::publish_version`]'s.
+    pub async fn take_remote_version(
+        &self,
+        ctx: &clax_core::audit::AuditCtx,
+        aid: &clax_core::ArtifactId,
+        (rid, remote_aid): (&str, &str),
+        remote_n: u32,
+        p: ValidatedPublish,
+    ) -> Result<(Artifact, Version)> {
+        let base = p.if_version;
+        let (a, v, ()) = self
+            .publish_version_then_async(ctx, aid, p, None, |tx, n| {
+                let moved = tx.execute(
+                    "UPDATE remote_links SET pushed_n = ?4, remote_n = ?5, pushed_at = ?6
+                     WHERE artifact_id = ?1 AND remote_id = ?2 AND remote_artifact_id = ?3
+                       AND pulled = 1 AND pushed_n IS ?7",
+                    params![aid.as_str(), rid, remote_aid, n, remote_n, self.now(), base],
+                )?;
+                if moved == 0 {
+                    return Err(CoreError::NotFound);
+                }
+                record_twin_in(tx, rid, aid.as_str(), remote_aid, n, remote_n)
+            })
+            .await?;
+        Ok((a, v))
+    }
+
     /// Sets whether agents may push `aid` to `rid` without asking again.
     ///
     /// # Errors
@@ -1105,6 +1203,26 @@ pub(crate) fn is_mirror_in(c: &rusqlite::Connection, aid: &str) -> Result<bool> 
     )
     .optional()?
     .unwrap_or(false))
+}
+
+/// Records in `tx` that local version `local_n` of `aid` is public version
+/// `remote_n` of `raid` on remote `rid` ([`Store::record_remote_twin`]).
+pub(crate) fn record_twin_in(
+    tx: &rusqlite::Connection,
+    rid: &str,
+    aid: &str,
+    raid: &str,
+    local_n: u32,
+    remote_n: u32,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO remote_versions (remote_id, artifact_id, remote_artifact_id, local_n, remote_n)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (remote_id, remote_artifact_id, remote_n) DO UPDATE SET
+            artifact_id = excluded.artifact_id, local_n = excluded.local_n",
+        params![rid, aid, raid, local_n, remote_n],
+    )?;
+    Ok(())
 }
 
 /// Records, in `tx` (the transaction recording the version), that the
@@ -1588,6 +1706,156 @@ mod tests {
             })
             .unwrap();
         assert_eq!(named, 0);
+    }
+
+    /// A publish of version `n` there, as a pull records it here: `body` as
+    /// its page, on local version `base`.
+    fn pulled(body: &str, base: Option<u32>) -> ValidatedPublish {
+        let req: clax_core::publish::PublishRequest =
+            serde_json::from_value(serde_json::json!({"contract": "clax@1.0",
+                "title": "Theirs",
+                "if_version": base,
+                "files": {"index.html": {"content": body, "encoding": "utf8"}}
+            }))
+            .unwrap();
+        clax_core::publish::validate(req).unwrap()
+    }
+
+    /// A thread there on public version `n` of `b1`, mirrored into `m`.
+    fn thread_there(st: &Store, rid: &str, m: &str, rtid: &str, n: u32) -> String {
+        let link = st.remote_link(m, rid).unwrap().unwrap();
+        st.mirror_thread(
+            &clax_core::audit::AuditCtx::DAEMON,
+            &link,
+            ("pub", "https://clax.example"),
+            n,
+            false,
+            crate::linked::MirrorThread {
+                remote_thread_id: rtid.into(),
+                remote_version: n,
+                anchor: serde_json::from_value(serde_json::json!({"kind": "artifact"})).unwrap(),
+                first: crate::linked::MirrorComment {
+                    remote_comment_id: format!("c-{rtid}"),
+                    author: crate::linked::RemoteAuthor {
+                        kind: "viewer".into(),
+                        public_id: None,
+                        name: "Ada".into(),
+                    },
+                    body: "there".into(),
+                },
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    /// Pulling a followed artifact turns its mirror into a local artifact
+    /// whose version 1 is the public version: the same artifact, threads
+    /// and watch, each thread on version 1 and a twin only when it was on
+    /// that public version; linked as pulled, pushed without asking, no
+    /// longer followed.
+    #[test]
+    fn a_pull_turns_the_mirror_into_a_linked_page_keeping_its_threads() {
+        let (_d, st) =
+            crate::test_util::store_with_clock(Arc::new(ManualClock::at("2026-10-12T10:00:00Z")));
+        let ctx = &clax_core::audit::AuditCtx::DAEMON;
+        let rid = st
+            .add_pending_remote("https://clax.example", "pub", &sign_in("cxd_1"))
+            .unwrap()
+            .id;
+        let sid = crate::test_util::session(&st, "claude", "h1");
+        let url = "https://clax.example/a/b1";
+        let (m, _) = st
+            .follow_and_watch(ctx, &sid, (&rid, "b1"), url, "Theirs", true)
+            .unwrap();
+        let on_old = thread_there(&st, &rid, &m, "01J9Z3K4M5N6P7Q8R9S0T1V2W3", 3);
+        let on_pulled = thread_there(&st, &rid, &m, "01J9Z3K4M5N6P7Q8R9S0T1V2W4", 4);
+        let (a, v, w) = st
+            .block_on(st.pull_remote(
+                ctx,
+                &sid,
+                (&rid, "b1"),
+                url,
+                4,
+                pulled("<p>four</p>", None),
+                false,
+            ))
+            .unwrap();
+        assert_eq!((a.id.as_str(), v.n), (m.as_str(), 1));
+        assert!(!w.replies_armed, "the watch is as asked");
+        assert!(!st.is_remote_mirror(&m).unwrap());
+        assert_eq!(st.remote_mirror(&rid, "b1").unwrap(), None);
+        assert!(st.list_artifacts().unwrap().iter().any(|x| x.id == m));
+        let l = st.remote_link(&m, &rid).unwrap().unwrap();
+        assert_eq!(
+            (l.followed, l.pulled, l.auto, l.pushed_n, l.remote_n),
+            (false, true, true, 1, 4)
+        );
+        assert_eq!(st.local_twin(&rid, "b1", 4).unwrap(), Some(1));
+        for (tid, twin) in [(&on_old, false), (&on_pulled, true)] {
+            assert_eq!(st.get_thread(tid).unwrap().unwrap().version_n, 1);
+            assert_eq!(st.linked_thread(tid).unwrap().unwrap().twin, twin);
+        }
+        // Its public URL is this artifact's now: never followed again.
+        assert_eq!(
+            code_of(st.follow_remote(&rid, "b1", url, "Theirs")),
+            "pushed_here"
+        );
+    }
+
+    /// With no mirror, a pull makes the artifact; a later public version is
+    /// taken as the next local one and moves the link's base, but only
+    /// while the base is the version it is taken on.
+    #[test]
+    fn a_later_public_version_is_taken_on_the_links_base_alone() {
+        let (_d, st) =
+            crate::test_util::store_with_clock(Arc::new(ManualClock::at("2026-10-12T10:00:00Z")));
+        let ctx = &clax_core::audit::AuditCtx::DAEMON;
+        let rid = st
+            .add_pending_remote("https://clax.example", "pub", &sign_in("cxd_1"))
+            .unwrap()
+            .id;
+        let sid = crate::test_util::session(&st, "claude", "h1");
+        let (a, _, _) = st
+            .block_on(st.pull_remote(
+                ctx,
+                &sid,
+                (&rid, "b1"),
+                "https://clax.example/a/b1",
+                5,
+                pulled("<p>five</p>", None),
+                true,
+            ))
+            .unwrap();
+        let id = clax_core::ArtifactId::parse(&a.id).unwrap();
+        let (_, v) = st
+            .block_on(st.take_remote_version(
+                ctx,
+                &id,
+                (&rid, "b1"),
+                6,
+                pulled("<p>six</p>", Some(1)),
+            ))
+            .unwrap();
+        assert_eq!((v.n, v.session_id.as_deref()), (2, None));
+        let l = st.remote_link(&a.id, &rid).unwrap().unwrap();
+        assert_eq!((l.pushed_n, l.remote_n, l.auto), (2, 6, true));
+        assert_eq!(st.local_twin(&rid, "b1", 6).unwrap(), Some(2));
+        // A local version past the base: nothing is taken.
+        st.publish_version(ctx, &id, pulled("<p>mine</p>", Some(2)), Some(&sid))
+            .unwrap();
+        assert_eq!(
+            code_of(st.block_on(st.take_remote_version(
+                ctx,
+                &id,
+                (&rid, "b1"),
+                7,
+                pulled("<p>seven</p>", Some(3)),
+            ))),
+            "not_found"
+        );
+        assert_eq!(st.get_artifact(&id).unwrap().unwrap().current_version, 3);
+        assert_eq!(st.local_twin(&rid, "b1", 7).unwrap(), None);
     }
 
     /// Unfollowing keeps a link followed while a live session watches its

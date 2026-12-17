@@ -266,8 +266,9 @@ async fn connect_runs_the_device_flow_and_wakes_the_waiting_agent() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["request"]["status"], "open");
     let uc = user_code(&v);
-    // Once approved there, the approval page sends the person back to the
-    // card here.
+    // Once decided there, the approval page sends the person back to the
+    // request's own page here.
+    assert_eq!(v["return_to_kept"], true, "{v}");
     let (_, peek) = public
         .browser(
             reqwest::Method::GET,
@@ -277,7 +278,7 @@ async fn connect_runs_the_device_flow_and_wakes_the_waiting_agent() {
         .await;
     assert_eq!(
         peek["return_to"],
-        json!(format!("{}/inbox?remote_request={id}", ts.base)),
+        json!(format!("{}/inbox?connect={id}", ts.base)),
         "{peek}"
     );
     let every = Duration::from_secs(v["interval"].as_u64().unwrap());
@@ -285,6 +286,7 @@ async fn connect_runs_the_device_flow_and_wakes_the_waiting_agent() {
     // Pressed again while it waits: the same sign-in, and still one driver.
     let (s, again) = answer(&ts, &id, "connect").await;
     assert_eq!((s, user_code(&again)), (200, uc.clone()), "{again}");
+    assert_eq!(again["return_to_kept"], false, "{again}");
     assert_eq!(ts.state.remote_drivers.count(), 1);
     assert_eq!(clock.waiting(every), 1);
     // The agents never see the code or the approval page; the owner does.
@@ -615,6 +617,7 @@ async fn connect_again_drives_a_stranded_sign_in() {
     ts.state.remote_drivers.forget(&id);
     let (s, again) = answer(&ts, &id, "connect").await;
     assert_eq!((s, user_code(&again)), (200, uc.clone()), "{again}");
+    assert_eq!(again["return_to_kept"], false, "{again}");
     // A new driver polls it beside the stranded task.
     clock.wait_for(every, 2).await;
     assert!(ts.state.remote_drivers.drives(&id));
