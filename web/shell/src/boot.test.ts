@@ -20,7 +20,7 @@ const SITE = `http://${ID}.localhost${location.port ? `:${location.port}` : ""}`
 /** The served frame's address: the site's handshake for version 2's index. */
 const START = `${SITE}/_clax/session/start?next=%2F_clax%2Fv%2F2%2F`;
 const ALLOW = "clipboard-write; fullscreen; storage-access";
-const SERVED = `<iframe class="frame" title="artifact content" src="${START}" allow="${ALLOW}"></iframe>`;
+const SERVED = `<iframe class="frame" aria-label="artifact content" src="${START}" allow="${ALLOW}"></iframe>`;
 const HELLO = { type: "clax:hello", artifact: ID, version: 2, file: "index.html" };
 const CODE = `${SITE}/_clax/session?code=c1&next=%2F_clax%2Fv%2F2%2F`;
 
@@ -178,9 +178,9 @@ describe("the first load from the daemon's HTML", { timeout: MOUNT_TIMEOUT_MS },
   it("keeps a served frame whose attributes differ from the shell's out of the page", async () => {
     stubFetch();
     for (const odd of [
-      `<iframe class="frame" title="artifact content" src="${START}" allow="${ALLOW}" sandbox="allow-scripts allow-same-origin"></iframe>`,
-      `<iframe class="frame" title="artifact content" src="${START}" allow="clipboard-write; fullscreen"></iframe>`,
-      `<iframe class="frame" title="artifact content" src="${SITE}/_clax/v/2/" allow="${ALLOW}"></iframe>`,
+      `<iframe class="frame" aria-label="artifact content" src="${START}" allow="${ALLOW}" sandbox="allow-scripts allow-same-origin"></iframe>`,
+      `<iframe class="frame" aria-label="artifact content" src="${START}" allow="clipboard-write; fullscreen"></iframe>`,
+      `<iframe class="frame" aria-label="artifact content" src="${SITE}/_clax/v/2/" allow="${ALLOW}"></iframe>`,
     ]) {
       const root = served(odd);
       const el = root.querySelector("iframe")!;
