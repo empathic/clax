@@ -6583,7 +6583,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
-                "DROP INDEX sessions_live_agent_name;
+                 DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
                  ALTER TABLE remote_links DROP COLUMN pulled;
@@ -6649,7 +6649,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
-                "DROP INDEX sessions_live_agent_name;
+                 DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
                  ALTER TABLE remote_links DROP COLUMN pulled;
@@ -6799,7 +6799,12 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "DROP INDEX sessions_live_agent_name;
+                "DROP TABLE queue_consumers;
+                 ALTER TABLE threads DROP COLUMN consumer_id;
+                 ALTER TABLE threads DROP COLUMN consumer_sent_at;
+                 ALTER TABLE queue_claims DROP COLUMN released_at;
+                 ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
                  ALTER TABLE remote_links DROP COLUMN pulled;
@@ -6818,7 +6823,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::BOT_SESSIONS_MIGRATION);
+        assert_eq!(user_version(&c), super::QUEUE_CONSUMERS_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
