@@ -1,10 +1,10 @@
 //! The spec's first draft (`first_draft()`) broke an invariant in each
 //! scenario below; the shortest schedule the search finds is pinned. Each
-//! rule added since is needed: with the design as written and the change
-//! proposed for rule 11 (`proposed()`), and that one rule undone, the
-//! breach is found again. With all of them, `hold.rs` finds none. Rule 11
-//! as written (`Rules::default()`) leaves an admitted person refused
-//! (check 8), pinned last.
+//! rule added since is needed: with the design as written and the changes
+//! proposed (`proposed()`), and that one rule undone, the
+//! breach is found again. With all of them, `hold.rs` finds none. The
+//! design as written (`Rules::default()`) breaks checks 5, 12 and 14 in
+//! the ways pinned last, each closed by one proposed change.
 #![warn(clippy::disallowed_methods)]
 
 mod common;
@@ -217,35 +217,143 @@ fn an_erased_app_object_that_ignores_an_ended_session_serves_it() {
     );
 }
 
-/// Rule 11 starts a re-proof only for a pass proved more than the re-proof
-/// limit ago (a page load in a tab of its own) or before that limit (a
-/// framed page's shell page). A pass refused for any other reason is not
-/// re-proved: one with a smaller generation than the app object's, after
-/// any change that raises it, even one that takes nothing from its holder
-/// (opening the site to the world, turning the link off and on, another
-/// person's removal); one whose session was extended past the expiry it
-/// carries. Its holder, admitted with a live session or by a link that is
-/// on, loads a page and is refused until the re-proof limit passes
-/// (check 8). Each needs one or two steps and no fault.
+/// Rule 11's app object "asks once for a given pass and generation". An
+/// ask that is lost (or whose answer is, or whose shell crashes) is never
+/// made again, so a person still admitted, whose pass was proved within
+/// the re-proof limit, has every later request refused once faults stop
+/// (check 12): here Ann's tab of its own after Bo's removal.
 #[test]
-fn rule_11_leaves_an_admitted_person_refused() {
-    let f = shortest(app_erased(Rules::default(), DEPTH));
-    assert_eq!(f.violation.invariant, 8);
-    assert_eq!(f.schedule, vec![Action::Open { c: C }]);
-    assert!(f.violation.what.contains("(framed)"), "{f}");
-
-    let f = shortest(expiry(Rules::default(), DEPTH));
-    assert_eq!(f.violation.invariant, 8);
+fn rule_11_asks_once_and_a_lost_ask_is_never_made_again() {
+    let f = shortest(renewal(Rules::default(), DEPTH));
+    assert_eq!(f.violation.invariant, 12);
     assert_eq!(
         f.schedule,
-        vec![Action::Extend { s: 1 }, Action::Advance { minutes: 30 }]
+        vec![
+            Action::Unshare { c: C, p: BO },
+            Action::Deliver { i: 0 },
+            Action::Load { b: ANN_1, c: C },
+            Action::Drop { i: 2 },
+        ]
     );
-    assert!(f.violation.what.starts_with("browser 1,"), "{f}");
+    still_breaks(
+        renewal(
+            Rules {
+                propose_ask_again: false,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        12,
+    );
+}
 
-    let f = shortest(link(Rules::default(), DEPTH));
-    assert_eq!(f.violation.invariant, 8);
+/// Rule 10 closes every socket whose pass carries a smaller generation
+/// when the app object takes a larger one: a change to one person's access
+/// closes everyone's socket, which rule 11 renews no pass of.
+#[test]
+fn a_change_to_one_person_closes_everyone_s_socket() {
+    let mut w = renewal(proposed(), DEPTH).start;
+    ok(&mut w, Action::OpenSocket { b: ANN_1, c: C });
+    assert_eq!(w.apps[C as usize].sockets.len(), 1);
+    ok(&mut w, Action::Unshare { c: C, p: BO });
+    settle(&mut w);
+    assert!(w.apps[C as usize].sockets.is_empty());
+}
+
+/// Rule 13 raises the generation when a maker is taken down, carrying
+/// "not open to the world" to the app object, and raises none when the
+/// maker is reinstated: an open site stays closed at its app object
+/// (invariant 5).
+#[test]
+fn rule_13_leaves_an_open_site_closed_after_its_maker_is_reinstated() {
+    let f = shortest(maker(
+        Rules {
+            propose_reinstate_raises: false,
+            ..proposed()
+        },
+        DEPTH,
+    ));
+    assert_eq!(f.violation.invariant, 5);
     assert_eq!(
         f.schedule,
-        vec![Action::LinkOff { c: C }, Action::LinkOn { c: C }]
+        vec![
+            Action::LowerPerson { p: MAKER },
+            Action::RaisePerson { p: MAKER }
+        ]
     );
+}
+
+/// Rule 13's notice and rule 8's carry the same revision to the maker's
+/// clax. A shell that keeps one revision per person, as rule 8's "ignores
+/// a revision no larger than the one it holds" can be read, ignores
+/// whichever comes second: rule 8's first, the clax is never taken down
+/// (invariant 5).
+#[test]
+fn rule_13_read_with_one_revision_per_person_never_takes_the_clax_down() {
+    let f = shortest(maker(
+        Rules {
+            break_maker_shares_revision_slot: true,
+            ..proposed()
+        },
+        DEPTH,
+    ));
+    assert_eq!(f.violation.invariant, 5);
+    assert_eq!(f.schedule, vec![Action::LowerPerson { p: MAKER }]);
+}
+
+/// "The larger generation wins" does not order two changes that raise no
+/// generation: adding a share, then turning the link on, their answers
+/// delivered in the other order, leaves the replica without the link
+/// (check 14). With no fault.
+#[test]
+fn the_replica_takes_an_older_answer_of_the_same_generation() {
+    let f = shortest(replica(
+        Rules {
+            propose_replica_by_version: false,
+            ..proposed()
+        },
+        DEPTH,
+    ));
+    assert_eq!(f.violation.invariant, 14);
+    assert_eq!(
+        f.schedule,
+        vec![
+            Action::Share {
+                c: C,
+                p: BO,
+                level: Level::Edit
+            },
+            Action::LinkOn { c: C },
+            Action::Deliver { i: 2 },
+        ]
+    );
+}
+
+/// The replica is written only from the answer to a change; nothing sends
+/// it again. An answer lost to a crash between the shell object's commit
+/// and the replica's write leaves the replica behind until the next
+/// change, for ever if there is none (check 14).
+#[test]
+fn the_replica_misses_a_lost_answer() {
+    for rules in [
+        Rules::default(),
+        Rules {
+            propose_replica_resent: false,
+            ..proposed()
+        },
+    ] {
+        let f = shortest(replica(rules, DEPTH));
+        assert_eq!(f.violation.invariant, 14);
+        assert_eq!(
+            f.schedule,
+            vec![
+                Action::Share {
+                    c: C,
+                    p: BO,
+                    level: Level::Edit
+                },
+                Action::Drop { i: 1 }
+            ]
+        );
+    }
 }

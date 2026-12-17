@@ -198,28 +198,34 @@ product crate depends on it.
 
 **What it checks.** The spec's five invariants, and promises it makes
 outside them: check 6, that a sign-out affects only the session that
-signed out (no other session's pass refused, no other socket closed);
-check 7, that once an app object has taken a session's end it serves no
-pass of that session again; check 8 (rule 11), that once faults stop, a
-person admitted with a live session, or a link visitor while the link is
-on, who loads a page is served, after at most one re-proof; check 9
-(rule 12), that an open socket takes no older pass, no other session's
-and none of a session its app object knows ended; check 10, that no pass
-is served at or after its session's expiry. Each after every step and,
-for invariant 5 and check 8, from every state reached once the faults
-stop (`World::heal`). `Rules::default()` is the design as written,
-covering session expiry and its extension, link passes, framed pages and
-tabs of their own; its other fields break one rule on purpose, undo one
-the search showed is needed, or (`propose_refused_load_reproves`) apply
-the change proposed for rule 11, which the searches in `hold.rs` and
-`teeth.rs` run with. Rule 13 and the instance's replica are not modelled.
+signed out; check 7, that once an app object has taken a session's end it
+serves no pass of that session again; check 8 (rule 11), that once faults
+stop, a person admitted with a live session, or a link visitor while the
+link is on, who loads a page is served; check 9 (rule 12), that an open
+socket takes no older pass, no other session's and none of a session its
+app object knows ended; check 10, that no pass is served at or after its
+session's expiry; check 11 (rule 11), that a pass renewed in place is
+served only if its shell's record admitted its holder and its session was
+neither known ended, expired nor past re-proof; check 12 (rule 11), that
+once faults stop a person still admitted whose pass was proved within
+the re-proof limit has a request served with no re-proof; check 14 (the
+replica section), that once faults stop the instance's replica equals the
+shell object's record. Rule 13 is judged by invariants 1 and 5, with a
+maker's removal taking the clax down. Each after every step and, for
+invariant 5 and checks 8, 12 and 14, from every state reached once the
+faults stop (`World::heal`). `Rules::default()` is the design as
+written; its other fields break one rule on purpose, undo one the search
+showed is needed, or (`propose_*`) apply a change proposed for a breach
+the design as written has. `proposed()` in `tests/common` turns those on;
+the searches in `hold.rs` and `teeth.rs` run with it. The replica's
+messages are modelled only in the scenarios that study it (`World::replica`).
 
 | tests | what they show |
 |---|---|
-| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; two readings of rule 7 that break invariant 5; rule 11 as written leaving an admitted person refused |
+| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; readings of rules 7 and 13 that break invariant 5; and the breaches of the design as written, each with its shortest schedule: rule 11's single ask, rule 10's sockets, rule 13's reinstatement, and the replica's ordering and lost answers |
 | `tests/teeth.rs` | each check catches a rule broken on purpose |
-| `tests/hold.rs` | the design as written with rule 11 as proposed: no schedule within the bounds breaks a check, each scenario breadth first (expiry, links and sockets among them), and seeded random walks |
-| `tests/lost_notices.rs` | what a sign-out costs when every notice is lost, for a framed page and a tab of its own; that a sign-out costs every other session nothing; how long the app object keeps an ended session |
+| `tests/hold.rs` | the design as written with the proposed changes: no schedule within the bounds breaks a check, each scenario breadth first (expiry, links, sockets, renewals in place, a maker taken down and the replica among them), and seeded random walks |
+| `tests/lost_notices.rs` | what a sign-out costs when every notice is lost, for a framed page and a tab of its own; that a sign-out costs every other session nothing; how long the app object keeps an ended session; what a change to someone else's access costs a tab of its own, within and past the re-proof limit |
 
 **Run** (in a container; nothing is built in the checkout):
 

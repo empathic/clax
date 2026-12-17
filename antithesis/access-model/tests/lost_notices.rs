@@ -193,3 +193,45 @@ fn the_app_object_forgets_an_ended_session_once_the_hard_limit_has_passed() {
     assert!(w.apps[C as usize].ended.is_empty());
     assert!(!served(&mut w, ANN_0));
 }
+
+/// Rule 11 renews in place only within the re-proof limit. A tab of its
+/// own proved longer ago is served until the hard limit while its
+/// generation is current; once any change raises the generation (here
+/// Bo's removal), its requests are refused, its renewal in place refused
+/// by rule 5, until it loads a page, which is redirected and re-proves.
+#[test]
+fn a_change_interrupts_a_tab_of_its_own_past_the_re_proof_limit_until_it_loads_a_page() {
+    let mut w = shared_with_ann();
+    load(&mut w, ANN_1);
+    ok(
+        &mut w,
+        Action::Advance {
+            minutes: REPROOF + 1,
+        },
+    );
+    assert!(served(&mut w, ANN_1));
+    ok(&mut w, Action::Unshare { c: C, p: BO });
+    settle(&mut w);
+    assert!(!served(&mut w, ANN_1));
+    settle(&mut w);
+    assert!(!served(&mut w, ANN_1));
+    load(&mut w, ANN_1);
+    assert!(served(&mut w, ANN_1));
+}
+
+/// Within the re-proof limit the same change refuses nothing once the
+/// renewal's answer arrives: the request is served by the renewed pass.
+#[test]
+fn a_change_interrupts_no_one_within_the_re_proof_limit() {
+    let mut w = shared_with_ann();
+    load(&mut w, ANN_1);
+    ok(&mut w, Action::Advance { minutes: REPROOF });
+    ok(&mut w, Action::Unshare { c: C, p: BO });
+    settle(&mut w);
+    assert!(
+        !served(&mut w, ANN_1),
+        "the first request waits for its renewal"
+    );
+    settle(&mut w);
+    assert!(served(&mut w, ANN_1));
+}

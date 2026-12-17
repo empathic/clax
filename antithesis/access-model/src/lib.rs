@@ -84,6 +84,17 @@ pub struct Pass {
     pub seq: u32,
 }
 
+/// A clax's access as the instance's replica holds it: the record, the
+/// generation and the version of the answer it was written from.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub struct Row {
+    pub generation: u32,
+    pub version: u32,
+    pub shares: Vec<(u8, Level)>,
+    pub link: bool,
+    pub open: bool,
+}
+
 /// Where a message goes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum To {
@@ -195,6 +206,41 @@ pub enum Msg {
     LiveCheck {
         sid: u8,
     },
+    /// Rule 11: an app object asks its shell to renew a pass refused only
+    /// for a smaller generation, for browser `b`'s request.
+    AppRenew {
+        c: u8,
+        b: u8,
+        pass: Pass,
+        generation: u32,
+        write: bool,
+    },
+    AppRenewed {
+        c: u8,
+        b: u8,
+        old: Pass,
+        new: Option<Pass>,
+        write: bool,
+    },
+    /// Rule 13.
+    Maker {
+        c: u8,
+        pid: u8,
+        rev: u32,
+        down: bool,
+        nid: u32,
+    },
+    /// The replica section: a shell's answer to a change, from which the
+    /// instance writes its rows.
+    Answer {
+        c: u8,
+        row: Row,
+    },
+    /// Only under [`Rules::propose_replica_resent`].
+    AnswerAck {
+        c: u8,
+        version: u32,
+    },
     /// A link visitor asks for a link pass.
     LinkPassReq {
         b: u8,
@@ -208,7 +254,10 @@ impl Msg {
             Msg::TicketReq { .. } | Msg::Record { .. } | Msg::NoticeAck { .. } => To::Instance,
             Msg::Summary { .. } | Msg::LiveCheck { .. } => To::Instance,
             Msg::TicketResp { b, .. } | Msg::PassResp { b, .. } => To::Browser(b),
-            Msg::LinkPassReq { c, .. } => To::Shell(c),
+            Msg::LinkPassReq { c, .. } | Msg::AppRenew { c, .. } => To::Shell(c),
+            Msg::Maker { c, .. } | Msg::AnswerAck { c, .. } => To::Shell(c),
+            Msg::Answer { .. } => To::Instance,
+            Msg::AppRenewed { c, .. } => To::App(c),
             Msg::PassReq { c, .. } | Msg::Recorded { c, .. } | Msg::GenAck { c, .. } => {
                 To::Shell(c)
             }
@@ -281,12 +330,42 @@ pub struct Rules {
     /// Breaks rule 12: the app object lets any pass it would serve carry an
     /// open socket, of any session, older or not, and checks nothing else.
     pub break_socket_takes_any_pass: bool,
+    /// Breaks rule 11: the app object does not renew in place; a pass
+    /// refused for a smaller generation is refused.
+    pub break_no_renewal_in_place: bool,
+    /// Breaks rule 11: a page load in a tab of its own past the re-proof
+    /// limit is refused, not redirected.
+    pub break_load_never_redirects: bool,
+    /// Breaks rule 11: the app object serves a renewed pass by the answer
+    /// alone, without checking it against its own generation.
+    pub break_app_serves_answer_unchecked: bool,
+    /// Breaks rule 5 in a renewal in place: the shell renews at the old
+    /// pass's level whatever its record says.
+    pub break_renew_in_place_ignores_record: bool,
+    /// Breaks rule 5 in a renewal in place: the shell renews a session it
+    /// knows ended, or whose expiry or re-proof limit has passed.
+    pub break_renew_in_place_ignores_session: bool,
 
-    /// Proposed for rule 11, not in the spec: a page load whose pass the
-    /// app object would refuse starts a re-proof as an old one does (a
-    /// redirect by way of the instance for a tab of its own or a link
-    /// visitor; a new pass for a framed page).
-    pub propose_refused_load_reproves: bool,
+    /// A reading of rule 13 the text allows: a shell keeps one revision per
+    /// person, for rule 8's notices and rule 13's alike.
+    pub break_maker_shares_revision_slot: bool,
+    /// Breaks rule 13: taking a maker down raises no generation.
+    pub break_takedown_without_raise: bool,
+
+    /// Proposed for rule 13, not in the spec: reinstating a maker raises
+    /// the generation when the site is open to the world, so that the open
+    /// fact travels again.
+    pub propose_reinstate_raises: bool,
+    /// Proposed for the replica, not in the spec: the answer with the
+    /// larger record version wins, not the larger generation.
+    pub propose_replica_by_version: bool,
+    /// Proposed for the replica, not in the spec: a shell sends its record
+    /// again from its alarm until the instance has kept it.
+    pub propose_replica_resent: bool,
+    /// Proposed for rule 11, not in the spec: the app object asks again
+    /// for a pass and generation once its earlier ask has gone unanswered
+    /// past its alarm, rather than only once.
+    pub propose_ask_again: bool,
 }
 
 impl Rules {
@@ -314,7 +393,16 @@ impl Rules {
 /// 9. rule 12's: an open socket takes a pass only of its own session (or
 ///    a link pass for a link pass), never an older one, never one of a
 ///    session the app object knows ended;
-/// 10. rule 2's: no pass is served at or after its session's expiry.
+/// 10. rule 2's: no pass is served at or after its session's expiry;
+/// 11. rule 11's safety: a pass renewed in place is served only if its
+///     shell's record admitted its holder at its level when it renewed
+///     it, and the session was not known ended, expired or past re-proof;
+/// 12. rule 11's aim, once faults stop: a person still admitted, or a link
+///     visitor while the link is on, whose pass was proved within the
+///     re-proof limit has a request that is not a page load served, with
+///     no re-proof;
+/// 14. the replica section's: once faults stop, the instance's replica of
+///     a clax's access equals its shell object's record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
     pub invariant: u8,
@@ -354,6 +442,10 @@ pub struct Instance {
     pub next_nid: u32,
     /// The gallery: for each clax, the newest summary taken.
     pub gallery: Vec<(u32, Vec<u8>)>,
+    /// Who made each clax ([`LINK`] for no one the model removes).
+    pub makers: Vec<u8>,
+    /// The replica section: the instance's rows of each clax's access.
+    pub replica: Vec<Row>,
 }
 
 /// A clax's shell object.
@@ -364,6 +456,12 @@ pub struct Shell {
     pub open: bool,
     /// The clax's link is on.
     pub link: bool,
+    /// Rule 13: its maker was removed, as the newest notice told it.
+    pub down: bool,
+    pub maker_rev: u32,
+    /// The replica section: the largest version the instance said it kept
+    /// (under [`Rules::propose_replica_resent`]).
+    pub answered: u32,
     pub generation: u32,
     /// The largest generation its app object has said it keeps.
     pub confirmed: u32,
@@ -387,6 +485,19 @@ pub struct Shell {
     pub pending_answers: BTreeSet<(u32, u32, bool)>,
 }
 
+impl Shell {
+    /// Its record as an answer carries it.
+    pub fn row(&self) -> Row {
+        Row {
+            generation: self.generation,
+            version: self.seq,
+            shares: self.shares.iter().map(|(p, l)| (*p, *l)).collect(),
+            link: self.link,
+            open: self.open,
+        }
+    }
+}
+
 /// A clax's app object.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct App {
@@ -400,6 +511,9 @@ pub struct App {
     pub sockets: BTreeSet<(u8, Pass)>,
     /// The nonce of its question for the generation, if it asked one.
     pub awaiting: Option<u32>,
+    /// Rule 11: the passes, with its generation then, it asked its shell
+    /// to renew.
+    pub asked: BTreeSet<(Pass, u32)>,
 }
 
 /// A browser: a session cookie (or none) and what it was handed.
@@ -434,6 +548,9 @@ pub struct Log {
     /// (clax, generation) raised for a sign-out alone, and its session
     /// (check 6).
     pub sign_out_gens: BTreeMap<(u8, u32), u8>,
+    /// Passes a shell renewed in place that its record did not admit, or
+    /// for a session it knew ended, expired or past re-proof (check 11).
+    pub bad_renewals: BTreeSet<Pass>,
 }
 
 /// One step of a schedule.
@@ -555,6 +672,8 @@ pub enum Loaded {
     /// in the background for a framed page, a new link pass for a link
     /// visitor.
     Redirect,
+    /// Waits for a renewal in place (rule 11).
+    Pending,
     Refused,
 }
 
@@ -580,6 +699,9 @@ pub struct World {
     pub log: Log,
     /// Model only: the next fresh nonce.
     pub next_nonce: u32,
+    /// Model only: whether shells send the answers the replica is written
+    /// from, and check 14 runs. Off, a search spends no states on them.
+    pub replica: bool,
 }
 
 impl World {
@@ -615,12 +737,17 @@ impl World {
                 owed: BTreeMap::new(),
                 next_nid: 0,
                 gallery: vec![(0, Vec::new()); n],
+                makers: vec![LINK; n],
+                replica: vec![Row::default(); n],
             },
             shells: (0..n)
                 .map(|_| Shell {
                     shares: BTreeMap::new(),
                     open: false,
                     link: false,
+                    down: false,
+                    maker_rev: 0,
+                    answered: 0,
                     generation: 0,
                     confirmed: 0,
                     ended: BTreeMap::new(),
@@ -643,6 +770,7 @@ impl World {
                     ended: BTreeMap::new(),
                     sockets: BTreeSet::new(),
                     awaiting: None,
+                    asked: BTreeSet::new(),
                 })
                 .collect(),
             browsers: browsers
@@ -663,8 +791,10 @@ impl World {
                 max_rev: BTreeMap::new(),
                 app_learned: BTreeSet::new(),
                 sign_out_gens: BTreeMap::new(),
+                bad_renewals: BTreeSet::new(),
             },
             next_nonce: 0,
+            replica: false,
         }
     }
 
@@ -684,6 +814,9 @@ impl World {
     /// What the shell's record admits `pid` to, by what the shell knows.
     fn admits(&self, c: u8, pid: u8) -> Option<Level> {
         let sh = &self.shells[c as usize];
+        if sh.down {
+            return None;
+        }
         let share = *sh.shares.get(&pid)?;
         let rights = sh
             .persons
@@ -700,9 +833,18 @@ impl World {
         if s.ended_at.is_some() || self.now >= s.expires {
             return None;
         }
+        if !self.maker_up(c) {
+            return None;
+        }
         let rights = self.instance.persons[s.pid as usize].rights?;
         let share = *self.shells[c as usize].shares.get(&s.pid)?;
         Some(share.min(rights))
+    }
+
+    /// Rule 13's truth: whether clax `c`'s maker is on the instance.
+    pub fn maker_up(&self, c: u8) -> bool {
+        let m = self.instance.makers[c as usize];
+        m == LINK || self.instance.persons[m as usize].rights.is_some()
     }
 
     /// Applies one action; `Err` is the first invariant it breaks.
@@ -729,9 +871,10 @@ impl World {
                     let m = Msg::Gen {
                         c,
                         generation: sh.generation,
-                        open: true,
+                        open: !sh.down,
                     };
                     out.push(m);
+                    self.answer(c, out);
                 }
                 Ok(())
             }
@@ -748,6 +891,7 @@ impl World {
                         open: false,
                     };
                     out.push(m);
+                    self.answer(c, out);
                 }
                 Ok(())
             }
@@ -790,6 +934,7 @@ impl World {
                 if !sh.link {
                     sh.link = true;
                     sh.seq += 1;
+                    self.answer(c, out);
                 }
                 Ok(())
             }
@@ -805,12 +950,13 @@ impl World {
                         out.push(Msg::Gen {
                             c,
                             generation: sh.generation,
-                            open: sh.open,
+                            open: sh.open && !sh.down,
                         });
                     } else {
                         let slot = &mut self.log.confirmed_access_seq[c as usize];
                         *slot = (*slot).max(sh.seq);
                     }
+                    self.answer(c, out);
                 }
                 Ok(())
             }
@@ -822,62 +968,24 @@ impl World {
             }
             Action::Load { b, c } => {
                 let pass = self.pick(b, c, Pick::Latest);
-                let _ = self.load(c, pass, out)?;
+                let _ = self.load(c, b, pass, out)?;
                 Ok(())
             }
             Action::SocketRenew { b, from, pick } => self.socket_renew(b, from, pick),
             Action::LowerPerson { p } => {
-                let person = &mut self.instance.persons[p as usize];
-                let lower = match person.rights {
+                let lower = match self.instance.persons[p as usize].rights {
                     Some(Level::Edit) => Some(Level::View),
                     _ => None,
                 };
-                if person.rights.is_none() {
-                    return Ok(());
-                }
-                person.rights = lower;
-                person.rev += 1;
-                let rev = person.rev;
-                let mut targets: BTreeSet<u8> = self
-                    .instance
-                    .gallery
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, g)| g.1.contains(&p))
-                    .map(|(c, _)| c as u8)
-                    .collect();
-                if !self.rules.break_person_rights_by_gallery_only {
-                    for (sid, c) in &self.instance.recorded {
-                        if self.instance.sessions[*sid as usize].pid == p {
-                            targets.insert(*c);
-                        }
-                    }
-                }
-                for c in targets {
-                    let nid = self.instance.next_nid;
-                    self.instance.next_nid += 1;
-                    let m = Msg::Person {
-                        c,
-                        pid: p,
-                        rev,
-                        rights: lower,
-                        nid,
-                    };
-                    self.instance.owed.insert(nid, m.clone());
-                    out.push(m);
-                }
+                self.change_person(p, lower, out);
                 Ok(())
             }
             Action::RaisePerson { p } => {
-                let person = &mut self.instance.persons[p as usize];
-                let higher = match person.rights {
+                let higher = match self.instance.persons[p as usize].rights {
                     None => Some(Level::View),
                     _ => Some(Level::Edit),
                 };
-                if person.rights != higher {
-                    person.rights = higher;
-                    person.rev += 1;
-                }
+                self.change_person(p, higher, out);
                 Ok(())
             }
             Action::GetTicket { b } => {
@@ -968,6 +1076,7 @@ impl World {
                 app.ended.clear();
                 app.sockets.clear();
                 app.awaiting = None;
+                app.asked.clear();
                 if !self.rules.break_app_reads_lost_generation_as_zero {
                     self.pull(c, out);
                 }
@@ -991,7 +1100,7 @@ impl World {
                     ms.push(Msg::Gen {
                         c,
                         generation: sh.generation,
-                        open: sh.open,
+                        open: sh.open && !sh.down,
                     });
                 }
                 for &sid in &sh.ended_untold {
@@ -1000,6 +1109,9 @@ impl World {
                         sid,
                         at: sh.ended[&sid],
                     });
+                }
+                if self.replica && self.rules.propose_replica_resent && sh.answered < sh.seq {
+                    ms.push(Msg::Answer { c, row: sh.row() });
                 }
                 if sh.summary_acked < sh.summary_ver {
                     ms.push(Msg::Summary {
@@ -1010,6 +1122,15 @@ impl World {
                 }
                 ms.retain(|m| !self.in_flight(m));
                 out.extend(ms);
+                Ok(())
+            }
+            Action::AppAlarm { c } if self.rules.propose_ask_again => {
+                self.apps[c as usize].asked.clear();
+                if !self.rules.break_app_reads_lost_generation_as_zero
+                    && self.apps[c as usize].generation.is_none()
+                {
+                    self.pull(c, out);
+                }
                 Ok(())
             }
             Action::AppAlarm { c } => {
@@ -1092,8 +1213,166 @@ impl World {
             To::App(c) => {
                 self.apps[c as usize].sockets.clear();
                 self.apps[c as usize].awaiting = None;
+                self.apps[c as usize].asked.clear();
             }
         }
+    }
+
+    /// Rule 8 and rule 13 at the instance: a person's rights changed, in
+    /// one transaction with the notices it owes.
+    fn change_person(&mut self, p: u8, rights: Rights, out: &mut Vec<Msg>) {
+        let rules = self.rules;
+        let person = &mut self.instance.persons[p as usize];
+        let before = person.rights;
+        if before == rights {
+            return;
+        }
+        person.rights = rights;
+        person.rev += 1;
+        let rev = person.rev;
+        let made: BTreeSet<u8> = self
+            .instance
+            .makers
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| **m == p)
+            .map(|(c, _)| c as u8)
+            .collect();
+        // Rule 8: the claxen the gallery shows them (their own among them)
+        // and those where rule 6 recorded a session of theirs. The first
+        // draft owed it for a lowering only, where the gallery said.
+        if rights < before || !rules.break_person_rights_by_gallery_only {
+            let mut targets: BTreeSet<u8> = self
+                .instance
+                .gallery
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.1.contains(&p))
+                .map(|(c, _)| c as u8)
+                .collect();
+            if !rules.break_person_rights_by_gallery_only {
+                targets.extend(made.iter().copied());
+                for (sid, c) in &self.instance.recorded {
+                    if self.instance.sessions[*sid as usize].pid == p {
+                        targets.insert(*c);
+                    }
+                }
+            }
+            for c in targets {
+                let nid = self.instance.next_nid;
+                self.instance.next_nid += 1;
+                let m = Msg::Person {
+                    c,
+                    pid: p,
+                    rev,
+                    rights,
+                    nid,
+                };
+                self.instance.owed.insert(nid, m.clone());
+                out.push(m);
+            }
+        }
+        // Rule 13: removing a person takes down every clax they made;
+        // reinstating them brings those back.
+        if before.is_some() != rights.is_some() {
+            for c in made {
+                let nid = self.instance.next_nid;
+                self.instance.next_nid += 1;
+                let m = Msg::Maker {
+                    c,
+                    pid: p,
+                    rev,
+                    down: rights.is_none(),
+                    nid,
+                };
+                self.instance.owed.insert(nid, m.clone());
+                out.push(m);
+            }
+        }
+    }
+
+    /// Rule 13 at a shell: a notice that its maker was removed or
+    /// reinstated, ignored if its revision is no larger than the one held.
+    fn take_maker(
+        &mut self,
+        c: u8,
+        pid: u8,
+        rev: u32,
+        down: bool,
+        out: &mut Vec<Msg>,
+    ) -> Result<(), Violation> {
+        let rules = self.rules;
+        let sh = &mut self.shells[c as usize];
+        let held = if rules.break_maker_shares_revision_slot {
+            sh.persons.get(&pid).map(|x| x.0).unwrap_or(0)
+        } else {
+            sh.maker_rev
+        };
+        if rev <= held {
+            return Ok(());
+        }
+        sh.maker_rev = rev;
+        if rules.break_maker_shares_revision_slot {
+            let rights = sh
+                .persons
+                .get(&pid)
+                .map(|x| x.1)
+                .unwrap_or(Some(Level::Edit));
+            sh.persons.insert(pid, (rev, rights));
+            let slot = self.log.max_rev.entry((c, pid)).or_insert(0);
+            *slot = (*slot).max(rev);
+        }
+        let sh = &mut self.shells[c as usize];
+        if down && !sh.down {
+            sh.down = true;
+            sh.seq += 1;
+            self.log.notice_news[c as usize] += 1;
+            if rules.break_takedown_without_raise {
+                let seq = sh.seq;
+                let a = &mut self.log.confirmed_access_seq[c as usize];
+                *a = (*a).max(seq);
+                let z = &mut self.log.confirmed_close_seq[c as usize];
+                *z = (*z).max(seq);
+            } else {
+                sh.generation += 1;
+                sh.pending_answers.insert((sh.generation, sh.seq, false));
+                sh.pending_answers.insert((sh.generation, sh.seq, true));
+                self.log.notice_raises[c as usize] += 1;
+                out.push(Msg::Gen {
+                    c,
+                    generation: sh.generation,
+                    open: false,
+                });
+            }
+        } else if !down && sh.down {
+            sh.down = false;
+            sh.seq += 1;
+            if sh.open {
+                sh.last_open_seq = sh.seq;
+            }
+            self.log.notice_news[c as usize] += 1;
+            if rules.propose_reinstate_raises && sh.open {
+                sh.generation += 1;
+                out.push(Msg::Gen {
+                    c,
+                    generation: sh.generation,
+                    open: true,
+                });
+            }
+        }
+        self.answer(c, out);
+        Ok(())
+    }
+
+    /// The replica section at a shell: its answer to a change carries its
+    /// record, its generation and its version (`seq`, raised by every
+    /// change).
+    fn answer(&mut self, c: u8, out: &mut Vec<Msg>) {
+        if !self.replica {
+            return;
+        }
+        let sh = &self.shells[c as usize];
+        out.push(Msg::Answer { c, row: sh.row() });
     }
 
     /// An owner's change to a share: `None` removes it.
@@ -1136,13 +1415,14 @@ impl World {
             gen_msg = Some(Msg::Gen {
                 c,
                 generation: sh.generation,
-                open: sh.open,
+                open: sh.open && !sh.down,
             });
         }
         out.push(summary);
         if let Some(m) = gen_msg {
             out.push(m);
         }
+        self.answer(c, out);
         Ok(())
     }
 
@@ -1150,7 +1430,7 @@ impl World {
     fn serve(
         &mut self,
         c: u8,
-        _b: u8,
+        b: u8,
         pass: Option<Pass>,
         write: bool,
         out: &mut Vec<Msg>,
@@ -1166,23 +1446,73 @@ impl World {
         };
         if served {
             self.check_served(c, pass.as_ref())?;
+            return Ok(true);
         }
-        Ok(served)
+        if let Some(p) = pass {
+            self.ask_renewal(c, b, p, write, out);
+        }
+        Ok(false)
     }
 
-    /// Rule 11 at clax `c`'s app object: a page load with `pass`.
-    fn load(&mut self, c: u8, pass: Option<Pass>, out: &mut Vec<Msg>) -> Result<Loaded, Violation> {
+    /// Rule 11: a pass refused only for a smaller generation is renewed in
+    /// place; the app object asks once for a given pass and generation.
+    /// Whether it asked.
+    fn ask_renewal(&mut self, c: u8, b: u8, p: Pass, write: bool, out: &mut Vec<Msg>) -> bool {
+        if self.rules.break_no_renewal_in_place || !self.stale_only(c, &p, write) {
+            return false;
+        }
+        let app = &mut self.apps[c as usize];
+        let Some(generation) = app.generation else {
+            return false;
+        };
+        if app.asked.insert((p, generation)) {
+            out.push(Msg::AppRenew {
+                c,
+                b,
+                pass: p,
+                generation,
+                write,
+            });
+        }
+        true
+    }
+
+    /// Whether `p` is refused at clax `c` for a smaller generation alone.
+    fn stale_only(&self, c: u8, p: &Pass, write: bool) -> bool {
+        let app = &self.apps[c as usize];
+        app.generation.is_some_and(|g| p.generation < g)
+            && self.decide_by(c, Some(p), write, true) == Some(true)
+    }
+
+    /// Rule 11 at clax `c`'s app object: a page load by browser `b` with
+    /// `pass`. A ticket is needed past the re-proof limit or once the
+    /// pass's session expiry has passed: a redirect.
+    fn load(
+        &mut self,
+        c: u8,
+        b: u8,
+        pass: Option<Pass>,
+        out: &mut Vec<Msg>,
+    ) -> Result<Loaded, Violation> {
         let Some(p) = pass else {
             return Ok(Loaded::Redirect);
         };
-        if self.apps[c as usize].generation.is_some() && self.now - p.proved > REPROOF {
+        if self.apps[c as usize].generation.is_some()
+            && !self.rules.break_load_never_redirects
+            && (self.now - p.proved > REPROOF || (!p.link && self.now >= p.expires))
+        {
             return Ok(Loaded::Redirect);
         }
-        if self.serve(c, 0, Some(p), false, out)? {
+        if self.serve(c, b, Some(p), false, out)? {
             return Ok(Loaded::Served);
         }
-        if self.rules.propose_refused_load_reproves && self.apps[c as usize].generation.is_some() {
-            return Ok(Loaded::Redirect);
+        if out.iter().any(|m| matches!(m, Msg::AppRenew { pass, .. } if *pass == p))
+            || self
+                .net
+                .iter()
+                .any(|m| matches!(m, Msg::AppRenew { pass, .. } | Msg::AppRenewed { old: pass, .. } if *pass == p))
+        {
+            return Ok(Loaded::Pending);
         }
         Ok(Loaded::Refused)
     }
@@ -1246,6 +1576,18 @@ impl World {
     /// Rule 2 at clax `c`'s app object: whether it serves a request with
     /// `pass`; `None` if it has no generation and serves nothing.
     fn decide(&self, c: u8, pass: Option<&Pass>, write: bool) -> Option<bool> {
+        self.decide_by(c, pass, write, false)
+    }
+
+    /// [`World::decide`], or with `any_generation` as if the pass's
+    /// generation were current.
+    fn decide_by(
+        &self,
+        c: u8,
+        pass: Option<&Pass>,
+        write: bool,
+        any_generation: bool,
+    ) -> Option<bool> {
         let app = &self.apps[c as usize];
         let current = if !self.rules.break_app_reads_lost_generation_as_zero {
             app.generation
@@ -1255,7 +1597,7 @@ impl World {
         Some(match pass {
             Some(p) => {
                 p.cid == c
-                    && p.generation >= current
+                    && (any_generation || p.generation >= current)
                     && (self.rules.break_app_ignores_hard_limit || self.now - p.proved <= HARD)
                     && (p.link || !app.ended.contains_key(&p.sid))
                     && (p.link || self.rules.break_app_ignores_expiry || self.now < p.expires)
@@ -1582,7 +1924,7 @@ impl World {
                 out.push(Msg::GenReply {
                     c,
                     generation: sh.generation,
-                    open: sh.open,
+                    open: sh.open && !sh.down,
                     nonce,
                     ended,
                 });
@@ -1620,7 +1962,7 @@ impl World {
                         out.push(Msg::Gen {
                             c,
                             generation: sh.generation,
-                            open: sh.open,
+                            open: sh.open && !sh.down,
                         });
                     }
                 } else if news {
@@ -1673,6 +2015,81 @@ impl World {
                 sh.summary_acked = sh.summary_acked.max(ver);
                 Ok(())
             }
+            Msg::AppRenew {
+                c,
+                b,
+                pass: o,
+                write,
+                ..
+            } => {
+                let new = self.renew_in_place(c, o)?;
+                out.push(Msg::AppRenewed {
+                    c,
+                    b,
+                    old: o,
+                    new,
+                    write,
+                });
+                Ok(())
+            }
+            Msg::AppRenewed {
+                c, b, new, write, ..
+            } => {
+                let Some(n) = new else { return Ok(()) };
+                if self.apps[c as usize].generation.is_none() {
+                    return Ok(());
+                }
+                let serves = self.rules.break_app_serves_answer_unchecked
+                    || self.decide(c, Some(&n), write) == Some(true);
+                if serves {
+                    if self.log.bad_renewals.contains(&n) {
+                        return Err(v(
+                            11,
+                            format!(
+                                "clax {c}'s app object served {n:?}, renewed in place though its shell's record did not admit it, or its session was known ended, expired or past re-proof"
+                            ),
+                        ));
+                    }
+                    self.check_served(c, Some(&n))?;
+                    out.push(Msg::PassResp { b, pass: n });
+                } else {
+                    self.ask_renewal(c, b, n, write, out);
+                }
+                Ok(())
+            }
+            Msg::Maker {
+                c,
+                pid,
+                rev,
+                down,
+                nid,
+            } => {
+                self.take_maker(c, pid, rev, down, out)?;
+                out.push(Msg::NoticeAck { nid });
+                self.check_notices(c)
+            }
+            Msg::Answer { c, row } => {
+                let rules = self.rules;
+                let held = &mut self.instance.replica[c as usize];
+                let take = if rules.propose_replica_by_version {
+                    row.version > held.version
+                } else {
+                    row.generation >= held.generation
+                };
+                let version = row.version;
+                if take {
+                    *held = row;
+                }
+                if rules.propose_replica_resent {
+                    out.push(Msg::AnswerAck { c, version });
+                }
+                Ok(())
+            }
+            Msg::AnswerAck { c, version } => {
+                let sh = &mut self.shells[c as usize];
+                sh.answered = sh.answered.max(version);
+                Ok(())
+            }
             Msg::LinkPassReq { b, c } => {
                 self.issue_link(c, b, out);
                 Ok(())
@@ -1711,7 +2128,7 @@ impl World {
                 out.push(Msg::Gen {
                     c,
                     generation: sh.generation,
-                    open: sh.open,
+                    open: sh.open && !sh.down,
                 });
             }
         }
@@ -1847,10 +2264,64 @@ impl World {
         Ok(())
     }
 
+    /// Rule 11 at a shell: renews `o` in place by rule 5, with no ticket;
+    /// a link pass by the link being on.
+    fn renew_in_place(&mut self, c: u8, o: Pass) -> Result<Option<Pass>, Violation> {
+        let now = self.now;
+        let rules = self.rules;
+        if o.cid != c {
+            return Ok(None);
+        }
+        if o.link {
+            let mut out = Vec::new();
+            self.issue_link(c, 0, &mut out);
+            return Ok(out.into_iter().find_map(|m| match m {
+                Msg::PassResp { pass, .. } => Some(pass),
+                _ => None,
+            }));
+        }
+        let sh = &self.shells[c as usize];
+        let session_ok = !self.ended_here(c, o.sid, o.pid)
+            && now < o.expires
+            && now - o.proved <= REPROOF
+            && sh.recorded.contains(&o.sid);
+        let admitted = self.admits(c, o.pid);
+        let level = if rules.break_renew_in_place_ignores_record {
+            Some(o.level)
+        } else {
+            admitted
+        };
+        let Some(level) = level else { return Ok(None) };
+        if !session_ok && !rules.break_renew_in_place_ignores_session {
+            return Ok(None);
+        }
+        if self.session_ended(o.sid).is_some() && now - o.proved > REPROOF {
+            return Err(v(
+                2,
+                format!(
+                    "renewed in place a pass of ended session {} at {now} with proved {}, past the re-proof limit",
+                    o.sid, o.proved
+                ),
+            ));
+        }
+        let sh = &self.shells[c as usize];
+        let n = Pass {
+            level,
+            generation: sh.generation,
+            issued: now,
+            seq: sh.seq,
+            ..o
+        };
+        if !session_ok || admitted.is_none_or(|a| a < level) {
+            self.log.bad_renewals.insert(n);
+        }
+        Ok(Some(n))
+    }
+
     /// The link pass's rule at a shell: issued on the link alone.
     fn issue_link(&mut self, c: u8, b: u8, out: &mut Vec<Msg>) {
         let sh = &self.shells[c as usize];
-        if !sh.link {
+        if !sh.link || sh.down {
             return;
         }
         let pass = Pass {
@@ -1915,7 +2386,7 @@ impl World {
         let br = &self.browsers[b as usize];
         let admitted = match br.sid {
             Some(sid) => self.truly_admitted(c, sid).is_some(),
-            None => self.shells[c as usize].link,
+            None => self.shells[c as usize].link && self.maker_up(c),
         };
         if !admitted {
             return Ok(());
@@ -1926,14 +2397,29 @@ impl World {
                 self.reprove(b, c)?;
             }
         }
-        for attempt in 0..2 {
+        let mut reproved = false;
+        let mut waited = false;
+        loop {
             let latest = self.pick(b, c, Pick::Latest);
             let mut out = Vec::new();
-            let r = self.load(c, latest, &mut out)?;
+            let r = self.load(c, b, latest, &mut out)?;
             self.flush(out);
             match r {
                 Loaded::Served => return Ok(()),
-                Loaded::Redirect if attempt == 0 => self.reprove(b, c)?,
+                Loaded::Pending if !waited => {
+                    waited = true;
+                    self.settle()?;
+                }
+                // A tab of its own is redirected; a framed page's shell page
+                // re-proves when a request is refused.
+                Loaded::Redirect if !reproved => {
+                    reproved = true;
+                    self.reprove(b, c)?;
+                }
+                Loaded::Refused if !reproved && self.browsers[b as usize].framed => {
+                    reproved = true;
+                    self.reprove(b, c)?;
+                }
                 _ => {
                     return Err(v(
                         8,
@@ -1944,17 +2430,47 @@ impl World {
                             } else {
                                 ""
                             },
-                            if r == Loaded::Refused {
-                                "refused"
-                            } else {
-                                "redirected again"
+                            match r {
+                                Loaded::Refused => "refused",
+                                Loaded::Pending => "waiting",
+                                _ => "redirected again",
                             }
                         ),
                     ));
                 }
             }
         }
-        Ok(())
+    }
+
+    /// Check 12, once faults stop: a browser the record admits whose
+    /// newest pass is proved within the re-proof limit, and before its
+    /// session's expiry, has a request that is not a page load served, by
+    /// its pass or by its renewal in place, with no re-proof.
+    fn request_after_faults(&mut self, b: u8, c: u8) -> Result<(), Violation> {
+        let br = &self.browsers[b as usize];
+        let admitted = match br.sid {
+            Some(sid) => self.truly_admitted(c, sid).is_some(),
+            None => self.shells[c as usize].link && self.maker_up(c),
+        };
+        let Some(p) = self.pick(b, c, Pick::Latest) else {
+            return Ok(());
+        };
+        if !admitted || self.now - p.proved > REPROOF || (!p.link && self.now >= p.expires) {
+            return Ok(());
+        }
+        if self.request(b, c, Pick::Latest, false)? {
+            return Ok(());
+        }
+        self.settle()?;
+        if self.request(b, c, Pick::Latest, false)? {
+            return Ok(());
+        }
+        Err(v(
+            12,
+            format!(
+                "browser {b}, admitted to clax {c} with {p:?} proved within the re-proof limit, has a request refused"
+            ),
+        ))
     }
 
     /// Invariant 5: stops the faults, then every browser reloads (a ticket,
@@ -1976,10 +2492,27 @@ impl World {
                 ));
             }
         }
+        for c in (0..self.shells.len() as u8).filter(|_| self.replica) {
+            let mut record = self.shells[c as usize].row();
+            let mut replica = self.instance.replica[c as usize].clone();
+            (record.generation, record.version) = (0, 0);
+            (replica.generation, replica.version) = (0, 0);
+            if record != replica {
+                return Err(v(
+                    14,
+                    format!(
+                        "clax {c}'s replica holds {replica:?} once faults stop, its record {record:?}"
+                    ),
+                ));
+            }
+        }
         for b in 0..self.browsers.len() as u8 {
             for c in 0..self.shells.len() as u8 {
+                self.request_after_faults(b, c)?;
                 self.page_load_after_faults(b, c)?;
-                if self.browsers[b as usize].sid.is_none() && !self.shells[c as usize].link {
+                if self.browsers[b as usize].sid.is_none()
+                    && !(self.shells[c as usize].link && self.maker_up(c))
+                {
                     let held: Vec<Pass> = self.browsers[b as usize]
                         .passes
                         .iter()
@@ -2004,7 +2537,7 @@ impl World {
                     let mut out = Vec::new();
                     let served = self.serve(c, b, None, false, &mut out)?;
                     self.flush(out);
-                    let open = self.shells[c as usize].open;
+                    let open = self.shells[c as usize].open && self.maker_up(c);
                     if served != open {
                         return Err(v(
                             5,

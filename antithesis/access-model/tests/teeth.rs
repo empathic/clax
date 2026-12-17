@@ -1,5 +1,5 @@
 //! Each check catches a broken rule: from the design as written, with the
-//! change proposed for rule 11 (`proposed()`), breaking
+//! changes proposed (`proposed()`), breaking
 //! one rule on purpose makes the search find a breach of the invariant, or
 //! of checks 6 and 7, that the rule protects.
 #![warn(clippy::disallowed_methods)]
@@ -190,8 +190,102 @@ fn invariant_5_catches_opening_the_site_without_raising_the_generation() {
 }
 
 #[test]
-fn check_8_catches_rule_11_as_written() {
-    caught(app_erased(Rules::default(), DEPTH), 8);
+fn check_8_catches_a_tab_of_its_own_never_redirected() {
+    caught(
+        sign_out(
+            Rules {
+                break_load_never_redirects: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        8,
+    );
+}
+
+#[test]
+fn check_11_catches_a_renewal_in_place_that_ignores_the_record() {
+    caught(
+        renewal(
+            Rules {
+                break_renew_in_place_ignores_record: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        11,
+    );
+}
+
+#[test]
+fn check_11_catches_a_renewal_in_place_of_a_session_known_ended() {
+    let mut s = renewal(
+        Rules {
+            break_renew_in_place_ignores_session: true,
+            ..proposed()
+        },
+        DEPTH,
+    );
+    s.alphabet.push(Action::SignOut { s: 1 });
+    s.alphabet.push(Action::InstanceAlarm);
+    caught(s, 11);
+}
+
+#[test]
+fn check_12_catches_an_app_object_that_does_not_renew_in_place() {
+    caught(
+        renewal(
+            Rules {
+                break_no_renewal_in_place: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        12,
+    );
+}
+
+/// A second change lands between the ask and the answer.
+#[test]
+fn invariant_1_catches_a_renewed_pass_served_by_the_answer_alone() {
+    caught(
+        renewal(
+            Rules {
+                break_app_serves_answer_unchecked: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        1,
+    );
+}
+
+#[test]
+fn invariant_1_catches_a_takedown_that_raises_no_generation() {
+    caught(
+        maker(
+            Rules {
+                break_takedown_without_raise: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        1,
+    );
+}
+
+#[test]
+fn check_14_catches_a_replica_ordered_by_generation() {
+    caught(
+        replica(
+            Rules {
+                propose_replica_by_version: false,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        14,
+    );
 }
 
 #[test]

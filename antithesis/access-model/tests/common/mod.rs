@@ -15,6 +15,8 @@ pub const ANN_0: u8 = 0;
 pub const ANN_1: u8 = 1;
 pub const BO_2: u8 = 2;
 pub const NOBODY: u8 = 3;
+/// Person 2 made clax 0 and has no session.
+pub const MAKER: u8 = 2;
 
 /// The spec's first draft: a sign-out raised the generation on every take
 /// of its notice, and none of the rules the search later showed are needed.
@@ -30,12 +32,14 @@ pub fn first_draft() -> Rules {
     }
 }
 
-/// The design as written with the change proposed for rule 11 (see
-/// `tests/holes.rs`): without it, every scenario breaks check 8 in one
-/// step, which hides everything else.
+/// The design as written with the changes proposed for the breaches
+/// `tests/holes.rs` pins.
 pub fn proposed() -> Rules {
     Rules {
-        propose_refused_load_reproves: true,
+        propose_ask_again: true,
+        propose_reinstate_raises: true,
+        propose_replica_by_version: true,
+        propose_replica_resent: true,
         ..Rules::default()
     }
 }
@@ -46,11 +50,12 @@ pub fn world(rules: Rules) -> World {
     let mut w = World::new(
         rules,
         1,
-        2,
+        3,
         &[ANN, ANN, BO],
         &[Some(0), Some(1), Some(2), None],
     );
     w.browsers[ANN_0 as usize].framed = true;
+    w.instance.makers[C as usize] = MAKER;
     w
 }
 
@@ -619,16 +624,157 @@ pub fn socket_passes(rules: Rules, depth: usize) -> Scenario {
     }
 }
 
+/// Rule 11: Ann (a framed page and a tab of its own) and Bo (a tab of
+/// its own), each loaded, while their shares change and the site opens
+/// and closes; their requests renew their passes in place.
+pub fn renewal(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    for p in [ANN, BO] {
+        ok(
+            &mut w,
+            Action::Share {
+                c: C,
+                p,
+                level: Level::Edit,
+            },
+        );
+    }
+    settle(&mut w);
+    load(&mut w, ANN_0);
+    load(&mut w, ANN_1);
+    load(&mut w, BO_2);
+    let mut alphabet = vec![
+        Action::Unshare { c: C, p: BO },
+        Action::Unshare { c: C, p: ANN },
+        Action::Share {
+            c: C,
+            p: BO,
+            level: Level::Edit,
+        },
+        Action::Open { c: C },
+        Action::Close { c: C },
+        Action::Load { b: ANN_1, c: C },
+        Action::ShellAlarm { c: C },
+        Action::AppAlarm { c: C },
+    ];
+    for b in [ANN_1, BO_2] {
+        alphabet.push(Action::Request {
+            b,
+            c: C,
+            pick: Pick::Latest,
+            write: false,
+        });
+    }
+    Scenario {
+        name: "passes renewed in place as shares change",
+        start: w,
+        alphabet,
+        budget: Budget {
+            drops: 1,
+            dups: 1,
+            crashes: 1,
+            wipes: 1,
+        },
+        depth,
+    }
+}
+
+/// Rule 13: clax 0's maker removed and reinstated (revisions in any
+/// order), racing a share to Bo, with the site open to the world.
+pub fn maker(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    w.instance.persons[MAKER as usize].rights = Some(Level::View);
+    ok(
+        &mut w,
+        Action::Share {
+            c: C,
+            p: ANN,
+            level: Level::Edit,
+        },
+    );
+    ok(&mut w, Action::Open { c: C });
+    settle(&mut w);
+    load(&mut w, ANN_1);
+    Scenario {
+        name: "a maker taken down and reinstated",
+        start: w,
+        alphabet: vec![
+            Action::LowerPerson { p: MAKER },
+            Action::RaisePerson { p: MAKER },
+            Action::Share {
+                c: C,
+                p: BO,
+                level: Level::Edit,
+            },
+            Action::Unshare { c: C, p: ANN },
+            Action::Request {
+                b: ANN_1,
+                c: C,
+                pick: Pick::Latest,
+                write: false,
+            },
+            Action::Request {
+                b: NOBODY,
+                c: C,
+                pick: Pick::None,
+                write: false,
+            },
+            Action::InstanceAlarm,
+            Action::ShellAlarm { c: C },
+        ],
+        budget: faults(),
+        depth,
+    }
+}
+
+/// The replica section: changes that raise a generation and changes that
+/// do not, their answers lost, repeated and reordered.
+pub fn replica(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    w.replica = true;
+    ok(
+        &mut w,
+        Action::Share {
+            c: C,
+            p: ANN,
+            level: Level::Edit,
+        },
+    );
+    settle(&mut w);
+    Scenario {
+        name: "the instance's replica",
+        start: w,
+        alphabet: vec![
+            Action::Share {
+                c: C,
+                p: BO,
+                level: Level::Edit,
+            },
+            Action::Unshare { c: C, p: BO },
+            Action::Unshare { c: C, p: ANN },
+            Action::LinkOn { c: C },
+            Action::LinkOff { c: C },
+            Action::Open { c: C },
+            Action::ShellAlarm { c: C },
+        ],
+        budget: faults(),
+        depth,
+    }
+}
+
 /// Everything at once, for random walks: two people, three sessions, an
 /// anonymous browser, every action.
 pub fn everything(rules: Rules) -> (World, Vec<Action>) {
     let mut w = world(rules);
     w.instance.sessions[1].expires = 90;
+    w.replica = true;
     let mut a = vec![
         Action::Extend { s: 1 },
         Action::LinkOn { c: C },
         Action::LinkOff { c: C },
         Action::AskLinkPass { b: NOBODY, c: C },
+        Action::LowerPerson { p: MAKER },
+        Action::RaisePerson { p: MAKER },
         Action::Open { c: C },
         Action::Close { c: C },
         Action::SignOut { s: 0 },

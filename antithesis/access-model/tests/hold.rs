@@ -75,6 +75,21 @@ fn passes_presented_on_an_open_socket() {
 }
 
 #[test]
+fn passes_renewed_in_place_as_shares_change() {
+    holds(renewal(proposed(), depth()));
+}
+
+#[test]
+fn a_maker_taken_down_and_reinstated() {
+    holds(maker(proposed(), depth()));
+}
+
+#[test]
+fn the_instance_s_replica() {
+    holds(replica(proposed(), depth()));
+}
+
+#[test]
 fn random_walks() {
     let walks: u64 = std::env::var("WALKS")
         .ok()
