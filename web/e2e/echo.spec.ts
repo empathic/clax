@@ -94,7 +94,11 @@ test("the more menu opens raw and copies the link, and Escape closes it with foc
   await openArtifact(page, d.base, artifact.id, 1);
   const more = page.getByRole("button", { name: "More", exact: true });
   await more.click();
+  // It leads with Hide threads (the threads show at this width), then Open raw.
+  await expect(page.getByRole("menuitem").first()).toBeFocused();
+  await expect(page.getByRole("menuitem").first()).toHaveText("Hide threads 0");
   const raw = page.getByRole("menuitem", { name: "Open raw" });
+  await page.keyboard.press("ArrowDown");
   await expect(raw).toBeFocused();
   expect(await raw.getAttribute("href")).toBe((await contentFrame(page, artifact.id, 1)).url());
   await page.keyboard.press("Escape");
@@ -106,7 +110,7 @@ test("the more menu opens raw and copies the link, and Escape closes it with foc
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(`/a/${artifact.id}`);
   // C and ? typed in the open menu do nothing in the shell; Tab leaves it and closes it.
   await more.click();
-  await expect(raw).toBeFocused();
+  await expect(page.getByRole("menuitem").first()).toBeFocused();
   await page.keyboard.press("c");
   await page.keyboard.press("Shift+?");
   await expect(page.getByRole("button", { name: "Comment", exact: true })).toHaveAttribute("aria-pressed", "false");
