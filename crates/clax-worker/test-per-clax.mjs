@@ -37,6 +37,8 @@
 //    `GET /_worker/requests`), the document write as one call telling it
 //    the change, the view as one batch from the clax's alarm, and nothing
 //    else;
+//    each object keeps the number of the last copy it took in its own
+//    storage, as its store recorded it (checked under 9);
 // 8. before every artifact has its copy (the pass held), an artifact whose
 //    object holds none is served from it once it asked the instance, in
 //    one call however many requests came at once; the sites of IDs no
@@ -343,6 +345,9 @@ async function run() {
         const kept = (await onSite(aid, `/_worker/clax-storage?needle=${encodeURIComponent(TOKEN)}`, null)).json;
         check(kept && kept.built === true && kept.tables.length > 0, `per clax: ${aid}'s object holds its copy`, kept);
         check(kept.holds === false, `per clax: ${aid}'s object keeps nothing that holds the owner's token`, kept);
+        // The last copy it took is kept in its storage too, to be read
+        // with no server: the number its store recorded.
+        check(kept.copy_stored > 0 && kept.copy_taken === kept.copy_stored, `per clax: ${aid}'s object keeps the number of the last copy it took in its storage`, kept);
       }
     }
 
