@@ -10,6 +10,7 @@ import { mkdirSync } from "node:fs";
 import { type Frame, type Page } from "@playwright/test";
 import { test, expect, commentModeIn, publish } from "./fixtures";
 import { hostedDaemon, memberOf, openAt, ownerOf, rightsOn } from "./hosted-helpers";
+import { showThreads } from "./threads-helpers";
 
 const SHOTS = process.env.CLAX_LIVE_SHOTS ?? "";
 
@@ -82,12 +83,7 @@ async function pointAt(page: Page, frame: Frame, selector: string) {
   return { x: f.x + r.x + Math.min(40, r.w / 2), y: f.y + r.y + r.h / 2 };
 }
 
-async function threads(page: Page) {
-  const phone = page.locator(".phone-tabs button", { hasText: "Threads" });
-  const toggle = (await phone.isVisible()) ? phone : page.locator("button.threads");
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-  await expect(page.locator("aside.sidebar")).toBeVisible();
-}
+const threads = showThreads;
 
 test("one person's pointer, selection, pick, typing and drafts show in the other's window", async ({ browser }) => {
   const { d, origin } = await hostedDaemon();

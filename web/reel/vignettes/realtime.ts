@@ -25,6 +25,7 @@ import { quietIn } from "../camera.ts";
 import type { Director, Stage, Vignette } from "../director.ts";
 import { CURVES, ease, typingDelays } from "../pace.ts";
 import { LIVE_PALETTE, memberIn, welcomedColor } from "../people.ts";
+import { showThreads } from "../threads.ts";
 
 /** The checklist's items, in order. Northwind and its people are invented. */
 const ITEMS = [
@@ -168,8 +169,7 @@ export default {
     if (tags.join() !== "Mia,Sam") throw new Error(`Alex's view tags ${JSON.stringify(tags)}, not Mia and Sam`);
 
     // Alex opens the threads, where drafts show.
-    const threads = alex.locator("button.threads");
-    if ((await threads.getAttribute("aria-pressed")) !== "true") await d.click(threads);
+    await showThreads(alex, d);
     await d.hold(300);
 
     // Mia starts a comment on her own item: her draft shows in Alex's

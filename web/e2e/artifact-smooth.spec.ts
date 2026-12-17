@@ -29,7 +29,7 @@
 // approval requests, answered here for the thread the agent works on) is
 // released only after the frame's page shows, and ClaxBot's meter never
 // answers: the artifact's page waits for none of it, the essential
-// controls (Comment, Threads, the version switch, More, the theme switch,
+// controls (Comment, the version switch, More, the theme switch,
 // and the local owner's Publish) must show and be usable together (with
 // the bootstrap block, with the page; without it, at most
 // `BAR_WAIT_MS` after the view is ready: web/shell/src/view/deciders.svelte.ts), the thread cards, the views' tabs and
@@ -235,7 +235,6 @@ const LATE_MARKS: Landmark[] = [
   // title's text settles (the Layout Instability API, above, holds it).
   { name: "roster", skeleton: null, content: ".topbar .who", keys: ["y", "h"] },
   { name: "Comment", skeleton: null, content: ".topbar .comment" },
-  { name: "Threads", skeleton: null, content: ".topbar .threads" },
   { name: "version", skeleton: null, content: ".topbar .version-menu" },
   { name: "Fork", skeleton: null, content: ".topbar .fork" },
   { name: "Publish", skeleton: null, content: ".topbar .pub" },
@@ -327,7 +326,7 @@ async function stagedVisit(page: Page, base: string, path: string, missing: (p: 
     const places = await landmarks(page, [...TOP_MARKS, ...LATE_MARKS]);
     // The top bar's controls and the title's tags are laid out hidden until the bar shows them: not shown yet.
     if (await quietEval<boolean>(page, `!!document.querySelector(".topbar .tools.deciding")`)) {
-      for (const k of ["tags", "roster", "Comment", "Threads", "version", "Fork", "Publish", "ClaxBot", "more", "theme"]) places[k] = null;
+      for (const k of ["tags", "roster", "Comment", "version", "Fork", "Publish", "ClaxBot", "more", "theme"]) places[k] = null;
     }
     // So is the thread list while it waits for its questions and approval cards.
     if (await quietEval<boolean>(page, `!!document.querySelector(".page.cards-wait")`)) {
@@ -338,7 +337,7 @@ async function stagedVisit(page: Page, base: string, path: string, missing: (p: 
       const shown = sel => { const e = document.querySelector(sel); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === "visible"; };
       const phone = innerWidth <= 700;
       const essentials = { Comment: shown(".topbar .comment") && !document.querySelector(".topbar .comment").disabled, more: shown(".topbar .more > button") };
-      if (!phone) { essentials.Threads = shown(".topbar .threads"); essentials.version = shown(".topbar .vbtn"); }
+      if (!phone) essentials.version = shown(".topbar .vbtn");
       if (innerWidth > 900) essentials.theme = shown(".topbar .theme-switch");
       if (phone) essentials.tabs = shown(".phone-tabs [data-shell-control=threads]");
       // Wider than 900 px (the bar hides them narrower, and the more menu lists them).
@@ -430,8 +429,11 @@ function frameHolds(stages: Stage[]): string[] {
 }
 
 /** The texts written once: the title, the by-line, the version button, the
- * tags, the Threads count and the drawer's Open count. */
-const TEXTS = [".topbar .ttl h1", ".topbar .ttl .by", ".topbar .vbtn", ".topbar .ttl .tchips", ".topbar .threads .cnt", ".viewer .drawer .section-open .gh .c"];
+ * tags, the threads' count (the phone's Threads tab's, drawn at every
+ * width), the drawer's Open count and the closed drawer's strip's pending
+ * count. */
+const STRIP_COUNT = ".viewer button.rail .rail-n";
+const TEXTS = [".topbar .ttl h1", ".topbar .ttl .by", ".topbar .vbtn", ".topbar .ttl .tchips", '.phone-tabs [data-shell-control="threads"] .cnt', ".viewer .drawer .section-open .gh .c", STRIP_COUNT];
 
 const hasBlock = (page: Page) => quietEval<boolean>(page, `!!document.getElementById("clax-boot")`);
 
@@ -474,7 +476,16 @@ for (const form of FORMS) {
           const released = `released in order:\n  ${order.join("\n  ")}`;
           await keep(`${form.name} ${how}`, { shifts, texts, frame, stages, order });
           expect.soft(shiftTotal(shifts), `${formatShifts(shifts)}\n${released}`).toBe(0);
-          for (const sel of TEXTS) expect.soft(shownTexts(texts[sel]), formatTexts(sel, texts[sel])).toHaveLength(sel === ".viewer .drawer .section-open .gh .c" && !form.panel ? 0 : 1);
+          // The strip shows where the drawer starts closed wider than a phone.
+          const strip = !form.panel && !form.phone;
+          for (const sel of TEXTS) expect.soft(shownTexts(texts[sel]), formatTexts(sel, texts[sel])).toHaveLength(sel === ".viewer .drawer .section-open .gh .c" ? (form.panel ? 1 : 0) : sel === STRIP_COUNT ? (strip ? 1 : 0) : 1);
+          // The agent's open question: wider than a phone, with the threads
+          // closed, a dot on the strip and on the more menu's button, each
+          // drawn over what is there (the shifts above hold that it moves nothing).
+          if (!form.phone) {
+            await expect.soft(page.locator(".viewer .rail-q.on"), "the strip's question dot").toHaveCount(strip ? 1 : 0);
+            await expect.soft(page.locator(".topbar .more.asks"), "the more button's question dot").toHaveCount(form.panel ? 0 : 1);
+          }
           expect.soft(holds(stages), released).toEqual([]);
           expect.soft(frame.inserted, "content frames inserted").toBe(1);
           expect.soft(frameHolds(stages), "the content frame").toEqual([]);

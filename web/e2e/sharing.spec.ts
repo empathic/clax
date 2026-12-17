@@ -21,6 +21,7 @@ import { createServer } from "node:net";
 import { isAbsolute } from "node:path";
 import { type Browser, type Page } from "@playwright/test";
 import { NO_KEY_CONFIG, expect, publish, setName, startDaemon, test } from "./fixtures";
+import { showThreads } from "./threads-helpers";
 
 const SECRET = "e2e setup secret";
 
@@ -248,10 +249,7 @@ test("comments switch refuses a guest comment", async ({ browser }) => {
     const theirs = guest.locator("button.comment");
     await expect(theirs).toBeDisabled();
     await expect(theirs).toHaveAttribute("title", "Comments are off for this page");
-    const threads = guest.locator("button.threads");
-    await expect(threads).toHaveAttribute("aria-pressed", /^(true|false)$/);
-    if ((await threads.getAttribute("aria-pressed")) === "false") await threads.click();
-    await expect(guest.locator("aside.sidebar")).toBeVisible();
+    await showThreads(guest);
     await expect(guest.locator("aside.sidebar .empty-open")).toHaveText("Comments are off for this page.");
     await expect(guest.locator(".new-comment-open")).toHaveCount(0);
     // Polled: the guest's name may still be on its way (401 guest_name_required until it lands).
@@ -272,8 +270,7 @@ test("comments switch refuses a guest comment", async ({ browser }) => {
     // holds the change, which the guest's reload must read.
     await expect(owner.getByRole("dialog").getByTestId("comments-note")).toHaveText("Off: nobody can comment, whatever their access.");
     await guest.reload();
-    await expect(guest.locator("button.threads")).toHaveAttribute("aria-pressed", /^(true|false)$/);
-    if ((await guest.locator("button.threads").getAttribute("aria-pressed")) === "false") await guest.locator("button.threads").click();
+    await showThreads(guest);
     await expect(guest.locator("aside.sidebar .section-open [data-thread]").first()).toBeVisible();
     await expect(guest.locator("aside.sidebar .section-open .no-reply")).toHaveText("Comments are off for this page.");
     await shots(guest, "guest-comments-off-thread");

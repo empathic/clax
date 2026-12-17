@@ -31,6 +31,7 @@ import { cursorTo } from "../cursor.ts";
 import type { Director, Stage, Vignette } from "../director.ts";
 import { CURVES, ease } from "../pace.ts";
 import { LIVE_PALETTE, memberIn, welcomedColor } from "../people.ts";
+import { showThreads } from "../threads.ts";
 
 /** The launch's tasks: a board in version 1, a timeline in version 2. Days count from November 3. */
 const TASKS = [
@@ -176,8 +177,7 @@ export default {
     for (const [page, frame] of [[alex, af], [mia, mf]] as const) {
       await frame.locator(".card[data-task]").first().waitFor({ state: "visible" });
       await page.waitForFunction(() => ((window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0) > 0);
-      const threads = page.locator("button.threads");
-      if ((await threads.getAttribute("aria-pressed")) !== "true") await threads.click();
+      await showThreads(page);
     }
     await alex.locator(`.who .tok.p.here[title="Mia"]`).waitFor({ state: "visible" });
     await mf.locator("html[data-reel-here]").waitFor({ state: "attached" });

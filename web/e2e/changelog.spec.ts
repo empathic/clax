@@ -1,6 +1,7 @@
 import { type Page } from "@playwright/test";
 import { test, expect, type Daemon, lookedMarks, contentFrame, openArtifact, publishAs, publishNext, reach, registerSession, requestFence, seenOf } from "./fixtures";
 import { advance, settle } from "./time";
+import { showThreads } from "./threads-helpers";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -34,7 +35,7 @@ async function commentAs(page: Page, aid: string, name: string, body: string): P
     await expect(page.locator(".stage .banner:not(.notice)")).toHaveCount(0);
     await expect(page.locator(".vbtn .new")).toHaveCount(1);
     await expect(page.locator(".who .sum b.l1")).toHaveText("v2 addressed 1");
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     const group = page.locator(".section-addressed");
     await expect(group.locator("h2")).toContainText("Addressed in v2");
     await expect(group.locator(".hist")).toContainText("v2 claude addressed it");
@@ -99,7 +100,7 @@ async function commentAs(page: Page, aid: string, name: string, body: string): P
     expect(await seenOf(page, artifact.id)).toBe(1);
     await page.setViewportSize(size);
     const frame = await openArtifact(page, d.base, artifact.id, 2);
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     const card = page.locator(`.section-addressed .thread-card[data-thread="${tid}"]`);
     await reach(page, card.locator(".card-head"));
     await card.locator(".card-head").click();

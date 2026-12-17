@@ -161,7 +161,7 @@ export default {
     await f1.locator("#rows tr").first().waitFor({ state: "visible" });
     await alex.waitForFunction(() => ((window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0) > 0);
     // The agent's Send button is ready: the shell knows its live agent.
-    await alex.locator("button.threads").waitFor({ state: "visible" });
+    await alex.locator(".topbar .more > button.icon").waitFor({ state: "visible" });
     return { alex, f1, base: d.base, token: d.token, aid: artifact.id, sid: agent.id, v2: fixture("dashboard.html") };
   },
 
