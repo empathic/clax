@@ -1,8 +1,10 @@
 //! The spec's first draft (`first_draft()`) broke an invariant in each
 //! scenario below; the shortest schedule the search finds is pinned. Each
-//! rule added since is needed: with the design as written
-//! (`Rules::default()`) and that one rule undone, the breach is found
-//! again. With all of them, `hold.rs` finds none.
+//! rule added since is needed: with the design as written and the change
+//! proposed for rule 11 (`proposed()`), and that one rule undone, the
+//! breach is found again. With all of them, `hold.rs` finds none. Rule 11
+//! as written (`Rules::default()`) leaves an admitted person refused
+//! (check 8), pinned last.
 #![warn(clippy::disallowed_methods)]
 
 mod common;
@@ -39,7 +41,7 @@ fn a_duplicated_sign_out_notice_raises_the_generation_twice() {
             Rules {
                 break_sign_out_raises_generation: true,
                 break_sign_out_raises_each_time: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         )),
@@ -59,7 +61,7 @@ fn a_sign_out_that_raises_the_generation_cuts_off_the_other_session() {
         first_draft(),
         Rules {
             break_sign_out_raises_generation: true,
-            ..Rules::default()
+            ..proposed()
         },
     ] {
         let f = shortest(sign_out(rules, DEPTH));
@@ -88,7 +90,7 @@ fn an_erased_app_object_serves_a_pass_a_confirmed_change_revoked() {
         app_erased(
             Rules {
                 break_app_reads_lost_generation_as_zero: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -136,7 +138,7 @@ fn a_person_s_rights_never_reach_a_shell_object() {
         person_lowered(
             Rules {
                 break_person_rights_by_gallery_only: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -157,7 +159,7 @@ fn a_first_pass_is_handed_out_after_the_re_proof_limit() {
         first_pass_race(
             Rules {
                 break_first_pass_after_ticket_expires: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -176,7 +178,7 @@ fn an_ended_session_told_once_and_lost_is_served() {
     let f = shortest(sign_out(
         Rules {
             break_app_told_once: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH,
     ));
@@ -198,7 +200,7 @@ fn an_erased_app_object_that_ignores_an_ended_session_serves_it() {
     let f = shortest(erased_after_sign_out(
         Rules {
             break_erased_app_ignores_ended: true,
-            ..Rules::default()
+            ..proposed()
         },
         DEPTH + 1,
     ));
@@ -212,5 +214,38 @@ fn an_erased_app_object_that_ignores_an_ended_session_serves_it() {
             Action::Deliver { i: 1 },
             Action::Deliver { i: 2 },
         ]
+    );
+}
+
+/// Rule 11 starts a re-proof only for a pass proved more than the re-proof
+/// limit ago (a page load in a tab of its own) or before that limit (a
+/// framed page's shell page). A pass refused for any other reason is not
+/// re-proved: one with a smaller generation than the app object's, after
+/// any change that raises it, even one that takes nothing from its holder
+/// (opening the site to the world, turning the link off and on, another
+/// person's removal); one whose session was extended past the expiry it
+/// carries. Its holder, admitted with a live session or by a link that is
+/// on, loads a page and is refused until the re-proof limit passes
+/// (check 8). Each needs one or two steps and no fault.
+#[test]
+fn rule_11_leaves_an_admitted_person_refused() {
+    let f = shortest(app_erased(Rules::default(), DEPTH));
+    assert_eq!(f.violation.invariant, 8);
+    assert_eq!(f.schedule, vec![Action::Open { c: C }]);
+    assert!(f.violation.what.contains("(framed)"), "{f}");
+
+    let f = shortest(expiry(Rules::default(), DEPTH));
+    assert_eq!(f.violation.invariant, 8);
+    assert_eq!(
+        f.schedule,
+        vec![Action::Extend { s: 1 }, Action::Advance { minutes: 30 }]
+    );
+    assert!(f.violation.what.starts_with("browser 1,"), "{f}");
+
+    let f = shortest(link(Rules::default(), DEPTH));
+    assert_eq!(f.violation.invariant, 8);
+    assert_eq!(
+        f.schedule,
+        vec![Action::LinkOff { c: C }, Action::LinkOn { c: C }]
     );
 }

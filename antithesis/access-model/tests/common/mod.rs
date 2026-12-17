@@ -18,6 +18,7 @@ pub const NOBODY: u8 = 3;
 
 /// The spec's first draft: a sign-out raised the generation on every take
 /// of its notice, and none of the rules the search later showed are needed.
+/// Rule 11 as proposed, as in [`proposed`].
 pub fn first_draft() -> Rules {
     Rules {
         break_sign_out_raises_generation: true,
@@ -25,18 +26,32 @@ pub fn first_draft() -> Rules {
         break_app_reads_lost_generation_as_zero: true,
         break_person_rights_by_gallery_only: true,
         break_first_pass_after_ticket_expires: true,
+        ..proposed()
+    }
+}
+
+/// The design as written with the change proposed for rule 11 (see
+/// `tests/holes.rs`): without it, every scenario breaks check 8 in one
+/// step, which hides everything else.
+pub fn proposed() -> Rules {
+    Rules {
+        propose_refused_load_reproves: true,
         ..Rules::default()
     }
 }
 
+/// Ann's browser 0 is a page framed by the shell; the others are tabs of
+/// their own.
 pub fn world(rules: Rules) -> World {
-    World::new(
+    let mut w = World::new(
         rules,
         1,
         2,
         &[ANN, ANN, BO],
         &[Some(0), Some(1), Some(2), None],
-    )
+    );
+    w.browsers[ANN_0 as usize].framed = true;
+    w
 }
 
 pub fn ok(w: &mut World, a: Action) {
@@ -451,11 +466,169 @@ pub fn erased_after_sign_out(rules: Rules, depth: usize) -> Scenario {
     }
 }
 
+/// Ann's session 1, a tab of its own, near its expiry (minute 30):
+/// extended, signed out and renewed, with a socket, as the expiry passes.
+pub fn expiry(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    w.instance.sessions[1].expires = 30;
+    ok(
+        &mut w,
+        Action::Share {
+            c: C,
+            p: ANN,
+            level: Level::Edit,
+        },
+    );
+    settle(&mut w);
+    load(&mut w, ANN_0);
+    load(&mut w, ANN_1);
+    Scenario {
+        name: "a session extended, signed out and expiring",
+        start: w,
+        alphabet: vec![
+            Action::Extend { s: 1 },
+            Action::SignOut { s: 1 },
+            Action::GetTicket { b: ANN_1 },
+            Action::AskPass {
+                b: ANN_1,
+                c: C,
+                ticket: true,
+                old: true,
+            },
+            Action::AskPass {
+                b: ANN_1,
+                c: C,
+                ticket: false,
+                old: true,
+            },
+            Action::Load { b: ANN_1, c: C },
+            Action::Request {
+                b: ANN_1,
+                c: C,
+                pick: Pick::Latest,
+                write: false,
+            },
+            Action::OpenSocket { b: ANN_1, c: C },
+            Action::SocketSend { b: ANN_1, c: C },
+            Action::SocketRenew {
+                b: ANN_1,
+                from: ANN_1,
+                pick: Pick::Latest,
+            },
+            Action::Advance { minutes: 10 },
+            Action::Advance { minutes: 30 },
+            Action::InstanceAlarm,
+            Action::ShellAlarm { c: C },
+        ],
+        budget: faults(),
+        depth,
+    }
+}
+
+/// The clax's link turned off and on again around a link visitor (the
+/// browser with no cookie), with a socket, an erased app object and the
+/// re-proof limit.
+pub fn link(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    ok(&mut w, Action::LinkOn { c: C });
+    ok(&mut w, Action::AskLinkPass { b: NOBODY, c: C });
+    settle(&mut w);
+    Scenario {
+        name: "the link turned off and on again",
+        start: w,
+        alphabet: vec![
+            Action::LinkOff { c: C },
+            Action::LinkOn { c: C },
+            Action::AskLinkPass { b: NOBODY, c: C },
+            Action::Load { b: NOBODY, c: C },
+            Action::Request {
+                b: NOBODY,
+                c: C,
+                pick: Pick::Latest,
+                write: false,
+            },
+            Action::OpenSocket { b: NOBODY, c: C },
+            Action::SocketSend { b: NOBODY, c: C },
+            Action::SocketRenew {
+                b: NOBODY,
+                from: NOBODY,
+                pick: Pick::Latest,
+            },
+            Action::WipeApp { c: C },
+            Action::ShellAlarm { c: C },
+            Action::AppAlarm { c: C },
+            Action::Advance { minutes: 61 },
+        ],
+        budget: Budget {
+            drops: 1,
+            dups: 1,
+            crashes: 1,
+            wipes: 1,
+        },
+        depth,
+    }
+}
+
+/// Rule 12: passes presented on Ann's open socket: her own newer and
+/// older, her other session's, a link visitor's, around a sign-out.
+pub fn socket_passes(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    ok(
+        &mut w,
+        Action::Share {
+            c: C,
+            p: ANN,
+            level: Level::Edit,
+        },
+    );
+    ok(&mut w, Action::LinkOn { c: C });
+    settle(&mut w);
+    load(&mut w, ANN_0);
+    load(&mut w, ANN_1);
+    ok(&mut w, Action::AskLinkPass { b: NOBODY, c: C });
+    settle(&mut w);
+    let mut alphabet = vec![
+        Action::OpenSocket { b: ANN_0, c: C },
+        Action::Advance { minutes: 10 },
+        Action::AskPass {
+            b: ANN_0,
+            c: C,
+            ticket: false,
+            old: true,
+        },
+        Action::SignOut { s: 0 },
+        Action::SocketSend { b: ANN_0, c: C },
+        Action::InstanceAlarm,
+        Action::ShellAlarm { c: C },
+    ];
+    for from in [ANN_0, ANN_1, NOBODY] {
+        for pick in [Pick::Oldest, Pick::Latest] {
+            alphabet.push(Action::SocketRenew {
+                b: ANN_0,
+                from,
+                pick,
+            });
+        }
+    }
+    Scenario {
+        name: "passes presented on an open socket",
+        start: w,
+        alphabet,
+        budget: faults(),
+        depth,
+    }
+}
+
 /// Everything at once, for random walks: two people, three sessions, an
 /// anonymous browser, every action.
 pub fn everything(rules: Rules) -> (World, Vec<Action>) {
-    let w = world(rules);
+    let mut w = world(rules);
+    w.instance.sessions[1].expires = 90;
     let mut a = vec![
+        Action::Extend { s: 1 },
+        Action::LinkOn { c: C },
+        Action::LinkOff { c: C },
+        Action::AskLinkPass { b: NOBODY, c: C },
         Action::Open { c: C },
         Action::Close { c: C },
         Action::SignOut { s: 0 },
@@ -513,6 +686,12 @@ pub fn everything(rules: Rules) -> (World, Vec<Action>) {
         }
         a.push(Action::OpenSocket { b, c: C });
         a.push(Action::SocketSend { b, c: C });
+        a.push(Action::Load { b, c: C });
+        for from in [ANN_0, ANN_1, BO_2, NOBODY] {
+            for pick in [Pick::Oldest, Pick::Latest] {
+                a.push(Action::SocketRenew { b, from, pick });
+            }
+        }
     }
     (w, a)
 }

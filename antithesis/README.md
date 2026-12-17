@@ -196,21 +196,29 @@ message, crashes that lose memory and keep storage, and an app object's
 storage erased. It has no dependencies and a workspace of its own; no
 product crate depends on it.
 
-**What it checks.** The spec's five invariants, and two promises it makes
+**What it checks.** The spec's five invariants, and promises it makes
 outside them: check 6, that a sign-out affects only the session that
-signed out (no other session's pass refused, no other socket closed), and
+signed out (no other session's pass refused, no other socket closed);
 check 7, that once an app object has taken a session's end it serves no
-pass of that session again. Each after every step and, for invariant 5,
-from every state reached once the faults stop (`World::heal`).
-`Rules::default()` is the design as written, rule 7's message from shell
-to app object resent until acknowledged; its other fields break one rule
-on purpose or undo one the search showed is needed.
+pass of that session again; check 8 (rule 11), that once faults stop, a
+person admitted with a live session, or a link visitor while the link is
+on, who loads a page is served, after at most one re-proof; check 9
+(rule 12), that an open socket takes no older pass, no other session's
+and none of a session its app object knows ended; check 10, that no pass
+is served at or after its session's expiry. Each after every step and,
+for invariant 5 and check 8, from every state reached once the faults
+stop (`World::heal`). `Rules::default()` is the design as written,
+covering session expiry and its extension, link passes, framed pages and
+tabs of their own; its other fields break one rule on purpose, undo one
+the search showed is needed, or (`propose_refused_load_reproves`) apply
+the change proposed for rule 11, which the searches in `hold.rs` and
+`teeth.rs` run with. Rule 13 and the instance's replica are not modelled.
 
 | tests | what they show |
 |---|---|
-| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; two readings of rule 7 its text allows that break invariant 5 |
+| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; two readings of rule 7 that break invariant 5; rule 11 as written leaving an admitted person refused |
 | `tests/teeth.rs` | each check catches a rule broken on purpose |
-| `tests/hold.rs` | the design as written: no schedule within the bounds breaks a check, each scenario breadth first, and seeded random walks |
+| `tests/hold.rs` | the design as written with rule 11 as proposed: no schedule within the bounds breaks a check, each scenario breadth first (expiry, links and sockets among them), and seeded random walks |
 | `tests/lost_notices.rs` | what a sign-out costs when every notice is lost, for a framed page and a tab of its own; that a sign-out costs every other session nothing; how long the app object keeps an ended session |
 
 **Run** (in a container; nothing is built in the checkout):

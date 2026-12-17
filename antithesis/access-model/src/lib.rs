@@ -32,6 +32,12 @@ pub const TICKET_LIFE: Time = 5;
 pub const REPROOF: Time = 60;
 /// Hard limit: the age of `proved` past which no pass is served.
 pub const HARD: Time = 24 * 60;
+/// How long a new session lives before it expires, unless extended.
+pub const SESSION_LIFE: Time = 30 * 24 * 60;
+/// How much [`Action::Extend`] lengthens a session.
+pub const EXTENSION: Time = 120;
+/// The person and session a link pass names: none.
+pub const LINK: u8 = u8::MAX;
 
 /// A level of access to a clax.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -50,6 +56,8 @@ pub struct Ticket {
     pub sid: u8,
     pub pid: u8,
     pub issued: Time,
+    /// When the session expires.
+    pub expires: Time,
     /// The person's revision and rights; `None` under
     /// [`Rules::break_person_rights_by_gallery_only`].
     pub person: Option<(u32, Rights)>,
@@ -64,6 +72,11 @@ pub struct Pass {
     pub level: Level,
     pub generation: u32,
     pub proved: Time,
+    /// When its session expires; never, for a link pass.
+    pub expires: Time,
+    /// A link pass: no person, no session (both [`LINK`]), no expiry;
+    /// `proved` is when the shell last found the link on.
+    pub link: bool,
     /// Model only, for the checks: when it was issued, and the shell's
     /// change counter then, so "issued before a change" does not lean on
     /// the generation the rules under test maintain.
@@ -182,6 +195,11 @@ pub enum Msg {
     LiveCheck {
         sid: u8,
     },
+    /// A link visitor asks for a link pass.
+    LinkPassReq {
+        b: u8,
+        c: u8,
+    },
 }
 
 impl Msg {
@@ -190,6 +208,7 @@ impl Msg {
             Msg::TicketReq { .. } | Msg::Record { .. } | Msg::NoticeAck { .. } => To::Instance,
             Msg::Summary { .. } | Msg::LiveCheck { .. } => To::Instance,
             Msg::TicketResp { b, .. } | Msg::PassResp { b, .. } => To::Browser(b),
+            Msg::LinkPassReq { c, .. } => To::Shell(c),
             Msg::PassReq { c, .. } | Msg::Recorded { c, .. } | Msg::GenAck { c, .. } => {
                 To::Shell(c)
             }
@@ -251,6 +270,23 @@ pub struct Rules {
     /// object with no generation in storage acknowledges a session's end
     /// and does not keep it.
     pub break_erased_app_ignores_ended: bool,
+    /// Breaks rule 2: the app object serves a pass after its session's
+    /// expiry.
+    pub break_app_ignores_expiry: bool,
+    /// Breaks rule 10: a socket stays open past its pass's expiry.
+    pub break_socket_outlives_expiry: bool,
+    /// Breaks the link pass's rule: turning the link off raises no
+    /// generation.
+    pub break_link_off_without_raise: bool,
+    /// Breaks rule 12: the app object lets any pass it would serve carry an
+    /// open socket, of any session, older or not, and checks nothing else.
+    pub break_socket_takes_any_pass: bool,
+
+    /// Proposed for rule 11, not in the spec: a page load whose pass the
+    /// app object would refuse starts a re-proof as an old one does (a
+    /// redirect by way of the instance for a tab of its own or a link
+    /// visitor; a new pass for a framed page).
+    pub propose_refused_load_reproves: bool,
 }
 
 impl Rules {
@@ -265,11 +301,20 @@ impl Rules {
     }
 }
 
-/// A breach of one of the spec's invariants (1 to 5), or of two promises
-/// the spec makes outside them: 6, the owner's decision that a sign-out
-/// affects only the session that signed out (no other session's pass is
-/// refused, no other socket closed); 7, rule 7's, that once an app object
-/// has taken a session's end it serves no pass of that session again.
+/// A breach of one of the spec's invariants (1 to 5), or of a promise the
+/// spec makes outside them:
+/// 6. the owner's decision that a sign-out affects only the session that
+///    signed out (no other session's pass is refused, no other socket
+///    closed);
+/// 7. rule 7's: once an app object has taken a session's end it serves no
+///    pass of that session again;
+/// 8. rule 11's: once faults stop, a person the record admits, with a live
+///    session, or a link visitor while the link is on, who loads a page is
+///    served, after a re-proof if one is started, and never left refused;
+/// 9. rule 12's: an open socket takes a pass only of its own session (or
+///    a link pass for a link pass), never an older one, never one of a
+///    session the app object knows ended;
+/// 10. rule 2's: no pass is served at or after its session's expiry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
     pub invariant: u8,
@@ -287,6 +332,8 @@ fn v(invariant: u8, what: impl Into<String>) -> Violation {
 pub struct Session {
     pub pid: u8,
     pub ended_at: Option<Time>,
+    /// When it expires; [`Action::Extend`] makes it later.
+    pub expires: Time,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -315,6 +362,8 @@ pub struct Shell {
     // Storage.
     pub shares: BTreeMap<u8, Level>,
     pub open: bool,
+    /// The clax's link is on.
+    pub link: bool,
     pub generation: u32,
     /// The largest generation its app object has said it keeps.
     pub confirmed: u32,
@@ -357,6 +406,9 @@ pub struct App {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Browser {
     pub sid: Option<u8>,
+    /// Rule 11: a page framed by the shell, whose shell page re-proves in
+    /// the background; otherwise a tab of its own.
+    pub framed: bool,
     pub ticket: Option<Ticket>,
     /// Passes kept, oldest issued first: at most the oldest and the two
     /// newest, so a browser presents the newest it holds, or its oldest.
@@ -404,6 +456,34 @@ pub enum Action {
     },
     SignOut {
         s: u8,
+    },
+    /// The instance extends a live session by [`EXTENSION`].
+    Extend {
+        s: u8,
+    },
+    LinkOn {
+        c: u8,
+    },
+    LinkOff {
+        c: u8,
+    },
+    /// A browser asks for a link pass (rule 11's redirect for a link
+    /// visitor, or a first visit by the link).
+    AskLinkPass {
+        b: u8,
+        c: u8,
+    },
+    /// A page load with the browser's newest pass (rule 11); its redirect,
+    /// if any, is the browser's later actions.
+    Load {
+        b: u8,
+        c: u8,
+    },
+    /// Rule 12: on browser `b`'s open socket, browser `from`'s pass.
+    SocketRenew {
+        b: u8,
+        from: u8,
+        pick: Pick,
     },
     LowerPerson {
         p: u8,
@@ -467,6 +547,17 @@ pub enum Action {
     },
 }
 
+/// What a page load gets (rule 11).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Loaded {
+    Served,
+    /// A re-proof: by way of the instance's origin for a tab of its own,
+    /// in the background for a framed page, a new link pass for a link
+    /// visitor.
+    Redirect,
+    Refused,
+}
+
 /// Which pass a browser presents.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Pick {
@@ -511,6 +602,7 @@ impl World {
                     .map(|&pid| Session {
                         pid,
                         ended_at: None,
+                        expires: SESSION_LIFE,
                     })
                     .collect(),
                 persons: (0..persons)
@@ -528,6 +620,7 @@ impl World {
                 .map(|_| Shell {
                     shares: BTreeMap::new(),
                     open: false,
+                    link: false,
                     generation: 0,
                     confirmed: 0,
                     ended: BTreeMap::new(),
@@ -556,6 +649,7 @@ impl World {
                 .iter()
                 .map(|&sid| Browser {
                     sid,
+                    framed: false,
                     ticket: None,
                     passes: Vec::new(),
                 })
@@ -603,7 +697,7 @@ impl World {
     /// the instance, and whether the session is live.
     pub fn truly_admitted(&self, c: u8, sid: u8) -> Option<Level> {
         let s = &self.instance.sessions[sid as usize];
-        if s.ended_at.is_some() {
+        if s.ended_at.is_some() || self.now >= s.expires {
             return None;
         }
         let rights = self.instance.persons[s.pid as usize].rights?;
@@ -683,6 +777,55 @@ impl World {
                 }
                 Ok(())
             }
+            Action::Extend { s } => {
+                let now = self.now;
+                let x = &mut self.instance.sessions[s as usize];
+                if x.ended_at.is_none() && now < x.expires {
+                    x.expires += EXTENSION;
+                }
+                Ok(())
+            }
+            Action::LinkOn { c } => {
+                let sh = &mut self.shells[c as usize];
+                if !sh.link {
+                    sh.link = true;
+                    sh.seq += 1;
+                }
+                Ok(())
+            }
+            Action::LinkOff { c } => {
+                let rules = self.rules;
+                let sh = &mut self.shells[c as usize];
+                if sh.link {
+                    sh.link = false;
+                    sh.seq += 1;
+                    if !rules.break_link_off_without_raise {
+                        sh.generation += 1;
+                        sh.pending_answers.insert((sh.generation, sh.seq, false));
+                        out.push(Msg::Gen {
+                            c,
+                            generation: sh.generation,
+                            open: sh.open,
+                        });
+                    } else {
+                        let slot = &mut self.log.confirmed_access_seq[c as usize];
+                        *slot = (*slot).max(sh.seq);
+                    }
+                }
+                Ok(())
+            }
+            Action::AskLinkPass { b, c } => {
+                if self.browsers[b as usize].sid.is_none() {
+                    out.push(Msg::LinkPassReq { b, c });
+                }
+                Ok(())
+            }
+            Action::Load { b, c } => {
+                let pass = self.pick(b, c, Pick::Latest);
+                let _ = self.load(c, pass, out)?;
+                Ok(())
+            }
+            Action::SocketRenew { b, from, pick } => self.socket_renew(b, from, pick),
             Action::LowerPerson { p } => {
                 let person = &mut self.instance.persons[p as usize];
                 let lower = match person.rights {
@@ -885,6 +1028,9 @@ impl World {
                     if !rules.break_app_ignores_hard_limit {
                         app.sockets.retain(|(_, p)| now - p.proved <= HARD);
                     }
+                    if !rules.break_socket_outlives_expiry {
+                        app.sockets.retain(|(_, p)| now < p.expires);
+                    }
                     app.ended.retain(|_, at| rules.app_keeps_ended(now, *at));
                 }
                 Ok(())
@@ -1024,6 +1170,79 @@ impl World {
         Ok(served)
     }
 
+    /// Rule 11 at clax `c`'s app object: a page load with `pass`.
+    fn load(&mut self, c: u8, pass: Option<Pass>, out: &mut Vec<Msg>) -> Result<Loaded, Violation> {
+        let Some(p) = pass else {
+            return Ok(Loaded::Redirect);
+        };
+        if self.apps[c as usize].generation.is_some() && self.now - p.proved > REPROOF {
+            return Ok(Loaded::Redirect);
+        }
+        if self.serve(c, 0, Some(p), false, out)? {
+            return Ok(Loaded::Served);
+        }
+        if self.rules.propose_refused_load_reproves && self.apps[c as usize].generation.is_some() {
+            return Ok(Loaded::Redirect);
+        }
+        Ok(Loaded::Refused)
+    }
+
+    /// Rule 12: browser `from`'s pass presented on browser `b`'s open
+    /// sockets at each clax.
+    fn socket_renew(&mut self, b: u8, from: u8, pick: Pick) -> Result<(), Violation> {
+        for c in 0..self.apps.len() as u8 {
+            let Some(new) = self.pick(from, c, pick) else {
+                continue;
+            };
+            let socks: Vec<(u8, Pass)> = self.apps[c as usize]
+                .sockets
+                .iter()
+                .filter(|(sb, _)| *sb == b)
+                .copied()
+                .collect();
+            for (sb, old) in socks {
+                let takes = if self.rules.break_socket_takes_any_pass {
+                    true
+                } else {
+                    old.link == new.link
+                        && old.sid == new.sid
+                        && (new.issued, new.seq) > (old.issued, old.seq)
+                        && self.decide(c, Some(&new), false) == Some(true)
+                };
+                if !takes {
+                    continue;
+                }
+                let app = &mut self.apps[c as usize];
+                app.sockets.remove(&(sb, old));
+                app.sockets.insert((sb, new));
+                if old.link != new.link || old.sid != new.sid {
+                    return Err(v(
+                        9,
+                        format!("browser {b}'s socket at clax {c}, of {old:?}, took {new:?}"),
+                    ));
+                }
+                if (new.issued, new.seq) < (old.issued, old.seq) {
+                    return Err(v(
+                        9,
+                        format!(
+                            "browser {b}'s socket at clax {c}, of {old:?}, took the older {new:?}"
+                        ),
+                    ));
+                }
+                if !new.link && app.ended.contains_key(&new.sid) {
+                    return Err(v(
+                        9,
+                        format!(
+                            "browser {b}'s socket at clax {c} took a pass of session {}, which its app object knows ended",
+                            new.sid
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Rule 2 at clax `c`'s app object: whether it serves a request with
     /// `pass`; `None` if it has no generation and serves nothing.
     fn decide(&self, c: u8, pass: Option<&Pass>, write: bool) -> Option<bool> {
@@ -1038,7 +1257,8 @@ impl World {
                 p.cid == c
                     && p.generation >= current
                     && (self.rules.break_app_ignores_hard_limit || self.now - p.proved <= HARD)
-                    && !app.ended.contains_key(&p.sid)
+                    && (p.link || !app.ended.contains_key(&p.sid))
+                    && (p.link || self.rules.break_app_ignores_expiry || self.now < p.expires)
                     && (!write || p.level == Level::Edit)
             }
             None => app.open && !write,
@@ -1113,6 +1333,19 @@ impl World {
                         ),
                     ));
                 }
+                if p.link {
+                    return Ok(());
+                }
+                let expires = self.instance.sessions[p.sid as usize].expires;
+                if self.now >= expires {
+                    return Err(v(
+                        10,
+                        format!(
+                            "served a pass of session {} at {}, which expired at {expires}",
+                            p.sid, self.now
+                        ),
+                    ));
+                }
                 if self.session_ended(p.sid).is_some() && self.now - p.proved > HARD {
                     return Err(v(
                         2,
@@ -1153,11 +1386,12 @@ impl World {
                 };
                 let s = &self.instance.sessions[sid as usize];
                 let person = &self.instance.persons[s.pid as usize];
-                if s.ended_at.is_none() && person.rights.is_some() {
+                if s.ended_at.is_none() && self.now < s.expires && person.rights.is_some() {
                     let ticket = Ticket {
                         sid,
                         pid: s.pid,
                         issued: self.now,
+                        expires: s.expires,
                         person: (!self.rules.break_person_rights_by_gallery_only)
                             .then_some((person.rev, person.rights)),
                     };
@@ -1225,7 +1459,15 @@ impl World {
                 let Some(level) = self.admits(c, ticket.pid) else {
                     return Ok(());
                 };
-                self.issue(c, b, ticket.sid, ticket.pid, level, ticket.issued, out)
+                self.issue(
+                    c,
+                    b,
+                    ticket.sid,
+                    ticket.pid,
+                    level,
+                    (ticket.issued, ticket.expires),
+                    out,
+                )
             }
             Msg::Gen {
                 c,
@@ -1431,6 +1673,10 @@ impl World {
                 sh.summary_acked = sh.summary_acked.max(ver);
                 Ok(())
             }
+            Msg::LinkPassReq { b, c } => {
+                self.issue_link(c, b, out);
+                Ok(())
+            }
             Msg::LiveCheck { sid } => Err(v(
                 4,
                 format!("a site request made the instance check session {sid}"),
@@ -1546,12 +1792,12 @@ impl World {
             return Ok(());
         };
         let proved = match (&ticket, &old) {
-            (Some(t), _) => t.issued,
+            (Some(t), _) => (t.issued, t.expires),
             (None, Some(o)) => {
                 if now - o.proved > REPROOF && !self.rules.break_renew_ignores_reproof {
                     return Ok(());
                 }
-                o.proved
+                (o.proved, o.expires)
             }
             (None, None) => unreachable!(),
         };
@@ -1572,7 +1818,7 @@ impl World {
         sid: u8,
         pid: u8,
         level: Level,
-        proved: Time,
+        (proved, expires): (Time, Time),
         out: &mut Vec<Msg>,
     ) -> Result<(), Violation> {
         if self.session_ended(sid).is_some() && self.now - proved > REPROOF {
@@ -1592,11 +1838,34 @@ impl World {
             level,
             generation: sh.generation,
             proved,
+            expires,
+            link: false,
             issued: self.now,
             seq: sh.seq,
         };
         out.push(Msg::PassResp { b, pass });
         Ok(())
+    }
+
+    /// The link pass's rule at a shell: issued on the link alone.
+    fn issue_link(&mut self, c: u8, b: u8, out: &mut Vec<Msg>) {
+        let sh = &self.shells[c as usize];
+        if !sh.link {
+            return;
+        }
+        let pass = Pass {
+            cid: c,
+            pid: LINK,
+            sid: LINK,
+            level: Level::View,
+            generation: sh.generation,
+            proved: self.now,
+            expires: Time::MAX,
+            link: true,
+            issued: self.now,
+            seq: sh.seq,
+        };
+        out.push(Msg::PassResp { b, pass });
     }
 
     /// Delivers everything in flight, oldest kind first, and fires every
@@ -1617,6 +1886,75 @@ impl World {
             self.apply(&Action::Deliver { i: 0 })?;
         }
         Err(v(5, "messages never stopped after the faults did"))
+    }
+
+    /// A re-proof, as rule 11 starts one: a ticket and a pass by way of the
+    /// instance, or a new link pass for a browser with no session.
+    fn reprove(&mut self, b: u8, c: u8) -> Result<(), Violation> {
+        if self.browsers[b as usize].sid.is_some() {
+            self.apply(&Action::GetTicket { b })?;
+            self.settle()?;
+            self.apply(&Action::AskPass {
+                b,
+                c,
+                ticket: true,
+                old: true,
+            })?;
+        } else {
+            self.apply(&Action::AskLinkPass { b, c })?;
+        }
+        self.settle()
+    }
+
+    /// Check 8, once faults stop: a browser the record admits (a live
+    /// session admitted, or no session while the link is on) loads a page
+    /// and is served, after at most one re-proof. A framed page re-proves
+    /// first if its pass is past the re-proof limit, as its shell page
+    /// would have before it.
+    fn page_load_after_faults(&mut self, b: u8, c: u8) -> Result<(), Violation> {
+        let br = &self.browsers[b as usize];
+        let admitted = match br.sid {
+            Some(sid) => self.truly_admitted(c, sid).is_some(),
+            None => self.shells[c as usize].link,
+        };
+        if !admitted {
+            return Ok(());
+        }
+        if br.framed {
+            let latest = self.pick(b, c, Pick::Latest);
+            if latest.is_none_or(|p| self.now - p.proved >= REPROOF) {
+                self.reprove(b, c)?;
+            }
+        }
+        for attempt in 0..2 {
+            let latest = self.pick(b, c, Pick::Latest);
+            let mut out = Vec::new();
+            let r = self.load(c, latest, &mut out)?;
+            self.flush(out);
+            match r {
+                Loaded::Served => return Ok(()),
+                Loaded::Redirect if attempt == 0 => self.reprove(b, c)?,
+                _ => {
+                    return Err(v(
+                        8,
+                        format!(
+                            "browser {b}{}, admitted to clax {c}, loads a page with {latest:?} and is left {}",
+                            if self.browsers[b as usize].framed {
+                                " (framed)"
+                            } else {
+                                ""
+                            },
+                            if r == Loaded::Refused {
+                                "refused"
+                            } else {
+                                "redirected again"
+                            }
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Invariant 5: stops the faults, then every browser reloads (a ticket,
@@ -1640,6 +1978,28 @@ impl World {
         }
         for b in 0..self.browsers.len() as u8 {
             for c in 0..self.shells.len() as u8 {
+                self.page_load_after_faults(b, c)?;
+                if self.browsers[b as usize].sid.is_none() && !self.shells[c as usize].link {
+                    let held: Vec<Pass> = self.browsers[b as usize]
+                        .passes
+                        .iter()
+                        .filter(|p| p.cid == c && p.link)
+                        .copied()
+                        .collect();
+                    for p in held {
+                        let mut out = Vec::new();
+                        let served = self.serve(c, b, Some(p), false, &mut out)?;
+                        self.flush(out);
+                        if served {
+                            return Err(v(
+                                5,
+                                format!(
+                                    "browser {b} is served at clax {c} with {p:?} while its link is off"
+                                ),
+                            ));
+                        }
+                    }
+                }
                 let Some(sid) = self.browsers[b as usize].sid else {
                     let mut out = Vec::new();
                     let served = self.serve(c, b, None, false, &mut out)?;

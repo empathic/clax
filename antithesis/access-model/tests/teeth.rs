@@ -1,10 +1,11 @@
-//! Each check catches a broken rule: from the design as written, breaking
+//! Each check catches a broken rule: from the design as written, with the
+//! change proposed for rule 11 (`proposed()`), breaking
 //! one rule on purpose makes the search find a breach of the invariant, or
 //! of checks 6 and 7, that the rule protects.
 #![warn(clippy::disallowed_methods)]
 
 mod common;
-use access_model::Rules;
+use access_model::{Action, Rules};
 use common::*;
 
 const DEPTH: usize = 7;
@@ -23,7 +24,7 @@ fn invariant_1_catches_an_app_object_that_takes_a_smaller_generation() {
         open_close(
             Rules {
                 break_app_takes_any_generation: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -37,7 +38,7 @@ fn invariant_1_catches_sockets_left_open_on_a_larger_generation() {
         share_removed(
             Rules {
                 break_sockets_stay_open: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -51,7 +52,7 @@ fn invariant_2_catches_an_app_object_that_ignores_the_hard_limit() {
         sign_out(
             Rules {
                 break_app_ignores_hard_limit: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -65,7 +66,7 @@ fn invariant_2_catches_a_renewal_that_ignores_the_re_proof_limit() {
         sign_out(
             Rules {
                 break_renew_ignores_reproof: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -79,7 +80,7 @@ fn invariant_3_catches_a_shell_that_takes_an_older_revision() {
         person_lowered(
             Rules {
                 break_shell_ignores_revision: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -94,7 +95,7 @@ fn invariant_3_catches_a_sign_out_notice_that_raises_each_time() {
             Rules {
                 break_sign_out_raises_generation: true,
                 break_sign_out_raises_each_time: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         )),
@@ -108,7 +109,7 @@ fn invariant_4_catches_an_app_object_that_asks_the_instance() {
         share_removed(
             Rules {
                 break_app_asks_instance: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -122,7 +123,7 @@ fn check_6_catches_a_sign_out_that_ends_the_person_s_other_session() {
         sign_out(
             Rules {
                 break_ended_by_person: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -136,7 +137,7 @@ fn check_6_catches_a_sign_out_that_raises_the_generation() {
         sign_out(
             Rules {
                 break_sign_out_raises_generation: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -152,7 +153,7 @@ fn invariant_5_catches_an_app_object_that_forgets_an_ended_session_at_the_hard_l
         sign_out(
             Rules {
                 break_app_forgets_at_hard_limit: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
@@ -166,7 +167,7 @@ fn check_7_catches_an_answer_to_an_erased_app_object_without_the_ended_sessions(
         erased_after_sign_out(
             Rules {
                 break_reply_omits_ended: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH + 1,
         ),
@@ -180,10 +181,87 @@ fn invariant_5_catches_opening_the_site_without_raising_the_generation() {
         open_close(
             Rules {
                 break_open_without_raise: true,
-                ..Rules::default()
+                ..proposed()
             },
             DEPTH,
         ),
         5,
+    );
+}
+
+#[test]
+fn check_8_catches_rule_11_as_written() {
+    caught(app_erased(Rules::default(), DEPTH), 8);
+}
+
+#[test]
+fn check_9_catches_a_socket_that_takes_another_session_s_pass() {
+    caught(
+        socket_passes(
+            Rules {
+                break_socket_takes_any_pass: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        9,
+    );
+}
+
+#[test]
+fn check_9_catches_a_socket_that_takes_an_older_pass_of_its_own_session() {
+    let mut s = socket_passes(
+        Rules {
+            break_socket_takes_any_pass: true,
+            ..proposed()
+        },
+        DEPTH,
+    );
+    s.alphabet
+        .retain(|a| !matches!(a, Action::SocketRenew { from, .. } if *from != ANN_0));
+    let f = s.run().found.expect("the broken rule went unseen");
+    assert_eq!(f.violation.invariant, 9, "{f}");
+    assert!(f.violation.what.contains("older"), "{f}");
+}
+
+#[test]
+fn check_10_catches_an_app_object_that_ignores_expiry() {
+    caught(
+        expiry(
+            Rules {
+                break_app_ignores_expiry: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        10,
+    );
+}
+
+#[test]
+fn check_10_catches_a_socket_that_outlives_its_session_s_expiry() {
+    caught(
+        expiry(
+            Rules {
+                break_socket_outlives_expiry: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        10,
+    );
+}
+
+#[test]
+fn invariant_1_catches_a_link_turned_off_without_raising_the_generation() {
+    caught(
+        link(
+            Rules {
+                break_link_off_without_raise: true,
+                ..proposed()
+            },
+            DEPTH,
+        ),
+        1,
     );
 }
