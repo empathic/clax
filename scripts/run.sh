@@ -256,7 +256,7 @@ _bazel() {
             ;;
         web-test) _run "${b[@]}" test --lockfile_mode=error //web:lint //web:typecheck //web:unit //web:bundle_size //web:sdk_package "$@" ;;
         pi-test) _run "${b[@]}" test --lockfile_mode=error //plugins/pi:typecheck //plugins/pi:test "$@" ;;
-        web-e2e) _run "${b[@]}" test --lockfile_mode=error //web:e2e_gesture //web:e2e_chrome_overlay //web:e2e_smooth //web:e2e_smooth_pages //web:e2e_rest "$@" ;;
+        web-e2e) _run "${b[@]}" test --lockfile_mode=error //web:e2e_gesture //web:e2e_chrome_overlay //web:e2e_smooth //web:e2e_smooth_pages //web:e2e_smooth_inspect //web:e2e_rest "$@" ;;
         worker-test)
             _run "${b[@]}" build --lockfile_mode=error --config=fmt //crates/clax-worker/... &&
                 _run "${b[@]}" build --lockfile_mode=error --config=clippy //crates/clax-worker/... &&
