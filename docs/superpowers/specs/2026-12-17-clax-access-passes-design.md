@@ -93,12 +93,20 @@ answer.
     serve: when it takes a larger generation, when it learns the
     pass's session ended, and when the pass's limit passes.
 
-11. **Who starts a re-proof.** A page framed by the shell: the shell page gets
-    a ticket and a new pass in the background before the re-proof limit, and
-    again when it is back after being asleep or offline. A tab of its own: the
-    app object answers a page load whose pass was proved longer ago than the
-    re-proof limit with a redirect by way of the instance's origin, as a first
-    visit is. Other requests are served until the hard limit.
+11. **Who starts a renewal or a re-proof.** A change to one person's access
+    must not interrupt the others, so a pass refused only for a smaller
+    generation is renewed in place: the app object asks its own shell object
+    to renew it by rule 5, answers the request with the renewed pass's
+    authority, and hands the browser the new pass. Whoever lost access is
+    refused by that renewal. It asks once for a given pass and generation.
+    Past the re-proof limit, or once the pass's session expiry has passed, a
+    ticket is needed. A page framed by the shell: the shell page gets one, and
+    a new pass, in the background before the limit, when a request is refused,
+    and when it is back after being asleep or offline. A tab of its own: the
+    app object answers a page load with a redirect by way of the instance's
+    origin, as a first visit is.
+    A pass past the re-proof limit whose generation is current is served until
+    the hard limit, for requests that are not page loads.
 12. **A newer pass on an open socket.** A browser may present a newer pass of
     the same session on an open socket, which then lives by the newer one.
 
