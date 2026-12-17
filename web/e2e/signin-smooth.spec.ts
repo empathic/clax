@@ -301,7 +301,7 @@ for (const [form, size] of FORMS) {
         }
       });
 
-      test("the journey: a signed-out visit to /, the landing, sign-in by GitHub, the gallery, sign-out", async ({ browser }) => {
+      test("the journey: a signed-out visit to /, the landing, sign-in by GitHub, the person's own quickstart, sign-out", async ({ browser }) => {
         // Five pages, each loaded one response at a time.
         test.setTimeout(HANG_MS);
         const s = await site();
@@ -317,32 +317,33 @@ for (const [form, size] of FORMS) {
 
           documents.length = 0;
           await page.locator("#app .gbar .primary").click();
-          await page.waitForURL(`${s.origin}/signin`, { waitUntil: "commit" });
+          // The landing's Sign in returns to the landing page, which a sign-in turns into the person's own quickstart.
+          await page.waitForURL(`${s.origin}/signin?next=%2Fstart%2F`, { waitUntil: "commit" });
           const signin = await drive(page, load, settled(`!!document.querySelector("[data-testid=github-signin]")`), documents);
           await judge(page, signin, "/signin from the landing page");
-          expect.soft(signin.documents, "Sign in on the landing page").toEqual(["200 /signin"]);
+          expect.soft(signin.documents, "Sign in on the landing page").toEqual(["200 /signin?next=%2Fstart%2F"]);
 
+          // The quickstart is an artifact's page, whose staged load is
+          // artifact-smooth.spec.ts's: here it loads unheld, and the journey
+          // checks where the sign-in goes.
           documents.length = 0;
+          await page.unroute("**/*");
           await page.getByTestId("github-signin").click();
-          await page.waitForURL(`${s.origin}/`, { waitUntil: "commit" });
-          const gallery = await drive(page, load, `document.querySelector("#app main.gal a.card") && !document.querySelector("#app main.gal .gskel") ? "" : "the gallery's quickstart card"`, documents);
-          // The callback answers a page that goes on to the gallery itself, a
-          // same-origin navigation, so the gallery's load carries its block.
-          expect.soft(gallery.documents.map(d => d.replace(/\?.*? ->/, " ->").replace(/(-> https?:\/\/[^/]+\/[^?]*)\?.*/, "$1").replace(/^(\d+ [^ ?]+)\?\S*$/, "$1")), "GitHub's sign-in, back to the gallery").toEqual([
+          await page.waitForURL(u => u.origin === s.origin && /^\/a\/[a-z0-9]+$/.test(u.pathname));
+          await expect(page.locator(".stage > iframe.frame")).toBeVisible();
+          // The callback answers a page that goes on to the quickstart itself, a
+          // same-origin navigation, so the quickstart's load carries its block.
+          expect.soft(documents.slice(0, 4).map(d => d.replace(/\?.*? ->/, " ->").replace(/(-> https?:\/\/[^/]+\/[^?]*)\?.*/, "$1").replace(/^(\d+ [^ ?]+)\?\S*$/, "$1").replace(/^200 \/a\/[a-z0-9]+$/, "200 /a/<id>")), "GitHub's sign-in, on to the person's quickstart").toEqual([
             `303 /auth/github -> ${s.gh.base}/login/oauth/authorize`,
             `302 ${s.gh.base}/login/oauth/authorize -> ${s.origin}/auth/github/callback`,
             "200 /auth/github/callback",
-            "200 /",
+            "200 /a/<id>",
           ]);
-          expect.soft(await page.evaluate(() => !!document.getElementById("clax-boot")), "the gallery's bootstrap block after GitHub").toBe(true);
-          expect.soft(shiftTotal(await layoutShifts(page)), formatShifts(await layoutShifts(page))).toBe(0);
-          expect.soft(await overlaps(page, [...SIGNIN_APART, ...GALLERY_APART]), "boxes that overlap at the settled page").toEqual([]);
+          expect.soft(await page.evaluate(() => !!document.getElementById("clax-boot")), "the quickstart's bootstrap block after GitHub").toBe(true);
 
-          documents.length = 0;
-          await page.goto(`${s.origin}/settings/account`, { waitUntil: "commit" });
-          await drive(page, load, `[...document.querySelectorAll("button")].some(b => b.textContent === "Sign out") ? "" : "Sign out"`, documents);
-          // Signing out loads its chunks unheld; the page it lands on is staged again.
-          await page.unroute("**/*");
+          // Signing out loads its chunks unheld, as the quickstart did; the page it lands on is staged again.
+          await page.goto(`${s.origin}/settings/account`);
+          await expect(page.getByRole("button", { name: "Sign out" }).first()).toBeVisible();
           documents.length = 0;
           await page.getByRole("button", { name: "Sign out" }).first().click();
           await page.waitForURL(`${s.origin}/signin`);
