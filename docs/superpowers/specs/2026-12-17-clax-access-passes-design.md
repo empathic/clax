@@ -10,9 +10,10 @@ replaces the copy of each clax's access the instance pushes to its object
   gallery and inbox. The authority for whether a session is live.
 - **Shell object** (one per clax): the clax's access record (shares, link,
   open to the world). It decides every change to it and issues passes.
-- **App object** (one per clax): serves `<ID>.clax.run`. It keeps two facts
-  about access: the largest generation it has seen, and whether the site is
-  open to the world. It keeps no access list.
+- **App object** (one per clax): serves `<ID>.clax.run`. It keeps three
+  facts about access: the largest generation it has seen, whether the site is
+  open to the world, and the sessions that ended within the hard limit. It
+  keeps no access list.
 - **Worker**: routes; keeps no state.
 
 ## Credentials
@@ -34,7 +35,8 @@ Signatures use key pairs. The Worker and the app object only verify.
    has it lowered. It keeps the number in storage.
 2. **Serving.** The app object serves a request whose pass verifies, names
    its clax, carries a generation no smaller than the largest it has seen,
-   and was proved within the limits below. It serves a request with no pass
+   was proved within the limits below, and is not of a session it knows has
+   ended. It serves a request with no pass
    only while the site is open to the world.
 3. **Largest wins.** The app object takes a generation only if it is larger
    than its own, and keeps it in storage before it answers. The
@@ -60,8 +62,11 @@ Signatures use key pairs. The Worker and the app object only verify.
 7. **Ending a session.** The instance marks the session ended, stops its
    tickets, and owes a notice to every clax recorded under rule 6, all in
    one transaction. A shell object that takes the notice remembers the
-   session as ended and raises its generation the first time it learns of it,
-   not when the notice comes again.
+   session as ended and tells its app object, which keeps the session's ID
+   until the hard limit has passed, refuses its passes and closes its sockets.
+   It raises no generation: a sign-out touches no other session, of that
+   person or of anyone else. An app object that asks for the generation
+   (rule 3) is told the ended sessions with it.
 8. **Changing a person.** Removing a person, or changing their rights either
    way, owes a notice carrying that person's revision and rights to each clax
    the gallery says they can see and each where rule 6 recorded a session of
@@ -71,8 +76,8 @@ Signatures use key pairs. The Worker and the app object only verify.
 9. **Notices** are kept until taken, and sent again after a failure. Each can
    arrive late, twice or out of order.
 10. **Sockets.** The app object closes a socket whose pass it would no longer
-    serve: when it takes a larger generation, and when the pass's limit
-    passes.
+    serve: when it takes a larger generation, when it learns the
+    pass's session ended, and when the pass's limit passes.
 
 ## Limits
 
@@ -107,8 +112,9 @@ object's storage erased. Its tests keep the four breaches the first draft
 had, each with its shortest schedule: no answer to an erased app object
 (rule 3), a first pass handed out late (rule 6), a repeated sign-out notice
 (rule 7) and a person's rights that never reached a shell object (rule 8).
-With the rules above it finds none within its bounds. That is a search, not
-a proof.
+With those four closed it finds none within its bounds. That is a search, not
+a proof. It does not yet model rule 7 as it stands here: it still raises the
+generation at a sign-out.
 
 ## Decisions
 
@@ -118,6 +124,8 @@ The owner decided these on 2026-12-17:
 - The instance records a session's first pass at a clax before the pass is
   handed out. A first visit waits for the instance once; in return, a
   sign-out finds every clax the session has a pass for.
+- Signing out affects only the session that signed out. No one else's pass is
+  refused and no one else's socket closes.
 - The gallery and inbox are built from a summary each shell object sends, and
   may lag a share. The share itself works at once.
 
