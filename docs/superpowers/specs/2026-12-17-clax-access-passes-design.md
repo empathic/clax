@@ -48,7 +48,10 @@ answer.
    was proved within the limits below, and whose session has neither expired
    nor ended as far as it knows. A session that expires owes no notice: its
    passes carry the time. It serves a request with no pass
-   only while the site is open to the world.
+   only while the site is open to the world. While it is open, a request or
+   a socket whose pass is refused, for whatever reason and after any renewal
+   rule 11 gives it, is an anonymous visitor's: served as one, with nothing
+   of the pass's person or level.
 3. **Largest wins.** The app object takes a generation only if it is larger
    than its own, and keeps it in storage before it answers. The
    open-to-the-world fact travels with the generation that set it; closing
@@ -113,6 +116,10 @@ answer.
     and when it is back after being asleep or offline. A tab of its own: the
     app object answers a page load with a redirect by way of the instance's
     origin, as a first visit is.
+    Access given or raised raises no generation, so a request that needs a
+    higher level than its pass carries has the pass renewed in place the same
+    way, and is refused if the renewed pass is no higher. The app object then
+    asks again for that pass only after a short wait.
     A pass past the re-proof limit whose generation is current is served until
     the hard limit, for requests that are not page loads.
 12. **A newer pass on an open socket.** A browser may present a newer pass of
