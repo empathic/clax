@@ -129,7 +129,11 @@ site host:
 | `read_site`, `read_site_as_nobody`, `read_site_version` | the site's page as a link viewer and as a visitor nobody admitted; one version from the site |
 | `view`, `views` | a page view reported on the site; the views its instance counts |
 | `room` | a round of a room on the app host, which the clax's object serves; half the timelines, by a draw at their start, open no room socket at all, and the link change after faults is checked under a name for each half |
-| `create_artifact`, `delete_artifact`, `absent_sites` | up to six live claxen; a rare delete; the sites of deleted and unknown IDs |
+| `share` | a clax shared with a person (invited and joined with a session of their own), who then signs in to its site through the frame handshake; or the share removed, then a site request with the person's old site cookie |
+| `read_shared` | the site's page with a site cookie a person was given |
+| `world` | the site opened to the world, or closed, then a request nobody admitted |
+| `sign_out` | a person signs out, then a site request with each site cookie they were given |
+| `create_artifact`, `delete_artifact`, `absent_sites` | up to six live claxen, about one in three shared with people alone (no link, opened and closed to the world); a rare delete; the sites of deleted and unknown IDs |
 | `eventually_rule` | rarely: stops faults, waits for the Worker, checks that each site agrees with its instance, ends the timeline |
 
 **The properties it checks.**
@@ -142,20 +146,43 @@ site host:
   link's viewer is refused once the link is off, and served when signed in
   since it was turned on; a deleted clax's site and the site of an unknown
   ID are not served.
+- Access to a clax shared with people, named after the invariants of
+  `docs/superpowers/specs/2026-12-17-clax-access-passes-design.md`, which
+  is to replace how a clax's object learns its access (a site cookie
+  stands for its pass): once a share's removal is answered, the person's
+  old site cookie is refused (invariant 1); once closing a site to the
+  world is answered, a visitor nobody admitted is refused (invariant 1);
+  once a sign-out is answered, the session's old site cookie is refused
+  (named for invariant 2, though stronger than it: the design bounds a
+  signed-out session by its notice or the 24-hour limit, not by the
+  sign-out's answer); a shared person, and a visitor to a site open to the
+  world, is served (invariant 5, sometimes). Each is judged only while
+  no change of that share or of the world in flight could explain the
+  answer. Today a change is answered after the clax's object took it,
+  unless that call failed (the waiver on `SiteSync::flush`,
+  `crates/clax-http/src/site_host.rs`); under faults these assertions
+  find that window, as the link's do.
 - Views: the instance counts no more views than the site was sent.
 - Rooms: as for clax-fleet, on the object that now holds the room.
 - Once faults stop, with nothing new written: each site comes to serve
   its instance's current version to a viewer of a link that is on, and
   refuses the viewers of a link that is off and of a deleted clax. Then a
   link turned on anew admits a viewer to the current version, and turned
-  off refuses that viewer's next request.
+  off refuses that viewer's next request. For a clax shared with people
+  (invariant 5): a site open to the world serves a visitor nobody
+  admitted; closed, each person's newest site cookie is served the
+  current version while their share is on and their session live, and
+  refused once their share is removed or they signed out.
 
-Not covered: shares with a person, sign-out, sites open to the world,
-documents and assets through the site, drafts, the pass that sends
+Not covered: a person with two sessions, a person's rights lowered or
+removed on the instance, a share's level lowered, sockets on the site
+host, invariants 3 and 4 (not observable from outside), documents and
+assets through the site, drafts, the pass that sends
 existing artifacts their copy after an upgrade, more than one instance.
 
 ```sh
 antithesis/clax-worker/scripts/build.sh        # the bundle (Bazel), then both images
+antithesis/clax-worker/scripts/local.sh 180    # no faults, 180 s of workload
 antithesis/clax-worker/scripts/launch.sh 24    # build, validate, launch with 24 compute hours
 ```
 

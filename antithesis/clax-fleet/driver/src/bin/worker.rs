@@ -4,6 +4,12 @@
 //! records. The driver writes through the app host, reads through each
 //! clax's site host, and checks that the site says what the instance was
 //! told: the version it serves, who it admits, and that neither goes back.
+//!
+//! The access assertions are named after the invariants of
+//! docs/superpowers/specs/2026-12-17-clax-access-passes-design.md, which is
+//! to replace how a clax's object learns its access: what each checks is
+//! observable today and must stay true when that design is built. A site
+//! cookie stands for the pass that design hands a browser.
 
 #[path = "../room.rs"]
 mod room;
@@ -23,6 +29,11 @@ const PUBLISH_TIMEOUT: Duration = Duration::from_secs(8);
 const LIVE_ARTIFACTS: usize = 6;
 const MAX_VERSIONS: u32 = 200;
 const MAX_VIEWERS: usize = 6;
+/// People invited to the instance at once, besides the owner, and in all.
+const LIVE_PEOPLE: usize = 3;
+const MAX_PEOPLE: usize = 12;
+/// Site cookies kept for one person at one clax.
+const MAX_PERSON_COOKIES: usize = 3;
 /// How long the eventually waits for the Worker to serve again, and for a
 /// site to agree with its instance.
 const RECOVERY_DEADLINE: Duration = Duration::from_secs(180);
@@ -73,8 +84,39 @@ enum Link {
     Unknown,
 }
 
+/// A person the owner invited, signed in with a session of their own.
+struct Person {
+    pid: String,
+    /// Their session cookie, as `name=value`.
+    session: String,
+    signout_sent: bool,
+    /// A sign-out of the session was answered.
+    signed_out: bool,
+}
+
+/// A clax's share with one person.
+#[derive(Default)]
+struct ShareRec {
+    id: Option<String>,
+    /// `Unknown` until a change is answered.
+    access: Option<Link>,
+    /// Changes sent, counted at their start and their end: odd while one
+    /// is in flight.
+    epoch: u64,
+    /// Site cookies the person was given, each with the epoch it was made in.
+    cookies: Vec<(String, u64)>,
+}
+
 struct Art {
     id: String,
+    /// Shared with people and opened to the world, never by link.
+    people_only: bool,
+    /// Person index -> its share.
+    shares: BTreeMap<usize, ShareRec>,
+    /// Whether the site is open to the world, as far as the answers say;
+    /// changes counted like the link's.
+    world: Link,
+    world_epoch: u64,
     /// Every token a publish to it carried, whatever came of the publish.
     tokens: HashSet<String>,
     /// n -> the token of the publish acknowledged as version n.
@@ -104,6 +146,7 @@ struct World {
     session: String,
     http: reqwest::blocking::Client,
     arts: Mutex<Vec<Art>>,
+    people: Mutex<Vec<Person>>,
     counter: AtomicU64,
     gate: RwLock<()>,
     stopping: AtomicBool,
@@ -224,7 +267,7 @@ impl World {
     }
 
     /// Publishes a new clax and adds it to the model.
-    fn create(&self) -> Result<usize, Answer> {
+    fn create(&self, people_only: bool) -> Result<usize, Answer> {
         let token = token_of(self.next());
         let body = json!({ "contract": "clax@1.0", "title": "workload", "files": page(&token),
                            "capabilities": { "room": { "topics": { "play": "interact", "sync": "interact" } } } });
@@ -234,6 +277,10 @@ impl World {
         let mut arts = lock(&self.arts);
         arts.push(Art {
             id,
+            people_only,
+            shares: BTreeMap::new(),
+            world: Link::Off,
+            world_epoch: 0,
             tokens: HashSet::from([token.clone()]),
             acked: BTreeMap::from([(n, token)]),
             max_acked: n,
@@ -256,6 +303,123 @@ impl World {
         (!live.is_empty()).then(|| live[which % live.len()])
     }
 
+    /// A live clax shared with people, by a draw.
+    fn live_people_only(&self, which: usize) -> Option<usize> {
+        let arts = lock(&self.arts);
+        let live: Vec<usize> = (0..arts.len()).filter(|&i| !arts[i].delete_sent && arts[i].people_only).collect();
+        (!live.is_empty()).then(|| live[which % live.len()])
+    }
+
+    /// The headers of a request the shell's page makes with `session`.
+    fn as_browser(&self, session: &str) -> Vec<(&'static str, String)> {
+        vec![("Origin", self.origin.clone()), ("Sec-Fetch-Site", "same-origin".to_string()), ("Cookie", session.to_string())]
+    }
+
+    /// Invites a person, who joins with a session of their own.
+    fn invite(&self) -> Result<Person, String> {
+        let name = format!("Person {}", self.next());
+        let r = self.app(As::Shell, "POST", "/api/people/invites", Some(json!({ "name": name })), TIMEOUT)?;
+        let code = r.json["invite"]["command"].as_str().and_then(|c| c.rsplit('/').next()).filter(|c| !c.is_empty());
+        let Some(code) = code.map(String::from) else { return Err(format!("invite: {} {}", r.status, r.text.chars().take(200).collect::<String>())) };
+        let headers = [("Origin", self.origin.clone()), ("Sec-Fetch-Site", "same-origin".to_string())];
+        let r = self.app(As::With(&headers), "POST", &format!("/api/hosted/invites/{code}/accept"), Some(json!({})), TIMEOUT)?;
+        let Some(session) = r.cookie("clax_session").map(|v| format!("clax_session={v}")) else {
+            return Err(format!("accept: {} {}", r.status, r.text.chars().take(200).collect::<String>()));
+        };
+        let r = self.app(As::With(&self.as_browser(&session)), "GET", "/api/hosted/me", None, TIMEOUT)?;
+        let Some(pid) = r.json["person"]["public_id"].as_str().map(String::from) else {
+            return Err(format!("me: {} {}", r.status, r.text.chars().take(200).collect::<String>()));
+        };
+        Ok(Person { pid, session, signout_sent: false, signed_out: false })
+    }
+
+    /// A person who has not signed out, by a draw; a new one is invited
+    /// while fewer than [`LIVE_PEOPLE`] have not.
+    fn person(&self, which: usize) -> Option<usize> {
+        let (live, all) = {
+            let people = lock(&self.people);
+            ((0..people.len()).filter(|&i| !people[i].signout_sent).collect::<Vec<_>>(), people.len())
+        };
+        if live.len() < LIVE_PEOPLE && all < MAX_PEOPLE {
+            let invited = self.invite();
+            assert_sometimes!(invited.is_ok(), "a person is invited and joins", &json!({ "error": invited.as_ref().err() }));
+            if let Ok(p) = invited {
+                let mut people = lock(&self.people);
+                people.push(p);
+                return Some(people.len() - 1);
+            }
+        }
+        (!live.is_empty()).then(|| live[which % live.len()])
+    }
+
+    /// The frame handshake for a person's session: the site host starts it,
+    /// the shell mints the person's code, the site host redeems it for the
+    /// site cookie.
+    fn site_cookie_as(&self, id: &str, session: &str) -> Result<String, String> {
+        let r = self.send(&self.site_host(id), As::With(&[]), "GET", "/_clax/session/start?next=%2F", None, TIMEOUT)?;
+        let Some(state) = r.cookie("clax_site_state") else { return Err(format!("start: {} {}", r.status, r.text.chars().take(200).collect::<String>())) };
+        let body = json!({ "next": "/", "partitioned": true, "state": state });
+        let r = self.app(As::With(&self.as_browser(session)), "POST", &format!("/api/artifacts/{id}/site-code"), Some(body), TIMEOUT)?;
+        let src = r.json["src"].as_str().unwrap_or("");
+        let Some(at) = src.find("/_clax/session") else { return Err(format!("site-code: {} {}", r.status, r.text.chars().take(200).collect::<String>())) };
+        let headers = [("Cookie", format!("clax_site_state={state}"))];
+        let r = self.send(&self.site_host(id), As::With(&headers), "GET", &src[at..], None, TIMEOUT)?;
+        r.cookie("clax_site").ok_or_else(|| format!("redeem: {} {}", r.status, r.text.chars().take(200).collect::<String>()))
+    }
+
+    /// What the model held of a person's access to a clax when a request
+    /// with their site cookie was sent.
+    fn person_before(&self, art: usize, person: usize) -> PersonBefore {
+        let arts = lock(&self.arts);
+        let a = &arts[art];
+        let s = a.shares.get(&person);
+        PersonBefore {
+            share: s.and_then(|s| s.access).unwrap_or(Link::Off),
+            share_epoch: s.map(|s| s.epoch).unwrap_or(0),
+            signed_out: lock(&self.people)[person].signed_out,
+            world: a.world,
+            world_epoch: a.world_epoch,
+            deleted: a.deleted,
+        }
+    }
+
+    /// Judges what a clax's site answered a request with a person's site
+    /// cookie, against what the model held before it was sent.
+    fn judge_person(&self, art: usize, person: usize, cookie_epoch: u64, before: &PersonBefore, r: &Answer, at: &str) {
+        let Ok(r) = r else { return };
+        let arts = lock(&self.arts);
+        let a = &arts[art];
+        let s = a.shares.get(&person);
+        let d = json!({ "artifact": a.id, "at": at, "status": r.status, "response": r.text.chars().take(300).collect::<String>(),
+                        "person": person, "share_before": format!("{:?}", before.share), "share_epoch_before": before.share_epoch,
+                        "share_epoch_after": s.map(|s| s.epoch), "cookie_epoch": cookie_epoch, "signed_out_before": before.signed_out,
+                        "world_before": format!("{:?}", before.world) });
+        assert_always!(!(before.deleted && r.ok()), "a deleted clax's site is not served", &d);
+        // Open to the world, the site serves everyone; judged only while it
+        // was closed, with no change of it in flight, before and after.
+        let closed = before.world == Link::Off && before.world_epoch.is_multiple_of(2) && a.world_epoch == before.world_epoch;
+        if !closed {
+            return;
+        }
+        if before.signed_out {
+            assert_always!(!r.ok(), "invariant 2: once a sign-out is answered, the session's old site cookie is refused", &d);
+        }
+        let steady = s.is_some_and(|s| s.epoch == before.share_epoch) && before.share_epoch.is_multiple_of(2);
+        if steady && before.share == Link::Off {
+            assert_always!(!r.ok(), "invariant 1: once a share's removal is answered, the person's old site cookie is refused", &d);
+        }
+        if steady && before.share == Link::On && !before.signed_out {
+            assert_sometimes!(r.ok(), "invariant 5: a person a clax is shared with is served its site", &json!({ "artifact": a.id }));
+        }
+        if r.ok() {
+            assert_always!(
+                find_token(&r.text).is_some_and(|t| a.tokens.contains(&t)),
+                "a clax's site serves only what was published to that clax",
+                &d
+            );
+        }
+    }
+
     /// Judges what a clax's site answered a page request, against what the
     /// model held before the request was sent.
     fn judge_page(&self, art: usize, before: &Before, viewer_epoch: Option<u64>, r: &Answer, at: &str) {
@@ -268,7 +432,16 @@ impl World {
         let steady = before.link_epoch == a.link_epoch && before.link_epoch % 2 == 0;
         assert_always!(!(before.deleted && r.ok()), "a deleted clax's site is not served", &d);
         if viewer_epoch.is_none() {
-            assert_always!(!r.ok(), "a private clax's site is not served to a visitor nobody admitted", &d);
+            let closed = before.world == Link::Off && before.world_epoch.is_multiple_of(2) && a.world_epoch == before.world_epoch;
+            if closed && before.world_epoch == 0 {
+                assert_always!(!r.ok(), "a private clax's site is not served to a visitor nobody admitted", &d);
+            } else if closed {
+                assert_always!(!r.ok(), "invariant 1: once closing a site to the world is answered, a visitor nobody admitted is refused", &d);
+            }
+            let open = before.world == Link::On && before.world_epoch.is_multiple_of(2) && a.world_epoch == before.world_epoch;
+            if open && !before.delete_sent {
+                assert_sometimes!(r.ok(), "invariant 5: a site open to the world serves a visitor nobody admitted", &json!({ "artifact": a.id }));
+            }
             return;
         }
         if steady && before.link == Link::Off {
@@ -298,7 +471,16 @@ impl World {
     fn before(&self, art: usize) -> Before {
         let arts = lock(&self.arts);
         let a = &arts[art];
-        Before { link: a.link, link_epoch: a.link_epoch, max_acked: a.max_acked, site_floor: a.site_floor, deleted: a.deleted, delete_sent: a.delete_sent }
+        Before {
+            link: a.link,
+            link_epoch: a.link_epoch,
+            max_acked: a.max_acked,
+            site_floor: a.site_floor,
+            deleted: a.deleted,
+            delete_sent: a.delete_sent,
+            world: a.world,
+            world_epoch: a.world_epoch,
+        }
     }
 
     // ------------------------------------------------------------ eventually
@@ -397,8 +579,33 @@ impl World {
                     (false, Link::Unknown) => {}
                 }
             }
-            let anon = self.site(&id, "/", None);
-            assert_always!(anon.as_ref().is_ok_and(|r| !r.ok()), "once faults stop, a private clax's site refuses a visitor nobody admitted", &json!({ "artifact": id, "site": shown(&anon) }));
+            let world = lock(&self.arts)[art].world;
+            match (gone, world) {
+                (false, Link::On) => {
+                    let began = Instant::now();
+                    let mut anon = self.site(&id, "/", None);
+                    while !anon.as_ref().is_ok_and(|r| r.ok()) && began.elapsed() < AGREE_DEADLINE {
+                        std::thread::sleep(Duration::from_millis(500));
+                        anon = self.site(&id, "/", None);
+                    }
+                    assert_always!(
+                        anon.as_ref().is_ok_and(|r| r.ok()),
+                        "invariant 5: once faults stop, a site open to the world serves a visitor nobody admitted",
+                        &json!({ "artifact": id, "site": shown(&anon) })
+                    );
+                }
+                (false, Link::Unknown) => {}
+                _ => {
+                    let anon = self.site(&id, "/", None);
+                    assert_always!(anon.as_ref().is_ok_and(|r| !r.ok()), "once faults stop, a private clax's site refuses a visitor nobody admitted", &json!({ "artifact": id, "site": shown(&anon) }));
+                }
+            }
+            if lock(&self.arts)[art].people_only {
+                if !gone && world == Link::Off {
+                    self.people_after_faults(art, &id, want.as_deref());
+                }
+                continue;
+            }
             if gone || delete_sent {
                 continue;
             }
@@ -438,6 +645,49 @@ impl World {
         if let Some(art) = self.live(0).filter(|_| self.rooms) {
             let id = lock(&self.arts)[art].id.clone();
             self.room_round(&id, 3, 4, 2, true);
+        }
+    }
+
+    /// With faults over and the site closed to the world: each person's
+    /// newest site cookie at a clax comes to be served while their share
+    /// is on and their session live, and refused once either is not.
+    fn people_after_faults(&self, art: usize, id: &str, want: Option<&str>) {
+        let checks: Vec<(usize, Link, u64, String, u64)> = {
+            let arts = lock(&self.arts);
+            arts[art]
+                .shares
+                .iter()
+                .filter_map(|(p, s)| s.cookies.last().map(|(c, m)| (*p, s.access.unwrap_or(Link::Off), s.epoch, c.clone(), *m)))
+                .collect()
+        };
+        for (person, share, epoch, cookie, made) in checks {
+            let (signout_sent, signed_out) = {
+                let people = lock(&self.people);
+                (people[person].signout_sent, people[person].signed_out)
+            };
+            // A cookie made under an earlier turn of the share, or a sign-out
+            // whose answer was lost, may go either way.
+            let expect = match (signed_out, signout_sent, share) {
+                (true, _, _) => Some(false),
+                (false, false, Link::Off) => Some(false),
+                (false, false, Link::On) if made == epoch => Some(true),
+                _ => None,
+            };
+            let Some(served) = expect else { continue };
+            let agrees = |r: &Answer| r.as_ref().is_ok_and(|r| if served { r.ok() && find_token(&r.text).as_deref() == want } else { !r.ok() });
+            let began = Instant::now();
+            let mut last = self.site(id, "/", Some(&cookie));
+            while !agrees(&last) && began.elapsed() < AGREE_DEADLINE {
+                std::thread::sleep(Duration::from_millis(500));
+                last = self.site(id, "/", Some(&cookie));
+            }
+            let d = json!({ "artifact": id, "person": person, "share": format!("{share:?}"), "signed_out": signed_out,
+                            "instance_token": want, "site": shown(&last), "waited_ms": began.elapsed().as_millis() as u64 });
+            match (signed_out, served) {
+                (true, _) => assert_always!(agrees(&last), "invariant 5: once faults stop, a signed-out session's old site cookie is refused", &d),
+                (false, false) => assert_always!(agrees(&last), "invariant 5: once faults stop, a removed share's old site cookie is refused", &d),
+                (false, true) => assert_always!(agrees(&last), "invariant 5: once faults stop, a person a clax is shared with is served its current version", &d),
+            }
         }
     }
 
@@ -578,6 +828,19 @@ struct Before {
     site_floor: u32,
     deleted: bool,
     delete_sent: bool,
+    world: Link,
+    world_epoch: u64,
+}
+
+/// What the model held of one person's access to a clax when a request
+/// with their site cookie was sent.
+struct PersonBefore {
+    share: Link,
+    share_epoch: u64,
+    signed_out: bool,
+    world: Link,
+    world_epoch: u64,
+    deleted: bool,
 }
 
 fn pick(tc: &TestCase, n: usize) -> usize {
@@ -691,8 +954,8 @@ impl World {
             let mut arts = lock(&self.arts);
             let a = &mut arts[art];
             // One change of a clax's link at a time, so a reader knows what
-            // it may expect.
-            if a.link_epoch % 2 == 1 {
+            // it may expect; a clax shared with people has no link.
+            if a.link_epoch % 2 == 1 || a.people_only {
                 return;
             }
             a.link_epoch += 1;
@@ -730,14 +993,193 @@ impl World {
         }
     }
 
+    /// Shares a clax with a person and signs the person in to its site,
+    /// or removes the share and sends a site request with the person's old
+    /// cookie.
+    #[rule(groups = ["main"], weight = 4)]
+    fn share(&self, tc: TestCase) {
+        let (which, who, on) = (pick(&tc, 64), pick(&tc, 64), tc.draw(gs::weighted_booleans(0.6)));
+        self.due();
+        let _g = self.gate.read().unwrap_or_else(|e| e.into_inner());
+        let Some(art) = self.live_people_only(which) else { return };
+        let Some(person) = self.person(who) else { return };
+        let (pid, session) = {
+            let people = lock(&self.people);
+            (people[person].pid.clone(), people[person].session.clone())
+        };
+        let (id, share_id) = {
+            let mut arts = lock(&self.arts);
+            let a = &mut arts[art];
+            let s = a.shares.entry(person).or_default();
+            // One change of a share at a time, so a reader knows what it
+            // may expect.
+            if !s.epoch.is_multiple_of(2) || (!on && s.id.is_none()) {
+                return;
+            }
+            s.epoch += 1;
+            (a.id.clone(), s.id.clone())
+        };
+        let r = match (on, share_id) {
+            (true, _) => self.app(As::Shell, "PUT", &format!("/api/hosted/artifacts/{id}/shares"), Some(json!({ "person": pid, "access": "viewer" })), TIMEOUT),
+            (false, Some(sid)) => self.app(As::Shell, "DELETE", &format!("/api/hosted/artifacts/{id}/shares/{sid}"), None, TIMEOUT),
+            (false, None) => unreachable!("a removal needs a share"),
+        };
+        let acked = r.as_ref().is_ok_and(|r| r.ok());
+        let refused = r.as_ref().is_ok_and(|r| (400..500).contains(&r.status));
+        let (epoch, cookies) = {
+            let mut arts = lock(&self.arts);
+            let s = arts[art].shares.entry(person).or_default();
+            s.epoch += 1;
+            s.access = match (acked, refused, on) {
+                (true, _, true) => Some(Link::On),
+                (true, _, false) => Some(Link::Off),
+                (false, true, _) => s.access,
+                _ => Some(Link::Unknown),
+            };
+            if acked {
+                s.id = if on { r.as_ref().ok().and_then(|r| r.json["share"]["id"].as_str().map(String::from)) } else { None };
+            }
+            (s.epoch, s.cookies.clone())
+        };
+        assert_sometimes!(acked && on, "the owner shares a clax with a person", &json!({ "artifact": id }));
+        assert_sometimes!(acked && !on, "the owner removes a person's share of a clax", &json!({ "artifact": id }));
+        if acked && on {
+            let cookie = self.site_cookie_as(&id, &session);
+            assert_sometimes!(cookie.is_ok(), "a person a clax is shared with signs in to its site", &json!({ "artifact": id, "error": cookie.as_ref().err() }));
+            if let Ok(c) = cookie {
+                let mut arts = lock(&self.arts);
+                let s = arts[art].shares.entry(person).or_default();
+                if s.cookies.len() >= MAX_PERSON_COOKIES {
+                    s.cookies.remove(0);
+                }
+                s.cookies.push((c, epoch));
+            }
+        }
+        if acked && !on {
+            for (cookie, made) in cookies.iter().rev().take(2) {
+                let before = self.person_before(art, person);
+                let r = self.site(&id, "/", Some(cookie));
+                self.judge_person(art, person, *made, &before, &r, "after the share's removal");
+            }
+        }
+    }
+
+    /// Reads a clax's site with a site cookie a person was given.
+    #[rule(groups = ["main"], weight = 6)]
+    fn read_shared(&self, tc: TestCase) {
+        let (which, who, k) = (pick(&tc, 64), pick(&tc, 64), pick(&tc, 64));
+        self.due();
+        let _g = self.gate.read().unwrap_or_else(|e| e.into_inner());
+        let Some(art) = self.live_people_only(which) else { return };
+        let picked = {
+            let arts = lock(&self.arts);
+            let a = &arts[art];
+            let held: Vec<(usize, &(String, u64))> = a.shares.iter().flat_map(|(p, s)| s.cookies.iter().map(move |c| (*p, c))).collect();
+            (!held.is_empty()).then(|| {
+                let (p, (c, made)) = held[(who + k) % held.len()];
+                (a.id.clone(), p, c.clone(), *made)
+            })
+        };
+        let Some((id, person, cookie, made)) = picked else { return };
+        let before = self.person_before(art, person);
+        let r = self.site(&id, "/", Some(&cookie));
+        self.judge_person(art, person, made, &before, &r, "/");
+    }
+
+    /// Opens a clax's site to the world, or closes it and sends a request
+    /// nobody admitted.
+    #[rule(groups = ["main"], weight = 3)]
+    fn world(&self, tc: TestCase) {
+        let (which, open) = (pick(&tc, 64), tc.draw(gs::weighted_booleans(0.5)));
+        self.due();
+        let _g = self.gate.read().unwrap_or_else(|e| e.into_inner());
+        let Some(art) = self.live_people_only(which) else { return };
+        let id = {
+            let mut arts = lock(&self.arts);
+            let a = &mut arts[art];
+            if !a.world_epoch.is_multiple_of(2) {
+                return;
+            }
+            a.world_epoch += 1;
+            a.id.clone()
+        };
+        let access = if open { "world" } else { "private" };
+        let r = self.app(As::Owner, "PATCH", &format!("/api/artifacts/{id}"), Some(json!({ "site_access": access })), TIMEOUT);
+        let acked = r.as_ref().is_ok_and(|r| r.ok());
+        let refused = r.as_ref().is_ok_and(|r| (400..500).contains(&r.status));
+        {
+            let mut arts = lock(&self.arts);
+            let a = &mut arts[art];
+            a.world_epoch += 1;
+            a.world = match (acked, refused, open) {
+                (true, _, true) => Link::On,
+                (true, _, false) => Link::Off,
+                (false, true, _) => a.world,
+                _ => Link::Unknown,
+            };
+        }
+        assert_sometimes!(acked && open, "the owner opens a clax's site to the world", &json!({ "artifact": id }));
+        assert_sometimes!(acked && !open, "the owner closes a clax's site to the world", &json!({ "artifact": id, "response": shown(&r) }));
+        if acked {
+            let before = self.before(art);
+            let r = self.site(&id, "/", None);
+            self.judge_page(art, &before, None, &r, "after the world change");
+        }
+    }
+
+    /// A person signs out, and each site cookie they were given is sent
+    /// again.
+    #[rule(groups = ["main"], weight = 1)]
+    fn sign_out(&self, tc: TestCase) {
+        let (who, go) = (pick(&tc, 64), tc.draw(gs::weighted_booleans(0.4)));
+        self.due();
+        let _g = self.gate.read().unwrap_or_else(|e| e.into_inner());
+        if !go {
+            return;
+        }
+        let session = {
+            let mut people = lock(&self.people);
+            let live: Vec<usize> = (0..people.len()).filter(|&i| !people[i].signout_sent).collect();
+            if live.is_empty() {
+                return;
+            }
+            let p = live[who % live.len()];
+            people[p].signout_sent = true;
+            (p, people[p].session.clone())
+        };
+        let (person, session) = session;
+        let r = self.app(As::With(&self.as_browser(&session)), "POST", "/api/hosted/signout", Some(json!({})), TIMEOUT);
+        let acked = r.as_ref().is_ok_and(|r| r.status < 300);
+        assert_sometimes!(acked, "a person signs out", &json!({ "response": shown(&r) }));
+        if !acked {
+            return;
+        }
+        lock(&self.people)[person].signed_out = true;
+        let held: Vec<(usize, String, String, u64)> = {
+            let arts = lock(&self.arts);
+            (0..arts.len())
+                .filter_map(|i| arts[i].shares.get(&person).and_then(|s| s.cookies.last()).map(|(c, m)| (i, arts[i].id.clone(), c.clone(), *m)))
+                .collect()
+        };
+        for (art, id, cookie, made) in held.into_iter().take(3) {
+            let before = self.person_before(art, person);
+            let r = self.site(&id, "/", Some(&cookie));
+            self.judge_person(art, person, made, &before, &r, "after the sign-out");
+        }
+    }
+
     #[rule(groups = ["main"], weight = 1)]
     fn create_artifact(&self, tc: TestCase) {
         let _ = pick(&tc, 2);
         self.due();
         let _g = self.gate.read().unwrap_or_else(|e| e.into_inner());
-        let live = lock(&self.arts).iter().filter(|a| !a.delete_sent).count();
+        let (live, people_only) = {
+            let arts = lock(&self.arts);
+            let live: Vec<&Art> = arts.iter().filter(|a| !a.delete_sent).collect();
+            (live.len(), live.iter().filter(|a| a.people_only).count())
+        };
         if live < LIVE_ARTIFACTS {
-            let _ = self.create();
+            let _ = self.create(people_only * 2 < live);
         }
     }
 
@@ -892,6 +1334,7 @@ fn start() -> World {
         session: String::new(),
         http,
         arts: Mutex::new(Vec::new()),
+        people: Mutex::new(Vec::new()),
         counter: AtomicU64::new(1),
         gate: RwLock::new(()),
         stopping: AtomicBool::new(false),
@@ -915,7 +1358,7 @@ fn start() -> World {
     });
     // The system serves the workload: a clax, its link, a viewer, its page.
     for _ in 0..2 {
-        let art = until("a clax to be published", || w.create().map_err(|r| shown(&r)));
+        let art = until("a clax to be published", || w.create(false).map_err(|r| shown(&r)));
         let id = lock(&w.arts)[art].id.clone();
         until(&format!("{id}'s link to be on"), || {
             let r = w.app(As::Shell, "PUT", &format!("/api/hosted/artifacts/{id}/link"), Some(json!({ "access": "viewer" })), Duration::from_secs(30));
@@ -930,6 +1373,8 @@ fn start() -> World {
         arts[art].link = Link::On;
         arts[art].viewers.push((viewer, 0));
     }
+    // And one shared with people alone.
+    until("a clax for people to be published", || w.create(true).map_err(|r| shown(&r)));
     w
 }
 
