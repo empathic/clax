@@ -161,9 +161,13 @@ had, each with its shortest schedule: no answer to an erased app object
 With those four closed it finds none within its bounds. That is a search, not
 a proof.
 
-The model covers a session's expiry, link passes, and rules 11 and 12. With
-rule 11 as written it finds a person still admitted left refused on a page
-load (`tests/holes.rs`). It does not cover rule 13 or the replica.
+The model covers a session's expiry, link passes, rules 11 to 13 and the
+replica. In them it finds these, each pinned with its shortest schedule
+in `tests/holes.rs`: a lost renewal ask is never made again
+(rule 11), a change closes everyone's sockets (rule 10), an open site
+stays closed at its app object after its maker is reinstated (rule 13),
+and the replica keeps an older answer of the same generation, or misses a
+lost one.
 
 ## Decisions
 
