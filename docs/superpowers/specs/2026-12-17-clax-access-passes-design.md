@@ -153,8 +153,9 @@ had, each with its shortest schedule: no answer to an erased app object
 With those four closed it finds none within its bounds. That is a search, not
 a proof.
 
-The model does not cover a session's expiry, link passes, rules 11 to 13, or
-the replica.
+The model covers a session's expiry, link passes, and rules 11 and 12. With
+rule 11 as written it finds a person still admitted left refused on a page
+load (`tests/holes.rs`). It does not cover rule 13 or the replica.
 
 ## Decisions
 
