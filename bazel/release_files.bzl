@@ -102,6 +102,7 @@ RELEASE_FILES = [
     "//scripts:bump-version.sh",
     "//scripts:check-version.sh",
     "//scripts:ensure-clax.sh",
+    "//scripts:make-unstable.sh",
     "//scripts:package-release.sh",
     "//scripts:pin-release.sh",
     "//scripts:sync-plugins.py",

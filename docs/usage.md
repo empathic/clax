@@ -112,6 +112,33 @@ runs that `clax`, then `cargo uninstall clax-cli` removes `~/.cargo/bin/clax`.
 It leaves `~/.local/bin/clax` alone, since that one comes from `install.sh`,
 and never touches your data in `~/.clax`.
 
+### The unstable marketplace
+
+For Claude Code there is a second marketplace, `clax-unstable`, that follows
+main: every push to main is built, and the plugin from that commit runs the
+`clax` built from it. Nothing is cloned or built on your machine.
+
+```
+/plugin marketplace add empathic/clax#unstable
+/plugin install clax@clax-unstable
+```
+
+It registers beside `clax`; keep one of the two plugins enabled, not both.
+It lives on the repository's `unstable` branch, which
+`.github/workflows/unstable.yml` rewrites at each push to main: main's tree,
+with the marketplace renamed and the plugins' wrapper pinned to that
+commit's build (`PINNED_BUILD`, the assets of the prerelease
+`unstable-<commit>`). The plugin there has no `version`, so Claude Code
+updates it at every commit: `/plugin marketplace update clax-unstable`, or
+turn on the marketplace's auto-update. The wrapper installs each build in
+`~/.clax/bin/<version>+<commit>/`, removes the build before it, and stops a
+daemon that runs from an older managed install, so the next call starts the
+new build's.
+
+It is unreleased code on your real Clax home, and it is not a way back: a
+build may migrate `~/.clax` to a schema the pinned release cannot read. The
+prereleases of the five newest builds are kept.
+
 ### The `clax` command on PATH, without a clone
 
 ```

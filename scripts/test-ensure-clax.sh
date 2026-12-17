@@ -871,6 +871,63 @@ prun ok
 if [ "$RC" = 0 ] && [ "$OUT" = "$CLAX_HOME/bin/$P/clax" ]; then pass "the managed install lives under \$CLAX_HOME/bin"
 else fail "the managed install lives under \$CLAX_HOME/bin (rc=$RC out=$OUT err=$ERR)"; fi
 
+# --- A pinned build of main (the unstable marketplace) --------------------------
+# A build of $P at commit $B: its own archives, under its prerelease's tag.
+# Its clax notes each `stop` it is asked for.
+B=0123456789abcdef0123456789abcdef01234567
+mkdir -p "$REL/good/unstable-$B"
+printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clax %s"; exit 0; fi\nif [ "$1" = stop ]; then echo stop >> "$HOME/stops"; fi\necho "build: $*"\n' "$P" > "$ROOT/payload/clax-build"
+chmod +x "$ROOT/payload/clax-build"
+for t in $TARGETS; do
+    "$HERE/package-release.sh" archive "$P" "$t" "$ROOT/payload/clax-build" "$REL/good/unstable-$B" > /dev/null
+done
+"$HERE/package-release.sh" sums "$REL/good/unstable-$B" > /dev/null
+bsum_of() { awk -v f="clax-$P-$1.tar.gz" '$2 == f { print $1 }' "$REL/good/unstable-$B/SHA256SUMS"; }
+PINNED_BUILD_WRAPPER="$ROOT/wrapper/build/ensure-clax.sh"
+with_pin "$SCRIPT" "$ROOT/wrapper/build/release.sh" "$P" "$(bsum_of aarch64-apple-darwin)" "$(bsum_of x86_64-apple-darwin)" \
+    "$(bsum_of x86_64-unknown-linux-musl)" "$(bsum_of aarch64-unknown-linux-musl)"
+sed "s/^PINNED_BUILD=\"\"$/PINNED_BUILD=\"$B\"/" "$ROOT/wrapper/build/release.sh" > "$PINNED_BUILD_WRAPPER"
+grep -qx "PINNED_BUILD=\"$B\"" "$PINNED_BUILD_WRAPPER" || { echo "FAIL: $SCRIPT lacks a PINNED_BUILD line" >&2; exit 1; }
+brun() { OUT="$(CLAX_RELEASE_BASE_URL="$BASE/ok" "$TOOLS/bash" "$PINNED_BUILD_WRAPPER" "$@" 2>"$SANDBOX/stderr" < /dev/null)"; RC=$?; ERR="$(cat "$SANDBOX/stderr")"; }
+
+# It installs beside the release of its version, from its own tag; the
+# release's install and no daemon are touched.
+new_env; : > "$REQLOG"
+prun ok
+brun
+if [ "$RC" = 0 ] && [ "$OUT" = "$HOME/.clax/bin/$P+$B/clax" ] && grep -q "^/ok/unstable-$B/clax-$P-.*\.tar\.gz$" "$REQLOG" \
+    && [ -x "$(MANAGED)/clax" ] && [ ! -e "$HOME/stops" ]; then
+    pass "a pinned build is installed under \$CLAX_HOME/bin/<version>+<commit>, from its prerelease"
+else fail "a pinned build is installed (rc=$RC out=$OUT err=$ERR reqs=$(cat "$REQLOG"))"; fi
+: > "$REQLOG"
+brun exec status
+if [ "$RC" = 0 ] && [ "$OUT" = "build: status" ] && [ "$(requests)" = 0 ]; then pass "an installed build runs without a download"
+else fail "an installed build runs without a download (rc=$RC out=$OUT err=$ERR reqs=$(requests))"; fi
+
+# A newer build replaces an older one's directory, and stops the daemon
+# that runs from a managed install, which a client of the same version
+# would leave running.
+new_env
+mkdir -p "$HOME/.clax/bin/$P+old" "$HOME/.clax/bin/$P"
+printf '{"port": 1, "pid": 1, "exe": "%s/.clax/bin/%s+old/clax"}\n' "$HOME" "$P" > "$HOME/.clax/daemon.json"
+brun
+if [ "$RC" = 0 ] && [ ! -e "$HOME/.clax/bin/$P+old" ] && [ -d "$HOME/.clax/bin/$P" ] && [ "$(cat "$HOME/stops" 2>/dev/null)" = stop ]; then
+    pass "a new build removes the older build and stops the daemon a managed install runs"
+else fail "a new build supersedes the older one (rc=$RC out=$OUT err=$ERR bin=$(listing "$HOME/.clax/bin") stops=$(cat "$HOME/stops" 2>/dev/null))"; fi
+
+# A daemon of a binary that is no managed install (a checkout's build) is
+# left alone, as is the daemon of this very build.
+for whose in "a checkout's build" "this build"; do
+    new_env
+    exe="$HOME/.clax/bin/$P+$B/clax"
+    if [ "$whose" != "this build" ]; then exe="$SANDBOX/repo/target/debug/clax"; fi
+    mkdir -p "$HOME/.clax"
+    printf '{"port": 1, "pid": 1, "exe": "%s"}\n' "$exe" > "$HOME/.clax/daemon.json"
+    brun
+    if [ "$RC" = 0 ] && [ ! -e "$HOME/stops" ]; then pass "a new build leaves the daemon of $whose running"
+    else fail "a new build leaves the daemon of $whose running (rc=$RC err=$ERR)"; fi
+done
+
 new_env; : > "$REQLOG"
 fake_clax "$FAKEBIN" "clax $V"
 set_bin "$FAKEBIN/clax"
