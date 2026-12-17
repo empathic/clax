@@ -9,12 +9,20 @@
 // both readings move forward by `ms`, and every timer started through
 // `after` that falls due by then runs at once, in order. The skew lives in
 // sessionStorage, so it holds across this tab's reloads as the budgets it
-// governs do. A production build compiles `__CLAX_TEST_CLOCK__` to false, so
-// none of that is in its bundle (web/scripts/bundle-size.mjs checks).
+// governs do. A test can also stop real time from running the timers: with
+// `clax.test-clock.hold` set to "1" in the tab's sessionStorage (before the
+// shell runs: a staged load sets it, web/e2e/load-stages.ts), a timer
+// started through `after` runs only when an advance passes its time, as
+// `closeAfter`'s always does, so a wait the shell caps (the top bar's, the
+// thread list's, a page's) never ends because the test took a while to
+// release an answer. A production build compiles `__CLAX_TEST_CLOCK__` to
+// false, so none of that is in its bundle (web/scripts/bundle-size.mjs
+// checks).
 
 declare const __CLAX_TEST_CLOCK__: boolean;
 
 const SKEW_KEY = "clax.test-clock.skew";
+const HOLD_KEY = "clax.test-clock.hold";
 type Pending = { due: number; seq: number; fn: () => void; label?: string; real: ReturnType<typeof setTimeout> | undefined };
 
 let skew = 0;
@@ -55,18 +63,24 @@ if (__CLAX_TEST_CLOCK__) {
   };
 }
 
+/** Whether this tab's timers run only when a test advances the clock. */
+function held(): boolean {
+  try { return sessionStorage.getItem(HOLD_KEY) === "1"; } catch { return false; }
+}
+
 /** Milliseconds on `performance.now()`'s scale. */
 export const now = (): number => performance.now() + skew;
 
 /** Milliseconds since the epoch, as `Date.now()`. */
 export const wall = (): number => Date.now() + skew;
 
-/** Runs `fn` once `ms` of this clock have passed; returns its cancel. A test-clock build keeps `label` on the pending timer for `claxTestClock.dueIn`; production ignores it. */
+/** Runs `fn` once `ms` of this clock have passed; returns its cancel. A test-clock build keeps `label` on the pending timer for `claxTestClock.dueIn`; production ignores it. A test-clock build whose tab holds its timers (`clax.test-clock.hold`) runs `fn` only when an advance passes its time. */
 export function after(ms: number, fn: () => void, label?: string): () => void {
   if (!__CLAX_TEST_CLOCK__) {
     const id = setTimeout(fn, ms);
     return () => clearTimeout(id);
   }
+  if (held()) return closeAfter(ms, fn, label);
   const p: Pending = { due: now() + ms, seq: ++seq, fn, label, real: setTimeout(() => { if (pending.delete(p)) fn(); }, ms) };
   pending.add(p);
   return () => { clearTimeout(p.real); pending.delete(p); };

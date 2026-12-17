@@ -390,6 +390,22 @@ describe("EventStream", () => {
     }
   });
 
+  it("connects without the token's cookie TOKEN_WAIT_MS after it asked for a token that does not answer", async () => {
+    // A fresh module: the token answer is kept for the page once it came.
+    vi.resetModules();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const { EventStream: Fresh } = await import("./stream");
+    const w = new Fresh(window, maker);
+    w.watch(["gallery"], () => {});
+    await vi.advanceTimersByTimeAsync(TOKEN_WAIT_MS - 1);
+    expect(links).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(links).toHaveLength(1);
+    expect(links[0].topics).toEqual(["gallery"]);
+    w.close();
+  });
+
   it("stops asking for the shared worker once it failed before answering", async () => {
     let made = 0;
     class BrokenWorker {

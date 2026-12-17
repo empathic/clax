@@ -60,7 +60,8 @@ import { SECRET, hostedDaemon } from "./hosted-helpers";
 import { ask } from "./questions-helpers";
 import { type Apart, type Landmark, type Place, formatShifts, formatTexts, landmarks, layoutShifts, overlaps, recordLayoutShifts, recordTexts, shiftTotal, shownTexts, textHistory } from "./layout-shift";
 import { type StageRule, stageLoad } from "./load-stages";
-import { quietEval } from "./time";
+import { BAR_WAIT_MS } from "../shell/src/view/bar-wait";
+import { advance, quietEval } from "./time";
 
 const PAGE = `<!doctype html><meta name="color-scheme" content="light dark"><style>body{background:Canvas;color:CanvasText;font:16px system-ui;margin:24px}</style><main><h2>Quarterly goals</h2><p>Ship the roadmap.</p><figure id="chart">Chart</figure></main>`;
 
@@ -630,6 +631,36 @@ test.describe("on a desktop, with ClaxBot", () => {
       await expect(page.locator(".bot-banner-at")).toHaveCount(0);
     });
   }
+});
+
+// The caps on the page's waits, on the shell's clock: what decides the top
+// bar's optional controls (here, the remotes), the thread list's questions
+// and this viewer's approval requests never answer. However long the staged
+// load took in real time, the bar's controls and the thread list wait; past
+// `BAR_WAIT_MS` (and the list's caps, `QUESTIONS_WAIT_MS` and
+// `APPROVALS_WAIT_MS`, as long) on the clock, the essential controls show,
+// Comment usable, and the thread cards, without the hung answers' pieces.
+test.describe("on a desktop, answers that never come", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+  test("hold the top bar's controls and the thread cards until their caps, and no longer", async ({ page, freshDaemon: d }) => {
+    const sd = await seed(page, d, "owner");
+    const hung = (u: URL) => NEVER(u) || /^\/api\/artifacts\/[^/]+\/remotes$/.test(u.pathname) || u.pathname === "/api/questions" || (u.pathname === "/api/inbox" && u.searchParams.get("kind") === "approval");
+    await page.addInitScript(() => { Reflect.deleteProperty(window, "SharedWorker"); });
+    const load = await stageLoad(page, ORDER, { never: hung });
+    await page.goto(`${d.base}/a/${sd.id}`, { waitUntil: "commit" });
+    await load.drive(async () => (await pageShown(page)).length === 0);
+    const waits = () => quietEval<{ bar: boolean; cards: boolean }>(page, `({ bar: !!document.querySelector(".topbar .tools.deciding"), cards: !!document.querySelector(".page.cards-wait") })`);
+    expect(await waits(), "the waits with the page shown and nothing more to release").toEqual({ bar: true, cards: true });
+    await advance(page, BAR_WAIT_MS);
+    await expect(page.locator(".topbar .tools.deciding")).toHaveCount(0);
+    await expect(page.locator(".page.cards-wait")).toHaveCount(0);
+    await expect(page.locator(".topbar .comment")).toBeVisible();
+    await expect(page.locator(".topbar .comment")).toBeEnabled();
+    for (const sel of [".topbar .vbtn", ".topbar .more > button", ".topbar .theme-switch"]) await expect(page.locator(sel)).toBeVisible();
+    await expect(page.locator(".viewer .drawer .thread-card")).toHaveCount(2);
+    await expect(page.locator(".viewer .drawer .thread-card").first()).toBeVisible();
+    await expect(page.locator(".viewer .drawer .thread-approval")).toHaveCount(0);
+  });
 });
 
 test.describe("on a narrow window, an artifact without threads", () => {

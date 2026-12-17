@@ -223,8 +223,9 @@ export function viewReady(s: ViewState): s is ViewState & { data: Loaded } {
 /** How long a pick's start stays valid for its pick (longer than the
  * longest clip render, an area's 12 s). */
 const PICK_WAIT_MS = 20_000;
-/** The longest the stream waits for the frame's first load before opening:
- * it opens after the page has painted, so it never competes with it. */
+/** The longest the stream waits for the frame's first load before opening
+ * (on the shell's clock, `../clock` `after`): it opens after the page has
+ * painted, so it never competes with it. */
 export const STREAM_WAIT_MS = 1500;
 
 /** The notice kind for a thread the daemon kept without its screenshot. */
@@ -1030,7 +1031,7 @@ export class ArtifactController {
     // The stream's first `ready` reloads the threads either way; it opens
     // once the frame has loaded (or after `STREAM_WAIT_MS`), so its worker
     // and requests come after the page's first paint.
-    this.life.timeout(() => this.openStream(), STREAM_WAIT_MS);
+    this.life.defer(after(STREAM_WAIT_MS, () => this.openStream()));
   }
 
   /** @internal (also app mode's auto-follow: a newer version loaded in place) */
