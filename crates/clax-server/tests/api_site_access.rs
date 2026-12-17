@@ -3184,6 +3184,46 @@ async fn a_send_or_a_wait_that_never_ends_fails_in_time_and_stays_due() {
     assert!(!sync.behind());
 }
 
+/// An artifact's first copy whose send never answers fails after
+/// [`SEND_TIMEOUT`], its app data having moved first (that move's own
+/// bound let go once it answered): the copy stays due, and is sent once
+/// its server answers.
+///
+/// [`SEND_TIMEOUT`]: clax_http::site_host::SEND_TIMEOUT
+#[tokio::test]
+async fn a_first_copy_whose_send_never_answers_fails_in_time_and_stays_due() {
+    use clax_http::site_host::SEND_TIMEOUT;
+    use std::sync::atomic::Ordering;
+    let timer = Arc::new(clax_testkit::ManualSleeper::default());
+    let (site, sites, _clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let state = &site.ts.state;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    sites.stall.store(true, Ordering::SeqCst);
+    let (_, fired) = tokio::join!(
+        clax_testkit::within("the flush", sync.flush(state)),
+        async {
+            // The send stalls once the move has answered: the one bound
+            // waiting is the send's.
+            sites.stalled.notified().await;
+            timer.wait_for(SEND_TIMEOUT, 1).await;
+            timer.fire(SEND_TIMEOUT)
+        }
+    );
+    assert_eq!(fired, 1);
+    assert_eq!(copies_of(&sites, &aid), 0);
+    assert!(
+        state.store.app_data_state(&id).unwrap().moved,
+        "the move answered before the send"
+    );
+    assert!(sync.behind(), "the first copy stays due");
+    sites.stall.store(false, Ordering::SeqCst);
+    sync.flush(state).await;
+    assert_eq!(copies_of(&sites, &aid), 1);
+    assert!(!sync.behind());
+}
+
 /// A copy whose send timed out arrives at the artifact's server after a
 /// newer one was taken: it is answered as taken and changes nothing, so
 /// the link turned off in between stays off and nothing is left due. The
@@ -4224,6 +4264,22 @@ async fn a_failing_erase_holds_up_no_other_and_is_tried_again_after_a_growing_wa
     while sync.pass(state, 10).await {}
     assert_eq!(*sites.erased.lock().unwrap(), [b.as_str(), a.as_str()]);
     assert!(!sync.passing(state).await, "nothing is owed after");
+}
+
+/// A pass of no artifact (a limit of 0, as the Worker's test routes hold
+/// the pass with `CLAX_TEST_PASS_BATCH`) erases nothing and says nothing
+/// more is due of it, the erase still owed.
+#[tokio::test]
+async fn a_pass_of_none_erases_nothing_and_says_so() {
+    let (site, sites, _clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let state = &site.ts.state;
+    sync.flush(state).await;
+    while sync.pass(state, 10).await {}
+    purged_draft(&site.ts.store);
+    assert!(!sync.pass(state, 0).await, "nothing more of a pass of none");
+    assert!(sites.erased.lock().unwrap().is_empty());
+    assert!(sync.passing(state).await, "the erase is still owed");
 }
 
 /// An artifact's app data move before its first copy that never answers

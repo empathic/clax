@@ -1385,7 +1385,8 @@ impl SiteSync {
                 return true;
             }
         };
-        let more = owed.len() >= limit;
+        // A pass of none (a limit of 0) lists none and leaves none more.
+        let more = limit > 0 && owed.len() >= limit;
         for aid in owed {
             let erased = match ArtifactId::parse(&aid) {
                 Ok(id) => erase_one(s, &id, Wait::Bounded).await.map(drop),
