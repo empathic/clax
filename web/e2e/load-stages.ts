@@ -12,11 +12,19 @@
 // The order is a list of rules; a request takes the first rule it matches,
 // and requests matching no rule come after all of them. Ties go by method
 // and URL, then by arrival. A response that never finishes (an event
-// stream) counts as done once its headers arrive.
+// stream) counts as done once its headers arrive. A request the test says
+// never answers (`never`) is held for good: never released, never waited on.
+//
+// Time does not run the page's timers meanwhile: the shell's timers wait
+// for the test to advance its clock (`holdShellTimers`), so a stage the
+// machine is slow to release is no different from a quick one. What the
+// shell caps (the top bar's controls, the thread list, a page moved to)
+// waits for the answer however long it is held, as it does for one that
+// comes at once; a test that means a cap to end advances the clock past it.
 import type { Page, Request, Route } from "@playwright/test";
 import { expect } from "./fixtures";
 import { markStage } from "./layout-shift";
-import { settle } from "./time";
+import { holdShellTimers, settle } from "./time";
 
 export type StageRule = { name: string; match: (url: URL, req: Request) => boolean };
 
@@ -34,10 +42,12 @@ export type StagedLoad = {
   released: string[];
 };
 
-/** Holds `page`'s requests at gates from now on (call before `goto`, which
- * must not wait past `commit`: the load event waits for released requests). */
-export async function stageLoad(page: Page, order: StageRule[], opts: { hold?: (req: Request) => boolean } = {}): Promise<StagedLoad> {
+/** Holds `page`'s requests at gates from now on, and the shell's timers
+ * until the test advances its clock (call before `goto`, which must not
+ * wait past `commit`: the load event waits for released requests). */
+export async function stageLoad(page: Page, order: StageRule[], opts: { hold?: (req: Request) => boolean; never?: (url: URL, req: Request) => boolean } = {}): Promise<StagedLoad> {
   const hold = opts.hold ?? (req => !(req.isNavigationRequest() && req.frame() === page.mainFrame()));
+  await holdShellTimers(page);
   const held: Held[] = [];
   const released: string[] = [];
   // Released requests whose response has not finished.
@@ -57,6 +67,7 @@ export async function stageLoad(page: Page, order: StageRule[], opts: { hold?: (
     const req = route.request();
     if (!hold(req)) return route.fallback();
     const url = new URL(req.url());
+    if (opts.never?.(url, req)) return new Promise<void>(() => {});
     const at = order.findIndex(r => r.match(url, req));
     let release = () => {};
     const gate = new Promise<void>(r => { release = r; });

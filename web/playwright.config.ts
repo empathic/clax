@@ -28,6 +28,10 @@ const outputs = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
 // saw) before its test's limit ends it.
 const HANG_MS = 120_000;
 const WAIT_MS = HANG_MS - 10_000;
+// The staged loads' specs: the pages beside the gallery's (the
+// `smooth-pages` project) and the others' (`smooth`).
+const SMOOTH_PAGES = /pages-smooth\.spec\.ts$/;
+const SMOOTH = /(artifact|signin|gallery)-smooth\.spec\.ts$/;
 
 export default defineConfig({
   testDir: "e2e",
@@ -57,7 +61,12 @@ export default defineConfig({
     // and the shell reporting problems with Clax into its own queue
     // (e2e/feedback.spec.ts).
     { name: "queues", testMatch: /(queues|feedback-loop|feedback)\.spec\.ts$/ },
-    { name: "rest", testIgnore: /(gesture|chrome-overlay|app-shots|queues|feedback-loop|feedback)\.spec\.ts$/ },
+    // Pages that load in their final shape: each load played one response
+    // at a time (e2e/load-stages.ts), the slowest tests of the suite, in
+    // two lanes of their own (//web:e2e_smooth, //web:e2e_smooth_pages).
+    { name: "smooth", testMatch: SMOOTH },
+    { name: "smooth-pages", testMatch: SMOOTH_PAGES },
+    { name: "rest", testIgnore: [/(gesture|chrome-overlay|app-shots|queues|feedback-loop|feedback)\.spec\.ts$/, SMOOTH, SMOOTH_PAGES] },
   ],
   reporter: "list",
 });

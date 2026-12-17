@@ -28,6 +28,7 @@ import { api, contentFrame, registerSession, streamLive } from "../../e2e/fixtur
 import { quietIn, REEL_EPOCH } from "../camera.ts";
 import { cursorPress, cursorTo } from "../cursor.ts";
 import type { Director, Stage, Vignette } from "../director.ts";
+import { hideThreads } from "../threads.ts";
 
 const TITLE = "Northwind Launch Plan";
 /** The five versions, oldest first: label, note, and how long before the roll each was published. */
@@ -133,10 +134,7 @@ async function landed(d: Director, cast: Cast, n: number, latest: number): Promi
  * panel's own toggle, pressed off camera with no pointer moved.
  */
 async function closeThreads(d: Director, page: Page): Promise<void> {
-  const open = () => quietIn<boolean>(page, page.mainFrame(), `document.querySelector("button.threads")?.getAttribute("aria-pressed") === "true"`);
-  if (!(await open())) return;
-  await d.offstage(() => quietIn(page, page.mainFrame(), `document.querySelector("button.threads").click()`));
-  await d.until(async () => !(await open()), "the threads panel closed");
+  await d.offstage(() => hideThreads(page));
 }
 
 /**
@@ -196,8 +194,7 @@ export default {
     await contentFrame(page, aid, VERSIONS.length);
     await streamLive(page);
     await versionButton(page).waitFor({ state: "visible" });
-    await quietIn(page, page.mainFrame(), `document.querySelector('button.threads[aria-pressed="true"]')?.click()`);
-    await page.locator('button.threads[aria-pressed="false"]').waitFor();
+    await hideThreads(page);
     return { page, base, token, sid, aid, staged };
   },
 

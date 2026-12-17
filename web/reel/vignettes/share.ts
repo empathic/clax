@@ -27,6 +27,7 @@ import { cursorPress } from "../cursor.ts";
 import type { Director, Stage, Vignette } from "../director.ts";
 import { CURVES, ease, typingDelays } from "../pace.ts";
 import { LIVE_PALETTE, memberIn, preferredColor, welcomedColor } from "../people.ts";
+import { hideThreads, showThreads } from "../threads.ts";
 
 const TITLE = "Northwind Board Deck";
 const COMMENT = "Split this by region?";
@@ -140,8 +141,7 @@ export default {
       await af.locator("#arr").waitFor({ state: "visible" });
       await alex.waitForFunction(() => ((window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0) > 0);
       // His threads are closed: he opens them once he has shared the deck.
-      const threads = alex.locator("button.threads");
-      if ((await threads.getAttribute("aria-pressed")) === "true") await threads.click();
+      await hideThreads(alex);
       await alex.getByRole("button", { name: "Share", exact: true }).waitFor({ state: "visible" });
       await quietIn(alex, af, HEARING);
       // Priya waits at her gallery, out of the deck.
@@ -195,7 +195,7 @@ export default {
     await d.hold(300);
     await d.press("Escape");
     // Alex opens his threads, where Priya's comment will show.
-    await d.click(alex.locator("button.threads"));
+    await showThreads(alex, d);
 
     // Priya opens the link: her token lights up in Alex's top bar.
     d.beat("arrive");

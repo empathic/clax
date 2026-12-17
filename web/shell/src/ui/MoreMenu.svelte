@@ -1,7 +1,17 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
-  // The top bar's ⋯ menu: open raw and copy link, and Versions at phone width,
+  // The top bar's ⋯ menu: wider than a phone, where the bar has no Threads
+  // button (the closed sidebar's strip and this item reach the threads; the
+  // phone has its Threads tab), it leads with Show threads or Hide threads
+  // (`threads`), as the sidebar is, with the open threads' count, which
+  // shows or hides the sidebar and closes the menu with focus back on its
+  // button; while an agent's question about the artifact is open and the
+  // sidebar is closed, its button carries a dot (`asking.svelte.ts`), laid
+  // over its corner, and says so in its name; there, where nothing else in
+  // the bar names the threads, its button is what a page's
+  // `shell.highlight("threads")` points at when no strip shows
+  // (`shell-controls.ts`). Then open raw and copy link, and Versions at phone width,
   // where the version button is hidden; Versions closes the menu and opens
   // the version menu (`onVersions`), and Fork (`onFork`, when the viewer may
   // fork) forks the shown version. On a live page (`pageHref`, the page's
@@ -10,11 +20,13 @@
   // every width (the bar has no Clone button), which opens the Clone dialog;
   // where the viewer may share the artifact on a hosted Clax (`onShare`),
   // phone width lists Share; where the owner may publish the artifact to a
-  // public Clax (`onPublish`), it lists Publish; on an app's page
+  // public Clax (`onPublish`), 900 px wide and narrower, where the bar hides
+  // Publish's buttons, it lists Publish; on an app's page
   // (`getHref`, its get page), it lists Get in Clax first. Phone width, where
-  // the bar hides the roster and the ClaxBot button, lists People and agents
-  // (`onPeople`, the people panel) and, while the artifact has runs, ClaxBot
-  // (`onBot`, the run panel). While ClaxBot is
+  // the bar hides the roster, lists People and agents (`onPeople`, the
+  // people panel), and 900 px and narrower, where the bar hides the ClaxBot
+  // button, while the artifact has runs, ClaxBot (`onBot`, the run panel).
+  // While ClaxBot is
   // on for the viewer (`usage`), it lists Usage at every width, with the
   // week's credits, linking to the page that details them. Where the viewer administers the artifact on
   // a hosted Clax (`onAnalytics`), it lists Analytics…. On a hosted
@@ -35,21 +47,30 @@
   // width outside the app, for a browser that may open it.
   import { tick } from "svelte";
   import { onHost } from "../transport";
-  import type { PublishOpener, UsageItem } from "./more-menu.svelte";
+  import { ASKING, asking } from "./asking.svelte";
+  import type { PublishOpener, ThreadsItem, UsageItem } from "./more-menu.svelte";
 
-  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null } = $props();
+  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null, threads = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null; threads?: ThreadsItem | null } = $props();
   let open = $state(false);
   const app = onHost();
   // Phone width, as the bar's `hide-sm` rule draws it; read on each open.
   let phone = $state(false);
+  // 900 px wide and narrower, where the bar hides Publish and the ClaxBot button (`hide-nr`).
+  let narrow = $state(false);
   let button: HTMLButtonElement | undefined = $state();
   let menu: HTMLDivElement | undefined = $state();
   async function toggle() {
     open = !open;
-    phone = !!onVersions && typeof matchMedia === "function" && matchMedia("(max-width: 700px)").matches;
+    phone = (!!onVersions || !!threads) && typeof matchMedia === "function" && matchMedia("(max-width: 700px)").matches;
+    narrow = !!onVersions && typeof matchMedia === "function" && matchMedia("(max-width: 900px)").matches;
     if (open) { await tick(); menu?.querySelector<HTMLElement>("a, button")?.focus(); }
   }
   function close() { open = false; button?.focus(); }
+  // The app's own bar has Threads: in the app the menu has no Threads item.
+  const reach = $derived(!!threads && !app);
+  // A question waits while the threads are hidden. At phone width the Threads tab carries the dot (the styles hide this one there).
+  const asks = $derived(reach && !threads!.open && asking.current);
+  const narrowNow = () => typeof matchMedia === "function" && matchMedia("(max-width: 700px)").matches;
   function outside(e: PointerEvent) {
     if (open && !menu?.contains(e.target as Node) && !button?.contains(e.target as Node)) open = false;
   }
@@ -79,16 +100,17 @@
 <svelte:window onpointerdown={outside} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="more" class:phone-only={app && !onClone && !usage} onkeydown={key} onfocusout={leave}>
-  <button type="button" class="icon" bind:this={button} aria-label="More" aria-haspopup="menu" aria-expanded={open} onclick={toggle}>
+<div class="more" class:phone-only={app && !onClone && !usage} class:asks onkeydown={key} onfocusout={leave}>
+  <button type="button" class="icon" bind:this={button} data-shell-fallback={reach ? "threads" : undefined} aria-label={asks && !narrowNow() ? `More, ${ASKING}` : "More"} aria-haspopup="menu" aria-expanded={open} onclick={toggle}>
     <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.4" fill="currentColor"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/><circle cx="13" cy="8" r="1.4" fill="currentColor"/></svg>
   </button>
   {#if open}
     <div class="more-menu" role="menu" bind:this={menu}>
+      {#if reach && !phone}<button type="button" role="menuitem" tabindex="-1" class="ghost threads-item" aria-label={`${threads!.open ? "Hide" : "Show"} threads, ${threads!.count} open${asks ? `, ${ASKING}` : ""}`} onclick={() => { close(); threads!.toggle(); }}>{threads!.open ? "Hide" : "Show"} threads <span class="usage-n">{threads!.count}</span></button>{/if}
       {#if phone && getHref}<a role="menuitem" tabindex="-1" href={getHref} onclick={close}>Get in Clax</a>{/if}
       {#if phone && onVersions}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onVersions(); }}>{pageHref ? "Snapshots" : "Versions"}</button>{/if}
       {#if phone && onPeople}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPeople(); }}>People and agents</button>{/if}
-      {#if phone && onBot}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onBot.open(); }}>{onBot.label}</button>{/if}
+      {#if narrow && onBot}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onBot.open(); }}>{onBot.label}</button>{/if}
       {#if phone && onFork}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onFork(); }}>Fork</button>{/if}
       {#if phone && pageHref && /^https?:\/\//.test(pageHref)}<a role="menuitem" tabindex="-1" href={pageHref} target="_blank" rel="noopener noreferrer" onclick={close}>Open page</a>{/if}
       {#if app}
@@ -101,7 +123,7 @@
       {#if canCopy && !app}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { onCopy(); close(); }}>Copy link</button>{/if}
       {#if onClone}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onClone(); }}>Clone with git…</button>{/if}
       {#if phone && onShare}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onShare(); }}>Share…</button>{/if}
-      {#if phone && onPublish}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPublish.open(); }}>{onPublish.label}</button>{/if}
+      {#if narrow && onPublish}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPublish.open(); }}>{onPublish.label}</button>{/if}
       {#if onPermissions}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPermissions(); }}>Permissions…</button>{/if}
       {#if inspectHref && !app}<a role="menuitem" tabindex="-1" href={inspectHref} onclick={close}>Inspect</a>{/if}
       {#if usage}<a role="menuitem" tabindex="-1" class="usage" class:warn={usage.warn} class:out={usage.out} href={usage.href} aria-label={`Usage: ${usage.label}`} title={usage.title} onclick={close}>Usage <span class="usage-n">{usage.text}</span></a>{/if}
@@ -126,7 +148,10 @@
   .more-menu > a:hover, .more-menu > button:not([aria-disabled]):hover { background: var(--hover); }
   .more-menu > button[aria-disabled]:hover { background: none; }
   .more-menu > button[aria-disabled] { cursor: default; }
-  .more-menu > a.usage { display: flex; justify-content: space-between; gap: 12px; }
+  .more-menu > a.usage, .more-menu > button.threads-item { display: flex; justify-content: space-between; gap: 12px; }
+  /* The question's dot, over the button's corner: it takes no room. */
+  .more.asks > button.icon::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--you); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
+  @media (max-width: 700px) { .more.asks > button.icon::after { display: none; } }
   .usage-n { font: 500 12.5px var(--font); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .usage.warn .usage-n { color: var(--tag-yellow-fg); }
   .usage.out .usage-n { color: var(--danger); }

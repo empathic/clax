@@ -30,6 +30,7 @@ import { cursorPress, cursorTo } from "../cursor.ts";
 import type { Director, Stage, Vignette } from "../director.ts";
 import { CURVES, ease } from "../pace.ts";
 import { LIVE_PALETTE, memberIn, welcomedColor } from "../people.ts";
+import { showThreads } from "../threads.ts";
 
 const ASK = "Make this a multiplayer game we can all play at once";
 const REPLY = "Made it a multiplayer star-chase. Everyone on the page plays; scores sync live.";
@@ -249,10 +250,7 @@ export default {
     const mf = await d.offstage(() => contentFrame(mia, aid, 2));
     // Mia's threads are open too, so her arena is the size of Alex's and
     // her shell pointer lands on her orb in his view.
-    await d.offstage(async () => {
-      const threads = mia.locator("button.threads");
-      if ((await threads.getAttribute("aria-pressed")) !== "true") await threads.click();
-    });
+    await d.offstage(() => showThreads(mia));
     await d.until(async () => (await alex.locator(".topbar button.reload").count()) > 0, "Alex's view offers the new version");
     // Alex's Reload loads the shell anew: pressed with the camera still, and
     // filmed again once the new document shows the game, so no frame is

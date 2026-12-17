@@ -13,7 +13,9 @@ export function followBadge(doc: Document): () => void {
 }
 
 /** Marks `<html data-questions>` while a question about `aid` is open (the
- * threads button and the phone's Threads tab show a dot); the result stops it. */
+ * closed sidebar's strip, the more menu's button and the phone's Threads
+ * tab show a dot: `ui/asking.svelte.ts`, `ui/InboxAnchor.svelte`); the
+ * result stops it. */
 export function followDot(doc: Document, aid: string): () => void {
   const { questions } = shared();
   const show = () => doc.documentElement.toggleAttribute("data-questions", questions.byArtifact(aid).some(q => q.status === "open"));

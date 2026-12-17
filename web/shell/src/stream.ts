@@ -61,7 +61,8 @@ export const HIDDEN_MS = 30_000;
  * before the page counts it dead and connects to a new one. */
 export const DEAD_MS = 35_000;
 /** How long the page waits for the token request (which sets the events
- * cookie) before connecting without it. */
+ * cookie) before connecting without it (on the shell's clock, `./clock`
+ * `after`). */
 export const TOKEN_WAIT_MS = 3000;
 
 /** The page's line to the hub; `pinged` when the hub's pings show it alive;
@@ -476,7 +477,7 @@ export class EventStream {
     const lost = () => { if (box.link) this.lost(box.link); };
     void (async () => {
       // The token request sets the events cookie the hub's requests carry.
-      await Promise.race([getToken(), new Promise(r => setTimeout(r, TOKEN_WAIT_MS))]);
+      await Promise.race([getToken(), new Promise<void>(r => after(TOKEN_WAIT_MS, r))]);
       // The page left meanwhile: no hub to join (and no port to leave open
       // in the back/forward cache).
       if (this.linking !== ticket) return;
