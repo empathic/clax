@@ -103,6 +103,62 @@ so that a new kind of failure is not lost among them:
 | `no request is answered 500` | one more kind is known: a document call that races its artifact's delete gets `database error` (`crates/clax-store/src/app_data/mod.rs`) |
 | `a publish is refused because a version's directory holds content no version records` | a process killed between a publish's content write and its row leaves the artifact refusing every publish (`crates/clax-store/src/artifacts.rs`) |
 
+## clax-worker
+
+**What it tests.** The hosted Worker, where each clax's site
+(`<ID>.<site domain>`) is served by a Durable Object of its own that holds
+a copy of what the instance records (`crates/clax-worker/src/clax.rs`).
+
+**The deployment** (`clax-worker/config`). One container runs the bundle
+`//crates/clax-worker:bundle` builds, with the wrangler the repository's
+tests use (`wrangler dev --local`: miniflare and workerd), its objects'
+storage on a volume, so a killed Worker comes back with what it had
+written. The Worker is wasm, which Antithesis does not instrument: a run
+is guided by the driver's coverage alone. Nothing here is Cloudflare's
+own platform: its eviction, its storage and its scheduling of an object's
+requests are miniflare's.
+
+**The driver** (`clax-fleet/driver/src/bin/worker.rs`, in the fleet
+driver's image) writes through the app host and reads through each clax's
+site host:
+
+| rule | what it sends |
+|---|---|
+| `publish` | a new version, as the owner |
+| `link` | the clax's link turned on, and a viewer signed in to its site; or the link turned off |
+| `read_site`, `read_site_as_nobody`, `read_site_version` | the site's page as a link viewer and as a visitor nobody admitted; one version from the site |
+| `view`, `views` | a page view reported on the site; the views its instance counts |
+| `room` | a round of a room on the app host, which the clax's object serves; half the timelines, by a draw at their start, open no room socket at all, and the link change after faults is checked under a name for each half |
+| `create_artifact`, `delete_artifact`, `absent_sites` | up to six live claxen; a rare delete; the sites of deleted and unknown IDs |
+| `eventually_rule` | rarely: stops faults, waits for the Worker, checks that each site agrees with its instance, ends the timeline |
+
+**The properties it checks.**
+
+- The copy: a site serves only what was published to its clax, no version
+  older than one acknowledged before the request, and never an older one
+  than it served before; a version is served with the content it was
+  acknowledged with.
+- Access: a private site is not served to a visitor nobody admitted; a
+  link's viewer is refused once the link is off, and served when signed in
+  since it was turned on; a deleted clax's site and the site of an unknown
+  ID are not served.
+- Views: the instance counts no more views than the site was sent.
+- Rooms: as for clax-fleet, on the object that now holds the room.
+- Once faults stop, with nothing new written: each site comes to serve
+  its instance's current version to a viewer of a link that is on, and
+  refuses the viewers of a link that is off and of a deleted clax. Then a
+  link turned on anew admits a viewer to the current version, and turned
+  off refuses that viewer's next request.
+
+Not covered: shares with a person, sign-out, sites open to the world,
+documents and assets through the site, drafts, the pass that sends
+existing artifacts their copy after an upgrade, more than one instance.
+
+```sh
+antithesis/clax-worker/scripts/build.sh        # the bundle (Bazel), then both images
+antithesis/clax-worker/scripts/launch.sh 24    # build, validate, launch with 24 compute hours
+```
+
 ## access-model
 
 **What it is.** Not a workload: a pure Rust model of the access protocol
