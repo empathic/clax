@@ -2,14 +2,17 @@
 // (bazel/wasm/worker.bzl): from the Worker's wasm module to the directory
 // wrangler deploys (index.js, index_bg.wasm, package.json, worker/shim.mjs).
 //
-//   node worker_bundle.mjs --wasm M --out DIR --wasm-bindgen B --wasm-opt O
-//       --esbuild E --shim SHIM --sdk-version V --package-json JSON
+//   node worker_bundle.mjs --wasm M --checker C --checker-glue G --out DIR
+//       --wasm-bindgen B --wasm-opt O --esbuild E --shim SHIM --sdk-version V
+//       --package-json JSON
 //
 // The steps and their arguments are worker-build's for `--release` on a
 // module target with panic recovery (its src/main.rs and src/build/mod.rs):
 // wasm-bindgen, wasm-opt, the producers section naming the workers-rs SDK,
 // the shim with a handler per exported entry point and a proxy per exported
-// class, bundled by esbuild.
+// class, bundled by esbuild. Beside it, the checker module (crates/clax-checker)
+// through wasm-bindgen and wasm-opt alike, as checker_bg.wasm, and its glue
+// (checker_glue.mjs), which the Worker's module imports as `clax-checker`.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +22,7 @@ const args = {};
 for (let i = 2; i < process.argv.length; i += 2) {
   args[process.argv[i].replace(/^--/, "")] = process.argv[i + 1];
 }
-for (const k of ["wasm", "out", "wasm-bindgen", "wasm-opt", "esbuild", "shim", "sdk-version", "package-json"]) {
+for (const k of ["wasm", "checker", "checker-glue", "out", "wasm-bindgen", "wasm-opt", "esbuild", "shim", "sdk-version", "package-json"]) {
   if (!args[k]) throw new Error(`worker_bundle.mjs: --${k} is required`);
 }
 const out = resolve(args.out);
@@ -31,6 +34,15 @@ run(args["wasm-bindgen"], [
   resolve(args.wasm), "--out-dir", out, "--no-typescript", "--target", "module", "--out-name", "index",
   "--experimental-reset-state-function", "--force-enable-abort-handler",
 ]);
+
+// The checker module, the same way, with the reset that replaces an
+// instance a trap or a stack overflow left half written. Its JavaScript is
+// bundled with the glue below, and removed after.
+run(args["wasm-bindgen"], [
+  resolve(args.checker), "--out-dir", out, "--no-typescript", "--target", "module", "--out-name", "checker",
+  "--experimental-reset-state-function",
+]);
+writeFileSync(join(out, "checker_glue.mjs"), readFileSync(resolve(args["checker-glue"])));
 
 // wasm-opt -O, with worker-build's explicit feature set (no encoding
 // workerd does not read yet) and the names section kept.
@@ -140,10 +152,13 @@ let shim = readFileSync(args.shim, "utf8").replace("$HANDLERS", handlers);
 for (const c of classes) shim += `export const ${c} = new Proxy(exports.${c}, classProxyHooks);\n`;
 writeFileSync(join(out, "shim.js"), shim);
 
-run(args.esbuild, ["--external:./index_bg.wasm", "--external:cloudflare:*", "--format=esm", "--bundle", "./shim.js",
+run(args.esbuild, ["--external:./index_bg.wasm", "--external:./checker_bg.wasm", "--alias:clax-checker=./checker_glue.mjs",
+  "--external:cloudflare:*", "--format=esm", "--bundle", "./shim.js",
   "--outfile=index.js", "--allow-overwrite", "--minify", "--log-level=warning"], out);
 writeFileSync(join(out, "index.js"), readFileSync(join(out, "index.js"), "utf8").replaceAll("import source ", "import "));
 rmSync(join(out, "shim.js"));
+rmSync(join(out, "checker.js"));
+rmSync(join(out, "checker_glue.mjs"));
 rmSync(join(out, "snippets"), { recursive: true, force: true });
 
 mkdirSync(join(out, "worker"), { recursive: true });

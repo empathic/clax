@@ -283,7 +283,8 @@ filegroup(
 )
 
 # What the unit tests and the typecheck read outside web/: the toolpath
-# vectors, the browser tests of the hosted demo (they import demo/lib), the
+# vectors, the library runtime's conformance fixture of packs, the browser
+# tests of the hosted demo (they import demo/lib), the
 # home app's modules, its unit tests and the kit (apps/clax_app/home_unit),
 # the host relay's scripts for one long answer (relay_fixture), and the
 # reel's recorder (web/reel, a package of its own, so no input of :dist).
@@ -296,6 +297,9 @@ UNIT_DATA = [
     "//apps/clax_app:kit",
     "//apps/clax_app:relay_fixture",
     "//crates/clax-core:toolpath_vectors_bin",
+    # The library runtime's conformance fixture of a pack's library
+    # (bridge/test/pack-conformance.test.ts).
+    "//crates/clax-pack:page_conformance_bin",
     "//demo:files",
 ]
 
@@ -381,6 +385,8 @@ E2E_DATA = [
     ":node_modules",
     "//crates/clax-cli:clax",
     "//crates/clax-cli:clax_warm",
+    # The Pack API reference's example clax (e2e/packs.spec.ts publishes it).
+    "//crates/clax-pack:board_fixture_bin",
     "//demo:files",
     "@chromium//:browsers",
 ]

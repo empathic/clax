@@ -94,6 +94,54 @@ impl Reserved {
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }
+
+    /// Why a host's surface may not be named `name`, a lowercase word,
+    /// when it may not: a TypeScript reserved word, an ECMAScript
+    /// reserved word in strict mode, a prompt file's prefix (`core`,
+    /// `rules`), a field of a run's step ([`STEP_FIELDS`]), or one of
+    /// these reserved names. What the check of a host's surface refuses
+    /// its name for beyond its grammar and length, in that order, with
+    /// the same messages; a pack's directory is held to it too.
+    #[must_use]
+    pub fn refuses(&self, name: &str) -> Option<String> {
+        word_refused(name)
+            .or_else(|| {
+                STEP_FIELDS.contains(&name).then(|| {
+                    format!(
+                        "`{name}` is a reserved name: a host's surface may not be named as a field of a run's step ({})",
+                        STEP_FIELDS.join(", ")
+                    )
+                })
+            })
+            .or_else(|| {
+                self.holds(name).then(|| {
+                    format!(
+                        "`{name}` is a reserved name: a host's surface may not be named `clax` or as one of Clax's own namespaces ({})",
+                        self.names().collect::<Vec<_>>().join(", ")
+                    )
+                })
+            })
+    }
+}
+
+/// Why no surface, Clax's own neither, may be named `name`, a lowercase
+/// word: a TypeScript reserved word, an ECMAScript reserved word in
+/// strict mode, or a prompt file's prefix.
+fn word_refused(name: &str) -> Option<String> {
+    if RESERVED_WORDS.contains(&name) {
+        return Some(reserved_word(name, "a surface"));
+    }
+    if STRICT_WORDS.contains(&name) {
+        return Some(format!(
+            "`{name}` is one of ECMAScript's reserved words in strict mode, which cannot name a surface: what the model reads of the surface would not be TypeScript"
+        ));
+    }
+    if PROMPT_PREFIXES.contains(&name) {
+        return Some(format!(
+            "`{name}` cannot name a surface: in a prompt file the slots `{{core.…}}` and `{{rules.…}}` are the core's, so a surface named `core` or `rules` could have no slot of its own"
+        ));
+    }
+    None
 }
 
 /// Whose surface a definition is.
@@ -973,46 +1021,12 @@ fn surface(
     if let Some(m) = too_long(name, limits) {
         return problem(Decl::Surface, m);
     }
-    if RESERVED_WORDS.contains(&name.as_str()) {
-        return problem(Decl::Surface, reserved_word(name, "a surface"));
-    }
-    if STRICT_WORDS.contains(&name.as_str()) {
-        return problem(
-            Decl::Surface,
-            format!(
-                "`{name}` is one of ECMAScript's reserved words in strict mode, which cannot name a surface: what the model reads of the surface would not be TypeScript"
-            ),
-        );
-    }
-    if PROMPT_PREFIXES.contains(&name.as_str()) {
-        return problem(
-            Decl::Surface,
-            format!(
-                "`{name}` cannot name a surface: in a prompt file the slots `{{core.…}}` and `{{rules.…}}` are the core's, so a surface named `core` or `rules` could have no slot of its own"
-            ),
-        );
-    }
-    if let Author::Host { .. } = author
-        && STEP_FIELDS.contains(&name.as_str())
-    {
-        return problem(
-            Decl::Surface,
-            format!(
-                "`{name}` is a reserved name: a host's surface may not be named as a field of a run's step ({})",
-                STEP_FIELDS.join(", ")
-            ),
-        );
-    }
-    if let Author::Host { reserved } = author
-        && reserved.holds(name)
-    {
-        return problem(
-            Decl::Surface,
-            format!(
-                "`{name}` is a reserved name: a host's surface may not be named `clax` or as one of Clax's own namespaces ({})",
-                reserved.names().collect::<Vec<_>>().join(", ")
-            ),
-        );
+    let refused = match author {
+        Author::Host { reserved } => reserved.refuses(name),
+        Author::Clax => word_refused(name),
+    };
+    if let Some(m) = refused {
+        return problem(Decl::Surface, m);
     }
     if let Some(rules) = &root.rules
         && let Some(m) = doc_comment(rules, limits.rules_bytes, "the surface's rules", notation)

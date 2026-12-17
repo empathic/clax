@@ -119,7 +119,11 @@ fn bad_decl(message: impl Into<String>) -> CoreError {
     CoreError::invalid("invalid_capabilities", message)
 }
 
-fn segment_ok(seg: &str) -> bool {
+/// Whether `seg` is one segment of a path: 1 to [`MAX_SEGMENT_BYTES`]
+/// bytes of ASCII letters, digits and `_ - . ~ : @ +`, and not `.` or
+/// `..`.
+#[must_use]
+pub fn segment_ok(seg: &str) -> bool {
     !seg.is_empty()
         && seg != "."
         && seg != ".."
@@ -306,8 +310,10 @@ impl Rules {
     }
 
     /// Every prefix whose per-viewer subtrees are private: `data/users` and
-    /// the prefix of each declared `{self}` rule.
-    fn self_prefixes(&self) -> Vec<Vec<String>> {
+    /// the prefix of each declared `{self}` rule, each once, `data/users`
+    /// first and the rest in the order declared.
+    #[must_use]
+    pub fn self_prefixes(&self) -> Vec<Vec<String>> {
         let mut out = vec![
             USERS_PREFIX
                 .split('/')
