@@ -1,7 +1,8 @@
 //! What a sign-out costs when every notice it owes is lost, for a page
 //! framed by the instance (which renews with a fresh ticket) and for a tab
-//! of its own (which cannot fetch one), and what a sign-out costs everyone
-//! else at the clax when its notice arrives. The design as written.
+//! of its own (which cannot fetch one); that a sign-out whose notice
+//! arrives costs every other session at the clax nothing; and how long the
+//! app object keeps an ended session. The design as written.
 #![warn(clippy::disallowed_methods)]
 
 mod common;
@@ -128,37 +129,67 @@ fn a_sign_out_whose_notice_arrives_is_refused_at_once() {
     assert!(!served(&mut w, ANN_0));
 }
 
-/// Bo's sign-out raises the clax's generation: Ann's tab of its own,
-/// proved more than the re-proof limit ago, is refused and cannot renew
-/// until it reloads, and Ann's socket is closed.
-#[test]
-fn another_person_s_sign_out_cuts_a_tab_of_its_own_and_every_socket() {
+/// Opens a socket for each of Ann's two sessions and Bo's, at time 0, then
+/// lets two hours pass: past the re-proof limit, so a tab of its own could
+/// not renew without a ticket.
+fn three_sockets_two_hours_on() -> World {
     let mut w = shared_with_ann();
     load(&mut w, ANN_1);
     load(&mut w, ANN_0);
     load(&mut w, BO_2);
-    ok(&mut w, Action::OpenSocket { b: ANN_0, c: C });
-    assert_eq!(w.apps[C as usize].sockets.len(), 1);
+    for b in [ANN_0, ANN_1, BO_2] {
+        ok(&mut w, Action::OpenSocket { b, c: C });
+    }
+    assert_eq!(w.apps[C as usize].sockets.len(), 3);
     ok(&mut w, Action::Advance { minutes: 120 });
-    assert!(served(&mut w, ANN_1));
+    w
+}
+
+fn sockets_of(w: &World) -> Vec<u8> {
+    w.apps[C as usize].sockets.iter().map(|(b, _)| *b).collect()
+}
+
+/// Bo's sign-out refuses Bo's pass and closes Bo's socket, and nothing of
+/// Ann's: her tab of its own, proved past the re-proof limit, is still
+/// served and keeps its socket.
+#[test]
+fn another_person_s_sign_out_leaves_every_other_session_alone() {
+    let mut w = three_sockets_two_hours_on();
+    let generation = w.apps[C as usize].generation;
     ok(&mut w, Action::SignOut { s: 2 });
     settle(&mut w);
-    assert!(w.apps[C as usize].sockets.is_empty());
-    assert!(!served(&mut w, ANN_1));
-    ok(
-        &mut w,
-        Action::AskPass {
-            b: ANN_1,
-            c: C,
-            ticket: false,
-            old: true,
-        },
-    );
-    settle(&mut w);
-    assert!(
-        !served(&mut w, ANN_1),
-        "renewed without a ticket past the re-proof limit"
-    );
-    load(&mut w, ANN_1);
+    assert_eq!(w.apps[C as usize].generation, generation);
+    assert_eq!(sockets_of(&w), vec![ANN_0, ANN_1]);
+    assert!(!served(&mut w, BO_2));
+    assert!(served(&mut w, ANN_0));
     assert!(served(&mut w, ANN_1));
+}
+
+/// The same holds for the signing-out person's other session.
+#[test]
+fn a_sign_out_leaves_the_person_s_other_session_alone() {
+    let mut w = three_sockets_two_hours_on();
+    ok(&mut w, Action::SignOut { s: 0 });
+    settle(&mut w);
+    assert_eq!(sockets_of(&w), vec![ANN_1, BO_2]);
+    assert!(!served(&mut w, ANN_0));
+    assert!(served(&mut w, ANN_1));
+    assert!(served(&mut w, BO_2));
+}
+
+/// The app object keeps an ended session until the hard limit has passed
+/// since the shell learned of it, then forgets it; by then every pass of
+/// the session is past the hard limit.
+#[test]
+fn the_app_object_forgets_an_ended_session_once_the_hard_limit_has_passed() {
+    let mut w = shared_with_ann();
+    load(&mut w, ANN_0);
+    ok(&mut w, Action::SignOut { s: 0 });
+    settle(&mut w);
+    ok(&mut w, Action::Advance { minutes: HARD });
+    assert!(w.apps[C as usize].ended.contains_key(&0));
+    assert!(!served(&mut w, ANN_0));
+    ok(&mut w, Action::Advance { minutes: 1 });
+    assert!(w.apps[C as usize].ended.is_empty());
+    assert!(!served(&mut w, ANN_0));
 }

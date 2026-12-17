@@ -11,14 +11,14 @@
 //! present any pass it was ever handed.
 //!
 //! [`World::apply`] takes one [`Action`] and returns the first
-//! [`Violation`] of the spec's five invariants that it shows;
-//! [`World::heal`] stops the faults and checks invariant 5. [`search`]
-//! drives both, breadth first over short schedules and by seeded random
-//! walks over long ones.
+//! [`Violation`] of the spec's five invariants, or of checks 6 and 7, that
+//! it shows; [`World::heal`] stops the faults and checks invariant 5.
+//! [`search`] drives both, breadth first over short schedules and by seeded
+//! random walks over long ones.
 //!
 //! [`Rules`] holds the design as written (`Rules::default()`), one switch
 //! per rule that the tests break on purpose to show the checks catch it,
-//! and one switch per rule change proposed for a hole the search found.
+//! and one switch per rule the search showed is needed, which undoes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,8 +50,8 @@ pub struct Ticket {
     pub sid: u8,
     pub pid: u8,
     pub issued: Time,
-    /// The person's revision and rights, only under
-    /// [`Rules::fix_person_rights_travel`].
+    /// The person's revision and rights; `None` under
+    /// [`Rules::break_person_rights_by_gallery_only`].
     pub person: Option<(u32, Rights)>,
 }
 
@@ -123,9 +123,10 @@ pub enum Msg {
         c: u8,
         generation: u32,
     },
-    /// Only under [`Rules::fix_app_pulls_generation`]: an app object with
-    /// no generation asks for it, and the shell answers with its own. The
-    /// nonce stands for a random number the app object keeps in memory.
+    /// Rule 3: an app object with no generation asks for it, and the shell
+    /// answers with its own and, by rule 7, the sessions that ended within
+    /// the hard limit. The nonce stands for a random number the app object
+    /// keeps in memory.
     GenPull {
         c: u8,
         nonce: u32,
@@ -135,8 +136,9 @@ pub enum Msg {
         generation: u32,
         open: bool,
         nonce: u32,
+        ended: Vec<(u8, Time)>,
     },
-    /// Rule 7.
+    /// Rule 7: the instance tells a shell a session ended.
     Ended {
         c: u8,
         sid: u8,
@@ -153,6 +155,18 @@ pub enum Msg {
     },
     NoticeAck {
         nid: u32,
+    },
+    /// Rule 7: a shell tells its app object a session ended; `at` is when
+    /// the shell learned it, no earlier than the session's end. Sent again
+    /// from the shell's alarm until acknowledged.
+    AppEnded {
+        c: u8,
+        sid: u8,
+        at: Time,
+    },
+    AppEndedAck {
+        c: u8,
+        sid: u8,
     },
     /// The summary each shell sends for the gallery (Decisions).
     Summary {
@@ -180,14 +194,14 @@ impl Msg {
                 To::Shell(c)
             }
             Msg::GenPull { c, .. } | Msg::Ended { c, .. } | Msg::Person { c, .. } => To::Shell(c),
-            Msg::SummaryAck { c, .. } => To::Shell(c),
-            Msg::Gen { c, .. } | Msg::GenReply { c, .. } => To::App(c),
+            Msg::SummaryAck { c, .. } | Msg::AppEndedAck { c, .. } => To::Shell(c),
+            Msg::Gen { c, .. } | Msg::GenReply { c, .. } | Msg::AppEnded { c, .. } => To::App(c),
         }
     }
 }
 
-/// The design as written, with switches that break one rule or apply one
-/// proposed fix.
+/// The design as written (`Rules::default()`), with switches that break
+/// one rule, or undo one rule the search showed is needed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rules {
     /// Breaks rule 3: the app object takes any generation, not only a larger one.
@@ -208,22 +222,54 @@ pub struct Rules {
     /// Breaks rule 10: the app object leaves sockets open on a larger generation.
     pub break_sockets_stay_open: bool,
 
-    /// Fix: a shell raises its generation for a session-ended notice only
-    /// the first time it learns that session ended.
-    pub fix_notice_once: bool,
-    /// Fix: an app object with no generation in storage serves nothing,
-    /// ignores generations pushed to it, and asks its shell object for the
-    /// current one, taking only the answer to its own question.
-    pub fix_app_pulls_generation: bool,
-    /// Fix: a ticket and the rule-6 reply carry the person's revision and
-    /// rights, and rule 8's notices go to every clax recorded under rule 6
-    /// for any of the person's sessions as well as those the gallery names.
-    pub fix_person_rights_travel: bool,
-    /// Fix: a shell hands out a first pass only while its ticket is alive.
-    pub fix_first_pass_ticket_fresh: bool,
+    /// Undoes rule 7 as written: a shell that takes a session-ended notice
+    /// raises its clax's generation, as the first draft had it, instead of
+    /// telling its app object the session's ID.
+    pub break_sign_out_raises_generation: bool,
+    /// With [`Rules::break_sign_out_raises_generation`]: the shell raises it
+    /// on every take of the notice, not only the first.
+    pub break_sign_out_raises_each_time: bool,
+    /// Undoes rule 3's last sentence: an app object with no generation in
+    /// storage reads it as 0 and takes generations pushed to it.
+    pub break_app_reads_lost_generation_as_zero: bool,
+    /// Undoes rule 8's second half: a ticket and rule 6's answer carry no
+    /// revision and rights, and the notices go only where the gallery says.
+    pub break_person_rights_by_gallery_only: bool,
+    /// Undoes rule 6's last sentence: a shell hands out a first pass
+    /// whenever the instance's answer arrives, its ticket alive or not.
+    pub break_first_pass_after_ticket_expires: bool,
+    /// Breaks rule 7: the app object forgets an ended session when the hard
+    /// limit is reached, not once it has passed.
+    pub break_app_forgets_at_hard_limit: bool,
+    /// Breaks rule 7's last sentence: the answer to an app object's question
+    /// for the generation leaves out the ended sessions.
+    pub break_reply_omits_ended: bool,
+    /// Rule 7 read without retries: a shell tells its app object a session
+    /// ended once, and does not send it again until it is acknowledged.
+    pub break_app_told_once: bool,
+    /// Rule 7 read with rule 3's "ignores generations sent to it": an app
+    /// object with no generation in storage acknowledges a session's end
+    /// and does not keep it.
+    pub break_erased_app_ignores_ended: bool,
 }
 
-/// A breach of one of the spec's invariants (1 to 5).
+impl Rules {
+    /// Rule 7: whether an app object still keeps a session that ended at
+    /// or before `at`, at `now`: until the hard limit has passed.
+    pub fn app_keeps_ended(&self, now: Time, at: Time) -> bool {
+        if self.break_app_forgets_at_hard_limit {
+            now - at < HARD
+        } else {
+            now - at <= HARD
+        }
+    }
+}
+
+/// A breach of one of the spec's invariants (1 to 5), or of two promises
+/// the spec makes outside them: 6, the owner's decision that a sign-out
+/// affects only the session that signed out (no other session's pass is
+/// refused, no other socket closed); 7, rule 7's, that once an app object
+/// has taken a session's end it serves no pass of that session again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
     pub invariant: u8,
@@ -272,7 +318,10 @@ pub struct Shell {
     pub generation: u32,
     /// The largest generation its app object has said it keeps.
     pub confirmed: u32,
-    pub ended: BTreeSet<u8>,
+    /// Rule 7: sessions it was told ended, and when it learned each.
+    pub ended: BTreeMap<u8, Time>,
+    /// Ended sessions its app object has not acknowledged.
+    pub ended_untold: BTreeSet<u8>,
     pub ended_persons: BTreeSet<u8>,
     /// Rule 8: each person's revision and rights, as notices told it.
     pub persons: BTreeMap<u8, (u32, Rights)>,
@@ -295,6 +344,9 @@ pub struct App {
     // Storage. `None` once erased.
     pub generation: Option<u32>,
     pub open: bool,
+    /// Rule 7: sessions that ended, kept until the hard limit has passed
+    /// since the time each came with.
+    pub ended: BTreeMap<u8, Time>,
     // Memory.
     pub sockets: BTreeSet<(u8, Pass)>,
     /// The nonce of its question for the generation, if it asked one.
@@ -320,11 +372,16 @@ pub struct Log {
     /// Per clax: the largest `seq` of a close answered as confirmed.
     pub confirmed_close_seq: Vec<u32>,
     /// Per clax: raises made for notices, and notices that told the shell
-    /// something new (invariant 3).
+    /// something new (invariant 3: never more raises than news).
     pub notice_raises: Vec<u32>,
     pub notice_news: Vec<u32>,
     /// Per (clax, person): the largest revision delivered.
     pub max_rev: BTreeMap<(u8, u8), u32>,
+    /// (clax, session): the app object took the session's end (check 7).
+    pub app_learned: BTreeSet<(u8, u8)>,
+    /// (clax, generation) raised for a sign-out alone, and its session
+    /// (check 6).
+    pub sign_out_gens: BTreeMap<(u8, u32), u8>,
 }
 
 /// One step of a schedule.
@@ -473,7 +530,8 @@ impl World {
                     open: false,
                     generation: 0,
                     confirmed: 0,
-                    ended: BTreeSet::new(),
+                    ended: BTreeMap::new(),
+                    ended_untold: BTreeSet::new(),
                     ended_persons: BTreeSet::new(),
                     persons: BTreeMap::new(),
                     recorded: BTreeSet::new(),
@@ -489,6 +547,7 @@ impl World {
                 .map(|_| App {
                     generation: Some(0),
                     open: false,
+                    ended: BTreeMap::new(),
                     sockets: BTreeSet::new(),
                     awaiting: None,
                 })
@@ -508,6 +567,8 @@ impl World {
                 notice_raises: vec![0; n],
                 notice_news: vec![0; n],
                 max_rev: BTreeMap::new(),
+                app_learned: BTreeSet::new(),
+                sign_out_gens: BTreeMap::new(),
             },
             next_nonce: 0,
         }
@@ -642,7 +703,7 @@ impl World {
                     .filter(|(_, g)| g.1.contains(&p))
                     .map(|(c, _)| c as u8)
                     .collect();
-                if self.rules.fix_person_rights_travel {
+                if !self.rules.break_person_rights_by_gallery_only {
                     for (sid, c) in &self.instance.recorded {
                         if self.instance.sessions[*sid as usize].pid == p {
                             targets.insert(*c);
@@ -761,9 +822,10 @@ impl World {
                 let app = &mut self.apps[c as usize];
                 app.generation = None;
                 app.open = false;
+                app.ended.clear();
                 app.sockets.clear();
                 app.awaiting = None;
-                if self.rules.fix_app_pulls_generation {
+                if !self.rules.break_app_reads_lost_generation_as_zero {
                     self.pull(c, out);
                 }
                 Ok(())
@@ -789,6 +851,13 @@ impl World {
                         open: sh.open,
                     });
                 }
+                for &sid in &sh.ended_untold {
+                    ms.push(Msg::AppEnded {
+                        c,
+                        sid,
+                        at: sh.ended[&sid],
+                    });
+                }
                 if sh.summary_acked < sh.summary_ver {
                     ms.push(Msg::Summary {
                         c,
@@ -801,7 +870,8 @@ impl World {
                 Ok(())
             }
             Action::AppAlarm { c } => {
-                if self.rules.fix_app_pulls_generation && self.apps[c as usize].generation.is_none()
+                if !self.rules.break_app_reads_lost_generation_as_zero
+                    && self.apps[c as usize].generation.is_none()
                 {
                     self.pull(c, out);
                 }
@@ -809,11 +879,13 @@ impl World {
             }
             Action::Advance { minutes } => {
                 self.now += minutes;
-                if !self.rules.break_app_ignores_hard_limit {
-                    let now = self.now;
-                    for app in &mut self.apps {
+                let now = self.now;
+                let rules = self.rules;
+                for app in &mut self.apps {
+                    if !rules.break_app_ignores_hard_limit {
                         app.sockets.retain(|(_, p)| now - p.proved <= HARD);
                     }
+                    app.ended.retain(|_, at| rules.app_keeps_ended(now, *at));
                 }
                 Ok(())
             }
@@ -942,29 +1014,89 @@ impl World {
         {
             out.push(Msg::LiveCheck { sid: p.sid });
         }
-        let app = &self.apps[c as usize];
-        let current = if self.rules.fix_app_pulls_generation {
-            app.generation
-        } else {
-            Some(app.generation.unwrap_or(0))
-        };
-        let Some(current) = current else {
+        let Some(served) = self.decide(c, pass.as_ref(), write) else {
             self.pull(c, out);
             return Ok(false);
-        };
-        let served = match &pass {
-            Some(p) => {
-                p.cid == c
-                    && p.generation >= current
-                    && (self.rules.break_app_ignores_hard_limit || self.now - p.proved <= HARD)
-                    && (!write || p.level == Level::Edit)
-            }
-            None => app.open && !write,
         };
         if served {
             self.check_served(c, pass.as_ref())?;
         }
         Ok(served)
+    }
+
+    /// Rule 2 at clax `c`'s app object: whether it serves a request with
+    /// `pass`; `None` if it has no generation and serves nothing.
+    fn decide(&self, c: u8, pass: Option<&Pass>, write: bool) -> Option<bool> {
+        let app = &self.apps[c as usize];
+        let current = if !self.rules.break_app_reads_lost_generation_as_zero {
+            app.generation
+        } else {
+            Some(app.generation.unwrap_or(0))
+        }?;
+        Some(match pass {
+            Some(p) => {
+                p.cid == c
+                    && p.generation >= current
+                    && (self.rules.break_app_ignores_hard_limit || self.now - p.proved <= HARD)
+                    && !app.ended.contains_key(&p.sid)
+                    && (!write || p.level == Level::Edit)
+            }
+            None => app.open && !write,
+        })
+    }
+
+    /// What a sign-out of the sessions `except` must leave alone at clax
+    /// `c`'s app object: every pass of another session a browser holds
+    /// that is served now, and every socket of another session.
+    fn others(&self, c: u8, except: &BTreeSet<u8>) -> (Vec<Pass>, Vec<(u8, Pass)>) {
+        let passes = self
+            .browsers
+            .iter()
+            .flat_map(|b| b.passes.iter())
+            .filter(|p| p.cid == c && !except.contains(&p.sid))
+            .filter(|p| self.decide(c, Some(p), false) == Some(true))
+            .copied()
+            .collect();
+        let sockets = self.apps[c as usize]
+            .sockets
+            .iter()
+            .filter(|(_, p)| !except.contains(&p.sid))
+            .copied()
+            .collect();
+        (passes, sockets)
+    }
+
+    /// Check 6: after a step caused by the sign-out of `except` alone, what
+    /// [`World::others`] found before is still served and open.
+    fn isolated(
+        &self,
+        c: u8,
+        except: &BTreeSet<u8>,
+        before: (Vec<Pass>, Vec<(u8, Pass)>),
+    ) -> Result<(), Violation> {
+        for p in before.0 {
+            if self.decide(c, Some(&p), false) != Some(true) {
+                return Err(v(
+                    6,
+                    format!(
+                        "the sign-out of session {except:?} made clax {c}'s app object refuse session {}'s {p:?}",
+                        p.sid
+                    ),
+                ));
+            }
+        }
+        for s in before.1 {
+            if !self.apps[c as usize].sockets.contains(&s) {
+                return Err(v(
+                    6,
+                    format!(
+                        "the sign-out of session {except:?} closed session {}'s socket at clax {c}",
+                        s.1.sid
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Invariants 1 and 2 on a request the app object served.
@@ -987,6 +1119,15 @@ impl World {
                         format!(
                             "served a pass of ended session {} proved at {} at {}, past the hard limit",
                             p.sid, p.proved, self.now
+                        ),
+                    ));
+                }
+                if self.log.app_learned.contains(&(c, p.sid)) {
+                    return Err(v(
+                        7,
+                        format!(
+                            "clax {c}'s app object served a pass of session {} after it took the session's end, at {} with proved {}",
+                            p.sid, self.now, p.proved
                         ),
                     ));
                 }
@@ -1017,9 +1158,7 @@ impl World {
                         sid,
                         pid: s.pid,
                         issued: self.now,
-                        person: self
-                            .rules
-                            .fix_person_rights_travel
+                        person: (!self.rules.break_person_rights_by_gallery_only)
                             .then_some((person.rev, person.rights)),
                     };
                     out.push(Msg::TicketResp { b, ticket });
@@ -1046,9 +1185,7 @@ impl World {
                 let s = &self.instance.sessions[ticket.sid as usize];
                 let person = &self.instance.persons[s.pid as usize];
                 let ok = s.ended_at.is_none() && person.rights.is_some();
-                let info = self
-                    .rules
-                    .fix_person_rights_travel
+                let info = (!self.rules.break_person_rights_by_gallery_only)
                     .then_some((person.rev, person.rights));
                 if ok {
                     self.instance.recorded.insert((ticket.sid, c));
@@ -1077,7 +1214,8 @@ impl World {
                 if let Some((rev, rights)) = person {
                     self.take_person(c, ticket.pid, rev, rights, out)?;
                 }
-                if self.rules.fix_first_pass_ticket_fresh && self.now - ticket.issued > TICKET_LIFE
+                if !self.rules.break_first_pass_after_ticket_expires
+                    && self.now - ticket.issued > TICKET_LIFE
                 {
                     return Ok(());
                 }
@@ -1101,25 +1239,67 @@ impl World {
                 ..
             } => {
                 let rules = self.rules;
-                let app = &mut self.apps[c as usize];
+                let app = &self.apps[c as usize];
                 let take = match (app.generation, &m) {
                     (None, Msg::GenReply { nonce, .. }) => app.awaiting == Some(*nonce),
-                    (None, _) => !rules.fix_app_pulls_generation && generation > 0,
+                    (None, _) => rules.break_app_reads_lost_generation_as_zero && generation > 0,
                     (Some(g), _) => generation > g || rules.break_app_takes_any_generation,
                 };
+                // Check 6: a step from generation g to a larger one that only
+                // sign-outs raised.
+                let by_sign_out: Option<BTreeSet<u8>> = match app.generation {
+                    Some(g) if take && generation > g => (g + 1..=generation)
+                        .map(|x| self.log.sign_out_gens.get(&(c, x)).copied())
+                        .collect(),
+                    _ => None,
+                };
+                let before = by_sign_out.as_ref().map(|e| self.others(c, e));
+                let now = self.now;
+                let app = &mut self.apps[c as usize];
                 if take {
                     app.awaiting = None;
-                }
-                if take {
                     app.generation = Some(generation);
                     app.open = open;
                     if !rules.break_sockets_stay_open {
                         app.sockets.retain(|(_, p)| p.generation >= generation);
                     }
+                    if let Msg::GenReply { ended, .. } = &m {
+                        for &(sid, at) in ended {
+                            if rules.app_keeps_ended(now, at) {
+                                app.ended.entry(sid).or_insert(at);
+                                self.log.app_learned.insert((c, sid));
+                            }
+                        }
+                    }
                 }
-                if let Some(g) = app.generation {
+                if let Some(g) = self.apps[c as usize].generation {
                     out.push(Msg::GenAck { c, generation: g });
                 }
+                if let (Some(e), Some(b)) = (by_sign_out, before) {
+                    self.isolated(c, &e, b)?;
+                }
+                Ok(())
+            }
+            Msg::AppEnded { c, sid, at } => {
+                let now = self.now;
+                if self.rules.app_keeps_ended(now, at)
+                    && !self.apps[c as usize].ended.contains_key(&sid)
+                    && !(self.rules.break_erased_app_ignores_ended
+                        && self.apps[c as usize].generation.is_none())
+                {
+                    let except = BTreeSet::from([sid]);
+                    let before = self.others(c, &except);
+                    let app = &mut self.apps[c as usize];
+                    app.ended.insert(sid, at);
+                    app.sockets.retain(|(_, p)| p.sid != sid);
+                    self.log.app_learned.insert((c, sid));
+                    self.isolated(c, &except, before)?;
+                }
+                out.push(Msg::AppEndedAck { c, sid });
+                Ok(())
+            }
+            Msg::AppEndedAck { c, sid } => {
+                self.shells[c as usize].ended_untold.remove(&sid);
                 Ok(())
             }
             Msg::GenAck { c, generation } => {
@@ -1145,34 +1325,82 @@ impl World {
             }
             Msg::GenPull { c, nonce } => {
                 let sh = &self.shells[c as usize];
+                let rules = self.rules;
+                let now = self.now;
+                let ended =
+                    if rules.break_reply_omits_ended || rules.break_sign_out_raises_generation {
+                        Vec::new()
+                    } else {
+                        sh.ended
+                            .iter()
+                            .filter(|(_, at)| rules.app_keeps_ended(now, **at))
+                            .map(|(s, at)| (*s, *at))
+                            .collect()
+                    };
                 out.push(Msg::GenReply {
                     c,
                     generation: sh.generation,
                     open: sh.open,
                     nonce,
+                    ended,
                 });
                 Ok(())
             }
             Msg::Ended { c, sid, pid, nid } => {
                 let rules = self.rules;
+                let now = self.now;
+                // Check 6 at the shell: which other sessions it refuses.
+                let others: Vec<(u8, u8)> = self
+                    .instance
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .map(|(s, x)| (s as u8, x.pid))
+                    .filter(|(s, _)| *s != sid)
+                    .collect();
+                let refused_before: Vec<bool> = others
+                    .iter()
+                    .map(|(s, p)| self.ended_here(c, *s, *p))
+                    .collect();
                 let sh = &mut self.shells[c as usize];
-                let news = sh.ended.insert(sid);
+                let news = !sh.ended.contains_key(&sid);
+                if news {
+                    sh.ended.insert(sid, now);
+                }
                 if rules.break_ended_by_person {
                     sh.ended_persons.insert(pid);
                 }
-                if news || !rules.fix_notice_once {
-                    sh.generation += 1;
-                    self.log.notice_raises[c as usize] += 1;
-                    out.push(Msg::Gen {
-                        c,
-                        generation: sh.generation,
-                        open: sh.open,
-                    });
+                if rules.break_sign_out_raises_generation {
+                    if news || rules.break_sign_out_raises_each_time {
+                        sh.generation += 1;
+                        self.log.sign_out_gens.insert((c, sh.generation), sid);
+                        self.log.notice_raises[c as usize] += 1;
+                        out.push(Msg::Gen {
+                            c,
+                            generation: sh.generation,
+                            open: sh.open,
+                        });
+                    }
+                } else if news {
+                    if !rules.break_app_told_once {
+                        sh.ended_untold.insert(sid);
+                    }
+                    out.push(Msg::AppEnded { c, sid, at: now });
                 }
                 if news {
                     self.log.notice_news[c as usize] += 1;
                 }
                 out.push(Msg::NoticeAck { nid });
+                for ((s, p), before) in others.iter().zip(refused_before) {
+                    if !before && self.ended_here(c, *s, *p) {
+                        return Err(v(
+                            6,
+                            format!(
+                                "the sign-out of session {sid} made clax {c}'s shell refuse session {s}"
+                            ),
+                        ));
+                    }
+                }
                 self.check_notices(c)
             }
             Msg::Person {
@@ -1249,7 +1477,7 @@ impl World {
     fn check_notices(&self, c: u8) -> Result<(), Violation> {
         let raises = self.log.notice_raises[c as usize];
         let news = self.log.notice_news[c as usize];
-        if raises != news {
+        if raises > news {
             return Err(v(
                 3,
                 format!(
@@ -1280,7 +1508,7 @@ impl World {
 
     fn ended_here(&self, c: u8, sid: u8, pid: u8) -> bool {
         let sh = &self.shells[c as usize];
-        sh.ended.contains(&sid)
+        sh.ended.contains_key(&sid)
             || (self.rules.break_ended_by_person && sh.ended_persons.contains(&pid))
     }
 

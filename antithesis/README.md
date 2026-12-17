@@ -196,17 +196,22 @@ message, crashes that lose memory and keep storage, and an app object's
 storage erased. It has no dependencies and a workspace of its own; no
 product crate depends on it.
 
-**What it checks.** The spec's five invariants, after every step and, for
-invariant 5, from every state reached once the faults stop
-(`World::heal`). `Rules::default()` is the design as written; its other
-fields break one rule on purpose or apply one proposed rule change.
+**What it checks.** The spec's five invariants, and two promises it makes
+outside them: check 6, that a sign-out affects only the session that
+signed out (no other session's pass refused, no other socket closed), and
+check 7, that once an app object has taken a session's end it serves no
+pass of that session again. Each after every step and, for invariant 5,
+from every state reached once the faults stop (`World::heal`).
+`Rules::default()` is the design as written, rule 7's message from shell
+to app object resent until acknowledged; its other fields break one rule
+on purpose or undo one the search showed is needed.
 
 | tests | what they show |
 |---|---|
-| `tests/holes.rs` | each breach of the design as written, with its shortest schedule, and that each proposed change is needed |
-| `tests/teeth.rs` | each invariant's check catches a rule broken on purpose |
-| `tests/hold.rs` | with every proposed change, no schedule within the bounds breaks an invariant: each scenario breadth first, and seeded random walks |
-| `tests/lost_notices.rs` | what a sign-out costs when every notice is lost, for a framed page and a tab of its own |
+| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; two readings of rule 7 its text allows that break invariant 5 |
+| `tests/teeth.rs` | each check catches a rule broken on purpose |
+| `tests/hold.rs` | the design as written: no schedule within the bounds breaks a check, each scenario breadth first, and seeded random walks |
+| `tests/lost_notices.rs` | what a sign-out costs when every notice is lost, for a framed page and a tab of its own; that a sign-out costs every other session nothing; how long the app object keeps an ended session |
 
 **Run** (in a container; nothing is built in the checkout):
 

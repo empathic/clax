@@ -1,7 +1,8 @@
-//! The design as written (`Rules::default()`) breaks an invariant in each
+//! The spec's first draft (`first_draft()`) broke an invariant in each
 //! scenario below; the shortest schedule the search finds is pinned. Each
-//! proposed rule change is needed: with every other one on and it off, the
-//! breach is still found. With all of them on, `hold.rs` finds none.
+//! rule added since is needed: with the design as written
+//! (`Rules::default()`) and that one rule undone, the breach is found
+//! again. With all of them, `hold.rs` finds none.
 #![warn(clippy::disallowed_methods)]
 
 mod common;
@@ -14,34 +15,58 @@ fn shortest(s: Scenario) -> access_model::search::Found {
     let o = s.run();
     assert!(o.complete);
     o.found
-        .unwrap_or_else(|| panic!("{}: the design as written held", s.name))
+        .unwrap_or_else(|| panic!("{}: the first draft held", s.name))
 }
 
 fn still_breaks(s: Scenario, invariant: u8) {
     assert_eq!(shortest(s).violation.invariant, invariant);
 }
 
-/// Rule 7 raises the generation on every take of a session-ended notice,
-/// so a notice delivered twice raises it twice (invariant 3), and every
-/// pass at the clax is refused once more.
+/// The first draft's rule 7 raised the generation on every take of a
+/// session-ended notice, so a notice delivered twice raised it twice
+/// (invariant 3). The design as written raises none at a sign-out; with
+/// the raise put back, raising it on each take brings the breach back.
 #[test]
 fn a_duplicated_sign_out_notice_raises_the_generation_twice() {
-    let f = shortest(sign_out(Rules::default(), DEPTH));
+    let f = shortest(alone(sign_out(first_draft(), DEPTH)));
     assert_eq!(f.violation.invariant, 3);
     assert_eq!(
         f.schedule,
         vec![Action::SignOut { s: 0 }, Action::Duplicate { i: 0 }]
     );
     still_breaks(
-        sign_out(
+        alone(sign_out(
             Rules {
-                fix_notice_once: false,
-                ..fixed()
+                break_sign_out_raises_generation: true,
+                break_sign_out_raises_each_time: true,
+                ..Rules::default()
             },
             DEPTH,
-        ),
+        )),
         3,
     );
+}
+
+/// A sign-out that raises the generation, even once, refuses every other
+/// session's pass that carries the old one and closes every socket at the
+/// clax: the session's other tab, signed in on its own, is cut off
+/// (check 6, the owner's decision that a sign-out touches only its own
+/// session). It takes no fault: the sign-out, then its notice and the
+/// raised generation delivered.
+#[test]
+fn a_sign_out_that_raises_the_generation_cuts_off_the_other_session() {
+    for rules in [
+        first_draft(),
+        Rules {
+            break_sign_out_raises_generation: true,
+            ..Rules::default()
+        },
+    ] {
+        let f = shortest(sign_out(rules, DEPTH));
+        assert_eq!(f.violation.invariant, 6);
+        assert_eq!(f.schedule, vec![Action::SignOut { s: 0 }]);
+        assert!(f.after_heal);
+    }
 }
 
 /// An app object whose storage is erased reads its largest generation as
@@ -49,7 +74,7 @@ fn a_duplicated_sign_out_notice_raises_the_generation_twice() {
 /// access away (invariant 1).
 #[test]
 fn an_erased_app_object_serves_a_pass_a_confirmed_change_revoked() {
-    let f = shortest(app_erased(Rules::default(), DEPTH));
+    let f = shortest(app_erased(first_draft(), DEPTH));
     assert_eq!(f.violation.invariant, 1);
     assert_eq!(
         f.schedule,
@@ -62,8 +87,8 @@ fn an_erased_app_object_serves_a_pass_a_confirmed_change_revoked() {
     still_breaks(
         app_erased(
             Rules {
-                fix_app_pulls_generation: false,
-                ..fixed()
+                break_app_reads_lost_generation_as_zero: true,
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -77,7 +102,7 @@ fn an_erased_app_object_serves_a_pass_a_confirmed_change_revoked() {
 /// gallery shows a share never reaches it (invariant 5).
 #[test]
 fn a_person_s_rights_never_reach_a_shell_object() {
-    let f = shortest(person_lowered(Rules::default(), DEPTH));
+    let f = shortest(person_lowered(first_draft(), DEPTH));
     assert_eq!(f.violation.invariant, 5);
     assert_eq!(
         f.schedule,
@@ -87,7 +112,7 @@ fn a_person_s_rights_never_reach_a_shell_object() {
         ]
     );
 
-    let mut gallery_lag = person_lowered(Rules::default(), DEPTH);
+    let mut gallery_lag = person_lowered(first_draft(), DEPTH);
     gallery_lag.alphabet.retain(|a| {
         !matches!(
             a,
@@ -110,8 +135,8 @@ fn a_person_s_rights_never_reach_a_shell_object() {
     still_breaks(
         person_lowered(
             Rules {
-                fix_person_rights_travel: false,
-                ..fixed()
+                break_person_rights_by_gallery_only: true,
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -125,17 +150,67 @@ fn a_person_s_rights_never_reach_a_shell_object() {
 /// arrived, gives an ended session a pass proved an hour ago (invariant 2).
 #[test]
 fn a_first_pass_is_handed_out_after_the_re_proof_limit() {
-    let f = shortest(first_pass_race(Rules::default(), DEPTH));
+    let f = shortest(first_pass_race(first_draft(), DEPTH));
     assert_eq!(f.violation.invariant, 2);
     assert_eq!(f.schedule.len(), 5);
     still_breaks(
         first_pass_race(
             Rules {
-                fix_first_pass_ticket_fresh: false,
-                ..fixed()
+                break_first_pass_after_ticket_expires: true,
+                ..Rules::default()
             },
             DEPTH,
         ),
         2,
+    );
+}
+
+/// Rule 7 does not say that a shell keeps telling its app object of an
+/// ended session until the app object has kept it, as rule 4 says of a
+/// generation and rule 9 of a notice. Told once, a shell that takes the
+/// notice, keeps the session as ended and crashes before it sends leaves
+/// its app object serving the ended session until the hard limit
+/// (invariant 5, once the faults stop), with nothing lost on the wire.
+#[test]
+fn an_ended_session_told_once_and_lost_is_served() {
+    let f = shortest(sign_out(
+        Rules {
+            break_app_told_once: true,
+            ..Rules::default()
+        },
+        DEPTH,
+    ));
+    assert_eq!(f.violation.invariant, 5);
+    assert_eq!(
+        f.schedule,
+        vec![Action::SignOut { s: 0 }, Action::DeliverThenCrash { i: 0 }]
+    );
+}
+
+/// Rule 7 does not say what an app object with no generation in storage
+/// does with an ended session, and rule 3 says it ignores generations sent
+/// to it. If it ignores the ended session too, yet acknowledges it, a
+/// session that ends between its question and the answer is never kept:
+/// the shell answers the question, then takes the notice and tells the
+/// app object, which has not yet taken the answer.
+#[test]
+fn an_erased_app_object_that_ignores_an_ended_session_serves_it() {
+    let f = shortest(erased_after_sign_out(
+        Rules {
+            break_erased_app_ignores_ended: true,
+            ..Rules::default()
+        },
+        DEPTH + 1,
+    ));
+    assert_eq!(f.violation.invariant, 5);
+    assert_eq!(
+        f.schedule,
+        vec![
+            Action::SignOut { s: 0 },
+            Action::WipeApp { c: C },
+            Action::Deliver { i: 0 },
+            Action::Deliver { i: 1 },
+            Action::Deliver { i: 2 },
+        ]
     );
 }

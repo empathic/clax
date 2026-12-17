@@ -1,10 +1,11 @@
-//! With every proposed fix on, no schedule within the bounds breaks an
-//! invariant: every scenario searched breadth first, and seeded random
-//! walks over every action. `DEPTH` and `WALKS` raise the bounds.
+//! The design as written (`Rules::default()`) breaks no invariant, and
+//! no promise of checks 6 and 7, within the bounds: every scenario
+//! searched breadth first, and seeded random walks over every action.
+//! `DEPTH` and `WALKS` raise the bounds.
 #![warn(clippy::disallowed_methods)]
 
 mod common;
-use access_model::search;
+use access_model::{Rules, search};
 use common::*;
 
 fn depth() -> usize {
@@ -24,32 +25,37 @@ fn holds(s: Scenario) {
 
 #[test]
 fn share_removed_and_re_added() {
-    holds(share_removed(fixed(), depth()));
+    holds(share_removed(Rules::default(), depth()));
 }
 
 #[test]
 fn site_opened_and_closed() {
-    holds(open_close(fixed(), depth() + 2));
+    holds(open_close(Rules::default(), depth() + 2));
 }
 
 #[test]
 fn one_of_two_sessions_signs_out() {
-    holds(sign_out(fixed(), depth()));
+    holds(sign_out(Rules::default(), depth()));
 }
 
 #[test]
 fn first_pass_races_a_sign_out() {
-    holds(first_pass_race(fixed(), depth() + 1));
+    holds(first_pass_race(Rules::default(), depth() + 1));
 }
 
 #[test]
 fn person_lowered_around_a_share() {
-    holds(person_lowered(fixed(), depth()));
+    holds(person_lowered(Rules::default(), depth()));
 }
 
 #[test]
 fn app_object_erased() {
-    holds(app_erased(fixed(), depth() + 1));
+    holds(app_erased(Rules::default(), depth() + 1));
+}
+
+#[test]
+fn a_sign_out_around_an_erased_app_object() {
+    holds(erased_after_sign_out(Rules::default(), depth() + 1));
 }
 
 #[test]
@@ -58,7 +64,7 @@ fn random_walks() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(3000);
-    let (w, a) = everything(fixed());
+    let (w, a) = everything(Rules::default());
     for seed in 0..walks {
         if let Err(f) = search::walk(&w, &a, seed, 80, 8) {
             panic!("seed {seed}: {f}");

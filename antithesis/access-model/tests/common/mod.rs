@@ -16,13 +16,15 @@ pub const ANN_1: u8 = 1;
 pub const BO_2: u8 = 2;
 pub const NOBODY: u8 = 3;
 
-/// Every fix proposed for a hole the search found.
-pub fn fixed() -> Rules {
+/// The spec's first draft: a sign-out raised the generation on every take
+/// of its notice, and none of the rules the search later showed are needed.
+pub fn first_draft() -> Rules {
     Rules {
-        fix_notice_once: true,
-        fix_app_pulls_generation: true,
-        fix_person_rights_travel: true,
-        fix_first_pass_ticket_fresh: true,
+        break_sign_out_raises_generation: true,
+        break_sign_out_raises_each_time: true,
+        break_app_reads_lost_generation_as_zero: true,
+        break_person_rights_by_gallery_only: true,
+        break_first_pass_after_ticket_expires: true,
         ..Rules::default()
     }
 }
@@ -187,7 +189,8 @@ pub fn open_close(rules: Rules, depth: usize) -> Scenario {
 }
 
 /// One of Ann's two sessions signs out while both renew, with and without
-/// tickets, as time passes the re-proof and hard limits.
+/// tickets, and hold sockets, as time reaches and passes the re-proof and
+/// hard limits.
 pub fn sign_out(rules: Rules, depth: usize) -> Scenario {
     let mut w = world(rules);
     ok(
@@ -237,14 +240,26 @@ pub fn sign_out(rules: Rules, depth: usize) -> Scenario {
                 pick: Pick::Latest,
                 write: false,
             },
+            Action::OpenSocket { b: ANN_0, c: C },
+            Action::SocketSend { b: ANN_0, c: C },
+            Action::OpenSocket { b: ANN_1, c: C },
             Action::InstanceAlarm,
             Action::ShellAlarm { c: C },
             Action::Advance { minutes: 61 },
-            Action::Advance { minutes: HARD_STEP },
+            Action::Advance {
+                minutes: access_model::HARD,
+            },
         ],
         budget: faults(),
         depth,
     }
+}
+
+/// The scenario with Ann's second session holding no pass, so that check 6
+/// has nothing to see and a breach of another check comes first.
+pub fn alone(mut s: Scenario) -> Scenario {
+    s.start.browsers[ANN_1 as usize].passes.clear();
+    s
 }
 
 pub const HARD_STEP: u32 = access_model::HARD + 1;
@@ -387,6 +402,55 @@ pub fn app_erased(rules: Rules, depth: usize) -> Scenario {
     }
 }
 
+/// One of Ann's two sessions signs out around the erasure of the app
+/// object's storage: the app object must learn the ended session again
+/// from the answer to its question (rule 7's last sentence).
+pub fn erased_after_sign_out(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    ok(
+        &mut w,
+        Action::Share {
+            c: C,
+            p: ANN,
+            level: Level::Edit,
+        },
+    );
+    settle(&mut w);
+    load(&mut w, ANN_0);
+    load(&mut w, ANN_1);
+    Scenario {
+        name: "a sign-out around an erased app object",
+        start: w,
+        alphabet: vec![
+            Action::SignOut { s: 0 },
+            Action::WipeApp { c: C },
+            Action::Request {
+                b: ANN_0,
+                c: C,
+                pick: Pick::Latest,
+                write: false,
+            },
+            Action::Request {
+                b: ANN_1,
+                c: C,
+                pick: Pick::Latest,
+                write: false,
+            },
+            Action::OpenSocket { b: ANN_1, c: C },
+            Action::InstanceAlarm,
+            Action::ShellAlarm { c: C },
+            Action::AppAlarm { c: C },
+        ],
+        budget: Budget {
+            drops: 1,
+            dups: 1,
+            crashes: 1,
+            wipes: 1,
+        },
+        depth,
+    }
+}
+
 /// Everything at once, for random walks: two people, three sessions, an
 /// anonymous browser, every action.
 pub fn everything(rules: Rules) -> (World, Vec<Action>) {
@@ -407,6 +471,9 @@ pub fn everything(rules: Rules) -> (World, Vec<Action>) {
         Action::Advance { minutes: 1 },
         Action::Advance { minutes: 6 },
         Action::Advance { minutes: 61 },
+        Action::Advance {
+            minutes: access_model::HARD,
+        },
         Action::Advance { minutes: HARD_STEP },
         Action::Crash { to: To::Shell(C) },
         Action::Crash { to: To::App(C) },
