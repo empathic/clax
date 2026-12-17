@@ -155,7 +155,7 @@ pub fn frame_html(src: &str, name: Option<&str>) -> String {
         None => String::new(),
     };
     format!(
-        "<iframe class=\"frame\"{name} title=\"artifact content\" src=\"{}\" allow=\"{FRAME_ALLOW}\"></iframe>",
+        "<iframe class=\"frame\"{name} aria-label=\"artifact content\" src=\"{}\" allow=\"{FRAME_ALLOW}\"></iframe>",
         html_escape(src)
     )
 }
@@ -620,9 +620,9 @@ mod tests {
         let host = include_str!("../../../../web/shell/src/view/frame-host.ts");
         for attr in [
             &format!("const FRAME_ALLOW = \"{FRAME_ALLOW}\";"),
-            "const FRAME_TITLE = \"artifact content\";",
+            "const FRAME_LABEL = \"artifact content\";",
             "el.className = \"frame\";",
-            "el.title = FRAME_TITLE;",
+            "el.setAttribute(\"aria-label\", FRAME_LABEL);",
             "el.setAttribute(\"allow\", FRAME_ALLOW);",
         ] {
             assert!(host.contains(attr), "frame-host.ts no longer sets: {attr}");
@@ -634,7 +634,7 @@ mod tests {
         assert_eq!(
             frame_html("http://x.localhost:1/_clax/v/1/\"><b>", None),
             format!(
-                "<iframe class=\"frame\" title=\"artifact content\" src=\"http://x.localhost:1/_clax/v/1/&quot;&gt;&lt;b&gt;\" allow=\"{FRAME_ALLOW}\"></iframe>"
+                "<iframe class=\"frame\" aria-label=\"artifact content\" src=\"http://x.localhost:1/_clax/v/1/&quot;&gt;&lt;b&gt;\" allow=\"{FRAME_ALLOW}\"></iframe>"
             )
         );
     }
@@ -658,7 +658,7 @@ mod tests {
                 frame_name(Some("app=1&inspect=1"))
             ),
             format!(
-                "<iframe class=\"frame\" name=\"clax-inspect\" title=\"artifact content\" src=\"http://x.localhost:1/_clax/v/1/\" allow=\"{FRAME_ALLOW}\"></iframe>"
+                "<iframe class=\"frame\" name=\"clax-inspect\" aria-label=\"artifact content\" src=\"http://x.localhost:1/_clax/v/1/\" allow=\"{FRAME_ALLOW}\"></iframe>"
             )
         );
         assert!(

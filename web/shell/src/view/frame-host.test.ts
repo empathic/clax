@@ -19,7 +19,8 @@ describe("FrameHost", () => {
     const el = host.show(START, "1");
     expect(s.firstElementChild).toBe(el);
     expect(el.className).toBe("frame");
-    expect(el.title).toBe("artifact content");
+    expect(el.getAttribute("aria-label")).toBe("artifact content");
+    expect(el.hasAttribute("title")).toBe(false);
     expect(el.getAttribute("allow")).toBe(ALLOW);
     expect(el.hasAttribute("sandbox")).toBe(false);
     expect(host.show(START, "1")).toBe(el);
@@ -29,7 +30,7 @@ describe("FrameHost", () => {
   });
   it("adopts a served frame only with the shell's exact src and attributes, and replaces it otherwise", () => {
     const attrs = (src = START, allow = ALLOW, title = "artifact content", sandbox: string | null = null) =>
-      `<iframe class="frame" title="${title}" src="${src}" allow="${allow}"${sandbox === null ? "" : ` sandbox="${sandbox}"`}></iframe>`;
+      `<iframe class="frame" aria-label="${title}" src="${src}" allow="${allow}"${sandbox === null ? "" : ` sandbox="${sandbox}"`}></iframe>`;
     const s = stage();
     s.insertAdjacentHTML("afterbegin", attrs());
     const served = s.querySelector("iframe")!;
@@ -56,7 +57,7 @@ describe("FrameHost", () => {
   it("names the frame for inspection in the app's inspect view, and adopts a served frame there only with that name", () => {
     const served = (name: string | null) => {
       const s = stage();
-      s.insertAdjacentHTML("afterbegin", `<iframe class="frame"${name === null ? "" : ` name="${name}"`} title="artifact content" src="${START}" allow="${ALLOW}"></iframe>`);
+      s.insertAdjacentHTML("afterbegin", `<iframe class="frame"${name === null ? "" : ` name="${name}"`} aria-label="artifact content" src="${START}" allow="${ALLOW}"></iframe>`);
       return { s, el: s.querySelector("iframe")! };
     };
     history.replaceState(null, "", "/a/x?app=1&inspect=1");
