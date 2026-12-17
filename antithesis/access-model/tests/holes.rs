@@ -1,10 +1,10 @@
 //! The spec's first draft (`first_draft()`) broke an invariant in each
 //! scenario below; the shortest schedule the search finds is pinned. Each
-//! rule added since is needed: with the design as written and the changes
-//! proposed (`proposed()`), and that one rule undone, the
+//! rule added since is needed: with the design as written
+//! (`Rules::default()`) and that one rule undone, the
 //! breach is found again. With all of them, `hold.rs` finds none. The
-//! design as written (`Rules::default()`) breaks checks 5, 12 and 14 in
-//! the ways pinned last, each closed by one proposed change.
+//! breaches of the spec's earlier wordings of rules 10, 11 and 13 and the
+//! replica are pinned last, each put back by one switch.
 #![warn(clippy::disallowed_methods)]
 
 mod common;
@@ -41,7 +41,7 @@ fn a_duplicated_sign_out_notice_raises_the_generation_twice() {
             Rules {
                 break_sign_out_raises_generation: true,
                 break_sign_out_raises_each_time: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         )),
@@ -61,7 +61,7 @@ fn a_sign_out_that_raises_the_generation_cuts_off_the_other_session() {
         first_draft(),
         Rules {
             break_sign_out_raises_generation: true,
-            ..proposed()
+            ..Rules::default()
         },
     ] {
         let f = shortest(sign_out(rules, DEPTH));
@@ -90,7 +90,7 @@ fn an_erased_app_object_serves_a_pass_a_confirmed_change_revoked() {
         app_erased(
             Rules {
                 break_app_reads_lost_generation_as_zero: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -138,7 +138,7 @@ fn a_person_s_rights_never_reach_a_shell_object() {
         person_lowered(
             Rules {
                 break_person_rights_by_gallery_only: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -159,7 +159,7 @@ fn a_first_pass_is_handed_out_after_the_re_proof_limit() {
         first_pass_race(
             Rules {
                 break_first_pass_after_ticket_expires: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -178,7 +178,7 @@ fn an_ended_session_told_once_and_lost_is_served() {
     let f = shortest(sign_out(
         Rules {
             break_app_told_once: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -200,7 +200,7 @@ fn an_erased_app_object_that_ignores_an_ended_session_serves_it() {
     let f = shortest(erased_after_sign_out(
         Rules {
             break_erased_app_ignores_ended: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH + 1,
     ));
@@ -224,7 +224,13 @@ fn an_erased_app_object_that_ignores_an_ended_session_serves_it() {
 /// (check 12): here Ann's tab of its own after Bo's removal.
 #[test]
 fn rule_11_asks_once_and_a_lost_ask_is_never_made_again() {
-    let f = shortest(renewal(Rules::default(), DEPTH));
+    let f = shortest(renewal(
+        Rules {
+            break_asks_once: true,
+            ..Rules::default()
+        },
+        DEPTH,
+    ));
     assert_eq!(f.violation.invariant, 12);
     assert_eq!(
         f.schedule,
@@ -238,8 +244,8 @@ fn rule_11_asks_once_and_a_lost_ask_is_never_made_again() {
     still_breaks(
         renewal(
             Rules {
-                propose_ask_again: false,
-                ..proposed()
+                break_asks_once: true,
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -247,17 +253,21 @@ fn rule_11_asks_once_and_a_lost_ask_is_never_made_again() {
     );
 }
 
-/// Rule 10 closes every socket whose pass carries a smaller generation
-/// when the app object takes a larger one: a change to one person's access
-/// closes everyone's socket, which rule 11 renews no pass of.
+/// Rule 10 as first written closed every socket whose pass carries a
+/// smaller generation when the app object took a larger one: a change to
+/// one person's access closed everyone's socket (check 16).
 #[test]
-fn a_change_to_one_person_closes_everyone_s_socket() {
-    let mut w = renewal(proposed(), DEPTH).start;
-    ok(&mut w, Action::OpenSocket { b: ANN_1, c: C });
-    assert_eq!(w.apps[C as usize].sockets.len(), 1);
-    ok(&mut w, Action::Unshare { c: C, p: BO });
-    settle(&mut w);
-    assert!(w.apps[C as usize].sockets.is_empty());
+fn a_change_to_one_person_closed_everyone_s_socket() {
+    let f = shortest(sockets_renewed(
+        Rules {
+            break_sockets_close_on_generation: true,
+            ..Rules::default()
+        },
+        DEPTH,
+    ));
+    assert_eq!(f.violation.invariant, 16);
+    assert_eq!(f.schedule, vec![Action::Unshare { c: C, p: BO }]);
+    assert!(f.after_heal);
 }
 
 /// Rule 13 raises the generation when a maker is taken down, carrying
@@ -268,8 +278,8 @@ fn a_change_to_one_person_closes_everyone_s_socket() {
 fn rule_13_leaves_an_open_site_closed_after_its_maker_is_reinstated() {
     let f = shortest(maker(
         Rules {
-            propose_reinstate_raises: false,
-            ..proposed()
+            break_reinstate_without_raise: true,
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -293,7 +303,7 @@ fn rule_13_read_with_one_revision_per_person_never_takes_the_clax_down() {
     let f = shortest(maker(
         Rules {
             break_maker_shares_revision_slot: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -309,8 +319,8 @@ fn rule_13_read_with_one_revision_per_person_never_takes_the_clax_down() {
 fn the_replica_takes_an_older_answer_of_the_same_generation() {
     let f = shortest(replica(
         Rules {
-            propose_replica_by_version: false,
-            ..proposed()
+            break_replica_by_generation: true,
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -335,25 +345,21 @@ fn the_replica_takes_an_older_answer_of_the_same_generation() {
 /// change, for ever if there is none (check 14).
 #[test]
 fn the_replica_misses_a_lost_answer() {
-    for rules in [
-        Rules::default(),
-        Rules {
-            propose_replica_resent: false,
-            ..proposed()
-        },
-    ] {
-        let f = shortest(replica(rules, DEPTH));
-        assert_eq!(f.violation.invariant, 14);
-        assert_eq!(
-            f.schedule,
-            vec![
-                Action::Share {
-                    c: C,
-                    p: BO,
-                    level: Level::Edit
-                },
-                Action::Drop { i: 1 }
-            ]
-        );
-    }
+    let rules = Rules {
+        break_replica_not_resent: true,
+        ..Rules::default()
+    };
+    let f = shortest(replica(rules, DEPTH));
+    assert_eq!(f.violation.invariant, 14);
+    assert_eq!(
+        f.schedule,
+        vec![
+            Action::Share {
+                c: C,
+                p: BO,
+                level: Level::Edit
+            },
+            Action::Drop { i: 1 }
+        ]
+    );
 }

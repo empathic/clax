@@ -236,7 +236,7 @@ pub enum Msg {
         c: u8,
         row: Row,
     },
-    /// Only under [`Rules::propose_replica_resent`].
+    /// Not under [`Rules::break_replica_not_resent`].
     AnswerAck {
         c: u8,
         version: u32,
@@ -287,7 +287,8 @@ pub struct Rules {
     pub break_ended_by_person: bool,
     /// Breaks rule 3: opening the site does not raise the generation.
     pub break_open_without_raise: bool,
-    /// Breaks rule 10: the app object leaves sockets open on a larger generation.
+    /// Breaks rule 10: a socket waiting for its pass's renewal in place
+    /// still carries messages.
     pub break_sockets_stay_open: bool,
 
     /// Undoes rule 7 as written: a shell that takes a session-ended notice
@@ -352,20 +353,24 @@ pub struct Rules {
     /// Breaks rule 13: taking a maker down raises no generation.
     pub break_takedown_without_raise: bool,
 
-    /// Proposed for rule 13, not in the spec: reinstating a maker raises
-    /// the generation when the site is open to the world, so that the open
-    /// fact travels again.
-    pub propose_reinstate_raises: bool,
-    /// Proposed for the replica, not in the spec: the answer with the
-    /// larger record version wins, not the larger generation.
-    pub propose_replica_by_version: bool,
-    /// Proposed for the replica, not in the spec: a shell sends its record
-    /// again from its alarm until the instance has kept it.
-    pub propose_replica_resent: bool,
-    /// Proposed for rule 11, not in the spec: the app object asks again
-    /// for a pass and generation once its earlier ask has gone unanswered
-    /// past its alarm, rather than only once.
-    pub propose_ask_again: bool,
+    /// Undoes rule 13's "raises its generation either way": reinstating a
+    /// maker raises none, so an open site's open fact never travels again.
+    pub break_reinstate_without_raise: bool,
+    /// Undoes the replica's record version: the answer with the larger or
+    /// equal generation wins.
+    pub break_replica_by_generation: bool,
+    /// Undoes the replica's resending: the record is sent only with the
+    /// answer to a change.
+    pub break_replica_not_resent: bool,
+    /// Undoes rule 11's "asks again if no answer comes": the app object
+    /// asks only once for a given pass and generation.
+    pub break_asks_once: bool,
+    /// Undoes rule 10's renewal of sockets in place: a larger generation
+    /// closes every socket whose pass carries a smaller one.
+    pub break_sockets_close_on_generation: bool,
+    /// Breaks rule 10: the app object knows which sockets wait for a
+    /// renewal only in memory, so after hibernation it never asks for them.
+    pub break_socket_wait_in_memory: bool,
 }
 
 impl Rules {
@@ -401,6 +406,13 @@ impl Rules {
 ///     visitor while the link is on, whose pass was proved within the
 ///     re-proof limit has a request that is not a page load served, with
 ///     no re-proof;
+/// 15. rule 10's: once faults stop, no socket still waits for its pass's
+///     renewal (a lost ask, a crash, hibernation or a second change in
+///     between cannot leave it waiting for ever);
+/// 16. rule 10's aim: a socket is closed at a larger generation or a
+///     refused renewal only if its holder is no longer admitted, a change
+///     took their access, or its pass is past the re-proof limit or its
+///     expiry;
 /// 14. the replica section's: once faults stop, the instance's replica of
 ///     a clax's access equals its shell object's record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,7 +472,7 @@ pub struct Shell {
     pub down: bool,
     pub maker_rev: u32,
     /// The replica section: the largest version the instance said it kept
-    /// (under [`Rules::propose_replica_resent`]).
+    /// (not under [`Rules::break_replica_not_resent`]).
     pub answered: u32,
     pub generation: u32,
     /// The largest generation its app object has said it keeps.
@@ -514,6 +526,10 @@ pub struct App {
     /// Rule 11: the passes, with its generation then, it asked its shell
     /// to renew.
     pub asked: BTreeSet<(Pass, u32)>,
+    /// Sockets waiting for a renewal, kept only under
+    /// [`Rules::break_socket_wait_in_memory`]; otherwise read from each
+    /// socket's pass and the generation in storage.
+    pub waiting: BTreeSet<(u8, Pass)>,
 }
 
 /// A browser: a session cookie (or none) and what it was handed.
@@ -551,6 +567,9 @@ pub struct Log {
     /// Passes a shell renewed in place that its record did not admit, or
     /// for a session it knew ended, expired or past re-proof (check 11).
     pub bad_renewals: BTreeSet<Pass>,
+    /// (clax, person) whose access a change took away, [`LINK`] for the
+    /// link (check 16).
+    pub took_from: BTreeSet<(u8, u8)>,
 }
 
 /// One step of a schedule.
@@ -650,6 +669,11 @@ pub enum Action {
         to: To,
     },
     WipeApp {
+        c: u8,
+    },
+    /// The app object hibernates and wakes: its memory is gone, its
+    /// storage and its open sockets (each with its pass) are kept.
+    Hibernate {
         c: u8,
     },
     InstanceAlarm,
@@ -771,6 +795,7 @@ impl World {
                     sockets: BTreeSet::new(),
                     awaiting: None,
                     asked: BTreeSet::new(),
+                    waiting: BTreeSet::new(),
                 })
                 .collect(),
             browsers: browsers
@@ -792,6 +817,7 @@ impl World {
                 app_learned: BTreeSet::new(),
                 sign_out_gens: BTreeMap::new(),
                 bad_renewals: BTreeSet::new(),
+                took_from: BTreeSet::new(),
             },
             next_nonce: 0,
             replica: false,
@@ -944,6 +970,7 @@ impl World {
                 if sh.link {
                     sh.link = false;
                     sh.seq += 1;
+                    self.log.took_from.insert((c, LINK));
                     if !rules.break_link_off_without_raise {
                         sh.generation += 1;
                         sh.pending_answers.insert((sh.generation, sh.seq, false));
@@ -1030,7 +1057,12 @@ impl World {
                     .filter(|(sb, _)| *sb == b)
                     .map(|(_, p)| *p)
                     .collect();
+                let current = self.apps[c as usize].generation.unwrap_or(0);
                 for p in socks {
+                    // Rule 10: a socket waiting for its renewal carries nothing.
+                    if p.generation < current && !self.rules.break_sockets_stay_open {
+                        continue;
+                    }
                     self.check_served(c, Some(&p))?;
                 }
                 Ok(())
@@ -1069,6 +1101,13 @@ impl World {
                 self.crash(to);
                 Ok(())
             }
+            Action::Hibernate { c } => {
+                let app = &mut self.apps[c as usize];
+                app.asked.clear();
+                app.waiting.clear();
+                app.awaiting = None;
+                Ok(())
+            }
             Action::WipeApp { c } => {
                 let app = &mut self.apps[c as usize];
                 app.generation = None;
@@ -1077,6 +1116,7 @@ impl World {
                 app.sockets.clear();
                 app.awaiting = None;
                 app.asked.clear();
+                app.waiting.clear();
                 if !self.rules.break_app_reads_lost_generation_as_zero {
                     self.pull(c, out);
                 }
@@ -1110,7 +1150,7 @@ impl World {
                         at: sh.ended[&sid],
                     });
                 }
-                if self.replica && self.rules.propose_replica_resent && sh.answered < sh.seq {
+                if self.replica && !self.rules.break_replica_not_resent && sh.answered < sh.seq {
                     ms.push(Msg::Answer { c, row: sh.row() });
                 }
                 if sh.summary_acked < sh.summary_ver {
@@ -1124,8 +1164,9 @@ impl World {
                 out.extend(ms);
                 Ok(())
             }
-            Action::AppAlarm { c } if self.rules.propose_ask_again => {
+            Action::AppAlarm { c } if !self.rules.break_asks_once => {
                 self.apps[c as usize].asked.clear();
+                self.reask_sockets(c, out);
                 if !self.rules.break_app_reads_lost_generation_as_zero
                     && self.apps[c as usize].generation.is_none()
                 {
@@ -1214,6 +1255,7 @@ impl World {
                 self.apps[c as usize].sockets.clear();
                 self.apps[c as usize].awaiting = None;
                 self.apps[c as usize].asked.clear();
+                self.apps[c as usize].waiting.clear();
             }
         }
     }
@@ -1230,6 +1272,11 @@ impl World {
         person.rights = rights;
         person.rev += 1;
         let rev = person.rev;
+        if rights.is_none() {
+            for c in 0..self.shells.len() as u8 {
+                self.log.took_from.insert((c, p));
+            }
+        }
         let made: BTreeSet<u8> = self
             .instance
             .makers
@@ -1324,6 +1371,9 @@ impl World {
         }
         let sh = &mut self.shells[c as usize];
         if down && !sh.down {
+            let everyone = (0..self.instance.persons.len() as u8).chain([LINK]);
+            self.log.took_from.extend(everyone.map(|p| (c, p)));
+            let sh = &mut self.shells[c as usize];
             sh.down = true;
             sh.seq += 1;
             self.log.notice_news[c as usize] += 1;
@@ -1351,12 +1401,12 @@ impl World {
                 sh.last_open_seq = sh.seq;
             }
             self.log.notice_news[c as usize] += 1;
-            if rules.propose_reinstate_raises && sh.open {
+            if !rules.break_reinstate_without_raise {
                 sh.generation += 1;
                 out.push(Msg::Gen {
                     c,
                     generation: sh.generation,
-                    open: true,
+                    open: sh.open,
                 });
             }
         }
@@ -1408,6 +1458,10 @@ impl World {
             ver: sh.summary_ver,
             persons: sh.shares.keys().copied().collect(),
         };
+        if level.is_none() {
+            self.log.took_from.insert((c, p));
+        }
+        let sh = &mut self.shells[c as usize];
         let mut gen_msg = None;
         if takes_away {
             sh.generation += 1;
@@ -1466,15 +1520,136 @@ impl World {
             return false;
         };
         if app.asked.insert((p, generation)) {
-            out.push(Msg::AppRenew {
+            let m = Msg::AppRenew {
                 c,
                 b,
                 pass: p,
                 generation,
                 write,
-            });
+            };
+            if !self.net.contains(&m) && !out.contains(&m) {
+                out.push(m);
+            }
         }
         true
+    }
+
+    /// Rule 10 at a larger generation: each socket whose pass carries a
+    /// smaller one waits for its pass's renewal in place (rule 11); one the
+    /// app object would refuse for any other reason is closed.
+    fn sockets_at_generation(
+        &mut self,
+        c: u8,
+        generation: u32,
+        out: &mut Vec<Msg>,
+    ) -> Result<(), Violation> {
+        let stale: Vec<(u8, Pass)> = self.apps[c as usize]
+            .sockets
+            .iter()
+            .filter(|(_, p)| p.generation < generation)
+            .copied()
+            .collect();
+        for (b, p) in stale {
+            if self.rules.break_sockets_close_on_generation
+                || !self.ask_renewal(c, b, p, false, out)
+            {
+                self.close_socket(c, b, p)?;
+            } else if self.rules.break_socket_wait_in_memory {
+                self.apps[c as usize].waiting.insert((b, p));
+            }
+        }
+        Ok(())
+    }
+
+    /// Rule 10 at the answer to a socket's renewal: a renewed pass goes on
+    /// (waiting again if a second change came in between), a refused one is
+    /// closed.
+    fn socket_answer(
+        &mut self,
+        c: u8,
+        old: Pass,
+        new: Option<Pass>,
+        out: &mut Vec<Msg>,
+    ) -> Result<(), Violation> {
+        let held: Vec<u8> = self.apps[c as usize]
+            .sockets
+            .iter()
+            .filter(|(_, p)| *p == old)
+            .map(|(b, _)| *b)
+            .collect();
+        for b in held {
+            let app = &mut self.apps[c as usize];
+            app.waiting.remove(&(b, old));
+            let Some(n) = new else {
+                self.close_socket(c, b, old)?;
+                continue;
+            };
+            if self.decide(c, Some(&n), false) == Some(true) {
+                let app = &mut self.apps[c as usize];
+                app.sockets.remove(&(b, old));
+                app.sockets.insert((b, n));
+            } else if self.stale_only(c, &n, false) {
+                let app = &mut self.apps[c as usize];
+                app.sockets.remove(&(b, old));
+                app.sockets.insert((b, n));
+                if self.rules.break_socket_wait_in_memory {
+                    self.apps[c as usize].waiting.insert((b, n));
+                }
+                self.ask_renewal(c, b, n, false, out);
+            } else {
+                self.close_socket(c, b, old)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Rule 11's "asks again if no answer comes", for the sockets still
+    /// waiting: every socket whose pass carries a smaller generation than
+    /// the one in storage, or under [`Rules::break_socket_wait_in_memory`]
+    /// those it remembers.
+    fn reask_sockets(&mut self, c: u8, out: &mut Vec<Msg>) {
+        let Some(g) = self.apps[c as usize].generation else {
+            return;
+        };
+        let app = &self.apps[c as usize];
+        let waiting: Vec<(u8, Pass)> = app
+            .sockets
+            .iter()
+            .filter(|(_, p)| p.generation < g)
+            .filter(|s| !self.rules.break_socket_wait_in_memory || app.waiting.contains(s))
+            .copied()
+            .collect();
+        for (b, p) in waiting {
+            self.ask_renewal(c, b, p, false, out);
+        }
+    }
+
+    /// Closes a socket for a refused renewal or a larger generation; check
+    /// 16: never one of a person still admitted, whose access no change has
+    /// taken, with a pass within the re-proof limit and its session's
+    /// expiry.
+    fn close_socket(&mut self, c: u8, b: u8, p: Pass) -> Result<(), Violation> {
+        let app = &mut self.apps[c as usize];
+        app.sockets.remove(&(b, p));
+        app.waiting.remove(&(b, p));
+        let admitted = if p.link {
+            self.shells[c as usize].link && self.maker_up(c)
+        } else {
+            self.truly_admitted(c, p.sid).is_some()
+        };
+        if admitted
+            && !self.log.took_from.contains(&(c, p.pid))
+            && self.now - p.proved <= REPROOF
+            && (p.link || self.now < p.expires)
+        {
+            return Err(v(
+                16,
+                format!(
+                    "clax {c}'s app object closed browser {b}'s socket of {p:?}, whose holder is still admitted"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Whether `p` is refused at clax `c` for a smaller generation alone.
@@ -1844,9 +2019,6 @@ impl World {
                     app.awaiting = None;
                     app.generation = Some(generation);
                     app.open = open;
-                    if !rules.break_sockets_stay_open {
-                        app.sockets.retain(|(_, p)| p.generation >= generation);
-                    }
                     if let Msg::GenReply { ended, .. } = &m {
                         for &(sid, at) in ended {
                             if rules.app_keeps_ended(now, at) {
@@ -1855,6 +2027,9 @@ impl World {
                             }
                         }
                     }
+                }
+                if take {
+                    self.sockets_at_generation(c, generation, out)?;
                 }
                 if let Some(g) = self.apps[c as usize].generation {
                     out.push(Msg::GenAck { c, generation: g });
@@ -2033,12 +2208,17 @@ impl World {
                 Ok(())
             }
             Msg::AppRenewed {
-                c, b, new, write, ..
+                c,
+                b,
+                old,
+                new,
+                write,
             } => {
-                let Some(n) = new else { return Ok(()) };
                 if self.apps[c as usize].generation.is_none() {
                     return Ok(());
                 }
+                self.socket_answer(c, old, new, out)?;
+                let Some(n) = new else { return Ok(()) };
                 let serves = self.rules.break_app_serves_answer_unchecked
                     || self.decide(c, Some(&n), write) == Some(true);
                 if serves {
@@ -2071,7 +2251,7 @@ impl World {
             Msg::Answer { c, row } => {
                 let rules = self.rules;
                 let held = &mut self.instance.replica[c as usize];
-                let take = if rules.propose_replica_by_version {
+                let take = if !rules.break_replica_by_generation {
                     row.version > held.version
                 } else {
                     row.generation >= held.generation
@@ -2080,7 +2260,7 @@ impl World {
                 if take {
                     *held = row;
                 }
-                if rules.propose_replica_resent {
+                if !rules.break_replica_not_resent {
                     out.push(Msg::AnswerAck { c, version });
                 }
                 Ok(())
@@ -2488,6 +2668,19 @@ impl World {
                     format!(
                         "clax {c}'s generation {} is never confirmed (its app object said {})",
                         sh.generation, sh.confirmed
+                    ),
+                ));
+            }
+        }
+        for c in 0..self.apps.len() as u8 {
+            let app = &self.apps[c as usize];
+            if let Some(g) = app.generation
+                && let Some((b, p)) = app.sockets.iter().find(|(_, p)| p.generation < g)
+            {
+                return Err(v(
+                    15,
+                    format!(
+                        "browser {b}'s socket at clax {c} still waits for the renewal of {p:?} once faults stop"
                     ),
                 ));
             }

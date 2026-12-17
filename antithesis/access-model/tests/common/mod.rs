@@ -20,7 +20,6 @@ pub const MAKER: u8 = 2;
 
 /// The spec's first draft: a sign-out raised the generation on every take
 /// of its notice, and none of the rules the search later showed are needed.
-/// Rule 11 as proposed, as in [`proposed`].
 pub fn first_draft() -> Rules {
     Rules {
         break_sign_out_raises_generation: true,
@@ -28,18 +27,6 @@ pub fn first_draft() -> Rules {
         break_app_reads_lost_generation_as_zero: true,
         break_person_rights_by_gallery_only: true,
         break_first_pass_after_ticket_expires: true,
-        ..proposed()
-    }
-}
-
-/// The design as written with the changes proposed for the breaches
-/// `tests/holes.rs` pins.
-pub fn proposed() -> Rules {
-    Rules {
-        propose_ask_again: true,
-        propose_reinstate_raises: true,
-        propose_replica_by_version: true,
-        propose_replica_resent: true,
         ..Rules::default()
     }
 }
@@ -679,6 +666,49 @@ pub fn renewal(rules: Rules, depth: usize) -> Scenario {
     }
 }
 
+/// Rule 10: Ann's tab of its own and Bo each hold an open socket while
+/// their shares change and the site opens; the app object hibernates.
+pub fn sockets_renewed(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    for p in [ANN, BO] {
+        ok(
+            &mut w,
+            Action::Share {
+                c: C,
+                p,
+                level: Level::Edit,
+            },
+        );
+    }
+    settle(&mut w);
+    for b in [ANN_1, BO_2] {
+        load(&mut w, b);
+        ok(&mut w, Action::OpenSocket { b, c: C });
+    }
+    Scenario {
+        name: "sockets renewed in place",
+        start: w,
+        alphabet: vec![
+            Action::Unshare { c: C, p: BO },
+            Action::Unshare { c: C, p: ANN },
+            Action::Share {
+                c: C,
+                p: BO,
+                level: Level::Edit,
+            },
+            Action::Open { c: C },
+            Action::SocketSend { b: ANN_1, c: C },
+            Action::SocketSend { b: BO_2, c: C },
+            Action::Hibernate { c: C },
+            Action::AppAlarm { c: C },
+            Action::ShellAlarm { c: C },
+            Action::Advance { minutes: 61 },
+        ],
+        budget: faults(),
+        depth,
+    }
+}
+
 /// Rule 13: clax 0's maker removed and reinstated (revisions in any
 /// order), racing a share to Bo, with the site open to the world.
 pub fn maker(rules: Rules, depth: usize) -> Scenario {
@@ -796,6 +826,7 @@ pub fn everything(rules: Rules) -> (World, Vec<Action>) {
         Action::Advance { minutes: HARD_STEP },
         Action::Crash { to: To::Shell(C) },
         Action::Crash { to: To::App(C) },
+        Action::Hibernate { c: C },
     ];
     for p in [ANN, BO] {
         a.push(Action::Unshare { c: C, p });

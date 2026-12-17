@@ -210,21 +210,25 @@ neither known ended, expired nor past re-proof; check 12 (rule 11), that
 once faults stop a person still admitted whose pass was proved within
 the re-proof limit has a request served with no re-proof; check 14 (the
 replica section), that once faults stop the instance's replica equals the
-shell object's record. Rule 13 is judged by invariants 1 and 5, with a
+shell object's record; check 15 (rule 10), that once faults stop no
+socket still waits for its pass's renewal, whatever was lost, crashed or
+hibernated in between; check 16 (rule 10), that no socket of a person
+still admitted, within the re-proof limit, is closed by another's
+change. A socket waiting for its renewal carries nothing, judged by
+invariant 1. Rule 13 is judged by invariants 1 and 5, with a
 maker's removal taking the clax down. Each after every step and, for
-invariant 5 and checks 8, 12 and 14, from every state reached once the
+invariant 5 and checks 8, 12, 14 and 15, from every state reached once the
 faults stop (`World::heal`). `Rules::default()` is the design as
-written; its other fields break one rule on purpose, undo one the search
-showed is needed, or (`propose_*`) apply a change proposed for a breach
-the design as written has. `proposed()` in `tests/common` turns those on;
-the searches in `hold.rs` and `teeth.rs` run with it. The replica's
+written; its other fields break one rule on purpose or undo one the
+search showed is needed, earlier wordings of the spec among them. The
+replica's
 messages are modelled only in the scenarios that study it (`World::replica`).
 
 | tests | what they show |
 |---|---|
-| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; readings of rules 7 and 13 that break invariant 5; and the breaches of the design as written, each with its shortest schedule: rule 11's single ask, rule 10's sockets, rule 13's reinstatement, and the replica's ordering and lost answers |
+| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; readings of rules 7 and 13 that break invariant 5; and the breaches of earlier wordings, each with its shortest schedule: rule 11's single ask, rule 10's closed sockets, rule 13's reinstatement, and the replica's ordering and lost answers |
 | `tests/teeth.rs` | each check catches a rule broken on purpose |
-| `tests/hold.rs` | the design as written with the proposed changes: no schedule within the bounds breaks a check, each scenario breadth first (expiry, links, sockets, renewals in place, a maker taken down and the replica among them), and seeded random walks |
+| `tests/hold.rs` | the design as written: no schedule within the bounds breaks a check, each scenario breadth first (expiry, links, sockets, renewals in place, sockets renewed in place across hibernation, a maker taken down and the replica among them), and seeded random walks |
 | `tests/lost_notices.rs` | what a sign-out costs when every notice is lost, for a framed page and a tab of its own; that a sign-out costs every other session nothing; how long the app object keeps an ended session; what a change to someone else's access costs a tab of its own, within and past the re-proof limit |
 
 **Run** (in a container; nothing is built in the checkout):
