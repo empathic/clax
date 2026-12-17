@@ -20,11 +20,15 @@ replaces the copy of each clax's access the instance pushes to its object
 
 - **Session cookie**: long-lived, read by the instance alone.
 - **Ticket**: signed by the instance for one live session: session, person,
-  issue time. Lives 5 minutes. The instance issues none for an ended session.
+  issue time, and when the session itself expires. Lives 5 minutes. The instance issues none for an ended session.
 - **Pass**: signed by the shell object for its own clax: clax, person,
   level, session, the clax's generation when issued, and `proved`, the issue
-  time of the ticket it was last proved with. A pass for one clax is refused
-  at every other.
+  time of the ticket it was last proved with, and when its session expires. A
+  pass for one clax is refused at every other.
+- **Link pass**: a pass for someone who opened the clax by its link and has no
+  session. The shell object issues it on the link alone, with no ticket and no
+  session; `proved` is when the shell object last found the link on. Rules 6
+  and 7 do not concern it: turning the link off raises the generation.
 
 Signatures use key pairs. The Worker and the app object only verify.
 
@@ -35,8 +39,9 @@ Signatures use key pairs. The Worker and the app object only verify.
    has it lowered. It keeps the number in storage.
 2. **Serving.** The app object serves a request whose pass verifies, names
    its clax, carries a generation no smaller than the largest it has seen,
-   was proved within the limits below, and is not of a session it knows has
-   ended. It serves a request with no pass
+   was proved within the limits below, and whose session has neither expired
+   nor ended as far as it knows. A session that expires owes no notice: its
+   passes carry the time. It serves a request with no pass
    only while the site is open to the world.
 3. **Largest wins.** The app object takes a generation only if it is larger
    than its own, and keeps it in storage before it answers. The
@@ -62,8 +67,11 @@ Signatures use key pairs. The Worker and the app object only verify.
 7. **Ending a session.** The instance marks the session ended, stops its
    tickets, and owes a notice to every clax recorded under rule 6, all in
    one transaction. A shell object that takes the notice remembers the
-   session as ended and tells its app object, which keeps the session's ID
-   until the hard limit has passed, refuses its passes and closes its sockets.
+   session as ended and tells its app object, again from its alarm until the
+   app object says it has kept it. The app object keeps the session's ID, even
+   before it has a generation, until more than the hard limit has passed since
+   the shell object learned of the end. It refuses the session's passes and
+   closes its sockets.
    It raises no generation: a sign-out touches no other session, of that
    person or of anyone else. An app object that asks for the generation
    (rule 3) is told the ended sessions with it.
@@ -79,6 +87,15 @@ Signatures use key pairs. The Worker and the app object only verify.
     serve: when it takes a larger generation, when it learns the
     pass's session ended, and when the pass's limit passes.
 
+11. **Who starts a re-proof.** A page framed by the shell: the shell page gets
+    a ticket and a new pass in the background before the re-proof limit, and
+    again when it is back after being asleep or offline. A tab of its own: the
+    app object answers a page load whose pass was proved longer ago than the
+    re-proof limit with a redirect by way of the instance's origin, as a first
+    visit is. Other requests are served until the hard limit.
+12. **A newer pass on an open socket.** A browser may present a newer pass of
+    the same session on an open socket, which then lives by the newer one.
+
 ## Limits
 
 | Limit | Value |
@@ -88,7 +105,9 @@ Signatures use key pairs. The Worker and the app object only verify.
 | Hard limit: the age of `proved` past which no pass is served | 24 hours |
 
 The hard limit covers a tab of its own that never loads a page: such a tab
-cannot re-prove, and is refused after 24 hours until it reloads.
+cannot re-prove, and is refused after 24 hours until it reloads. The page
+runtime tells the person before that, rather than let requests fail silently.
+Access itself has no limit: a lapsed pass takes nothing from the record.
 
 ## Invariants
 
@@ -115,6 +134,8 @@ had, each with its shortest schedule: no answer to an erased app object
 With those four closed it finds none within its bounds. That is a search, not
 a proof.
 
+The model does not cover a session's expiry, link passes, or rules 11 and 12.
+
 ## Decisions
 
 The owner decided these on 2026-12-17:
@@ -123,6 +144,8 @@ The owner decided these on 2026-12-17:
 - The instance records a session's first pass at a clax before the pass is
   handed out. A first visit waits for the instance once; in return, a
   sign-out finds every clax the session has a pass for.
+- 24 hours is the longest a pass outlives a revocation whose notices all fail,
+  in a framed page as in a tab of its own.
 - Signing out affects only the session that signed out. No one else's pass is
   refused and no one else's socket closes.
 - The gallery and inbox are built from a summary each shell object sends, and
