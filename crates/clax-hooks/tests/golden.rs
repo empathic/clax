@@ -574,7 +574,7 @@ fn stop_loop(agent: &str, hsid: &str) {
     if agent == "claude" {
         assert!(
             reason.contains(&format!(
-                "feedback follow --agent claude --harness-session '{hsid}'"
+                "feedback follow --once --agent claude --harness-session '{hsid}'"
             )),
             "{reason}"
         );

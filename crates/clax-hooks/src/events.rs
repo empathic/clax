@@ -150,17 +150,19 @@ pub fn session_start(
 /// What the start of a session says about how it is woken: the clax binary
 /// a follower runs, and whether the harness was launched with the Clax
 /// channel (Claude Code; `None` when that could not be read, or for
-/// another harness).
+/// another harness), and whether the Clax plugin's Stop hook follows the
+/// session ([`clax_core::wake::claude_rewakes`]).
 #[derive(Clone, Debug)]
 pub struct StartWake {
     pub bin: String,
     pub channel: Option<bool>,
+    pub rewake: bool,
 }
 
 /// [`session_start`], with a `Push:` line after the daemon's
 /// ([`clax_core::wake::session_line`]) when `wake` is given: whether a
-/// comment wakes the idle session, from the channel's launch flag under
-/// Claude Code or else the daemon's `push` (read within
+/// comment wakes the idle session, from the channel's launch flag or the
+/// plugin's follower Stop hook under Claude Code, or else the daemon's `push` (read within
 /// [`START_FEEDBACK_TIMEOUT`]; no line when it cannot be read).
 ///
 /// # Errors
@@ -240,6 +242,7 @@ fn start_push_line(
 ) -> Option<String> {
     let hs = input.session_id.as_deref();
     let push = match (harness, w.channel) {
+        ("claude", channel) if w.rewake && channel != Some(true) => clax_core::wake::hook_push(),
         ("claude", Some(true)) => json!({"tier": "channel", "available": true}),
         ("claude", None) => {
             return Some(
@@ -432,12 +435,17 @@ pub struct StopWake<'a> {
     /// the channel: a lapse of the shim's poll is no reason to start a
     /// follower.
     pub channel: Option<bool>,
+    /// Whether the Clax plugin's Stop hook follows the session
+    /// ([`clax_core::wake::claude_rewakes`]): it starts a follower at
+    /// every stop, so none is asked for.
+    pub rewake: bool,
 }
 
 /// [`stop`], which, when `wake` is given and nothing is pending, also
 /// blocks the stop once when the session watches with replies armed but
-/// nothing can wake it while idle (no channel, follower, queue, extension
-/// or, under Antigravity, open `wait_for_feedback` call): its reason is the
+/// nothing can wake it while idle (no channel, follower, follower Stop
+/// hook, queue, extension or, under Antigravity, open `wait_for_feedback`
+/// call): its reason is the
 /// `wake` block's `do` ([`clax_core::wake::block`]) with the follower's
 /// commands. It blocks at most once per watch arming, and once more after a
 /// session that could be woken at an earlier stop no longer can (its
@@ -519,7 +527,7 @@ fn unwoken(
         }
         return Ok(None);
     }
-    if harness == "claude" && w.channel == Some(true) {
+    if harness == "claude" && (w.channel == Some(true) || w.rewake) {
         return Ok(None);
     }
     let listed = daemon.get(&format!("/api/sessions/{sid}/watches"))?;
@@ -566,10 +574,8 @@ fn unwoken(
         },
         wake["do"].as_str().unwrap_or_default()
     );
-    for k in ["follow_command", "follow_once_command"] {
-        if let Some(c) = wake[k].as_str() {
-            text.push_str(&format!("\n{k}: {c}"));
-        }
+    if let Some(c) = wake["follow_command"].as_str() {
+        text.push_str(&format!("\nfollow_command: {c}"));
     }
     text.push_str("\nThis is said once; end your turn when done.");
     Ok(Some(text))
@@ -774,6 +780,7 @@ mod tests {
         let w = StartWake {
             bin: "/b/clax".into(),
             channel: None,
+            rewake: false,
         };
         let with_bin = text(Some(false), Some(&w));
         assert!(
@@ -1455,6 +1462,7 @@ mod tests {
             bin: "/b/clax".into(),
             ledger: l,
             channel: None,
+            rewake: false,
         };
         let i = HookInput::parse(&format!(
             r#"{{"session_id":"s1","stop_hook_active":{active}}}"#
@@ -1473,15 +1481,11 @@ mod tests {
         let l = MemLedger::default();
         let r = reason(&stop_once(&d, &l, false));
         assert!(r.starts_with("[clax] You watch 1 artifact or page for comments sent to you. A comment will not wake this session while it is idle."), "{r}");
-        assert!(r.contains("Monitor"), "{r}");
+        assert!(r.contains("run_in_background"), "{r}");
         assert!(
             r.contains(
-                "follow_command: '/b/clax' feedback follow --agent claude --harness-session 's1'"
+                "follow_command: '/b/clax' feedback follow --once --agent claude --harness-session 's1'"
             ),
-            "{r}"
-        );
-        assert!(
-            r.contains("follow_once_command: '/b/clax' feedback follow --once"),
             "{r}"
         );
         assert!(
@@ -1506,7 +1510,7 @@ mod tests {
         assert_eq!(stop_once(&d, &l, false), HookOutput::none());
         assert!(l.kept.borrow().woken);
         assert_eq!(stop_once(&d, &l, false), HookOutput::none());
-        // The follower stopped (a Monitor expired): said once.
+        // The follower stopped: said once.
         d.available.replace(false);
         let r = reason(&stop_once(&d, &l, false));
         assert!(
@@ -1571,6 +1575,7 @@ mod tests {
             bin: "/b/clax".into(),
             ledger: &l,
             channel: Some(true),
+            rewake: false,
         };
         let i = HookInput::parse(r#"{"session_id":"s1","stop_hook_active":false}"#);
         assert_eq!(
@@ -1582,6 +1587,33 @@ mod tests {
             Nudged::default(),
             "nothing said, nothing kept"
         );
+    }
+
+    #[test]
+    fn a_session_the_follower_hook_follows_is_never_told_to_start_a_follower() {
+        // No follower is connected between a wake and the next stop's
+        // follower, and the follower hook of this very stop may not have
+        // connected yet.
+        let d = wake_fake("claude", false, json!([armed("a1", "t1")]));
+        let l = MemLedger::default();
+        let w = StopWake {
+            bin: "/b/clax".into(),
+            ledger: &l,
+            channel: Some(false),
+            rewake: true,
+        };
+        let i = HookInput::parse(r#"{"session_id":"s1","stop_hook_active":false}"#);
+        assert_eq!(
+            stop_with("claude", &i, &d, Some(&w), i.background_work("claude")).unwrap(),
+            HookOutput::none()
+        );
+        assert_eq!(*l.kept.borrow(), Nudged::default());
+        // Another harness's session has no such hook.
+        let d = wake_fake("codex", false, json!([armed("a1", "t1")]));
+        assert!(matches!(
+            stop_with("codex", &i, &d, Some(&w), i.background_work("codex")).unwrap(),
+            o if o != HookOutput::none()
+        ));
     }
 
     #[test]
@@ -1609,25 +1641,43 @@ mod tests {
 
     #[test]
     fn session_start_says_whether_push_is_available() {
-        let line = |harness: &'static str, available: bool, channel: Option<bool>| {
-            let d = wake_fake(harness, available, json!([]));
-            let w = StartWake {
-                bin: "/b/clax".into(),
-                channel,
+        let line_with =
+            |harness: &'static str, available: bool, channel: Option<bool>, rewake: bool| {
+                let d = wake_fake(harness, available, json!([]));
+                let w = StartWake {
+                    bin: "/b/clax".into(),
+                    channel,
+                    rewake,
+                };
+                let out =
+                    session_start_with(harness, 1, &[], &input("s1"), None, &d, Some(&w)).unwrap();
+                out.value().unwrap()["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
             };
-            let out =
-                session_start_with(harness, 1, &[], &input("s1"), None, &d, Some(&w)).unwrap();
-            out.value().unwrap()["hookSpecificOutput"]["additionalContext"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        };
+        let line = |harness, available, channel| line_with(harness, available, channel, false);
         let t = line("claude", false, Some(false));
         assert!(t.contains("\nPush: unavailable in this session;"), "{t}");
         assert!(
-            t.contains("feedback follow --agent claude --harness-session 's1'"),
+            t.contains("feedback follow --once --agent claude --harness-session 's1'"),
             "{t}"
         );
+        // The plugin's Stop hook follows the session, whether or not the
+        // launch could be read; a channel's session relies on the channel.
+        for channel in [Some(false), None] {
+            let t = line_with("claude", false, channel, true);
+            assert!(
+                t.contains("\nPush: available in this session (via hook)"),
+                "{t}"
+            );
+        }
+        let t = line_with("claude", false, Some(true), true);
+        assert!(
+            t.contains("\nPush: probably available in this session (via channel)"),
+            "{t}"
+        );
+        assert!(line_with("codex", false, None, true).contains("Push: unavailable"));
         let t = line("claude", false, Some(true));
         assert!(
             t.contains("\nPush: probably available in this session (via channel)"),

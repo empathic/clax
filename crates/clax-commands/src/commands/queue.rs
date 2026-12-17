@@ -1058,6 +1058,7 @@ fn follow(home: &Home, a: &FollowArgs) -> anyhow::Result<()> {
         &target,
         &pace,
         Some(qid.as_str()),
+        || true,
         |c, sid, cred| {
             let q = qid.clone();
             let s = InSession::new(sid.to_string(), cred);

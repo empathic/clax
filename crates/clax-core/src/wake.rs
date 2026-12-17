@@ -27,9 +27,45 @@ pub fn follow_command(bin: &str, harness: &str, hs: &str, once: bool) -> String 
     )
 }
 
-/// The longest a Claude Code `Monitor` runs, in milliseconds; it is re-armed
-/// when it expires.
-pub const MONITOR_TIMEOUT_MS: u64 = 1_800_000;
+/// The first Claude Code whose `asyncRewake` hooks Clax relies on: a hook
+/// that runs in the background and wakes the idle session when it exits
+/// with code 2, without the wake loop 2.1.333 fixed.
+pub const CLAUDE_REWAKE_MIN: [u32; 3] = [2, 1, 333];
+
+/// The Claude Code version in an `AI_AGENT` value
+/// (`claude-code_2-1-351_harness`), which Claude Code sets for the hooks
+/// and MCP servers it starts.
+fn claude_code_version(ai_agent: &str) -> Option<[u32; 3]> {
+    let mut parts = ai_agent.strip_prefix("claude-code_")?.split('_');
+    let mut numbers = parts.next()?.split('-').map(str::parse::<u32>);
+    let v = [
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+    ];
+    numbers.next().is_none().then_some(v)
+}
+
+/// Whether the process with environment `env` was started by a Claude Code
+/// that runs the Clax plugin's follower Stop hook in the background
+/// (`clax hook --agent claude follow`, an `asyncRewake` hook): one from
+/// [`CLAUDE_REWAKE_MIN`] on, running a plugin (`CLAUDE_PLUGIN_ROOT`). An
+/// older Claude Code ignores `asyncRewake` and would wait for the hook, so
+/// the follower exits at once there, and when the version cannot be read.
+pub fn claude_rewakes(env: impl Fn(&str) -> Option<String>) -> bool {
+    env("CLAUDE_PLUGIN_ROOT").is_some_and(|v| !v.is_empty())
+        && env("AI_AGENT")
+            .and_then(|v| claude_code_version(&v))
+            .is_some_and(|v| v >= CLAUDE_REWAKE_MIN)
+}
+
+/// `push` of a Claude Code session whose plugin's Stop hook follows it
+/// ([`claude_rewakes`]) and that was not launched with the Clax channel:
+/// tier `hook`, available whether or not the follower is connected now (it
+/// starts at the end of each turn).
+pub fn hook_push() -> Value {
+    json!({"tier": "hook", "available": true, "reason": null})
+}
 
 /// What the agent does when nothing wakes it and nothing it can start
 /// would.
@@ -64,11 +100,12 @@ channel flag so I can be woken.\" Then end your turn when you are done.";
 /// - `via`: `channel` (Claude Code channel), `follower` (a `clax feedback
 ///   follow` is connected), `queue` (Codex's `codex queue`), `inject` (the
 ///   Pi extension), `monitor` (Grok's monitor running the follower),
-///   `wait` (Antigravity's open `wait_for_feedback` call) or `plugin` (the
-///   follower the Clax plugin for opencode runs); null when nothing wakes
-///   it.
-/// - `follow_command` (and under Claude Code `follow_once_command`): the
-///   background command that would wake it, when one would.
+///   `wait` (Antigravity's open `wait_for_feedback` call), `plugin` (the
+///   follower the Clax plugin for opencode runs) or `hook` (the follower
+///   the Clax plugin's Stop hook runs under Claude Code); null when nothing
+///   wakes it.
+/// - `follow_command`: the background command that would wake it, when one
+///   would. Under Claude Code it exits after the first comment (`--once`).
 /// - `sure`: false when Clax cannot tell whether the path works (a
 ///   channel Claude Code may have refused); `reason` then says why.
 /// - `reason`: why it is not woken, when it is not.
@@ -83,6 +120,7 @@ pub fn block(harness: &str, push: &Value, bin: &str, hs: Option<&str>) -> Value 
             Some("monitor") => "monitor",
             Some("wait") if harness == crate::antigravity::HARNESS => "wait",
             Some("plugin") => "plugin",
+            Some("hook") => "hook",
             _ => "follower",
         };
         let how = match via {
@@ -92,6 +130,7 @@ pub fn block(harness: &str, push: &Value, bin: &str, hs: Option<&str>) -> Value 
             "monitor" => "through the follower your monitor runs",
             "wait" => "by finishing your open wait_for_feedback call",
             "plugin" => "through the Clax plugin for opencode",
+            "hook" => "through the follower the Clax plugin's Stop hook runs",
             _ => "through the clax feedback follow already running",
         };
         if via == "channel" {
@@ -114,15 +153,13 @@ pub fn block(harness: &str, push: &Value, bin: &str, hs: Option<&str>) -> Value 
     let mut out = json!({"when_idle": false, "via": null, "sure": true, "reason": reason});
     match (harness, hs) {
         ("claude", Some(hs)) => {
-            out["follow_command"] = json!(follow_command(bin, "claude", hs, false));
-            out["follow_once_command"] = json!(follow_command(bin, "claude", hs, true));
-            out["do"] = json!(format!(
-                "A comment will not wake this session while it is idle. Start follow_command now \
-with the Monitor tool (timeout_ms {MONITOR_TIMEOUT_MS}; start it again when it expires): each line \
-it prints is a comment notice that wakes you. Without Monitor, run follow_once_command with the \
-Bash tool and run_in_background: true, and run it again after each comment. Keep exactly one \
-running; if you already started one this turn, start nothing."
-            ));
+            out["follow_command"] = json!(follow_command(bin, "claude", hs, true));
+            out["do"] = json!(
+                "A comment will not wake this session while it is idle. Run follow_command now \
+with the Bash tool and run_in_background: true: it exits when a comment arrives, which wakes you, \
+and its output is the comment notice. Run it again after each comment. Keep exactly one running; \
+if you already started one this turn, start nothing."
+            );
         }
         ("grok", Some(hs)) => {
             out["follow_command"] = json!(follow_command(bin, "grok", hs, false));
@@ -188,8 +225,8 @@ pub fn session_line(wake: &Value) -> String {
     match wake["follow_command"].as_str() {
         Some(cmd) => format!(
             "Push: unavailable in this session; a comment sent to you will not wake it while idle. \
-After you publish or watch, start `{cmd}` in the background (in Claude Code with the Monitor \
-tool) to be woken; the `watch` result's `wake` says the same."
+After you publish or watch, start `{cmd}` in the background to be woken; the `watch` result's \
+`wake` says how."
         ),
         None => format!("Push: unavailable in this session. {TELL_THE_PERSON}"),
     }
@@ -209,6 +246,7 @@ mod tests {
             ("queue", "queue"),
             ("inject", "inject"),
             ("monitor", "monitor"),
+            ("hook", "hook"),
         ] {
             let w = block(
                 "claude",
@@ -265,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_without_push_is_told_to_start_the_streaming_follower_under_monitor() {
+    fn claude_without_push_is_told_to_run_the_follower_in_the_background() {
         let w = block(
             "claude",
             &json!({"tier": null, "available": false, "reason": "r"}),
@@ -277,17 +315,75 @@ mod tests {
         assert_eq!(w["reason"], "r");
         assert_eq!(
             w["follow_command"],
-            "'/b dir/clax' feedback follow --agent claude --harness-session '6b1f'\\''0c'"
-        );
-        assert_eq!(
-            w["follow_once_command"],
             "'/b dir/clax' feedback follow --once --agent claude --harness-session '6b1f'\\''0c'"
         );
+        assert!(w.get("follow_once_command").is_none(), "{w}");
         let d = w["do"].as_str().unwrap();
         assert!(
-            d.contains("Monitor") && d.contains("run_in_background"),
+            d.contains("run_in_background") && !d.contains("Monitor"),
             "{d}"
         );
+        assert!(
+            !session_line(&w).contains("Monitor"),
+            "{}",
+            session_line(&w)
+        );
+    }
+
+    #[test]
+    fn the_stop_hooks_follower_wakes_a_claude_session_that_starts_nothing() {
+        let w = block("claude", &hook_push(), "/b", Some("h"));
+        assert_eq!(
+            (&w["when_idle"], &w["via"], &w["sure"]),
+            (&json!(true), &json!("hook"), &json!(true))
+        );
+        assert_eq!(
+            w["do"],
+            "Start nothing: a comment sent to you wakes this session through the follower the \
+Clax plugin's Stop hook runs. End your turn when you are done."
+        );
+        assert_eq!(
+            session_line(&w),
+            "Push: available in this session (via hook); a comment sent to you wakes it while idle."
+        );
+    }
+
+    #[test]
+    fn claude_rewakes_from_the_first_version_with_the_hook_and_only_in_a_plugin() {
+        let env = |agent: Option<&'static str>, root: Option<&'static str>| {
+            move |k: &str| match k {
+                "AI_AGENT" => agent.map(str::to_string),
+                "CLAUDE_PLUGIN_ROOT" => root.map(str::to_string),
+                _ => None,
+            }
+        };
+        for agent in [
+            "claude-code_2-1-333_harness",
+            "claude-code_2-1-351_agent",
+            "claude-code_2-2-0_harness",
+            "claude-code_3-0-0",
+        ] {
+            assert!(claude_rewakes(env(Some(agent), Some("/p"))), "{agent}");
+        }
+        for agent in [
+            "claude-code_2-1-332_harness",
+            "claude-code_2-1_harness",
+            "claude-code_2-1-351-1_harness",
+            "claude-code_x-1-351_harness",
+            "grok_2-1-351",
+            "",
+        ] {
+            assert!(!claude_rewakes(env(Some(agent), Some("/p"))), "{agent}");
+        }
+        assert!(!claude_rewakes(env(None, Some("/p"))));
+        assert!(!claude_rewakes(env(
+            Some("claude-code_2-1-351_harness"),
+            None
+        )));
+        assert!(!claude_rewakes(env(
+            Some("claude-code_2-1-351_harness"),
+            Some("")
+        )));
     }
 
     #[test]
@@ -446,7 +542,7 @@ opencode. End your turn when you are done."
         let off = block("claude", &json!({"available": false}), "/b", Some("h"));
         let l = session_line(&off);
         assert!(l.starts_with("Push: unavailable in this session;"), "{l}");
-        assert!(l.contains("feedback follow --agent claude"), "{l}");
+        assert!(l.contains("feedback follow --once --agent claude"), "{l}");
         let none = block("codex", &json!({"available": false}), "/b", Some("h"));
         assert!(session_line(&none).contains("Tell the person"));
     }

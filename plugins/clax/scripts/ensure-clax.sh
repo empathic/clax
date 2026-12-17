@@ -7,7 +7,9 @@
 #   ensure-clax.sh which             the same, but never installs: a pinned
 #                                    release not yet installed is the error
 #   ensure-clax.sh exec mcp <args>   run the MCP server
-#   ensure-clax.sh exec hook <args>  run a hook (always exits 0)
+#   ensure-clax.sh exec hook <args>  run a hook (always exits 0, but that the
+#                                    `follow` hook exits 2 with a comment's
+#                                    notice, which wakes Claude Code)
 #   ensure-clax.sh exec <args>       run any other clax command
 #   ensure-clax.sh pinned-version    print PINNED_VERSION (empty when none)
 #
@@ -758,6 +760,38 @@ run_hook() {
     exit 0
 }
 
+# Runs the follower hook (`hook --agent claude follow`, an asyncRewake Stop
+# hook of Claude Code, which runs it in the background). Exits 2 with the
+# binary's stderr only when the binary exited 2 and its stderr starts with a
+# Clax notice: Claude Code then wakes the session with that text. Every other
+# end exits 0, so nothing else ever wakes the session; a failure is logged as
+# run_hook logs one. A signal to this script (Claude Code stops the hook at
+# its timeout and when the session ends) stops the follower.
+run_follow() {
+    local bin="$1" errfile pid rc tail
+    shift
+    errfile="$(mktemp 2>/dev/null)" || exit 0
+    "$bin" "$@" <&0 > /dev/null 2>"$errfile" &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null; rm -f "$errfile"; exit 0' TERM INT HUP
+    if wait "$pid"; then rc=0; else rc=$?; fi
+    trap - TERM INT HUP
+    if [ "$rc" = 2 ] && [ "$(head -c 7 "$errfile" 2>/dev/null)" = "[clax] " ]; then
+        cat "$errfile" >&2
+        rm -f "$errfile"
+        exit 2
+    fi
+    if [ "$rc" != 0 ]; then
+        tail="$(tr '\n"' " '" < "$errfile" 2>/dev/null)" || tail=""
+        tail="${tail% }"
+        if [ "${#tail}" -gt 200 ]; then tail="${tail: -200}"; fi
+        REASON="clax exited ${rc}: ${tail}"
+        fail_line "$rc"
+    fi
+    rm -f "$errfile"
+    exit 0
+}
+
 # Runs `clax <MCP_ARGS> --preflight`. True when it passes, or when the binary
 # predates --preflight; otherwise sets REASON.
 preflight() {
@@ -793,7 +827,11 @@ main() {
         fi
         case "$MODE" in
             print|which) echo "$BIN"; exit 0 ;;
-            hook) shift; run_hook "$BIN" "$@" ;;
+            hook)
+                shift
+                if [ "${!#}" = follow ]; then run_follow "$BIN" "$@"; fi
+                run_hook "$BIN" "$@"
+                ;;
             mcp)
                 if [ -n "$WARNING" ]; then log "clax: warning: $WARNING"; fi
                 hooks_log "launch mode=mcp agent=$AGENT bin=\"$(oneline "$BIN")\" version=\"$GOT_VERSION\" warning=\"$(oneline "$WARNING")\""

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A scripted stand-in for the Anthropic Messages API, for
-scripts/smoke-claude-ask.sh. No model is called.
+scripts/smoke-claude-ask.sh and scripts/smoke-claude-rewake.sh. No model is
+called.
 
 Usage: fake-anthropic.py <scratch dir>
 
@@ -31,6 +32,11 @@ POST /v1/messages:
     AskUserQuestion call's tool_result is answered
     with a text block echoing the result, and stop_reason "end_turn";
   - any other request (a title or summary request) gets the text "ok".
+While <scratch dir>/rewake.mode exists (scripts/smoke-claude-rewake.sh), the
+fake never asks: its watch call arms replies, the call's tool_result is answered with the text
+"Watching." and stop_reason "end_turn", and a request whose messages after
+the last assistant message carry a comment notice ("[clax] New comment on")
+with the text "Woken." and "end_turn".
 Answers are server-sent events in the Messages streaming format when the body
 asks for "stream": true, else one JSON message. POST /v1/messages/count_tokens
 answers {"input_tokens": 1}. Every other path answers {} with 200.
@@ -52,6 +58,8 @@ WATCH_FILE = os.path.join(SCRATCH, "watch.id")
 HELD = os.path.join(SCRATCH, "ask.held")
 UNWATCHED = os.path.join(SCRATCH, "ask.unwatched")
 GO = os.path.join(SCRATCH, "ask.go")
+REWAKE = os.path.join(SCRATCH, "rewake.mode")
+NOTICE = "[clax] New comment on"
 QUESTION = {
     "questions": [{
         "question": "Which layout?",
@@ -124,7 +132,7 @@ def watch_call(tools, page, waited):
     watch = next((t for t in tools if t and "clax" in t and t.endswith("__watch")), None)
     if watch is not None:
         return [{"type": "tool_use", "id": WATCH_TOOL_ID, "name": watch,
-                 "input": {"url_or_id": page, "replies": False}}], "tool_use"
+                 "input": {"url_or_id": page, "replies": os.path.exists(REWAKE)}}], "tool_use"
     if not waited and "WaitForMcpServers" in tools:
         return [{"type": "tool_use", "id": MCP_WAIT_ID, "name": "WaitForMcpServers", "input": {}}], "tool_use"
     return unwatched("The Clax watch tool was not offered: " + ", ".join(t for t in tools if t))
@@ -139,6 +147,9 @@ def reply_for(body):
     tools = [t.get("name") for t in body.get("tools") or []]
     last_assistant = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
     tail = messages[last_assistant + 1:]
+    rewake = os.path.exists(REWAKE)
+    if rewake and "AskUserQuestion" in tools and any(NOTICE in text_of(m.get("content")) for m in tail):
+        return [{"type": "text", "text": "Woken."}], "end_turn"
     for message in tail:
         result = tool_result(message)
         if result is not None:
@@ -149,6 +160,8 @@ def reply_for(body):
         if watched is not None:
             if watched.get("is_error"):
                 return unwatched("Watch failed: " + text_of(watched.get("content")))
+            if rewake:
+                return [{"type": "text", "text": "Watching."}], "end_turn"
             hold()
             return ASK, "tool_use"
     page = page_to_watch()

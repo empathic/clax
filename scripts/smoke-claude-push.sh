@@ -16,8 +16,9 @@
 # Modes:
 #   --channel  launch with --dangerously-load-development-channels plugin:clax@clax;
 #              an idle session must wake through the channel.
-#   --follow   launch without it; the skill's background `clax feedback follow --once`
-#              must wake the idle session.
+#   --follow   launch without it; the plugin's follower Stop hook must wake
+#              the idle session (before Claude Code 2.1.333, the skill's
+#              background `clax feedback follow --once`).
 #
 # Usage: scripts/smoke-claude-push.sh --channel|--follow [scratch-dir]
 set -euo pipefail

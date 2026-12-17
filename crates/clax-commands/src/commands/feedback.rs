@@ -24,15 +24,14 @@ pub enum Cmd {
     /// harness's own ID), or, inside Grok Build, GROK_SESSION_ID. Exits 0
     /// once the session has ended.
     ///
-    /// In Claude Code, run it without --once under the Monitor tool
-    /// (timeout_ms 1800000, started again when it expires): each line is
-    /// an event that wakes the session, and nothing needs starting again
-    /// per comment. In Grok Build, run it under the monitor tool with
-    /// persistent: true. With --once it exits after the first comment, for
-    /// a harness that wakes only when a background command exits (Claude
-    /// Code's Bash run_in_background, started again after each comment).
-    /// The `watch` tool's result gives the command for this session as
-    /// `wake.follow_command`.
+    /// In Grok Build, run it under the monitor tool with persistent: true.
+    /// With --once it exits after the first comment, for a harness that
+    /// wakes only when a background command exits (Claude Code's Bash
+    /// run_in_background, started again after each comment). The `watch`
+    /// tool's result gives the command for this session as
+    /// `wake.follow_command`. A Claude Code that runs the Clax plugin's
+    /// follower Stop hook (`clax hook --agent claude follow`) needs
+    /// neither.
     Follow(FollowArgs),
 }
 
@@ -85,8 +84,7 @@ pub struct FollowArgs {
     /// Exit 0 after the first poll that printed at least one line, so a
     /// harness that wakes only when a background command exits (Claude
     /// Code's Bash run_in_background) is woken by the first comment. The
-    /// agent starts it again after handling the comment. Under Claude
-    /// Code's Monitor tool, leave it off.
+    /// agent starts it again after handling the comment.
     #[arg(long)]
     pub once: bool,
 }
@@ -218,12 +216,14 @@ pub(crate) struct Pace {
 }
 
 /// Follows `target`'s notices: finds the daemon (never starting one) and
-/// the session, across daemon restarts and re-registrations, calls
+/// the session, across daemon restarts and re-registrations, asks `live`
+/// before each look for the daemon whether to go on, calls
 /// `ready` for each session it finds before its first poll (and again
 /// after a failed poll, as the daemon may have restarted), and hands each
 /// answer of `GET /api/sessions/<sid>/notices` (with `queue`, only the
 /// notices on that queue's reports: the session's others stay for another
-/// follower) to `on_poll`, which says whether to stop. Returns once `on_poll` says stop, or the session has
+/// follower) to `on_poll`, which says whether to stop. Returns once `on_poll` says stop, `live`
+/// says no, or the session has
 /// ended (a Clax session at once; a harness session after `pace.grace`
 /// with no live Clax session). An error of `ready` or `on_poll` ends it.
 pub(crate) fn follow(
@@ -231,6 +231,7 @@ pub(crate) fn follow(
     target: &Target,
     pace: &Pace,
     queue: Option<&str>,
+    mut live: impl FnMut() -> bool,
     mut ready: impl FnMut(&Client, &str, Option<&SessionCredential>) -> anyhow::Result<Ready>,
     mut on_poll: impl FnMut(&Value) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
@@ -240,6 +241,9 @@ pub(crate) fn follow(
     // The session `ready` last said yes for.
     let mut prepared: Option<String> = None;
     loop {
+        if !live() {
+            return Ok(());
+        }
         let Some(client) = Client::discover(home).map(Client::agent_channel) else {
             // No daemon: wait for one; another client starts it.
             prepared = None;
@@ -333,6 +337,40 @@ pub(crate) fn follow(
     }
 }
 
+/// Follows `target` until a poll answers comment notices, and returns
+/// their lines; empty when following ended first (the session ended, or
+/// `live` said no: [`follow`]).
+///
+/// # Errors
+/// As [`follow`].
+pub(crate) fn first_notices(
+    home: &Home,
+    target: &Target,
+    pace: &Pace,
+    live: impl FnMut() -> bool,
+) -> anyhow::Result<Vec<String>> {
+    let mut lines = Vec::new();
+    follow(
+        home,
+        target,
+        pace,
+        None,
+        live,
+        |_, _, _| Ok(Ready::Yes),
+        |v| {
+            lines = v["lines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            Ok(!lines.is_empty())
+        },
+    )?;
+    Ok(lines)
+}
+
 pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
     let Cmd::Follow(a) = cmd;
     let Some(target) = target(&a.who, |k| std::env::var(k).ok()) else {
@@ -351,6 +389,7 @@ pub fn run(_cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
         &target,
         &pace,
         None,
+        || true,
         |_, _, _| Ok(Ready::Yes),
         |v| {
             let lines: Vec<&str> = v["lines"]
@@ -476,6 +515,7 @@ mod tests {
                 &Target::Session("s1".into()),
                 &pace,
                 queue,
+                || true,
                 |_, _, _| Ok(Ready::Yes),
                 |v| {
                     seen.push(v.clone());
@@ -515,6 +555,48 @@ mod tests {
             .filter(|p| p.contains("/notices"))
             .collect();
         assert_eq!(polls, vec!["/api/sessions/s1/notices?wait=50"; 3]);
+    }
+
+    /// The follower hook's wait: the first poll that answers notices ends
+    /// it with their lines, and a follower another took over from ends
+    /// with none, asking the daemon nothing more.
+    #[test]
+    fn first_notices_end_with_the_first_lines_or_when_no_longer_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        home.ensure_dirs().unwrap();
+        let daemon = FakeDaemon::start(
+            [round(&[]), round(&["a", "b"])]
+                .into_iter()
+                .flatten()
+                .collect(),
+        );
+        record(&home, &daemon);
+        let pace = Pace {
+            poll: Duration::from_secs(50),
+            grace: Duration::from_secs(60),
+        };
+        let target = Target::Session("s1".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (h, t) = (home.clone(), Target::Session("s1".into()));
+        std::thread::spawn(move || {
+            let pace = Pace {
+                poll: Duration::from_secs(50),
+                grace: Duration::from_secs(60),
+            };
+            let _ = tx.send(first_notices(&h, &t, &pace, || true));
+        });
+        assert_eq!(
+            recv_within("the first notices", &rx).unwrap(),
+            ["a".to_string(), "b".to_string()]
+        );
+        let asked = paths(&daemon).len();
+        assert!(
+            first_notices(&home, &target, &pace, || false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(paths(&daemon).len(), asked);
     }
 
     /// A queue's follower asks for that queue's notices only.
