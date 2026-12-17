@@ -1,6 +1,7 @@
 import { type Frame, type Page } from "@playwright/test";
 import { test, expect, type Daemon, CONTRACT, api, commentModeIn, contentFrame, openArtifact, proofHeaders, record, registerSession, nameField, reach } from "./fixtures";
 import { activationLapsed, advance, quietEval, settle } from "./time";
+import { showThreads } from "./threads-helpers";
 
 /** The shell's rules (web/shell/src/caps/gesture.ts): no strict gesture within
  * this long of shell input, and the shield's hole stays closed this long
@@ -527,9 +528,8 @@ async function pickPara(page: Page, f: Frame) {
     const f = await openArtifact(page, d.base, id, 1);
     // The page reports focus on its button only once its setup is done.
     await expect(f.locator("#t")).toHaveAttribute("data-ready", "yes");
-    const threads = page.getByRole("button", { name: /^Threads/ });
-    await expect(threads).toHaveText("Threads 1");
-    if ((await threads.getAttribute("aria-pressed")) !== "true") await threads.click();
+    await showThreads(page);
+    await expect(page.locator(".sidebar .card-head")).toHaveCount(1);
     await page.locator(".sidebar .card-head").first().click();
     // Step back until the shell's focus is on the artifact frame. The shell
     // knows that as soon as the key is handled; the page's own #focused

@@ -1,6 +1,7 @@
 import { type Frame, type Page } from "@playwright/test";
 import { test, expect, type Daemon, CONTRACT, api, commentModeIn, openArtifact, registerSession, nameField } from "./fixtures";
 import { advance, pauseTime, settle, shellNow } from "./time";
+import { showThreads } from "./threads-helpers";
 
 // Commenting several times in a row, as a viewer does it: each flow is driven
 // with page.mouse in steps (so the shell sees realistic moves) and ends either
@@ -148,8 +149,7 @@ async function firstPick(page: Page, f: Frame) {
 
   test(`flow 2 with Cmd+Enter in the textarea, pointer resting on the page, then click a different element: works`, async ({ page }) => {
     const f = await open(page, await publishLive(`Flow 2 Cmd+Enter`));
-    const threads = page.getByRole("button", { name: /^Threads/ });
-    if ((await threads.getAttribute("aria-pressed")) !== "true") await clickShell(page, threads);
+    await showThreads(page);
     await firstPick(page, f);
     await page.keyboard.press("Meta+Enter");
     await expect(composer(page)).toHaveCount(0);
@@ -199,9 +199,8 @@ async function firstPick(page: Page, f: Frame) {
 
   test(`flow 5, a reply in the sidebar, then a click in the page: works`, async ({ page }) => {
     const f = await open(page, await publishLive(`Flow 5`, true));
-    const threads = page.getByRole("button", { name: /^Threads/ });
-    await expect(threads).toHaveText("Threads 1");
-    if ((await threads.getAttribute("aria-pressed")) !== "true") await clickShell(page, threads);
+    await showThreads(page);
+    await expect(page.locator(".thread-card")).toHaveCount(1);
     await clickShell(page, page.getByRole("button", { name: "Comment", exact: true }));
     await commentModeIn(f);
     const reply = page.getByRole("textbox", { name: "Reply" }).first();
@@ -215,9 +214,8 @@ async function firstPick(page: Page, f: Frame) {
 
   test(`flow 5 with Cmd+Enter in the reply box, then a click in the page: works`, async ({ page }) => {
     const f = await open(page, await publishLive(`Flow 5 Cmd+Enter`, true));
-    const threads = page.getByRole("button", { name: /^Threads/ });
-    await expect(threads).toHaveText("Threads 1");
-    if ((await threads.getAttribute("aria-pressed")) !== "true") await clickShell(page, threads);
+    await showThreads(page);
+    await expect(page.locator(".thread-card")).toHaveCount(1);
     await clickShell(page, page.getByRole("button", { name: "Comment", exact: true }));
     await commentModeIn(f);
     const reply = page.getByRole("textbox", { name: "Reply" }).first();

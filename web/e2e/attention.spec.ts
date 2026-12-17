@@ -1,6 +1,7 @@
 import { type Page } from "@playwright/test";
 import { test, expect, lookedMarks, publishAs, publishNext, registerSession } from "./fixtures";
 import { hostedDaemon, memberOf, openAt, ownerOf, rightsOn } from "./hosted-helpers";
+import { showThreads } from "./threads-helpers";
 
 const PAGE = "<main><h2>Quarterly goals</h2></main>";
 
@@ -40,7 +41,7 @@ test("attention across viewers: addressed, new version, a mention, and looking c
     await mia.goto(`${origin}/`);
     await expect(mia.locator(".grp.needs .card-wrap", { hasText: "Eyes" }).locator(".chip.rep")).toHaveText("1 new reply");
     await openAt(alex, origin, artifact.id, 2);
-    if (!(await alex.locator("aside.sidebar").isVisible())) await alex.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(alex);
     await expect(alex.locator(`.thread-card[data-thread="${tid}"]`)).toBeVisible();
     await lookedMarks(alex);
     await alex.goto(`${origin}/`);

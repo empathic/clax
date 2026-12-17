@@ -210,8 +210,16 @@ function watchLive(page) {
 }
 
 async function threads(page) {
-  const toggle = page.locator("button.threads");
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  // The top bar has no Threads button: the closed sidebar's strip, else the more menu's Show threads.
+  await page.locator(".topbar .more > button.icon").waitFor({ timeout: HANG_MS });
+  if (!(await page.locator("aside.sidebar").isVisible())) {
+    const strip = page.locator(".viewer button.rail");
+    if (await strip.isVisible()) await strip.click();
+    else {
+      await page.locator(".topbar .more > button.icon").click();
+      await page.getByRole("menuitem", { name: /^Show threads/ }).click();
+    }
+  }
   await page.locator(".new-comment-open").waitFor({ timeout: HANG_MS });
 }
 
