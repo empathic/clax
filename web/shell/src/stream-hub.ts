@@ -673,7 +673,7 @@ export class Hub {
     this.drop();
     const final = this.env.host && this.ended?.reason === "stream_refused" && FINAL.has(this.ended.status as number);
     this.ended = null;
-    if (final) { this.halt(); return; }
+    if (final) return this.halt();
     if ((!this.toldDown || why !== this.downWhy) && !this.env.host) {
       this.toldDown = true;
       this.downWhy = why;
