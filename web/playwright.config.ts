@@ -29,8 +29,10 @@ const outputs = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
 const HANG_MS = 120_000;
 const WAIT_MS = HANG_MS - 10_000;
 // The staged loads' specs: the pages beside the gallery's (the
-// `smooth-pages` project) and the others' (`smooth`).
+// `smooth-pages` project), a clax's Inspect page's (`smooth-inspect`) and
+// the others' (`smooth`).
 const SMOOTH_PAGES = /pages-smooth\.spec\.ts$/;
+const SMOOTH_INSPECT = /inspect-smooth\.spec\.ts$/;
 const SMOOTH = /(artifact|signin|gallery)-smooth\.spec\.ts$/;
 
 export default defineConfig({
@@ -63,10 +65,12 @@ export default defineConfig({
     { name: "queues", testMatch: /(queues|feedback-loop|feedback)\.spec\.ts$/ },
     // Pages that load in their final shape: each load played one response
     // at a time (e2e/load-stages.ts), the slowest tests of the suite, in
-    // two lanes of their own (//web:e2e_smooth, //web:e2e_smooth_pages).
+    // three lanes of their own (//web:e2e_smooth, //web:e2e_smooth_pages,
+    // //web:e2e_smooth_inspect).
     { name: "smooth", testMatch: SMOOTH },
     { name: "smooth-pages", testMatch: SMOOTH_PAGES },
-    { name: "rest", testIgnore: [/(gesture|chrome-overlay|app-shots|queues|feedback-loop|feedback)\.spec\.ts$/, SMOOTH, SMOOTH_PAGES] },
+    { name: "smooth-inspect", testMatch: SMOOTH_INSPECT },
+    { name: "rest", testIgnore: [/(gesture|chrome-overlay|app-shots|queues|feedback-loop|feedback)\.spec\.ts$/, SMOOTH, SMOOTH_PAGES, SMOOTH_INSPECT] },
   ],
   reporter: "list",
 });
