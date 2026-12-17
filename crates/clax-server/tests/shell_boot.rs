@@ -310,7 +310,7 @@ async fn renders_the_frame_on_its_sites_handshake() {
     // Whatever the frame mode cookie of before says: there is one mode.
     for cookie in ["", "clax_frame=sandbox", "clax_frame=subdomain"] {
         let html = get(format!("/a/{id}"), vec![("cookie", cookie.into())]).await;
-        assert!(html.contains(&format!(r#"<iframe class="frame" title="artifact content" src="{site}/_clax/session/start?next=%2F_clax%2Fv%2F2%2F" allow="{FRAME_ALLOW}"></iframe>"#)), "{cookie}: {html}");
+        assert!(html.contains(&format!(r#"<iframe class="frame" aria-label="artifact content" src="{site}/_clax/session/start?next=%2F_clax%2Fv%2F2%2F" allow="{FRAME_ALLOW}"></iframe>"#)), "{cookie}: {html}");
         assert!(!html.contains("sandbox="), "{cookie}");
     }
     // On 127.0.0.1 and [::1] too, the site is the artifact's under localhost.
