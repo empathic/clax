@@ -530,9 +530,17 @@ async fn an_invited_person_starts_with_the_quickstart() {
         held.artifact_id.map(|a| a.to_string()).as_deref(),
         list[0]["id"].as_str()
     );
-    // The owner's own sign-in at setup seeded nothing on a hosted daemon.
+    // The owner's sign-in at setup seeded their own copy.
     let (_, mine) = site.get(&owner, "/api/artifacts").await;
-    assert!(mine["artifacts"].as_array().unwrap().is_empty(), "{mine}");
+    let mine = mine["artifacts"].as_array().unwrap();
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0]["title"], clax_core::quickstart::TITLE);
+    assert_ne!(mine[0]["id"], list[0]["id"]);
+    let held = site.ts.store.quickstart_of(None).unwrap().unwrap();
+    assert_eq!(
+        held.artifact_id.map(|a| a.to_string()).as_deref(),
+        mine[0]["id"].as_str()
+    );
 }
 
 #[tokio::test]
@@ -574,7 +582,7 @@ async fn a_member_without_a_quickstart_gets_it_at_the_next_sign_in_link() {
     let again = site.linked(&sam).await;
     let (_, list) = site.get(&again, "/api/artifacts").await;
     assert_eq!(list["artifacts"].as_array().unwrap().len(), 1, "{list}");
-    // The owner's own link seeds nothing.
+    // The owner, not signed in since setup carried no release, holds none.
     let (_, mine) = site.get(&owner, "/api/artifacts").await;
     assert!(mine["artifacts"].as_array().unwrap().is_empty(), "{mine}");
 }

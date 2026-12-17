@@ -7,16 +7,24 @@ pinned wasm-bindgen, wasm-opt and esbuild (bazel/wasm/tools.MODULE.bazel).
 Its output is one directory, the one wrangler.jsonc's `main` names through
 crates/clax-worker/build.sh: index.js, index_bg.wasm, package.json and
 worker/shim.mjs.
+
+With `fast`, it is a bundle for `wrangler dev --local` only, never one to
+deploy: opt-level 1, no LTO and no wasm-opt, so a change to one crate
+recompiles that crate and those above it, in parallel, where the release
+bundle compiles the whole Worker again on one core. It is several times the
+size Cloudflare takes.
 """
 
 _RELEASE_FLAGS = ["-Copt-level=z", "-Ccodegen-units=1"]
 
-def _wasm_release_impl(settings, _attr):
+_FAST_FLAGS = ["-Copt-level=1"]
+
+def _wasm_release_impl(settings, attr):
     return {
         "//command_line_option:compilation_mode": "opt",
         "//command_line_option:platforms": [Label("//bazel/wasm:wasm32")],
-        "@rules_rust//rust/settings:extra_rustc_flag": settings["@rules_rust//rust/settings:extra_rustc_flag"] + _RELEASE_FLAGS,
-        "@rules_rust//rust/settings:lto": "fat",
+        "@rules_rust//rust/settings:extra_rustc_flag": settings["@rules_rust//rust/settings:extra_rustc_flag"] + (_FAST_FLAGS if attr.fast else _RELEASE_FLAGS),
+        "@rules_rust//rust/settings:lto": "off" if attr.fast else "fat",
     }
 
 _wasm_release = transition(
@@ -56,6 +64,8 @@ def _worker_bundle_impl(ctx):
     args.add("--shim", ctx.file._shim)
     args.add("--sdk-version", ctx.attr.sdk_version)
     args.add("--package-json", package_json)
+    if ctx.attr.fast:
+        args.add("--no-wasm-opt")
     ctx.actions.run(
         executable = node.node,
         arguments = [args],
@@ -71,6 +81,7 @@ worker_bundle = rule(
     implementation = _worker_bundle_impl,
     attrs = {
         "description": attr.string(mandatory = True),
+        "fast": attr.bool(default = False, doc = "A bundle for `wrangler dev --local` only: quick to rebuild, too large to deploy."),
         "license": attr.string(mandatory = True),
         "package_name": attr.string(mandatory = True),
         # worker-build's own version, which the producers section names as

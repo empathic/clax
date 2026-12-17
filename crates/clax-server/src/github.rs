@@ -2,8 +2,10 @@
 //! ([`start`]) and [`CALLBACK_PATH`] ([`callback`]), a GitHub OAuth App's
 //! web flow with PKCE. The flow cookie keeps `next`, a path on the public
 //! origin ([`clax_http::site_access::safe_next`]: anything else is `/`),
-//! under its MAC, and a sign-in redirects there. The client the daemon
-//! holds is [`clax_http::github::GitHub`].
+//! under its MAC, and a sign-in redirects there; a `next` of the landing
+//! page ([`clax_http::hosted::LANDING`]) redirects to the person's own
+//! quickstart ([`crate::quickstart::page_of`]), or to `/` when they have
+//! none. The client the daemon holds is [`clax_http::github::GitHub`].
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -249,9 +251,15 @@ pub async fn callback(
     // release at each later one (a seed that failed is retried, and is a
     // no-op otherwise). Awaited before the redirect so the first page load
     // sees it; errors are logged only, never failing the sign-in.
-    if outcome != GitHubOutcome::Owner {
-        crate::quickstart::sign_in(&s, &signed.who.viewer.public_id).await;
-    }
+    crate::quickstart::sign_in(&s, &signed.who).await;
+    let next = if next == clax_http::hosted::LANDING {
+        let person = (!signed.who.owner).then(|| signed.who.viewer.public_id.clone());
+        crate::quickstart::page_of(&s, person)
+            .await
+            .unwrap_or_else(|| "/".into())
+    } else {
+        next
+    };
     let mut res = (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         hop_page(&next),

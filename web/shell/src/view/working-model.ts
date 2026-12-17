@@ -9,7 +9,7 @@ export type AgentView = Participants["agents"][number];
 export type SummaryInput = { working: Working[]; names: Map<string, string>; mine: Set<string>; open: number; idle: string[]; addressed: string | null; published: number | null; rally: boolean; now: Date; live?: boolean };
 export type Summary = { line1: string; agent: boolean; line2: string; elapsed: string | null };
 
-const LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", pi: "Pi", app: "Clax" };
+const LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", antigravity: "Antigravity", pi: "Pi", app: "Clax" };
 /** The harness as a product name ("Claude Code"), for the page capability. */
 export const harnessLabel = (h: string): string => LABELS[h] ?? h;
 

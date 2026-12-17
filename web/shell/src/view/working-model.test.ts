@@ -13,6 +13,8 @@ describe("working-model", () => {
     expect(harnessName("claude")).toBe("claude");
     expect(harnessLabel("app")).toBe("Clax");
     expect(harnessLabel("claude")).toBe("Claude Code");
+    expect(harnessLabel("grok")).toBe("Grok Build");
+    expect(harnessLabel("antigravity")).toBe("Antigravity");
   });
 
   it("reads \"Clax\" for the app's agent in its name, the summary, the chips and the strip", () => {
