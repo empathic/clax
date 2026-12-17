@@ -91,6 +91,18 @@ run it through the command the plugin's session context gives.
   gates on Bazel. After any `Cargo.toml` or `Cargo.lock` change run
   `just bazel-sync` and commit the result; after removing worktrees run
   `just bazel-gc`. For rust-analyzer, `just rust-project`.
+- Empathic's members share a build cache, barnburner. If
+  `~/.config/barnburner/bazelrc` exists, turn it on once in each new
+  worktree, before its first build; every `just` recipe then uses it:
+
+  ```sh
+  if [ -f ~/.config/barnburner/bazelrc ] && ! grep -qs barnburner user.bazelrc; then
+      printf '%s\n' "try-import $HOME/.config/barnburner/bazelrc" \
+          'build --config=barnburner' >> user.bazelrc
+  fi
+  ```
+
+  Without that file, skip this: builds work the same, only slower.
 - macOS assesses every new executable on its first run, one at a time.
   Never `cp` over an existing binary (it is killed on exec). Bazel runs
   each output base's `clax` once before any test does; natively, give tests
