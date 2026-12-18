@@ -473,7 +473,7 @@ test("another machine's Clax signs in by device code: the page names it, warns w
       await expect(owner).toHaveURL(`${origin}/device`);
       await expect(owner.getByRole("heading", { name: "Connect a Clax" })).toBeVisible();
       await expect(owner.locator(".signin")).toContainText(
-        new RegExp(`Clax on alex-laptop, from 203\\.0\\.113\\.9, asks to publish to ${new URL(origin).host.replace(/\./g, "\\.")} as Ada \\(u_[^)]+\\) \\(the owner\\)\\.`),
+        new RegExp(`Clax on alex-laptop asks to publish to ${new URL(origin).host.replace(/\./g, "\\.")} as Ada \\(u_[^)]+\\) \\(the owner\\)\\.`),
       );
       await expect(owner.getByTestId("device-switch-account")).toBeVisible();
       await expect(owner.locator(".signin code")).toHaveText(user_code);

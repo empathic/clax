@@ -43,7 +43,7 @@ describe("the device approval page", () => {
   it("says plainly what another machine's Clax may do, and shares nothing", async () => {
     const m = await approvalPage(null);
     const text = m.root.textContent ?? "";
-    expect(text).toContain("Clax on Pixel wants to work on your pages here as you, Sam. Check that the code you were given is WXYZ-4821.");
+    expect(text).toContain("Clax on Pixel asks to publish to clax.example as Sam (u_sam). Check that the code you were given is WXYZ-4821.");
     expect(m.root.querySelector('[data-testid="device-own"]')!.textContent).toBe("It can then publish pages and reply to comments for you. What it publishes stays private until you share it. You can disconnect it in Settings, under Agents & machines.");
     expect(text).not.toContain("203.0.113.9");
     expect(text).not.toContain("the Clax app");
@@ -73,7 +73,7 @@ describe("a device asking only to request a report queue", () => {
   it("keeps the whole sign-in's text without a scope", async () => {
     const m = await approvalPage(null);
     const text = m.root.textContent ?? "";
-    expect(text).toContain("Clax on Pixel, from 203.0.113.9, asks to publish to clax.example as Sam (u_sam).");
+    expect(text).toContain("Clax on Pixel asks to publish to clax.example as Sam (u_sam).");
     expect(text).not.toContain("report queue");
     await press(m, "Approve");
     expect(m.root.textContent).toContain("Clax on Pixel is signed in as you.");
@@ -92,7 +92,7 @@ describe("returning to the Clax that asked", () => {
     const m = await approvalPage(null, false, to);
     expect(m.root.textContent).toContain("Approving or denying takes you back to localhost:7480.");
     // Sent here by the person's own Clax: plain words, no code to compare, no address.
-    expect(m.root.textContent).toContain("Clax on Pixel wants to work on your pages here as you, Sam.");
+    expect(m.root.textContent).toContain("Clax on Pixel asks to publish to clax.example as Sam (u_sam).");
     expect(m.root.querySelector('[data-testid="device-own"]')!.textContent).toContain("What it publishes stays private until you share it.");
     expect(m.root.textContent).not.toContain("WXYZ-4821");
     expect(m.root.textContent).not.toContain("203.0.113.9");
