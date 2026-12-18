@@ -12554,8 +12554,11 @@ was made; and a run's end, sent until it is acknowledged.
   no-cache` (the current version), `private, max-age=31536000, immutable`
   (`/_clax/v/<n>/…` and assets; on an `unrestricted` site its content is
   `private, no-cache`, below), and never `Access-Control-Allow-Origin`.
-- A pass is set as the site cookie only beside a **state** the browser
-  holds in the site host's state cookie (`clax_site_state`, on `https`
+- A pass never travels in an address or a message: the clax's shell
+  object holds it for a single-use code (a minute long, bound to the
+  site's state), and the browser is given the code, which the site
+  redeems. A pass is set as the site cookie only beside a **state** the
+  browser holds in the site host's state cookie (`clax_site_state`, on `https`
   `__Host-clax_site_state`, so no sibling site can set it; host-only,
   `Path=/`, `HttpOnly`, ten minutes), so a pass got for one browser is
   planted in no other; a top-level hand-back clears the state, a frame's
@@ -12563,17 +12566,19 @@ was made; and a run's end, sent until it is acknowledged.
   one when it holds none), so two tabs signing in at once share it.
   Top-level, the site's redirect to `/site-signin` sets the state
   (`SameSite=Lax`) and names it, and `/site-signin` sends the browser on
-  to `/_clax/session?pass=<pass>&state=<state>&next=<path>`; framed, the
+  to `/_clax/session?code=<code>&state=<state>&next=<path>`; framed, the
   site's `/_clax/session/start?next=<path>` sets it partitioned and posts
   `{"type": "clax:site-state", "state", "next"}` to the shell's origins
   alone (the public origin, or a local daemon's loopback names at its
   port; its page runs only its own script, and only the shell may frame
-  it), the shell asks `POST /api/artifacts/<id>/pass` (`{}`, the owner's
-  credential on a local daemon, the browser's session on a hosted Clax,
-  none for a link viewer; 404 for who may not read it) for `{"pass":
-  "<pass>"}` and sends the frame to its site's
-  `/_clax/session?pass=<pass>&state=<state>&next=<path>`, which sets the
-  cookie partitioned beside that state and goes on to `<path>`. `/site-signin` (400
+  it), the shell asks `POST /api/artifacts/<id>/pass` (`{"state":
+  "<state>"}`, the owner's credential on a local daemon, the browser's
+  session on a hosted Clax, none for a link viewer; 404 for who may not
+  read it) for `{"code": "<code>"}` and sends the frame to its site's
+  `/_clax/session?code=<code>&state=<state>&next=<path>`, which redeems
+  the code once and sets the cookie partitioned beside that state and
+  goes on to `<path>`; a code spent, past its minute, made for another
+  state or unknown sets nothing. `/site-signin` (400
   without a state) signs the browser in when it must (a hosted Clax sends a
   signed-out one to `/signin?next=<this /site-signin address>`; the
   sign-in pages, and `/auth/github?next=`, which keeps it through GitHub's

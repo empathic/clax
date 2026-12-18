@@ -22,7 +22,7 @@ const START = `${SITE}/_clax/session/start?next=%2F_clax%2Fv%2F2%2F`;
 const ALLOW = "clipboard-write; fullscreen; storage-access";
 const SERVED = `<iframe class="frame" aria-label="artifact content" src="${START}" allow="${ALLOW}"></iframe>`;
 const HELLO = { type: "clax:hello", artifact: ID, version: 2, file: "index.html" };
-const CODE = `${SITE}/_clax/session?pass=p1&state=s1&next=%2F_clax%2Fv%2F2%2F`;
+const CODE = `${SITE}/_clax/session?code=c1&state=s1&next=%2F_clax%2Fv%2F2%2F`;
 
 const fromFrame = (win: Window, data: unknown, origin = SITE) => dispatchTrusted(window, new MessageEvent("message", { data, origin, source: win }));
 
@@ -45,7 +45,7 @@ function stubFetch() {
   const f = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/token") return new Response(JSON.stringify({ token: "tk" }));
-    if (url.endsWith("/pass")) return new Response(JSON.stringify({ pass: "p1" }));
+    if (url.endsWith("/pass")) return new Response(JSON.stringify({ code: "c1" }));
     if (url.includes("/threads")) return new Response(JSON.stringify({ threads: [], next_cursor: null }));
     if (url === "/api/viewers/me") return new Response(JSON.stringify({ viewer }));
     return new Response(JSON.stringify(loaded));
@@ -106,7 +106,7 @@ describe("the first load from the daemon's HTML", { timeout: MOUNT_TIMEOUT_MS },
     await waitFor(() => root.querySelector(".topbar h1")!.textContent === "T", "the title");
   });
 
-  it("replays the served frame's handshake state, asks a pass for it and sends the frame to set it", async () => {
+  it("replays the served frame's handshake state, asks a code for its pass and sends the frame to redeem it", async () => {
     const fetched = stubFetch();
     new Function(EARLY)();
     const root = served(SERVED);
@@ -121,7 +121,7 @@ describe("the first load from the daemon's HTML", { timeout: MOUNT_TIMEOUT_MS },
     expect(root.querySelector("iframe")).toBe(frame);
     const call = fetched.mock.calls.find(c => String(c[0]).endsWith("/pass"))!;
     expect(String(call[0])).toBe(`/api/artifacts/${ID}/pass`);
-    expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({});
+    expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ state: "s1" });
   });
 
   it("adopting the served frame opens nothing: a request before its hello is not answered", async () => {

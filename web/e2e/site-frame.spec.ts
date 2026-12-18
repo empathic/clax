@@ -27,6 +27,21 @@ test("the frame loads the site origin unsandboxed and its localStorage is the ar
   expect(await again.evaluate(() => localStorage.getItem("x"))).toBe("one");
 });
 
+test("the frame is sent a single-use code for its pass, never the pass", async ({ page }) => {
+  const { artifact } = await publish(d.base, d.token, "Coded", { "index.html": `<p id="hi">hi</p>` });
+  const sessions: string[] = [];
+  page.on("request", r => { if (new URL(r.url()).pathname === "/_clax/session") sessions.push(r.url()); });
+  const minted = page.waitForResponse(r => new URL(r.url()).pathname === `/api/artifacts/${artifact.id}/pass`);
+  const f = await openArtifact(page, d.base, artifact.id, 1);
+  await expect(f.locator("#hi")).toHaveText("hi");
+  const body = await (await minted).json() as Record<string, unknown>;
+  expect(Object.keys(body)).toEqual(["code"]);
+  expect(sessions).toHaveLength(1);
+  const q = new URL(sessions[0]).searchParams;
+  expect([...q.keys()].sort()).toEqual(["code", "next", "state"]);
+  expect(q.get("code")).toBe(body.code);
+});
+
 test("no other origin can frame a site page", async ({ page }) => {
   const { artifact } = await publish(d.base, d.token, "Not yours", { "index.html": `<p id="hi">hi</p>` });
   const site = `http://${artifact.id}.localhost:${new URL(d.base).port}`;

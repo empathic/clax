@@ -7,9 +7,9 @@
 //! sent with every later request of a content frame of that site. The
 //! handshake then runs as the web shell's does: the frame loads
 //! `/_clax/session/start` (which sets the state cookie here), the shell
-//! asks the core for a pass (`POST /api/artifacts/<id>/pass`, as the
-//! owner) and sends the frame to `/_clax/session?pass=…&state=…` (which
-//! sets the site cookie here, beside that state).
+//! asks the core for a code for a pass (`POST /api/artifacts/<id>/pass`,
+//! as the owner) and sends the frame to `/_clax/session?code=…&state=…`
+//! (which redeems it and sets the site cookie here, beside that state).
 //!
 //! Only the site cookies' names and values are kept; their attributes
 //! (`HttpOnly`, `Path=/`, `SameSite`, `Partitioned`) hold by construction:

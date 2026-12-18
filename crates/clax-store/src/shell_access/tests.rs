@@ -1105,3 +1105,42 @@ fn the_app_object_and_the_store_talk_in_its_messages() {
         Decision::Refuse(Refusal::NotServed(NotServed::SessionEnded))
     );
 }
+
+/// A pass held for a code is fetched once, only beside its state and
+/// before it expires; expired codes are deleted by the next write.
+#[test]
+fn a_held_pass_is_fetched_once_beside_its_state_before_it_expires() {
+    let s = store();
+    let now = 1_800_000_000;
+    s.hold_pass("h1", "the-pass", "s1", now).unwrap();
+    assert_eq!(
+        s.redeem_code("h1", "s1", now).unwrap().as_deref(),
+        Some("the-pass")
+    );
+    assert_eq!(s.redeem_code("h1", "s1", now).unwrap(), None, "spent");
+    s.hold_pass("h2", "the-pass", "s1", now).unwrap();
+    assert_eq!(
+        s.redeem_code("h2", "s2", now).unwrap(),
+        None,
+        "another state"
+    );
+    assert_eq!(
+        s.redeem_code("h2", "s1", now).unwrap(),
+        None,
+        "spent by the wrong state"
+    );
+    s.hold_pass("h3", "the-pass", "s1", now).unwrap();
+    assert_eq!(
+        s.redeem_code("h3", "s1", now + CODE_LIFE_S).unwrap(),
+        None,
+        "expired"
+    );
+    s.hold_pass("h4", "the-pass", "s1", now).unwrap();
+    s.hold_pass("h5", "the-pass", "s1", now + CODE_LIFE_S)
+        .unwrap();
+    let left: i64 = s
+        .conn
+        .query_row("SELECT COUNT(*) FROM pass_codes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 1, "the expired code went with the next write");
+}

@@ -730,14 +730,14 @@ async fn a_site_host_answers_its_own_404_not_the_instances_hint() {
         .post(format!("{}/api/artifacts/{aid}/pass", ts.base))
         .header(ORIGIN, &origin)
         .header(COOKIE, &owner)
-        .json(&json!({}))
+        .json(&json!({"state": "st"}))
         .send()
         .await
         .unwrap();
     let v: serde_json::Value = r.json().await.unwrap();
     let src = format!(
-        "http://{host}/_clax/session?pass={}&state=st&next=%2F",
-        v["pass"].as_str().unwrap()
+        "http://{host}/_clax/session?code={}&state=st&next=%2F",
+        v["code"].as_str().unwrap()
     );
     let r = raw
         .get(format!(

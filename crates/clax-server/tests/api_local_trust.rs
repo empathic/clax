@@ -358,14 +358,14 @@ async fn ending_the_owners_browser_sessions_refuses_their_site_passes_at_once() 
     )
     .header("cookie", ts.owner_cookie())
     .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
-    .json(&json!({}))
+    .json(&json!({"state": "0123456789abcdef0123456789abcdef"}))
     .send()
     .await
     .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
     let state = "0123456789abcdef0123456789abcdef";
-    let src = ts.pass_src(&aid, v["pass"].as_str().unwrap(), state, "/");
+    let src = ts.code_src(&aid, v["code"].as_str().unwrap(), state, "/");
     let cookie = ts.redeem_site_code(&src, state).await;
     let on_site = || async {
         reqwest::Client::new()

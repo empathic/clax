@@ -4,8 +4,9 @@
 // It checks that
 //
 // 1. a signed-in person's frame handshake (`/_clax/session/start` on the
-//    site host, the shell's `POST /api/artifacts/<id>/pass`, the frame
-//    sent to `/_clax/session` with that pass beside its state) signs them in,
+//    site host, the shell's `POST /api/artifacts/<id>/pass` for a code,
+//    the frame sent to `/_clax/session` with that code beside its state,
+//    which the site redeems at the clax's shell object) signs them in,
 //    and the page and its version files are served, with no request of
 //    the instance's;
 // 2. those site requests are answered by the artifact's own object and not
@@ -177,13 +178,14 @@ async function run() {
     };
     /** The frame's handshake on `aid`'s site for the shell of session
      * `cookie`: the state from `/_clax/session/start`, a pass from the
-     * shell's `POST /api/artifacts/<id>/pass`, and the frame sent to
-     * `/_clax/session` with both, beside the state; the site cookie, or "". */
+     * shell's `POST /api/artifacts/<id>/pass` with it for a code, and the
+     * frame sent to `/_clax/session` with both, beside the state; the site
+     * cookie, or "". */
     const framed = async (cookie, aid) => {
       const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
       const state = setCookie(started, "clax_site_state");
-      const minted = await shell(cookie, "POST", `/api/artifacts/${aid}/pass`, {});
-      const q = new URLSearchParams({ pass: minted.json?.pass ?? "", state, next: "/" });
+      const minted = await shell(cookie, "POST", `/api/artifacts/${aid}/pass`, { state });
+      const q = new URLSearchParams({ code: minted.json?.code ?? "", state, next: "/" });
       const r = await send(port, "GET", `/_clax/session?${q}`, { host: siteHost(aid), "sec-fetch-dest": "iframe", cookie: `clax_site_state=${state}` });
       return { started, state, minted, r, site: setCookie(r, "clax_site") };
     };
@@ -220,7 +222,7 @@ async function run() {
       const { started, state, minted, r, site } = await framed(sam, aid);
       check(started.status === 200 && state, `${mode}: ${aid}'s frame starts its handshake on the site host`, { status: started.status, text: started.text.slice(0, 200) });
       check(started.headers["x-clax-served-by"] === want, `${mode}: the handshake's start is answered by the ${want}`, started.headers["x-clax-served-by"]);
-      check(minted.status === 200 && minted.json?.pass, `${mode}: the shell gets Sam a pass for ${aid}`, { status: minted.status, text: minted.text.slice(0, 300) });
+      check(minted.status === 200 && minted.json?.code && !minted.json?.pass, `${mode}: the shell gets Sam a code for a pass for ${aid}`, { status: minted.status, text: minted.text.slice(0, 300) });
       check(r.status === 302 && site?.startsWith("f."), `${mode}: the frame sets the pass on ${aid}'s site host`, { status: r.status, cookies: r.headers["set-cookie"] });
       check(r.headers["x-clax-served-by"] === want, `${mode}: and by the ${want}`, r.headers["x-clax-served-by"]);
       return site;
@@ -260,7 +262,7 @@ async function run() {
     check(link.status === 200, `${mode}: the owner shares ${a} by link`, link.text.slice(0, 300));
     const state = "per-clax-link-state";
     const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(a))}&next=%2F&state=${state}`, { host });
-    check(signin.status === 302 && signin.headers.location?.includes("/_clax/session?pass="), `${mode}: /site-signin gets a link viewer a link pass`, { status: signin.status, location: signin.headers.location });
+    check(signin.status === 302 && signin.headers.location?.includes("/_clax/session?code="), `${mode}: /site-signin gets a link viewer a code for a link pass`, { status: signin.status, location: signin.headers.location });
     const viewer = (await redeem(a, signin.headers.location, state)).site;
     const read = await onSite(a, "/", viewer);
     check(read.status === 200 && read.headers["x-clax-served-by"] === want, `${mode}: the link viewer reads ${a}'s site from the ${want}`, { status: read.status, by: read.headers["x-clax-served-by"] });
@@ -694,7 +696,7 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   const aid = made.json.artifact.id;
   const site = `http://${siteHost(aid)}`;
   const { minted, site: mine } = await framed(ada, aid);
-  check(minted.status === 200 && minted.json?.pass, `${mode}: the owner's shell gets a pass for the Ledger`, minted.text.slice(0, 300));
+  check(minted.status === 200 && minted.json?.code, `${mode}: the owner's shell gets a code for a pass for the Ledger`, minted.text.slice(0, 300));
   check(mine, `${mode}: the owner's pass is set on the Ledger's site`, mine);
   // A page's own calls on its site, from its origin.
   const page = (method, path, body, type = "application/json") =>

@@ -406,7 +406,7 @@ async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<Stri
         .header(HOST, format!("localhost:{}", ts.addr.port()))
         .header(ORIGIN, origin)
         .header(COOKIE, format!("clax_session={session}"))
-        .json(&json!({}))
+        .json(&json!({"state": clax_testkit::SITE_STATE}))
         .send()
         .await
         .unwrap();
@@ -414,9 +414,9 @@ async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<Stri
         return None;
     }
     let v: Value = res.json().await.unwrap();
-    let src = ts.pass_src(
+    let src = ts.code_src(
         aid,
-        v["pass"].as_str().unwrap(),
+        v["code"].as_str().unwrap(),
         clax_testkit::SITE_STATE,
         "/",
     );
@@ -715,15 +715,15 @@ async fn a_link_viewers_writes_are_counted_as_a_visitors() {
         .post(format!("{}/api/artifacts/{aid}/pass", ts.base))
         .header(HOST, &public)
         .header(ORIGIN, format!("http://{public}"))
-        .json(&json!({}))
+        .json(&json!({"state": clax_testkit::SITE_STATE}))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let src = ts.pass_src(
+    let src = ts.code_src(
         &aid,
-        v["pass"].as_str().unwrap(),
+        v["code"].as_str().unwrap(),
         clax_testkit::SITE_STATE,
         "/",
     );
@@ -1318,15 +1318,15 @@ async fn link_viewers_and_guests_read_no_other_apps_documents() {
         .post(format!("{}/api/artifacts/{a}/pass", ts.base))
         .header(HOST, &public)
         .header(ORIGIN, format!("http://{public}"))
-        .json(&json!({}))
+        .json(&json!({"state": clax_testkit::SITE_STATE}))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let src = ts.pass_src(
+    let src = ts.code_src(
         &a,
-        v["pass"].as_str().unwrap(),
+        v["code"].as_str().unwrap(),
         clax_testkit::SITE_STATE,
         "/",
     );

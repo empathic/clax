@@ -4,22 +4,26 @@
 //! the clax's shell object for a pass with it
 //! (`clax_http::access_notices::pass_for_ticket`, a first pass recorded at
 //! the instance first, rule 6). A browser with no session gets a link pass
-//! while the clax is shared by link.
+//! while the clax is shared by link. The pass itself never leaves: the
+//! shell object holds it for a single-use code bound to the site's state
+//! (`clax_http::access_notices::hold_for_code`), and the browser is given
+//! the code, which the site redeems at the shell object
+//! (`crate::routes::site`'s `/_clax/session`).
 //!
-//! - `POST /api/artifacts/<id>/pass` (`{"ticket": "<ticket>"}`, the ticket
-//!   optional): the shell page, for its frame. Without a ticket, one for
-//!   the browser's own session (a local daemon's owner browser session),
-//!   else a link pass. Answers `{"pass": "<pass>"}`, 404 when none is
-//!   issued. The Worker sends this route to the clax's shell object
-//!   (`clax_worker`'s `shell` module), which answers it the same way.
+//! - `POST /api/artifacts/<id>/pass` (`{"state": "<state>", "ticket":
+//!   "<ticket>"}`, the ticket optional): the shell page, for its frame,
+//!   with the state its frame's site handed out (400 without one). Without
+//!   a ticket, one for the browser's own session (a local daemon's owner
+//!   browser session), else a link pass. Answers `{"code": "<code>"}`, 404
+//!   when no pass is issued.
 //! - `GET /site-signin?host=<site host>&next=<path>&state=<state>`: a tab
 //!   the site sent here with a state (400 without one). An unknown host is
 //!   404; with no session and no link to the artifact, the sign-in page,
 //!   which returns here; with no pass, the artifact's page, which tells
-//!   them; else on to the site's `/_clax/session?pass=&state=&next=`,
+//!   them; else on to the site's `/_clax/session?code=&state=&next=`,
 //!   which sets the pass only beside the state cookie that names `state`.
 //!
-//! Both answer `no-store` and `Referrer-Policy: no-referrer`: a pass is in
+//! Both answer `no-store` and `Referrer-Policy: no-referrer`: a code is in
 //! the address the second hands out.
 
 use axum::Json;
@@ -28,7 +32,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use clax_core::{ArtifactId, CoreError};
-use clax_http::access_notices::{link_pass, pass_for_ticket, ticket_for};
+use clax_http::access_notices::{hold_for_code, link_pass, pass_for_ticket, ticket_for};
 use clax_http::agent::DeniedToGrants;
 use clax_http::error::ApiError;
 use clax_http::live_access::SeesLive;
@@ -43,6 +47,8 @@ use serde_json::json;
 pub struct PassBody {
     #[serde(default)]
     ticket: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
 }
 
 /// The state a request names: 400 `invalid_args` without one.
@@ -57,7 +63,7 @@ fn state_of(state: Option<&str>) -> Result<&str, ApiError> {
         })
 }
 
-/// `no-store` and no referrer: the answer carries a pass.
+/// `no-store` and no referrer: the answer carries a code.
 fn private(mut res: Response) -> Response {
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -75,31 +81,38 @@ fn host_of(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-/// A pass at `aid` for the browser of `headers`: by `ticket`, else by a
-/// ticket for its own session, else a link pass; `None` when none is
-/// issued (or the artifact is a live page it may not see).
-async fn pass_of(
+/// A code for a pass at `aid` for the browser of `headers`, bound to site
+/// state `state`: the pass by `ticket`, else by a ticket for its own
+/// session, else a link pass; `None` when none is issued (or the artifact
+/// is a live page it may not see).
+async fn code_of(
     s: &AppState,
     headers: &HeaderMap,
     extensions: &axum::http::Extensions,
     sees: &SeesLive,
     aid: &ArtifactId,
     ticket: Option<String>,
+    state: &str,
 ) -> Result<Option<String>, ApiError> {
     if sees.check(&s.live_ids, aid.as_str()).is_err() {
         return Ok(None);
     }
     let (st, aid, headers, extensions) =
         (s.clone(), aid.clone(), headers.clone(), extensions.clone());
+    let state = state.to_string();
     // The hosts' calls are not `Send` on wasm32: on a task of its own.
     let pass = clax_rt::spawn(async move {
         let ticket = match ticket {
             Some(t) => Some(t),
             None => ticket_for(&st, &headers, &extensions).await?,
         };
-        match ticket {
-            Some(t) => pass_for_ticket(&st, &aid, &t).await,
-            None => link_pass(&st, &aid).await,
+        let pass = match ticket {
+            Some(t) => pass_for_ticket(&st, &aid, &t).await?,
+            None => link_pass(&st, &aid).await?,
+        };
+        match pass {
+            Some(p) => hold_for_code(&st, &aid, p, &state).await.map(Some),
+            None => Ok(None),
         }
     })
     .await
@@ -127,8 +140,9 @@ pub async fn pass(
         Ok(Json(b)) => b,
         Err(e) => return Err(ApiError::bad_request("invalid_json", e.body_text())),
     };
-    match pass_of(&s, &headers, &extensions, &sees, &aid, body.ticket).await? {
-        Some(pass) => Ok(private(Json(json!({"pass": pass})).into_response())),
+    let state = state_of(body.state.as_deref())?;
+    match code_of(&s, &headers, &extensions, &sees, &aid, body.ticket, state).await? {
+        Some(code) => Ok(private(Json(json!({"code": code})).into_response())),
         None => Err(ApiError::not_found()),
     }
 }
@@ -182,10 +196,10 @@ pub async fn page(
             return Ok(found(&format!("/signin?{q}")));
         }
     }
-    match pass_of(&s, &headers, &extensions, &sees, &aid, ticket).await? {
-        Some(pass) => {
+    match code_of(&s, &headers, &extensions, &sees, &aid, ticket, &state).await? {
+        Some(code) => {
             let q = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("pass", &pass)
+                .append_pair("code", &code)
                 .append_pair("state", &state)
                 .append_pair("next", &next)
                 .finish();

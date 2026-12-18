@@ -398,6 +398,62 @@ pub async fn pass_for_ticket(
     })
 }
 
+/// Has clax `aid`'s shell object hold `pass` for a single-use code bound to
+/// site state `state` (`AccessOp::HoldPass`): the code, which is all a
+/// browser is given. Its SHA-256 alone reaches the shell object.
+///
+/// # Errors
+/// The host's.
+pub async fn hold_for_code(
+    s: &AppState,
+    aid: &ArtifactId,
+    pass: String,
+    state: &str,
+) -> Result<String> {
+    let code = clax_core::secret::base64url(&clax_core::secret::random_bytes::<32>());
+    let op = AccessOp::HoldPass {
+        hash: clax_core::secret::sha256_hex(&code),
+        pass,
+        state: state.to_string(),
+    };
+    s.access.call(aid, op).await?;
+    Ok(code)
+}
+
+/// Whether `code` is shaped as a code [`hold_for_code`] makes: 43
+/// base64url characters.
+pub fn code_shaped(code: &str) -> bool {
+    code.len() == 43
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The pass clax `aid`'s shell object held for `code` beside `state`,
+/// spending the code; `None` for a code spent, expired, unknown, bound to
+/// another state, or not shaped as a code.
+///
+/// # Errors
+/// The host's.
+pub async fn redeem_code(
+    s: &AppState,
+    aid: &ArtifactId,
+    code: &str,
+    state: &str,
+) -> Result<Option<String>> {
+    if !code_shaped(code) {
+        return Ok(None);
+    }
+    let op = AccessOp::RedeemCode {
+        code: code.to_string(),
+        state: state.to_string(),
+    };
+    Ok(match s.access.call(aid, op).await?.issue {
+        Some(WireIssue::Pass { pass }) => Some(pass),
+        _ => None,
+    })
+}
+
 /// A link pass at clax `aid`, while it is shared by link; `None` else.
 ///
 /// # Errors

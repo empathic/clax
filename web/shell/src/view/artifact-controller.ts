@@ -836,26 +836,21 @@ export class ArtifactController {
   }
 
   /** The frame's site handed over its state: the shell asks its own API
-   * for a pass for this browser (`POST /api/artifacts/<id>/pass`, a ticket
-   * and the clax's shell object behind it) and sends the frame to its
-   * site's `/_clax/session` with the pass and that state, which sets it
-   * only beside the state and goes on to its page; a pass Clax refused
-   * offers the page in a tab. When Clax was
+   * for a code for this browser's pass, bound to that state (`POST
+   * /api/artifacts/<id>/pass`, a ticket and the clax's shell object behind
+   * it, which holds the pass: it never reaches the shell or the frame) and
+   * sends the frame to its site's `/_clax/session` with the code and the
+   * state, which redeems it only beside the state and goes on to its page;
+   * a pass Clax refused offers the page in a tab. When Clax was
    * not reached (no answer, an answer that is not Clax's), the frame stays
    * as it is and the connection notice says why, and the handshake starts
    * again at Clax's next answer (`reach.ts` `onBack`). */
   private async redeem(hs: NonNullable<ArtifactController["hs"]>, st: { state: string; next: string }): Promise<void> {
     hs.phase = "asking";
-    let pass: unknown = null;
+    let code: unknown = null;
     let away = false;
     try {
-      const token = await getToken();
-      const r = await fetch(`/api/artifacts/${encodeURIComponent(this.id)}/pass`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-        body: "{}",
-      });
-      pass = (await readJson<{ pass?: unknown }>(r)).pass;
+      code = await this.codeFor(st.state);
     } catch (e) { away = unreached(e); }
     if (this.disposed || this.hs !== hs || this.frame?.el !== hs.el) return;
     if (away) {
@@ -870,10 +865,23 @@ export class ArtifactController {
       this.life.defer(off);
       return;
     }
-    if (typeof pass !== "string" || !pass || !this.s.origin) { this.offerInTab(); return; }
+    if (typeof code !== "string" || !code || !this.s.origin) { this.offerInTab(); return; }
     hs.phase = "code";
-    const q = new URLSearchParams({ pass, state: st.state, next: st.next });
+    const q = new URLSearchParams({ code, state: st.state, next: st.next });
     this.frame.go(`${this.s.origin}/_clax/session?${q}`);
+  }
+
+  /** A single-use code for this browser's pass at the artifact's site,
+   * bound to the site's `state` (`POST /api/artifacts/<id>/pass`). Throws
+   * what `fetch` and `readJson` throw. */
+  private async codeFor(state: string): Promise<unknown> {
+    const token = await getToken();
+    const r = await fetch(`/api/artifacts/${encodeURIComponent(this.id)}/pass`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ state }),
+    });
+    return (await readJson<{ code?: unknown }>(r)).code;
   }
 
   /** The frame's document reported `clax:no-cookie` (the site has no

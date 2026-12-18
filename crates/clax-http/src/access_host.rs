@@ -269,6 +269,18 @@ pub enum AccessOp {
     },
     /// A link pass, while the clax is shared by link.
     LinkPass,
+    /// Holds `pass` for a browser to fetch once with the code whose
+    /// SHA-256 (hex) is `hash`, beside site state `state`
+    /// (`ShellAccess::hold_pass`): the instance hands out only the code.
+    HoldPass {
+        hash: String,
+        pass: String,
+        state: String,
+    },
+    /// The pass held for `code` beside `state`, answered in
+    /// [`AccessReply::issue`] (a refusal for a code spent, expired,
+    /// unknown or bound to another state); the code is spent.
+    RedeemCode { code: String, state: String },
 }
 
 /// What a request for a pass gets ([`clax_store::shell_access::Issue`]).
@@ -442,6 +454,23 @@ pub fn apply(
             );
         }
         AccessOp::LinkPass => return issued(shell, shell.link_pass(now)?),
+        AccessOp::HoldPass { hash, pass, state } => {
+            shell.hold_pass(&hash, &pass, &state, now)?;
+            return Ok(Applied::reply(AccessReply::default()));
+        }
+        AccessOp::RedeemCode { code, state } => {
+            let issue =
+                match shell.redeem_code(&clax_core::secret::sha256_hex(&code), &state, now)? {
+                    Some(pass) => WireIssue::Pass { pass },
+                    None => WireIssue::Refused {
+                        why: "Code".to_string(),
+                    },
+                };
+            return Ok(Applied::reply(AccessReply {
+                issue: Some(issue),
+                ..AccessReply::default()
+            }));
+        }
     };
     // Every operation sends again what an earlier one left owed.
     let owed = match (&sends.instance, sends.to_app().is_empty()) {

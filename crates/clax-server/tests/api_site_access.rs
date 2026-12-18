@@ -165,29 +165,30 @@ impl Site {
         self.ts.site_host(aid)
     }
 
-    /// `b`'s pass for `aid` (`POST /api/artifacts/<id>/pass`), as the
-    /// address a tab's `/site-signin` sends it to: the site's
-    /// `/_clax/session?pass=&state=&next=`, bound to [`STATE`] unless
+    /// A code for `b`'s pass for `aid` (`POST /api/artifacts/<id>/pass`),
+    /// as the address a tab's `/site-signin` sends it to: the site's
+    /// `/_clax/session?code=&state=&next=`, bound to [`STATE`] unless
     /// `body` names a state, going on to `body`'s `next` (`/`). The status,
-    /// and that address ("" without a pass).
+    /// and that address ("" without a code).
     async fn code(&self, b: &Browser, aid: &str, body: Value) -> (u16, String) {
+        let state = body["state"].as_str().unwrap_or(STATE);
         let (s, v) = self
             .send(
                 b,
                 reqwest::Method::POST,
                 &format!("/api/artifacts/{aid}/pass"),
-                json!({}),
+                json!({"state": state}),
             )
             .await;
-        let Some(pass) = v["pass"].as_str() else {
+        let Some(code) = v["code"].as_str() else {
             return (s, String::new());
         };
-        let state = body["state"].as_str().unwrap_or(STATE);
+        assert!(v.get("pass").is_none(), "no pass leaves the instance: {v}");
         let next = body["next"].as_str().unwrap_or("/");
         let mut u =
             reqwest::Url::parse(&format!("http://{}/_clax/session", self.site_host(aid))).unwrap();
         u.query_pairs_mut()
-            .append_pair("pass", pass)
+            .append_pair("code", code)
             .append_pair("state", state)
             .append_pair("next", next);
         (s, u.to_string())
@@ -334,17 +335,17 @@ async fn the_frames_pass_is_set_partitioned_and_a_tabs_lax() {
             &owner,
             reqwest::Method::POST,
             &format!("/api/artifacts/{aid}/pass"),
-            json!({}),
+            json!({"state": STATE}),
         )
         .await;
     assert_eq!(s, 200, "{v}");
-    let pass = v["pass"].as_str().unwrap();
-    // The shell sends its frame to the site with the pass and the state.
+    let code = v["code"].as_str().unwrap();
+    // The shell sends its frame to the site with the code and the state.
     let framed = |cookie: Option<&str>| {
         let mut r = site
             .raw
             .get(format!(
-                "{}/_clax/session?pass={pass}&state={STATE}&next=%2F_clax%2Fv%2F1%2F",
+                "{}/_clax/session?code={code}&state={STATE}&next=%2F_clax%2Fv%2F1%2F",
                 site.ts.base
             ))
             .header(HOST, site.site_host(&aid))
@@ -400,19 +401,27 @@ async fn the_frames_pass_is_set_partitioned_and_a_tabs_lax() {
     assert_eq!(s, 404, "the artifact is not shared by link");
 }
 
-/// A pass the browser chose that no header may carry, or that is not
-/// shaped as one, beside the right state, sets nothing and keeps the site
-/// answering.
+/// A code the browser chose that no header may carry, that is not shaped
+/// as one, or that is shaped as a pass, beside the right state, sets
+/// nothing and keeps the site answering.
 #[tokio::test]
-async fn a_malformed_pass_sets_no_cookie() {
+async fn a_code_not_made_for_it_sets_no_cookie() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
-    for bad in ["%0A", "a%0D%0ASet-Cookie:%20x=1", "a%3Bb", "a.b"] {
+    let pass_shaped = "A".repeat(220);
+    for bad in [
+        "%0A",
+        "a%0D%0ASet-Cookie:%20x=1",
+        "a%3Bb",
+        "a.b",
+        pass_shaped.as_str(),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
         let r = site
             .raw
             .get(format!(
-                "{}/_clax/session?pass={bad}&state={STATE}&next=%2F",
+                "{}/_clax/session?code={bad}&state={STATE}&next=%2F",
                 site.ts.base
             ))
             .header(HOST, site.site_host(&aid))
@@ -425,6 +434,75 @@ async fn a_malformed_pass_sets_no_cookie() {
     }
     let cookie = site.site_cookie(&owner, &aid).await;
     assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 200);
+}
+
+/// A code sets its pass once: the second visit of its address sets
+/// nothing. A code past its minute, or visited beside another state than
+/// the one it was made for, sets nothing either; and no address a browser
+/// is sent to holds the pass.
+#[tokio::test]
+async fn a_code_sets_its_pass_once_within_its_minute_beside_its_state() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (_, src) = site.code(&owner, &aid, json!({})).await;
+    let q: std::collections::HashMap<String, String> = reqwest::Url::parse(&src)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    let mut keys: Vec<&str> = q.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["code", "next", "state"], "{src}");
+    assert!(clax_http::access_notices::code_shaped(&q["code"]), "{src}");
+    assert!(sets_session(&site.redeem(&aid, &src).await));
+    assert!(!sets_session(&site.redeem(&aid, &src).await), "spent");
+    // Made for another state: a visit naming a state the browser does not
+    // hold reaches no code; one beside another state sets nothing and
+    // spends the code, so the browser it was made for gets nothing either.
+    let (_, other) = site
+        .code(&owner, &aid, json!({"state": "another-state"}))
+        .await;
+    assert!(!sets_session(&site.redeem(&aid, &other).await));
+    let held = other.replace("state=another-state", &format!("state={STATE}"));
+    assert!(
+        !sets_session(&site.redeem(&aid, &held).await),
+        "bound to its state"
+    );
+    assert!(
+        !sets_session(&site.redeem_as(&aid, &other, Some("another-state")).await),
+        "spent by the visit beside another state"
+    );
+    let (_, theirs) = site
+        .code(&owner, &aid, json!({"state": "another-state"}))
+        .await;
+    assert!(sets_session(
+        &site.redeem_as(&aid, &theirs, Some("another-state")).await
+    ));
+    // Past its minute.
+    let (_, late) = site.code(&owner, &aid, json!({})).await;
+    site.clock.advance(61);
+    assert!(!sets_session(&site.redeem(&aid, &late).await), "expired");
+    // A tab's `/site-signin` hands out the code alone too.
+    let host = site.site_host(&aid);
+    let r = site
+        .public(
+            &owner,
+            reqwest::Method::GET,
+            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 302);
+    let to = r.headers()[LOCATION].to_str().unwrap().to_string();
+    let q: Vec<String> = reqwest::Url::parse(&to)
+        .unwrap()
+        .query_pairs()
+        .map(|(k, _)| k.into_owned())
+        .collect();
+    assert_eq!(q, ["code", "state", "next"], "{to}");
+    assert!(sets_session(&site.redeem(&aid, &to).await));
 }
 
 /// A tab's hand-back sets its pass only beside the state it names: in
@@ -661,7 +739,7 @@ async fn site_signin_signs_in_checks_the_right_and_sends_the_browser_back() {
     assert_eq!(r.status(), 302);
     let to = r.headers()[LOCATION].to_str().unwrap().to_string();
     assert!(
-        to.starts_with(&format!("http://{host}/_clax/session?pass=")),
+        to.starts_with(&format!("http://{host}/_clax/session?code=")),
         "{to}"
     );
     let red = site.redeem(&aid, &to).await;
@@ -769,24 +847,24 @@ async fn a_frame_starts_its_handshake_with_a_state_its_pass_is_set_beside() {
             .unwrap()
             .starts_with(&format!("clax_site_state={state};"))
     );
-    // The shell gets a pass and sends the frame to set it beside its state
-    // cookie, which a frame's keeps for those tabs.
+    // The shell gets a code for a pass and sends the frame to redeem it
+    // beside its state cookie, which a frame's keeps for those tabs.
     let v: Value = ts
         .authed(
             ts.client
                 .post(format!("{}/api/artifacts/{aid}/pass", ts.base)),
         )
-        .json(&json!({}))
+        .json(&json!({"state": state}))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    let pass = v["pass"].as_str().expect("a pass");
+    let code = v["code"].as_str().expect("a code");
     let r = raw
         .get(format!(
-            "{}/_clax/session?pass={pass}&state={state}&next=%2F_clax%2Fv%2F1%2F",
+            "{}/_clax/session?code={code}&state={state}&next=%2F_clax%2Fv%2F1%2F",
             ts.base
         ))
         .header(HOST, ts.site_host(&aid))
@@ -848,7 +926,7 @@ async fn a_frame_without_the_sites_cookies_is_told_so_rather_than_sent_to_sign_i
     // cookie at all: the browser keeps the frame's cookies from the site.
     for path in [
         "/_clax/v/1/",
-        "/_clax/session?pass=nope&next=%2F_clax%2Fv%2F1%2F",
+        "/_clax/session?code=nope&next=%2F_clax%2Fv%2F1%2F",
     ] {
         let r = get(path, true, None).await;
         assert_eq!(r.status(), 200, "{path}");

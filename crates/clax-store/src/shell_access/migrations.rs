@@ -63,4 +63,13 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE TABLE instance_keys (
         key BLOB PRIMARY KEY
     );",
+    // 2: the passes it holds for a browser to fetch with a single-use code:
+    // each under the SHA-256 (hex) of its code, with the site's `state` it
+    // is bound to and when it expires (Unix seconds).
+    "CREATE TABLE pass_codes (
+        hash TEXT PRIMARY KEY,
+        pass TEXT NOT NULL,
+        state TEXT NOT NULL,
+        expires INTEGER NOT NULL
+    );",
 ];

@@ -1362,7 +1362,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
   });
 
   describe("the frame's handshake with its site", () => {
-    const CODE = `${SITE}/_clax/session?pass=p1&state=s1&next=%2F_clax%2Fv%2F2%2F`;
+    const CODE = `${SITE}/_clax/session?code=c1&state=s1&next=%2F_clax%2Fv%2F2%2F`;
     const STATE = { type: "clax:site-state", state: "s1", next: "/_clax/v/2/" };
     /** Answers `POST /api/artifacts/<id>/pass` with `answer`, keeping each call. */
     function codes(answer: () => Response) {
@@ -1374,7 +1374,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       }));
       return calls;
     }
-    const sent = () => new Response(JSON.stringify({ pass: "p1" }));
+    const sent = () => new Response(JSON.stringify({ code: "c1" }));
     /** Where the frame was sent (`FrameHost.go`, which navigates it in
      * place: jsdom does not follow that navigation). */
     async function goes() {
@@ -1403,7 +1403,9 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       expect(calls[0][0]).toBe(`/api/artifacts/${ID}/pass`);
       expect(calls[0][1]?.method).toBe("POST");
       expect((calls[0][1]!.headers as Record<string, string>).authorization).toBe("Bearer tk");
-      expect(JSON.parse(String(calls[0][1]?.body))).toEqual({});
+      expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ state: "s1" });
+      // The frame is sent the code alone: no pass is in its address.
+      expect(went.at(-1)).not.toMatch(/pass/);
       // Past its start, the frame's states ask nothing more. A request would
       // follow the token's answer, which has resolved: awaiting it here
       // resumes after any such request is made.

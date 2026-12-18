@@ -10,8 +10,9 @@
 //! - `/_clax/blob/<asset ID>`: an asset of this artifact, and no other's.
 //! - `/_clax/healthz`: health, on any well-formed site host, whether or not
 //!   its artifact exists: it says nothing of the artifact.
-//! - `/_clax/session?pass=&state=&next=` (a tab, or the shell's frame):
-//!   sets a pass as the site's cookie beside the browser's state cookie
+//! - `/_clax/session?code=&state=&next=` (a tab, or the shell's frame):
+//!   redeems a single-use code for a pass at the clax's shell object and
+//!   sets the pass as the site's cookie, beside the browser's state cookie
 //!   ([`clax_http::site_access`]);
 //!   `/_clax/session/start?next=` begins a frame's handshake with a state.
 //! - `/_clax/api/…`: the page runtime's backend, on this artifact alone
@@ -108,20 +109,23 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
         .layer(clax_http::http_cache::compression())
 }
 
-/// `/_clax/session?pass=<pass>&state=<state>&next=<path>`: a tab's pass,
+/// `/_clax/session?code=<code>&state=<state>&next=<path>`: a tab's code,
 /// from the public host's `/site-signin`, which the site sent there with
 /// `state`, or a frame's, which the shell sends it to with the state its
-/// handshake page handed over (`/_clax/session/start`). Sets it as the site
-/// cookie only when `state` is the browser's state cookie (so a pass
-/// cannot be planted in another browser), partitioned for a frame
-/// (`Sec-Fetch-Dest: iframe`); a tab's clears the state, a frame's keeps
-/// it, as another tab's frame may be at its handshake with it. Then
-/// redirects to `next`, a path on this host
+/// handshake page handed over (`/_clax/session/start`). Only when `state`
+/// is the browser's state cookie (so a code cannot be planted in another
+/// browser) is the code redeemed at the clax's shell object
+/// ([`clax_http::access_notices::redeem_code`]: once, within a minute, for
+/// that state), and the pass it held set as the site cookie, partitioned
+/// for a frame (`Sec-Fetch-Dest: iframe`); a tab's clears the state, a
+/// frame's keeps it, as another tab's frame may be at its handshake with
+/// it. Then redirects to `next`, a path on this host
 /// ([`clax_http::site_access::safe_next`]). Anything else sets nothing and
 /// sends the browser to `/site-signin` for `next`
 /// ([`clax_http::site_access::signin`]).
 async fn session(
     State(s): State<AppState>,
+    site: Option<Extension<SiteRequest>>,
     headers: HeaderMap,
     q: Query<SessionQuery>,
 ) -> Result<Response, ApiError> {
@@ -129,15 +133,34 @@ async fn session(
     use clax_http::site_access as sa;
     let next = sa::safe_next(q.next.as_deref().unwrap_or("/"));
     let secure = sa::secure(&s);
-    let (Some(pass), Some(state)) = (q.pass.as_deref(), q.state.as_deref()) else {
+    let (Some(site), Some(code), Some(state)) = (site, q.code.as_deref(), q.state.as_deref())
+    else {
         return Ok(sa::signin(&s, &headers, &next));
     };
-    // A pass the browser chose, not shaped as one, sets nothing.
+    if !state_matches(&headers, secure, state) {
+        return Ok(sa::signin(&s, &headers, &next));
+    }
+    let (st, aid, code, held) = (
+        s.clone(),
+        site.artifact.clone(),
+        code.to_string(),
+        state.to_string(),
+    );
+    // The hosts' calls are not `Send` on wasm32: on a task of its own.
+    let pass = clax_rt::spawn(async move {
+        clax_http::access_notices::redeem_code(&st, &aid, &code, &held).await
+    })
+    .await
+    .map_err(|_| clax_core::CoreError::TaskFailed)?;
     let framed = headers
         .get("sec-fetch-dest")
         .is_some_and(|v| v.as_bytes() == b"iframe");
-    let cookie = sa::pass_cookie(secure, framed, pass);
-    let Some(cookie) = cookie.filter(|_| state_matches(&headers, secure, state)) else {
+    let cookie = match pass {
+        Ok(Some(p)) => sa::pass_cookie(secure, framed, &p),
+        Ok(None) | Err(clax_core::CoreError::NotFound) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let Some(cookie) = cookie else {
         return Ok(sa::signin(&s, &headers, &next));
     };
     let mut res = (StatusCode::FOUND, [(header::LOCATION, next)]).into_response();
@@ -163,7 +186,7 @@ fn state_matches(headers: &HeaderMap, secure: bool, state: &str) -> bool {
 /// `/_clax/session`'s query.
 #[derive(serde::Deserialize)]
 struct SessionQuery {
-    pass: Option<String>,
+    code: Option<String>,
     state: Option<String>,
     next: Option<String>,
 }
@@ -174,10 +197,10 @@ struct SessionQuery {
 /// hands the state to the shell framing it (`postMessage` of `{type:
 /// "clax:site-state", state, next}` to the shell's origins alone,
 /// [`clax_http::site_access::shell_origins`]: the public origin, or a local
-/// daemon's loopback names), which gets a pass from the public origin
-/// (`POST /api/artifacts/<id>/pass`) and sends the frame to [`session`]
-/// with it, the state and `next`: a navigation, as the app's content
-/// scheme answers `GET` alone and carries no body. The page runs only its
+/// daemon's loopback names), which gets a code for a pass from the public
+/// origin (`POST /api/artifacts/<id>/pass`) and sends the frame to
+/// [`session`] with it, the state and `next`: a navigation, as the app's
+/// content scheme answers `GET` alone and carries no body. The page runs only its
 /// own script (a nonce) and only the shell may frame it.
 async fn session_start(
     State(s): State<AppState>,

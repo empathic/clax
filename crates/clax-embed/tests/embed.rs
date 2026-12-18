@@ -155,14 +155,14 @@ async fn handshake(embed: &Embed, id: &str) {
             &format!("/api/artifacts/{id}/pass"),
             As::OwnerBrowser,
         ),
-        Some(json!({})),
+        Some(json!({"state": state})),
     )
     .await;
     assert_eq!(status, 200, "{v}");
-    let pass = v["pass"].as_str().expect("a pass").to_string();
-    let path = format!("/_clax/session?pass={pass}&state={state}&next=%2F");
+    let code = v["code"].as_str().expect("a code").to_string();
+    let path = format!("/_clax/session?code={code}&state={state}&next=%2F");
     let (res, _) = call(embed, content("GET", &path, id), b"").await;
-    assert_eq!(res.status, 302, "the pass is set");
+    assert_eq!(res.status, 302, "the code's pass is set");
     assert_eq!(header(&res, "location"), Some("/"));
     // The site's pass is the core's to keep: its cookie reaches no WebView.
     assert_eq!(header(&res, "set-cookie"), None, "{:?}", res.headers);
@@ -364,7 +364,7 @@ async fn a_scheme_request_never_writes_and_a_site_call_reaches_only_its_sites_ap
         ("POST", "/api/artifacts"),
         ("GET", "/"),
         ("GET", "/_clax/api/room"),
-        ("POST", "/_clax/session?pass=p&state=s&next=%2F"),
+        ("POST", "/_clax/session?code=c&state=s&next=%2F"),
         ("PUT", "/_clax/api/../api/artifacts/x"),
     ] {
         let (status, v) = call_json(&embed, site(m, p, &id), None).await;

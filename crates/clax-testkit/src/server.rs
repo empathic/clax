@@ -1037,9 +1037,10 @@ impl TestServer {
     }
 
     /// The `Cookie` header of a new pass of the owner's on artifact `id`'s
-    /// site host (`clax_site=t.<pass>`), got as a tab gets one: a pass
-    /// from `POST /api/artifacts/<id>/pass` with the token (the daemon's
-    /// own session), set at the site's `/_clax/session` beside the state.
+    /// site host (`clax_site=t.<pass>`), got as a tab gets one: a code for
+    /// a pass from `POST /api/artifacts/<id>/pass` with the token (the
+    /// daemon's own session), redeemed at the site's `/_clax/session`
+    /// beside the state.
     ///
     /// # Panics
     /// When the daemon issues no pass or sets no cookie.
@@ -1056,7 +1057,7 @@ impl TestServer {
                 self.client
                     .post(format!("{}/api/artifacts/{id}/pass", self.base)),
             )
-            .json(&serde_json::json!({}))
+            .json(&serde_json::json!({"state": SITE_STATE}))
             .send()
             .await
             .unwrap();
@@ -1064,19 +1065,19 @@ impl TestServer {
             return None;
         }
         let v: serde_json::Value = res.json().await.unwrap();
-        let src = self.pass_src(id, v["pass"].as_str().unwrap(), SITE_STATE, "/");
+        let src = self.code_src(id, v["code"].as_str().unwrap(), SITE_STATE, "/");
         Some(self.redeem_site_code(&src, SITE_STATE).await)
     }
 
-    /// The site's `/_clax/session` address that sets `pass` beside `state`
-    /// and goes on to `next`.
-    pub fn pass_src(&self, id: &str, pass: &str, state: &str, next: &str) -> String {
+    /// The site's `/_clax/session` address that redeems `code` beside
+    /// `state` and goes on to `next`.
+    pub fn code_src(&self, id: &str, code: &str, state: &str, next: &str) -> String {
         let aid = clax_core::ArtifactId::parse(id).unwrap();
         let public = format!("localhost:{}", self.addr.port());
         let origin = clax_http::site_access::site_origin(&self.state, &aid, &public);
         let mut u = reqwest::Url::parse(&format!("{origin}/_clax/session")).unwrap();
         u.query_pairs_mut()
-            .append_pair("pass", pass)
+            .append_pair("code", code)
             .append_pair("state", state)
             .append_pair("next", next);
         u.to_string()

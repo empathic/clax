@@ -40,16 +40,20 @@
 //! it is `SameSite=None; Secure; Partitioned`, keyed to the shell's site;
 //! for a top-level visit, `SameSite=Lax`.
 //!
-//! A pass is set only beside a **state** the browser holds in a cookie of
-//! the site host ([`STATE_COOKIE`], on `https` [`SECURE_STATE_COOKIE`]:
-//! host-only, `Path=/`, ten minutes, shared by the browser's handshakes,
-//! [`state_for`]), so a pass got for one browser is planted in no other.
+//! A pass never travels in an address or a message: the instance has the
+//! clax's shell object hold it for a single-use code, a minute long and
+//! bound to the site's **state**, and hands out the code
+//! (`crate::access_notices::hold_for_code`). The site redeems a code only
+//! beside the state the browser holds in a cookie of the site host
+//! ([`STATE_COOKIE`], on `https` [`SECURE_STATE_COOKIE`]: host-only,
+//! `Path=/`, ten minutes, shared by the browser's handshakes,
+//! [`state_for`]), so a code got for one browser is planted in no other.
 //! A top-level handshake's state is set by the site's redirect to
 //! `/site-signin`, which names it (`&state=`) and comes back to
-//! `/_clax/session?pass=&state=`; a frame's by `/_clax/session/start`,
-//! which hands it to the shell (`postMessage`); the shell gets a pass
-//! (`POST /api/artifacts/<id>/pass`) and sends the frame to
-//! `/_clax/session?pass=&state=` with both.
+//! `/_clax/session?code=&state=`; a frame's by `/_clax/session/start`,
+//! which hands it to the shell (`postMessage`); the shell gets a code
+//! (`POST /api/artifacts/<id>/pass` with the state) and sends the frame to
+//! `/_clax/session?code=&state=` with both.
 
 use crate::app_access::Served;
 use crate::error::ApiError;
