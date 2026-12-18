@@ -4,8 +4,8 @@
 // It checks that
 //
 // 1. a signed-in person's frame handshake (`/_clax/session/start` on the
-//    site host, the shell's `POST /api/artifacts/<id>/pass`, the frame's
-//    `POST /_clax/session` of that pass beside its state) signs them in,
+//    site host, the shell's `POST /api/artifacts/<id>/pass`, the frame
+//    sent to `/_clax/session` with that pass beside its state) signs them in,
 //    and the page and its version files are served, with no request of
 //    the instance's;
 // 2. those site requests are answered by the artifact's own object and not
@@ -174,19 +174,14 @@ async function run() {
     };
     /** The frame's handshake on `aid`'s site for the shell of session
      * `cookie`: the state from `/_clax/session/start`, a pass from the
-     * shell's `POST /api/artifacts/<id>/pass`, and the frame's post of it
-     * to `/_clax/session` beside the state; the site cookie, or "". */
+     * shell's `POST /api/artifacts/<id>/pass`, and the frame sent to
+     * `/_clax/session` with both, beside the state; the site cookie, or "". */
     const framed = async (cookie, aid) => {
       const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
       const state = setCookie(started, "clax_site_state");
       const minted = await shell(cookie, "POST", `/api/artifacts/${aid}/pass`, {});
-      const r = await send(
-        port,
-        "POST",
-        "/_clax/session",
-        { host: siteHost(aid), origin: `http://${siteHost(aid)}`, "content-type": "application/json", cookie: `clax_site_state=${state}` },
-        JSON.stringify({ pass: minted.json?.pass ?? "", state }),
-      );
+      const q = new URLSearchParams({ pass: minted.json?.pass ?? "", state, next: "/" });
+      const r = await send(port, "GET", `/_clax/session?${q}`, { host: siteHost(aid), "sec-fetch-dest": "iframe", cookie: `clax_site_state=${state}` });
       return { started, state, minted, r, site: setCookie(r, "clax_site") };
     };
 
@@ -223,7 +218,7 @@ async function run() {
       check(started.status === 200 && state, `${mode}: ${aid}'s frame starts its handshake on the site host`, { status: started.status, text: started.text.slice(0, 200) });
       check(started.headers["x-clax-served-by"] === want, `${mode}: the handshake's start is answered by the ${want}`, started.headers["x-clax-served-by"]);
       check(minted.status === 200 && minted.json?.pass, `${mode}: the shell gets Sam a pass for ${aid}`, { status: minted.status, text: minted.text.slice(0, 300) });
-      check(r.status === 204 && site?.startsWith("f."), `${mode}: the frame sets the pass on ${aid}'s site host`, { status: r.status, cookies: r.headers["set-cookie"] });
+      check(r.status === 302 && site?.startsWith("f."), `${mode}: the frame sets the pass on ${aid}'s site host`, { status: r.status, cookies: r.headers["set-cookie"] });
       check(r.headers["x-clax-served-by"] === want, `${mode}: and by the ${want}`, r.headers["x-clax-served-by"]);
       return site;
     };

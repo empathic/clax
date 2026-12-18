@@ -321,8 +321,9 @@ async fn a_private_sites_subresource_without_a_session_is_401() {
     assert_eq!(site.on_site(&aid, "/_clax/nope", None).await.status(), 404);
 }
 
-/// The frame's pass, posted by its handshake page beside its state, is set
-/// partitioned; a tab's, from `/site-signin`'s hand-back, `SameSite=Lax`.
+/// The frame's pass, which the shell sends its frame to set beside its
+/// state, is set partitioned; a tab's, from `/site-signin`'s hand-back,
+/// `SameSite=Lax`.
 #[tokio::test]
 async fn the_frames_pass_is_set_partitioned_and_a_tabs_lax() {
     let site = Site::new().await;
@@ -338,13 +339,16 @@ async fn the_frames_pass_is_set_partitioned_and_a_tabs_lax() {
         .await;
     assert_eq!(s, 200, "{v}");
     let pass = v["pass"].as_str().unwrap();
-    let post = |state: &str, cookie: Option<&str>| {
+    // The shell sends its frame to the site with the pass and the state.
+    let framed = |cookie: Option<&str>| {
         let mut r = site
             .raw
-            .post(format!("{}/_clax/session", site.ts.base))
+            .get(format!(
+                "{}/_clax/session?pass={pass}&state={STATE}&next=%2F_clax%2Fv%2F1%2F",
+                site.ts.base
+            ))
             .header(HOST, site.site_host(&aid))
-            .header(ORIGIN, format!("http://{}", site.site_host(&aid)))
-            .json(&json!({"pass": pass, "state": state}));
+            .header("sec-fetch-dest", "iframe");
         if let Some(c) = cookie {
             r = r.header(COOKIE, format!("clax_site_state={c}"));
         }
@@ -352,12 +356,15 @@ async fn the_frames_pass_is_set_partitioned_and_a_tabs_lax() {
     };
     // Beside another state, or none, nothing is set.
     for held in [Some("another"), None] {
-        let r = post(STATE, held).await;
-        assert_eq!(r.status(), 403, "{held:?}");
-        assert!(!sets_session(&r));
+        let r = framed(held).await;
+        assert!(!sets_session(&r), "{held:?}");
     }
-    let r = post(STATE, Some(STATE)).await;
-    assert_eq!(r.status(), 204);
+    let r = framed(Some(STATE)).await;
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
+    // The frame keeps its state, as another tab's frame may be at its
+    // handshake with it: only the pass is set.
+    assert_eq!(r.headers().get_all(SET_COOKIE).iter().count(), 1);
     let set = r.headers()[SET_COOKIE].to_str().unwrap().to_string();
     for attr in [
         "clax_site=",
@@ -656,7 +663,7 @@ async fn a_local_daemons_owner_holds_the_site_and_no_one_else() {
 }
 
 #[tokio::test]
-async fn a_frame_starts_its_handshake_with_a_state_it_sets_its_pass_beside() {
+async fn a_frame_starts_its_handshake_with_a_state_its_pass_is_set_beside() {
     let ts = TestServer::spawn().await;
     let aid = ts.publish("Doc", &[("index.html", "<p>doc")]).await["artifact"]["id"]
         .as_str()
@@ -711,19 +718,10 @@ async fn a_frame_starts_its_handshake_with_a_state_it_sets_its_pass_beside() {
     let html = r.text().await.unwrap();
     assert!(
         html.contains(&format!(
-            "const S={shell_list},M={{\"next\":\"/_clax/v/1/\",\"state\":\"{state}\",\"type\":\"clax:site-state\"}};"
+            "for(const o of {shell_list})parent.postMessage({{\"next\":\"/_clax/v/1/\",\"state\":\"{state}\",\"type\":\"clax:site-state\"}},o);"
         )),
         "{html}"
     );
-    assert!(
-        html.contains("for(const o of S)parent.postMessage(M,o);"),
-        "{html}"
-    );
-    // It takes a pass from those origins alone, and posts it to its own
-    // site beside its state.
-    assert!(html.contains("!S.includes(e.origin)"), "{html}");
-    assert!(html.contains("\"clax:site-pass\""), "{html}");
-    assert!(csp.contains("connect-src 'self'"), "{csp}");
     // Another tab's frame starting while this one signs in shares the
     // state the browser holds, so neither undoes the other's.
     let again = raw
@@ -740,8 +738,8 @@ async fn a_frame_starts_its_handshake_with_a_state_it_sets_its_pass_beside() {
             .unwrap()
             .starts_with(&format!("clax_site_state={state};"))
     );
-    // The shell gets a pass; the frame posts it beside its state cookie,
-    // which a frame's post keeps for those tabs.
+    // The shell gets a pass and sends the frame to set it beside its state
+    // cookie, which a frame's keeps for those tabs.
     let v: Value = ts
         .authed(
             ts.client
@@ -756,14 +754,17 @@ async fn a_frame_starts_its_handshake_with_a_state_it_sets_its_pass_beside() {
         .unwrap();
     let pass = v["pass"].as_str().expect("a pass");
     let r = raw
-        .post(format!("{}/_clax/session", ts.base))
+        .get(format!(
+            "{}/_clax/session?pass={pass}&state={state}&next=%2F_clax%2Fv%2F1%2F",
+            ts.base
+        ))
         .header(HOST, ts.site_host(&aid))
+        .header("sec-fetch-dest", "iframe")
         .header(COOKIE, format!("clax_site_state={state}"))
-        .json(&json!({"pass": pass, "state": state}))
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status(), 204);
+    assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
     let sets: Vec<String> = r
         .headers()
         .get_all(SET_COOKIE)

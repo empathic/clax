@@ -837,13 +837,14 @@ export class ArtifactController {
 
   /** The frame's site handed over its state: the shell asks its own API
    * for a pass for this browser (`POST /api/artifacts/<id>/pass`, a ticket
-   * and the clax's shell object behind it) and hands it to the frame
-   * (`clax:site-pass`), whose page sets it beside its state and goes on to
-   * its page; a pass Clax refused offers the page in a tab. When Clax was
+   * and the clax's shell object behind it) and sends the frame to its
+   * site's `/_clax/session` with the pass and that state, which sets it
+   * only beside the state and goes on to its page; a pass Clax refused
+   * offers the page in a tab. When Clax was
    * not reached (no answer, an answer that is not Clax's), the frame stays
    * as it is and the connection notice says why, and the handshake starts
    * again at Clax's next answer (`reach.ts` `onBack`). */
-  private async redeem(hs: NonNullable<ArtifactController["hs"]>, _st: { state: string; next: string }): Promise<void> {
+  private async redeem(hs: NonNullable<ArtifactController["hs"]>, st: { state: string; next: string }): Promise<void> {
     hs.phase = "asking";
     let pass: unknown = null;
     let away = false;
@@ -871,7 +872,8 @@ export class ArtifactController {
     }
     if (typeof pass !== "string" || !pass || !this.s.origin) { this.offerInTab(); return; }
     hs.phase = "code";
-    this.frame.pass(pass, this.s.origin);
+    const q = new URLSearchParams({ pass, state: st.state, next: st.next });
+    this.frame.go(`${this.s.origin}/_clax/session?${q}`);
   }
 
   /** The frame's document reported `clax:no-cookie` (the site has no

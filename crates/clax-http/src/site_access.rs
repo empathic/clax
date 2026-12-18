@@ -47,8 +47,9 @@
 //! A top-level handshake's state is set by the site's redirect to
 //! `/site-signin`, which names it (`&state=`) and comes back to
 //! `/_clax/session?pass=&state=`; a frame's by `/_clax/session/start`,
-//! which hands it to the shell (`postMessage`), gets the pass the shell
-//! got (`POST /api/artifacts/<id>/pass`) and posts it to `/_clax/session`.
+//! which hands it to the shell (`postMessage`); the shell gets a pass
+//! (`POST /api/artifacts/<id>/pass`) and sends the frame to
+//! `/_clax/session?pass=&state=` with both.
 
 use crate::app_access::Served;
 use crate::error::ApiError;

@@ -22,6 +22,7 @@ const START = `${SITE}/_clax/session/start?next=%2F_clax%2Fv%2F2%2F`;
 const ALLOW = "clipboard-write; fullscreen; storage-access";
 const SERVED = `<iframe class="frame" aria-label="artifact content" src="${START}" allow="${ALLOW}"></iframe>`;
 const HELLO = { type: "clax:hello", artifact: ID, version: 2, file: "index.html" };
+const CODE = `${SITE}/_clax/session?pass=p1&state=s1&next=%2F_clax%2Fv%2F2%2F`;
 
 const fromFrame = (win: Window, data: unknown, origin = SITE) => dispatchTrusted(window, new MessageEvent("message", { data, origin, source: win }));
 
@@ -105,18 +106,18 @@ describe("the first load from the daemon's HTML", { timeout: MOUNT_TIMEOUT_MS },
     await waitFor(() => root.querySelector(".topbar h1")!.textContent === "T", "the title");
   });
 
-  it("replays the served frame's handshake state, asks a pass for it and hands it to the frame", async () => {
+  it("replays the served frame's handshake state, asks a pass for it and sends the frame to set it", async () => {
     const fetched = stubFetch();
     new Function(EARLY)();
     const root = served(SERVED);
     const frame = root.querySelector("iframe")!;
     fromFrame(frame.contentWindow!, { type: "clax:site-state", state: "s1", next: "/_clax/v/2/" });
-    // What the frame is handed: the pass, for its site's origin.
+    // Where the frame is sent: in place (jsdom does not follow it).
     const { FrameHost } = await import("./view/frame-host");
-    const pass = vi.spyOn(FrameHost.prototype, "pass").mockImplementation(() => {});
+    const go = vi.spyOn(FrameHost.prototype, "go");
     await mountServed(root, boot());
-    await waitFor(() => pass.mock.calls.length, "the frame handed its pass");
-    expect(pass.mock.calls).toEqual([["p1", SITE]]);
+    await waitFor(() => go.mock.calls.length, "the frame sent to set its pass");
+    expect(go.mock.calls).toEqual([[CODE]]);
     expect(root.querySelector("iframe")).toBe(frame);
     const call = fetched.mock.calls.find(c => String(c[0]).endsWith("/pass"))!;
     expect(String(call[0])).toBe(`/api/artifacts/${ID}/pass`);

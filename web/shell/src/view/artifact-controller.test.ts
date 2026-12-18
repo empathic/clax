@@ -1362,8 +1362,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
   });
 
   describe("the frame's handshake with its site", () => {
-    /** What the frame is handed: the pass, as `goes` records it. */
-    const CODE = "pass:p1";
+    const CODE = `${SITE}/_clax/session?pass=p1&state=s1&next=%2F_clax%2Fv%2F2%2F`;
     const STATE = { type: "clax:site-state", state: "s1", next: "/_clax/v/2/" };
     /** Answers `POST /api/artifacts/<id>/pass` with `answer`, keeping each call. */
     function codes(answer: () => Response) {
@@ -1377,18 +1376,16 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     }
     const sent = () => new Response(JSON.stringify({ pass: "p1" }));
     /** Where the frame was sent (`FrameHost.go`, which navigates it in
-     * place: jsdom does not follow that navigation), and the passes it was
-     * handed (`FrameHost.pass`, as `pass:<pass>`, for its site's origin). */
+     * place: jsdom does not follow that navigation). */
     async function goes() {
       const { FrameHost } = await import("./frame-host");
       const went: string[] = [];
       const go = FrameHost.prototype.go;
       vi.spyOn(FrameHost.prototype, "go").mockImplementation(function (this: InstanceType<typeof FrameHost>, url: string) { went.push(url); go.call(this, url); });
-      vi.spyOn(FrameHost.prototype, "pass").mockImplementation((pass: string, origin: string) => { went.push(origin === SITE ? `pass:${pass}` : `pass for ${origin}`); });
       return went;
     }
 
-    it("asks a pass when the frame's site posts its state, with the token, and hands it to the frame", async () => {
+    it("asks a pass when the frame's site posts its state, with the token, and sends the frame to set it beside that state", async () => {
       const { ctl, frame } = await started();
       const calls = codes(sent);
       const went = await goes();
@@ -1505,7 +1502,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       expect(ctl.state.get().openInTab).toBeNull();
       fromFrame(win, { ...STATE, state: "s2" });
       await vi.waitFor(() => expect(calls).toHaveLength(2));
-      await vi.waitFor(() => expect(went).toEqual([CODE, START, CODE]));
+      await vi.waitFor(() => expect(went).toEqual([CODE, START, CODE.replace("state=s1", "state=s2")]));
       // An answer nobody asked for does nothing.
       fromFrame(win, { type: "clax:storage-access", granted: false });
       expect(ctl.state.get().openInTab).toBeNull();

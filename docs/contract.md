@@ -12567,14 +12567,13 @@ was made; and a run's end, sent until it is acknowledged.
   site's `/_clax/session/start?next=<path>` sets it partitioned and posts
   `{"type": "clax:site-state", "state", "next"}` to the shell's origins
   alone (the public origin, or a local daemon's loopback names at its
-  port; its page runs only its own script, reaches only its own site, and
-  only the shell may frame it), the shell asks `POST
-  /api/artifacts/<id>/pass` (`{}`, the owner's credential on a local
-  daemon, the browser's session on a hosted Clax, none for a link viewer;
-  404 for who may not read it) for `{"pass": "<pass>"}` and posts
-  `{"type": "clax:site-pass", "pass"}` to the frame, which posts `{"pass",
-  "state"}` to its site's `/_clax/session` (204 with the cookie set, 403
-  `state_mismatch` beside another state) and goes on to `<path>`. `/site-signin` (400
+  port; its page runs only its own script, and only the shell may frame
+  it), the shell asks `POST /api/artifacts/<id>/pass` (`{}`, the owner's
+  credential on a local daemon, the browser's session on a hosted Clax,
+  none for a link viewer; 404 for who may not read it) for `{"pass":
+  "<pass>"}` and sends the frame to its site's
+  `/_clax/session?pass=<pass>&state=<state>&next=<path>`, which sets the
+  cookie partitioned beside that state and goes on to `<path>`. `/site-signin` (400
   without a state) signs the browser in when it must (a hosted Clax sends a
   signed-out one to `/signin?next=<this /site-signin address>`; the
   sign-in pages, and `/auth/github?next=`, which keeps it through GitHub's

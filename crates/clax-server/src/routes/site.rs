@@ -10,9 +10,9 @@
 //! - `/_clax/blob/<asset ID>`: an asset of this artifact, and no other's.
 //! - `/_clax/healthz`: health, on any well-formed site host, whether or not
 //!   its artifact exists: it says nothing of the artifact.
-//! - `/_clax/session?pass=&state=&next=` (a tab) and `POST /_clax/session`
-//!   (the shell's frame): sets a pass as the site's cookie beside the
-//!   browser's state cookie ([`clax_http::site_access`]);
+//! - `/_clax/session?pass=&state=&next=` (a tab, or the shell's frame):
+//!   sets a pass as the site's cookie beside the browser's state cookie
+//!   ([`clax_http::site_access`]);
 //!   `/_clax/session/start?next=` begins a frame's handshake with a state.
 //! - `/_clax/api/…`: the page runtime's backend, on this artifact alone
 //!   ([`super::site_api`]).
@@ -100,7 +100,7 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
                     .allow_methods(tower_http::cors::Any),
             ),
         )
-        .route("/_clax/session", get(session).post(session_post))
+        .route("/_clax/session", get(session))
         .route("/_clax/session/start", get(session_start))
         .route("/_clax/{*path}", get(crate::shell::static_file))
         .merge(site)
@@ -110,9 +110,13 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
 
 /// `/_clax/session?pass=<pass>&state=<state>&next=<path>`: a tab's pass,
 /// from the public host's `/site-signin`, which the site sent there with
-/// `state`. Sets it as the site cookie only when `state` is the browser's
-/// state cookie (so a pass cannot be planted in another browser), clears
-/// the state, and redirects to `next`, a path on this host
+/// `state`, or a frame's, which the shell sends it to with the state its
+/// handshake page handed over (`/_clax/session/start`). Sets it as the site
+/// cookie only when `state` is the browser's state cookie (so a pass
+/// cannot be planted in another browser), partitioned for a frame
+/// (`Sec-Fetch-Dest: iframe`); a tab's clears the state, a frame's keeps
+/// it, as another tab's frame may be at its handshake with it. Then
+/// redirects to `next`, a path on this host
 /// ([`clax_http::site_access::safe_next`]). Anything else sets nothing and
 /// sends the browser to `/site-signin` for `next`
 /// ([`clax_http::site_access::signin`]).
@@ -138,13 +142,13 @@ async fn session(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    // A frame's sign-in (its pass's re-proof due, rule 11) keeps its
-    // cookie partitioned, as the frame's handshake set it.
     let framed = headers
         .get("sec-fetch-dest")
         .is_some_and(|v| v.as_bytes() == b"iframe");
     h.insert(header::SET_COOKIE, sa::pass_cookie(secure, framed, pass));
-    h.append(header::SET_COOKIE, sa::clear_state_cookie(secure, framed));
+    if !framed {
+        h.append(header::SET_COOKIE, sa::clear_state_cookie(secure, false));
+    }
     Ok(res)
 }
 
@@ -162,60 +166,17 @@ struct SessionQuery {
     next: Option<String>,
 }
 
-/// `POST /_clax/session` `{pass, state}`: the shell's frame posts the pass
-/// the shell handed it (`/_clax/session/start`'s page), which is set as
-/// the site's partitioned cookie only when `state` is the browser's state
-/// cookie: 204; else 403 `state_mismatch`, or 400 `invalid_args` for a
-/// body that is not that JSON. The state stays, as another tab's frame may
-/// be at its handshake with it. The body is read as JSON whatever its
-/// `Content-Type`: an app's content frame relays none
-/// (`clax_embed::core::admit`).
-async fn session_post(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Result<Response, ApiError> {
-    use axum::http::{HeaderValue, StatusCode, header};
-    use clax_http::site_access as sa;
-    let body: PassBody = serde_json::from_slice(&body)
-        .map_err(|_| ApiError::bad_request("invalid_args", "the body is {pass, state}"))?;
-    let secure = sa::secure(&s);
-    if body.pass.is_empty() || !state_matches(&headers, secure, &body.state) {
-        return Err(ApiError::forbidden(
-            "state_mismatch",
-            "a pass is set only beside the state its handshake started with",
-        ));
-    }
-    let mut res = StatusCode::NO_CONTENT.into_response();
-    let h = res.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(
-        header::SET_COOKIE,
-        sa::pass_cookie(secure, true, &body.pass),
-    );
-    Ok(res)
-}
-
-/// `POST /_clax/session`'s body.
-#[derive(serde::Deserialize)]
-struct PassBody {
-    pass: String,
-    state: String,
-}
-
 /// `/_clax/session/start?next=<path>`: the framed handshake's first step.
 /// Sets the browser's state ([`clax_http::site_access::state_for`]) in the
 /// partitioned state cookie and answers a page that
 /// hands the state to the shell framing it (`postMessage` of `{type:
 /// "clax:site-state", state, next}` to the shell's origins alone,
 /// [`clax_http::site_access::shell_origins`]: the public origin, or a local
-/// daemon's loopback names), which gets a ticket and a pass from the
-/// public origin and hands the pass back (`{type: "clax:site-pass",
-/// pass}`, from one of those origins alone); the page posts it to
-/// `/_clax/session` with its state and goes on to `next` once it is set,
-/// and tells the shell (`{type: "clax:site-pass-set", ok}`). The page runs
-/// only its own script (a nonce), reaches only its own site, and only the
-/// shell may frame it.
+/// daemon's loopback names), which gets a pass from the public origin
+/// (`POST /api/artifacts/<id>/pass`) and sends the frame to [`session`]
+/// with it, the state and `next`: a navigation, as the app's content
+/// scheme answers `GET` alone and carries no body. The page runs only its
+/// own script (a nonce) and only the shell may frame it.
 async fn session_start(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -236,11 +197,7 @@ async fn session_start(
     // that is not the parent's is dropped.
     let script = |v: &serde_json::Value| v.to_string().replace('<', "\\u003c");
     let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><script nonce=\"{nonce}\">const S={},M={};\
-addEventListener(\"message\",e=>{{if(e.source!==parent||!S.includes(e.origin)||!e.data||e.data.type!==\"clax:site-pass\"||typeof e.data.pass!==\"string\")return;\
-fetch(\"/_clax/session\",{{method:\"POST\",credentials:\"same-origin\",headers:{{\"content-type\":\"application/json\"}},body:JSON.stringify({{pass:e.data.pass,state:M.state}})}})\
-.then(r=>r.ok,()=>!1).then(ok=>{{parent.postMessage({{type:\"clax:site-pass-set\",ok}},e.origin);if(ok)location.replace(M.next)}})}});\
-for(const o of S)parent.postMessage(M,o);</script>",
+        "<!doctype html><meta charset=\"utf-8\"><script nonce=\"{nonce}\">for(const o of {})parent.postMessage({},o);</script>",
         script(&serde_json::json!(shells)),
         script(&message),
     );
@@ -248,7 +205,7 @@ for(const o of S)parent.postMessage(M,o);</script>",
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Ok(v) = HeaderValue::from_str(&format!(
-        "default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors {}",
+        "default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors {}",
         shells.join(" ")
     )) {
         h.insert(header::CONTENT_SECURITY_POLICY, v);

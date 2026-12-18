@@ -130,9 +130,9 @@ fn content(method: &str, path: &str, id: &str) -> RequestHead {
 /// The handshake the shell runs for a content frame of artifact `id`, as
 /// the web shell does (`web/shell/src/view/artifact-controller.ts`): the
 /// frame loads `/_clax/session/start`, the shell gets a pass
-/// (`POST /api/artifacts/<id>/pass`, as the owner's browser) and hands it
-/// to the frame, which posts it to its own site beside its state; the
-/// core keeps the site's cookies for the frame.
+/// (`POST /api/artifacts/<id>/pass`, as the owner's browser) and sends the
+/// frame to `/_clax/session` with it and the state, which sets it beside
+/// that state; the core keeps the site's cookies for the frame.
 async fn handshake(embed: &Embed, id: &str) {
     let (res, body) = call(
         embed,
@@ -160,15 +160,10 @@ async fn handshake(embed: &Embed, id: &str) {
     .await;
     assert_eq!(status, 200, "{v}");
     let pass = v["pass"].as_str().expect("a pass").to_string();
-    // The frame's post carries no `Content-Type`: a content frame relays none.
-    let body = json!({"pass": pass, "state": state}).to_string();
-    let (res, _) = call(
-        embed,
-        content("POST", "/_clax/session", id),
-        body.as_bytes(),
-    )
-    .await;
-    assert_eq!(res.status, 204, "the pass is set");
+    let path = format!("/_clax/session?pass={pass}&state={state}&next=%2F");
+    let (res, _) = call(embed, content("GET", &path, id), b"").await;
+    assert_eq!(res.status, 302, "the pass is set");
+    assert_eq!(header(&res, "location"), Some("/"));
     // The site's pass is the core's to keep: its cookie reaches no WebView.
     assert_eq!(header(&res, "set-cookie"), None, "{:?}", res.headers);
 }
@@ -369,7 +364,7 @@ async fn a_scheme_request_never_writes_and_a_site_call_reaches_only_its_sites_ap
         ("POST", "/api/artifacts"),
         ("GET", "/"),
         ("GET", "/_clax/api/room"),
-        ("POST", "/_clax/session"),
+        ("POST", "/_clax/session?pass=p&state=s&next=%2F"),
         ("PUT", "/_clax/api/../api/artifacts/x"),
     ] {
         let (status, v) = call_json(&embed, site(m, p, &id), None).await;

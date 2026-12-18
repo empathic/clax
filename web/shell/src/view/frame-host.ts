@@ -84,12 +84,6 @@ export class FrameHost {
     try { el.contentWindow!.location.replace(url); } catch { el.src = url; }
   }
 
-  /** Hands the frame's handshake page the pass for its site (`origin`),
-   * which it sets beside its state and goes on to its page. */
-  pass(pass: string, origin: string): void {
-    this.el?.contentWindow?.postMessage({ type: "clax:site-pass", pass }, origin);
-  }
-
   /** Sends the frame back to the `src` it was last given, in place. */
   again(): void {
     this.go(this.src);

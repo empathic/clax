@@ -741,12 +741,7 @@ pub fn admit(head: &RequestHead) -> Result<(), &'static str> {
         // The shell document and what the core serves it: the web UI's
         // files under `/_clax/`. Content and assets are each site's.
         As::ShellPage => read && ["/a/", "/_clax/"].iter().any(|p| path.starts_with(p)),
-        // Its handshake's one write: the pass the shell handed it, posted
-        // to its own site beside its state (`/_clax/session/start`).
-        As::Content => {
-            (read || (head.method == "POST" && path == SITE_SESSION))
-                && head.host.as_deref().is_some_and(content_host)
-        }
+        As::Content => read && head.host.as_deref().is_some_and(content_host),
         // A content frame's own site API, any method, as the shell relays
         // it; never the room, a socket that holds its connection open.
         As::Site => {
@@ -761,9 +756,6 @@ pub fn admit(head: &RequestHead) -> Result<(), &'static str> {
 
 /// Where a site serves its API, which an `as: site` frame alone reaches.
 const SITE_API: &str = "/_clax/api/";
-
-/// Where a content frame posts its pass (`clax_server::routes::site`).
-const SITE_SESSION: &str = "/_clax/session";
 
 /// A site's room, a WebSocket: no call.
 const SITE_ROOM: &str = "/_clax/api/room";
@@ -1793,11 +1785,6 @@ mod tests {
                 false,
             ),
             ("POST", "/_clax/api/docs/a/b", As::Content, id, false),
-            ("POST", "/_clax/session", As::Content, id, true),
-            ("PUT", "/_clax/session", As::Content, id, false),
-            ("POST", "/_clax/session/start", As::Content, id, false),
-            ("POST", "/_clax/session", As::Content, None, false),
-            ("POST", "/_clax/session", As::Site, id, false),
             ("PUT", "/_clax/api/docs/a/b", As::Site, id, true),
             ("PATCH", "/_clax/api/docs/a/b", As::Site, id, true),
             ("DELETE", "/_clax/api/docs/a/b?lww=true", As::Site, id, true),
