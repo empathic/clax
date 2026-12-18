@@ -58,6 +58,12 @@ run it through the command the plugin's session context gives.
   `scripts/check-crate-layers.py` defines and checks. Test support lives in
   `clax-testkit` and `clax-fake-exe`; no crate turns on another's features
   for tests.
+- Product code changes a clax's access through
+  `clax_http::access_host::change_access`; the store writers
+  `share_artifact_for_test`, `set_general_access_for_test`,
+  `set_site_open_to_world_for_test` and `set_link_access_for_test` skip
+  the access store and are for tests only. `//scripts:access_writers`
+  fails on any other use.
 - No `unsafe`: the workspace lints forbid it (`unsafe_code = "forbid"` in
   `Cargo.toml`).
 - Two exceptions, approved by the owner, each in a crate that denies `unsafe_code` instead of forbidding it: `crates/clax-embed` allows it only in `src/ffi.rs`, on its four exported C functions (`clax_embed_open`, `clax_embed_call`, `clax_embed_subscribe`, `clax_embed_close`) and the one `std::slice::from_raw_parts` each of `clax_embed_open` and `clax_embed_call` makes of its byte arguments; and the Worker's SQLite VFS, `crates/clax-worker/vfs`, allows it only on the one statement in `src/lib.rs` that registers the VFS with SQLite (`rsqlite_vfs::register_vfs`, an `unsafe fn`), under its `SAFETY` comment. `//scripts:no_unsafe` fails on any other `unsafe`, any other `allow(unsafe_code)`, and any other crate that does not take the workspace's lints.

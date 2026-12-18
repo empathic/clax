@@ -364,6 +364,21 @@ sh_test(
     data = [":all"],
 )
 
+# No product code uses the store writers kept for tests, which change a
+# clax's access rows without asking its access store
+# (scripts/check-access-writers.sh); and the check's own test.
+sh_test(
+    name = "access_writers",
+    srcs = ["check-access-writers.sh"],
+    data = RUST_SOURCES + CRATE_MANIFESTS + ["check-access-writers.py"],
+)
+
+sh_test(
+    name = "access_writers_test",
+    srcs = ["test-check-access-writers.sh"],
+    data = [":all"],
+)
+
 # The test scripts' timing rule (scripts/check-test-timing.sh): no sleep
 # standing in for a condition, no clock reading judged, in the scripts
 # this file's sh_tests run (it reads their srcs here) and the other test
