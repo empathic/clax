@@ -1006,3 +1006,102 @@ fn each_caller_is_issued_the_level_its_browser_holds_today() {
     local.import(&import, [7; 32]).unwrap();
     assert_eq!(level(&local, "ses_o", OWNER, owner(false)), Level::Admin);
 }
+
+/// Delivers `to_shell` to `s` and what it answers to `app`, both ways, at
+/// `now`, until neither owes the other anything: the renewal answered on
+/// the way, if any.
+fn talk(
+    s: &ShellAccess,
+    app: &mut clax_core::access::app::AppObject,
+    mut to_shell: Vec<clax_core::access::messages::ToShell>,
+    now: i64,
+) -> Option<clax_core::access::messages::Renewed> {
+    let mut renewed = None;
+    while !to_shell.is_empty() {
+        let mut to_app = Vec::new();
+        for m in to_shell.drain(..) {
+            to_app.extend(s.app_message(&m, now).unwrap());
+        }
+        for m in to_app {
+            let step = app.take::<()>(m, &[], now);
+            to_shell.extend(step.send);
+            renewed = step.renewed.or(renewed);
+        }
+    }
+    renewed
+}
+
+/// The app object (`clax_core::access::app`) and the store, talking in
+/// `clax_core::access::messages`: a fresh app object asks for and keeps
+/// the generation, a change that takes access away and a session's end
+/// reach it and are confirmed, and a pass of an older generation is
+/// renewed through the store.
+#[test]
+fn the_app_object_and_the_store_talk_in_its_messages() {
+    use clax_core::access::app::{AppObject, Authority, Decision, Refusal, Request, StoredFacts};
+    let s = store();
+    let mia = first_pass(&s, "s-mia", MIA, interact());
+    let mut app = AppObject::wake(CLAX, StoredFacts::default(), 42);
+    fn req(pass: &str) -> Request<'_> {
+        Request {
+            pass: Some(pass),
+            needs: Level::View,
+            page_load: false,
+        }
+    }
+
+    // No generation yet: it asks, and keeps the answer.
+    let (d, ask) = app.decide(&req(&mia), NOW);
+    assert!(matches!(d, Decision::Refuse(_)), "{d:?}");
+    assert_eq!(talk(&s, &mut app, ask, NOW), None);
+    let held = app.facts().current.clone().unwrap();
+    assert_eq!(held.generation, generation(&s));
+    assert_eq!(
+        held.shell_key.verifying_key(),
+        s.app_asks(NOW).unwrap().app.key
+    );
+    assert!(matches!(
+        app.decide(&req(&mia), NOW).0,
+        Decision::Serve(Authority::Pass(_))
+    ));
+    assert_eq!(s.owed().unwrap().app, None, "the app object confirmed it");
+
+    // A change that takes access away reaches it and is confirmed.
+    let away = s.unshare(ANN).unwrap();
+    let mut step = Vec::new();
+    for m in away.to_app() {
+        step.extend(app.take::<()>(m, &[], NOW).send);
+    }
+    talk(&s, &mut app, step, NOW);
+    assert_eq!(
+        app.facts().current.as_ref().map(|g| g.generation),
+        Some(generation(&s))
+    );
+    assert_eq!(s.owed().unwrap().app, None);
+
+    // Mia's pass is of the older generation: renewed through the store.
+    let (d, ask) = app.decide(&req(&mia), NOW + 1);
+    assert!(matches!(d, Decision::Wait(_)), "{d:?}");
+    let r = talk(&s, &mut app, ask, NOW + 1).unwrap();
+    assert_eq!(r.pass, mia);
+    let renewed = r.renewed.clone().unwrap();
+    let (d, _) = app.decide_renewed(&r, &req(&mia), NOW + 1);
+    assert!(
+        matches!(&d, Decision::ServeRenewed { pass, .. } if *pass == renewed),
+        "{d:?}"
+    );
+
+    // Her session's end reaches it, is kept and confirmed.
+    let ended = s.session_ended("s-mia", NOW + 2, &ikey()).unwrap();
+    let mut send = Vec::new();
+    for m in ended.to_app() {
+        send.extend(app.take::<()>(m, &[], NOW + 2).send);
+    }
+    talk(&s, &mut app, send, NOW + 2);
+    assert_eq!(app.facts().ended.get("s-mia"), Some(&(NOW + 2)));
+    assert_eq!(s.owed().unwrap().app_ended, vec![]);
+    assert_eq!(
+        app.decide(&req(&renewed), NOW + 2).0,
+        Decision::Refuse(Refusal::NotServed(NotServed::SessionEnded))
+    );
+}

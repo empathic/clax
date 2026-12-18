@@ -59,6 +59,11 @@ const CALL_PATH: &str = "/_internal/clax-shell";
 const ERASE_PATH: &str = "/_internal/clax-shell/erase";
 /// The path at the instance a shell object sends its record to.
 pub const RECORD_PATH: &str = "/_internal/clax-shell/record";
+/// The path at the instance a shell object asks to record a session's
+/// first pass at its clax (rule 6): the body is
+/// `clax_http::access_notices::FirstPass`, the answer
+/// `clax_http::access_notices::WireRecorded`.
+pub const FIRST_PASS_PATH: &str = "/_internal/clax-shell/first-pass";
 /// How long after a change that owes the instance its record the alarm
 /// sends it: long enough for the change's own answer to be written and
 /// confirmed first.
