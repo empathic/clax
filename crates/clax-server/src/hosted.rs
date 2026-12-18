@@ -13,6 +13,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Router};
 use clax_core::CoreError;
 use clax_core::rights::RightType;
+use clax_http::access_host::AccessOp;
 use clax_http::error::ApiError;
 use clax_http::hosted::*;
 use clax_http::state::AppState;
@@ -835,13 +836,26 @@ async fn set_link(
     let id = aid.as_str().to_string();
     let listed = b.listed;
     let gallery = h.public_gallery;
-    let (_, listed) = s
+    // The clax's shell object decides first; the instance's rows follow
+    // its answer (`clax_http::access_host`).
+    let page = aid.clone();
+    let listing = s
         .store_call(move |st| {
-            sharer(st, &who, &aid)?;
-            st.set_general_access(&audit.resolve(st)?, aid.as_str(), access, listed)
+            sharer(st, &who, &page)?;
+            st.general_access_listed(page.as_str(), access, listed)
         })
         .await
         .map_err(forbidden_code)?;
+    let op = AccessOp::General {
+        link: access.map(|a| a.as_str().to_string()),
+        listed: listing,
+    };
+    let page = aid.clone();
+    let (_, listed) = clax_http::access_host::change_access(&s, &aid, op, move |st, replica| {
+        st.set_general_access_answered(&audit.resolve(st)?, page.as_str(), access, listed, replica)
+    })
+    .await
+    .map_err(forbidden_code)?;
     // A link viewer's and a guest's site sessions read while it is shared
     // by link.
     access_changed(&s, &id);
@@ -1110,19 +1124,40 @@ async fn put_share(
         }
     };
     let page = aid.clone();
-    let share = s
+    // The clax's shell object decides first; the instance's rows follow
+    // its answer (`clax_http::access_host`). A login no one signed in with
+    // yet names no one, and is the instance's alone until it does.
+    let (check, subject, at) = (who.clone(), to.clone(), aid.clone());
+    let person = s
         .store_call(move |st| {
-            sharer(st, &who, &aid)?;
-            st.share_artifact(
-                &audit.resolve(st)?,
-                aid.as_str(),
-                &to,
-                access,
-                Some(&who.viewer.public_id),
-            )
+            sharer(st, &check, &at)?;
+            st.share_person(at.as_str(), &subject)
         })
         .await
         .map_err(forbidden_code)?;
+    let target = aid.clone();
+    let by = who.viewer.public_id.clone();
+    let share = match person {
+        Some(person) => {
+            let op = AccessOp::Share {
+                person,
+                access: access.as_str().to_string(),
+            };
+            clax_http::access_host::change_access(&s, &aid, op, move |st, replica| {
+                let ctx = audit.resolve(st)?;
+                st.share_artifact_answered(&ctx, target.as_str(), &to, access, Some(&by), replica)
+            })
+            .await
+        }
+        None => {
+            s.store_call(move |st| {
+                let ctx = audit.resolve(st)?;
+                st.share_artifact_pending(&ctx, target.as_str(), &to, access, Some(&by))
+            })
+            .await
+        }
+    }
+    .map_err(forbidden_code)?;
     // Its shares are what its site reads: a clax's own server takes them
     // again.
     s.events.publish(clax_core::Event::SiteRows {
@@ -1158,13 +1193,34 @@ async fn delete_share(
     let (aid, sid) = crate::routes::artifacts::path(ids)?;
     let aid = clax_http::headers::parse_id(&aid)?;
     let page = aid.as_str().to_string();
-    let share = s
+    // The clax's shell object decides first; the instance's rows follow
+    // its answer (`clax_http::access_host`).
+    let (id, share_id) = (aid.clone(), sid.clone());
+    let held = s
         .store_call(move |st| {
-            sharer(st, &who, &aid)?;
-            st.unshare_artifact(&audit.resolve(st)?, aid.as_str(), &sid)
+            sharer(st, &who, &id)?;
+            st.share_of(id.as_str(), &share_id)
         })
         .await
         .map_err(forbidden_code)?;
+    let id = aid.clone();
+    let share = match held.person.clone() {
+        Some(person) => {
+            let op = AccessOp::Unshare { person };
+            clax_http::access_host::change_access(&s, &aid, op, move |st, replica| {
+                let ctx = audit.resolve(st)?;
+                st.unshare_artifact_answered(&ctx, id.as_str(), &held, replica)
+            })
+            .await
+        }
+        None => {
+            s.store_call(move |st| {
+                st.unshare_artifact_pending(&audit.resolve(st)?, id.as_str(), &sid)
+            })
+            .await
+        }
+    }
+    .map_err(forbidden_code)?;
     access_changed(&s, &page);
     if clax_http::git_remotes::recheck(&s, None).await.is_err() {
         s.git_remotes.recheck_soon();

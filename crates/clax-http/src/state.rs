@@ -339,6 +339,14 @@ pub struct AppState {
     /// [`AppState::assemble`] sets the host's default (each artifact's file
     /// in the home natively), which a host with its own stores replaces.
     pub app_data: Arc<dyn crate::app_data_host::AppDataHost>,
+    /// Where each clax's access record lives ([`crate::access_host`]):
+    /// [`AppState::assemble`] sets the host's default (each clax's file in
+    /// the home natively), which a host with its own stores replaces.
+    pub access: Arc<dyn crate::access_host::AccessHost>,
+    /// Each clax's lock over a change of its access, from the call to its
+    /// shell object to the instance's write of the answer
+    /// ([`crate::access_host::change_access`]).
+    pub access_changes: Arc<clax_core::content::ArtifactLocks>,
     /// Where each artifact's site is served ([`crate::site_host`]):
     /// [`AppState::assemble`] sets [`crate::site_host::LocalSites`] (this
     /// store serves every site), which a host that serves sites from
@@ -518,6 +526,7 @@ impl AppState {
         let grant_auth = Arc::new(crate::grant_auth::GrantAuth::load(&p.store)?);
         let vis_gen = VisGen::install(&p.store);
         let app_data = crate::app_data_host::default_host(&p.store, &p.home);
+        let access = crate::access_host::default_host(&p.store, &p.home, p.hosted.is_some());
         let settings = Arc::new(crate::settings::Settings::at_start(
             &p.home,
             p.hosted.is_some(),
@@ -615,6 +624,8 @@ impl AppState {
             },
             test_daemon: false,
             app_data,
+            access,
+            access_changes: Arc::default(),
             site_host: Arc::new(crate::site_host::LocalSites),
             site_sends: Arc::default(),
             site_keys: None,

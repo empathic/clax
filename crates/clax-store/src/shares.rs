@@ -420,8 +420,8 @@ impl Store {
     /// the share it already has, recording `artifact.update` of its
     /// `share` under `ctx`. `by` is the sharer's public ID. A login a
     /// GitHub account signed in with names that account's person now. The
-    /// clax's shell object is not asked
-    /// ([`Store::share_artifact_answered`] writes its answer).
+    /// shell object is not asked: product code shares through
+    /// [`Store::share_artifact_answered`] and [`Store::share_artifact_pending`].
     ///
     /// # Errors
     /// `NotFound` for no such live artifact; `unknown_person` for a public
@@ -430,7 +430,7 @@ impl Store {
     /// `limit_reached` past
     /// [`MAX_SHARES_PER_ARTIFACT`].
     #[doc(hidden)]
-    pub fn share_artifact(
+    pub fn share_artifact_for_test(
         &self,
         ctx: &AuditCtx,
         aid: &str,
@@ -441,12 +441,12 @@ impl Store {
         self.share_in(ctx, aid, to, access, by, None)
     }
 
-    /// [`Store::share_artifact`] for a share with a person the
+    /// [`Store::share_artifact_for_test`] for a share with a person the
     /// clax's shell object answered `replica` to, taken in the same
     /// transaction ([`Store::answered`]).
     ///
     /// # Errors
-    /// [`Store::share_artifact`]'s.
+    /// [`Store::share_artifact_for_test`]'s.
     pub fn share_artifact_answered(
         &self,
         ctx: &AuditCtx,
@@ -459,13 +459,13 @@ impl Store {
         self.share_in(ctx, aid, to, access, by, replica)
     }
 
-    /// [`Store::share_artifact`] for a login no one signed in with
+    /// [`Store::share_artifact_for_test`] for a login no one signed in with
     /// yet: the instance's alone, as the record holds only shares that name
     /// a person ([`Store::bind_share_answered`] adds it there once someone
     /// signs in with it).
     ///
     /// # Errors
-    /// [`Store::share_artifact`]'s; `invalid_args` for `to` naming
+    /// [`Store::share_artifact_for_test`]'s; `invalid_args` for `to` naming
     /// a person.
     pub fn share_artifact_pending(
         &self,
@@ -591,12 +591,15 @@ impl Store {
     }
 
     /// Removes share `share_id` of artifact `aid`, recording
-    /// `artifact.update` of its `share` under `ctx`; returns it. The clax's
-    /// shell object is not asked ([`Store::unshare_artifact_answered`]
-    /// writes its answer).
+    /// `artifact.update` of its `share` under `ctx`; returns it. The shell
+    /// object is not asked: product code removes a share through
+    /// [`Store::unshare_artifact_answered`] and
+    /// [`Store::unshare_artifact_pending`].
     ///
     /// # Errors
     /// `NotFound` when the artifact holds no such share.
+    #[cfg(test)]
+    #[warn(clippy::disallowed_methods)]
     pub fn unshare_artifact(&self, ctx: &AuditCtx, aid: &str, share_id: &str) -> Result<Share> {
         let share = self.share_of(aid, share_id)?;
         self.unshare_in(ctx, aid, &share, None)
@@ -937,15 +940,15 @@ impl Store {
     /// (`None`: not, which also unlists it), and, when `listed` is given,
     /// whether it is listed in the public gallery (`None` keeps it).
     /// Records `artifact.update` of its `link_access` and `link_listed`
-    /// under `ctx`. Returns the access and listing now held. The clax's
-    /// shell object is not asked ([`Store::set_general_access_answered`]
-    /// writes its answer).
+    /// under `ctx`. Returns the access and listing now held. The shell
+    /// object is not asked: product code sets it through
+    /// [`Store::set_general_access_answered`].
     ///
     /// # Errors
     /// `NotFound` when the artifact does not exist; `invalid_args` for
     /// listing an artifact not shared by link.
     #[doc(hidden)]
-    pub fn set_general_access(
+    pub fn set_general_access_for_test(
         &self,
         ctx: &AuditCtx,
         aid: &str,
@@ -955,12 +958,12 @@ impl Store {
         self.set_general_access_answered(ctx, aid, access, listed, None)
     }
 
-    /// [`Store::set_general_access`], with the record of the
+    /// [`Store::set_general_access_for_test`], with the record of the
     /// clax's shell object answered, taken in the same transaction
     /// ([`Store::answered`]).
     ///
     /// # Errors
-    /// [`Store::set_general_access`]'s.
+    /// [`Store::set_general_access_for_test`]'s.
     pub fn set_general_access_answered(
         &self,
         ctx: &AuditCtx,
@@ -1096,7 +1099,7 @@ mod tests {
         let r = |k, act| may(&st, &sam, k, act, a);
         assert!(!r(RightType::Artifacts, "read"), "nothing before a share");
         let to = ShareTo::Person(sam.clone());
-        st.share_artifact(DAEMON, a, &to, ShareAccess::Viewer, None)
+        st.share_artifact_for_test(DAEMON, a, &to, ShareAccess::Viewer, None)
             .unwrap();
         assert!(r(RightType::Artifacts, "read"));
         assert!(r(RightType::Comments, "read"));
@@ -1105,7 +1108,7 @@ mod tests {
             "a viewer does not comment"
         );
         assert!(!r(RightType::Artifacts, "update"));
-        st.share_artifact(DAEMON, a, &to, ShareAccess::Commenter, None)
+        st.share_artifact_for_test(DAEMON, a, &to, ShareAccess::Commenter, None)
             .unwrap();
         assert!(r(RightType::Comments, "write") && r(RightType::Comments, "reply"));
         assert!(
@@ -1117,7 +1120,7 @@ mod tests {
             "a commenter does not publish"
         );
         assert!(!r(RightType::Db, "write"));
-        st.share_artifact(DAEMON, a, &to, ShareAccess::Editor, None)
+        st.share_artifact_for_test(DAEMON, a, &to, ShareAccess::Editor, None)
             .unwrap();
         assert!(r(RightType::Artifacts, "update"), "an editor publishes");
         assert!(r(RightType::Comments, "resolve"));
@@ -1159,7 +1162,7 @@ mod tests {
         let a = artifact(&st, None);
         let a = a.as_str();
         let s = st
-            .share_artifact(
+            .share_artifact_for_test(
                 DAEMON,
                 a,
                 &ShareTo::GitHub("@Octo-Cat".into()),
@@ -1183,7 +1186,7 @@ mod tests {
         // person again changes the one share.
         let b = artifact(&st, None);
         let b = b.as_str();
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             b,
             &ShareTo::GitHub("octo-cat".into()),
@@ -1191,7 +1194,7 @@ mod tests {
             None,
         )
         .unwrap();
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             b,
             &ShareTo::Person(octo.clone()),
@@ -1220,7 +1223,7 @@ mod tests {
         let a = artifact(&st, None);
         let a = a.as_str();
         let s = st
-            .share_artifact(
+            .share_artifact_for_test(
                 DAEMON,
                 a,
                 &ShareTo::GitHub("ada-gh".into()),
@@ -1236,7 +1239,7 @@ mod tests {
         assert_eq!(shares[0].person.as_deref(), Some(owner.as_str()));
         // A later share by the login names the owner at once, at its access.
         let again = st
-            .share_artifact(
+            .share_artifact_for_test(
                 DAEMON,
                 a,
                 &ShareTo::GitHub("ada-gh".into()),
@@ -1261,7 +1264,7 @@ mod tests {
             .unwrap()
             .who
             .viewer;
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             a,
             &ShareTo::Person(mia.public_id.clone()),
@@ -1269,7 +1272,7 @@ mod tests {
             None,
         )
         .unwrap();
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             a,
             &ShareTo::GitHub("mia".into()),
@@ -1291,7 +1294,8 @@ mod tests {
         let a = artifact(&st, None);
         let a = a.as_str();
         let owner = st.owner().unwrap().unwrap().public_id;
-        let share = |to: ShareTo| st.share_artifact(DAEMON, a, &to, ShareAccess::Viewer, None);
+        let share =
+            |to: ShareTo| st.share_artifact_for_test(DAEMON, a, &to, ShareAccess::Viewer, None);
         assert_eq!(
             share(ShareTo::Person(owner.clone())).unwrap().person,
             Some(owner)
@@ -1309,7 +1313,7 @@ mod tests {
         }
         assert_eq!(github_login(&"x".repeat(39)).unwrap().len(), 39);
         assert_eq!(
-            code_of(st.share_artifact(
+            code_of(st.share_artifact_for_test(
                 DAEMON,
                 "7q3k9mzx2b4t",
                 &ShareTo::Person(sam.clone()),
@@ -1318,7 +1322,7 @@ mod tests {
             )),
             "not_found"
         );
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             a,
             &ShareTo::Person(sam.clone()),
@@ -1358,7 +1362,7 @@ mod tests {
             )
         };
         assert!(!reads());
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             a.as_str(),
             &ShareTo::Person(sam.clone()),
@@ -1379,17 +1383,17 @@ mod tests {
         );
         let (a, b, c) = (a.as_str(), b.as_str(), c.as_str());
         assert_eq!(
-            code_of(st.set_general_access(DAEMON, a, None, Some(true))),
+            code_of(st.set_general_access_for_test(DAEMON, a, None, Some(true))),
             "invalid_args"
         );
         assert_eq!(
-            st.set_general_access(DAEMON, a, Some(LinkAccess::Viewer), Some(true))
+            st.set_general_access_for_test(DAEMON, a, Some(LinkAccess::Viewer), Some(true))
                 .unwrap(),
             (Some(LinkAccess::Viewer), true)
         );
-        st.set_general_access(DAEMON, b, Some(LinkAccess::Commenter), None)
+        st.set_general_access_for_test(DAEMON, b, Some(LinkAccess::Commenter), None)
             .unwrap();
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             c,
             &ShareTo::GitHub("someone".into()),
@@ -1408,21 +1412,22 @@ mod tests {
         assert!(st.link_listed(a).unwrap() && !st.link_listed(b).unwrap());
         // Changing the link's access keeps the listing; stopping unlists.
         assert_eq!(
-            st.set_general_access(DAEMON, a, Some(LinkAccess::Commenter), None)
+            st.set_general_access_for_test(DAEMON, a, Some(LinkAccess::Commenter), None)
                 .unwrap(),
             (Some(LinkAccess::Commenter), true)
         );
-        st.set_general_access(DAEMON, a, None, None).unwrap();
+        st.set_general_access_for_test(DAEMON, a, None, None)
+            .unwrap();
         assert!(ids(&st).is_empty());
-        st.set_general_access(DAEMON, a, Some(LinkAccess::Viewer), None)
+        st.set_general_access_for_test(DAEMON, a, Some(LinkAccess::Viewer), None)
             .unwrap();
         assert!(ids(&st).is_empty(), "sharing by link again does not relist");
         // Stopping through the older link setter unlists too.
-        st.set_general_access(DAEMON, b, Some(LinkAccess::Viewer), Some(true))
+        st.set_general_access_for_test(DAEMON, b, Some(LinkAccess::Viewer), Some(true))
             .unwrap();
-        st.set_link_access(DAEMON, b, None).unwrap();
+        st.set_link_access_for_test(DAEMON, b, None).unwrap();
         assert!(!st.link_listed(b).unwrap());
-        st.set_link_access(DAEMON, b, Some(LinkAccess::Viewer))
+        st.set_link_access_for_test(DAEMON, b, Some(LinkAccess::Viewer))
             .unwrap();
         assert!(
             ids(&st).is_empty(),

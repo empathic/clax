@@ -237,6 +237,9 @@ pub async fn callback(
         }
         Err(e) => return e.into_response(),
     };
+    // The shares the login waited on, of claxen whose record moved, are
+    // added at their shell objects and bound.
+    clax_http::access_host::bind_shares(&s, 64).await;
     if !ended.is_empty() {
         // The session it replaced ended, and its site sessions with it.
         crate::hosted::access_changed_of(&s, ended);

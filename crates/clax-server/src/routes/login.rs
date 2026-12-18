@@ -366,6 +366,11 @@ pub async fn redeem(
     // Exactly one viewer cookie: with several, another page planted one
     // and none can be trusted to be this browser's.
     if let [cookie] = clax_http::viewer::read_all(&headers).as_slice() {
+        // The shares it moves of claxen whose record moved, at their shell
+        // objects first.
+        if let Err(e) = clax_http::access_host::fold_shares(&s, cookie).await {
+            return ApiError::from(e).into_response();
+        }
         let cookie = cookie.clone();
         let claimed = match s
             .store_call(move |st| st.claim_for_owner(Via::Shell, &cookie))
