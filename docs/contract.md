@@ -12583,7 +12583,13 @@ was made; and a run's end, sent until it is acknowledged.
   `/_clax/session?code=<code>&state=<state>&next=<path>`, which redeems
   the code once and sets the cookie partitioned beside that state and
   goes on to `<path>`; a code spent, past its minute, made for another
-  state or unknown sets nothing. `/site-signin` (400
+  state or unknown sets nothing. While the page stays, the shell makes the
+  frame's pass again every 50 minutes, and once when the frame reports it
+  lost its cookie after it had one: a hidden frame of the same site runs
+  the same handshake (`/_clax/session/start?next=/_clax/healthz`, a code,
+  `/_clax/session?code=`), whose cookie lands in the frame's partitioned
+  jar, so the page's next request and its room socket's next connection
+  carry a pass proved within the hour, and the page is left alone. `/site-signin` (400
   without a state) signs the browser in when it must (a hosted Clax sends a
   signed-out one to `/signin?next=<this /site-signin address>`; the
   sign-in pages, and `/auth/github?next=`, which keeps it through GitHub's

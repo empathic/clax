@@ -1558,13 +1558,61 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       fromFrame(win, { ...STATE, state: "s2" });
       await vi.waitFor(() => expect(went.at(-1)).toBe(CODE.replace("state=s1", "state=s2")));
       hello(win);
-      // Its session ended later: a fresh start, not the tab.
+      // Its session ended later: its pass is made again in the background
+      // first, then a fresh start, not the tab.
       fromFrame(win, { type: "clax:no-cookie" });
-      expect(asks()).toBe(2);
+      const hidden = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>("iframe.site-refresh")!);
+      fromFrame(hidden.contentWindow!, { ...STATE, state: "s3" });
+      await vi.waitFor(() => expect(hidden.src).toContain("/_clax/session?code=c1&state=s3"));
+      hidden.dispatchEvent(new Event("load"));
+      await vi.waitFor(() => expect(asks()).toBe(2));
       fromFrame(win, { type: "clax:storage-access", granted: false });
       expect(went.at(-1)).toBe(START);
       expect(ctl.state.get().openInTab).toBeNull();
       ctl.dispose();
+    });
+
+    it("makes the page's pass again in a hidden frame every 50 minutes, leaving the page alone", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { ctl, frame } = await started();
+        const calls = codes(sent);
+        const went = await goes();
+        const win = frame.contentWindow!;
+        win.postMessage = (() => {}) as Window["postMessage"];
+        fromFrame(win, STATE);
+        await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+        hello(win);
+        const { REFRESH_MS } = await import("./site-refresh");
+        const hiddenFrames = () => [...document.querySelectorAll<HTMLIFrameElement>("iframe.site-refresh")];
+        await vi.advanceTimersByTimeAsync(REFRESH_MS - 1000);
+        expect(hiddenFrames()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1000);
+        const [hidden] = hiddenFrames();
+        expect(hidden.hidden).toBe(true);
+        expect(hidden.src).toBe(`${SITE}/_clax/session/start?next=%2F_clax%2Fhealthz`);
+        // Its site's state, not the page's: the content frame stays put.
+        fromFrame(hidden.contentWindow!, { ...STATE, state: "s9", next: "/_clax/healthz" });
+        await vi.waitFor(() => expect(calls).toHaveLength(2));
+        expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ state: "s9" });
+        await vi.waitFor(() => expect(hidden.src).toBe(`${SITE}/_clax/session?code=c1&state=s9&next=%2F_clax%2Fhealthz`));
+        expect(hidden.src).not.toMatch(/pass/);
+        hidden.dispatchEvent(new Event("load"));
+        expect(hiddenFrames()).toHaveLength(0);
+        expect(went).toEqual([CODE]);
+        expect(frame.isConnected).toBe(true);
+        // And again 50 minutes later; a handshake that never lands is given up.
+        await vi.advanceTimersByTimeAsync(REFRESH_MS);
+        expect(hiddenFrames()).toHaveLength(1);
+        const { REFRESH_GIVE_UP_MS } = await import("./site-refresh");
+        await vi.advanceTimersByTimeAsync(REFRESH_GIVE_UP_MS);
+        expect(hiddenFrames()).toHaveLength(0);
+        ctl.dispose();
+        await vi.advanceTimersByTimeAsync(REFRESH_MS * 2);
+        expect(hiddenFrames()).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("is done once the page greets before its load", async () => {

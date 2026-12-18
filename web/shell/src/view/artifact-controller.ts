@@ -47,6 +47,7 @@ import type { AgentView, Working } from "./working-model";
 import type { DraftChanged, DraftView } from "./draft-model";
 import type { Drafts } from "./drafts";
 import { decideInbox, decided as known, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
+import { SiteRefresh } from "./site-refresh";
 
 /** `file` is the page the frame opens on, from the shell URL (`index.html` when it names none). */
 /** How long a reopen asked of an unnamed viewer waits for its name. */
@@ -437,8 +438,14 @@ export class ArtifactController {
    * one, or the bridge on a 401 `whoami`): the shell asks that document for
    * storage access (`storage`, until it answers), then starts the
    * handshake once more; a second report offers the page in a tab. `page`
-   * is false for a draft, which never greets. */
-  private hs: { el: HTMLIFrameElement; phase: "start" | "asking" | "code" | "done"; tries: number; page: boolean; storage?: boolean } | null = null;
+   * is false for a draft, which never greets. `refreshed`: a report after
+   * the page greeted had its pass made again in the background first
+   * (`refresh`), once per greeting. */
+  private hs: { el: HTMLIFrameElement; phase: "start" | "asking" | "code" | "done"; tries: number; page: boolean; storage?: boolean; refreshed?: boolean } | null = null;
+  /** The content frame's pass made again in the background every
+   * `REFRESH_MS` from the page's greeting, so it never needs its holder
+   * proved again while the page stays (`site-refresh.ts`). */
+  private refresh: SiteRefresh | null = null;
 
   /** `init.boot`: the daemon's first-load data for this artifact, read in
    * place of the first requests (the artifact, its threads, the viewer). */
@@ -895,6 +902,16 @@ export class ArtifactController {
     if (!hs || hs.el !== this.frame?.el || hs.storage) return;
     if (hs.phase !== "code" && hs.phase !== "done") return;
     hs.storage = true;
+    // The page had its pass: it is made again in the background first,
+    // once per greeting, then the report goes on as any other.
+    if (hs.phase === "done" && hs.page && this.refresh && !hs.refreshed) {
+      hs.refreshed = true;
+      void this.refresh.now().finally(() => {
+        if (this.disposed || this.hs !== hs || hs.el !== this.frame?.el) return;
+        this.send({ type: "clax:storage-access" });
+      });
+      return;
+    }
     this.send({ type: "clax:storage-access" });
   }
 
@@ -914,6 +931,8 @@ export class ArtifactController {
   /** The frame's handshake did not land: the stage offers the page in a tab. */
   private offerInTab(): void {
     this.hs = null;
+    this.refresh?.stop();
+    this.refresh = null;
     this.set({ openInTab: this.rawHref() });
     this.frame?.remove();
   }
@@ -1204,6 +1223,8 @@ export class ArtifactController {
     this.pickWait?.();
     this.pickWait = null;
     this.live = false;
+    this.refresh?.stop();
+    this.refresh = null;
     this.life.dispose();
     this.cancelFlush();
     this.stopSpectating();
@@ -1433,7 +1454,16 @@ export class ArtifactController {
         this.gate.hello(this.s.showDraft === null && helloMatches(m, this.id, this.shown()) && this.holds(greeted));
         // The handshake landed: a later report without its cookie starts
         // its tries over.
-        if (this.hs?.phase === "code") { this.hs.phase = "done"; this.hs.tries = 0; if (this.hs.el === this.frame?.el) this.frame.reveal(); }
+        if (this.hs?.phase === "code") {
+          this.hs.phase = "done";
+          this.hs.tries = 0;
+          this.hs.refreshed = false;
+          if (this.hs.el === this.frame?.el) this.frame.reveal();
+          if (this.hs.page && this.s.origin) {
+            this.refresh ??= new SiteRefresh({ origin: this.s.origin, codeFor: state => this.codeFor(state) });
+            this.refresh.start();
+          }
+        }
         this.pendingPick = null;
         this.failedParts.clear();
         // Another document's reports go with it; the same document greeting
