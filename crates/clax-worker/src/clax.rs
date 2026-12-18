@@ -91,6 +91,16 @@
 //!   site session. A first copy, or one whose keys differ from those the
 //!   server was built with, builds the server again over the same
 //!   database.
+//! - `POST /_internal/clax/access`: the body is `{artifact, messages}`,
+//!   the messages of the clax's shell object
+//!   (`clax_core::access::messages::ToApp`, as JSON, from
+//!   `crate::shell::WorkerApps`), which the object's app object takes
+//!   (`clax_core::access::app::AppObject`), its facts kept in its storage
+//!   ([`ACCESS_FACTS_KEY`]) before it answers its own messages (200, a
+//!   `ToShell` list). It calls nothing first, and needs no copy: the
+//!   facts are the object's own, and its erase erases them, so the app
+//!   object asks for the generation again (rule 3). 409 when the object
+//!   holds a copy of another artifact.
 //! - `POST /_internal/clax/erase`: deletes everything the object keeps
 //!   (`deleteAll`), for an artifact that was deleted, but that it was
 //!   erased, so it stays erased after an eviction. From then on it answers
@@ -189,6 +199,17 @@ pub const CLAX_INTERNAL: &str = "clax.internal";
 const COPY_PATH: &str = "/_internal/clax/copy";
 /// The path of an erase.
 const ERASE_PATH: &str = "/_internal/clax/erase";
+/// The path of the shell object's messages to the app object.
+pub(crate) const ACCESS_PATH: &str = "/_internal/clax/access";
+/// A shell object's messages to its app object (see the module docs).
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct AccessCall {
+    pub(crate) artifact: String,
+    pub(crate) messages: Vec<clax_core::access::messages::ToApp>,
+}
+/// The object's storage key of its app object's facts
+/// (`clax_core::access::app::StoredFacts`, as JSON).
+pub(crate) const ACCESS_FACTS_KEY: &str = "access_facts";
 /// The object's storage key of the keys the instance's site visitors are
 /// known by (`clax_http::site_access::VisitorKeys`, as JSON).
 pub(crate) const VISITOR_KEYS_KEY: &str = "visitor_keys";
@@ -458,6 +479,13 @@ impl Host {
                     self.take_copy(copy).await
                 }
                 ERASE_PATH => self.erase().await,
+                ACCESS_PATH => {
+                    let call: AccessCall = match req.json().await {
+                        Ok(m) => m,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    self.take_access(call)
+                }
                 _ => Response::error("Not found", 404),
             };
         }
@@ -892,8 +920,37 @@ impl Host {
     /// Deletes everything the object keeps but that it was erased
     /// ([`ERASED_KEY`]), so it stays erased after an eviction: from then on
     /// it answers internal calls as [`erased_status`] says.
+    /// The app object takes the shell object's `msgs` (see the module
+    /// docs), its facts kept before it answers what it says back.
+    fn take_access(&self, call: AccessCall) -> Result<Response> {
+        use clax_core::access::app::{AppObject, StoredFacts};
+        let held = self.artifact.borrow().clone();
+        if held.is_some_and(|a| a != call.artifact) {
+            return Response::error("another artifact's", 409);
+        }
+        let mut slot = self.app.borrow_mut();
+        let obj = match slot.as_mut() {
+            Some(o) => o,
+            None => {
+                let facts: StoredFacts = crate::instance::kv_peek(&self.state, ACCESS_FACTS_KEY)?
+                    .and_then(|j| serde_json::from_str(&j).ok())
+                    .unwrap_or_default();
+                let nonce = clax_http::app_access::nonce();
+                slot.insert(AppObject::wake(call.artifact.clone(), facts, nonce))
+            }
+        };
+        let now = (worker::Date::now().as_millis() / 1000) as i64;
+        let step = clax_http::app_access::take_all::<()>(obj, call.messages, &[], now);
+        if !step.writes.is_empty() {
+            let json = serde_json::to_string(obj.facts()).map_err(|e| e.to_string())?;
+            crate::instance::kv_put(&self.state, ACCESS_FACTS_KEY, &json)?;
+        }
+        Response::from_json(&step.send)
+    }
+
     async fn erase(&self) -> Result<Response> {
         self.erased.set(true);
+        self.app.borrow_mut().take();
         // The server and its connection go before the storage does.
         let _ = self.inner.replace(Err("erased".into()));
         self.state.storage().delete_all().await?;
