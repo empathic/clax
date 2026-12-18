@@ -1624,6 +1624,8 @@ async fn an_admin_changes_only_the_bot_and_questions_settings() {
         "bot.api_key_env",
         "bot.base_url",
         "bot.price_catalog_url",
+        "bot.payments.provider",
+        "bot.payments.amount_minor",
         "sample.api_key_env",
         "sample.provider",
         "serve.port",
@@ -1656,6 +1658,7 @@ async fn an_admin_changes_only_the_bot_and_questions_settings() {
     assert_eq!(field("bot.api_key_env")["editable"], false);
     assert_eq!(field("bot.base_url")["editable"], false);
     assert_eq!(field("bot.price_catalog_url")["editable"], false);
+    assert_eq!(field("bot.payments.provider")["editable"], false);
     assert_eq!(field("serve.port")["editable"], false);
     assert_eq!(field("bot.max_steps")["editable"], true);
     // The rest of [bot], and [questions], an admin may change.
