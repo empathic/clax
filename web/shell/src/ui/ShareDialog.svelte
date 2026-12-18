@@ -28,12 +28,12 @@
   import { inertOutside, trapTab } from "./modal";
   import ContentSecurityPolicySetting from "./ContentSecurityPolicySetting.svelte";
   import {
-    ACCESS_LABEL, ACCESSES, COMMENTS_LABEL, COMMENTS_NOTE, GENERAL_LABEL, GENERAL_NOTE, GENERALS, LINK_ACCESSES, SITE_NOTE,
+    ACCESS_LABEL, ACCESSES, COMMENTS_LABEL, COMMENTS_NOTE, EXTERNAL_INFO_LABEL, EXTERNAL_INFO_NOTE, GENERAL_LABEL, GENERAL_NOTE, GENERALS, LINK_ACCESSES, SITE_NOTE,
     linkRequest, shareDetail, shareName, subject, suggest,
   } from "./share-model";
 
   type Open = Extract<api.Sharing, { can_share: true }>;
-  let { id, title, initial, onClose, onComments }: { id: string; title: string; initial: Open; onClose(): void; onComments?(on: boolean): void } = $props();
+  let { id, title, initial, onClose, onComments, onExternalInfo }: { id: string; title: string; initial: Open; onClose(): void; onComments?(on: boolean): void; onExternalInfo?(on: boolean): void } = $props();
   const back = document.activeElement as HTMLElement | null;
   // svelte-ignore state_referenced_locally
   let data = $state<Open>(initial);
@@ -95,6 +95,15 @@
     // The switch shows what the daemon holds, whether or not the change took.
     box.checked = data.comments;
   }
+  async function toggleExternalInfo(box: HTMLInputElement) {
+    const on = box.checked;
+    await act(async () => {
+      const held = await api.setExternalInfo(id, on);
+      data = { ...data, external_info: held };
+      onExternalInfo?.(held);
+    });
+    box.checked = !!data.external_info;
+  }
   const remove = (s: api.Share) => act(() => api.unshare(id, s.id));
   /** Sets general access from a change of `sel`; a change refused (or one while another is in flight) puts `sel` back to `held()`, the access the dialog last loaded. */
   async function setGeneral(sel: HTMLSelectElement, g: api.GeneralAccess, a: api.LinkAccess, held: () => string) {
@@ -137,6 +146,10 @@
     <div class="comments-sw">
       <label class="sw"><input type="checkbox" role="switch" aria-describedby="share-comments-note" checked={data.comments} disabled={busy} onchange={e => { void toggleComments(e.currentTarget); }} /><span class="track" aria-hidden="true"></span><span class="lbl">{COMMENTS_LABEL}</span></label>
       <p class="meta" id="share-comments-note" data-testid="comments-note">{data.comments ? COMMENTS_NOTE.on : COMMENTS_NOTE.off}</p>
+      {#if data.external_info !== undefined}
+        <label class="sw ext-sw"><input type="checkbox" role="switch" aria-describedby="share-external-note" checked={data.external_info} disabled={busy} onchange={e => { void toggleExternalInfo(e.currentTarget); }} /><span class="track" aria-hidden="true"></span><span class="lbl">{EXTERNAL_INFO_LABEL}</span></label>
+        <p class="meta" id="share-external-note" data-testid="external-info-note">{data.external_info ? EXTERNAL_INFO_NOTE.on : EXTERNAL_INFO_NOTE.off}</p>
+      {/if}
     </div>
 
     <form class="add" onsubmit={add} aria-label="Add people">
@@ -232,6 +245,7 @@
   .who-l { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
   .comments-sw { margin: 0 0 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
   .comments-sw .meta { margin-top: 4px; padding-left: 44px; }
+  .ext-sw { margin-top: 12px; }
   .sw { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; font-size: 14px; position: relative; }
   .sw input { position: absolute; opacity: 0; width: 34px; height: 20px; margin: 0; cursor: pointer; }
   .sw .track { flex: none; width: 34px; height: 20px; border-radius: 999px; background: var(--border-strong); position: relative; transition: background-color var(--t); }

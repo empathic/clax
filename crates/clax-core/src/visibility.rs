@@ -343,10 +343,13 @@ pub mod placeholder {
     }
 
     /// A comment: `body` null and `withheld: true`; its ID, author name
-    /// and person, and time stay.
+    /// and person, and time stay. Any turn metadata is stripped.
     pub fn comment(comment: &mut Value) {
         comment["body"] = Value::Null;
         comment["withheld"] = json!(true);
+        if let Some(o) = comment.as_object_mut() {
+            o.remove("turn");
+        }
     }
 
     /// A thread's anchor: `quote`, `prefix`, `suffix` and `selector` null
@@ -399,11 +402,15 @@ pub mod placeholder {
     }
 
     /// A thread's `resolved_by`: null, with the name a view derives from it
-    /// (`resolved_by_name`, where it has one).
+    /// (`resolved_by_name`, where it has one), and any `resolved_turn`
+    /// metadata stripped.
     pub fn resolved_by(thread: &mut Value) {
         thread["resolved_by"] = Value::Null;
         if let Some(v) = thread.get_mut("resolved_by_name") {
             *v = Value::Null;
+        }
+        if let Some(o) = thread.as_object_mut() {
+            o.remove("resolved_turn");
         }
     }
 

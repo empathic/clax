@@ -1,7 +1,7 @@
 {
   "bridgeBaseline": 32861,
   "gallery": 53782,
-  "artifact": 80331,
+  "artifact": 80372,
   "host": 9088,
   "questions": 18862,
   "bridge": 10176,
@@ -15,7 +15,7 @@
   "extOverlay": 32768,
   "extWorker": 26000,
   "extComposer": 28901,
-  "extPanel": 66837,
+  "extPanel": 67154,
   "people": 1048576,
   "queues": 29151,
   "partLive": 4616,

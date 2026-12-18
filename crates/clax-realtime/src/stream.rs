@@ -751,6 +751,9 @@ fn thread_delta(thread: &Value) -> Value {
             "last_comment".into(),
             list.last().cloned().unwrap_or(Value::Null),
         );
+        // Always include `resolved_turn` (null when absent) so incremental
+        // client merges overwrite stale resolution metadata on reopen.
+        m.entry("resolved_turn").or_insert(Value::Null);
     }
     t
 }
@@ -885,9 +888,9 @@ fn routes_loud(ev: &Event) -> Vec<(Chan, Gate)> {
         Event::People { .. } => vec![(Chan::People, Gate::Any)],
         // The owner's alone: the owner's inbox topic.
         Event::Confirmation { .. } => vec![(Chan::Inbox(String::new()), Gate::Any)],
-        // The switch, and what of the declaration is in force, are shown
+        // The switches, and what of the declaration is in force, are shown
         // to everyone who may open the artifact.
-        Event::Comments { .. } | Event::Permissions { .. } => {
+        Event::Comments { .. } | Event::ExternalInfo { .. } | Event::Permissions { .. } => {
             vec![(Chan::Artifact(a), Gate::Any)]
         }
         Event::Job { .. } | Event::JobsOwner { .. } => vec![(Chan::Jobs, Gate::Any)],

@@ -210,6 +210,7 @@ need!(
 );
 need!(ThreadsList, Comments, "read", Filtered, DEFAULT_LIMIT);
 need!(ThreadGet, Comments, "read", Filtered, DEFAULT_LIMIT);
+need!(ThreadToolpath, Comments, "read", Filtered, DEFAULT_LIMIT);
 need!(ThreadClip, Comments, "read", Filtered, DEFAULT_LIMIT);
 need!(
     ThreadsCreate,
@@ -382,6 +383,11 @@ pub const ROUTES: &[(&str, &str, NeedInfo)] = &[
         "DELETE",
         "/api/artifacts/{aid}/threads/{tid}",
         ThreadDelete::INFO,
+    ),
+    (
+        "GET",
+        "/api/artifacts/{aid}/threads/{tid}/toolpath",
+        ThreadToolpath::INFO,
     ),
     (
         "GET",
@@ -645,6 +651,7 @@ pub const ROUTE_NEEDS: &[RouteNeed] = &[
     route_need!("threads::list", ThreadsList),
     route_need!("threads::create", ThreadsCreate),
     route_need!("threads::get", ThreadGet),
+    route_need!("toolpath::thread_snippet", ThreadToolpath),
     route_need!("threads::delete", ThreadDelete),
     route_need!("threads::clip", ThreadClip),
     route_need!("threads::comment", ThreadComment),
@@ -718,6 +725,7 @@ pub const FILTERED_LIVE: &[&str] = &[
     "ThreadsAll",
     "ThreadsList",
     "ThreadGet",
+    "ThreadToolpath",
     "ThreadClip",
     "ThreadsCreate",
     "ThreadComment",

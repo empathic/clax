@@ -28,6 +28,9 @@ use std::sync::{Arc, Mutex};
 /// Header carrying the agent side's git context (base64url JSON, §9).
 pub const GIT_HEADER: &str = "x-clax-git";
 
+/// Header carrying sanitized turn metadata (base64url JSON, GitHub issue #8).
+pub const TURN_HEADER: &str = "x-clax-turn";
+
 /// Header carrying the identity of the tool call a request is made under
 /// (base64url JSON, §6.7).
 pub const CALL_HEADER: &str = "x-clax-call";
@@ -97,6 +100,43 @@ pub fn channel(id: &Identity, named: Option<Via>, agent_session: bool) -> Via {
         _ if agent => Via::Cli,
         _ => Via::Lan,
     }
+}
+
+/// Resolves sanitized [`TurnMeta`](clax_core::turn_meta::TurnMeta) for an
+/// agent request using three strictly ordered sources:
+///
+/// 1. `audit.git` (validated `x-clax-git`), mapped through
+///    [`TurnMeta::from_git_context`](clax_core::turn_meta::TurnMeta::from_git_context).
+/// 2. `x-clax-turn` header (base64url JSON, `<= 1024` bytes), decoded and
+///    sanitized via [`decode_turn_header`](clax_core::turn_meta::decode_turn_header).
+/// 3. On a local daemon only (`!is_hosted`), bounded `.git` metadata read from
+///    the session's `cwd` via [`read_git_meta`](clax_core::turn_meta::read_git_meta).
+///
+/// Browser channels (`!who.agent_headers_count()`) always yield `None`.
+pub fn turn_meta_from_request(
+    who: &Identity,
+    headers: &HeaderMap,
+    audit: &AuditCtx,
+    session_cwd: Option<&str>,
+    is_hosted: bool,
+) -> Option<clax_core::turn_meta::TurnMeta> {
+    if !who.agent_headers_count() {
+        return None;
+    }
+    if let Some(git) = audit.git.context()
+        && let Some(meta) = clax_core::turn_meta::TurnMeta::from_git_context(git)
+    {
+        return Some(meta);
+    }
+    if let Some(raw) = header(headers, TURN_HEADER)
+        && let Some(meta) = clax_core::turn_meta::decode_turn_header(raw)
+    {
+        return Some(meta);
+    }
+    if !is_hosted && let Some(cwd) = session_cwd.filter(|c| !c.is_empty()) {
+        return clax_core::turn_meta::read_git_meta(std::path::Path::new(cwd));
+    }
+    None
 }
 
 /// The git half of the context: the decoded `x-clax-git` of a verified
