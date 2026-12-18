@@ -751,9 +751,10 @@ mod tests {
                 session: s.into(),
                 learned_at: 1_000,
             });
-            sites
+            let step = sites
                 .with(&aid, |o, now| take_all::<()>(o, vec![ended], &[], now))
                 .unwrap();
+            assert_eq!(step.writes.len(), 1, "one session ended, kept");
         }
         let kept = store.kept.lock().unwrap();
         assert_eq!(kept.len(), 2);
