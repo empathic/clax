@@ -54,7 +54,7 @@ fn session(s: &SignedIn) -> String {
 fn moved(st: &Store) -> ArtifactId {
     let aid = artifact(st, None);
     st.access_moving(&aid).unwrap();
-    st.access_moved(&aid).unwrap();
+    st.access_moved(&aid, 0).unwrap();
     aid
 }
 
