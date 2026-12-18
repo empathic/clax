@@ -619,7 +619,7 @@ pub async fn create(
     if space_id.is_some()
         && let Some(aid_str) = artifact["id"].as_str()
     {
-        crate::hosted::access_changed(&s, Some(aid_str));
+        crate::hosted::access_changed(&s, aid_str);
     }
     if let Some(id) = artifact["id"]
         .as_str()
