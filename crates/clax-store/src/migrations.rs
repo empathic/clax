@@ -6342,7 +6342,10 @@ mod tests {
             super::BOT_SESSIONS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 38].contains("ADD COLUMN agent_person"));
-        assert_eq!(super::GRANT_RAISES_MIGRATION, super::COMMENT_AGENT_PERSON_MIGRATION + 1);
+        assert_eq!(
+            super::GRANT_RAISES_MIGRATION,
+            super::COMMENT_AGENT_PERSON_MIGRATION + 1
+        );
         assert!(MIGRATIONS[first + 39].contains("CREATE TABLE grant_elevations ("));
         assert_eq!(MIGRATIONS.len() as u32, super::GRANT_RAISES_MIGRATION);
     }
