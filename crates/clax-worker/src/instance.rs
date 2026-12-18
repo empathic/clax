@@ -465,6 +465,9 @@ pub(crate) struct Host {
     /// In the artifact role, what is to be sent to the instance and is not
     /// yet (`crate::clax`), read from its storage at its first use.
     pub(crate) outbox: clax_http::clax_link::Outbox,
+    /// In the artifact role, its app object (`crate::clax`), woken from its
+    /// storage at its first use.
+    pub(crate) app: RefCell<Option<clax_core::access::app::AppObject>>,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -2506,6 +2509,7 @@ impl Host {
             sync_complete: Cell::new(false),
             absent: RefCell::new(None),
             outbox: clax_http::clax_link::Outbox::default(),
+            app: RefCell::new(None),
         }
     }
 

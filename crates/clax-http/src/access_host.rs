@@ -41,21 +41,26 @@
 //! # The app object
 //!
 //! What a store owes its app object (a generation, the sessions that
-//! ended) goes through [`deliver_to_app`], the one seam to it. The app
-//! object's side does not exist yet: the seam delivers to nothing and
-//! confirms nothing, so a change that takes access away is answered as
-//! kept and not confirmed by the site (rule 4), and nothing is sent to the
-//! app object again until it exists.
+//! ended) is delivered by the host after the operation, through the
+//! deployment's [`AppLink`] (`crate::app_access`): in process on a local
+//! daemon, to the clax's artifact object on the Worker. A change that
+//! takes access away is answered once the app object kept the new
+//! generation, or as kept and not confirmed by the site (rule 4,
+//! [`AccessReply::unconfirmed`]); what is not confirmed stays owed and is
+//! delivered again ([`AccessOp::Owed`]). An app object's own asks come as
+//! [`AccessOp::App`], answered in the reply ([`AccessReply::to_app`]).
 
+use crate::app_access::{AppLink, Now, settle};
 use crate::error::ApiError;
 use crate::state::AppState;
 use clax_core::access::VerifyingKey;
+use clax_core::access::messages::{ToApp, ToShell};
 use clax_core::content::ArtifactLocks;
 use clax_core::{ArtifactId, CoreError, Result};
 use clax_store::Store;
 use clax_store::hosted::LinkAccess;
 use clax_store::shares::ShareAccess;
-use clax_store::shell_access::{Import, Record, Replica, Sends, ShellAccess};
+use clax_store::shell_access::{Import, Record, Replica, ShellAccess};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -250,6 +255,9 @@ pub enum AccessOp {
         at: i64,
         instance_key: String,
     },
+    /// What the clax's app object says to its shell object: answered in
+    /// [`AccessReply::to_app`], never by a call back.
+    App { messages: Vec<ToShell> },
 }
 
 /// What an operation answers.
@@ -267,26 +275,37 @@ pub struct AccessReply {
     /// this generation; it is sent again until it does.
     #[serde(default)]
     pub unconfirmed: Option<u64>,
+    /// The shell object's answers to [`AccessOp::App`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_app: Vec<ToApp>,
 }
 
-/// The seam to a clax's app object: delivers `sends`' generation and ended
-/// sessions to the app object of the store they came from, and answers
-/// what it confirmed taking. The app object does not exist yet, so this
-/// delivers to nothing and confirms nothing (see the module docs).
-pub fn deliver_to_app(_sends: &Sends) -> Option<AppTook> {
-    None
+/// An operation run on a store, before what it owes its app object is
+/// delivered ([`deliver`]).
+pub struct Applied {
+    pub reply: AccessReply,
+    /// The clax whose app object is owed `app`.
+    pub clax: String,
+    /// What the store owes its app object.
+    pub app: Vec<ToApp>,
+    /// Rule 4: the generation the change that took access away waits for.
+    pub confirm: Option<u64>,
 }
 
-/// What an app object confirmed taking: the generation it keeps and the
-/// ended sessions it took.
-pub struct AppTook {
-    pub generation: Option<u64>,
-    pub ended: Vec<String>,
+impl Applied {
+    fn reply(reply: AccessReply) -> Applied {
+        Applied {
+            reply,
+            clax: String::new(),
+            app: Vec::new(),
+            confirm: None,
+        }
+    }
 }
 
-/// Runs `op` on `shell`, a clax's store; `seed` makes the signing seed an
-/// import needs. What the change owes its app object goes
-/// to [`deliver_to_app`]; what it owes the instance is the reply's.
+/// Runs `op` on `shell`, a clax's store, at `now`; `seed` makes the signing
+/// seed an import needs. What it owes the instance is the reply's; what it
+/// owes its app object is [`Applied::app`], for [`deliver`].
 ///
 /// # Errors
 /// The store's; `NotFound` before the import.
@@ -294,7 +313,8 @@ pub fn apply(
     shell: &ShellAccess,
     op: AccessOp,
     seed: impl FnOnce() -> [u8; 32],
-) -> Result<AccessReply> {
+    now: i64,
+) -> Result<Applied> {
     let sends = match op {
         AccessOp::Import { import } => {
             let imported = shell.import(&Import::try_from(&import)?, seed())?;
@@ -303,21 +323,27 @@ pub fn apply(
                 true => Some(WireReplica::from(&shell.replica()?)),
                 false => None,
             };
-            return Ok(AccessReply {
+            return Ok(Applied::reply(AccessReply {
                 imported,
                 replica,
                 ..AccessReply::default()
-            });
+            }));
         }
         AccessOp::Confirmed { version } => {
             shell.instance_confirms(version)?;
-            return Ok(AccessReply::default());
+            return Ok(Applied::reply(AccessReply::default()));
         }
         AccessOp::Record => {
-            return Ok(AccessReply {
+            return Ok(Applied::reply(AccessReply {
                 replica: Some(WireReplica::from(&shell.replica()?)),
                 ..AccessReply::default()
-            });
+            }));
+        }
+        AccessOp::App { messages } => {
+            return Ok(Applied::reply(AccessReply {
+                to_app: take_from_app(shell, &messages, now)?,
+                ..AccessReply::default()
+            }));
         }
         AccessOp::Owed => shell.owed()?,
         AccessOp::Share { person, access } => {
@@ -362,21 +388,79 @@ pub fn apply(
             instance_key,
         } => shell.session_ended(&session, at, &key_of(&instance_key)?)?,
     };
-    let mut confirmed = 0;
-    if (sends.app.is_some() || !sends.app_ended.is_empty())
-        && let Some(took) = deliver_to_app(&sends)
-    {
-        confirmed = shell.app_confirms(took.generation, &took.ended)?;
-    }
-    let replica = match sends.instance {
-        Some(r) => Some(r),
-        None => shell.owed()?.instance,
+    // Every operation sends again what an earlier one left owed.
+    let owed = match (&sends.instance, sends.to_app().is_empty()) {
+        (Some(_), false) => None,
+        _ => Some(shell.owed()?),
     };
-    Ok(AccessReply {
-        imported: false,
-        replica: replica.as_ref().map(WireReplica::from),
-        unconfirmed: sends.confirm.filter(|g| *g > confirmed),
+    let app = match &owed {
+        Some(o) if sends.to_app().is_empty() => o.to_app(),
+        _ => sends.to_app(),
+    };
+    let replica = match (sends.instance, owed) {
+        (Some(r), _) => Some(r),
+        (None, o) => o.and_then(|o| o.instance),
+    };
+    let clax = match &replica {
+        Some(r) => r.clax.clone(),
+        None if app.is_empty() => String::new(),
+        None => shell.replica()?.clax,
+    };
+    Ok(Applied {
+        reply: AccessReply {
+            replica: replica.as_ref().map(WireReplica::from),
+            unconfirmed: sends.confirm,
+            ..AccessReply::default()
+        },
+        clax,
+        app,
+        confirm: sends.confirm,
     })
+}
+
+/// The shell object takes `messages` from its app object at `now`: what it
+/// owes the app object back.
+///
+/// # Errors
+/// The store's.
+pub fn take_from_app(shell: &ShellAccess, messages: &[ToShell], now: i64) -> Result<Vec<ToApp>> {
+    let mut out = Vec::new();
+    for m in messages {
+        out.extend(shell.app_message(m, now)?);
+    }
+    Ok(out)
+}
+
+/// The reply of `applied` once its delivery ended: rule 4's generation
+/// left unconfirmed when the app object has not confirmed keeping it.
+///
+/// # Errors
+/// The store's.
+pub fn finish(shell: &ShellAccess, mut applied: Applied) -> Result<AccessReply> {
+    if let Some(g) = applied.confirm {
+        let confirmed = shell.app_confirms(None, &[])?;
+        applied.reply.unconfirmed = (g > confirmed).then_some(g);
+    }
+    Ok(applied.reply)
+}
+
+/// Delivers what `applied` owes its app object through `link`, the shell
+/// object's side run by `shell` (a message from the app object taken, as
+/// [`take_from_app`]); a delivery that fails is logged and stays owed.
+pub async fn deliver<F, Fut>(link: &dyn AppLink, applied: &Applied, shell: F)
+where
+    F: FnMut(Vec<ToShell>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<ToApp>>>,
+{
+    if applied.app.is_empty() {
+        return;
+    }
+    let Ok(aid) = ArtifactId::parse(&applied.clax) else {
+        return;
+    };
+    if let Err(e) = settle(link, &aid, applied.app.clone(), shell).await {
+        tracing::warn!(artifact = aid.as_str(), error = %e, "a clax's app object was not told its access");
+    }
 }
 
 /// Runs operations on claxen's access stores. Only [`AccessOp::Import`]
@@ -393,17 +477,45 @@ pub trait AccessHost: Send + Sync {
 
 /// Each clax's store as a SQLite file in the home
 /// ([`clax_core::Home::access_path`]), opened for each call on a blocking
-/// thread.
+/// thread, and its app object in process ([`crate::app_access::LocalApps`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub struct LocalAccess {
     home: clax_core::Home,
+    apps: Arc<dyn AppLink>,
+    now: Now,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LocalAccess {
-    pub fn new(home: clax_core::Home) -> LocalAccess {
-        LocalAccess { home }
+    /// The stores in `home`, their app objects reached by `apps`, at the
+    /// time `now` gives.
+    pub fn new(home: clax_core::Home, apps: Arc<dyn AppLink>, now: Now) -> LocalAccess {
+        LocalAccess { home, apps, now }
     }
+
+    /// The stores in `store`'s home, with app objects of their own, on
+    /// `store`'s clock.
+    pub fn of(store: &Arc<Store>) -> LocalAccess {
+        let now = now_of(store);
+        let apps = crate::app_access::LocalApps::new(store.home().clone(), now.clone());
+        LocalAccess::new(store.home().clone(), Arc::new(Arc::new(apps)), now)
+    }
+
+    /// Runs `f` on `path`'s store on a blocking thread.
+    async fn blocking<T: Send + 'static>(
+        path: std::path::PathBuf,
+        f: impl FnOnce(&ShellAccess) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        clax_rt::spawn_blocking(move || f(&ShellAccess::open(&path)?))
+            .await
+            .map_err(|_| CoreError::TaskFailed)?
+    }
+}
+
+/// The time on `store`'s clock, Unix seconds.
+pub fn now_of(store: &Arc<Store>) -> Now {
+    let st = store.clone();
+    Arc::new(move || st.now_utc().timestamp())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -411,18 +523,27 @@ impl LocalAccess {
 impl AccessHost for LocalAccess {
     async fn call(&self, aid: &ArtifactId, op: AccessOp) -> Result<AccessReply> {
         let path = self.home.access_path(aid);
-        clax_rt::spawn_blocking(move || {
-            if !matches!(op, AccessOp::Import { .. }) && !path.exists() {
-                return Err(CoreError::NotFound);
-            }
-            let shell = ShellAccess::open(&path)?;
-            apply(&shell, op, clax_core::secret::random_bytes::<32>)
+        if !matches!(op, AccessOp::Import { .. }) && !path.exists() {
+            return Err(CoreError::NotFound);
+        }
+        let now = (self.now)();
+        let applied = Self::blocking(path.clone(), move |shell| {
+            apply(shell, op, clax_core::secret::random_bytes::<32>, now)
         })
-        .await
-        .map_err(|_| CoreError::TaskFailed)?
+        .await?;
+        if applied.app.is_empty() && applied.confirm.is_none() {
+            return Ok(applied.reply);
+        }
+        deliver(&*self.apps, &applied, |back| {
+            let now = (self.now)();
+            Self::blocking(path.clone(), move |shell| take_from_app(shell, &back, now))
+        })
+        .await;
+        Self::blocking(path, move |shell| finish(shell, applied)).await
     }
 
     async fn erase(&self, aid: &ArtifactId) -> Result<()> {
+        self.apps.erase(aid).await?;
         let path = self.home.access_path(aid);
         clax_rt::spawn_blocking(move || -> Result<()> {
             for suffix in ["", "-wal", "-shm"] {
@@ -559,8 +680,10 @@ pub fn default_host(
 ) -> Arc<dyn AccessHost> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let now = now_of(store);
+        let apps = Arc::new(crate::app_access::LocalApps::new(home.clone(), now.clone()));
         Arc::new(MovingAccess::new(
-            LocalAccess::new(home.clone()),
+            LocalAccess::new(home.clone(), Arc::new(apps), now),
             store.clone(),
             hosted,
         ))
@@ -935,7 +1058,7 @@ mod tests {
     fn crashing(st: &Arc<Store>, crash: Crash) -> MovingAccess<Crashing> {
         MovingAccess::new(
             Crashing {
-                inner: LocalAccess::new(st.home().clone()),
+                inner: LocalAccess::of(st),
                 store: st.clone(),
                 crash: Mutex::new(Some(crash)),
             },
@@ -1024,7 +1147,7 @@ mod tests {
     #[tokio::test]
     async fn a_moved_clax_deleted_later_is_erased_by_the_pass() {
         let (_d, st, aid, _) = store();
-        let host = MovingAccess::new(LocalAccess::new(st.home().clone()), st.clone(), true);
+        let host = MovingAccess::new(LocalAccess::of(&st), st.clone(), true);
         host.call(&aid, AccessOp::Owed).await.unwrap();
         st.delete_artifact(&AuditCtx::DAEMON, &aid).unwrap();
         assert_eq!(due(&st), (0, 1));
@@ -1039,7 +1162,7 @@ mod tests {
     #[tokio::test]
     async fn a_change_the_instance_did_not_write_is_answered_again_until_confirmed() {
         let (_d, st, aid, owner) = store();
-        let host = MovingAccess::new(LocalAccess::new(st.home().clone()), st.clone(), true);
+        let host = MovingAccess::new(LocalAccess::of(&st), st.clone(), true);
         let share = AccessOp::Share {
             person: owner.clone(),
             access: "editor".into(),
@@ -1112,7 +1235,7 @@ mod tests {
     /// The instance's store with clax `aid` moved (its import's record
     /// taken and confirmed by the move), and a host over it.
     async fn moved(st: &Arc<Store>, aid: &ArtifactId) -> MovingAccess<LocalAccess> {
-        let host = MovingAccess::new(LocalAccess::new(st.home().clone()), st.clone(), true);
+        let host = MovingAccess::new(LocalAccess::of(st), st.clone(), true);
         let owed = host.call(aid, AccessOp::Owed).await.unwrap();
         assert_eq!(owed.replica, None, "the move took the import's record");
         host
@@ -1400,7 +1523,7 @@ mod tests {
     #[tokio::test]
     async fn a_pass_moves_every_clax_and_then_owes_nothing() {
         let (_d, st, aid, _) = store();
-        let host = MovingAccess::new(LocalAccess::new(st.home().clone()), st.clone(), true);
+        let host = MovingAccess::new(LocalAccess::of(&st), st.clone(), true);
         assert_eq!(due(&st), (1, 0));
         let owed = host.call(&aid, AccessOp::Owed).await.unwrap();
         assert_eq!(owed.replica, None, "the move took the import's record");
@@ -1414,7 +1537,7 @@ mod tests {
     #[tokio::test]
     async fn a_move_records_nothing_and_leaves_its_store_owing_the_instance_nothing() {
         let (_d, st, aid, _) = store();
-        let host = MovingAccess::new(LocalAccess::new(st.home().clone()), st.clone(), true);
+        let host = MovingAccess::new(LocalAccess::of(&st), st.clone(), true);
         let events = || st.events_after(0, 1000).unwrap().len();
         let before = events();
         let owed = host.call(&aid, AccessOp::Owed).await.unwrap();
@@ -1429,5 +1552,158 @@ mod tests {
         let again = host.call(&aid, AccessOp::Owed).await.unwrap();
         assert_eq!(again.replica, None);
         assert_eq!(events(), before);
+    }
+
+    /// [`crate::app_access::LocalApps`], whose deliveries fail while
+    /// `down` is set (a lost message), and which counts them.
+    struct Flaky {
+        apps: Arc<crate::app_access::LocalApps>,
+        down: std::sync::atomic::AtomicBool,
+        delivered: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl AppLink for Flaky {
+        async fn deliver(&self, aid: &ArtifactId, msgs: Vec<ToApp>) -> Result<Vec<ToShell>> {
+            use std::sync::atomic::Ordering;
+            if self.down.load(Ordering::SeqCst) {
+                return Err(CoreError::Io(std::io::Error::other("lost")));
+            }
+            self.delivered.fetch_add(1, Ordering::SeqCst);
+            self.apps.deliver(aid, msgs).await
+        }
+
+        async fn erase(&self, aid: &ArtifactId) -> Result<()> {
+            self.apps.erase(aid).await
+        }
+    }
+
+    fn flaky(st: &Arc<Store>) -> (Arc<Flaky>, MovingAccess<LocalAccess>) {
+        let now = now_of(st);
+        let apps = Arc::new(crate::app_access::LocalApps::new(
+            st.home().clone(),
+            now.clone(),
+        ));
+        let link = Arc::new(Flaky {
+            apps,
+            down: false.into(),
+            delivered: 0.into(),
+        });
+        let local = LocalAccess::new(st.home().clone(), link.clone(), now);
+        (link, MovingAccess::new(local, st.clone(), true))
+    }
+
+    /// The generation clax `aid`'s app object keeps.
+    fn app_generation(link: &Flaky, aid: &ArtifactId) -> Option<u64> {
+        link.apps
+            .with(aid, |o, _| o.facts().current.as_ref().map(|g| g.generation))
+            .unwrap()
+    }
+
+    /// Rule 4 on a local daemon: a change that takes access away is
+    /// answered as confirmed once the app object kept its generation; a
+    /// lost delivery answers it as kept and not confirmed, and the resend
+    /// (the store's owed sends) delivers it.
+    #[tokio::test]
+    async fn a_change_that_takes_access_away_waits_for_the_app_object_or_says_it_has_not() {
+        use std::sync::atomic::Ordering;
+        let (_d, st, aid, owner) = store();
+        let (link, host) = flaky(&st);
+        let share = AccessOp::Share {
+            person: owner.clone(),
+            access: "viewer".into(),
+        };
+        let r = host.call(&aid, share).await.unwrap();
+        assert_eq!(r.unconfirmed, None, "a share takes nothing away");
+        let first = app_generation(&link, &aid).expect("the import's generation");
+        let off = AccessOp::Unshare {
+            person: owner.clone(),
+        };
+        let r = host.call(&aid, off).await.unwrap();
+        assert_eq!(r.unconfirmed, None, "confirmed by the app object");
+        assert_eq!(app_generation(&link, &aid), Some(first + 1));
+        // A delivery lost: the change is kept and not confirmed by the site.
+        link.down.store(true, Ordering::SeqCst);
+        let world = host
+            .call(&aid, AccessOp::World { open: true })
+            .await
+            .unwrap();
+        let close = host
+            .call(&aid, AccessOp::World { open: false })
+            .await
+            .unwrap();
+        assert_eq!(world.unconfirmed, None, "opening takes nothing away");
+        assert_eq!(close.unconfirmed, Some(first + 3));
+        assert_eq!(app_generation(&link, &aid), Some(first + 1));
+        link.down.store(false, Ordering::SeqCst);
+        host.call(&aid, AccessOp::Owed).await.unwrap();
+        assert_eq!(app_generation(&link, &aid), Some(first + 3));
+        let before = link.delivered.load(Ordering::SeqCst);
+        host.call(&aid, AccessOp::Owed).await.unwrap();
+        assert_eq!(
+            link.delivered.load(Ordering::SeqCst),
+            before,
+            "confirmed: nothing is owed"
+        );
+    }
+
+    /// Rule 3 on a local daemon: an app object whose storage was erased
+    /// ignores a generation sent to it, asks for the current one, and takes
+    /// only that answer, with the sessions that ended; a generation sent
+    /// twice, or a smaller one, changes nothing.
+    #[tokio::test]
+    async fn an_erased_app_object_asks_for_the_generation_and_repeats_change_nothing() {
+        let (_d, st, aid, owner) = store();
+        let (link, host) = flaky(&st);
+        host.call(&aid, AccessOp::Owed).await.unwrap();
+        let g = app_generation(&link, &aid).unwrap();
+        let key = key_hex(&st.access_ticket_key().unwrap().verifying_key());
+        let ended = AccessOp::SessionEnded {
+            session: "bs_1".into(),
+            at: st.now_utc().timestamp(),
+            instance_key: key,
+        };
+        host.call(&aid, ended).await.unwrap();
+        let path = link.apps.facts_path(&aid);
+        let kept = std::fs::read(&path).unwrap();
+        // Erased: its file and its memory.
+        std::fs::remove_file(&path).unwrap();
+        link.apps.forget_memory();
+        assert_eq!(app_generation(&link, &aid), None);
+        let off = AccessOp::Share {
+            person: owner.clone(),
+            access: "viewer".into(),
+        };
+        host.call(&aid, off).await.unwrap();
+        let r = host
+            .call(&aid, AccessOp::Unshare { person: owner })
+            .await
+            .unwrap();
+        assert_eq!(r.unconfirmed, None, "its own question answered and kept");
+        assert_eq!(app_generation(&link, &aid), Some(g + 1));
+        let facts = link.apps.with(&aid, |o, _| o.facts().clone()).unwrap();
+        assert!(
+            facts.ended.contains_key("bs_1"),
+            "the ended session with it"
+        );
+        // The same messages again, and an older generation: nothing changes.
+        let old: clax_core::access::app::StoredFacts = serde_json::from_slice(&kept).unwrap();
+        let again = vec![
+            ToApp::Generation(old.current.clone().unwrap()),
+            ToApp::Generation(facts.current.clone().unwrap()),
+        ];
+        let back = link.apps.deliver(&aid, again).await.unwrap();
+        assert!(
+            back.iter()
+                .all(|m| *m == ToShell::GenerationKept { generation: g + 1 }),
+            "{back:?}"
+        );
+        assert_eq!(
+            link.apps.with(&aid, |o, _| o.facts().clone()).unwrap(),
+            facts
+        );
+        // An erase takes the app object's facts with the store.
+        host.erase(&aid).await.unwrap();
+        assert!(!path.exists());
     }
 }

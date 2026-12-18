@@ -31,9 +31,18 @@
 //! the object's storage, so an evicted object goes on from it), at most
 //! `clax_http::clax_link::RETRY_MAX`, as a clax's outbox backs off. The
 //! instance's 404 says the clax is gone: the object erases itself, as the
-//! instance's erase would. What it owes its app object goes through
-//! `clax_http::access_host::deliver_to_app`, which delivers to nothing
-//! until the app object exists, so the alarm is set for the instance alone.
+//! instance's erase would.
+//!
+//! What an operation owes its app object (the clax's artifact object,
+//! `crate::clax`) is delivered before the operation answers
+//! (`clax_http::access_host::deliver`), by [`WorkerApps`]: `POST
+//! /_internal/clax/access` at `crate::clax::CLAX_INTERNAL`, the body the
+//! clax's ID and the messages (`clax_core::access::messages::ToApp`) as
+//! JSON, the answer the
+//! app object's (`ToShell`), which this object takes and answers in turn,
+//! never by a call back. What is not confirmed (a delivery that failed, an
+//! app object that has not kept the generation) is delivered again from
+//! the alarm, with the same backoff, until it is.
 //!
 //! The store's file is named by the object's ID, so the objects an isolate
 //! holds at once never share one in the VFS's registry.
@@ -41,9 +50,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use clax_core::access::messages::{ToApp, ToShell};
 use clax_core::{ArtifactId, CoreError};
 use clax_do_vfs::PageStore;
-use clax_http::access_host::{AccessHost, AccessOp, AccessReply, WireReplica};
+use clax_http::access_host::{AccessHost, AccessOp, AccessReply, Applied, WireReplica};
+use clax_http::app_access::AppLink;
 use clax_store::shell_access::ShellAccess;
 use worker::{DurableObject, Env, Request, Response, Result, State, durable_object};
 
@@ -138,13 +149,36 @@ impl ClaxShellDo {
         Ok(Some(opened))
     }
 
-    /// `op` on the store; `NotFound` when the object holds none and `op`
-    /// is not an import. The seed of an import comes from the platform's
-    /// random source (`crypto.getRandomValues`).
-    fn apply(&self, op: AccessOp) -> clax_core::Result<AccessReply> {
+    /// `op` on the store, what it owes the app object delivered; `NotFound`
+    /// when the object holds none and `op` is not an import. The seed of an
+    /// import comes from the platform's random source
+    /// (`crypto.getRandomValues`).
+    async fn apply(&self, op: AccessOp) -> clax_core::Result<AccessReply> {
         let create = matches!(op, AccessOp::Import { .. });
         let opened = self.store(create)?.ok_or(CoreError::NotFound)?;
-        clax_http::access_host::apply(&opened.shell, op, clax_core::secret::random_bytes::<32>)
+        let applied = clax_http::access_host::apply(
+            &opened.shell,
+            op,
+            clax_core::secret::random_bytes::<32>,
+            now(),
+        )?;
+        self.deliver(&opened, &applied).await;
+        clax_http::access_host::finish(&opened.shell, applied)
+    }
+
+    /// Delivers what `applied` owes the app object.
+    async fn deliver(&self, opened: &Rc<Opened>, applied: &Applied) {
+        let link = WorkerApps::new(self.env.clone());
+        clax_http::access_host::deliver(&link, applied, |back| {
+            let out = clax_http::access_host::take_from_app(&opened.shell, &back, now());
+            std::future::ready(out)
+        })
+        .await;
+    }
+
+    /// Whether the store owes its app object anything.
+    fn owes_app(&self) -> bool {
+        matches!(self.store(false), Ok(Some(o)) if o.shell.owed().is_ok_and(|s| !s.to_app().is_empty()))
     }
 
     /// Sets the alarm [`RESEND`] ahead unless one is set.
@@ -172,11 +206,23 @@ impl ClaxShellDo {
         let Some(opened) = self.store(false).map_err(|e| e.to_string())? else {
             return Ok(Owed::Done);
         };
+        let applied = clax_http::access_host::apply(
+            &opened.shell,
+            AccessOp::Owed,
+            clax_core::secret::random_bytes::<32>,
+            now(),
+        )
+        .map_err(|e| e.to_string())?;
+        self.deliver(&opened, &applied).await;
         let sends = opened.shell.owed().map_err(|e| e.to_string())?;
-        // What it owes its app object: nothing takes it yet.
-        let _ = clax_http::access_host::deliver_to_app(&sends);
-        let Some(replica) = sends.instance else {
-            return Ok(Owed::Done);
+        let app_owed = || -> std::result::Result<Owed, String> {
+            match sends.to_app().is_empty() {
+                true => Ok(Owed::Done),
+                false => Err("its app object has not confirmed what it is owed".into()),
+            }
+        };
+        let Some(replica) = sends.instance.clone() else {
+            return app_owed();
         };
         let body = serde_json::to_string(&Sent {
             artifact: replica.clax.clone(),
@@ -213,7 +259,7 @@ impl ClaxShellDo {
                 .instance_confirms(replica.version)
                 .map_err(|e| e.to_string())?;
         }
-        Ok(Owed::Done)
+        app_owed()
     }
 }
 
@@ -238,9 +284,9 @@ impl DurableObject for ClaxShellDo {
                     Ok(op) => op,
                     Err(e) => return Response::error(format!("{e}"), 400),
                 };
-                match self.apply(op) {
+                match self.apply(op).await {
                     Ok(reply) => {
-                        if reply.replica.is_some() {
+                        if reply.replica.is_some() || self.owes_app() {
                             self.resend_later().await;
                         }
                         Response::from_json(&reply)
@@ -269,13 +315,68 @@ impl DurableObject for ClaxShellDo {
                 storage.put(FAILURES_KEY, n).await?;
                 let wait = backoff(n);
                 worker::console_warn!(
-                    "a shell object's record did not reach the instance ({n} in a row, again in {}s): {e}",
+                    "what a shell object owes did not reach the instance or its app object ({n} in a row, again in {}s): {e}",
                     wait.as_secs()
                 );
                 storage.set_alarm(wait).await?;
             }
         }
         Response::ok("")
+    }
+}
+
+/// The time, Unix seconds.
+fn now() -> i64 {
+    (worker::Date::now().as_millis() / 1000) as i64
+}
+
+/// The app objects, each clax's artifact object (`crate::clax`), as its
+/// shell object reaches it (see the module docs).
+pub struct WorkerApps {
+    env: worker::send::SendWrapper<Env>,
+}
+
+impl WorkerApps {
+    pub fn new(env: Env) -> WorkerApps {
+        WorkerApps {
+            env: worker::send::SendWrapper(env),
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl AppLink for WorkerApps {
+    async fn deliver(&self, aid: &ArtifactId, msgs: Vec<ToApp>) -> clax_core::Result<Vec<ToShell>> {
+        let body = serde_json::to_string(&crate::clax::AccessCall {
+            artifact: aid.as_str().to_string(),
+            messages: msgs,
+        })
+        .map_err(io)?;
+        worker::send::SendFuture::new(async move {
+            let stub = (self.env.0.durable_object(crate::clax::CLAX_BINDING))
+                .and_then(|ns| ns.get_by_name(aid.as_str()))
+                .map_err(io)?;
+            let mut init = worker::RequestInit::new();
+            init.with_method(worker::Method::Post)
+                .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+            let url = format!(
+                "http://{}{}",
+                crate::clax::CLAX_INTERNAL,
+                crate::clax::ACCESS_PATH
+            );
+            let req = Request::new_with_init(&url, &init).map_err(io)?;
+            let mut res = stub.fetch_with_request(req).await.map_err(io)?;
+            if res.status_code() != 200 {
+                let text = res.text().await.unwrap_or_default();
+                return Err(io(format!(
+                    "the app object of {aid} answered {}: {text}",
+                    res.status_code()
+                )));
+            }
+            res.json::<Vec<ToShell>>().await.map_err(io)
+        })
+        .await
     }
 }
 
