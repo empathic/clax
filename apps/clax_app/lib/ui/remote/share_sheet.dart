@@ -26,6 +26,7 @@ const accessLabel = {
   'viewer': 'Can view',
   'commenter': 'Can comment',
   'editor': 'Can edit',
+  'admin': 'Full control',
 };
 
 /// The accesses anyone with the link may have (`LINK_ACCESSES`).
@@ -284,8 +285,8 @@ class _ShareSheetState extends State<ShareSheet> {
         return line;
       }
       if (e.status == 403) {
-        return 'Only the owner and the maker of ${widget.title} can share '
-            'it.';
+        return 'Only the owner, the maker, or an admin of ${widget.title} can '
+            'share it.';
       }
       if (e.status == 404) return '${widget.title} is no longer on $h.';
       // The remote's refusal says what to fix (already_owner,
@@ -403,7 +404,8 @@ class _ShareSheetState extends State<ShareSheet> {
           ..._unread(context)
         else if (!d.canShare)
           _Line(
-            'Only the owner and the maker of ${widget.title} can share it.',
+            'Only the owner, the maker, or an admin of ${widget.title} can '
+            'share it.',
           )
         else
           ..._form(context, d),
@@ -561,8 +563,8 @@ class _ShareSheetState extends State<ShareSheet> {
       ),
       const _Line(
         'They get access when they sign in with GitHub. Can edit also '
-        'publishes new versions and resolves threads; only the owner and '
-        'the maker share or delete.',
+        'publishes new versions and resolves threads. Full control also '
+        'shares, changes settings, writes admin data, and deletes it.',
       ),
       heading('People with access'),
       if (d.people.isEmpty)

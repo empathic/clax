@@ -493,9 +493,22 @@ impl CallerParts {
                     .unwrap_or(false)
             };
             let action = if self.write { "write" } else { "read" };
-            let level = rights
+            let mut level = rights
                 .db_level(id.as_str(), action, &own)
                 .unwrap_or(Level::View);
+            // On a hosted daemon, an artifact outside a person's reach
+            // (`Reach::Beyond`) can never exceed the `db` level granted by the
+            // person's effective share (direct or space), even when their
+            // stored rights include wildcard `clax-db` admin.
+            if self.hosted
+                && st.reach(id.as_str(), person.as_deref())? == clax_store::reach::Reach::Beyond
+            {
+                let shared = st.share_rights_of_person(person.as_deref())?;
+                let cap = shared
+                    .db_level(id.as_str(), action, &|_| false)
+                    .unwrap_or(Level::View);
+                level = level.min(cap);
+            }
             let viewer = match person {
                 Some(p) => Some(p.clone()),
                 None => st.owner()?.map(|v| v.public_id),
@@ -504,6 +517,29 @@ impl CallerParts {
                 level,
                 viewer,
                 person: Author::of_token(person.as_deref()),
+                via_page: false,
+            });
+        }
+        // On a hosted daemon, when another person's artifact is shared with the
+        // owner at `ShareAccess::Admin`, the owner's non-browser daemon token
+        // reaches `Level::Admin` (not `Level::Owner`, requiring `db` to be
+        // declared); browser and site iframe requests stay capped at
+        // `Level::Interact`, matching non-owner creators and shared admins.
+        if self.hosted
+            && self.token
+            && !token
+            && !self.page
+            && self.site.is_none()
+            && !self.who.owner_browser()
+            && st.has_admin_share(id.as_str(), None)?
+        {
+            if !st.doc_declared(id)? {
+                return Err(CoreError::NotDeclared { capability: "db" });
+            }
+            return self.narrowed(Caller {
+                level: Level::Admin,
+                viewer: st.owner()?.map(|v| v.public_id),
+                person: Author::Owner,
                 via_page: false,
             });
         }

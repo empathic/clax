@@ -185,6 +185,8 @@ Arguments:
   before root contracts stays on the legacy runtime (`claude@0.3`:
   `window.claude`) until an update passes `clax@1.0`, with its calls
   ported to `window.clax`.
+- `space_id` (string, optional, creation only): shared space ID to place the
+  new artifact in (requires editor or admin role in that space).
 
 Returns `artifact_id`, `url` (for the person), `version` (the new version
 number), `title`, `files` (the published paths), `note`, `note_truncated`, and
@@ -217,7 +219,8 @@ and `content` for text or `content_base64` for binary files under the cap.
 ### list
 
 Arguments: `limit` (integer, optional), `scope` (`all`, the default, or `mine`
-for artifacts this session created).
+for artifacts this session created), `tags` (names or IDs), `space` (shared
+space ID).
 
 Returns `artifacts`: objects with `id`, `url`, `title`, `version`, `pinned`,
 `updated_at`, `owner_session_id`. Pinned first, then most recently updated.
