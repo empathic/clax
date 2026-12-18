@@ -145,7 +145,8 @@ impl SiteCredentials {
     /// world. `None` when they no longer let anyone in.
     ///
     /// # Errors
-    /// The stores'.
+    /// `WouldBlock` while the socket is held (rule 10: its renewal not
+    /// answered yet), which closes nothing; the stores'.
     pub async fn check(
         &self,
         s: &AppState,
@@ -165,8 +166,14 @@ impl SiteCredentials {
             clax_rt::spawn(async move { st.apps.socket(&*st.access, &id, &att).await })
                 .await
                 .map_err(|_| clax_core::CoreError::TaskFailed)??;
-        let SocketState::Live(authority) = state else {
-            return Ok(None);
+        let authority = match state {
+            SocketState::Live(a) => a,
+            SocketState::Held => {
+                return Err(clax_core::CoreError::WouldBlock {
+                    what: "a socket's renewal",
+                });
+            }
+            SocketState::Close(_) => return Ok(None),
         };
         let visitor = match self {
             SiteCredentials::Visitor(v) => v.clone(),

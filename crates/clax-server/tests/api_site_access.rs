@@ -1774,6 +1774,26 @@ async fn revoking_a_redeemed_invite_leaves_its_persons_room_socket_open() {
     stays_open(&mut sams).await;
 }
 
+/// Two room sockets on one pass, both checked again when the site's
+/// generation is raised: the second finds the first's renewal in flight,
+/// joins it, and neither closes.
+#[tokio::test]
+async fn two_sockets_on_one_pass_outlive_a_generation_raise() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let (_mia, mia_pid) = site.member(&owner, "Mia").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    let cookie = site.site_cookie(&sam, &aid).await;
+    let mut one = site.holder_room(&aid, &cookie, "000000000000000a").await;
+    let mut two = site.holder_room(&aid, &cookie, "000000000000000b").await;
+    // An unrelated change raises the generation: Mia is shared the board.
+    site.share(&owner, &aid, &mia_pid).await;
+    stays_open(&mut one).await;
+    stays_open(&mut two).await;
+}
+
 /// A site room socket lives by the pass it opened with, on the socket
 /// (rule 10): an unrelated access change leaves it open, used or not; the
 /// holder losing the right closes it.

@@ -459,9 +459,23 @@ impl AppSites {
             if state != SocketState::Held {
                 return Ok((state, att));
             }
-            let Some(r) = self.ask(shell, aid, send).await else {
-                // An ask already in flight: its answer comes to another.
-                continue;
+            let r = match self.ask(shell, aid, send).await {
+                Some(r) => r,
+                // A renewal of this pass already in flight (another socket
+                // or request on it): this socket asks too, as a request
+                // does, and the shell object answers each.
+                None => {
+                    let generation =
+                        self.with(aid, |o, _| o.facts().current.as_ref().map(|g| g.generation))?;
+                    let (Some(generation), Some(pass)) = (generation, att.pass.clone()) else {
+                        continue;
+                    };
+                    let again = vec![ToShell::Renew { pass, generation }];
+                    match self.ask(shell, aid, again).await {
+                        Some(r) => r,
+                        None => continue,
+                    }
+                }
             };
             if att.pass.as_deref() != Some(r.pass.as_str()) {
                 continue;

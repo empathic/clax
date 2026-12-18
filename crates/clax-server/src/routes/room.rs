@@ -620,7 +620,11 @@ impl RoomCheck {
         let Ok(id) = parse_id(&self.aid) else {
             return false;
         };
-        matches!(site.check(s, &id).await, Ok(Some(_)))
+        // A socket held for its renewal (rule 10) stays.
+        matches!(
+            site.check(s, &id).await,
+            Ok(Some(_)) | Err(CoreError::WouldBlock { .. })
+        )
     }
 
     /// What event `e` asks of the socket: [`Ask::Close`] when the artifact
