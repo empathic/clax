@@ -7,8 +7,8 @@
 //! The rule (the reach rule, `crate::reach`): no one reaches a clax that is
 //! deleted or whose maker is revoked (taken down until reinstated). Within
 //! an asker's reach (the owner made it, or the asker did) their granted
-//! rights apply; beyond it (another person made it) only their share of it
-//! does. Then its link's rights apply to anyone, and a site open to the
+//! rights apply, and so does a share of it naming them; beyond it (another
+//! person made it) only their share does. Then its link's rights apply to anyone, and a site open to the
 //! world lets anyone read it.
 
 use super::Store;
@@ -178,6 +178,7 @@ pub fn level(
                 Reach::Within => {
                     let own = |_: &str| record.maker.as_deref() == Some(public_id);
                     rights.allows(kind, action, Some(&record.id), &own)
+                        || record.share_allows(false, public_id, right)
                 }
                 _ => record.share_allows(false, public_id, right),
             };
@@ -315,6 +316,17 @@ mod tests {
         assert_eq!(read(&owners, hosted), Ok(Level::Admin));
         assert_eq!(read(&owners, sam(&reader)), Ok(Level::Interact));
         assert_eq!(read(&owners, sam(&none)), Err(Refusal::NotAdmitted));
+        let mut shared = owners.clone();
+        shared.shares.push(Share {
+            public_id: "sam".into(),
+            owner: false,
+            access: ShareAccess::Viewer,
+        });
+        assert_eq!(read(&shared, sam(&none)), Ok(Level::Interact));
+        assert_eq!(
+            level(&shared, sam(&none), (RightType::Artifacts, "delete")),
+            Err(Refusal::NotAdmitted)
+        );
         for asker in [Asker::Guest, Asker::Link, Asker::Visitor] {
             assert_eq!(read(&owners, asker), Err(Refusal::NotAdmitted));
         }
