@@ -147,7 +147,7 @@ pub fn fields_in_effect(running: &HomeConfig, current: &HomeConfig) -> Vec<Field
 /// What is wrong with each table of `cfg` that does not check, as its
 /// reader reports it.
 pub fn problems(cfg: &HomeConfig) -> Vec<Problem> {
-    let checks: [(&'static str, Result<()>); 7] = [
+    let checks: [(&'static str, Result<()>); 8] = [
         ("bin", cfg.bin().map(drop)),
         ("serve", cfg.serve_port().map(drop)),
         ("sample", cfg.sample().map(drop)),
@@ -155,6 +155,7 @@ pub fn problems(cfg: &HomeConfig) -> Vec<Problem> {
         ("gallery", cfg.gallery().map(drop)),
         ("questions", questions_check(cfg)),
         ("bot", cfg.bot().map(drop)),
+        ("feedback", cfg.feedback().map(drop)),
     ];
     checks
         .into_iter()
@@ -522,20 +523,23 @@ mod tests {
     fn problems_name_each_table_that_does_not_check() {
         let c = HomeConfig::from_text(
             "/h/config.toml".into(),
-            "[sample]\nprovider = \"x\"\n[bot]\nmax_steps = 0\n",
+            "[sample]\nprovider = \"x\"\n[bot]\nmax_steps = 0\n[feedback]\ninstance = \"http://clax.dev\"\nqueue = \"q1\"\nservice_grant_file = \"g.json\"\n",
             [],
         )
         .unwrap();
         let ps = problems(&c);
         assert_eq!(
             ps.iter().map(|p| p.table).collect::<Vec<_>>(),
-            ["sample", "bot"]
+            ["sample", "bot", "feedback"]
         );
         assert!(
             ps[0].message.contains("/h/config.toml"),
             "{}",
             ps[0].message
         );
+        assert!(ps[2].message.contains("[feedback]"), "{}", ps[2].message);
+        // `[feedback]` stays out of editable Settings fields (`service_grant_file` is never exposed).
+        assert!(!fields(&c).iter().any(|f| f.key.starts_with("feedback")));
     }
 
     #[test]

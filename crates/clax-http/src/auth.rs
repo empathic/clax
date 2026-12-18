@@ -476,27 +476,32 @@ pub fn request_host_allowed(
     uri: &axum::http::Uri,
     extensions: &axum::http::Extensions,
 ) -> bool {
-    let host = headers
-        .get(axum::http::header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .or_else(|| uri.authority().map(|a| a.as_str()))
-        .unwrap_or("");
+    let mut hosts = headers.get_all(axum::http::header::HOST).iter();
+    let host = match (hosts.next(), hosts.next()) {
+        (Some(_), Some(_)) => return false,
+        (Some(h), None) => h.to_str().ok().unwrap_or(""),
+        (None, _) => uri.authority().map(|a| a.as_str()).unwrap_or(""),
+    };
     let local = conn_of(extensions).map(|c| c.local);
     api_host_allowed(host, local)
 }
 
-/// Middleware: every `/api` path answers 403 `forbidden_host` unless the
-/// request's `Host` passes [`api_host_allowed`]. A site host's request
-/// ([`crate::host::SiteRequest`]) is not checked: its paths, `/api/…` among
-/// them, are its artifact's, which the site routes serve; nor are non-API
-/// paths (the shell, `/healthz`).
+/// Middleware: every `/api` and `/_app` path answers 403 `forbidden_host`
+/// unless the request's `Host` passes [`api_host_allowed`]. A site host's
+/// request ([`crate::host::SiteRequest`]) is not checked: its paths,
+/// `/api/…` among them, are its artifact's, which the site routes serve;
+/// nor are non-API paths (the shell, `/healthz`).
 pub async fn require_api_host(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let path = req.uri().path();
-    if (path == "/api" || path.starts_with("/api/"))
+    let guarded = path == "/api"
+        || path.starts_with("/api/")
+        || path == "/_app"
+        || path.starts_with("/_app/");
+    if guarded
         && req.extensions().get::<crate::host::SiteRequest>().is_none()
         && !request_host_allowed(req.headers(), req.uri(), req.extensions())
     {
@@ -525,17 +530,26 @@ pub fn loopback_peer(extensions: &axum::http::Extensions) -> bool {
 /// True when a `Host` header names this machine literally: `localhost`,
 /// `127.0.0.1` or `[::1]`, with an optional `:port`.
 pub fn is_local_host(host: &str) -> bool {
-    let name = if let Some(rest) = host.strip_prefix('[') {
+    let (name, port) = if let Some(rest) = host.strip_prefix('[') {
         match rest.split_once(']') {
-            Some((inner, tail)) if tail.is_empty() || tail.starts_with(':') => {
-                return inner == "::1";
-            }
-            _ => return false,
+            Some((inner, "")) => (inner, None),
+            Some((inner, tail)) => match tail.strip_prefix(':') {
+                Some(p) => (inner, Some(p)),
+                None => return false,
+            },
+            None => return false,
         }
+    } else if let Some((h, p)) = host.split_once(':') {
+        (h, Some(p))
     } else {
-        host.split(':').next().unwrap_or("")
+        (host, None)
     };
-    matches!(name, "localhost" | "127.0.0.1")
+    let host_ok = if host.starts_with('[') {
+        name == "::1"
+    } else {
+        matches!(name, "localhost" | "127.0.0.1")
+    };
+    host_ok && port.is_none_or(|p| !p.is_empty() && p.parse::<u16>().is_ok())
 }
 
 #[cfg(test)]
@@ -575,6 +589,17 @@ mod tests {
             "",
             "[::1",
             "[::2]:1",
+        ] {
+            assert!(!is_local_host(h), "{h}");
+        }
+        for h in [
+            "localhost:",
+            "localhost:bad",
+            "localhost:99999",
+            "localhost:@evil.example",
+            "localhost:7480/foo",
+            "[::1]:",
+            "[::1]:bad",
         ] {
             assert!(!is_local_host(h), "{h}");
         }
@@ -642,5 +667,80 @@ mod tests {
         assert!(loopback_peer(&ext));
         ext.insert(crate::hosted::HostedRequest::default());
         assert!(!loopback_peer(&ext), "a same-machine proxy's connection");
+    }
+
+    #[tokio::test]
+    async fn require_api_host_guards_app_and_api_paths() {
+        use axum::routing::{get, post};
+        use tower::ServiceExt as _;
+
+        let app = axum::Router::new()
+            .route("/_app", get(|| async { "ok" }))
+            .route("/_app/feedback/config", get(|| async { "ok" }))
+            .route("/_app/feedback/token", post(|| async { "ok" }))
+            .route("/api/viewers/me", get(|| async { "ok" }))
+            .route("/healthz", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(require_api_host));
+
+        let lan: SocketAddr = "192.168.1.20:7480".parse().unwrap();
+        let send = |method: &str, path: &str, hosts: &[&str], local: Option<SocketAddr>| {
+            let app = app.clone();
+            let method = method.to_string();
+            let path = path.to_string();
+            let hosts: Vec<String> = hosts.iter().map(|h| (*h).to_string()).collect();
+            async move {
+                let mut b = axum::http::Request::builder()
+                    .method(method.as_str())
+                    .uri(&path);
+                for h in &hosts {
+                    b = b.header(axum::http::header::HOST, h);
+                }
+                let mut req = b.body(axum::body::Body::empty()).unwrap();
+                if let Some(l) = local {
+                    req.extensions_mut()
+                        .insert(axum::extract::ConnectInfo(Conn {
+                            peer: "192.168.1.30:55555".parse().unwrap(),
+                            local: l,
+                        }));
+                }
+                app.oneshot(req).await.unwrap().status()
+            }
+        };
+
+        for (method, path) in [
+            ("GET", "/_app"),
+            ("GET", "/_app/feedback/config"),
+            ("POST", "/_app/feedback/token"),
+            ("GET", "/api/viewers/me"),
+        ] {
+            for (host, local) in [
+                ("localhost:7480", None),
+                ("127.0.0.1:7480", None),
+                ("[::1]:7480", None),
+                ("192.168.1.20:7480", Some(lan)),
+            ] {
+                assert_eq!(
+                    send(method, path, &[host], local).await,
+                    axum::http::StatusCode::OK,
+                    "{method} {path} {host}"
+                );
+            }
+            for (hosts, local) in [
+                (&["evil.example:7480"][..], Some(lan)),
+                (&["localhost.evil.example:7480"][..], Some(lan)),
+                (&["localhost:7480", "evil.example:7480"][..], Some(lan)),
+                (&[][..], Some(lan)),
+            ] {
+                assert_eq!(
+                    send(method, path, hosts, local).await,
+                    axum::http::StatusCode::FORBIDDEN,
+                    "{method} {path} {hosts:?}"
+                );
+            }
+        }
+        assert_eq!(
+            send("GET", "/healthz", &["evil.example:7480"], Some(lan)).await,
+            axum::http::StatusCode::OK
+        );
     }
 }
