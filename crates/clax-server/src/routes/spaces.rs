@@ -205,23 +205,25 @@ pub async fn delete(
     d.refuse_agents()?;
     let person = admin_person(&s, &d).await?;
     let sid = path(sid)?;
-    s.store_call(move |st| {
-        match st.space_role(&sid, person.as_deref())? {
-            Some(ShareAccess::Admin) => {}
-            Some(_) => {
-                return Err(CoreError::invalid(
-                    "forbidden",
-                    "only a space admin can delete the space",
-                ));
+    let affected = s
+        .store_call(move |st| {
+            match st.space_role(&sid, person.as_deref())? {
+                Some(ShareAccess::Admin) => {}
+                Some(_) => {
+                    return Err(CoreError::invalid(
+                        "forbidden",
+                        "only a space admin can delete the space",
+                    ));
+                }
+                None => return Err(CoreError::NotFound),
             }
-            None => return Err(CoreError::NotFound),
-        }
-        st.delete_space(&audit.resolve(st)?, &sid)?;
-        Ok(())
-    })
-    .await
-    .map_err(forbidden_code)?;
-    crate::hosted::access_changed(&s, None);
+            st.delete_space(&audit.resolve(st)?, &sid)
+        })
+        .await
+        .map_err(forbidden_code)?;
+    for aid in &affected {
+        crate::hosted::access_changed(&s, aid);
+    }
     recheck_git(&s).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -265,7 +267,7 @@ pub async fn set_member(
             ));
         }
     };
-    let (member, _) = s
+    let (member, affected) = s
         .store_call(move |st| {
             match st.space_role(&sid, person.as_deref())? {
                 Some(ShareAccess::Admin) => {}
@@ -287,7 +289,9 @@ pub async fn set_member(
         })
         .await
         .map_err(forbidden_code)?;
-    crate::hosted::access_changed(&s, None);
+    for aid in &affected {
+        crate::hosted::access_changed(&s, aid);
+    }
     recheck_git(&s).await;
     Ok(Json(json!({"member": member})))
 }
@@ -303,24 +307,26 @@ pub async fn remove_member(
     d.refuse_agents()?;
     let person = admin_person(&s, &d).await?;
     let (sid, pid) = path(ids)?;
-    s.store_call(move |st| {
-        let Some(role) = st.space_role(&sid, person.as_deref())? else {
-            return Err(CoreError::NotFound);
-        };
-        let target_key = st.resolve_space_member_key(&pid)?;
-        let self_remove = target_key == member_key(person.as_deref());
-        if role != ShareAccess::Admin && !self_remove {
-            return Err(CoreError::invalid(
-                "forbidden",
-                "only a space admin can remove other members",
-            ));
-        }
-        st.remove_space_member(&audit.resolve(st)?, &sid, &pid)?;
-        Ok(())
-    })
-    .await
-    .map_err(forbidden_code)?;
-    crate::hosted::access_changed(&s, None);
+    let affected = s
+        .store_call(move |st| {
+            let Some(role) = st.space_role(&sid, person.as_deref())? else {
+                return Err(CoreError::NotFound);
+            };
+            let target_key = st.resolve_space_member_key(&pid)?;
+            let self_remove = target_key == member_key(person.as_deref());
+            if role != ShareAccess::Admin && !self_remove {
+                return Err(CoreError::invalid(
+                    "forbidden",
+                    "only a space admin can remove other members",
+                ));
+            }
+            st.remove_space_member(&audit.resolve(st)?, &sid, &pid)
+        })
+        .await
+        .map_err(forbidden_code)?;
+    for aid in &affected {
+        crate::hosted::access_changed(&s, aid);
+    }
     recheck_git(&s).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -380,7 +386,7 @@ pub async fn add_artifact(
         Ok(())
     })
     .await?;
-    crate::hosted::access_changed(&s, Some(aid.as_str()));
+    crate::hosted::access_changed(&s, aid.as_str());
     recheck_git(&s).await;
     Ok(Json(json!({
         "space_id": sid,
@@ -427,7 +433,7 @@ pub async fn remove_artifact(
     })
     .await
     .map_err(forbidden_code)?;
-    crate::hosted::access_changed(&s, Some(aid.as_str()));
+    crate::hosted::access_changed(&s, aid.as_str());
     recheck_git(&s).await;
     Ok(StatusCode::NO_CONTENT)
 }
