@@ -342,6 +342,51 @@ async fn a_token_holder_reads_whether_a_browser_is_signed_in() {
     assert!(signed_in().await, "a login opened one");
 }
 
+/// A site pass given to an owner browser session is refused as soon as
+/// `DELETE /api/browser-login` answers: its app object hears of the end
+/// before the answer, not at the daemon's next idle run.
+#[tokio::test]
+async fn ending_the_owners_browser_sessions_refuses_their_site_passes_at_once() {
+    let ts = TestServer::spawn().await;
+    let aid = ts.publish("Roadmap", &[("index.html", "<p>hi</p>")]).await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let res = forged(
+        reqwest::Client::new().post(format!("{}/api/artifacts/{aid}/pass", ts.base)),
+        &ts,
+    )
+    .header("cookie", ts.owner_cookie())
+    .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(res.status(), 200);
+    let v: Value = res.json().await.unwrap();
+    let state = "0123456789abcdef0123456789abcdef";
+    let src = ts.pass_src(&aid, v["pass"].as_str().unwrap(), state, "/");
+    let cookie = ts.redeem_site_code(&src, state).await;
+    let on_site = || async {
+        reqwest::Client::new()
+            .get(format!("{}/", ts.base))
+            .header(reqwest::header::HOST, ts.site_host(&aid))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(on_site().await, 200);
+    let res = ts
+        .authed(ts.client.delete(format!("{}/api/browser-login", ts.base)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(on_site().await, 401);
+}
+
 /// `DELETE /api/browser-login` (the token, by hand) ends every owner
 /// browser session: each browser's cookie opens nothing after, a new
 /// login code opens a new one. The owner's agents, a browser session
