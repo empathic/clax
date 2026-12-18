@@ -380,8 +380,14 @@ pub fn apply(
     let sends = match op {
         AccessOp::Import { import } => {
             let imported = shell.import(&Import::try_from(&import)?, seed())?;
+            // The record it made, for the instance to take its version.
+            let replica = match imported {
+                true => Some(WireReplica::from(&shell.replica()?)),
+                false => None,
+            };
             return Ok(Applied::reply(AccessReply {
                 imported,
+                replica,
                 ..AccessReply::default()
             }));
         }
@@ -758,9 +764,22 @@ impl<H: AccessHost> MovingAccess<H> {
         let op = AccessOp::Import {
             import: WireImport::from(&import),
         };
-        self.inner.call(aid, op).await?;
+        let reply = self.inner.call(aid, op).await?;
+        // The record the import made holds the very rows the instance sent:
+        // the rows take its version as they are, and the store is told they
+        // hold it, so it owes the instance nothing for the move (a shell
+        // object would send the record from its alarm otherwise). One not
+        // confirmed now is sent again by the next operation, or the alarm.
+        let version = reply.replica.as_ref().map_or(0, |r| r.version);
         let id = aid.clone();
-        self.store.call(move |st| st.access_moved(&id)).await?;
+        self.store
+            .call(move |st| st.access_moved(&id, version))
+            .await?;
+        if version > 0
+            && let Err(e) = self.inner.call(aid, AccessOp::Confirmed { version }).await
+        {
+            tracing::warn!(artifact = aid.as_str(), error = %e, "a moved clax's record was not confirmed");
+        }
         // Deleted while it moved: the store the import made goes too.
         if let Err(CoreError::NotFound) = self.moved(aid).await {
             self.erase(aid).await?;
@@ -1389,23 +1408,11 @@ mod tests {
         );
     }
 
-    /// The instance's store with clax `aid` moved and its import's record
-    /// taken and confirmed, and a host over it.
+    /// The instance's store with clax `aid` moved (its import's record
+    /// taken and confirmed by the move), and a host over it.
     async fn moved(st: &Arc<Store>, aid: &ArtifactId) -> MovingAccess<LocalAccess> {
         let host = MovingAccess::new(LocalAccess::of(st), st.clone(), true);
-        let r = host
-            .call(aid, AccessOp::Owed)
-            .await
-            .unwrap()
-            .replica
-            .unwrap();
-        assert!(
-            st.take_access_replica(&Replica::try_from(&r).unwrap())
-                .unwrap()
-        );
-        host.call(aid, AccessOp::Confirmed { version: r.version })
-            .await
-            .unwrap();
+        host.ensure_moved(aid).await.unwrap();
         host
     }
 
@@ -1693,18 +1700,33 @@ mod tests {
         let (_d, st, aid, _) = store();
         let host = MovingAccess::new(LocalAccess::of(&st), st.clone(), true);
         assert_eq!(due(&st), (1, 0));
-        let r = host
-            .call(&aid, AccessOp::Owed)
-            .await
-            .unwrap()
-            .replica
-            .unwrap();
-        assert_eq!(r.version, 1, "the import's record, not yet confirmed");
-        assert!(
-            st.take_access_replica(&Replica::try_from(&r).unwrap())
-                .unwrap()
-        );
+        let owed = host.call(&aid, AccessOp::Owed).await.unwrap();
+        assert_eq!(owed.replica, None, "the move took the import's record");
         assert_eq!(due(&st), (0, 0));
+    }
+
+    /// A move takes the record its import made and confirms it: the store
+    /// owes the instance nothing after it, and the instance's rows hold its
+    /// version.
+    #[tokio::test]
+    async fn a_move_leaves_its_store_owing_the_instance_nothing() {
+        let (_d, st, aid, _) = store();
+        let host = MovingAccess::new(LocalAccess::of(&st), st.clone(), true);
+        host.ensure_moved(&aid).await.unwrap();
+        let held = held(&host, &aid).await.unwrap();
+        assert_eq!(held.version, 1);
+        assert_eq!(
+            st.access_state(&aid).unwrap().version,
+            1,
+            "the instance's rows hold the import's version"
+        );
+        let path = st.home().access_path(&aid);
+        let shell = ShellAccess::open(&path).unwrap();
+        assert_eq!(
+            shell.owed().unwrap().instance,
+            None,
+            "nothing for a shell object's alarm to send the instance"
+        );
     }
 
     /// [`crate::app_access::AppSites`], whose deliveries fail while

@@ -298,6 +298,10 @@ fn pass_batch(env: &Env) -> usize {
 /// [`Host::test_route`]), itself not counted.
 pub(crate) const REQUESTS_PATH: &str = "/_worker/requests";
 
+/// How many of its latest requests the object names at
+/// [`REQUESTS_PATH`] (`seen`).
+const SEEN_KEPT: usize = 64;
+
 /// What a socket carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -480,6 +484,9 @@ pub(crate) struct Host {
     /// The requests this object took since it was made, the test route's
     /// own aside (`GET /_worker/requests`).
     served: Cell<u64>,
+    /// With the test routes on, what each of those requests was (`<method>
+    /// <host><path>`), the latest [`SEEN_KEPT`]: the test route's aside.
+    seen: RefCell<std::collections::VecDeque<String>>,
     /// In the instance role, the calls the claxen's own servers made of
     /// it since it was made, by kind (`crate::clax`): site requests handed
     /// over, document changes told, view batches handed over, copies
@@ -2387,11 +2394,12 @@ impl Host {
     ///   (`null` with none), read from the object directly; `POST` there
     ///   erases the shell object's record and forgets the move, as for a
     ///   clax whose copy went to its server before its record moved;
-    /// - `GET /_worker/requests`: `{requests, site_copies,
+    /// - `GET /_worker/requests`: `{requests, seen, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
     ///   sessions, moves}}`, the
     ///   requests the object took since it was made (this route's aside; the
-    ///   claxen's calls and the Worker's among them), where the claxen's
+    ///   claxen's calls and the Worker's among them) and what the latest
+    ///   were (`<method> <host><path>`), where the claxen's
     ///   copies stand ([`Host::site_copies`]), how often the Worker asked
     ///   that, and the calls the claxen's own servers made of it by kind
     ///   (`crate::clax`);
@@ -2451,6 +2459,7 @@ impl Host {
             let [handed, docs, views, pulls, rooms, sessions, moves] = self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
+                "seen": self.seen.borrow().iter().collect::<Vec<_>>(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
                 "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves},
@@ -2808,6 +2817,7 @@ impl Host {
             artifact: RefCell::new(artifact),
             erased: Cell::new(erased),
             served: Cell::new(0),
+            seen: RefCell::default(),
             from_claxen: Cell::new([0; 7]),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
@@ -2825,6 +2835,19 @@ impl Host {
     pub(crate) async fn fetch(&self, req: Request) -> Result<Response> {
         if req.path() != REQUESTS_PATH {
             self.served.set(self.served.get() + 1);
+            if var(&self.env, "CLAX_TEST_ROUTES") == "1" {
+                let url = req.url()?;
+                let mut seen = self.seen.borrow_mut();
+                if seen.len() == SEEN_KEPT {
+                    seen.pop_front();
+                }
+                seen.push_back(format!(
+                    "{} {}{}",
+                    req.method(),
+                    url.host_str().unwrap_or(""),
+                    url.path()
+                ));
+            }
         }
         let mut res = match self.role {
             Role::Instance => self.serve(req).await?,

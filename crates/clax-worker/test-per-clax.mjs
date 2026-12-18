@@ -419,7 +419,7 @@ async function run() {
         check(refusedAsMissing(again), `per clax: ${id} again, a header of the caller's own aside`, again.status);
       }
       after = await counted();
-      check(after.requests === before.requests && after.site_copies_asked === 1, "per clax: after every artifact has its copy, missing sites cost the instance no call", { before, after });
+      check(after.requests === before.requests && after.site_copies_asked === 1, "per clax: after every artifact has its copy, missing sites cost the instance no call", { taken: after.requests > before.requests ? after.seen.slice(before.requests - after.requests) : [], before, after });
       for (const id of [...ids, ...fresh]) {
         const kept = (await onSite(id, "/_worker/clax-storage", null)).json;
         check(kept && kept.built === false && kept.tables.length === 0, `per clax: ${id}'s object built no server over its storage and keeps no table`, kept);
