@@ -554,6 +554,10 @@ async fn a_pass_is_for_one_artifact() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let (a, b) = (site.artifact("A").await, site.artifact("B").await);
+    // B's app object holds its generation: it serves B's own pass.
+    let (_, src) = site.code(&owner, &b, json!({})).await;
+    let bs = site.session(&b, &src).await;
+    assert_eq!(site.on_site(&b, "/", Some(&bs)).await.status(), 200);
     // A's pass reads A's site alone: B's app object refuses it.
     let (_, src) = site.code(&owner, &a, json!({})).await;
     let cookie = site.session(&a, &src).await;
