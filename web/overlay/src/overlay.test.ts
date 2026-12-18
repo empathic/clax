@@ -858,6 +858,18 @@ describe("the overlay", () => {
     expect(note).not.toMatch(/at work/);
   });
 
+  it("a consumer's waiting fix: the reply box names the queue's people alone", async () => {
+    const r = proposed("t1");
+    r.fixes = [{ ...r.fixes![0], proposer_name: "ci-fixer", proposer_kind: "consumer" }];
+    pages.push({ reports: [r], next: null });
+    click(button("Your reports"));
+    await settle();
+    click(q(".panel .row"));
+    const note = q(".panel .reply-note")?.textContent ?? "";
+    expect(note).toMatch(/queue's people.*Still broken/s);
+    expect(note).not.toMatch(/at work|ci-fixer/);
+  });
+
   it("a fix from a server that names no proposer kind reads as an agent's, as before the kind", async () => {
     const r = proposed("t1");
     const { proposer_kind: _, ...older } = r.fixes![0];

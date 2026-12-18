@@ -2613,4 +2613,5 @@ fn inv_for(st: &Store, qid: &str, login: &str) {
         .unwrap();
 }
 
+mod consumers;
 mod previews;

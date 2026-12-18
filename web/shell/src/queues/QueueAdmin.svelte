@@ -1,7 +1,7 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
-  // A queue's members and service grants, for its admins. A member is a
+  // A queue's members, service grants and consumers, for its admins. A member is a
   // person, at admin (changes the queue, makes service grants) or triage
   // (reads and works its reports). The queue's maker is listed first, as
   // its admin, and can be neither changed nor removed. A person is added
@@ -22,7 +22,9 @@
   // origin patterns (a preview deployment's, such as
   // `https://app-pr-*.fly.dev`) offers a grant limited to them, which
   // mints for its previews alone; the list names a limited grant's
-  // origins. Each list is fetched
+  // origins. A consumer takes the reports sent to it with its token, and
+  // in auto mode those sent to no one too; a new consumer's token is shown
+  // once, as a grant's is. Each list is fetched
   // when the panel opens and after each change.
   import { onMount, tick } from "svelte";
   import * as api from "./api";
@@ -41,7 +43,12 @@
   let grantName = $state("");
   let previewsOnly = $state(false);
   let made = $state<api.ServiceGrantCreated | null>(null);
-  let copied = $state<"token" | "key" | null>(null);
+  let copied = $state<"token" | "key" | "consumer" | null>(null);
+  let consumers = $state<api.Consumer[] | null>(null);
+  let consumerErr = $state<string | null>(null);
+  let consumerName = $state("");
+  let consumerAuto = $state(false);
+  let madeConsumer = $state<{ consumer: api.Consumer; token: string } | null>(null);
   // svelte-ignore state_referenced_locally
   const qid = p.queue.id;
   /** The queue's origin patterns: the origins that hold a `*`. */
@@ -62,6 +69,7 @@
    * GitHub. */
   const login = $derived(byLogin && (find.trim().startsWith("@") || found?.length === 0) ? api.githubLogin(find) : null);
   const loadGrants = () => api.listGrants(qid).then(b => { grants = b.grants; }, x => { grantErr = `Could not load the service grants: ${refusal(x)}`; });
+  const loadConsumers = () => api.listConsumers(qid).then(b => { consumers = b.consumers; }, x => { consumerErr = `Could not load the consumers: ${refusal(x)}`; });
 
   const nameOf = (m: { name?: string | null; owner?: boolean; public_id: string }) => m.name ?? (m.owner ? "The owner" : m.public_id);
   async function search(text: string) {
@@ -127,10 +135,30 @@
     if (made?.grant.id === g.id) made = null;
     await loadGrants();
   }
-  const copy = (what: "token" | "key", text: string) => { void navigator.clipboard?.writeText(text).then(() => { copied = what; }, () => {}); };
+  async function makeConsumer(e: Event) {
+    e.preventDefault();
+    const name = consumerName.trim();
+    if (!name) return;
+    consumerErr = null; copied = null;
+    try { madeConsumer = await api.createConsumer(qid, name, consumerAuto ? "auto" : "manual"); consumerName = ""; consumerAuto = false; } catch (x) { consumerErr = refusal(x); }
+    await loadConsumers();
+  }
+  async function changeMode(k: api.Consumer, mode: api.ConsumerMode) {
+    consumerErr = null;
+    try { await api.setConsumerMode(qid, k.id, mode); } catch (x) { consumerErr = refusal(x); }
+    await loadConsumers();
+  }
+  async function removeConsumer(k: api.Consumer) {
+    if (!confirm(`Delete the consumer "${k.name}"? Its token stops working.`)) return;
+    consumerErr = null;
+    try { await api.deleteConsumer(qid, k.id); } catch (x) { consumerErr = refusal(x); }
+    if (madeConsumer?.consumer.id === k.id) madeConsumer = null;
+    await loadConsumers();
+  }
+  const copy = (what: "token" | "key" | "consumer", text: string) => { void navigator.clipboard?.writeText(text).then(() => { copied = what; }, () => {}); };
   const day = (iso: string) => iso.slice(0, 10);
 
-  onMount(() => { void loadMembers(); void loadGrants(); });
+  onMount(() => { void loadMembers(); void loadGrants(); void loadConsumers(); });
 </script>
 
 <div class="qadmin">
@@ -233,6 +261,40 @@
       <button type="submit" disabled={!grantName.trim()}>Create service grant</button>
     </form>
     {#if grantErr}<p class="err" role="alert">{grantErr}</p>{/if}
+  </section>
+
+  <section class="part" aria-label={`Consumers of ${p.queue.name}`}>
+    <h4>Consumers</h4>
+    <p class="hint">A consumer takes the reports sent to it, with its token.</p>
+    {#if madeConsumer}
+      <div class="secret" role="region" aria-label="New consumer">
+        <p class="warn">Copy the token of "{madeConsumer.consumer.name}" now: it is not shown again.</p>
+        <span class="lbl">Token</span>
+        <div class="cmd"><code>{madeConsumer.token}</code><button type="button" onclick={() => copy("consumer", madeConsumer!.token)}>{copied === "consumer" ? "Copied" : "Copy"}</button></div>
+        <div class="row"><button type="button" class="primary" onclick={() => { madeConsumer = null; copied = null; }}>Done</button></div>
+      </div>
+    {/if}
+    {#if consumers?.length}
+      <ul class="lines">
+        {#each consumers as k (k.id)}
+          <li class="line" data-consumer={k.id}>
+            <span class="who">{k.name}<span class="key">made {day(k.created_at)}</span></span>
+            <select aria-label={`Mode of ${k.name}`} value={k.mode} onchange={e => void changeMode(k, e.currentTarget.value as api.ConsumerMode)}>
+              <option value="manual">Manual</option><option value="auto">Auto</option>
+            </select>
+            <button type="button" class="ghost danger" onclick={() => void removeConsumer(k)}>Delete</button>
+          </li>
+        {/each}
+      </ul>
+    {:else if consumers}
+      <p class="none">No consumers.</p>
+    {/if}
+    <form class="add" onsubmit={makeConsumer}>
+      <label class="field">Consumer name <input name="consumer_name" autocomplete="off" maxlength="60" placeholder="ci-fixer" value={consumerName} oninput={e => { consumerName = e.currentTarget.value; }} /></label>
+      <label class="hint"><input type="checkbox" name="consumer_auto" checked={consumerAuto} onchange={e => { consumerAuto = e.currentTarget.checked; }} /> Auto: also take reports sent to no one</label>
+      <button type="submit" disabled={!consumerName.trim()}>Add consumer</button>
+    </form>
+    {#if consumerErr}<p class="err" role="alert">{consumerErr}</p>{/if}
   </section>
 </div>
 
