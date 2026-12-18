@@ -105,13 +105,16 @@
      * `version`, posted through `host` (the artifact view's controller).
      * Without it the panel has no box (the extension's side panel). */
     compose?: { version: number; host: WholeHost };
+    /** Rendered in place of `compose` when commenting is gated on sign-in or a guest name. */
+    gatePrompt?: Snippet;
     /** Read-only (a spectator, beyond the live seats): the cards show no
      * reply, resolve or send, and nothing is ticked or sent. */
     readOnly?: boolean;
-    /** Why no one may comment here now (the artifact's Comments switch is
-     * off): the cards show no reply box, while Resolve, Send and ticking
-     * stay, and the empty Open list says this. */
-    noReply?: string;
+    /** Why no one may comment here now, or `true` to hide reply boxes when
+     * `gatePrompt` already explains why. */
+    noReply?: string | boolean;
+    /** The viewer may not resolve or reopen threads here. */
+    noResolve?: boolean;
     /** The viewer may not send here now (the Comments switch is off and
      * it may not resolve): the cards show no Send, nothing is ticked, and
      * there is no Send unsent bar. */
@@ -138,6 +141,7 @@
     parts?: { NewComment: typeof NewCommentT; WorkingStrip: typeof WorkingStripT; AddressedGroup: typeof AddressedGroupT; SidebarViews?: typeof SidebarViewsT; SelectionBar?: typeof SelectionBarT };
   };
   let p: Props = $props();
+  const noReplyText = $derived(typeof p.noReply === "string" ? p.noReply : "");
   // Each second while a waiting label counts; otherwise often enough for "N min ago".
   const clock = ticker(() => needsTicking(p.threads) || !!p.working?.length, () => p.now, 30_000);
   const s = $derived(sidebarSections(p.threads, p.resolved, p.file, p.holds));
@@ -260,7 +264,7 @@
       history={historyOf(t, p.versions, names(t), { working: t.status === "open" ? threadAgent(p.working ?? [], t.id, agentsByHandle) : null })}
       marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} when={relativeTime(t.created_at, clock.now)}
       versions={p.versions} onSeen={p.onSeen} fold={row ? far(t) ? { open: true, onToggle: o => { if (!o) row.close(); } } : undefined : foldOf(t)} clip={p.clip} tools={far(t) ? go : undefined}
-      checked={ticked.has(t.id)} onToggle={p.onToggle && !p.readOnly && !p.noSend && selectable(t, false) ? (x, shift) => p.onToggle?.(x, shift, row?.order ?? order) : undefined} readOnly={p.readOnly} noReply={!!p.noReply} noSend={p.noSend}
+      checked={ticked.has(t.id)} onToggle={p.onToggle && !p.readOnly && !p.noSend && selectable(t, false) ? (x, shift) => p.onToggle?.(x, shift, row?.order ?? order) : undefined} readOnly={p.readOnly} noReply={!!p.noReply} noResolve={p.noResolve} noSend={p.noSend}
       writers={p.live?.writers} onReplyText={p.live || p.view ? replyText : undefined} draft={p.view ? drafts.get(t.id) : undefined}
       onSelect={p.onSelect} onSend={p.onSend} onResolve={resolve} onReply={p.view ? replied : p.onReply} onHover={p.onHover}>
       {#snippet send(guard: (e: Event, act: () => void) => void)}
@@ -277,7 +281,7 @@
   {/each}
 {/snippet}
 
-{#snippet empty()}<p class="muted small empty-open">{group.length ? "Nothing else open." : p.noReply ? p.noReply : p.readOnly ? "Nothing open." : `Nothing open. Press C and click anything to comment on it${p.compose ? ", or use New comment for the whole artifact" : ""}.`}</p>{/snippet}
+{#snippet empty()}<p class="muted small empty-open">{group.length ? "Nothing else open." : noReplyText ? noReplyText : p.readOnly || p.noReply || p.gatePrompt ? "Nothing open." : `Nothing open. Press C and click anything to comment on it${p.compose ? ", or use New comment for the whole artifact" : ""}.`}</p>{/snippet}
 
 {#snippet sections()}
   {#if group.length && p.parts}
@@ -290,7 +294,7 @@
   <section class="section-open">
     <h2 class="gh you"><span class="sw" aria-hidden="true"></span><span class="t">Open</span> <span class="c">{open.length}</span></h2>
     <!-- Why the cards have no reply box, where the empty list's line does not already say it. -->
-    {#if p.noReply && (open.length || group.length)}<p class="muted small no-reply">{p.noReply}</p>{/if}
+    {#if noReplyText && (open.length || group.length)}<p class="muted small no-reply">{noReplyText}</p>{/if}
     {#if open.length === 0}{@render empty()}{:else}{@render cards(open)}{/if}
   </section>
   <div class="tail">
@@ -317,7 +321,7 @@
 
 {#snippet views(SidebarViews: typeof SidebarViewsT)}
   <SidebarViews view={p.view!} threads={p.threads} versions={p.versions} working={p.working} claimed={p.claimed} me={p.me} now={clock.now} selected={p.selected}
-    numbers={p.numbers ?? s.numbers} detached={s.detached} above={p.above} onSeen={p.onSeen} onSelect={p.onSelect} {card} {sections} {empty} note={p.noReply && p.threads.length ? p.noReply : ""} />
+    numbers={p.numbers ?? s.numbers} detached={s.detached} above={p.above} onSeen={p.onSeen} onSelect={p.onSelect} {card} {sections} {empty} note={noReplyText && p.threads.length ? noReplyText : ""} />
 {/snippet}
 
 <aside class="sidebar" aria-label="Comment threads" bind:this={aside}>
@@ -332,6 +336,8 @@
         <NewComment version={c.version} host={c.host} onText={p.live ? text => p.live!.onText(null, text) : undefined} />
       {/await}
     {/if}
+  {:else if p.gatePrompt}
+    {@render p.gatePrompt()}
   {/if}
   <!-- New comments others are writing, on a spot or the whole artifact. -->
   {#if p.live}<div class="new-writers">{@render p.live.writers(null)}</div>{/if}
@@ -389,6 +395,11 @@
     button.primary.send-unsent:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
     .send-unsent { width: 100%; margin-bottom: 4px; }
     .send-unsent.pick { display: flex; } .send-unsent.pick .send, .send-unsent.pick .send > button:first-child { flex: 1; }
+    .gate-prompt { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); font-size: 13px; }
+    .gate-prompt p { margin: 0; color: var(--fg); line-height: 1.45; }
+    .gate-prompt a.gate-signin { align-self: flex-start; display: inline-flex; align-items: center; padding: 6px 12px; border-radius: var(--radius-sm); background: var(--fg); color: var(--bg); font-weight: 600; font-size: 13px; text-decoration: none; }
+    .gate-prompt a.gate-signin:hover { opacity: .9; }
+    .gate-prompt .viewer-name { width: 100%; box-sizing: border-box; }
     @media (max-width: 700px) { .send-unsent { min-height: 40px; } }
   }
 </style>
