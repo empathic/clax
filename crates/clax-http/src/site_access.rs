@@ -142,6 +142,17 @@ impl SiteCredentials {
         matches!(self, SiteCredentials::Visitor(_))
     }
 
+    /// What a socket living by these is judged by (rule 10).
+    pub fn attachment(&self) -> clax_core::access::app::SocketAttachment {
+        clax_core::access::app::SocketAttachment {
+            pass: match self {
+                SiteCredentials::Pass(p) => Some(p.clone()),
+                SiteCredentials::Visitor(_) => None,
+            },
+            needs: clax_core::db::Level::Public,
+        }
+    }
+
     /// Who these let in on artifact `aid`'s site now, as its app object
     /// decides a socket (rule 10): a pass it serves, renewed in place when
     /// it is only older than the site's generation (the check waits for
@@ -156,14 +167,20 @@ impl SiteCredentials {
         s: &AppState,
         aid: &ArtifactId,
     ) -> clax_core::Result<Option<SiteCaller>> {
-        use clax_core::access::app::{SocketAttachment, SocketState};
-        let att = SocketAttachment {
-            pass: match self {
-                SiteCredentials::Pass(p) => Some(p.clone()),
-                SiteCredentials::Visitor(_) => None,
-            },
-            needs: clax_core::db::Level::Public,
-        };
+        Ok(self.verdict(s, aid).await?.ok())
+    }
+
+    /// [`SiteCredentials::check`], with why they no longer let anyone in.
+    ///
+    /// # Errors
+    /// As [`SiteCredentials::check`]'s.
+    pub async fn verdict(
+        &self,
+        s: &AppState,
+        aid: &ArtifactId,
+    ) -> clax_core::Result<std::result::Result<SiteCaller, clax_core::access::app::Refusal>> {
+        use clax_core::access::app::SocketState;
+        let att = self.attachment();
         let (st, id) = (s.clone(), aid.clone());
         // The hosts' calls are not `Send` on wasm32: on a task of its own.
         let (state, _) =
@@ -177,15 +194,15 @@ impl SiteCredentials {
                     what: "a socket's renewal",
                 });
             }
-            SocketState::Close(_) => return Ok(None),
+            SocketState::Close(why) => return Ok(Err(why)),
         };
         let visitor = match self {
             SiteCredentials::Visitor(v) => v.clone(),
             SiteCredentials::Pass(_) => {
-                return caller_of(s, &authority, String::new).await.map(Some);
+                return caller_of(s, &authority, String::new).await.map(Ok);
             }
         };
-        Ok(Some(SiteCaller::Visitor(visitor)))
+        Ok(Ok(SiteCaller::Visitor(visitor)))
     }
 }
 

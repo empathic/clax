@@ -24,11 +24,24 @@
 //! on a local daemon a file per clax in the home ([`FileFacts`]). The app
 //! objects a server holds are its [`AppSites`], which decides its site's
 //! requests and sockets.
+//!
+//! # The alarm
+//!
+//! The sockets a server holds open on its sites are registered with its
+//! [`AppSites`] ([`AppSites::hold_socket`]), each with the attachment it
+//! lives by. [`AppSites::ring`] runs each app object's alarm when it is
+//! due (`AppObject::next_alarm`): it forgets the ended sessions past the
+//! hard limit, asks again what went unanswered, and, when a registered
+//! socket's session expired or its pass passed the hard limit, tells the
+//! clax's change hooks, which check its sockets again and close those
+//! refused. A server runs it from its sweep (`AppState::sweep`: the
+//! daemon's loop, on the clock its tests move, and the Worker's alarm,
+//! which `AppState::next_sweep_in` sets by [`AppSites::next_alarm_in`]).
 
 use crate::access_host::{AccessHost, AccessOp};
 use clax_core::access::app::{
-    AppObject, Authority, Decision, Refusal, Request, SocketAttachment, SocketState, Step,
-    StoredFacts,
+    AppObject, Authority, Decision, Refusal, Request, SocketAction, SocketAttachment, SocketState,
+    Step, StoredFacts,
 };
 use clax_core::access::messages::{Renewed, ToApp, ToShell};
 use clax_core::{ArtifactId, Result};
@@ -229,6 +242,34 @@ pub struct AppSites {
     now: Now,
     objects: std::sync::Mutex<std::collections::HashMap<String, AppObject>>,
     on_change: std::sync::Mutex<Vec<OnChange>>,
+    /// The sockets held open on each clax's site, by registration number,
+    /// with the attachment each lives by ([`AppSites::hold_socket`]).
+    sockets: std::sync::Mutex<Sockets>,
+    next_socket: std::sync::atomic::AtomicU64,
+}
+
+type Sockets = std::collections::HashMap<String, std::collections::BTreeMap<u64, SocketAttachment>>;
+
+/// A socket's place in its server's [`AppSites`]: the socket is registered
+/// while this lives.
+pub struct SocketHold {
+    sites: std::sync::Weak<AppSites>,
+    aid: String,
+    n: u64,
+}
+
+impl Drop for SocketHold {
+    fn drop(&mut self) {
+        if let Some(sites) = self.sites.upgrade() {
+            let mut all = sites.sockets.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(of) = all.get_mut(&self.aid) {
+                of.remove(&self.n);
+                if of.is_empty() {
+                    all.remove(&self.aid);
+                }
+            }
+        }
+    }
 }
 
 /// What [`AppSites::decide`] answers a site request.
@@ -252,6 +293,217 @@ impl AppSites {
             now,
             objects: std::sync::Mutex::default(),
             on_change: std::sync::Mutex::default(),
+            sockets: std::sync::Mutex::default(),
+            next_socket: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Registers a socket open on clax `aid`'s site, living by `att`,
+    /// while the hold lives: the alarm closes it when its session expires
+    /// or its pass passes the hard limit ([`AppSites::ring`]).
+    pub fn hold_socket(
+        self: &std::sync::Arc<Self>,
+        aid: &ArtifactId,
+        att: SocketAttachment,
+    ) -> SocketHold {
+        let n = self
+            .next_socket
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.sockets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(aid.as_str().to_string())
+            .or_default()
+            .insert(n, att);
+        SocketHold {
+            sites: std::sync::Arc::downgrade(self),
+            aid: aid.as_str().to_string(),
+            n,
+        }
+    }
+
+    /// The sockets registered on clax `aid`'s site.
+    fn sockets_of(&self, aid: &str) -> Vec<(u64, SocketAttachment)> {
+        self.sockets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(aid)
+            .map(|of| of.iter().map(|(n, a)| (*n, a.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    /// The registered sockets of clax `aid` that lived by pass `old` live
+    /// by `new` from now on.
+    fn renewed_sockets(&self, aid: &str, old: &str, new: &str) {
+        let mut all = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+        for att in all.get_mut(aid).into_iter().flat_map(|of| of.values_mut()) {
+            if att.pass.as_deref() == Some(old) {
+                att.pass = Some(new.to_owned());
+            }
+        }
+    }
+
+    /// When each app object with registered sockets or ended sessions next
+    /// wants its alarm, Unix seconds: the soonest, if any.
+    fn alarms(&self) -> Vec<(String, i64)> {
+        let sockets = self
+            .sockets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let objects = self.objects.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (self.now)();
+        let mut keys: std::collections::BTreeSet<&String> = sockets.keys().collect();
+        keys.extend(
+            objects
+                .iter()
+                .filter(|(_, o)| !o.facts().ended.is_empty())
+                .map(|(k, _)| k),
+        );
+        keys.into_iter()
+            .filter_map(|aid| {
+                let socks: Vec<(u64, SocketAttachment)> = sockets
+                    .get(aid)
+                    .map(|of| of.iter().map(|(n, a)| (*n, a.clone())).collect())
+                    .unwrap_or_default();
+                let at = match objects.get(aid) {
+                    Some(o) => o.next_alarm(&socks, now)?,
+                    // Not woken yet: at once, so it wakes and judges them.
+                    None => now,
+                };
+                Some((aid.clone(), at))
+            })
+            .collect()
+    }
+
+    /// How long until the soonest app object alarm ([`AppSites::ring`]).
+    pub fn next_alarm_in(&self) -> Option<std::time::Duration> {
+        let now = (self.now)();
+        let at = self.alarms().into_iter().map(|(_, at)| at).min()?;
+        Some(std::time::Duration::from_secs(
+            u64::try_from(at.saturating_sub(now)).unwrap_or(0),
+        ))
+    }
+
+    /// Runs the alarm of every app object it is due for (see the module
+    /// docs' The alarm), asking its shell object through `shell`.
+    pub async fn ring(&self, shell: &dyn AccessHost) {
+        let now = (self.now)();
+        let due: Vec<String> = self
+            .alarms()
+            .into_iter()
+            .filter(|(_, at)| *at <= now)
+            .map(|(aid, _)| aid)
+            .collect();
+        for aid in due {
+            let Ok(id) = ArtifactId::parse(&aid) else {
+                continue;
+            };
+            if let Err(e) = self.ring_one(shell, &id).await {
+                tracing::warn!(artifact = aid.as_str(), error = %e, "a clax's app object alarm failed");
+            }
+        }
+    }
+
+    async fn ring_one(&self, shell: &dyn AccessHost, aid: &ArtifactId) -> Result<()> {
+        let sockets = self.sockets_of(aid.as_str());
+        let step = self.with(aid, |o, now| o.alarm(&sockets, now))?;
+        let mut closes = step
+            .sockets
+            .iter()
+            .any(|a| matches!(a, SocketAction::Close { .. }));
+        if !step.send.is_empty() {
+            match shell
+                .call(
+                    aid,
+                    AccessOp::App {
+                        messages: step.send,
+                    },
+                )
+                .await
+            {
+                Ok(reply) => {
+                    let sockets = self.sockets_of(aid.as_str());
+                    let step = self.with(aid, |o, now| take_all(o, reply.to_app, &sockets, now))?;
+                    for a in &step.sockets {
+                        match a {
+                            SocketAction::Close { .. } => closes = true,
+                            SocketAction::Replace { socket, attachment } => {
+                                let mut all =
+                                    self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+                                if let Some(att) =
+                                    all.get_mut(aid.as_str()).and_then(|of| of.get_mut(socket))
+                                {
+                                    *att = attachment.clone();
+                                }
+                            }
+                        }
+                    }
+                    if !step.send.is_empty() {
+                        let _ = shell
+                            .call(
+                                aid,
+                                AccessOp::App {
+                                    messages: step.send,
+                                },
+                            )
+                            .await;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(artifact = aid.as_str(), error = %e, "a clax's app object alarm did not reach its shell object");
+                }
+            }
+        }
+        if closes {
+            let open = self.open(aid)?;
+            self.tell(aid, open);
+        }
+        Ok(())
+    }
+
+    /// Whether a socket living by `att` that clax `aid`'s app object
+    /// refused for `why` may connect again with the pass its browser holds
+    /// now: its pass passed the hard limit, or its renewal was refused
+    /// while the pass was proved more than [`clax_core::access::REPROOF_S`]
+    /// ago, which renews only with a ticket a socket does not carry; the
+    /// browser's own cookie is made again meanwhile (the shell's hidden
+    /// frame). Any other refusal is final.
+    ///
+    /// # Errors
+    /// The storage's.
+    pub fn reproof(&self, aid: &ArtifactId, att: &SocketAttachment, why: &Refusal) -> Result<bool> {
+        use clax_core::access::NotServed;
+        match why {
+            Refusal::NotServed(NotServed::ProvedTooLongAgo) => Ok(true),
+            Refusal::RenewalRefused => {
+                let Some(pass) = att.pass.as_deref() else {
+                    return Ok(false);
+                };
+                self.with(aid, |o, now| {
+                    let Some(current) = &o.facts().current else {
+                        return false;
+                    };
+                    let key = current.shell_key.verifying_key();
+                    clax_core::access::verify_pass(pass, &[key], aid.as_str(), now).is_ok_and(|v| {
+                        now.saturating_sub(v.claims().proved) > clax_core::access::REPROOF_S
+                    })
+                })
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Tells the change hooks that clax `aid`'s site changed (`open`: it is
+    /// open to the world), so its sockets are checked again.
+    fn tell(&self, aid: &ArtifactId, open: bool) {
+        let hooks = self
+            .on_change
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for h in hooks {
+            h(aid, open);
         }
     }
 
@@ -301,14 +553,7 @@ impl AppSites {
             (out, open)
         };
         if let Some(open) = open {
-            let hooks = self
-                .on_change
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            for h in hooks {
-                h(aid, open);
-            }
+            self.tell(aid, open);
         }
         Ok(out)
     }
@@ -506,7 +751,10 @@ impl AppSites {
                 continue;
             }
             match r.renewed {
-                Some(p) => att.pass = Some(p),
+                Some(p) => {
+                    self.renewed_sockets(aid.as_str(), &r.pass, &p);
+                    att.pass = Some(p);
+                }
                 None => return Ok((SocketState::Close(Refusal::RenewalRefused), att)),
             }
         }
@@ -710,6 +958,127 @@ mod tests {
             .to_owned();
         let sites = Arc::new(AppSites::new(store, Arc::new(move || now)));
         (sites, aid, key, stale)
+    }
+
+    /// Sites on `clock` whose clax holds generation 2, closed to the
+    /// world, and a view pass of that generation proved at `t0` for a
+    /// session expiring at `expires`.
+    fn fresh_pass(
+        clock: Arc<std::sync::atomic::AtomicI64>,
+        expires: i64,
+    ) -> (Arc<AppSites>, ArtifactId, String) {
+        use clax_core::access::messages::Generation;
+        use clax_core::access::{Holder, PassClaims, SessionHolder, SigningKey};
+        let key = SigningKey::from_seed(&[2; 32]);
+        let aid = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
+        let t0 = clock.load(std::sync::atomic::Ordering::SeqCst);
+        let store = Arc::new(MemoryFacts::default());
+        let facts = StoredFacts {
+            current: Some(Generation {
+                generation: 2,
+                open: false,
+                shell_key: key.verifying_key().into(),
+            }),
+            ended: Default::default(),
+        };
+        store.keep(&aid, &facts).unwrap();
+        let pass = key
+            .sign_pass(&PassClaims {
+                clax: aid.as_str().into(),
+                level: Level::View,
+                generation: 2,
+                proved: t0,
+                holder: Holder::Session(SessionHolder {
+                    person: "per_sam".into(),
+                    session: "sam".into(),
+                    session_expires: expires,
+                }),
+            })
+            .unwrap()
+            .expose()
+            .to_owned();
+        let now: Now = Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst));
+        (Arc::new(AppSites::new(store, now)), aid, pass)
+    }
+
+    /// The alarm tells a site its registered socket is refused when the
+    /// socket's session expires, and when its pass passes the hard limit,
+    /// with no other event; not a second before; and not once the socket
+    /// is gone.
+    #[tokio::test]
+    async fn the_alarm_closes_a_socket_at_its_sessions_expiry_and_at_the_hard_limit() {
+        use clax_core::access::HARD_LIMIT_S;
+        use clax_core::access::app::{SocketAttachment, SocketState};
+        use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+        let t0 = 1_800_000_000;
+        for (expires, at) in [
+            (t0 + 1_000, t0 + 1_000),
+            (t0 + 3 * 86_400, t0 + HARD_LIMIT_S + 1),
+        ] {
+            let clock = Arc::new(AtomicI64::new(t0));
+            let (sites, aid, pass) = fresh_pass(clock.clone(), expires);
+            let told = Arc::new(AtomicUsize::new(0));
+            let t = told.clone();
+            sites.on_change(Arc::new(move |_, _| {
+                t.fetch_add(1, Ordering::SeqCst);
+            }));
+            let att = SocketAttachment {
+                pass: Some(pass),
+                needs: Level::Public,
+            };
+            let held = sites.hold_socket(&aid, att.clone());
+            let (state, _) = sites.socket(&Away, &aid, &att).await.unwrap();
+            assert!(matches!(state, SocketState::Live(_)), "{state:?}");
+            assert_eq!(
+                sites.next_alarm_in(),
+                Some(std::time::Duration::from_secs((at - t0) as u64))
+            );
+            clock.store(at - 1, Ordering::SeqCst);
+            sites.ring(&Away).await;
+            assert_eq!(told.load(Ordering::SeqCst), 0, "not due yet");
+            clock.store(at, Ordering::SeqCst);
+            sites.ring(&Away).await;
+            assert_eq!(told.load(Ordering::SeqCst), 1, "its site told at {at}");
+            let (state, _) = sites.socket(&Away, &aid, &att).await.unwrap();
+            assert!(matches!(state, SocketState::Close(_)), "{state:?}");
+            drop(held);
+            assert_eq!(sites.next_alarm_in(), None, "no socket, nothing ended");
+        }
+    }
+
+    /// An ended session is kept until the hard limit passes, then the
+    /// alarm forgets it, with no other event.
+    #[tokio::test]
+    async fn the_alarm_forgets_an_ended_session_past_the_hard_limit() {
+        use clax_core::access::HARD_LIMIT_S;
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let t0 = 1_800_000_000;
+        let clock = Arc::new(AtomicI64::new(t0));
+        let (sites, aid, _) = fresh_pass(clock.clone(), t0 + 86_400);
+        let ended = ToApp::SessionEnded(EndedSession {
+            session: "sam".into(),
+            learned_at: t0,
+        });
+        let step = sites
+            .with(&aid, |o, now| take_all::<()>(o, vec![ended], &[], now))
+            .unwrap();
+        assert_eq!(step.writes.len(), 1, "the ended session kept");
+        let kept = |sites: &AppSites| sites.with(&aid, |o, _| o.facts().ended.len()).unwrap();
+        assert_eq!(kept(&sites), 1);
+        assert_eq!(
+            sites.next_alarm_in(),
+            Some(std::time::Duration::from_secs((HARD_LIMIT_S + 1) as u64))
+        );
+        clock.store(t0 + HARD_LIMIT_S, Ordering::SeqCst);
+        sites.ring(&Away).await;
+        assert_eq!(kept(&sites), 1, "kept within the hard limit");
+        clock.store(t0 + HARD_LIMIT_S + 1, Ordering::SeqCst);
+        sites.ring(&Away).await;
+        assert_eq!(kept(&sites), 0, "forgotten past it");
+        assert_eq!(sites.next_alarm_in(), None);
+        // Its storage holds none either: a wake from it keeps none.
+        sites.forget_memory();
+        assert_eq!(kept(&sites), 0);
     }
 
     #[tokio::test]

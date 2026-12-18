@@ -693,6 +693,9 @@ impl AppState {
         crate::views::question::withdraw_due(self).await;
         crate::git_remotes::settle(self).await;
         self.announce_lapsed_leases().await;
+        // The app objects' alarms: sockets past their session or the hard
+        // limit, ended sessions forgotten.
+        self.apps.ring(&*self.access).await;
     }
 
     /// Publishes a `report` event on its queue's topic for each report
@@ -800,6 +803,7 @@ impl AppState {
             self.hosted
                 .as_ref()
                 .and_then(|_| self.analytics.next_due_in(now)),
+            self.apps.next_alarm_in(),
         ]
         .into_iter()
         .flatten()

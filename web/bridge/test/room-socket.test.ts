@@ -133,6 +133,29 @@ describe("the room's socket on the page's own origin", () => {
     await expect(other.t.call("room", "frobnicate", [])).rejects.toMatchObject({ code: "capability_removed" });
   });
 
+  it("connects again once when its site pass was too old to renew, and ends when that connection is refused", async () => {
+    vi.useFakeTimers();
+    const { t, sockets, pushed } = room();
+    await t.call("room", "connect", []);
+    sockets[0].open();
+    // Closed to be proved again: the next socket carries the browser's
+    // fresh pass, and opens.
+    sockets[0].end(4401, "reproof");
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS[0]);
+    expect(sockets).toHaveLength(2);
+    sockets[1].open();
+    expect(pushed.filter(([topic]) => topic === "error")).toEqual([]);
+    // Again later; this time the browser holds no pass the site takes:
+    // the socket closes unopened, and the room ends rather than looping.
+    sockets[1].end(4401, "reproof");
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS[0]);
+    expect(sockets).toHaveLength(3);
+    sockets[2].end(1006);
+    expect(pushed.at(-1)).toEqual(["error", { room: null, code: "revoked", message: "this view's access to the room was withdrawn" }]);
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS.at(-1)! * 3);
+    expect(sockets).toHaveLength(3);
+  });
+
   it("answers an emit while down as not dropped, and ends a room the site refuses to join again", async () => {
     vi.useFakeTimers();
     const { t, sockets, pushed } = room();

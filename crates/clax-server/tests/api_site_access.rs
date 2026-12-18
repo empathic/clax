@@ -1586,6 +1586,7 @@ async fn stays_open(ws: &mut Ws) {
 }
 
 const REVOKED: (u16, &str) = (4403, "revoked");
+const REPROOF: (u16, &str) = (4401, "reproof");
 
 #[tokio::test]
 async fn removing_a_share_closes_the_holders_room_socket_and_no_one_elses() {
@@ -1857,24 +1858,69 @@ async fn revoking_a_redeemed_invite_leaves_its_persons_room_socket_open() {
     stays_open(&mut sams).await;
 }
 
-/// Two room sockets on one pass, both checked again when the site's
-/// generation is raised: the second finds the first's renewal in flight,
-/// joins it, and neither closes.
+/// A site room socket closes at the hard limit of the pass it lives by,
+/// with no other event: the sweep runs its app object's alarm, which
+/// checks it again. It closes to connect again (4401 `reproof`), and the
+/// pass the browser holds by then connects it.
 #[tokio::test]
-async fn two_sockets_on_one_pass_outlive_a_generation_raise() {
+async fn a_site_room_socket_closes_at_its_pass_hard_limit_with_no_other_event() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let cookie = site.site_cookie(&owner, &aid).await;
+    let mut ws = site.holder_room(&aid, &cookie, "000000000000000a").await;
+    site.clock.advance(clax_core::access::HARD_LIMIT_S - 60);
+    site.ts.state.sweep().await;
+    stays_open(&mut ws).await;
+    site.clock.advance(61);
+    site.ts.state.sweep().await;
+    let (code, reason) = closed(&mut ws).await;
+    assert_eq!((code, reason.as_str()), REPROOF);
+    let fresh = site.site_cookie(&owner, &aid).await;
+    let mut again = site.holder_room(&aid, &fresh, "000000000000000a").await;
+    stays_open(&mut again).await;
+}
+
+/// A framed page whose pass the shell makes again in the background
+/// (every 50 minutes, by the frame's own handshake in a hidden frame) is
+/// still served past the hour after a generation raise, which the pass it
+/// first had is not; its room socket, living by that first pass, closes
+/// to connect again (4401 `reproof`) and connects with the fresh one.
+#[tokio::test]
+async fn a_pass_made_again_in_the_background_outlives_the_hour_and_a_generation_raise() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.room_artifact("Board").await;
     let (sam, sam_pid) = site.member(&owner, "Sam").await;
     let (_mia, mia_pid) = site.member(&owner, "Mia").await;
     site.share(&owner, &aid, &sam_pid).await;
-    let cookie = site.site_cookie(&sam, &aid).await;
-    let mut one = site.holder_room(&aid, &cookie, "000000000000000a").await;
-    let mut two = site.holder_room(&aid, &cookie, "000000000000000b").await;
-    // An unrelated change raises the generation: Mia is shared the board.
-    site.share(&owner, &aid, &mia_pid).await;
-    stays_open(&mut one).await;
-    stays_open(&mut two).await;
+    let mias = site.share(&owner, &aid, &mia_pid).await;
+    let first = site.site_cookie(&sam, &aid).await;
+    let mut ws = site.holder_room(&aid, &first, "000000000000000s").await;
+    site.clock.advance(50 * 60);
+    let fresh = site.site_cookie(&sam, &aid).await;
+    site.clock.advance(20 * 60);
+    // A change that takes access away from someone else raises the
+    // generation: Mia's share is removed.
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{mias}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (code, reason) = closed(&mut ws).await;
+    assert_eq!((code, reason.as_str()), REPROOF);
+    assert_eq!(site.on_site(&aid, "/", Some(&fresh)).await.status(), 200);
+    assert_ne!(
+        site.on_site(&aid, "/", Some(&first)).await.status(),
+        200,
+        "proved 70 minutes ago: renewed only with a ticket"
+    );
+    let mut again = site.holder_room(&aid, &fresh, "000000000000000s").await;
+    stays_open(&mut again).await;
 }
 
 /// A site room socket lives by the pass it opened with, on the socket

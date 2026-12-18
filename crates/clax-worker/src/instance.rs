@@ -1330,8 +1330,8 @@ impl Instance {
     pub(crate) async fn settle(&self) {
         let recheck = self.drain_all();
         for (key, check) in recheck {
-            if !check.stays(&self.app).await {
-                self.close(&key, 4403, "revoked");
+            if let Some((code, why)) = check.closing(&self.app).await {
+                self.close(&key, code, why);
             }
         }
     }

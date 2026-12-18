@@ -30,8 +30,15 @@
 //! Close codes: 4403 `not_granted` (the artifact is missing or does not declare
 //! `room`), 4403 `revoked` (the artifact was deleted while the socket was
 //! open, a new version stopped declaring `room`, or its site caller no
-//! longer reads it), 4409 `replaced` (a newer socket took this peer label), 1001 when the
-//! daemon shuts down.
+//! longer reads it), 4401 `reproof` (its site pass was proved too long ago
+//! to be renewed without a ticket, or passed the hard limit: the page
+//! connects again, with the pass its browser holds now), 4409 `replaced`
+//! (a newer socket took this peer label), 1001 when the daemon shuts down.
+//!
+//! A site socket is registered with its server's app objects while it is
+//! open (`clax_http::app_access::AppSites::hold_socket`), so their alarm
+//! checks it again when its session expires or its pass passes the hard
+//! limit, with no other event.
 
 #[cfg(not(target_arch = "wasm32"))]
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -480,6 +487,7 @@ async fn session(
         site,
         session,
     };
+    let _site = site_hold(&s, &check);
     let mut shutdown = s.shutdown.clone();
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     let hello = [
@@ -512,12 +520,12 @@ async fn session(
                 let gone = match ev {
                     Ok(stamped) => check.ended_by(&s, &stamped.event).await,
                     // Whatever was missed may have ended it.
-                    Err(RecvError::Lagged(_)) => !check.stays(&s).await,
+                    Err(RecvError::Lagged(_)) => check.closing(&s).await,
                     Err(RecvError::Closed) => return,
                 };
-                if gone {
+                if let Some((code, why)) = gone {
                     drop(conn);
-                    let _ = socket.send(close(4403, "revoked")).await;
+                    let _ = socket.send(close(code, why)).await;
                     return;
                 }
                 continue;
@@ -538,9 +546,9 @@ async fn session(
             msg = socket.recv() => {
                 // The events published before this message are acted on
                 // first: a right lost is lost for the very next message.
-                if check.ended_by_pending(&s, &mut events).await {
+                if let Some((code, why)) = check.ended_by_pending(&s, &mut events).await {
                     drop(conn);
-                    let _ = socket.send(close(4403, "revoked")).await;
+                    let _ = socket.send(close(code, why)).await;
                     return;
                 }
                 match msg {
@@ -584,9 +592,26 @@ impl RoomCheck {
     /// session, that session is still live and still reads the artifact
     /// ([`clax_http::hosted::session_reads`]).
     pub async fn stays(&self, s: &AppState) -> bool {
-        still_declared(s, &self.aid).await
-            && self.site_stays(s).await
-            && self.session_stays(s).await
+        self.closing(s).await.is_none()
+    }
+
+    /// How the socket closes when it may no longer stay
+    /// ([`RoomCheck::stays`]): 4401 `reproof` when its site pass is only
+    /// too old to renew without a ticket
+    /// ([`clax_http::app_access::AppSites::reproof`]), else 4403 `revoked`.
+    pub async fn closing(&self, s: &AppState) -> Option<(u16, &'static str)> {
+        if !still_declared(s, &self.aid).await {
+            return Some(REVOKED);
+        }
+        match self.site_stays(s).await {
+            SiteStay::Stays => {}
+            SiteStay::Reproof => return Some((4401, "reproof")),
+            SiteStay::Refused => return Some(REVOKED),
+        }
+        if !self.session_stays(s).await {
+            return Some(REVOKED);
+        }
+        None
     }
 
     /// Whether the hosted session the socket was opened with still reads
@@ -613,18 +638,25 @@ impl RoomCheck {
 
     /// Whether the socket's site credentials still let its caller in (a
     /// socket opened on the public host has none and always does).
-    async fn site_stays(&self, s: &AppState) -> bool {
+    async fn site_stays(&self, s: &AppState) -> SiteStay {
         let Some(site) = self.site.clone() else {
-            return true;
+            return SiteStay::Stays;
         };
         let Ok(id) = parse_id(&self.aid) else {
-            return false;
+            return SiteStay::Refused;
         };
-        // A socket held for its renewal (rule 10) stays.
-        matches!(
-            site.check(s, &id).await,
-            Ok(Some(_)) | Err(CoreError::WouldBlock { .. })
-        )
+        match site.verdict(s, &id).await {
+            // A socket held for its renewal (rule 10) stays.
+            Ok(Ok(_)) | Err(CoreError::WouldBlock { .. }) => SiteStay::Stays,
+            Ok(Err(why))
+                if s.apps
+                    .reproof(&id, &site.attachment(), &why)
+                    .unwrap_or(false) =>
+            {
+                SiteStay::Reproof
+            }
+            _ => SiteStay::Refused,
+        }
     }
 
     /// What event `e` asks of the socket: [`Ask::Close`] when the artifact
@@ -659,31 +691,31 @@ impl RoomCheck {
         }
     }
 
-    /// Whether event `e` ends the socket ([`RoomCheck::ask`], a recheck
-    /// answered by [`RoomCheck::stays`]).
+    /// How event `e` ends the socket, if it does ([`RoomCheck::ask`], a
+    /// recheck answered by [`RoomCheck::closing`]).
     #[cfg(not(target_arch = "wasm32"))]
-    async fn ended_by(&self, s: &AppState, e: &Event) -> bool {
+    async fn ended_by(&self, s: &AppState, e: &Event) -> Option<(u16, &'static str)> {
         match self.ask(e) {
-            Ask::Close => true,
-            Ask::Recheck => !self.stays(s).await,
-            Ask::Nothing => false,
+            Ask::Close => Some(REVOKED),
+            Ask::Recheck => self.closing(s).await,
+            Ask::Nothing => None,
         }
     }
 
-    /// Whether an event already waiting in `events` ends the socket; each
-    /// one read is consumed.
+    /// How an event already waiting in `events` ends the socket, if one
+    /// does; each one read is consumed.
     #[cfg(not(target_arch = "wasm32"))]
     async fn ended_by_pending(
         &self,
         s: &AppState,
         events: &mut tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
-    ) -> bool {
+    ) -> Option<(u16, &'static str)> {
         use tokio::sync::broadcast::error::TryRecvError;
         let mut recheck = false;
         loop {
             match events.try_recv() {
                 Ok(stamped) => match self.ask(&stamped.event) {
-                    Ask::Close => return true,
+                    Ask::Close => return Some(REVOKED),
                     Ask::Recheck => recheck = true,
                     Ask::Nothing => {}
                 },
@@ -691,8 +723,27 @@ impl RoomCheck {
                 Err(_) => break,
             }
         }
-        recheck && !self.stays(s).await
+        if recheck { self.closing(s).await } else { None }
     }
+}
+
+/// The close of a socket whose caller no longer reads its artifact.
+const REVOKED: (u16, &str) = (4403, "revoked");
+
+/// What a site socket's credentials say on a check ([`RoomCheck::closing`]).
+enum SiteStay {
+    Stays,
+    /// Refused only for a pass too old to renew without a ticket.
+    Reproof,
+    Refused,
+}
+
+/// A site socket's registration with its server's app objects, for their
+/// alarm (see the module docs); none for a socket on the public host.
+fn site_hold(s: &AppState, check: &RoomCheck) -> Option<clax_http::app_access::SocketHold> {
+    let site = check.site.as_ref()?;
+    let id = parse_id(&check.aid).ok()?;
+    Some(s.apps.hold_socket(&id, site.attachment()))
 }
 
 /// What an event asks of a room socket ([`RoomCheck::ask`]).
@@ -732,6 +783,9 @@ pub struct RoomSocket {
     check: RoomCheck,
     /// Its place in its client's cap ([`clax_http::socket_caps`]).
     _slot: Option<clax_http::socket_caps::SocketSlot>,
+    /// On a site host, its place among its site's sockets, which the app
+    /// object's alarm checks again (see the module docs).
+    _site: Option<clax_http::app_access::SocketHold>,
 }
 
 /// What a room socket is opened with: the artifact, the peer label, the
@@ -808,6 +862,7 @@ impl RoomSocket {
                 receivers,
                 claim,
                 events: s.events.subscribe(),
+                _site: site_hold(s, &check),
                 check,
                 _slot: None,
             },
