@@ -390,6 +390,12 @@ fn body_class(kind: &str, field: &str) -> Class {
         ("admin.flag", "person" | "flag" | "value") => Safe,
         ("admin.credits", "person" | "lift_from" | "lift_to") => Safe,
         ("admin.credits", "reason") => Text,
+        // A purchase names the provider's own reference for it (a checkout
+        // session's ID), never a card or a secret.
+        (
+            "credits.purchase",
+            "person" | "provider" | "provider_ref" | "credits_milli" | "amount_minor" | "currency",
+        ) => Safe,
         // The provider settings' new values: a URL without query or
         // fragment, model IDs and numbers (never a key).
         ("admin.provider", "fields" | "values") => Safe,

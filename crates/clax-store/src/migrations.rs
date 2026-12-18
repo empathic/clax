@@ -2786,6 +2786,112 @@ pub const MIGRATIONS: &[&str] = &[
     //
     // `remote_links.pulled` is the migration's mark (`MARKS_AFTER_APP`).
     "ALTER TABLE remote_links ADD COLUMN pulled INTEGER NOT NULL DEFAULT 0;",
+    // 77: purchased credits (`crate::credits`). `credit_purchases` holds
+    // one row per purchase a payment provider confirmed, named by the
+    // provider and its own reference for the purchase (`provider_ref`: a
+    // Stripe Checkout session's ID), so a purchase reported twice is
+    // recorded once. `amount_minor` is what was paid in the currency's
+    // minor unit, as the provider reported it. A person's purchased
+    // balance is the sum of their purchases less the sum of
+    // `usage_rows.purchased_milli`, the part of each row's credits drawn
+    // from that balance once the week's allowance was spent; it does not
+    // reset with the week.
+    //
+    // `credit_purchases` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE credit_purchases (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        provider_ref TEXT NOT NULL CHECK (provider_ref <> ''),
+        person TEXT NOT NULL,
+        credits_milli INTEGER NOT NULL CHECK (credits_milli > 0),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+        currency TEXT NOT NULL CHECK (currency <> ''),
+        at TEXT NOT NULL,
+        -- Stripe: https://docs.stripe.com/checkout/fulfillment (fulfil each Checkout Session once)
+        PRIMARY KEY (provider, provider_ref)
+    ) WITHOUT ROWID;
+    CREATE INDEX credit_purchases_by_person ON credit_purchases(person, at);
+    ALTER TABLE usage_rows ADD COLUMN purchased_milli INTEGER NOT NULL DEFAULT 0
+        CHECK (purchased_milli >= 0);",
+    // 78: orders of credits (`crate::orders`). `credit_orders` holds one
+    // row per purchase a person began, written before the payment provider
+    // is asked: whom it is for, what it grants and what it costs, which a
+    // payment is compared with. `provider_ref` is the provider's checkout
+    // for it, once there is one. `label` is the line the provider's page
+    // shows. States: `new` (the provider has not answered), `open` (it has
+    // a checkout), `refused` (the provider refused one) and `paid` (its
+    // purchase is recorded).
+    //
+    // `credit_orders` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE credit_orders (
+        id TEXT PRIMARY KEY NOT NULL,
+        person TEXT NOT NULL,
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        credits_milli INTEGER NOT NULL CHECK (credits_milli > 0),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+        currency TEXT NOT NULL CHECK (currency <> ''),
+        label TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('new', 'open', 'refused', 'paid')),
+        provider_ref TEXT CHECK (provider_ref <> ''),
+        at TEXT NOT NULL,
+        CHECK (provider_ref IS NOT NULL OR state IN ('new', 'refused')),
+        UNIQUE (provider, provider_ref)
+    ) WITHOUT ROWID;
+    CREATE INDEX credit_orders_by_person ON credit_orders(person, at);",
+    // 79: what a payment did stays as it was written (`crate::orders`).
+    // `payment_events` holds one row per event of a payment provider that
+    // was acted on, named by the provider and the event's own ID, with the
+    // checkout it was about (`provider_ref`). A row of it or of
+    // `credit_purchases` is neither changed, removed nor replaced; an order
+    // keeps its terms, its checkout once it has one, and `paid` once it is.
+    // The BEFORE INSERT triggers are for `INSERT OR REPLACE`, which removes
+    // a row without its delete trigger.
+    //
+    // `payment_events` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE payment_events (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        event_id TEXT NOT NULL CHECK (event_id <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        provider_ref TEXT NOT NULL CHECK (provider_ref <> ''),
+        at TEXT NOT NULL,
+        -- Stripe: https://docs.stripe.com/webhooks (duplicate events)
+        PRIMARY KEY (provider, event_id)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER payment_events_once BEFORE INSERT ON payment_events
+    WHEN EXISTS (SELECT 1 FROM payment_events
+        WHERE provider = NEW.provider AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(ABORT, 'a payment event is recorded once'); END;
+    CREATE TRIGGER payment_events_fixed BEFORE UPDATE ON payment_events
+    BEGIN SELECT RAISE(ABORT, 'a payment event is not changed'); END;
+    CREATE TRIGGER payment_events_kept BEFORE DELETE ON payment_events
+    BEGIN SELECT RAISE(ABORT, 'a payment event is not removed'); END;
+    CREATE TRIGGER credit_purchases_once BEFORE INSERT ON credit_purchases
+    WHEN EXISTS (SELECT 1 FROM credit_purchases
+        WHERE provider = NEW.provider AND provider_ref = NEW.provider_ref)
+    BEGIN SELECT RAISE(ABORT, 'a purchase is recorded once'); END;
+    CREATE TRIGGER credit_purchases_fixed BEFORE UPDATE ON credit_purchases
+    BEGIN SELECT RAISE(ABORT, 'a purchase is not changed'); END;
+    CREATE TRIGGER credit_purchases_kept BEFORE DELETE ON credit_purchases
+    BEGIN SELECT RAISE(ABORT, 'a purchase is not removed'); END;
+    CREATE TRIGGER credit_orders_once BEFORE INSERT ON credit_orders
+    WHEN EXISTS (SELECT 1 FROM credit_orders WHERE id = NEW.id
+        OR (provider = NEW.provider AND provider_ref = NEW.provider_ref))
+    BEGIN SELECT RAISE(ABORT, 'an order is made once'); END;
+    CREATE TRIGGER credit_orders_fixed BEFORE UPDATE ON credit_orders
+    WHEN NEW.id IS NOT OLD.id
+        OR NEW.person IS NOT OLD.person
+        OR NEW.provider IS NOT OLD.provider
+        OR NEW.credits_milli IS NOT OLD.credits_milli
+        OR NEW.amount_minor IS NOT OLD.amount_minor
+        OR NEW.currency IS NOT OLD.currency
+        OR NEW.label IS NOT OLD.label
+        OR NEW.at IS NOT OLD.at
+        OR (OLD.provider_ref IS NOT NULL AND NEW.provider_ref IS NOT OLD.provider_ref)
+        OR (OLD.state = 'paid' AND NEW.state IS NOT 'paid')
+        OR EXISTS (SELECT 1 FROM credit_orders WHERE id <> OLD.id
+            AND provider = NEW.provider AND provider_ref = NEW.provider_ref)
+    BEGIN SELECT RAISE(ABORT, 'an order keeps its terms, its checkout and its payment'); END;
+    CREATE TRIGGER credit_orders_kept BEFORE DELETE ON credit_orders
+    BEGIN SELECT RAISE(ABORT, 'an order is not removed'); END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2907,9 +3013,27 @@ pub const CLAX_ADMISSIONS_MIGRATION: u32 = ACCESS_GRANTS_MIGRATION + 1;
 /// store's erase (`clax_erase_owed_on_purge`), as a schema version.
 pub const CLAX_ERASES_MIGRATION: u32 = CLAX_ADMISSIONS_MIGRATION + 1;
 
-/// The migration that adds `remote_links.pulled`, as a schema version, and
-/// this build's last.
+/// The migration that adds `remote_links.pulled`, as a schema version.
 pub const PULLED_LINKS_MIGRATION: u32 = CLAX_ERASES_MIGRATION + 1;
+
+/// The migration that adds purchased credits (`credit_purchases`,
+/// `usage_rows.purchased_milli`), as a schema version.
+pub const PURCHASES_MIGRATION: u32 = PULLED_LINKS_MIGRATION + 1;
+
+/// The migration that adds orders of credits (`credit_orders`), as a
+/// schema version.
+pub const ORDERS_MIGRATION: u32 = PURCHASES_MIGRATION + 1;
+
+/// The migration that adds the payment events acted on (`payment_events`)
+/// and keeps orders and purchases as written, as a schema version, and
+/// this build's last.
+pub const PAYMENT_EVENTS_MIGRATION: u32 = ORDERS_MIGRATION + 1;
+
+/// The schema version a fresh database opens at: the last of
+/// [`MIGRATIONS`], whichever migration that is. Tests that mean "the last
+/// migration" name this, not a migration, so a slice that stops short of
+/// this build's last still reads true.
+pub const LATEST_MIGRATION: u32 = MIGRATIONS.len() as u32;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3072,11 +3196,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`PULLED_LINKS_MIGRATION`]. They follow the app's in every
+/// [`PAYMENT_EVENTS_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 27] = [
+const MARKS_AFTER_APP: &[Mark<'static>] = &[
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3104,6 +3228,9 @@ const MARKS_AFTER_APP: [Mark<'static>; 27] = [
     Mark::Table("clax_admissions"),
     Mark::Trigger("clax_erase_owed_on_purge"),
     Mark::Column("remote_links", "pulled"),
+    Mark::Table("credit_purchases"),
+    Mark::Table("credit_orders"),
+    Mark::Table("payment_events"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -3206,7 +3333,7 @@ pub(super) fn adopt_earlier_flutter_app(
     } else {
         (PEOPLE_MIGRATION, PEOPLE_MIGRATION)
     };
-    let marks = APP_MIGRATION_MARKS.iter().chain(&MARKS_AFTER_APP);
+    let marks = APP_MIGRATION_MARKS.iter().chain(MARKS_AFTER_APP);
     let last = first + (APP_MIGRATION_MARKS.len() + MARKS_AFTER_APP.len()) as u32 - 1;
     if !(first..=last).contains(&version) {
         return Err(refuse(format!(
@@ -6221,7 +6348,16 @@ mod tests {
             super::CLAX_ERASES_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 34].contains("ADD COLUMN pulled"));
-        assert_eq!(MIGRATIONS.len() as u32, super::PULLED_LINKS_MIGRATION);
+        assert_eq!(
+            super::PURCHASES_MIGRATION,
+            super::PULLED_LINKS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 35].contains("CREATE TABLE credit_purchases ("));
+        assert_eq!(super::ORDERS_MIGRATION, super::PURCHASES_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 36].contains("CREATE TABLE credit_orders ("));
+        assert_eq!(super::PAYMENT_EVENTS_MIGRATION, super::ORDERS_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 37].contains("CREATE TABLE payment_events ("));
+        assert_eq!(MIGRATIONS.len() as u32, super::LATEST_MIGRATION);
     }
 
     #[test]
@@ -6388,8 +6524,8 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
-            // The schema as it was at 67 (without 68's analytics and 69's
-            // queue requests), with an artifact.
+            // The schema as it was at 67 (nothing of the migrations after
+            // 68 either), with an artifact.
             c.execute_batch(
                 "ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
@@ -6399,7 +6535,11 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
                  DROP TABLE access_grants;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
                  DROP TABLE queue_member_invites;
                  DROP INDEX queue_members_in_order;
                  ALTER TABLE queue_service_grants DROP COLUMN origins_json;
@@ -6423,7 +6563,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6478,7 +6618,11 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
                  DROP TABLE access_grants;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
                  DROP TABLE queue_member_invites;
                  DROP INDEX queue_members_in_order;
                  INSERT INTO queues (id, name, person, origins_json, created_at)
@@ -6493,7 +6637,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6525,8 +6669,9 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was just before `QUEUE_ACCESS_MIGRATION` (the
-            // inbox as migration 70 made it), with an inbox item of each
-            // kind it took and a queue with members.
+            // inbox as migration 70 made it, and none of the migrations
+            // after it), with an inbox item of each kind it took and a
+            // queue with members.
             c.execute_batch(&format!(
                 "ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
@@ -6536,7 +6681,11 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
                  DROP TABLE access_grants;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
                  DROP TABLE queue_member_invites;
                  PRAGMA user_version = {};",
                 super::QUEUE_ACCESS_MIGRATION - 1
@@ -6620,7 +6769,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6675,7 +6824,11 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "ALTER TABLE remote_links DROP COLUMN pulled;
+                "DROP TABLE payment_events;
+                 DROP TABLE credit_orders;
+                 DROP TABLE credit_purchases;
+                 ALTER TABLE usage_rows DROP COLUMN purchased_milli;
+                 ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP INDEX clax_erase_owed_by_next_try;
                  ALTER TABLE clax_erase_owed DROP COLUMN next_try;
@@ -6691,7 +6844,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), super::LATEST_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
@@ -6760,7 +6913,10 @@ mod tests {
         assert_eq!(super::CLAX_ADMISSIONS_MIGRATION, 74);
         assert_eq!(super::CLAX_ERASES_MIGRATION, 75);
         assert_eq!(super::PULLED_LINKS_MIGRATION, 76);
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(super::PURCHASES_MIGRATION, 77);
+        assert_eq!(super::ORDERS_MIGRATION, 78);
+        assert_eq!(super::PAYMENT_EVENTS_MIGRATION, 79);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7540,7 +7696,6 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8040,14 +8195,16 @@ mod tests {
         // to 66, the Content Security Policy's to 67, analytics' to 68, the
         // preview fixes' to 69, the queue requests' to 70, the queue makers' to 71,
         // the queue access's to 72, the grant graph's to 73, the clax
-        // admissions' to 74, the clax erases' to 75 and the pulled links' to 76.
+        // admissions' to 74, the clax erases' to 75, the pulled links' to 76,
+        // the purchased credits' to 77, the orders' to 78 and the payment
+        // events' to 79.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+            assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
             (columns_of(&c), every_row(&c))
         };
 
@@ -8055,8 +8212,9 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::PULLED_LINKS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 76 after it are one later now"
+            MIGRATIONS.len() as u32 + 1,
+            "ClaxBot's 50 and the migrations 51 to {} after it are one later now",
+            MIGRATIONS.len()
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -8075,7 +8233,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&copied), MIGRATIONS.len() as u32);
         assert_eq!(
             every_row(&copied),
             before,
@@ -8089,7 +8247,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::PULLED_LINKS_MIGRATION + 1, schema, rows)
+            (MIGRATIONS.len() as u32 + 1, schema, rows)
         );
     }
 
@@ -8362,8 +8520,7 @@ mod tests {
     #[test]
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
-        let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::PULLED_LINKS_MIGRATION);
+        let last = super::LATEST_MIGRATION;
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -8991,7 +9148,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9267,7 +9424,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9357,7 +9514,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9679,7 +9836,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9939,7 +10096,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::PULLED_LINKS_MIGRATION);
+        assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9950,7 +10107,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::PULLED_LINKS_MIGRATION
+                    if found == MIGRATIONS.len() as u32
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

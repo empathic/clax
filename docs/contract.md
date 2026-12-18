@@ -10517,7 +10517,7 @@ the body below.
 | `view.audit` | `filters` | the audit view opened or filtered |
 | `view.usage` | `subject_person, week?` | a usage page opened |
 | `admin.role` | `person, role (admin), op (grant\|remove)` | the owner granted or removed admin |
-| `admin.flag` | `person, flag (claxbot\|claxbot_unenforced), value` | a flag changed |
+| `admin.flag` | `person, flag (claxbot\|claxbot_unenforced\|claxbot_buy), value` | a flag changed |
 | `admin.credits` | `person, lift_from, lift_to, reason` | a person's weekly lift changed |
 | `admin.provider` | `fields[]` (the setting keys that changed), `values{key: value}` (their new values; none is a secret) | ClaxBot's provider, models or caps changed |
 | `admin.key` | `scope (instance\|own), op (set\|clear\|use_own), last4, person?` (an own key's person), `value` (with `use_own`: whether the key is now in use) | a model key set or cleared, or an own key put in or out of use; never the key |
@@ -10883,7 +10883,9 @@ owner's public ID is.
   row; only the owner grants or removes `admin`, recorded as `admin.role`.
   A revoked person is a member, whatever row is left.
 - **Flags** (`person_flags`): `claxbot` (on for the owner, off for anyone
-  else until set) and `claxbot_unenforced` (off); other names are refused
+  else until set), `claxbot_unenforced` (off) and `claxbot_buy` (may buy
+  ClaxBot credits where the instance sells them: on for the owner, off for
+  anyone else until set); other names are refused
   (`unknown_flag`), and a stored row of another name is ignored. Each
   change is an `admin.flag`.
 - **Settings** (`bot_settings`): `base_url`, `models.default|quick|complex`,
@@ -11041,7 +11043,7 @@ handle, `*system` as "Clax".
 |---|---|---|
 | `GET /api/me/bot`, `PUT /api/me/bot {use_own?, web?}`, `PUT`/`DELETE /api/me/bot/key` | the owner and connected people, their own; the answer's `web` is `{on, offered, operations, why_off, prices}`: `on` the person's own choice (default true), `offered` when the admin turned on search or fetch and the host's source can perform it (a daemon fetches without a Cloudflare account and searches only with one), `operations` `{search, fetch}` which, `why_off` `admin_off`, `person_off`, `not_configured` or `null` (web use is on), `prices` `{search_milli, fetch_milli}` the milli-credits one request costs them at their key source, a search on the active provider's `web.search.<provider>` line (each `null` for a line that does not exist); `PUT /api/me/bot` with neither field is 400 `empty_request`, and a request any field of which is refused (`use_own` without an own key: 404) changes nothing; `web` is recorded as `me.web {person, value}` | `admin.key` (scope `own`) |
 | `GET /api/me/usage?week=` | the same; on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay) | `view.usage` |
-| `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
+| `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced, claxbot_buy}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |
 | `POST /api/bot/runs {thread_ids, artifact_id}`; a send or batch with `to: "claxbot"`; `POST /api/artifacts:new` with `build: "claxbot"`; a person's comment on a thread whose last run ended | the sender (a person, or their agent: the run acts for that person); SameOrigin | `bot.run_start`, or `bot.refused` and 403 `no_flag`, `credits_exhausted`, `not_configured` or `model_not_priced` before any model call |
 | `GET /api/bot/runs?artifact=`, `GET /api/bot/runs/<id>`, `GET /api/bot/runs/<id>/events` | the person a run acts for, admins, and anyone who may read its artifact (read-only); a live page's runs the owner's alone; on a hosted Clax an admin as below | `view.run` |
