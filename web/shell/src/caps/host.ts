@@ -7,6 +7,7 @@ import type { FileMeta, SampleStatus } from "../api";
 import type { ArtifactEvent } from "../events";
 import type { Thread } from "../threads";
 import type { Working } from "../view/working-model";
+import type { ComposerPlacement } from "../view/composer-place";
 import { type Declared, type Served, declaredConfig, isAvailable } from "./availability";
 import { deviceLink } from "./device-link";
 import { CapError } from "./errors";
@@ -21,7 +22,7 @@ export interface CommentsUi {
    * unless `opts.area` (a page's drawn area), which moves that composer to
    * the new anchor with its text. `label` is the page's words for the spot,
    * shown in the composer only. */
-  openComposer(d: { anchor: Anchor; version: number; clip: Blob | null; clipError?: string; label?: string; capturing?: boolean; clipToken?: string }, opts?: { area?: boolean }): boolean;
+  openComposer(d: { anchor: Anchor; version: number; clip: Blob | null; clipError?: string; label?: string; capturing?: boolean; clipToken?: string; placement?: ComposerPlacement; targetRect?: Box | null }, opts?: { area?: boolean }): boolean;
   /** The clip for the composer opened with `clipToken` (dropped when that
    * composer is gone or was opened again for another pick). */
   attachClip?(clipToken: string, clip: Blob | null, clipError?: string): void;

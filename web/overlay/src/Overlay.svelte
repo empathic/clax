@@ -41,6 +41,7 @@
   import Annotator from "./Annotator.svelte";
   import { type CaptureDeps, type Captured, captureExact, captureFor } from "./capture";
   import { displayCaptureSupported } from "../../bridge/src/display-capture";
+  import { clearOverlayDraft, loadOverlayDraft, reopenDraftKey, reportDraftKey, saveOverlayDraft } from "./drafts";
   import {
     BadgeWatch, type Draft, POLL_MS, Poll, type ReporterApi, type Session, type Timers, canSend, carryShapes, clipOf, clipStatus, defaultShapes,
     failureText, newDraft, pageUrl, previewFix, quoteOf, realTimers, reopenOf, reportOf, safeLink, summaryOf, takeReportLink,
@@ -61,6 +62,7 @@
     host: Element;
     picker: (onPick: (p: Picked) => void, onCancel: () => void, onHover?: (what: string | null) => void) => Picker;
     session: Session;
+    queue?: string;
     externalId?: string;
     launcher?: "corner" | false;
     canFile?: boolean;
@@ -77,11 +79,12 @@
     reportsLabel?: string;
   };
   let {
-    client, doc, host, picker: makePicker, session, externalId, launcher = "corner", canFile = true, capture: captureDeps = {}, flatten: flattenDeps = browserFlatten,
+    client, doc, host, picker: makePicker, session, queue = "default", externalId, launcher = "corner", canFile = true, capture: captureDeps = {}, flatten: flattenDeps = browserFlatten,
     timers = realTimers, onBadge, onFiled, onShowReports, reportsLabel = "Your reports",
   }: Props = $props();
 
   const win = untrack(() => doc.defaultView ?? window);
+  const draftKey = (d: Draft) => (d.purpose.kind === "reopen" ? reopenDraftKey(queue, d.purpose.report.id) : reportDraftKey(queue, pageUrl(doc), d.anchor));
 
   /** The mode bar, while it is open: the mode on (none yet for a reopen's note). */
   let bar = $state<{ mode: Mode | null } | null>(null);
@@ -261,6 +264,7 @@
       d.shapes = [];
     } else {
       draft = newDraft(mode === "screen" ? null : p!.anchor, { kind: "new" }, session.diagnosticsDefault);
+      draft.body = loadOverlayDraft(draftKey(draft));
       d = draft;
     }
     const of = d;
@@ -325,6 +329,7 @@
   /** Drops the draft and gives focus back to the Report button. */
   function cancel(): void {
     const wasReopen = draft?.purpose.kind === "reopen";
+    if (draft) clearOverlayDraft(draftKey(draft));
     draft = null;
     pendingFor = null;
     pickFor = null;
@@ -367,6 +372,7 @@
       const purpose = d.purpose;
       if (purpose.kind === "reopen") {
         const r = await client.reopen(purpose.report.id, reopenOf(d, marked));
+        clearOverlayDraft(draftKey(d));
         if (draft !== d) return;
         merge(r);
         draft = null;
@@ -379,6 +385,7 @@
         return;
       }
       const r = await client.fileReport(reportOf(d, { url: pageUrl(doc), title: doc.title }, { externalId }, marked));
+      clearOverlayDraft(draftKey(d));
       if (draft !== d) return;
       draft = null;
       revokeClip();
@@ -519,6 +526,7 @@
     filed = null;
     revokeClip();
     draft = newDraft(null, { kind: "reopen", report: r }, session.diagnosticsDefault);
+    draft.body = loadOverlayDraft(reopenDraftKey(queue, r.id));
     const of = draft;
     const begun = session.begin(null);
     of.diagnostics = begun.diagnostics;
@@ -592,6 +600,7 @@
         <p class="small"><button type="button" class="ghost" onclick={() => { bar = { mode: null }; }}>{draft.clip.state === "none" ? "Add a screenshot" : "Retake the screenshot"}</button></p>
       {/if}
       <textarea rows={3} aria-label={reopening ? "What is still broken" : "Report"} placeholder={reopening ? "What is still broken?" : "What should change here?"} {@attach el => el.focus()} bind:this={noteEl} bind:value={draft.body}
+        oninput={e => { if (draft) saveOverlayDraft(draftKey(draft), e.currentTarget.value); }}
         onkeydown={e => {
           if (e.key === "Escape") { e.preventDefault(); cancel(); }
           else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) { e.preventDefault(); void send(); }
@@ -617,7 +626,7 @@
       <p id="cx-drop-text">Start a new report? Your "Still broken" note and its screenshot will be dropped.</p>
       <div class="actions">
         <button type="button" {@attach el => el.focus()} onclick={() => { confirmDrop = null; queueMicrotask(() => noteEl?.focus()); }}>Keep writing</button>
-        <button type="button" class="primary" onclick={() => { const m = confirmDrop?.mode ?? "element"; draft = null; startReport(m); }}>Drop it</button>
+        <button type="button" class="primary" onclick={() => { const m = confirmDrop?.mode ?? "element"; if (draft) clearOverlayDraft(draftKey(draft)); draft = null; startReport(m); }}>Drop it</button>
       </div>
     </div>
   {/if}
@@ -648,7 +657,7 @@
   {/if}
 
   {#if open}
-    <Reports {reports} error={loadError} {expanded} onExpand={expand} onReply={reply} onVerify={verify} onStillBroken={stillBroken} onClose={closeReports} />
+    <Reports {reports} error={loadError} {expanded} {queue} onExpand={expand} onReply={reply} onVerify={verify} onStillBroken={stillBroken} onClose={closeReports} />
   {/if}
 
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}

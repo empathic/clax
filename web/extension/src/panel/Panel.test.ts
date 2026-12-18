@@ -216,6 +216,20 @@ describe("Panel", () => {
     await view.rerender({ link: link(state({ enabled: false, page: null, threads: [] })) as never });
     expect(screen.queryByRole("button", { name: "Turn off in this tab" })).toBeNull();
   });
+
+  it("preserves a reply draft when a resolved thread is reopened in the side panel", async () => {
+    const done = { ...thread, status: "resolved" as const, resolved_at: "2026-10-05T10:00:30.000Z" };
+    const l = link(state({ threads: [done as never] }));
+    const { container, rerender } = render(Panel, { props: { link: l as never, now: new Date("2026-10-05T10:01:00.000Z") } });
+    (container.querySelector<HTMLDetailsElement>(".section-resolved")!).open = true;
+    const input = () => container.querySelector<HTMLInputElement>(`[data-thread="${thread.id}"] input[aria-label="Reply"]`)!;
+    await fireEvent.input(input(), { target: { value: "Still misaligned" } });
+    await fireEvent.click(within(container.querySelector<HTMLElement>(`[data-thread="${thread.id}"]`)!).getByRole("button", { name: "Reopen" }));
+    expect(l.sent).toContainEqual({ t: "reopen", threadId: thread.id });
+    await rerender({ link: link(state({ threads: [{ ...done, status: "open", resolved_at: null } as never] })) as never, now: new Date("2026-10-05T10:01:00.000Z") });
+    expect(container.querySelector(`.section-open [data-thread="${thread.id}"]`)).not.toBeNull();
+    expect(input().value).toBe("Still misaligned");
+  });
 });
 
 describe("Panel: the Send menu", () => {
@@ -342,6 +356,24 @@ describe("Panel: the site's other pages", () => {
     await fireEvent.click(within(card).getByRole("button", { name: "Go to page /users/2" }));
     await settle();
     expect(acts()).toEqual([{ t: "open-thread", threadId: T3 }]);
+  });
+
+  it("preserves a reply draft in Elsewhere across collapse and expand, and clears it on Reply", async () => {
+    const l = siteLink();
+    const { container } = render(Panel, { props: { link: l as never, now: NOW, store: area() } });
+    await fireEvent.click(screen.getByText("Avatar is blurry"));
+    const card = () => container.querySelector<HTMLElement>(`[data-thread="${T3}"]`)!;
+    await fireEvent.input(within(card()).getByLabelText("Reply"), { target: { value: "Check retina scale" } });
+    // Collapse and reopen the card in Elsewhere: draft survives.
+    await fireEvent.click(card().querySelector<HTMLButtonElement>(".card-head")!);
+    expect(card().querySelector('input[aria-label="Reply"]')).toBeNull();
+    await fireEvent.click(card().querySelector<HTMLButtonElement>(".card-head")!);
+    expect((within(card()).getByLabelText("Reply") as HTMLInputElement).value).toBe("Check retina scale");
+    // Sending clears the persisted draft.
+    await fireEvent.click(within(card()).getByRole("button", { name: "Reply" }), { detail: 1 });
+    await fireEvent.click(card().querySelector<HTMLButtonElement>(".card-head")!);
+    await fireEvent.click(card().querySelector<HTMLButtonElement>(".card-head")!);
+    expect((within(card()).getByLabelText("Reply") as HTMLInputElement).value).toBe("");
   });
 
   it("replies to, resolves, reopens and sends another page's thread from its card, @agent included, to its page's agent as there", async () => {

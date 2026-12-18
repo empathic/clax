@@ -12,6 +12,7 @@
   // the worker how tall its content is (`size`), whenever that changes, and
   // the overlay fits the frame to it.
   import Composer from "../../../shell/src/ui/Composer.svelte";
+  import { clearCommentDraft, extComposerDraftKey, loadCommentDraft, saveCommentDraft } from "../../../shell/src/view/comment-drafts";
   import type { Draft } from "../../../shell/src/view/composer-model";
   import { dataUrlBlob } from "../data-url";
   import { type ComposerNote, MAX_COMPOSER_HEIGHT, isToComposer } from "../messages";
@@ -29,6 +30,7 @@
   };
 
   let draft = $state<Draft | null>(null);
+  let draftKey: string | null = null;
   let typed = "";
   let failure = $state<string | null>(null);
   let away = $state(false);
@@ -50,12 +52,21 @@
     p.onMessage.addListener((m: unknown) => {
       if (!isToComposer(m)) return;
       if (m.t === "draft") {
-        const { anchor, clipUrl, clipError, capturing } = m;
+        const { anchor, clipUrl, clipError, capturing, pageUrl } = m;
+        const key = extComposerDraftKey(pageUrl ?? "", anchor);
+        draftKey = key;
+        const saved = loadCommentDraft(key);
         void shortcut.then(keys => {
-          draft = { pickId: id, anchor, version: 0, clip: clipUrl ? dataUrlBlob(clipUrl) : null, clipError: clipMessage(clipError, keys), capturing };
+          if (saved && !typed.trim()) typed = saved;
+          draft = {
+            pickId: id, anchor, version: 0, clip: clipUrl ? dataUrlBlob(clipUrl) : null,
+            clipError: clipMessage(clipError, keys), capturing,
+            ...(saved ? { initialBody: saved } : {}),
+          };
         });
       } else if (m.t === "posted") {
         done = true;
+        if (draftKey) clearCommentDraft(draftKey);
         waiting?.ok();
         waiting = null;
       } else {
@@ -115,6 +126,7 @@
   /** Cancel: over the port while the worker holds it, else as a one-off message. */
   function cancel(): void {
     done = true;
+    if (draftKey) clearCommentDraft(draftKey);
     if (!gone) {
       try { port.postMessage({ t: "cancel" }); return; } catch { gone = true; }
     }
@@ -125,7 +137,7 @@
 <div class="fit" bind:this={fit}>
   {#if notice}<p class="notice" role="alert">{notice}</p>{/if}
   {#if draft}
-    <Composer {draft} onCancel={cancel} onSubmit={submit} onText={t => { typed = t; }} />
+    <Composer {draft} initialBody={draft.initialBody} onCancel={cancel} onSubmit={submit} onText={(t, reason) => { typed = t; if (reason !== "close" && draftKey) saveCommentDraft(draftKey, t); }} />
   {:else}
     <p class="wait">Preparing the comment…</p>
   {/if}

@@ -1,6 +1,8 @@
 import { afterAll, afterEach, expect, vi } from "vitest";
+import { forgetOverlayDrafts } from "../overlay/src/drafts";
 import { trackWork } from "./src/test/settled";
 import { WAIT_MS } from "./src/test/timeouts";
+import { forgetCommentDrafts } from "./src/view/comment-drafts";
 
 // `settled()` (src/test/settled.ts) waits for the zero-delay timers and
 // response reads the code under test starts: track them from the first.
@@ -70,6 +72,8 @@ afterEach(async () => { await vi.dynamicImportSettled(); });
 // subscribes must unsubscribe when it goes): a stream left with watchers
 // stays linked, and its timers fire after the environment is torn down.
 afterEach(() => {
+  forgetCommentDrafts();
+  forgetOverlayDrafts();
   const streams = (globalThis as { claxWatchedStreams?: Set<{ watching: string[]; open: boolean }> }).claxWatchedStreams;
   const left = streams ? [...streams].filter(s => s.open).map(s => s.watching) : [];
   streams?.clear();

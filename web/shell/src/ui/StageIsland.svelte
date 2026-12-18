@@ -23,6 +23,7 @@
   import { registerShield } from "../caps/gesture";
   import { shellPath } from "../route";
   import { type ArtifactController, policyOf, viewReady } from "../view/artifact-controller";
+  import { type PlacedComposer, placeComposer } from "../view/composer-place";
   import { permissionsOpen } from "./more-menu.svelte";
   import ApprovalBar from "./ApprovalBar.svelte";
   import ApprovalDialog from "./ApprovalDialog.svelte";
@@ -78,6 +79,40 @@
     registerShield(el);
     return () => registerShield(null);
   };
+  let composerEl = $state<HTMLElement | undefined>(undefined);
+  let placed = $state<PlacedComposer | null>(null);
+  $effect(() => {
+    const draft = s.draft;
+    const el = composerEl;
+    const narrow = s.narrow;
+    if (!draft || !el || (draft.placement ?? "corner") === "corner") { placed = null; return; }
+    const stageEl = el.closest<HTMLElement>(".stage");
+    if (!stageEl) { placed = null; return; }
+    const update = () => {
+      const sr = stageEl.getBoundingClientRect();
+      const fr = stageEl.querySelector<HTMLIFrameElement>(":scope > iframe.frame")?.getBoundingClientRect();
+      const ox = fr ? fr.left - sr.left : 0;
+      const oy = fr ? fr.top - sr.top : 0;
+      const tr = draft.targetRect;
+      const target = tr ? { x: tr.x + ox, y: tr.y + oy, w: tr.w, h: tr.h } : null;
+      const cr = el.getBoundingClientRect();
+      const cw = cr.width > 0 ? cr.width : Math.min(360, Math.max(0, sr.width - 32));
+      const ch = cr.height > 0 ? cr.height : 190;
+      const docEl = document.documentElement;
+      const floating = docEl.dataset.drawer === "float";
+      const cs = floating ? getComputedStyle(docEl) : null;
+      const clearLeft = cs ? parseFloat(cs.getPropertyValue("--float-clear-left")) || 0 : 0;
+      const clearRight = cs ? parseFloat(cs.getPropertyValue("--float-clear-right")) || 0 : 0;
+      placed = placeComposer({ target, stage: { w: sr.width, h: sr.height }, composer: { w: cw, h: ch }, placement: draft.placement ?? "corner", clearLeft, clearRight, narrow });
+    };
+    update();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+    ro?.observe(stageEl);
+    ro?.observe(el);
+    const mo = typeof MutationObserver === "function" ? new MutationObserver(update) : null;
+    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "data-drawer"] });
+    return () => { ro?.disconnect(); mo?.disconnect(); };
+  });
 </script>
 
 {#if viewReady(s)}
@@ -116,7 +151,10 @@
   {#if s.draft}
     {@const draft = s.draft}
     {#key draft.pickId}
-      <Composer {draft} onText={v => ctl.composerInput(v)} onFocused={() => ctl.composerFocused(draft.pickId)}
+      <Composer {draft} initialBody={draft.initialBody}
+        placementStyle={placed?.mode === "anchored" ? { left: placed.left, top: placed.top } : null}
+        onFormEl={el => { composerEl = el; }}
+        onText={(v, reason, pickId) => ctl.composerInput(v, reason, pickId)} onFocused={() => ctl.composerFocused(draft.pickId)}
         onCancel={() => ctl.cancelDraft()} onSubmit={body => ctl.submitDraft(body, draft)} onDropped={() => ctl.app?.dropped()} send={!!ctl.app} />
     {/key}
   {/if}

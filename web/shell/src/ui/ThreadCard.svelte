@@ -61,8 +61,8 @@
     noSend?: boolean;
     /** Other people writing a reply here now (the live layers), given the thread's ID. */
     writers?: Snippet<[string]>;
-    /** Hears the reply box's text as it is typed, and "" once it is sent. */
-    onReplyText?(t: Thread, text: string): void;
+    /** Hears the reply box's text as it is typed, once sent, and when the card unmounts. */
+    onReplyText?(t: Thread, text: string, reason?: "input" | "sent" | "unmount"): void;
     /** The reply box's text when the card mounts (a draft its caller kept); empty by default. Told to no one. */
     draft?: string;
     /** `onResolve` resolves an open thread and reopens a resolved one. */
@@ -114,15 +114,16 @@
     const body = reply;
     if (!body.trim() || replying) return;
     replyErr = null;
-    const posted = () => { if (reply === body) { reply = ""; onReplyText?.(t, ""); } };
+    const posted = () => { if (reply === body) { reply = ""; onReplyText?.(t, "", "sent"); } };
     const r = onReply(t, body);
     if (!(r instanceof Promise)) { posted(); return; }
     replying = true;
     r.then(posted, e => { replyErr = failureText(POST_FAILED, e); }).finally(() => { replying = false; });
   };
   // A reply left unsent goes with the card (the thread resolved, filtered
-  // out, or on another page): others stop seeing it as a draft.
-  $effect(() => () => { if (reply.trim()) onReplyText?.(t, ""); });
+  // out, or on another page): others stop seeing it as a draft, while the
+  // caller keeps the stored draft across remounts.
+  $effect(() => () => { if (reply.trim()) onReplyText?.(t, "", "unmount"); });
   // While the box holds text, the connection notice says what was written is kept.
   const uid = $props.id();
   $effect(() => {
@@ -233,7 +234,7 @@
     {#if !readOnly && !noReply}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <form class="reply" onclick={e => e.stopPropagation()} onsubmit={e => e.preventDefault()}>
-      <input aria-label="Reply" placeholder="Reply, or @name someone" bind:value={reply} onkeydown={replyKey} oninput={() => onReplyText?.(t, reply)} />
+      <input aria-label="Reply" placeholder="Reply, or @name someone" bind:value={reply} onkeydown={replyKey} oninput={() => onReplyText?.(t, reply, "input")} />
       <button type="button" onclick={e => { hint = guardedAction(e, "reply", send); }}>Reply</button>
     </form>
     {/if}
