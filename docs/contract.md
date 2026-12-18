@@ -9063,7 +9063,8 @@ viewer holds this label: a new socket gets it at once); 4401 `reproof` (on an
 artifact's site, the pass the socket lives by was proved too long ago to be
 renewed without a ticket, or passed the 24-hour limit, also with no other
 event: the page connects once more, with the pass its browser holds now,
-which the shell makes again in the background every 50 minutes; a socket
+which the shell makes again in the background every 50 minutes and when
+the page wakes with it older than that; a socket
 that then does not open ends the room as `revoked`); 1013 `try again` (on
 an artifact's site, the renewal of the socket's pass went unanswered for a
 minute; while a renewal is unanswered the socket neither delivers what
@@ -12601,8 +12602,12 @@ was made; and a run's end, sent until it is acknowledged.
   answered with a document: a visit that sets nothing is sent to
   `/_clax/session?next=<path>`, which sends the browser to sign in (a
   frame without the site's cookies is told so there). While the page stays, the shell makes the
-  frame's pass again every 50 minutes, and once when the frame reports it
-  lost its cookie after it had one: a hidden frame of the same site runs
+  frame's pass again every 50 minutes; once when the page is back after
+  being asleep or offline (its document visible again, or the browser
+  online again) with its pass last made more than 50 minutes ago by the
+  wall clock, as timers do not run while the computer sleeps, the 50
+  minutes then counting from that one; and once when the frame reports it
+  lost its cookie after it had one: one runs at a time, and a hidden frame of the same site runs
   the same handshake (`/_clax/session/start?next=/_clax/healthz`, a code,
   `/_clax/session?code=`), whose cookie lands in the frame's partitioned
   jar, so the page's next request and its room socket's next connection

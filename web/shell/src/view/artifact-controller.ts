@@ -1472,7 +1472,7 @@ export class ArtifactController {
           if (this.hs.el === this.frame?.el) this.frame.reveal();
           if (this.hs.page && this.s.origin) {
             this.refresh ??= new SiteRefresh({ origin: this.s.origin, codeFor: state => this.codeFor(state) });
-            this.refresh.start();
+            this.refresh.made();
           }
         }
         this.pendingPick = null;
