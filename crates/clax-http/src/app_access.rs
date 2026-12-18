@@ -283,19 +283,24 @@ impl AppSites {
     /// # Errors
     /// The storage's.
     pub fn with<T>(&self, aid: &ArtifactId, f: impl FnOnce(&mut AppObject, i64) -> T) -> Result<T> {
-        let (out, changed) = {
+        // Kept under the lock: two changes of one clax write their facts in
+        // the order they made them, so the newer is the one kept.
+        let (out, open) = {
             let mut objects = self.objects.lock().unwrap_or_else(|e| e.into_inner());
             let obj = objects
                 .entry(aid.as_str().to_string())
                 .or_insert_with(|| AppObject::wake(aid.as_str(), self.facts.load(aid), nonce()));
             let before = obj.facts().clone();
             let out = f(obj, (self.now)());
-            let changed = (*obj.facts() != before).then(|| obj.facts().clone());
-            (out, changed)
+            let open = if *obj.facts() == before {
+                None
+            } else {
+                self.facts.keep(aid, obj.facts())?;
+                Some(obj.facts().current.as_ref().is_some_and(|g| g.open))
+            };
+            (out, open)
         };
-        if let Some(facts) = changed {
-            self.facts.keep(aid, &facts)?;
-            let open = facts.current.as_ref().is_some_and(|g| g.open);
+        if let Some(open) = open {
             let hooks = self
                 .on_change
                 .lock()
@@ -430,7 +435,9 @@ impl AppSites {
                         renewed = self.ask(shell, aid, vec![again]).await;
                     }
                     let Some(r) = renewed.take().filter(|r| r.key() == key) else {
-                        return Ok(Served::Refuse(Refusal::RenewalRefused));
+                        // No answer (the shell object unreachable): on an
+                        // open site the request is a visitor's (rule 2).
+                        return self.or_visitor(aid, req, Refusal::RenewalRefused);
                     };
                     let (next, send) = self.with(aid, |o, now| o.decide_renewed(&r, req, now))?;
                     d = next;
@@ -438,7 +445,25 @@ impl AppSites {
                 }
             }
         }
-        Ok(Served::Refuse(Refusal::RenewalRefused))
+        self.or_visitor(aid, req, Refusal::RenewalRefused)
+    }
+
+    /// `req` served as an anonymous visitor's when its site is open to the
+    /// world and that is enough for it (rule 2); else refused for `why`.
+    fn or_visitor(&self, aid: &ArtifactId, req: &Request<'_>, why: Refusal) -> Result<Served> {
+        let anon = Request {
+            pass: None,
+            page_load: false,
+            ..*req
+        };
+        let (d, _) = self.with(aid, |o, now| o.decide(&anon, now))?;
+        Ok(match d {
+            Decision::Serve(Authority::Visitor) => Served::Serve {
+                authority: Authority::Visitor,
+                pass: None,
+            },
+            _ => Served::Refuse(why),
+        })
     }
 
     /// Rule 10: whether a socket living by `att` goes on, renewing its pass
@@ -498,5 +523,137 @@ impl AppLink for AppSites {
 
     async fn erase(&self, aid: &ArtifactId) -> Result<()> {
         AppSites::erase(self, aid)
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+    use clax_core::access::messages::EndedSession;
+    use std::sync::{Arc, OnceLock, Weak};
+
+    /// Facts kept in memory, each write checking that the app objects'
+    /// lock is held while it is made.
+    #[derive(Default)]
+    struct UnderLock {
+        sites: OnceLock<Weak<AppSites>>,
+        kept: std::sync::Mutex<Vec<StoredFacts>>,
+    }
+
+    impl FactsStore for UnderLock {
+        fn load(&self, _: &ArtifactId) -> StoredFacts {
+            StoredFacts::default()
+        }
+
+        fn keep(&self, _: &ArtifactId, facts: &StoredFacts) -> Result<()> {
+            let sites = self.sites.get().and_then(Weak::upgrade).expect("the sites");
+            assert!(
+                sites.objects.try_lock().is_err(),
+                "facts are written while the lock that ordered them is held"
+            );
+            self.kept.lock().unwrap().push(facts.clone());
+            Ok(())
+        }
+
+        fn erase(&self, _: &ArtifactId) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A shell object never reached.
+    struct Away;
+
+    #[async_trait::async_trait]
+    impl AccessHost for Away {
+        async fn call(
+            &self,
+            _: &ArtifactId,
+            _: AccessOp,
+        ) -> Result<crate::access_host::AccessReply> {
+            Err(clax_core::CoreError::TaskFailed)
+        }
+
+        async fn erase(&self, _: &ArtifactId) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_site_serves_a_visitor_when_a_renewal_finds_no_shell() {
+        use clax_core::access::messages::Generation;
+        use clax_core::access::{Holder, PassClaims, SessionHolder, SigningKey};
+        use clax_core::db::Level;
+        let key = SigningKey::from_seed(&[2; 32]);
+        let aid = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
+        let now = 1_800_000_000;
+        let facts = |open| StoredFacts {
+            current: Some(Generation {
+                generation: 2,
+                open,
+                shell_key: key.verifying_key().into(),
+            }),
+            ended: Default::default(),
+        };
+        // A pass of the generation before: its request waits on a renewal.
+        let stale = key
+            .sign_pass(&PassClaims {
+                clax: aid.as_str().into(),
+                level: Level::View,
+                generation: 1,
+                proved: now,
+                holder: Holder::Session(SessionHolder {
+                    person: "per_sam".into(),
+                    session: "sam".into(),
+                    session_expires: now + 86_400,
+                }),
+            })
+            .unwrap()
+            .expose()
+            .to_owned();
+        let req = Request {
+            pass: Some(&stale),
+            needs: Level::Public,
+            page_load: false,
+        };
+        for (open, want) in [
+            (
+                true,
+                Served::Serve {
+                    authority: Authority::Visitor,
+                    pass: None,
+                },
+            ),
+            (false, Served::Refuse(Refusal::RenewalRefused)),
+        ] {
+            let store = Arc::new(MemoryFacts::default());
+            store.keep(&aid, &facts(open)).unwrap();
+            let sites = AppSites::new(store, Arc::new(move || now));
+            assert_eq!(
+                sites.decide(&Away, &aid, &req).await.unwrap(),
+                want,
+                "open: {open}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_app_objects_facts_are_written_in_the_order_they_changed() {
+        let store = Arc::new(UnderLock::default());
+        let sites = Arc::new(AppSites::new(store.clone(), Arc::new(|| 1_000)));
+        assert!(store.sites.set(Arc::downgrade(&sites)).is_ok());
+        let aid = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
+        for s in ["s1", "s2"] {
+            let ended = ToApp::SessionEnded(EndedSession {
+                session: s.into(),
+                learned_at: 1_000,
+            });
+            sites
+                .with(&aid, |o, now| take_all::<()>(o, vec![ended], &[], now))
+                .unwrap();
+        }
+        let kept = store.kept.lock().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1].ended.len(), 2, "the newer facts are the last kept");
     }
 }
