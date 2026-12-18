@@ -209,13 +209,16 @@ class World {
    * answers, and the site cookie it ends with ("" when it did not). */
   async handshake(actor, aid) {
     const started = await send(this.port, "GET", "/_clax/session/start?next=%2F", { host: this.siteHost(aid) });
-    const state = setCookie(started, "clax_site_state");
+    // The cookie holds the state's secret; the page hands out what the
+    // code is bound to (its hash; the secret itself on a build before).
+    const secret = setCookie(started, "clax_site_state");
+    const state = /"state":"([A-Za-z0-9_-]+)"/.exec(started.text ?? "")?.[1] ?? secret;
     const minted = await this.app(actor, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
     let redeemed = null;
     let cookie = "";
     const src = minted.json?.src;
     if (typeof src === "string" && src.includes("/_clax/session")) {
-      redeemed = await send(this.port, "GET", src.slice(src.indexOf("/_clax/session")), { host: this.siteHost(aid), cookie: `clax_site_state=${state}` });
+      redeemed = await send(this.port, "GET", src.slice(src.indexOf("/_clax/session")), { host: this.siteHost(aid), cookie: `clax_site_state=${secret}` });
       cookie = setCookie(redeemed, "clax_site");
     }
     return { started, minted, redeemed, cookie };

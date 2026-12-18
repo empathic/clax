@@ -12565,15 +12565,24 @@ was made; and a run's end, sent until it is acknowledged.
   redeems. A pass is set as the site cookie only beside a **state** the
   browser holds in the site host's state cookie (`clax_site_state`, on `https`
   `__Host-clax_site_state`, so no sibling site can set it; host-only,
-  `Path=/`, `HttpOnly`, ten minutes), so a pass got for one browser is
-  planted in no other; a top-level hand-back clears the state, a frame's
-  keeps it, and a handshake reuses the state the browser holds (a fresh
-  one when it holds none), so two tabs signing in at once share it.
+  `Path=/`, `HttpOnly`): a secret the site issued for its clax, signed
+  with a key only the site's server holds and good for ten minutes by its
+  clock. The secret is in no address, body or message: they carry its
+  SHA-256 (base64url, the `state` below), a code is bound to that, and
+  the site sets the pass only when the cookie's secret, as it issued it
+  and not expired, hashes to the `state` its address names. So a pass
+  got for one browser is planted in no other, and whoever reads a code
+  and its state cannot redeem it off the browser. A value the site did
+  not sign (one a page set itself), one made for another clax, or one
+  past its ten minutes counts as no state. A top-level hand-back clears
+  the state, a frame's keeps it, and a handshake reuses the state the
+  browser holds while more than half its life is left (a fresh one
+  otherwise), so two tabs signing in at once share it.
   Top-level, the site's redirect to `/site-signin` sets the state
-  (`SameSite=Lax`) and names it, and `/site-signin` sends the browser on
+  (`SameSite=Lax`) and names its hash, and `/site-signin` sends the browser on
   to `/_clax/session?code=<code>&state=<state>&next=<path>`; framed, the
   site's `/_clax/session/start?next=<path>` sets it partitioned and posts
-  `{"type": "clax:site-state", "state", "next"}` to the shell's origins
+  `{"type": "clax:site-state", "state", "next"}` (`state` the hash) to the shell's origins
   alone (the public origin, or a local daemon's loopback names at its
   port; its page runs only its own script, and only the shell may frame
   it), the shell asks `POST /api/artifacts/<id>/pass` (`{"state":
@@ -12583,7 +12592,11 @@ was made; and a run's end, sent until it is acknowledged.
   `/_clax/session?code=<code>&state=<state>&next=<path>`, which redeems
   the code once and sets the cookie partitioned beside that state and
   goes on to `<path>`; a code spent, past its minute, made for another
-  state or unknown sets nothing. While the page stays, the shell makes the
+  state or unknown sets nothing. A code is spent by its first visit,
+  whatever that visit's state, and an address holding a code is never
+  answered with a document: a visit that sets nothing is sent to
+  `/_clax/session?next=<path>`, which sends the browser to sign in (a
+  frame without the site's cookies is told so there). While the page stays, the shell makes the
   frame's pass again every 50 minutes, and once when the frame reports it
   lost its cookie after it had one: a hidden frame of the same site runs
   the same handshake (`/_clax/session/start?next=/_clax/healthz`, a code,

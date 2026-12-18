@@ -4,6 +4,7 @@
 //! request (the access design of 2026-12-17).
 
 use clax_core::working::ManualClock;
+use clax_http::site_access::StateSecret;
 use clax_testkit::TestServer;
 use futures::StreamExt;
 use reqwest::header::{ACCEPT, COOKIE, HOST, LOCATION, ORIGIN, SET_COOKIE};
@@ -11,8 +12,6 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const SECRET: &str = "the setup secret";
-/// The handshake state this file's browser holds ([`Site::redeem`]).
-const STATE: &str = "this-browsers-state";
 
 /// A hosted daemon on a stopped clock, whose sites are `<id>.localhost`.
 struct Site {
@@ -21,6 +20,9 @@ struct Site {
     origin: String,
     /// Sends no redirect on.
     raw: reqwest::Client,
+    /// The handshake state this file's browser holds on each site
+    /// ([`Site::state`]).
+    states: std::sync::Mutex<std::collections::HashMap<String, StateSecret>>,
 }
 
 /// A browser: its clax.dev session cookie, if any.
@@ -43,7 +45,22 @@ impl Site {
             clock,
             origin,
             raw,
+            states: std::sync::Mutex::default(),
         }
+    }
+
+    /// The handshake state this file's browser holds on `aid`'s site, as
+    /// the site issued it: the same until it expires.
+    fn state(&self, aid: &str) -> StateSecret {
+        let now = self.ts.state.apps.now();
+        let mut states = self.states.lock().unwrap();
+        let st = states
+            .entry(aid.to_string())
+            .or_insert_with(|| self.ts.site_state(aid));
+        if st.expires <= now {
+            *st = self.ts.site_state(aid);
+        }
+        st.clone()
     }
 
     fn public_host(&self) -> String {
@@ -167,11 +184,12 @@ impl Site {
 
     /// A code for `b`'s pass for `aid` (`POST /api/artifacts/<id>/pass`),
     /// as the address a tab's `/site-signin` sends it to: the site's
-    /// `/_clax/session?code=&state=&next=`, bound to [`STATE`] unless
-    /// `body` names a state, going on to `body`'s `next` (`/`). The status,
+    /// `/_clax/session?code=&state=&next=`, bound to the hash of
+    /// [`Site::state`] unless `body` names a state, going on to `body`'s `next` (`/`). The status,
     /// and that address ("" without a code).
     async fn code(&self, b: &Browser, aid: &str, body: Value) -> (u16, String) {
-        let state = body["state"].as_str().unwrap_or(STATE);
+        let held = self.state(aid).hash();
+        let state = body["state"].as_str().unwrap_or(&held);
         let (s, v) = self
             .send(
                 b,
@@ -194,13 +212,15 @@ impl Site {
         (s, u.to_string())
     }
 
-    /// Follows `src` on `aid`'s site host with [`STATE`]'s cookie: the
-    /// response, unfollowed.
+    /// Follows `src` on `aid`'s site host with [`Site::state`]'s cookie:
+    /// the response, unfollowed.
     async fn redeem(&self, aid: &str, src: &str) -> reqwest::Response {
-        self.redeem_as(aid, src, Some(STATE)).await
+        let held = self.state(aid).secret;
+        self.redeem_as(aid, src, Some(&held)).await
     }
 
-    /// [`Site::redeem`] by a browser holding `state` (none: no state cookie).
+    /// [`Site::redeem`] by a browser whose state cookie holds `state`
+    /// (none: no state cookie).
     async fn redeem_as(&self, aid: &str, src: &str, state: Option<&str>) -> reqwest::Response {
         let path = &src[src.find("/_clax/session").expect("a session address")..];
         let mut r = self
@@ -263,12 +283,20 @@ async fn a_private_site_without_a_session_redirects_to_site_signin() {
     let to = r.headers()[LOCATION].to_str().unwrap().to_string();
     let prefix = format!("{}/site-signin?host={host}&next=%2F&state=", site.origin);
     assert!(to.starts_with(&prefix), "{to}");
-    // The handshake's state, named in the address and held by the browser.
+    // The handshake's state: its secret held by the browser, its hash
+    // named in the address.
     let state = &to[prefix.len()..];
     let set = r.headers()[SET_COOKIE].to_str().unwrap();
+    let secret = set
+        .strip_prefix("clax_site_state=")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    assert_eq!(state, clax_http::site_access::state_hash(secret));
     assert!(
         set.starts_with(&format!(
-            "clax_site_state={state}; Path=/; Max-Age=600; HttpOnly"
+            "clax_site_state={secret}; Path=/; Max-Age=600; HttpOnly"
         )),
         "{set}"
     );
@@ -330,37 +358,43 @@ async fn the_frames_pass_is_set_partitioned_and_a_tabs_lax() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
-    let (s, v) = site
-        .send(
-            &owner,
-            reqwest::Method::POST,
-            &format!("/api/artifacts/{aid}/pass"),
-            json!({"state": STATE}),
-        )
-        .await;
-    assert_eq!(s, 200, "{v}");
-    let code = v["code"].as_str().unwrap();
-    // The shell sends its frame to the site with the code and the state.
-    let framed = |cookie: Option<&str>| {
-        let mut r = site
-            .raw
-            .get(format!(
-                "{}/_clax/session?code={code}&state={STATE}&next=%2F_clax%2Fv%2F1%2F",
-                site.ts.base
-            ))
-            .header(HOST, site.site_host(&aid))
-            .header("sec-fetch-dest", "iframe");
-        if let Some(c) = cookie {
-            r = r.header(COOKIE, format!("clax_site_state={c}"));
+    let st = site.state(&aid);
+    let sh = st.hash();
+    // The shell gets a code and sends its frame to the site with the code
+    // and the state's hash.
+    let framed = |cookie: Option<String>| {
+        let (site, owner, aid, sh) = (&site, &owner, aid.clone(), sh.clone());
+        async move {
+            let (s, v) = site
+                .send(
+                    owner,
+                    reqwest::Method::POST,
+                    &format!("/api/artifacts/{aid}/pass"),
+                    json!({"state": sh}),
+                )
+                .await;
+            assert_eq!(s, 200, "{v}");
+            let code = v["code"].as_str().unwrap();
+            let mut r = site
+                .raw
+                .get(format!(
+                    "{}/_clax/session?code={code}&state={sh}&next=%2F_clax%2Fv%2F1%2F",
+                    site.ts.base
+                ))
+                .header(HOST, site.site_host(&aid))
+                .header("sec-fetch-dest", "iframe");
+            if let Some(c) = cookie {
+                r = r.header(COOKIE, format!("clax_site_state={c}"));
+            }
+            r.send().await.unwrap()
         }
-        async move { r.send().await.unwrap() }
     };
     // Beside another state, or none, nothing is set.
-    for held in [Some("another"), None] {
-        let r = framed(held).await;
+    for held in [Some("another".to_string()), None] {
+        let r = framed(held.clone()).await;
         assert!(!sets_session(&r), "{held:?}");
     }
-    let r = framed(Some(STATE)).await;
+    let r = framed(Some(st.secret.clone())).await;
     assert_eq!(r.status(), 302);
     assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
     // The frame keeps its state, as another tab's frame may be at its
@@ -409,6 +443,8 @@ async fn a_code_not_made_for_it_sets_no_cookie() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
+    let st = site.state(&aid);
+    let sh = st.hash();
     let pass_shaped = "A".repeat(220);
     for bad in [
         "%0A",
@@ -421,11 +457,11 @@ async fn a_code_not_made_for_it_sets_no_cookie() {
         let r = site
             .raw
             .get(format!(
-                "{}/_clax/session?code={bad}&state={STATE}&next=%2F",
+                "{}/_clax/session?code={bad}&state={sh}&next=%2F",
                 site.ts.base
             ))
             .header(HOST, site.site_host(&aid))
-            .header(COOKIE, format!("clax_site_state={STATE}"))
+            .header(COOKIE, format!("clax_site_state={}", st.secret))
             .send()
             .await
             .unwrap();
@@ -445,6 +481,8 @@ async fn a_code_sets_its_pass_once_within_its_minute_beside_its_state() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
+    let st = site.state(&aid);
+    let sh = st.hash();
     let (_, src) = site.code(&owner, &aid, json!({})).await;
     let q: std::collections::HashMap<String, String> = reqwest::Url::parse(&src)
         .unwrap()
@@ -457,27 +495,31 @@ async fn a_code_sets_its_pass_once_within_its_minute_beside_its_state() {
     assert!(clax_http::access_notices::code_shaped(&q["code"]), "{src}");
     assert!(sets_session(&site.redeem(&aid, &src).await));
     assert!(!sets_session(&site.redeem(&aid, &src).await), "spent");
-    // Made for another state: a visit naming a state the browser does not
-    // hold reaches no code; one beside another state sets nothing and
-    // spends the code, so the browser it was made for gets nothing either.
-    let (_, other) = site
-        .code(&owner, &aid, json!({"state": "another-state"}))
-        .await;
+    // Made for another browser's state: a visit beside this browser's
+    // state sets nothing and spends the code, so the browser it was made
+    // for gets nothing either.
+    let another = site.ts.site_state(&aid);
+    let ah = another.hash();
+    let (_, other) = site.code(&owner, &aid, json!({"state": ah})).await;
     assert!(!sets_session(&site.redeem(&aid, &other).await));
-    let held = other.replace("state=another-state", &format!("state={STATE}"));
+    let held = other.replace(&format!("state={ah}"), &format!("state={sh}"));
     assert!(
         !sets_session(&site.redeem(&aid, &held).await),
         "bound to its state"
     );
     assert!(
-        !sets_session(&site.redeem_as(&aid, &other, Some("another-state")).await),
+        !sets_session(
+            &site
+                .redeem_as(&aid, &other, Some(another.secret.as_str()))
+                .await
+        ),
         "spent by the visit beside another state"
     );
-    let (_, theirs) = site
-        .code(&owner, &aid, json!({"state": "another-state"}))
-        .await;
+    let (_, theirs) = site.code(&owner, &aid, json!({"state": ah})).await;
     assert!(sets_session(
-        &site.redeem_as(&aid, &theirs, Some("another-state")).await
+        &site
+            .redeem_as(&aid, &theirs, Some(another.secret.as_str()))
+            .await
     ));
     // Past its minute.
     let (_, late) = site.code(&owner, &aid, json!({})).await;
@@ -489,7 +531,7 @@ async fn a_code_sets_its_pass_once_within_its_minute_beside_its_state() {
         .public(
             &owner,
             reqwest::Method::GET,
-            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+            &format!("/site-signin?host={host}&next=%2F&state={sh}"),
         )
         .send()
         .await
@@ -506,24 +548,162 @@ async fn a_code_sets_its_pass_once_within_its_minute_beside_its_state() {
 }
 
 /// A tab's hand-back sets its pass only beside the state it names: in
-/// another browser it sets nothing and sends the browser to sign in.
+/// another browser it sets nothing, spends the code, and sends the browser
+/// to an address that holds neither code nor state, which sends it on to
+/// sign in.
 #[tokio::test]
 async fn a_pass_is_set_only_beside_its_state() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
-    let (_, src) = site.code(&owner, &aid, json!({})).await;
     for held in [Some("another-browsers-state"), None] {
+        let (_, src) = site.code(&owner, &aid, json!({"next": "/a.css"})).await;
         let r = site.redeem_as(&aid, &src, held).await;
         assert_eq!(r.status(), 302, "{held:?}");
         assert!(!sets_session(&r));
+        assert_eq!(r.headers()[LOCATION], "/_clax/session?next=%2Fa.css");
+        let r = site
+            .on_site(&aid, "/_clax/session?next=%2Fa.css", None)
+            .await;
+        assert_eq!(r.status(), 302);
         assert!(
             r.headers()[LOCATION]
                 .to_str()
                 .unwrap()
                 .contains("/site-signin?")
         );
+        assert!(
+            !sets_session(&site.redeem(&aid, &src).await),
+            "spent by the visit that set nothing"
+        );
     }
+}
+
+/// A framed redemption that fails (here: a frame the browser sends no
+/// cookies) spends its code and answers a redirect, never a document at
+/// the address that holds the code; the document the frame then gets
+/// (the no-cookie page) is at an address without one.
+#[tokio::test]
+async fn a_framed_redemption_that_fails_answers_no_document_at_the_codes_address() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (_, src) = site
+        .code(&owner, &aid, json!({"next": "/_clax/v/1/"}))
+        .await;
+    let path = &src[src.find("/_clax/session").unwrap()..];
+    let frame = |p: &str| {
+        site.raw
+            .get(format!("{}{p}", site.ts.base))
+            .header(HOST, site.site_host(&aid))
+            .header("sec-fetch-dest", "iframe")
+            .header("sec-fetch-mode", "navigate")
+            .send()
+    };
+    let r = frame(path).await.unwrap();
+    assert_eq!(r.status(), 302);
+    assert!(!sets_session(&r));
+    let to = r.headers()[LOCATION].to_str().unwrap().to_string();
+    assert_eq!(to, "/_clax/session?next=%2F_clax%2Fv%2F1%2F");
+    let r = frame(&to).await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.text().await.unwrap().contains("clax:no-cookie"));
+    assert!(
+        !sets_session(&site.redeem(&aid, &src).await),
+        "spent by the frame that had no cookies"
+    );
+}
+
+/// A state cookie counts only as the site issued it: a secret it signed
+/// for this clax, not expired, whose hash the address names. What an
+/// address, the start page or the pass request carries (the hash) works
+/// as no cookie; a value planted in the cookie (`document.cookie`), one
+/// issued for another clax, one past its life, or no cookie at all, sets
+/// nothing.
+#[tokio::test]
+async fn a_state_cookie_counts_only_as_the_site_issued_it() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let other_aid = site.artifact("Other").await;
+    let try_with = |hash: String, cookie: Option<String>| {
+        let (site, owner, aid) = (&site, &owner, aid.clone());
+        async move {
+            let (_, src) = site.code(owner, &aid, json!({"state": hash})).await;
+            let r = site.redeem_as(&aid, &src, cookie.as_deref()).await;
+            assert_eq!(r.status(), 302);
+            let to = r.headers()[LOCATION].to_str().unwrap().to_string();
+            assert!(!to.contains("code="), "{to}");
+            sets_session(&r)
+        }
+    };
+    // The start page hands out the hash; the cookie holds the secret.
+    let r = site
+        .raw
+        .get(format!("{}/_clax/session/start?next=%2F", site.ts.base))
+        .header(HOST, site.site_host(&aid))
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    let secret = r.headers()[SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .strip_prefix("clax_site_state=")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let body = r.text().await.unwrap();
+    let hash = clax_http::site_access::state_hash(&secret);
+    assert!(body.contains(&format!("\"state\":\"{hash}\"")), "{body}");
+    assert!(!body.contains(&secret), "{body}");
+    // The hash as the cookie: what a page that read the address or the
+    // start page, or a server it told, holds.
+    assert!(!try_with(hash.clone(), Some(hash.clone())).await);
+    // A sign-in redirect's address names the hash, never the secret.
+    let r = site
+        .raw
+        .get(format!("{}/", site.ts.base))
+        .header(HOST, site.site_host(&aid))
+        .header(ACCEPT, "text/html")
+        .send()
+        .await
+        .unwrap();
+    let to = r.headers()[LOCATION].to_str().unwrap().to_string();
+    let named: String = reqwest::Url::parse(&to)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let set = r.headers()[SET_COOKIE].to_str().unwrap();
+    let issued = set
+        .strip_prefix("clax_site_state=")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    assert_eq!(named, clax_http::site_access::state_hash(issued));
+    assert!(!to.contains(issued), "{to}");
+    assert!(!try_with(named.clone(), Some(named)).await);
+    // Planted: a value the site never signed, with the hash it names.
+    let planted = "planted-by-the-page".to_string();
+    assert!(!try_with(clax_http::site_access::state_hash(&planted), Some(planted)).await);
+    // Issued for another clax.
+    let theirs = site.ts.site_state(&other_aid);
+    assert!(!try_with(theirs.hash(), Some(theirs.secret.clone())).await);
+    // The right hash and no cookie.
+    let mine = site.ts.site_state(&aid);
+    assert!(!try_with(mine.hash(), None).await);
+    // Past its life (ten minutes), though its code is fresh.
+    site.clock.advance(clax_http::site_access::STATE_TTL_SECS);
+    assert!(!try_with(mine.hash(), Some(mine.secret.clone())).await);
+    // And as issued, it does.
+    let fresh = site.ts.site_state(&aid);
+    assert!(try_with(fresh.hash(), Some(fresh.secret)).await);
 }
 
 #[tokio::test]
@@ -590,6 +770,8 @@ async fn a_link_viewer_reads_without_signing_in_until_the_link_is_turned_off() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
+    let st = site.state(&aid);
+    let sh = st.hash();
     let link = format!("/api/hosted/artifacts/{aid}/link");
     let (s, v) = site
         .send(
@@ -611,7 +793,7 @@ async fn a_link_viewer_reads_without_signing_in_until_the_link_is_turned_off() {
         .public(
             &anon,
             reqwest::Method::GET,
-            &format!("/site-signin?host={host}&next=%2Fa.css&state={STATE}"),
+            &format!("/site-signin?host={host}&next=%2Fa.css&state={sh}"),
         )
         .send()
         .await
@@ -700,12 +882,14 @@ async fn site_signin_signs_in_checks_the_right_and_sends_the_browser_back() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
+    let st = site.state(&aid);
+    let sh = st.hash();
     let host = site.site_host(&aid);
     let at = |b: &Browser, q: String| {
         let r = site.public(
             b,
             reqwest::Method::GET,
-            &format!("/site-signin?{q}&state={STATE}"),
+            &format!("/site-signin?{q}&state={sh}"),
         );
         async move { r.send().await.unwrap() }
     };
@@ -817,13 +1001,14 @@ async fn a_frame_starts_its_handshake_with_a_state_its_pass_is_set_beside() {
         set.contains("Path=/;") && set.contains("Partitioned") && set.contains("HttpOnly"),
         "{set}"
     );
-    let state = set
+    let secret = set
         .strip_prefix("clax_site_state=")
         .unwrap()
         .split(';')
         .next()
         .unwrap()
         .to_string();
+    let state = clax_http::site_access::state_hash(&secret);
     let html = r.text().await.unwrap();
     assert!(
         html.contains(&format!(
@@ -837,7 +1022,7 @@ async fn a_frame_starts_its_handshake_with_a_state_its_pass_is_set_beside() {
         .get(format!("{}/_clax/session/start?next=%2F", ts.base))
         .header(HOST, ts.site_host(&aid))
         .header("sec-fetch-dest", "iframe")
-        .header(COOKIE, format!("clax_site_state={state}"))
+        .header(COOKIE, format!("clax_site_state={secret}"))
         .send()
         .await
         .unwrap();
@@ -845,7 +1030,7 @@ async fn a_frame_starts_its_handshake_with_a_state_its_pass_is_set_beside() {
         again.headers()[SET_COOKIE]
             .to_str()
             .unwrap()
-            .starts_with(&format!("clax_site_state={state};"))
+            .starts_with(&format!("clax_site_state={secret};"))
     );
     // The shell gets a code for a pass and sends the frame to redeem it
     // beside its state cookie, which a frame's keeps for those tabs.
@@ -869,7 +1054,7 @@ async fn a_frame_starts_its_handshake_with_a_state_its_pass_is_set_beside() {
         ))
         .header(HOST, ts.site_host(&aid))
         .header("sec-fetch-dest", "iframe")
-        .header(COOKIE, format!("clax_site_state={state}"))
+        .header(COOKIE, format!("clax_site_state={secret}"))
         .send()
         .await
         .unwrap();
@@ -922,12 +1107,23 @@ async fn a_frame_without_the_sites_cookies_is_told_so_rather_than_sent_to_sign_i
         }
         async move { req.send().await.unwrap() }
     };
-    // The redemption's redirect to the page, and a code redeemed, with no
-    // cookie at all: the browser keeps the frame's cookies from the site.
-    for path in [
-        "/_clax/v/1/",
+    // A code redeemed with no cookie at all (the browser keeps the
+    // frame's cookies from the site) gets no document at its address: a
+    // redirect to one without the code.
+    let r = get(
         "/_clax/session?code=nope&next=%2F_clax%2Fv%2F1%2F",
-    ] {
+        true,
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), 302);
+    assert_eq!(
+        r.headers()[LOCATION],
+        "/_clax/session?next=%2F_clax%2Fv%2F1%2F"
+    );
+    // The redemption's redirect to the page, and that address: the frame
+    // is told.
+    for path in ["/_clax/v/1/", "/_clax/session?next=%2F_clax%2Fv%2F1%2F"] {
         let r = get(path, true, None).await;
         assert_eq!(r.status(), 200, "{path}");
         assert_eq!(r.headers()["cache-control"], "no-store", "{path}");
@@ -1384,6 +1580,7 @@ async fn the_open_site_link_signs_the_owner_in_on_a_world_site() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let (aid, _) = site.guestbook().await;
+    let sh = site.state(&aid).hash();
     site.site_access(&owner, &aid, "world").await;
     // "Open site" goes through /site-signin, which makes the owner's site
     // session there too.
@@ -1392,7 +1589,7 @@ async fn the_open_site_link_signs_the_owner_in_on_a_world_site() {
         .public(
             &owner,
             reqwest::Method::GET,
-            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+            &format!("/site-signin?host={host}&next=%2F&state={sh}"),
         )
         .send()
         .await
@@ -2157,6 +2354,7 @@ async fn the_owner_signs_in_to_no_site_of_another_persons_page() {
     let owner = site.owner().await;
     let (mia, _) = site.member(&owner, "Mia").await;
     let mias = site.made_by(&mia, "Mia's plan").await;
+    let sh = site.state(&mias).hash();
     // Mia signs in to her own site.
     let (s, _) = site.code(&mia, &mias, json!({})).await;
     assert_eq!(s, 200);
@@ -2172,7 +2370,7 @@ async fn the_owner_signs_in_to_no_site_of_another_persons_page() {
         )
         .header(HOST, site.public_host())
         .header(ORIGIN, &site.origin)
-        .json(&json!({"state": STATE}))
+        .json(&json!({"state": sh}))
         .send()
         .await
         .unwrap();
@@ -2183,7 +2381,7 @@ async fn the_owner_signs_in_to_no_site_of_another_persons_page() {
         .public(
             &owner,
             reqwest::Method::GET,
-            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+            &format!("/site-signin?host={host}&next=%2F&state={sh}"),
         )
         .send()
         .await
@@ -2855,6 +3053,7 @@ async fn served_elsewhere_timed(
         clock,
         origin,
         raw,
+        states: std::sync::Mutex::default(),
     };
     let a = site.ts.store.clone();
     assert!(sites.instance.set(a.clone()).is_ok());
@@ -2908,15 +3107,18 @@ async fn served_elsewhere_timed(
     (site, sites, router, sync)
 }
 
-/// Redeems `src` on `aid`'s site host through `router` beside [`STATE`]'s
-/// cookie: the site session's `Cookie` header, or `None` when it does not
+/// Redeems `src` on `aid`'s site host through `router` beside
+/// [`Site::state`]'s cookie: the site session's `Cookie` header, or `None` when it does not
 /// redeem there.
 async fn redeem_on(site: &Site, router: &axum::Router, aid: &str, src: &str) -> Option<String> {
     use tower::ServiceExt as _;
     let path = &src[src.find("/_clax/session").expect("a session address")..];
     let req = axum::http::Request::get(path)
         .header("host", site.site_host(aid))
-        .header("cookie", format!("clax_site_state={STATE}"))
+        .header(
+            "cookie",
+            format!("clax_site_state={}", site.state(aid).secret),
+        )
         .body(axum::body::Body::empty())
         .unwrap();
     let res = router.clone().oneshot(req).await.unwrap();
@@ -2937,6 +3139,8 @@ async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
     let (site, sites, clax, sync) = served_elsewhere().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
+    let st = site.state(&aid);
+    let sh = st.hash();
     let link = format!("/api/hosted/artifacts/{aid}/link");
     let (s, v) = site
         .send(
@@ -2962,7 +3166,7 @@ async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
         .public(
             &Browser::default(),
             reqwest::Method::GET,
-            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+            &format!("/site-signin?host={host}&next=%2F&state={sh}"),
         )
         .send()
         .await
@@ -3014,11 +3218,12 @@ async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
 /// (`/site-signin` at the instance, redeemed there): its `Cookie` header.
 async fn link_viewer_on(site: &Site, clax: &axum::Router, aid: &str) -> String {
     let host = site.site_host(aid);
+    let sh = site.state(aid).hash();
     let r = site
         .public(
             &Browser::default(),
             reqwest::Method::GET,
-            &format!("/site-signin?host={host}&next=%2F&state={STATE}"),
+            &format!("/site-signin?host={host}&next=%2F&state={sh}"),
         )
         .send()
         .await

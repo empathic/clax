@@ -352,21 +352,21 @@ async fn ending_the_owners_browser_sessions_refuses_their_site_passes_at_once() 
         .as_str()
         .unwrap()
         .to_string();
+    let state = ts.site_state(&aid);
     let res = forged(
         reqwest::Client::new().post(format!("{}/api/artifacts/{aid}/pass", ts.base)),
         &ts,
     )
     .header("cookie", ts.owner_cookie())
     .header(clax_http::local_trust::PROOF_HEADER, ts.owner_proof())
-    .json(&json!({"state": "0123456789abcdef0123456789abcdef"}))
+    .json(&json!({"state": state.hash()}))
     .send()
     .await
     .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let state = "0123456789abcdef0123456789abcdef";
-    let src = ts.code_src(&aid, v["code"].as_str().unwrap(), state, "/");
-    let cookie = ts.redeem_site_code(&src, state).await;
+    let src = ts.code_src(&aid, v["code"].as_str().unwrap(), &state.hash(), "/");
+    let cookie = ts.redeem_site_code(&src, &state.secret).await;
     let on_site = || async {
         reqwest::Client::new()
             .get(format!("{}/", ts.base))

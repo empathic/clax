@@ -76,6 +76,7 @@
 // the record's), which an agent token's smoke, without them, goes by.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SMOKE_CANNOT, smokeCannot, smokeCredential } from "./deploy-lib.mjs";
@@ -276,12 +277,15 @@ function siteCookie(res) {
 }
 
 /** The handshake's state cookie `res` sets (`clax_site_state`, on https
- * `__Host-clax_site_state`): its `name=value` pair and its value. */
+ * `__Host-clax_site_state`): its `name=value` pair, its value (the state's
+ * secret) and the secret's hash, which addresses and messages carry
+ * (SHA-256, base64url). */
 function stateCookie(res) {
   const raw = (res.headers.getSetCookie?.() ?? []).find((s) => /^(__Host-)?clax_site_state=[^;]/.test(s));
   if (!raw) return null;
   const pair = raw.split(";")[0];
-  return { pair, value: pair.slice(pair.indexOf("=") + 1), raw };
+  const value = pair.slice(pair.indexOf("=") + 1);
+  return { pair, value, hash: createHash("sha256").update(value).digest("base64url"), raw };
 }
 
 /** An artifact's site origin: the public origin's scheme and port on
@@ -593,7 +597,7 @@ async function smoke(c, o) {
     if (nav.status !== 302 || !state || !to.startsWith(`${c.base}/site-signin?`)) {
       throw new Error(`${siteOf(id)}/ signed out answered ${nav.status} ${to || short(nav.text, 160)} ${state ? "" : "without a state cookie"}`);
     }
-    if (new URL(to).searchParams.get("state") !== state.value) throw new Error("/site-signin is not asked for the state the site set");
+    if (new URL(to).searchParams.get("state") !== state.hash) throw new Error("/site-signin is not asked for the state the site set");
     const signin = await at(to, { headers: { ...html, cookie: c.cookie } });
     const loc = new URL(signin.res.headers.get("location") ?? "/", c.base).href;
     if (signin.status !== 302 || !loc.startsWith(`${siteOf(id)}/_clax/session?`)) {
@@ -642,7 +646,7 @@ async function smoke(c, o) {
     // The frame's first page sets the state and hands it to the shell.
     const start = await at(`${siteOf(aid)}/_clax/session/start?next=%2F`, { headers: { ...html, "sec-fetch-dest": "iframe" } });
     const state = stateCookie(start.res);
-    if (start.status !== 200 || !state || !start.text.includes(`"state":"${state.value}"`)) {
+    if (start.status !== 200 || !state || !start.text.includes(`"state":"${state.hash}"`)) {
       throw new Error(`/_clax/session/start answered ${start.status} ${short(start.text, 160)} ${state ? "" : "without a state cookie"}`);
     }
     // Not c.owner: a refusal (400) is one of the answers this step expects.
@@ -651,9 +655,9 @@ async function smoke(c, o) {
     const none = await code({ next: "/", partitioned: true });
     if (none.status !== 400) throw new Error(`site-code without a state answered ${none.status}, not 400`);
     // A code redeemed without its state signs no browser in.
-    const stolen = (await code({ next: "/", partitioned: true, state: state.value })).json?.src ?? "";
+    const stolen = (await code({ next: "/", partitioned: true, state: state.hash })).json?.src ?? "";
     if (siteCookie((await at(stolen, { headers: html })).res)) throw new Error("a code was redeemed without its state cookie");
-    const r = await code({ next: "/", partitioned: true, state: state.value });
+    const r = await code({ next: "/", partitioned: true, state: state.hash });
     const src = r.json?.src ?? "";
     if (!src.startsWith(`${siteOf(aid)}/_clax/session?`)) throw new Error(`site-code answered src ${short(src || r.text, 200)}`);
     const first = await at(src, { headers: { ...html, cookie: state.pair } });

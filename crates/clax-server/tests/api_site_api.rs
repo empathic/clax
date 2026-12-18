@@ -399,6 +399,7 @@ const SECRET: &str = "the setup secret";
 /// A hosted daemon's owner browser's and an invited person's site
 /// cookies on `aid`, from site codes their sessions mint.
 async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<String> {
+    let state = ts.site_state(aid);
     let origin = format!("http://localhost:{}", ts.addr.port());
     let res = ts
         .client
@@ -406,7 +407,7 @@ async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<Stri
         .header(HOST, format!("localhost:{}", ts.addr.port()))
         .header(ORIGIN, origin)
         .header(COOKIE, format!("clax_session={session}"))
-        .json(&json!({"state": clax_testkit::SITE_STATE}))
+        .json(&json!({"state": state.hash()}))
         .send()
         .await
         .unwrap();
@@ -414,13 +415,8 @@ async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<Stri
         return None;
     }
     let v: Value = res.json().await.unwrap();
-    let src = ts.code_src(
-        aid,
-        v["code"].as_str().unwrap(),
-        clax_testkit::SITE_STATE,
-        "/",
-    );
-    Some(ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await)
+    let src = ts.code_src(aid, v["code"].as_str().unwrap(), &state.hash(), "/");
+    Some(ts.redeem_site_code(&src, &state.secret).await)
 }
 
 async fn signed_in(ts: &TestServer, path: &str, body: Value, cookie: Option<&str>) -> String {
@@ -710,24 +706,20 @@ async fn a_link_viewers_writes_are_counted_as_a_visitors() {
         .unwrap();
     assert_eq!(res.status(), 200);
     // A link viewer: a link pass with no session.
+    let state = ts.site_state(&aid);
     let res = ts
         .client
         .post(format!("{}/api/artifacts/{aid}/pass", ts.base))
         .header(HOST, &public)
         .header(ORIGIN, format!("http://{public}"))
-        .json(&json!({"state": clax_testkit::SITE_STATE}))
+        .json(&json!({"state": state.hash()}))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let src = ts.code_src(
-        &aid,
-        v["code"].as_str().unwrap(),
-        clax_testkit::SITE_STATE,
-        "/",
-    );
-    let cookie = ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await;
+    let src = ts.code_src(&aid, v["code"].as_str().unwrap(), &state.hash(), "/");
+    let cookie = ts.redeem_site_code(&src, &state.secret).await;
     let api = on(&ts, &aid, Some(&cookie));
     let (s, v) = api.send(Method::GET, "whoami", None).await;
     assert_eq!((s, v["kind"].as_str()), (200, Some("link")), "{v}");
@@ -1313,24 +1305,20 @@ async fn link_viewers_and_guests_read_no_other_apps_documents() {
     }
     let public = format!("localhost:{}", ts.addr.port());
     // A link viewer: a link pass with no session.
+    let state = ts.site_state(&a);
     let res = ts
         .client
         .post(format!("{}/api/artifacts/{a}/pass", ts.base))
         .header(HOST, &public)
         .header(ORIGIN, format!("http://{public}"))
-        .json(&json!({"state": clax_testkit::SITE_STATE}))
+        .json(&json!({"state": state.hash()}))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let src = ts.code_src(
-        &a,
-        v["code"].as_str().unwrap(),
-        clax_testkit::SITE_STATE,
-        "/",
-    );
-    let link = ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await;
+    let src = ts.code_src(&a, v["code"].as_str().unwrap(), &state.hash(), "/");
+    let link = ts.redeem_site_code(&src, &state.secret).await;
     // A guest: a browser that named itself on a page shared by link.
     let res = ts
         .client

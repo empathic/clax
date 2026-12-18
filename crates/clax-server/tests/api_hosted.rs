@@ -5386,22 +5386,24 @@ async fn a_site_domain_names_the_sites_and_the_retired_content_origin_only_redir
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
+    let st = site.ts.site_state(&aid);
+    let sh = st.hash();
     let (s, v) = site
         .post(
             &owner,
             &format!("/api/artifacts/{aid}/pass"),
-            json!({"state": "st"}),
+            json!({"state": sh}),
         )
         .await;
     assert_eq!(s, 200, "{v}");
     let src = format!(
-        "http://{host}/_clax/session?code={}&state=st&next=%2F",
+        "http://{host}/_clax/session?code={}&state={sh}&next=%2F",
         v["code"].as_str().unwrap()
     );
     let r = raw
         .get(site.url(&src[src.find("/_clax/").unwrap()..]))
         .header(HOST, &host)
-        .header(COOKIE, "clax_site_state=st")
+        .header(COOKIE, format!("clax_site_state={}", st.secret))
         .send()
         .await
         .unwrap();

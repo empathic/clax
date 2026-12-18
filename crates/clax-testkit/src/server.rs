@@ -278,9 +278,6 @@ impl clax_core::content::ContentStore for Deferred {
     }
 }
 
-/// The handshake state [`TestServer::site_cookie`] binds its codes to.
-pub const SITE_STATE: &str = "testkit-site-state";
-
 /// A browser login's two halves: the owner cookie it set (`name=value`) and
 /// the proof its page wrote into the origin's storage, which a browser of
 /// the owner's sends beside the cookie
@@ -1052,12 +1049,13 @@ impl TestServer {
 
     /// [`TestServer::site_cookie`], `None` when the daemon issues no pass.
     pub async fn try_site_cookie(&self, id: &str) -> Option<String> {
+        let state = self.site_state(id);
         let res = self
             .authed(
                 self.client
                     .post(format!("{}/api/artifacts/{id}/pass", self.base)),
             )
-            .json(&serde_json::json!({"state": SITE_STATE}))
+            .json(&serde_json::json!({"state": state.hash()}))
             .send()
             .await
             .unwrap();
@@ -1065,8 +1063,22 @@ impl TestServer {
             return None;
         }
         let v: serde_json::Value = res.json().await.unwrap();
-        let src = self.code_src(id, v["code"].as_str().unwrap(), SITE_STATE, "/");
-        Some(self.redeem_site_code(&src, SITE_STATE).await)
+        let src = self.code_src(id, v["code"].as_str().unwrap(), &state.hash(), "/");
+        Some(self.redeem_site_code(&src, &state.secret).await)
+    }
+
+    /// A handshake state for artifact `id`'s site as the site issues one
+    /// (`clax_http::site_access::new_state_secret`, under this daemon's
+    /// key): its secret goes in the state cookie
+    /// ([`TestServer::redeem_site_code`]), its hash in the address and
+    /// the pass request.
+    pub fn site_state(&self, id: &str) -> clax_http::site_access::StateSecret {
+        let aid = clax_core::ArtifactId::parse(id).unwrap();
+        clax_http::site_access::new_state_secret(
+            &self.state.visitor_keys().state_key(),
+            &aid,
+            self.state.apps.now(),
+        )
     }
 
     /// The site's `/_clax/session` address that redeems `code` beside
@@ -1084,12 +1096,13 @@ impl TestServer {
     }
 
     /// Follows `src` (a pass's `/_clax/session` address, on the site host
-    /// it names) to this daemon with the state cookie of `state` (the
-    /// pass's): the `Cookie` header of the site cookie it sets.
+    /// it names) to this daemon with the state cookie holding `secret`
+    /// (the state whose hash the code is bound to): the `Cookie` header of
+    /// the site cookie it sets.
     ///
     /// # Panics
     /// When it sets no site cookie.
-    pub async fn redeem_site_code(&self, src: &str, state: &str) -> String {
+    pub async fn redeem_site_code(&self, src: &str, secret: &str) -> String {
         let rest = src.split_once("://").map_or(src, |(_, r)| r);
         let at = rest.find('/').unwrap_or(rest.len());
         let (host, path) = rest.split_at(at);
@@ -1112,7 +1125,7 @@ impl TestServer {
             .header(reqwest::header::HOST, host)
             .header(
                 reqwest::header::COOKIE,
-                format!("{}={state}", clax_http::site_access::STATE_COOKIE),
+                format!("{}={secret}", clax_http::site_access::STATE_COOKIE),
             )
             .send()
             .await

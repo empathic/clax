@@ -725,18 +725,20 @@ async fn a_site_host_answers_its_own_404_not_the_instances_hint() {
         .to_string();
     let host = format!("{aid}.clax.test:{port}");
     let raw = unfollowed();
+    let st = ts.site_state(&aid);
+    let sh = st.hash();
     let r = ts
         .client
         .post(format!("{}/api/artifacts/{aid}/pass", ts.base))
         .header(ORIGIN, &origin)
         .header(COOKIE, &owner)
-        .json(&json!({"state": "st"}))
+        .json(&json!({"state": sh}))
         .send()
         .await
         .unwrap();
     let v: serde_json::Value = r.json().await.unwrap();
     let src = format!(
-        "http://{host}/_clax/session?code={}&state=st&next=%2F",
+        "http://{host}/_clax/session?code={}&state={sh}&next=%2F",
         v["code"].as_str().unwrap()
     );
     let r = raw
@@ -746,7 +748,7 @@ async fn a_site_host_answers_its_own_404_not_the_instances_hint() {
             &src[src.find("/_clax/").unwrap()..]
         ))
         .header("host", &host)
-        .header(COOKIE, "clax_site_state=st")
+        .header(COOKIE, format!("clax_site_state={}", st.secret))
         .send()
         .await
         .unwrap();

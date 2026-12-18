@@ -171,11 +171,19 @@ async function run() {
      * and `extra` headers. */
     const onSite = (aid, path, site, extra = {}) => send(port, "GET", path, { host: siteHost(aid), ...extra, ...(site ? { cookie: `clax_site=${site}` } : {}) });
     const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
-    /** Redeems `src` on `aid`'s site host beside state `state`: the site cookie, or "". */
-    const redeem = async (aid, src, state) => {
+    /** Redeems `src` on `aid`'s site host beside a state cookie holding
+     * `secret`: the site cookie, or "". */
+    const redeem = async (aid, src, secret) => {
       const path = src.slice(src.indexOf("/_clax/session"));
-      const r = await send(port, "GET", path, { host: siteHost(aid), cookie: `clax_site_state=${state}` });
+      const r = await send(port, "GET", path, { host: siteHost(aid), cookie: `clax_site_state=${secret}` });
       return { r, site: setCookie(r, "clax_site") };
+    };
+    /** A state `aid`'s site issues (`/_clax/session/start`): the secret
+     * its cookie holds, and the hash its page hands out, which addresses
+     * and pass requests carry. */
+    const issued = async (aid) => {
+      const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
+      return { started, secret: setCookie(started, "clax_site_state"), state: /"state":"([A-Za-z0-9_-]+)"/.exec(started.text)?.[1] ?? "" };
     };
     /** The frame's handshake on `aid`'s site for the shell of session
      * `cookie`: the state from `/_clax/session/start`, a pass from the
@@ -183,11 +191,10 @@ async function run() {
      * frame sent to `/_clax/session` with both, beside the state; the site
      * cookie, or "". */
     const framed = async (cookie, aid) => {
-      const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
-      const state = setCookie(started, "clax_site_state");
+      const { started, secret, state } = await issued(aid);
       const minted = await shell(cookie, "POST", `/api/artifacts/${aid}/pass`, { state });
       const q = new URLSearchParams({ code: minted.json?.code ?? "", state, next: "/" });
-      const r = await send(port, "GET", `/_clax/session?${q}`, { host: siteHost(aid), "sec-fetch-dest": "iframe", cookie: `clax_site_state=${state}` });
+      const r = await send(port, "GET", `/_clax/session?${q}`, { host: siteHost(aid), "sec-fetch-dest": "iframe", cookie: `clax_site_state=${secret}` });
       return { started, state, minted, r, site: setCookie(r, "clax_site") };
     };
 
@@ -261,10 +268,10 @@ async function run() {
     // 4. A link viewer's code from the top level; the link turned off.
     const link = await shell(ada, "PUT", `/api/hosted/artifacts/${a}/link`, { access: "viewer" });
     check(link.status === 200, `${mode}: the owner shares ${a} by link`, link.text.slice(0, 300));
-    const state = "per-clax-link-state";
+    const { secret, state } = await issued(a);
     const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(a))}&next=%2F&state=${state}`, { host });
     check(signin.status === 302 && signin.headers.location?.includes("/_clax/session?code="), `${mode}: /site-signin gets a link viewer a code for a link pass`, { status: signin.status, location: signin.headers.location });
-    const viewer = (await redeem(a, signin.headers.location, state)).site;
+    const viewer = (await redeem(a, signin.headers.location, secret)).site;
     const read = await onSite(a, "/", viewer);
     check(read.status === 200 && read.headers["x-clax-served-by"] === want, `${mode}: the link viewer reads ${a}'s site from the ${want}`, { status: read.status, by: read.headers["x-clax-served-by"] });
     const off = await shell(ada, "PUT", `/api/hosted/artifacts/${a}/link`, { access: null });
@@ -424,10 +431,10 @@ async function run() {
 
     // 11. Two changes at once to an artifact a hosted session's room
     // socket is open on.
-    await racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, framed, onSite });
+    await racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, issued, framed, onSite });
 
     // 12. A publish and the link turned off at once, many times.
-    await linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, framed, onSite });
+    await linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, issued, framed, onSite });
 
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
@@ -637,15 +644,15 @@ async function answered(what, p) {
  * object takes in checks that socket's session again with the instance
  * (`POST /_internal/clax/session-reads`), while the instance's send of
  * that copy awaits the object's answer. */
-async function racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, framed, onSite }) {
+async function racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, issued, framed, onSite }) {
   const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Tide race", capabilities: { room: {} }, files: { "index.html": { content: "<h1>Tide race</h1>", encoding: "utf8" } } });
   check(made.status === 201, `${mode}: the owner publishes a page declaring room, to change twice at once`, made.text.slice(0, 300));
   const aid = made.json.artifact.id;
   const link = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/link`, { access: "viewer" });
   check(link.status === 200, `${mode}: the owner shares ${aid} by link`, link.text.slice(0, 300));
-  const state = "per-clax-race-state";
+  const { secret, state } = await issued(aid);
   const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(aid))}&next=%2F&state=${state}`, { host });
-  const viewer = (await redeem(aid, signin.headers.location ?? "", state)).site;
+  const viewer = (await redeem(aid, signin.headers.location ?? "", secret)).site;
   check(viewer && (await onSite(aid, "/", viewer)).status === 200, `${mode}: a link viewer reads ${aid}'s site`, { status: signin.status });
   const { minted, site: mine } = await framed(ada, aid);
   check(mine, `${mode}: the owner's pass is set on ${aid}'s site`, minted.text.slice(0, 200));
@@ -677,7 +684,7 @@ async function racingChanges({ mode, port, host, origin, owner, shell, ada, site
  * alone and the viewer's next request sent at once, so another request's
  * flush (the publish's) may have taken the link-off off the instance's due
  * list and still be sending it. */
-async function linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, framed, onSite }) {
+async function linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, issued, framed, onSite }) {
   const ROUNDS = 12;
   const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Neap", files: { "index.html": { content: "<h1>Neap 1</h1>", encoding: "utf8" } } });
   check(made.status === 201, `${mode}: the owner publishes a page to turn its link off while publishing`, made.text.slice(0, 300));
@@ -686,9 +693,9 @@ async function linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost,
   const seen = [];
   for (let n = 1; n <= ROUNDS; n++) {
     const on = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/link`, { access: "viewer" });
-    const state = `per-clax-neap-${n}`;
+    const { secret, state } = await issued(aid);
     const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(aid))}&next=%2F&state=${state}`, { host: `localhost:${port}` });
-    const viewer = (await redeem(aid, signin.headers.location ?? "", state)).site;
+    const viewer = (await redeem(aid, signin.headers.location ?? "", secret)).site;
     const read = viewer ? await onSite(aid, "/", viewer) : { status: 0 };
     if (on.status !== 200 || read.status !== 200) {
       check(false, `${mode}: round ${n}: the link is on and its viewer reads ${aid}'s site`, { on: on.status, signin: signin.status, read: read.status });

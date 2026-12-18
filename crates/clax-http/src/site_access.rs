@@ -43,17 +43,26 @@
 //! A pass never travels in an address or a message: the instance has the
 //! clax's shell object hold it for a single-use code, a minute long and
 //! bound to the site's **state**, and hands out the code
-//! (`crate::access_notices::hold_for_code`). The site redeems a code only
-//! beside the state the browser holds in a cookie of the site host
+//! (`crate::access_notices::hold_for_code`).
+//!
+//! A state is a secret the browser holds in a cookie of the site host
 //! ([`STATE_COOKIE`], on `https` [`SECURE_STATE_COOKIE`]: host-only,
-//! `Path=/`, ten minutes, shared by the browser's handshakes,
-//! [`state_for`]), so a code got for one browser is planted in no other.
-//! A top-level handshake's state is set by the site's redirect to
-//! `/site-signin`, which names it (`&state=`) and comes back to
+//! `HttpOnly`, `Path=/`, shared by the browser's handshakes,
+//! [`state_for`]), which the site issued and signed for its clax
+//! ([`new_state_secret`]: a MAC under a key only the site's server holds,
+//! ten minutes long by the server's clock). The secret is in no address,
+//! body or message: they carry its SHA-256 ([`state_hash`]), and a code is
+//! bound to that. The site spends a code whatever happens, and sets its
+//! pass only beside a state cookie it issued whose hash the address
+//! names, so a code got for one browser is redeemed in no other, nor off
+//! any browser by whoever read the code and the hash. A top-level
+//! handshake's state is set by the site's redirect to `/site-signin`,
+//! which names its hash (`&state=`) and comes back to
 //! `/_clax/session?code=&state=`; a frame's by `/_clax/session/start`,
-//! which hands it to the shell (`postMessage`); the shell gets a code
-//! (`POST /api/artifacts/<id>/pass` with the state) and sends the frame to
-//! `/_clax/session?code=&state=` with both.
+//! which hands the hash to the shell (`postMessage`); the shell gets a
+//! code (`POST /api/artifacts/<id>/pass` with the hash) and sends the
+//! frame to `/_clax/session?code=&state=` with both. An address with a
+//! code is never answered with a document.
 
 use crate::app_access::Served;
 use crate::error::ApiError;
@@ -356,6 +365,14 @@ impl std::fmt::Debug for VisitorKeys {
 }
 
 impl VisitorKeys {
+    /// The key a site's handshake state secrets are signed with
+    /// ([`new_state_secret`]): made from the secret key for this use
+    /// alone, so only a server holding these keys (the instance, or the
+    /// clax's own server) makes or takes one.
+    pub fn state_key(&self) -> [u8; 32] {
+        clax_core::secret::hmac_sha256(&self.secret, b"clax-site-state-key")
+    }
+
     /// The keys the daemon token `token` makes.
     pub fn of_token(token: &str) -> VisitorKeys {
         VisitorKeys {
@@ -500,25 +517,103 @@ pub fn state_cookie_name(secure: bool) -> &'static str {
     }
 }
 
-/// A new handshake state: 32 random bytes, base64url.
+/// A new random value: 32 random bytes, base64url (a script's nonce).
 pub fn new_state() -> String {
     clax_core::secret::token("").expose().to_string()
 }
 
-/// The handshake state for a request with `headers`: the browser's own,
-/// when its state cookie holds one ([`new_state`]'s form, 43 base64url
-/// characters), else a new one. A browser's handshakes share their state,
-/// so two of its tabs signing in at once never overwrite each other's (the
-/// one cookie per host and partition holds one); a state is the browser's
-/// alone either way, and each code it is bound to redeems once.
-pub fn state_for(headers: &HeaderMap, secure: bool) -> String {
-    state_in(headers, secure)
-        .filter(|v| {
-            v.len() == 43
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .unwrap_or_else(new_state)
+/// A handshake's state as the browser holds it: the secret its state
+/// cookie carries, never an address, a body or a message, and when it
+/// expires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateSecret {
+    pub secret: String,
+    pub expires: i64,
+}
+
+impl StateSecret {
+    /// What an address, a body or a message carries for this state: the
+    /// secret's SHA-256, base64url ([`state_hash`]).
+    pub fn hash(&self) -> String {
+        state_hash(&self.secret)
+    }
+}
+
+/// What stands for state secret `secret` outside its cookie: its SHA-256,
+/// base64url (43 characters). Codes are bound to it, and a redemption
+/// matches it against the cookie's secret.
+pub fn state_hash(secret: &str) -> String {
+    clax_core::secret::base64url(&clax_core::secret::sha256(secret))
+}
+
+/// What a state secret's MAC covers: clax `aid`, the nonce and the expiry.
+fn state_signed(aid: &ArtifactId, nonce: &str, expires: i64) -> Vec<u8> {
+    format!("clax-site-state\n{aid}\n{nonce}\n{expires}").into_bytes()
+}
+
+/// A new state secret for clax `aid`'s site, lasting [`STATE_TTL_SECS`]
+/// from `now`: `<nonce>.<expires>.<mac>`, the MAC under `key`, which only
+/// the site's server holds ([`VisitorKeys::state_key`]).
+pub fn new_state_secret(key: &[u8; 32], aid: &ArtifactId, now: i64) -> StateSecret {
+    use clax_core::secret::{base64url, hmac_sha256, random_bytes};
+    let nonce = base64url(&random_bytes::<16>());
+    let expires = now + STATE_TTL_SECS;
+    let mac = base64url(&hmac_sha256(key, &state_signed(aid, &nonce, expires)));
+    StateSecret {
+        secret: format!("{nonce}.{expires}.{mac}"),
+        expires,
+    }
+}
+
+/// `secret`, when `key` signed it for clax `aid` ([`new_state_secret`])
+/// and it has not expired at `now`; anything else (a value planted with
+/// `document.cookie`, one made for another clax, one past its life) is
+/// `None`.
+pub fn verify_state_secret(
+    key: &[u8; 32],
+    aid: &ArtifactId,
+    secret: &str,
+    now: i64,
+) -> Option<StateSecret> {
+    use clax_core::secret::{base64url, constant_time_eq, hmac_sha256};
+    let mut parts = secret.split('.');
+    let (nonce, expires, mac) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || nonce.len() != 22 {
+        return None;
+    }
+    let expires: i64 = expires.parse().ok()?;
+    if now >= expires || expires > now + STATE_TTL_SECS {
+        return None;
+    }
+    let want = base64url(&hmac_sha256(key, &state_signed(aid, nonce, expires)));
+    constant_time_eq(want.as_bytes(), mac.as_bytes()).then(|| StateSecret {
+        secret: secret.to_string(),
+        expires,
+    })
+}
+
+/// The browser's state secret for clax `aid`'s site, from `headers`'
+/// state cookie, when the site issued it and it is still good
+/// ([`verify_state_secret`]).
+pub fn held_state(s: &AppState, aid: &ArtifactId, headers: &HeaderMap) -> Option<StateSecret> {
+    let secret = state_in(headers, secure(s))?;
+    let key = s.visitor_keys().state_key();
+    verify_state_secret(&key, aid, &secret, s.apps.now())
+}
+
+/// The handshake state for a request with `headers` on clax `aid`'s
+/// site: the browser's own, when its state cookie holds one the site
+/// issued with more than half its life left, else a new one. A browser's
+/// handshakes share their state, so two of its tabs signing in at once
+/// never overwrite each other's (the one cookie per host and partition
+/// holds one); a state is the browser's alone either way, and each code
+/// bound to it redeems once.
+pub fn state_for(s: &AppState, aid: &ArtifactId, headers: &HeaderMap) -> StateSecret {
+    let now = s.apps.now();
+    match held_state(s, aid, headers) {
+        Some(held) if held.expires - now > STATE_TTL_SECS / 2 => held,
+        _ => new_state_secret(&s.visitor_keys().state_key(), aid, now),
+    }
 }
 
 /// `Set-Cookie` for handshake state `value` (empty with `max_age` 0 clears
@@ -542,6 +637,12 @@ fn state_cookie_with(secure: bool, partitioned: bool, value: &str, max_age: i64)
 /// `Set-Cookie` for handshake state `value`, good for [`STATE_TTL_SECS`].
 pub fn state_cookie(secure: bool, partitioned: bool, value: &str) -> HeaderValue {
     state_cookie_with(secure, partitioned, value, STATE_TTL_SECS)
+}
+
+/// `Set-Cookie` for state secret `state`, good until it expires.
+pub fn state_secret_cookie(s: &AppState, partitioned: bool, state: &StateSecret) -> HeaderValue {
+    let left = (state.expires - s.apps.now()).clamp(0, STATE_TTL_SECS);
+    state_cookie_with(secure(s), partitioned, &state.secret, left)
 }
 
 /// The state cookie of `headers` ([`state_cookie_name`]): one cookie of
@@ -845,21 +946,27 @@ pub fn signin_url(s: &AppState, host: &str, next: &str, state: &str) -> String {
 }
 
 /// A site's 302 to the public host's `/site-signin` for `next`: the
-/// handshake's state ([`state_for`]), set in the state cookie (partitioned for a frame,
-/// `headers` being a framed navigation's) and named in the address.
-pub fn signin_redirect(s: &AppState, headers: &HeaderMap, next: &str) -> Response {
+/// handshake's state ([`state_for`]), its secret set in the state cookie
+/// (partitioned for a frame, `headers` being a framed navigation's) and
+/// its hash named in the address.
+pub fn signin_redirect(
+    s: &AppState,
+    aid: &ArtifactId,
+    headers: &HeaderMap,
+    next: &str,
+) -> Response {
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let state = state_for(headers, secure(s));
-    let to = signin_url(s, host, next, &state);
+    let state = state_for(s, aid, headers);
+    let to = signin_url(s, host, next, &state.hash());
     let mut res = (StatusCode::FOUND, [(header::LOCATION, to)]).into_response();
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::SET_COOKIE,
-        state_cookie(secure(s), framed(headers), &state),
+        state_secret_cookie(s, framed(headers), &state),
     );
     res
 }
@@ -881,11 +988,11 @@ pub fn cookieless_frame(s: &AppState, headers: &HeaderMap) -> bool {
 /// `next`: [`signin_redirect`], or for a frame without the site's cookies
 /// ([`cookieless_frame`]), where that sign-in could not land,
 /// [`no_cookie_page`].
-pub fn signin(s: &AppState, headers: &HeaderMap, next: &str) -> Response {
+pub fn signin(s: &AppState, aid: &ArtifactId, headers: &HeaderMap, next: &str) -> Response {
     if cookieless_frame(s, headers) {
         no_cookie_page(s, headers)
     } else {
-        signin_redirect(s, headers, next)
+        signin_redirect(s, aid, headers, next)
     }
 }
 
@@ -1045,7 +1152,7 @@ pub async fn site_access_layer(
                 .path_and_query()
                 .map_or("/", |p| p.as_str())
                 .to_string();
-            let mut res = signin(&s, req.headers(), &safe_next(&next));
+            let mut res = signin(&s, &site.artifact, req.headers(), &safe_next(&next));
             res.extensions_mut().insert(SiteAnswer::default());
             return res;
         }
@@ -1198,6 +1305,46 @@ mod tests {
             HeaderValue::from_static("__Host-clax_site_state=mine"),
         );
         assert_eq!(state_in(&h, true).as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_state_secret_is_taken_only_as_signed_for_its_clax_within_its_life() {
+        let (key, other_key) = ([7u8; 32], [8u8; 32]);
+        let aid = ArtifactId::parse("abcdefghjkmn").unwrap();
+        let other = ArtifactId::parse("abcdefghjkmp").unwrap();
+        let st = new_state_secret(&key, &aid, 1000);
+        assert_eq!(st.expires, 1000 + STATE_TTL_SECS);
+        assert_eq!(
+            verify_state_secret(&key, &aid, &st.secret, 1000),
+            Some(st.clone())
+        );
+        assert_eq!(
+            verify_state_secret(&key, &aid, &st.secret, 1000 + STATE_TTL_SECS - 1),
+            Some(st.clone())
+        );
+        assert_eq!(
+            verify_state_secret(&key, &aid, &st.secret, 1000 + STATE_TTL_SECS),
+            None
+        );
+        assert_eq!(
+            verify_state_secret(&other_key, &aid, &st.secret, 1000),
+            None
+        );
+        assert_eq!(verify_state_secret(&key, &other, &st.secret, 1000), None);
+        // A longer life written into it breaks its MAC.
+        let (nonce, rest) = st.secret.split_once('.').unwrap();
+        let mac = rest.split_once('.').unwrap().1;
+        let longer = format!("{nonce}.{}.{mac}", st.expires + 1);
+        assert_eq!(verify_state_secret(&key, &aid, &longer, 1000), None);
+        for planted in ["", "x", "a.b.c", "a.b.c.d", &st.hash()] {
+            assert_eq!(
+                verify_state_secret(&key, &aid, planted, 1000),
+                None,
+                "{planted}"
+            );
+        }
+        assert_eq!(st.hash().len(), 43);
+        assert_ne!(st.hash(), st.secret);
     }
 
     #[test]
