@@ -44,7 +44,7 @@ const liveContexts = new Set<BrowserContext>();
 /** The `clax_viewer` cookie value of a new browser of this machine's with
  * no name on daemon `d`, minted by its debug-build test route (reaching the
  * port alone mints no viewer). */
-async function mintViewer(d: { base: string; token: string }): Promise<string> {
+export async function mintViewer(d: { base: string; token: string }): Promise<string> {
   const r = await plainFetch(`${d.base}/api/_test/viewers`, { method: "POST", headers: { authorization: `Bearer ${d.token}` } });
   if (!r.ok) throw new Error(`a viewer for the tests: ${r.status} ${await r.text()}`);
   return ((await r.json()) as { cookie: string }).cookie;

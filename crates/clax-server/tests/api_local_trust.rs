@@ -1167,6 +1167,69 @@ async fn an_owner_cookie_replayed_without_its_proof_is_no_credential() {
     );
 }
 
+/// A browser of the owner's that also holds a viewer's cookie (one from
+/// before its login, which the login could not claim) is the owner's
+/// browser and never that viewer's. With the session's cookie and no proof
+/// a page load gets the bare page every navigation of the owner's browser
+/// gets, and a request is refused, as both are without the viewer cookie;
+/// with the proof the browser is the owner's. The viewer cookie names its
+/// viewer alone, and again once the session has ended.
+#[tokio::test]
+async fn a_live_owner_cookie_trumps_a_viewer_cookie() {
+    let ts = TestServer::spawn().await;
+    let aid = ts
+        .publish("Secret Roadmap", &[("index.html", "<p>hi</p>")])
+        .await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let viewer = ts.viewer(Some("Before the login")).await;
+    let alone = format!("clax_viewer={}", viewer.cookie);
+    let both = format!("{}; {alone}", ts.owner_cookie());
+    let get = |path: &str, cookie: &str, proof: Option<String>| {
+        let mut req = reqwest::Client::new()
+            .get(format!("{}{path}", ts.base))
+            .header("accept", "text/html")
+            .header("cookie", cookie);
+        if let Some(p) = proof {
+            req = req.header(clax_http::local_trust::PROOF_HEADER, p);
+        }
+        req.send()
+    };
+    let page = format!("/a/{aid}");
+    let me = async |cookie: &str, proof: Option<String>| -> Value {
+        let res = get("/api/viewers/me", cookie, proof).await.unwrap();
+        assert_eq!(res.status(), 200);
+        res.json::<Value>().await.unwrap()["viewer"].clone()
+    };
+
+    // The viewer's own browser: the page with its data, as that viewer.
+    let html = get(&page, &alone, None).await.unwrap();
+    assert!(html.text().await.unwrap().contains("Secret Roadmap"));
+    assert_eq!(me(&alone, None).await["display_name"], "Before the login");
+
+    // Beside a live session's cookie the viewer cookie admits nothing.
+    let res = get(&page, &both, None).await.unwrap();
+    assert_eq!(res.status(), 200);
+    let html = res.text().await.unwrap();
+    assert!(!html.contains("Secret Roadmap"), "{html}");
+    let res = get("/api/viewers/me", &both, None).await.unwrap();
+    assert_eq!(code_of(res).await, (401, "no_credential".into()));
+
+    // With the proof, the browser is the owner's.
+    assert_eq!(me(&both, Some(ts.owner_proof())).await["owner"], true);
+
+    // Once the session has ended its cookie is nothing, and the viewer
+    // cookie names its viewer again.
+    let res = ts
+        .authed(ts.client.delete(format!("{}/api/browser-login", ts.base)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(me(&both, None).await["display_name"], "Before the login");
+}
+
 /// `clax logout` ends the event streams and sockets opened with an owner
 /// browser session, not only the requests made after it.
 #[tokio::test]

@@ -32,7 +32,10 @@
 //! - [`gate`] lets a request with no credential reach only what anyone may:
 //!   the paths [`open_to_anyone`] names, and a site host's requests (its
 //!   access decides each). Anything else answers 401 `no_credential`; a
-//!   browser's page load gets [`COLD_BROWSER_PAGE`].
+//!   browser's page load gets [`COLD_BROWSER_PAGE`]. A `clax_viewer` cookie
+//!   is a credential, a viewer's, except beside a live session's cookie
+//!   ([`holds_live_session`]): a browser of the owner's is the owner or no
+//!   one, never a viewer it was before its login.
 //!
 //! A hosted daemon serves the internet and signs browsers in its own way
 //! ([`crate::hosted`]): none of this applies there.
@@ -268,6 +271,16 @@ impl OwnerSessions {
                         presented.as_bytes(),
                     )
             })
+    }
+
+    /// Whether the session whose cookie's SHA-256 is `sha256` is live.
+    fn live(&self, sha256: &str) -> bool {
+        let now = self.clock.now();
+        self.map
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(sha256)
+            .is_some_and(|l| l.stands(now))
     }
 
     /// Whether the session whose cookie's SHA-256 is `sha256` is live and
@@ -598,6 +611,41 @@ fn token_shaped(v: &str, prefix: &str) -> bool {
     })
 }
 
+/// The SHA-256 of each session secret `headers`' owner cookie holds, and of
+/// each its events cookie holds (both named for the `Host`'s port): only
+/// values of a session secret's form ([`token_shaped`]), at most
+/// [`MAX_SESSION_COOKIES`] of each cookie.
+fn session_hashes(headers: &HeaderMap, hash: &mut dyn FnMut(&str) -> String) -> [Vec<String>; 2] {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    [
+        crate::identity::owner_cookie_name(host),
+        crate::auth::events_cookie_name(host),
+    ]
+    .map(|name| {
+        cookie_values(headers, &name)
+            .filter(|v| token_shaped(v, OWNER_SESSION_PREFIX))
+            .take(MAX_SESSION_COOKIES)
+            .map(&mut *hash)
+            .collect()
+    })
+}
+
+/// Whether `headers`' owner or events cookies hold a live session's secret,
+/// with its proof or without: the request comes from a browser of the
+/// owner's, or from whoever took its cookie. It is no credential
+/// ([`live_session`] is, with the proof); [`gate`] reads it to give such a
+/// request nothing in a viewer's name. The work is bounded as
+/// [`live_session`]'s is.
+pub fn holds_live_session(headers: &HeaderMap, sessions: &OwnerSessions) -> bool {
+    session_hashes(headers, &mut sha256_hex)
+        .iter()
+        .flatten()
+        .any(|h| sessions.live(h))
+}
+
 /// The live session whose secret `headers`' owner or events cookies (named
 /// for the `Host`'s port) hold: `Ok` with its mark, naming which of the two
 /// held it, when one of the proofs `proof` presents ([`presented`]) is its
@@ -628,19 +676,7 @@ fn live_session_hashing(
     hash: &mut dyn FnMut(&str) -> String,
 ) -> Option<OwnerSession> {
     use clax_store::browser_login::OWNER_PROOF_PREFIX;
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let mut hashes = |name: &str| -> Vec<String> {
-        cookie_values(headers, name)
-            .filter(|v| token_shaped(v, OWNER_SESSION_PREFIX))
-            .take(MAX_SESSION_COOKIES)
-            .map(&mut *hash)
-            .collect()
-    };
-    let owner = hashes(&crate::identity::owner_cookie_name(host));
-    let events = hashes(&crate::auth::events_cookie_name(host));
+    let [owner, events] = session_hashes(headers, hash);
     // Each proof's hash, made once and only for a cookie that names a live
     // session, then kept for the other cookies.
     let raw: Vec<&str> = proof.map_or_else(Vec::new, |r| presented(r).collect());
@@ -1014,7 +1050,12 @@ fn refuse(method: &Method, path: &str, headers: &HeaderMap) -> Response {
 /// of another machine with its `Clax-Signature`, the extension's), the
 /// token as `?token=` where a route takes it ([`query_token`]), or a
 /// `clax_viewer` cookie
-/// naming a viewer the daemon minted (a connected person's among them). A
+/// naming a viewer the daemon minted (a connected person's among them),
+/// unless the request also holds a live session's cookie
+/// ([`holds_live_session`]): an owner cookie trumps a viewer cookie, so a
+/// browser of the owner's is never answered as a viewer it was before its
+/// login, and its page loads, which carry no proof, are refused like those
+/// of any browser of the owner's. A
 /// request from the extension's origin passes to the extension gateway,
 /// which admits it only with a live credential.
 /// Anything else is refused ([`refuse`]): reaching the port alone makes
@@ -1059,7 +1100,13 @@ pub async fn gate(State(s): State<AppState>, req: Request, next: Next) -> Respon
     if h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) == Some(extension.as_str()) {
         return next.run(req).await;
     }
-    if let Some(cookie) = crate::viewer::read(h) {
+    // A browser of the owner's is the owner, with its proof (above), or no
+    // one: a viewer cookie it also holds (one from before its login, which
+    // the login could not claim) names no one beside a live session's
+    // cookie.
+    if let Some(cookie) =
+        crate::viewer::read(h).filter(|_| !holds_live_session(h, &s.owner_sessions))
+    {
         let named = s
             .store_call(move |st| Ok(st.get_viewer(&cookie)?.is_some()))
             .await;

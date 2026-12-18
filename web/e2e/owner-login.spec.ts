@@ -5,9 +5,12 @@
 // Clax page, whose page load carries the cookie without its proof, loads
 // the app's page with the proof (crates/clax-server/src/shell/get_page.rs,
 // BARE_SCRIPT), follows its redirect, saves Download .clax, says when a
-// download failed, and shows how to open Clax without a proof.
+// download failed, and shows how to open Clax without a proof. A viewer's
+// cookie the browser also holds changes none of it: the owner cookie
+// trumps it.
 import { type Page } from "@playwright/test";
-import { type Daemon, api, expect, publish, test } from "./fixtures";
+import { type Daemon, api, expect, mintViewer, publish, test } from "./fixtures";
+import { walkthroughShot } from "./walkthrough";
 
 const MIME = "application/vnd.empathic.clax+zip";
 
@@ -133,4 +136,23 @@ test(`the login's page, the shell and the bare Get in Clax page present the same
   expect(retire).toBe(want);
   expect(shell).toBe(want);
   expect(bare).toBe(want);
+});
+
+test(`a browser of the owner's that also holds a viewer's cookie keeps Inbox and Publish through a reload`, async ({ page, daemon: d }) => {
+  const { artifact } = await publish(d.base, d.token, "Roadmap", { "index.html": "<h1>plan</h1>" });
+  await page.goto(`${d.base}/a/${artifact.id}`);
+  const bar = page.locator("header.topbar");
+  const inbox = bar.getByRole("link", { name: /^Inbox/ });
+  const publishTo = bar.getByRole("button", { name: "Publish to clax.dev" });
+  await expect(inbox).toBeVisible();
+  await expect(publishTo).toBeVisible();
+  // The cookie of a viewer this browser was before its login, which the
+  // login did not claim: every page load from here on carries it beside
+  // the session's cookie, and never the proof.
+  await page.context().addCookies([{ name: "clax_viewer", value: await mintViewer(d), domain: "localhost", path: "/", httpOnly: true, sameSite: "Lax" }]);
+  await page.reload();
+  await expect(inbox).toBeVisible();
+  await expect(publishTo).toBeVisible();
+  expect(await tokenStatus(page)).toBe(200);
+  await walkthroughShot(page, "top-bar-after-reload", { clip: bar });
 });

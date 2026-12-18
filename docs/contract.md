@@ -3140,8 +3140,14 @@ Everyone else (a LAN viewer, or a local browser that holds no session) is
 the viewer its `clax_viewer` cookie names. That cookie never names
 the owner. When a request carries several `clax_viewer` values (another
 page can set one scoped to a longer path, which is sent first), none is
-trusted: the request names no viewer. An owner credential decides who a
-request speaks for, not what it may do: the owner cookie alone has a
+trusted: the request names no viewer. An owner cookie trumps a viewer
+cookie: a request that also holds a live session's cookie is never
+answered as the viewer its `clax_viewer` cookie names. So a browser that
+was a viewer before its login, and whose viewer the login did not claim
+(below), is the owner's browser all the same: its page loads, which carry
+no proof, get the bare pages, and the shell then asks with the proof. Once
+the session ends, the `clax_viewer` cookie names its viewer again. An
+owner credential decides who a request speaks for, not what it may do: the owner cookie alone has a
 viewer's level (`interact` once the owner has a name), and only the token
 raises it (see "Security model").
 
@@ -12420,7 +12426,8 @@ was made; and a run's end, sent until it is acknowledged.
 - A local daemon trusts no one for reaching its port. A request that
   carries no credential (the token, an owner browser session, an agent
   credential of another machine or its signed request, the extension's
-  credential, or a `clax_viewer` cookie naming a viewer the daemon minted)
+  credential, or a `clax_viewer` cookie naming a viewer the daemon minted,
+  which is none beside a live owner browser session's cookie)
   reaches only: `/healthz`, `/.well-known/clax`, the web UI's static files
   (`/_clax/...`), content addressed by artifact ID (`/c/...`, `/_blob/...`,
   artifact sites, whose access decides each request), the login route
