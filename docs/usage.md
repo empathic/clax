@@ -179,7 +179,7 @@ clax queue claim <report> --session <SID>  # also renew, release, reply, fix --s
 clax queue follow <QID> --session <SID>    # one JSON line per report filed into the queue or reopened
 clax queue consumer add <name> [--auto]   # a named worker of the queue's reports (also ls, rm, mode); its token is shown once
 clax queue send <report> --to <consumer>   # send a report to a consumer (--nobody for none)
-clax queue consume [QID] [--as <consumer>] [--agent <harness> | --exec <program>] -- <args>  # run as a consumer: the harness (default claude) on each report offered, outcome posted
+clax queue consume [QID] [--as <consumer>] [--agent <harness> | --exec <program>] [--allow-edits] -- <args>  # run as a consumer: the harness (default claude) fixes each report offered in a new worktree, outcome posted; --allow-edits lets it edit and run commands unasked
 clax status                          # show whether the daemon is running, whether a browser is signed in and which agents are working on what
 clax doctor                          # check the home directory, daemon, database, and stored files
 clax doctor --fix                    # also remove stray temp files and stale rows (never live artifacts' rows)
