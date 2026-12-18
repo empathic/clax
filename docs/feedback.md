@@ -953,8 +953,8 @@ offered with a harness, one at a time:
 clax queue consume <qid>                          # your own sign-in; --as <consumer> when there are several
 clax queue consume --remote clax.example <qid>    # a public Clax you signed in to with `clax remote add`
 CLAX_URL=https://clax.example CLAX_CONSUMER_TOKEN=cxk_… clax queue consume   # a machine with no sign-in
-clax queue consume <qid> --once -- --permission-mode acceptEdits
-clax queue consume <qid> --agent codex -- -s workspace-write
+clax queue consume <qid> --allow-edits            # let the agent edit files and run commands unasked
+clax queue consume <qid> --agent codex --allow-edits
 clax queue consume <qid> --exec ./work-report     # any program
 ```
 
@@ -967,22 +967,34 @@ the run writes there:
 `{"outcome":"release","note"?:…}`. No outcome, or a failed run, releases
 the report with a note saying why. A claim lost during a run stops it and
 posts nothing. Ctrl-C stops the run and releases its report. Without the
-harness's program it exits before claiming anything. The run's output
-goes to stderr.
+harness's program it exits before claiming anything.
+
+Stdout has one line per report: its outcome and its link (`--json`: one
+JSON object). Stderr says what it is doing: the report it claimed, with
+its link, where the run works, `still working` at each renewal, and
+Claude Code's steps, one line each (`reading report.json`, `running:
+cargo test`). Other harnesses' output goes to stderr as they print it.
+
+By default the agent works each report in a new git worktree on a new
+branch, commits the fix there, and names the branch and the worktree in
+the fix's summary.
 
 `--agent` names the harness (default `claude`); arguments after `--` go
 to it:
 
-| `--agent` | Runs |
-|---|---|
-| `claude` | `claude --add-dir <dir> -p <prompt> <args>` |
-| `codex` | `codex exec --add-dir <dir> <args> <prompt>` |
-| `pi` | `pi -p <args> <prompt>` |
-| `grok` | `grok --add-dir <dir> -p <prompt> <args>` |
-| `antigravity` | `agy --add-dir <dir> -p <prompt> <args>` |
+| `--agent` | Runs | `--allow-edits` adds |
+|---|---|---|
+| `claude` | `claude --add-dir <dir> --output-format stream-json --verbose -p <prompt> <args>` | `--permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write` |
+| `codex` | `codex exec --add-dir <dir> <args> <prompt>` | `--sandbox danger-full-access` |
+| `pi` | `pi -p <args> <prompt>` | nothing: Pi asks nothing |
+| `grok` | `grok --add-dir <dir> -p <prompt> <args>` | `--always-approve` |
+| `antigravity` | `agy --add-dir <dir> -p <prompt> <args>` | `--dangerously-skip-permissions` |
 
-No run can answer a permission prompt: pass the harness's own option
-that lets it edit files, as the examples do. `--exec <program>` runs
+No run can answer a permission prompt. `--allow-edits` lets the agent
+edit files and run commands without asking, anywhere it likes: it needs
+to, to make a worktree, commit and write its outcome. Without it, or a
+permission option of your own after `--`, `consume` warns that the
+agent may not be able to write its outcome. `--exec <program>` runs
 `<program> <args> <prompt>` in place of a harness. Every run has the
 report's directory in `CLAX_REPORT_DIR` and no consumer token.
 
