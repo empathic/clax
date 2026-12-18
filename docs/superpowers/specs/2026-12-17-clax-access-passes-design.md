@@ -212,6 +212,28 @@ The owner decided these on 2026-12-17:
 - The gallery and inbox are built from a summary each shell object sends, and
   may lag a share. The share itself works at once.
 
+## Callers and routes outside the rules
+
+These keep what they do today.
+
+- **The local daemon's owner** has a session of the daemon's own, and gets a
+  ticket for it as a hosted session does: the same rules follow.
+- **Tokens** (the owner's, an agent's) carry no session and get no pass. A
+  token on a clax's site is answered as it is today.
+- **Requests a clax hands to the instance** (an asset uploaded or deleted, a
+  draft's file, a holder's read of its artifact) are still handed over, with
+  the authority the app object served the request on, and the instance checks
+  that caller against its replica. Invariant 4 does not count them until the
+  two questions below are decided.
+- **The app host's room socket** is on the instance's origin and stays the
+  instance's to decide.
+- **A framed page's pass.** The shell page asks the instance's origin for a
+  ticket, then the clax's shell object for a pass, by a route on the
+  instance's origin that the Worker sends to that object. It hands the pass
+  to the frame over the frame handshake, and the frame posts it to its own
+  site, which sets the cookie only when the browser's state cookie matches,
+  as the handshake's code is bound today.
+
 ## Not decided here
 
 - Where drafts live once the shell object exists.
