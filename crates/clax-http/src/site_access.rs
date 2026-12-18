@@ -980,9 +980,13 @@ pub async fn site_access_layer(
     )
     .await;
     // A clax that is missing or deleted is answered as one whose pass
-    // is refused.
+    // is refused; so is one whose app object got no generation (rule 3),
+    // whose navigation is sent to sign in as a private site's is.
     let decided = match decided {
         Err(clax_core::CoreError::NotFound) if page_load => Ok(Served::Redirect),
+        Ok(Served::Refuse(clax_core::access::app::Refusal::NoGeneration)) if page_load => {
+            Ok(Served::Redirect)
+        }
         Err(clax_core::CoreError::NotFound) => {
             Ok(Served::Refuse(clax_core::access::app::Refusal::NotOpen))
         }

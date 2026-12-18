@@ -280,7 +280,10 @@ impl DurableObject for ClaxShellDo {
         }
         match url.path() {
             CALL_PATH => {
-                let op: AccessOp = match req.json().await {
+                // Read by serde_json, not the runtime's JSON: a u64 past
+                // 2^53 (a generation, a key's ID) keeps every digit.
+                let text = req.text().await?;
+                let op: AccessOp = match serde_json::from_str(&text) {
                     Ok(op) => op,
                     Err(e) => return Response::error(format!("{e}"), 400),
                 };
@@ -374,7 +377,8 @@ impl AppLink for WorkerApps {
                     res.status_code()
                 )));
             }
-            res.json::<Vec<ToShell>>().await.map_err(io)
+            let text = res.text().await.map_err(io)?;
+            serde_json::from_str::<Vec<ToShell>>(&text).map_err(io)
         })
         .await
     }
@@ -433,7 +437,8 @@ impl AccessHost for WorkerAccess {
         let body = serde_json::to_string(&op).map_err(io)?;
         worker::send::SendFuture::new(async move {
             let mut res = self.post(aid, CALL_PATH, body).await?;
-            res.json::<AccessReply>().await.map_err(io)
+            let text = res.text().await.map_err(io)?;
+            serde_json::from_str::<AccessReply>(&text).map_err(io)
         })
         .await
     }

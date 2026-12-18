@@ -306,7 +306,11 @@ async function run() {
     const still = await onSite(b, "/", samB);
     check(still.status === 200, `${mode}: after a restart Sam's site of ${b} is served`, { status: still.status, text: still.text.slice(0, 200) });
     after = await counted();
-    check(after.requests === before.requests, `${mode}: after a restart Sam's site request reaches the instance not once`, { before, after });
+    // The new Worker isolate asks once where the copies stand
+    // (`site_copies_asked`); the site request itself asks the instance
+    // nothing.
+    const asked = after.site_copies_asked - before.site_copies_asked;
+    check(after.requests - before.requests === asked && Object.keys(after.from_claxen).every((k) => after.from_claxen[k] === before.from_claxen[k]), `${mode}: after a restart Sam's site request reaches the instance not once`, { before, after });
     const afterB = agree(await accessOf(b), `${b} after a restart`);
     check(JSON.stringify(afterB) === JSON.stringify(atB), `${mode}: ${b}'s record is as it was before the restart`, { before: atB, after: afterB });
     const afterA = agree(await accessOf(a), `${a} after a restart`);

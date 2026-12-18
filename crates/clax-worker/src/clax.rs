@@ -529,7 +529,9 @@ impl Host {
                 }
                 ERASE_PATH => self.erase().await,
                 ACCESS_PATH => {
-                    let call: AccessCall = match req.json().await {
+                    // By serde_json: a u64 past 2^53 keeps every digit.
+                    let text = req.text().await?;
+                    let call: AccessCall = match serde_json::from_str(&text) {
                         Ok(m) => m,
                         Err(e) => return Response::error(format!("{e}"), 400),
                     };
