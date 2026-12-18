@@ -1744,6 +1744,7 @@ mod tests {
                         name: "Ada".into(),
                     },
                     body: "there".into(),
+                    turn_meta: None,
                 },
             },
         )

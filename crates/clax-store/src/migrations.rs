@@ -4144,6 +4144,7 @@ mod tests {
                 // Migration 50's (ClaxBot's), for the audit view's kind groups.
                 "audit_events_kind",
                 "audit_events_session",
+                "audit_events_thread_seq",
                 "install",
             ]
         );
