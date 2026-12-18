@@ -33,8 +33,13 @@ struct Browser {
 
 impl Site {
     async fn new() -> Site {
+        Site::new_with(|_| {}).await
+    }
+
+    /// [`Site::new`], `f` changing the daemon's state before it serves.
+    async fn new_with(f: impl FnOnce(&mut clax_http::state::AppState)) -> Site {
         let clock = Arc::new(ManualClock::at("2026-10-22T10:00:00Z"));
-        let ts = TestServer::spawn_hosted(clock.clone(), Some(SECRET)).await;
+        let ts = TestServer::spawn_hosted_with(clock.clone(), Some(SECRET), f).await;
         let origin = format!("http://localhost:{}", ts.addr.port());
         let raw = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -1784,6 +1789,259 @@ async fn stays_open(ws: &mut Ws) {
 
 const REVOKED: (u16, &str) = (4403, "revoked");
 const REPROOF: (u16, &str) = (4401, "reproof");
+
+/// How [`HeldShell`] answers a renewal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renewals {
+    /// As the clax's shell object does.
+    Answered,
+    /// Not at all, as a shell object not reached.
+    Unanswered,
+    /// Each refused.
+    Refused,
+}
+
+/// The daemon's shell objects, with the renewals they answer as `mode`
+/// says, counting those asked.
+struct HeldShell {
+    inner: Arc<dyn clax_http::access_host::AccessHost>,
+    mode: std::sync::Mutex<Renewals>,
+    asked: std::sync::atomic::AtomicUsize,
+    /// Told at each renewal asked while not [`Renewals::Answered`].
+    told: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl clax_http::access_host::AccessHost for HeldShell {
+    async fn call(
+        &self,
+        aid: &clax_core::ArtifactId,
+        op: clax_http::access_host::AccessOp,
+    ) -> clax_core::Result<clax_http::access_host::AccessReply> {
+        use clax_core::access::messages::{Renewed, ToApp, ToShell};
+        use clax_http::access_host::AccessOp;
+        let mode = *self.mode.lock().unwrap();
+        let AccessOp::App { messages } = op else {
+            return self.inner.call(aid, op).await;
+        };
+        if mode == Renewals::Answered {
+            return self.inner.call(aid, AccessOp::App { messages }).await;
+        }
+        let (renewals, rest): (Vec<ToShell>, Vec<ToShell>) = messages
+            .into_iter()
+            .partition(|m| matches!(m, ToShell::Renew { .. }));
+        self.asked
+            .fetch_add(renewals.len(), std::sync::atomic::Ordering::SeqCst);
+        self.told.notify_waiters();
+        let mut reply = if rest.is_empty() {
+            clax_http::access_host::AccessReply::default()
+        } else {
+            self.inner
+                .call(aid, AccessOp::App { messages: rest })
+                .await?
+        };
+        if mode == Renewals::Refused {
+            for m in renewals {
+                if let ToShell::Renew { pass, generation } = m {
+                    reply.to_app.push(ToApp::Renewed(Renewed {
+                        pass,
+                        generation,
+                        renewed: None,
+                    }));
+                }
+            }
+        }
+        Ok(reply)
+    }
+
+    async fn ensure_moved(&self, aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
+        self.inner.ensure_moved(aid).await
+    }
+
+    async fn erase(&self, aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
+        self.inner.erase(aid).await
+    }
+}
+
+/// A site whose shell objects answer renewals as its [`HeldShell`] says.
+async fn site_with_held_shell() -> (Site, Arc<HeldShell>) {
+    let held = std::sync::OnceLock::new();
+    let site = Site::new_with(|s| {
+        let shell = Arc::new(HeldShell {
+            inner: s.access.clone(),
+            mode: std::sync::Mutex::new(Renewals::Answered),
+            asked: std::sync::atomic::AtomicUsize::new(0),
+            told: tokio::sync::Notify::new(),
+        });
+        s.access = shell.clone();
+        let _ = held.set(shell);
+    })
+    .await;
+    (site, held.into_inner().expect("the shell"))
+}
+
+/// Reads `ws`'s frames until the ack of `id`: the room messages before it,
+/// by topic.
+async fn messages_until_ack(ws: &mut Ws, id: u64) -> Vec<String> {
+    use tokio_tungstenite::tungstenite::Message;
+    let mut seen = Vec::new();
+    loop {
+        match ws.next().await.expect("a frame").expect("readable") {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["t"] == "ack" && v["id"] == id {
+                    return seen;
+                }
+                if v["t"] == "msg" {
+                    seen.push(v["msg"]["topic"].as_str().unwrap_or_default().to_string());
+                }
+            }
+            Message::Close(c) => panic!("closed: {c:?}"),
+            _ => continue,
+        }
+    }
+}
+
+/// Sends `ws` room message `topic` with ack `id`.
+async fn emit(ws: &mut Ws, topic: &str, id: u64) {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    ws.send(Message::Text(
+        json!({"t": "emit", "room": null, "topic": topic, "data": {}, "id": id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("sent");
+}
+
+/// Waits until `shell` was asked for `n` renewals in all.
+async fn renewals_asked(shell: &HeldShell, n: usize) {
+    loop {
+        let told = shell.told.notified();
+        tokio::pin!(told);
+        told.as_mut().enable();
+        if shell.asked.load(std::sync::atomic::Ordering::SeqCst) >= n {
+            return;
+        }
+        told.await;
+    }
+}
+
+/// The room messages `ws` takes before the ack of a join it sends with
+/// `id`, by topic.
+async fn probe(ws: &mut Ws, id: u64) -> Vec<String> {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    ws.send(Message::Text(
+        json!({"t": "join", "id": id, "room": "probe"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("sent");
+    messages_until_ack(ws, id).await
+}
+
+/// Reads `ws` until it took room message `topic` and the ack of `id`, in
+/// either order.
+async fn takes_message_and_ack(ws: &mut Ws, topic: &str, id: u64) {
+    use tokio_tungstenite::tungstenite::Message;
+    let (mut message, mut ack) = (false, false);
+    while !(message && ack) {
+        match ws.next().await.expect("a frame").expect("readable") {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                ack |= v["t"] == "ack" && v["id"] == id;
+                message |= v["t"] == "msg" && v["msg"]["topic"] == topic;
+            }
+            Message::Close(c) => panic!("closed: {c:?}"),
+            _ => continue,
+        }
+    }
+}
+
+/// Reads `ws` until it took room message `topic`.
+async fn takes_message(ws: &mut Ws, topic: &str) {
+    use tokio_tungstenite::tungstenite::Message;
+    loop {
+        match ws.next().await.expect("a frame").expect("readable") {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["t"] == "msg" && v["msg"]["topic"] == topic {
+                    return;
+                }
+            }
+            Message::Close(c) => panic!("closed: {c:?}"),
+            _ => continue,
+        }
+    }
+}
+
+/// A site room socket whose pass's renewal goes unanswered is held (rule
+/// 10): what its page sends is taken, and what its room carries is sent,
+/// only once the renewal is answered; a refusal closes it with neither.
+#[tokio::test]
+async fn a_held_room_socket_neither_sends_nor_takes_until_its_renewal_is_answered() {
+    for refused in [false, true] {
+        let (site, shell) = site_with_held_shell().await;
+        let owner = site.owner().await;
+        let aid = site.room_artifact("Board").await;
+        let (_mia, mia_pid) = site.member(&owner, "Mia").await;
+        let mias = site.share(&owner, &aid, &mia_pid).await;
+        let first = site.site_cookie(&owner, &aid).await;
+        let mut held = site.holder_room(&aid, &first, "000000000000000h").await;
+        // Renewals go unanswered; removing Mia's share raises the
+        // generation, past which the socket's pass asks to be renewed.
+        *shell.mode.lock().unwrap() = Renewals::Unanswered;
+        let (s, v) = site
+            .send(
+                &owner,
+                reqwest::Method::DELETE,
+                &format!("/api/hosted/artifacts/{aid}/shares/{mias}"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+        // Its check asks in each of its rounds (twice in the first) and,
+        // none answered, holds it.
+        renewals_asked(&shell, clax_http::app_access::ROUNDS + 1).await;
+        // A socket on a pass of the new generation is not held.
+        let fresh = site.site_cookie(&owner, &aid).await;
+        let mut other = site.holder_room(&aid, &fresh, "000000000000000o").await;
+        // Both pages send; the other takes nothing from the held one.
+        emit(&mut held, "from-held", 1).await;
+        emit(&mut other, "from-other", 2).await;
+        let mut seen = messages_until_ack(&mut other, 2).await;
+        seen.extend(probe(&mut other, 7).await);
+        assert!(
+            !seen.iter().any(|t| t == "from-held"),
+            "nothing from the held socket: {seen:?}"
+        );
+        // The renewal is answered (or refused) at the socket's next check.
+        *shell.mode.lock().unwrap() = if refused {
+            Renewals::Refused
+        } else {
+            Renewals::Answered
+        };
+        site.ts.state.events.publish(clax_core::Event::SiteAccess {
+            artifact_id: aid.clone(),
+            world: false,
+        });
+        if refused {
+            assert_eq!(closed(&mut held).await, (4403, "revoked".to_string()));
+            let seen = probe(&mut other, 8).await;
+            assert!(
+                !seen.iter().any(|t| t == "from-held"),
+                "a refused socket's frames are never taken: {seen:?}"
+            );
+        } else {
+            // What its room carried waited for it, and what it sent goes on.
+            takes_message_and_ack(&mut held, "from-other", 1).await;
+            takes_message(&mut other, "from-held").await;
+        }
+    }
+}
 
 #[tokio::test]
 async fn removing_a_share_closes_the_holders_room_socket_and_no_one_elses() {

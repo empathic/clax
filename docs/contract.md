@@ -9064,7 +9064,11 @@ artifact's site, the pass the socket lives by was proved too long ago to be
 renewed without a ticket, or passed the 24-hour limit, also with no other
 event: the page connects once more, with the pass its browser holds now,
 which the shell makes again in the background every 50 minutes; a socket
-that then does not open ends the room as `revoked`); 4409 `replaced` (a
+that then does not open ends the room as `revoked`); 1013 `try again` (on
+an artifact's site, the renewal of the socket's pass went unanswered for a
+minute; while a renewal is unanswered the socket neither delivers what
+the page sends nor sends the page anything, and the page connects again
+as after any drop); 4409 `replaced` (a
 newer socket of the same viewer took this label); 1001 on shutdown.
 
 **Budget and bounds.** Emits and presence share 40 a second, burst 80; an
