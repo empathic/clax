@@ -84,9 +84,9 @@ pub fn registration(
         Harness::Codex | Harness::Antigravity => parent_cwd,
         Harness::Grok | Harness::Opencode => current_dir,
     };
-    let (repo, branch) = dir
+    let info = dir
         .as_deref()
-        .map(clax_core::names::repo_and_branch)
+        .map(clax_core::names::repo_info)
         .unwrap_or_default();
     let cwd = dir
         .map(|d| d.to_string_lossy().into_owned())
@@ -97,8 +97,9 @@ pub fn registration(
         cwd,
         pid: Some(pid),
         parent_pid: Some(parent_pid),
-        repo,
-        branch,
+        repo: info.repo,
+        branch: info.branch,
+        repo_root: info.root,
         ..Default::default()
     }
 }

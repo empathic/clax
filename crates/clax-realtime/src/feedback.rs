@@ -2,10 +2,9 @@
 //! wake-ups). The JSON view of a thread, and what an agent channel may see
 //! of it, are the HTTP layer's `views::thread`.
 
-use clax_core::feedback::FeedbackState;
 #[cfg(debug_assertions)]
 use clax_core::feedback::Tier;
-use clax_core::feedback::Touched;
+use clax_core::feedback::{FeedbackState, RefusedPageSendReason, Touched};
 use clax_core::{Event, EventBus};
 use clax_store::{DeliveryViewer, Store};
 use std::collections::HashMap;
@@ -20,6 +19,19 @@ use tokio::sync::Notify;
 /// empty at once and leaves the wait its feedback. Those polls answer empty
 /// at once for as long as the wait lasts, so their clients pace polls that
 /// answer early (the Pi plugin, the MCP shim, `clax feedback follow`).
+/// Maximum number of distinct artifacts kept in memory for pending refused
+/// page sends before the oldest entry is evicted.
+pub const MAX_REFUSED_ARTIFACTS: usize = 128;
+
+/// One pending refused page send tracked in memory for an artifact and reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedPageSendRecord {
+    pub artifact_id: String,
+    pub reason: RefusedPageSendReason,
+    pub count: u32,
+    pub last_at: String,
+}
+
 #[derive(Default)]
 pub struct FeedbackWaiters {
     notifies: Mutex<HashMap<String, Arc<Notify>>>,
@@ -27,6 +39,10 @@ pub struct FeedbackWaiters {
     /// 2026-10-08 §6.7), by session; kept in memory, so a daemon restart
     /// before that poll drops it.
     notes: Mutex<HashMap<String, String>>,
+    /// Pending refused page sends keyed by artifact ID (bounded to
+    /// [`MAX_REFUSED_ARTIFACTS`]), deduplicated by reason and drained once
+    /// reported to a watching or owning session's `piggyback` or `wait` poll.
+    refused_sends: Mutex<HashMap<String, Vec<RefusedPageSendRecord>>>,
     active: Mutex<HashMap<String, usize>>,
     /// Notified whenever a `wait_for_feedback` long-poll starts or ends.
     changed: Notify,
@@ -79,6 +95,66 @@ impl FeedbackWaiters {
     /// The note kept for session `session_id`, taken: it is handed over once.
     pub fn take_note(&self, session_id: &str) -> Option<String> {
         self.notes.lock().unwrap().remove(session_id)
+    }
+
+    /// Records a refused `comments.sendToClaude()` call for `artifact_id` at
+    /// RFC 3339 timestamp `at`. Deduplicates per `(artifact_id, reason)` by
+    /// incrementing `count` and updating `last_at`, and bounds the map to
+    /// [`MAX_REFUSED_ARTIFACTS`] artifacts by evicting the oldest `last_at`.
+    pub fn record_refused_page_send(
+        &self,
+        artifact_id: &str,
+        reason: RefusedPageSendReason,
+        at: &str,
+    ) {
+        let mut map = self.refused_sends.lock().unwrap();
+        if !map.contains_key(artifact_id) && map.len() >= MAX_REFUSED_ARTIFACTS {
+            let oldest = map
+                .iter()
+                .min_by(|(ka, va), (kb, vb)| {
+                    let ta = va.iter().map(|r| r.last_at.as_str()).max().unwrap_or("");
+                    let tb = vb.iter().map(|r| r.last_at.as_str()).max().unwrap_or("");
+                    ta.cmp(tb).then_with(|| ka.cmp(kb))
+                })
+                .map(|(k, _)| k.clone());
+            if let Some(evict) = oldest {
+                map.remove(&evict);
+            }
+        }
+        let entries = map.entry(artifact_id.to_string()).or_default();
+        if let Some(existing) = entries.iter_mut().find(|e| e.reason == reason) {
+            existing.count = existing.count.saturating_add(1);
+            existing.last_at = at.to_string();
+        } else {
+            entries.push(RefusedPageSendRecord {
+                artifact_id: artifact_id.to_string(),
+                reason,
+                count: 1,
+                last_at: at.to_string(),
+            });
+        }
+    }
+
+    /// Drains and returns pending refused page sends for `artifact_ids`,
+    /// ordered by `(last_at, artifact_id, reason)`.
+    pub fn take_refused_page_sends(&self, artifact_ids: &[String]) -> Vec<RefusedPageSendRecord> {
+        if artifact_ids.is_empty() {
+            return Vec::new();
+        }
+        let mut map = self.refused_sends.lock().unwrap();
+        let mut out = Vec::new();
+        for aid in artifact_ids {
+            if let Some(entries) = map.remove(aid) {
+                out.extend(entries);
+            }
+        }
+        out.sort_by(|a, b| {
+            a.last_at
+                .cmp(&b.last_at)
+                .then_with(|| a.artifact_id.cmp(&b.artifact_id))
+                .then_with(|| a.reason.as_str().cmp(b.reason.as_str()))
+        });
+        out
     }
 
     /// Wakes every long-poll currently waiting for one of `sessions`.
@@ -680,5 +756,50 @@ mod tests {
         let _g = w.enter("s");
         assert!(futures::poll!(woken).is_ready());
         assert!(futures::poll!(untouched).is_pending());
+    }
+
+    #[test]
+    fn refused_page_sends_deduplicate_consume_once_and_evict_oldest() {
+        use super::{MAX_REFUSED_ARTIFACTS, RefusedPageSendReason};
+        let w = FeedbackWaiters::default();
+        w.record_refused_page_send(
+            "a1",
+            RefusedPageSendReason::NoSession,
+            "2026-11-01T10:00:00.000Z",
+        );
+        w.record_refused_page_send(
+            "a1",
+            RefusedPageSendReason::NoSession,
+            "2026-11-01T10:01:00.000Z",
+        );
+        w.record_refused_page_send(
+            "a1",
+            RefusedPageSendReason::CommentsOff,
+            "2026-11-01T10:02:00.000Z",
+        );
+        let taken = w.take_refused_page_sends(&["a1".into(), "missing".into()]);
+        assert_eq!(taken.len(), 2);
+        assert_eq!(taken[0].reason, RefusedPageSendReason::NoSession);
+        assert_eq!(taken[0].count, 2);
+        assert_eq!(taken[0].last_at, "2026-11-01T10:01:00.000Z");
+        assert_eq!(taken[1].reason, RefusedPageSendReason::CommentsOff);
+        assert_eq!(taken[1].count, 1);
+        // Consumed once.
+        assert!(w.take_refused_page_sends(&["a1".into()]).is_empty());
+
+        // Evicts oldest artifact past MAX_REFUSED_ARTIFACTS.
+        for i in 0..=MAX_REFUSED_ARTIFACTS {
+            w.record_refused_page_send(
+                &format!("art-{i:03}"),
+                RefusedPageSendReason::NoSession,
+                &format!("2026-11-01T10:{:02}:{:02}.000Z", i / 60, i % 60),
+            );
+        }
+        assert!(
+            w.take_refused_page_sends(&["art-000".into()]).is_empty(),
+            "oldest artifact evicted"
+        );
+        let newest = format!("art-{MAX_REFUSED_ARTIFACTS:03}");
+        assert_eq!(w.take_refused_page_sends(&[newest]).len(), 1);
     }
 }

@@ -105,6 +105,11 @@ export async function addComment(aid: string, tid: string, body: string, viaPage
 export async function sendToAgent(aid: string, tid: string, to: string | null = null, viaPage = false): Promise<Thread> {
   return (await ok<{ thread: Thread }>(await post(`/api/artifacts/${aid}/threads/${tid}/send`, to === null ? undefined : { to }, viaPage))).thread;
 }
+/** Fire-and-forget reason-only notice that a viewer-gestured page `sendToClaude`
+ * was refused (never carries comment text). */
+export function reportPageSendRefused(aid: string, reason: "no_session" | "off" | "comments_off"): void {
+  void post(`/api/artifacts/${aid}/page-send-refused`, { reason }, true).catch(() => undefined);
+}
 /** Sends `threadIds` as one batch with an optional `note`, to the agent `to`
  * names or, with `to` null, without a target (the body has no `to` key). All
  * or nothing: a refusal throws `ApiError` with the daemon's message. */

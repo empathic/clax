@@ -222,6 +222,187 @@ pub fn is_reserved(name: &str, people: &[String]) -> bool {
     RESERVED.contains(&n.as_str()) || people.iter().any(|p| CollisionKeys::of(p).meets(&key))
 }
 
+/// Repository metadata read from git files at or above a working directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepoInfo {
+    /// Repository name derived from its common git directory (without `.git`).
+    pub repo: Option<String>,
+    /// Current branch name from `HEAD` (`None` when detached or unreadable).
+    pub branch: Option<String>,
+    /// Canonical common git repository root (worktree root for normal repos,
+    /// common repo directory for linked worktrees, bare directory for bare
+    /// repos, submodule directory for submodules without `commondir`).
+    pub root: Option<String>,
+}
+
+/// Lexically normalizes `path`, collapsing `.` and `..` and stripping trailing
+/// slashes without touching the filesystem.
+pub fn clean_path(path: &Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let mut out = PathBuf::new();
+    let mut rooted = false;
+    for c in path.components() {
+        match c {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => {
+                rooted = true;
+                out.push(c.as_os_str());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !rooted {
+                    out.push(c.as_os_str());
+                }
+            }
+            Component::Normal(s) => out.push(s),
+        }
+    }
+    out
+}
+
+/// Canonicalizes `path` when possible on native targets (including resolving
+/// symlinks on the deepest existing ancestor if the leaf was deleted), falling
+/// back to lexical normalization ([`clean_path`]) when absent or on `wasm32`.
+pub fn canonical_or_clean(path: &Path) -> String {
+    if path.as_os_str().is_empty() {
+        return String::new();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(c) = std::fs::canonicalize(path) {
+            return c.to_string_lossy().into_owned();
+        }
+        let cleaned = clean_path(path);
+        if let Ok(c) = std::fs::canonicalize(&cleaned) {
+            return c.to_string_lossy().into_owned();
+        }
+        let mut probe = cleaned.clone();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while let Some(name) = probe.file_name().map(std::ffi::OsStr::to_os_string) {
+            if !probe.pop() {
+                break;
+            }
+            tail.push(name);
+            if probe.as_os_str().is_empty() {
+                break;
+            }
+            if let Ok(mut canon) = std::fs::canonicalize(&probe) {
+                for seg in tail.into_iter().rev() {
+                    canon.push(seg);
+                }
+                return canon.to_string_lossy().into_owned();
+            }
+        }
+        cleaned.to_string_lossy().into_owned()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        clean_path(path).to_string_lossy().into_owned()
+    }
+}
+
+/// Reads the repository name, branch, and canonical common repository root for
+/// `cwd` directly from git files, without spawning `git`.
+pub fn repo_info(cwd: &Path) -> RepoInfo {
+    if cwd.as_os_str().is_empty() {
+        return RepoInfo::default();
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        RepoInfo::default()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        for dir in cwd.ancestors() {
+            let dot = dir.join(".git");
+            let git_dir = if dot.is_dir() {
+                Some(dot)
+            } else if dot.is_file() {
+                read_head_line(&dot).and_then(|l| {
+                    l.strip_prefix("gitdir:").map(|p| {
+                        let p = Path::new(p.trim());
+                        if p.is_absolute() {
+                            p.to_path_buf()
+                        } else {
+                            dir.join(p)
+                        }
+                    })
+                })
+            } else if is_bare_git_dir(dir) {
+                let canon = canonical_or_clean(dir);
+                let repo = dir
+                    .file_name()
+                    .or_else(|| Path::new(&canon).file_name())
+                    .map(|n| {
+                        let n = n.to_string_lossy();
+                        n.strip_suffix(".git").unwrap_or(&n).to_string()
+                    })
+                    .filter(|n| !n.is_empty());
+                let branch = read_head_line(&dir.join("HEAD"))
+                    .and_then(|l| {
+                        l.strip_prefix("ref: refs/heads/")
+                            .map(|b| b.trim().to_string())
+                    })
+                    .filter(|b| !b.is_empty());
+                return RepoInfo {
+                    repo,
+                    branch,
+                    root: Some(canon),
+                };
+            } else {
+                continue;
+            };
+            let common = git_dir.as_deref().and_then(|g| {
+                let c = read_head_line(&g.join("commondir"))?;
+                let c = Path::new(&c);
+                let c = if c.is_absolute() {
+                    c.to_path_buf()
+                } else {
+                    g.join(c)
+                };
+                std::fs::canonicalize(&c).ok()
+            });
+            let (repo_name, root) = match &common {
+                Some(c) if c.file_name().is_some_and(|n| n == ".git") => {
+                    let parent = c.parent();
+                    (
+                        parent
+                            .and_then(Path::file_name)
+                            .map(|n| n.to_string_lossy().into_owned()),
+                        parent.map(canonical_or_clean),
+                    )
+                }
+                Some(c) => (
+                    c.file_name().map(|n| n.to_string_lossy().into_owned()),
+                    Some(canonical_or_clean(c)),
+                ),
+                None => {
+                    let canon = canonical_or_clean(dir);
+                    let name = dir
+                        .file_name()
+                        .or_else(|| Path::new(&canon).file_name())
+                        .map(|n| n.to_string_lossy().into_owned());
+                    (name, Some(canon))
+                }
+            };
+            let repo = repo_name
+                .map(|n| n.strip_suffix(".git").unwrap_or(&n).to_string())
+                .filter(|n| !n.is_empty());
+            let branch = git_dir
+                .and_then(|g| read_head_line(&g.join("HEAD")))
+                .and_then(|l| {
+                    l.strip_prefix("ref: refs/heads/")
+                        .map(|b| b.trim().to_string())
+                })
+                .filter(|b| !b.is_empty());
+            return RepoInfo { repo, branch, root };
+        }
+        RepoInfo::default()
+    }
+}
+
 /// The repository `cwd` is in and its branch (§11), read from the files
 /// with no `git` process. The nearest directory at or above `cwd` holding
 /// `.git` (a directory, or a worktree's file naming its git directory)
@@ -233,62 +414,69 @@ pub fn is_reserved(name: &str, people: &[String]) -> bool {
 /// directory is its own name without `.git`. `(None, None)` outside any
 /// repository.
 pub fn repo_and_branch(cwd: &Path) -> (Option<String>, Option<String>) {
+    let info = repo_info(cwd);
+    (info.repo, info.branch)
+}
+
+/// Returns the canonical project root for `cwd`: the common git repository root
+/// if inside a git repository, or [`canonical_or_clean`] of `cwd` otherwise.
+/// Idempotent: `project_root(Path::new(&project_root(p))) == project_root(p)`.
+pub fn project_root(cwd: &Path) -> String {
     if cwd.as_os_str().is_empty() {
-        return (None, None);
+        return String::new();
     }
-    for dir in cwd.ancestors() {
-        let dot = dir.join(".git");
-        let git_dir = if dot.is_dir() {
-            Some(dot)
-        } else if dot.is_file() {
-            read_head_line(&dot).and_then(|l| {
-                l.strip_prefix("gitdir:").map(|p| {
-                    let p = Path::new(p.trim());
-                    if p.is_absolute() {
-                        p.to_path_buf()
-                    } else {
-                        dir.join(p)
-                    }
-                })
-            })
-        } else {
-            continue;
-        };
-        let common = git_dir.as_deref().and_then(|g| {
-            let c = read_head_line(&g.join("commondir"))?;
-            let c = Path::new(&c);
-            let c = if c.is_absolute() {
-                c.to_path_buf()
-            } else {
-                g.join(c)
-            };
-            std::fs::canonicalize(&c).ok()
-        });
-        let repo = match &common {
-            Some(c) if c.file_name().is_some_and(|n| n == ".git") => {
-                c.parent().and_then(Path::file_name)
-            }
-            Some(c) => c.file_name(),
-            None => dir.file_name(),
+    repo_info(cwd)
+        .root
+        .unwrap_or_else(|| canonical_or_clean(cwd))
+}
+
+/// Whether an artifact owned by a session at `(owner_cwd, owner_repo_root)`
+/// belongs to the project identified by `(target_dir, target_repo_root)`.
+///
+/// Paths are compared lexically after [`clean_path`] normalization without
+/// touching the filesystem; callers comparing local paths should canonicalize
+/// them first with [`canonical_or_clean`] / [`repo_info`].
+pub fn matches_project(
+    target_dir: &str,
+    target_repo_root: Option<&str>,
+    owner_cwd: &str,
+    owner_repo_root: Option<&str>,
+) -> bool {
+    if target_dir.is_empty() || owner_cwd.is_empty() {
+        return false;
+    }
+    let target_clean = clean_path(Path::new(target_dir));
+    let owner_clean = clean_path(Path::new(owner_cwd));
+    let target_root = target_repo_root
+        .filter(|s| !s.is_empty())
+        .map(|s| clean_path(Path::new(s)));
+    let owner_root = owner_repo_root
+        .filter(|s| !s.is_empty())
+        .map(|s| clean_path(Path::new(s)));
+    match (target_root.as_deref(), owner_root.as_deref()) {
+        (Some(tr), Some(or)) => tr == or,
+        (Some(tr), None) => owner_clean.starts_with(tr),
+        (None, Some(or)) => {
+            or == target_clean
+                || or.starts_with(&target_clean)
+                || owner_clean.starts_with(&target_clean)
         }
-        .map(|n| {
-            let n = n.to_string_lossy();
-            n.strip_suffix(".git").unwrap_or(&n).to_string()
-        })
-        .filter(|n| !n.is_empty());
-        let branch = git_dir
-            .and_then(|g| read_head_line(&g.join("HEAD")))
-            .and_then(|l| {
-                l.strip_prefix("ref: refs/heads/")
-                    .map(|b| b.trim().to_string())
-            })
-            .filter(|b| !b.is_empty());
-        return (repo, branch);
+        (None, None) => owner_clean.starts_with(&target_clean),
     }
-    (None, None)
+}
+
+/// Whether `dir` is a bare git repository directory (has `HEAD` file,
+/// `objects/` dir, and `refs/` dir, and is not itself a `.git` metadata dir).
+#[cfg(not(target_arch = "wasm32"))]
+fn is_bare_git_dir(dir: &Path) -> bool {
+    if dir.file_name().is_some_and(|n| n == ".git") {
+        return false;
+    }
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
 }
 
 /// The first line of the small file at `path` (at most 4 KiB read).
+#[cfg(not(target_arch = "wasm32"))]
 fn read_head_line(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut buf = Vec::new();
@@ -611,5 +799,148 @@ mod tests {
         // machines; only assert there is no branch from a file there.
         let (_, b) = repo_and_branch(outside.path());
         assert!(b.as_deref() != Some("fix"));
+    }
+
+    #[test]
+    fn project_root_resolves_repos_worktrees_bare_submodules_and_symlinks() {
+        let d = tempfile::tempdir().unwrap();
+        let canon_d = std::fs::canonicalize(d.path()).unwrap();
+
+        // Normal repo + nested subdir.
+        let repo = d.path().join("web");
+        let sub = repo.join("src/deep");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let want_repo = canon_d.join("web").to_string_lossy().into_owned();
+        assert_eq!(project_root(&repo), want_repo);
+        assert_eq!(project_root(&sub), want_repo);
+        assert_eq!(project_root(Path::new(&want_repo)), want_repo);
+
+        // Linked worktree + nested subdir -> resolves to common repo root.
+        let wt = d.path().join("web-wt");
+        let wt_sub = wt.join("packages/ui");
+        let gd = repo.join(".git/worktrees/web-wt");
+        std::fs::create_dir_all(&gd).unwrap();
+        std::fs::create_dir_all(&wt_sub).unwrap();
+        std::fs::write(gd.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
+        std::fs::write(gd.join("commondir"), "../..\n").unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", gd.display())).unwrap();
+        assert_eq!(project_root(&wt), want_repo);
+        assert_eq!(project_root(&wt_sub), want_repo);
+
+        // Submodule inside `web`: `.git` file pointing to modules/sub without commondir
+        // stays distinct from parent repo.
+        let submod = repo.join("vendor/lib");
+        let mod_gd = repo.join(".git/modules/vendor/lib");
+        std::fs::create_dir_all(&mod_gd).unwrap();
+        std::fs::create_dir_all(&submod).unwrap();
+        std::fs::write(mod_gd.join("HEAD"), "ref: refs/heads/v1\n").unwrap();
+        std::fs::write(
+            submod.join(".git"),
+            "gitdir: ../../.git/modules/vendor/lib\n",
+        )
+        .unwrap();
+        let want_submod = canon_d
+            .join("web/vendor/lib")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(project_root(&submod), want_submod);
+        assert_ne!(project_root(&submod), want_repo);
+
+        // Bare repo + linked worktree + idempotence on bare repo itself.
+        let bare = d.path().join("api.git");
+        std::fs::create_dir_all(bare.join("objects")).unwrap();
+        std::fs::create_dir_all(bare.join("refs")).unwrap();
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let bgd = bare.join("worktrees/feat");
+        std::fs::create_dir_all(&bgd).unwrap();
+        std::fs::write(bgd.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
+        std::fs::write(bgd.join("commondir"), "../..\n").unwrap();
+        let bwt = d.path().join("api-feat");
+        std::fs::create_dir_all(&bwt).unwrap();
+        std::fs::write(bwt.join(".git"), format!("gitdir: {}\n", bgd.display())).unwrap();
+        let want_bare = canon_d.join("api.git").to_string_lossy().into_owned();
+        assert_eq!(project_root(&bwt), want_bare);
+        assert_eq!(project_root(&bare), want_bare);
+        assert_eq!(project_root(Path::new(&want_bare)), want_bare);
+        let bare_info = repo_info(&bare);
+        assert_eq!(bare_info.repo.as_deref(), Some("api"));
+        assert_eq!(bare_info.branch.as_deref(), Some("main"));
+        assert_eq!(bare_info.root.as_deref(), Some(want_bare.as_str()));
+
+        // Symlinked path matches canonical root.
+        #[cfg(unix)]
+        {
+            let link = d.path().join("web-link");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            assert_eq!(project_root(&link), want_repo);
+            assert_eq!(project_root(&link.join("src/deep")), want_repo);
+        }
+
+        // Deleted directory under canonicalizable ancestor still canonicalizes the ancestor.
+        let ghost = d.path().join("deleted-wt");
+        assert_eq!(
+            canonical_or_clean(&ghost),
+            canon_d.join("deleted-wt").to_string_lossy().into_owned()
+        );
+    }
+
+    #[test]
+    fn matches_project_handles_worktrees_submodules_deleted_and_siblings() {
+        // Same repo via linked worktree (even after the worktree path is gone).
+        assert!(matches_project(
+            "/work/repo/sub",
+            Some("/work/repo"),
+            "/work/repo-wt-deleted/pkg",
+            Some("/work/repo"),
+        ));
+        // Different repos never match.
+        assert!(!matches_project(
+            "/work/repo",
+            Some("/work/repo"),
+            "/work/other",
+            Some("/work/other"),
+        ));
+        // Submodule stays distinct from parent repo.
+        assert!(!matches_project(
+            "/work/repo",
+            Some("/work/repo"),
+            "/work/repo/vendor/sub",
+            Some("/work/repo/vendor/sub"),
+        ));
+        // Pre-migration session without stored repo_root falls back to path starts_with.
+        assert!(matches_project(
+            "/work/repo/sub",
+            Some("/work/repo"),
+            "/work/repo/old/sub",
+            None,
+        ));
+        assert!(!matches_project(
+            "/work/repo",
+            Some("/work/repo"),
+            "/work/repo2/sub",
+            None,
+        ));
+        // Non-git parent dir containing a repo, or remote client sending pre-resolved repo root.
+        assert!(matches_project(
+            "/work/repo",
+            None,
+            "/work/repo-wt/src",
+            Some("/work/repo"),
+        ));
+        assert!(matches_project(
+            "/work",
+            None,
+            "/work/repo-wt/src",
+            Some("/work/repo"),
+        ));
+        // Non-git directories: component-wise matching never prefix-matches sibling dirs.
+        assert!(matches_project("/tmp/proj", None, "/tmp/proj", None));
+        assert!(matches_project("/tmp/proj/", None, "/tmp/proj/sub", None));
+        assert!(!matches_project("/tmp/proj", None, "/tmp/proj2", None));
+        assert!(!matches_project("/tmp/proj", None, "/tmp/proj2/sub", None));
+        assert!(!matches_project("", None, "/tmp/proj", None));
+        assert!(!matches_project("/tmp/proj", None, "", None));
     }
 }
