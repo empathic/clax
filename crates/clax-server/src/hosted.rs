@@ -856,7 +856,9 @@ struct LinkBody {
 /// link as `viewer` or `commenter`, or stops (`null`, which also unlists
 /// it),
 /// and with `listed` lists it in the public gallery or not (absent keeps
-/// it). → `{artifact_id, access, listed, url}`. The
+/// it). → `{artifact_id, access, listed, url, confirmed}`: `confirmed`
+/// false when the change took access away and the artifact's site has not
+/// confirmed it yet (it is kept, and sent again until it is). The
 /// artifact's git tokens (on stopping, every held token: a fork's need
 /// read up its lineage) are rechecked before it answers
 /// ([`clax_http::git_remotes::recheck`]). 400 `invalid_args` for another
@@ -906,11 +908,12 @@ async fn set_link(
         listed: listing,
     };
     let page = aid.clone();
-    let (_, listed) = clax_http::access_host::change_access(&s, &aid, op, move |st, replica| {
+    let changed = clax_http::access_host::change_access(&s, &aid, op, move |st, replica| {
         st.set_general_access_answered(&audit.resolve(st)?, page.as_str(), access, listed, replica)
     })
     .await
     .map_err(forbidden_code)?;
+    let (_, listed) = changed.value;
     // A link viewer's and a guest's site sessions read while it is shared
     // by link.
     access_changed(&s, &id);
@@ -930,6 +933,7 @@ async fn set_link(
             "access": access,
             "listed": listed && gallery,
             "url": h.url(&format!("/a/{id}")),
+            "confirmed": changed.confirmed,
         }))
         .into_response(),
     ))
@@ -1147,7 +1151,7 @@ struct ShareBody {
 /// access}` (whoever may share it, [`may_share`], in a browser or from
 /// their own device, [`browser_or_device`]): shares the artifact
 /// with that person, or changes the access of their share. → 200
-/// `{share}`. A login no one has signed in with yet waits for its first
+/// `{share, confirmed}` (`confirmed` as for the link's). A login no one has signed in with yet waits for its first
 /// GitHub sign-in (`pending`). 400 `invalid_args` for no subject, both, or
 /// another access; 400 `invalid_login` or `unknown_person` (the owner is
 /// someone to share with); 404 for no such artifact or one the caller may not
@@ -1203,16 +1207,18 @@ async fn put_share(
                 st.share_artifact_answered(&ctx, target.as_str(), &to, access, Some(&by), replica)
             })
             .await
+            .map(|c| (c.value, c.confirmed))
         }
-        None => {
-            s.store_call(move |st| {
+        None => s
+            .store_call(move |st| {
                 let ctx = audit.resolve(st)?;
                 st.share_artifact_pending(&ctx, target.as_str(), &to, access, Some(&by))
             })
             .await
-        }
+            .map(|v| (v, true)),
     }
     .map_err(forbidden_code)?;
+    let (share, confirmed) = share;
     // Its shares are what its site reads: a clax's own server takes them
     // again.
     s.events.publish(clax_core::Event::SiteRows {
@@ -1226,13 +1232,14 @@ async fn put_share(
         s.git_remotes.recheck_soon();
     }
     Ok(no_store(
-        Json(json!({"share": share_view(&share)})).into_response(),
+        Json(json!({"share": share_view(&share), "confirmed": confirmed})).into_response(),
     ))
 }
 
 /// `DELETE /api/hosted/artifacts/<aid>/shares/<share_id>` (whoever may
 /// share it, [`may_share`], in a browser or from their own device,
-/// [`browser_or_device`]): removes that share. → 200 `{share}`. Every
+/// [`browser_or_device`]): removes that share. → 200 `{share,
+/// confirmed}` (`confirmed` as for the link's). Every
 /// held git token is rechecked (a fork's need read up its lineage). 404
 /// for no such artifact or share, or an artifact the caller may not read;
 /// 403 `forbidden` for anyone else who may not share it.
@@ -1267,21 +1274,23 @@ async fn delete_share(
                 st.unshare_artifact_answered(&ctx, id.as_str(), &held, replica)
             })
             .await
+            .map(|c| (c.value, c.confirmed))
         }
-        None => {
-            s.store_call(move |st| {
+        None => s
+            .store_call(move |st| {
                 st.unshare_artifact_pending(&audit.resolve(st)?, id.as_str(), &sid)
             })
             .await
-        }
+            .map(|v| (v, true)),
     }
     .map_err(forbidden_code)?;
+    let (share, confirmed) = share;
     access_changed(&s, &page);
     if clax_http::git_remotes::recheck(&s, None).await.is_err() {
         s.git_remotes.recheck_soon();
     }
     Ok(no_store(
-        Json(json!({"share": share_view(&share)})).into_response(),
+        Json(json!({"share": share_view(&share), "confirmed": confirmed})).into_response(),
     ))
 }
 

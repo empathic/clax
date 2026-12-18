@@ -1455,6 +1455,7 @@ impl Site {
             )
             .await;
         assert_eq!(s, 200, "{v}");
+        assert_eq!(v["confirmed"], true, "a share takes nothing away: {v}");
         v["share"]["id"].as_str().unwrap().to_string()
     }
 

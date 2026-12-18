@@ -1387,6 +1387,7 @@ pub async fn patch(
         manifest_owned(&s, &id, caps).await?;
     }
     admin_change(&s, &a.caller, &id, b.pinned, b.capabilities.clone(), None).await?;
+    let mut confirmed = true;
     if let Some(change) = change {
         match super::setting_change::admit(&s, &a.caller, deferred, &id, change, qid).await? {
             // Waiting on the person: nothing of the patch is applied.
@@ -1394,7 +1395,7 @@ pub async fn patch(
                 return Ok((StatusCode::ACCEPTED, Json(body)).into_response());
             }
             Admission::Admitted(admitted) => {
-                super::setting_change::apply(&s, audit.clone(), admitted).await?;
+                confirmed = super::setting_change::apply(&s, audit.clone(), admitted).await?;
             }
         }
     }
@@ -1439,7 +1440,7 @@ pub async fn patch(
             Ok(view)
         })
         .await?;
-    let mut v = json!({"artifact": artifact, "site_url": site_url});
+    let mut v = json!({"artifact": artifact, "site_url": site_url, "confirmed": confirmed});
     if !a.holds_token() {
         strip_sessions(&mut v);
     }

@@ -864,6 +864,9 @@ pub async fn pass(s: &AppState, limit: usize) -> Option<usize> {
 /// that came between) is written by its version, as `Store::answered`
 /// says.
 ///
+/// Rule 4: the answer says whether the clax's site confirmed the change
+/// ([`Changed::confirmed`]).
+///
 /// # Errors
 /// The host's (`NotFound` for a missing or deleted clax) and `write`'s.
 pub async fn change_access<T, F>(
@@ -871,7 +874,7 @@ pub async fn change_access<T, F>(
     aid: &ArtifactId,
     op: AccessOp,
     write: F,
-) -> std::result::Result<T, ApiError>
+) -> std::result::Result<Changed<T>, ApiError>
 where
     T: Send + 'static,
     F: FnOnce(&Store, Option<&Replica>) -> Result<T> + Send + 'static,
@@ -883,12 +886,22 @@ where
         .map_err(ApiError::from)
 }
 
-async fn changed<T, F>(s: &AppState, aid: &ArtifactId, op: AccessOp, write: F) -> Result<T>
+/// What [`change_access`] answers: `write`'s value, and whether the
+/// clax's site confirmed the change. `confirmed` is false for a change
+/// that took access away whose new generation the app object has not
+/// kept yet (rule 4): the change is kept, and sent again until it is.
+#[derive(Debug)]
+pub struct Changed<T> {
+    pub value: T,
+    pub confirmed: bool,
+}
+
+async fn changed<T, F>(s: &AppState, aid: &ArtifactId, op: AccessOp, write: F) -> Result<Changed<T>>
 where
     T: Send + 'static,
     F: FnOnce(&Store, Option<&Replica>) -> Result<T> + Send + 'static,
 {
-    changed_in(&s.access_changes, &*s.access, &s.store, aid, op, write).await
+    changed_confirmed(&s.access_changes, &*s.access, &s.store, aid, op, write).await
 }
 
 pub(crate) async fn changed_in<T, F>(
@@ -903,8 +916,26 @@ where
     T: Send + 'static,
     F: FnOnce(&Store, Option<&Replica>) -> Result<T> + Send + 'static,
 {
+    Ok(changed_confirmed(locks, host, store, aid, op, write)
+        .await?
+        .value)
+}
+
+pub(crate) async fn changed_confirmed<T, F>(
+    locks: &ArtifactLocks,
+    host: &dyn AccessHost,
+    store: &Arc<Store>,
+    aid: &ArtifactId,
+    op: AccessOp,
+    write: F,
+) -> Result<Changed<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(&Store, Option<&Replica>) -> Result<T> + Send + 'static,
+{
     let _held = locks.lock(aid).await;
     let reply = host.call(aid, op).await?;
+    let confirmed = reply.unconfirmed.is_none();
     let replica = reply.replica.as_ref().map(Replica::try_from).transpose()?;
     let version = replica.as_ref().map(|r| r.version);
     let out = store.call(move |st| write(st, replica.as_ref())).await?;
@@ -913,7 +944,10 @@ where
     {
         tracing::warn!(artifact = aid.as_str(), error = %e, "a clax's record was not confirmed to its shell");
     }
-    Ok(out)
+    Ok(Changed {
+        value: out,
+        confirmed,
+    })
 }
 
 /// Adds at their shell objects up to `limit` shares a GitHub login waited
@@ -1705,10 +1739,22 @@ mod tests {
             .unwrap();
         assert_eq!(world.unconfirmed, None, "opening takes nothing away");
         assert_eq!(close.unconfirmed, Some(first + 3));
+        // A route's change says so too.
+        let locks = ArtifactLocks::default();
+        let on = AccessOp::World { open: true };
+        let changed = changed_confirmed(&locks, &host, &st, &aid, on, |_, _| Ok(()))
+            .await
+            .unwrap();
+        assert!(changed.confirmed, "opening takes nothing away");
+        let off = AccessOp::World { open: false };
+        let changed = changed_confirmed(&locks, &host, &st, &aid, off, |_, _| Ok(()))
+            .await
+            .unwrap();
+        assert!(!changed.confirmed, "kept, not confirmed by the site");
         assert_eq!(app_generation(&link, &aid), Some(first + 1));
         link.down.store(false, Ordering::SeqCst);
         host.call(&aid, AccessOp::Owed).await.unwrap();
-        assert_eq!(app_generation(&link, &aid), Some(first + 3));
+        assert_eq!(app_generation(&link, &aid), Some(first + 5));
         let before = link.delivered.load(Ordering::SeqCst);
         host.call(&aid, AccessOp::Owed).await.unwrap();
         assert_eq!(
