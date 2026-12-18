@@ -360,20 +360,18 @@ async fn the_events_cookie_stands_for_the_token_on_the_stream_and_its_subscripti
         (404, Some("unknown_stream"))
     );
     // Cookies ignore ports: a page on another port of this host sends the
-    // cookie too. Its stream does not get the token's level.
-    let p2 = pair.clone();
-    let (_r3, ready) = open_with(&ts, move |b| {
-        b.header("cookie", p2)
-            .header("origin", "http://localhost:1")
-    })
-    .await;
-    let sid3 = ready["stream"].as_str().unwrap().to_string();
-    let (s, v) = update(&ts, &sid3, json!({"subscribe": ["gallery"]}), with(pair)).await;
-    assert_eq!(
-        (s, v["error"]["code"].as_str()),
-        (404, Some("unknown_stream")),
-        "the stream was opened without the token's level"
-    );
+    // cookies too. Its request is not the session's (another origin
+    // started it), and the browser's viewer cookie is no credential beside
+    // the session's: it opens no stream.
+    let req = ts
+        .client
+        .get(format!("{}/api/stream", ts.base))
+        .header("cookie", pair)
+        .header("origin", "http://localhost:1");
+    let res = ts.client.execute(as_browser(&ts, req)).await.unwrap();
+    assert_eq!(res.status(), 401);
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "no_credential");
 }
 
 #[tokio::test]
