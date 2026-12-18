@@ -12,7 +12,7 @@ describe("Settings' screens", () => {
     expect(ids(LOCAL_OWNER)).toEqual([
       ["You", ["agents", "claxbot", "confirmations"]],
       ["People", ["people", "roles"]],
-      ["ClaxBot", ["provider", "web", "pricing", "usage"]],
+      ["ClaxBot", ["provider", "web", "pricing", "usage", "payments"]],
       ["System", ["config", "report-queues", "remotes", "audit"]],
     ]);
   });
@@ -38,6 +38,8 @@ describe("Settings' screens", () => {
     const sells = { ...LOCAL_OWNER, sells: true };
     expect(ids(sells)).toEqual(ids(LOCAL_OWNER));
     expect(search("bought credits", sells).map(h => h.href)).toContain("/settings/claxbot#me-buy");
+    // An admin still finds the Payments screen's bought credits; only the buy step is gone.
+    expect(search("bought credits", LOCAL_OWNER).map(h => h.href)).not.toContain("/settings/claxbot#me-buy");
     expect(screenFor("buy", sells)?.id).toBe("buy");
     expect(screenFor("buy", LOCAL_OWNER)?.id).toBe("claxbot");
     expect(search("buy", LOCAL_OWNER)).toEqual([]);
