@@ -58,10 +58,11 @@ export class BuildLog {
     return this.step("the web UI", join(ROOT, "scripts/run.sh"), ["web"]);
   }
 
-  /** The Worker (crates/clax-worker/build.sh), after the web UI it embeds. */
+  /** The Worker for this machine (crates/clax-worker/build.sh --fast),
+   * after the web UI it embeds. */
   async worker(): Promise<void> {
     console.log("Building the Worker…");
-    await buildWorker(this.fd).catch(() => {
+    await buildWorker(this.fd, true).catch(() => {
       throw this.failed("Building the Worker");
     });
   }

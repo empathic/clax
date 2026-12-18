@@ -9,6 +9,7 @@
 // routes, are claxbot-daemon.spec.ts's, with nothing stubbed.
 import { type Page, type Route } from "@playwright/test";
 import { expect, openArtifact, postThread, publish, test } from "./fixtures";
+import { showThreads } from "./threads-helpers";
 
 const WEEK = { start: "2026-10-19T00:00:00Z", end: "2026-10-26T00:00:00Z", weekly_milli: 2_000_000, lift_milli: 0, spent_milli: 310_000, warn: false, exhausted: false };
 const ME = { enabled: true, unenforced: false, available: true, unavailable_reason: null, key: { own: null, use_own: false }, week: WEEK, role: "owner" };
@@ -162,7 +163,7 @@ test("at its limit, the gallery says ClaxBot is paused and the Send menu lists i
   await openArtifact(page, d.base, artifact.id, 1);
   // The artifact view says so too, under its top bar.
   await expect(page.locator(".bot-banner-at").getByRole("alert")).toContainText("This week's credits are used up.");
-  if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+  await showThreads(page);
   const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
   await card.getByRole("button", { name: "Choose the agent" }).click();
   const bot = card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ });

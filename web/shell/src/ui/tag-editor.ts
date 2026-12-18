@@ -3,9 +3,11 @@
 // "+N" or "N tags". Their own chunk, loaded on the first press. One is open
 // at a time; its button toggles it, and a press outside it, focus leaving
 // it, or the view ending (or its button going) closes it. Escape closes it
-// with focus back on the button.
+// with focus back on the button. The editor opens on the press, with the
+// list of tags it last read on this page while it reads it again.
 import { mount, unmount } from "svelte";
 import type { ArtifactController } from "../view/artifact-controller";
+import type { TagList } from "../view/tags-api";
 import { tagChip, tagsOf } from "../view/title-tags";
 import TagEditor from "./TagEditor.svelte";
 
@@ -62,10 +64,16 @@ function toggle(button: HTMLButtonElement, ctl: ArtifactController, label: strin
   addEventListener("resize", replace);
 }
 
-/** Opens the tag editor of `ctl`'s artifact under `button`, or closes it when it is open there. */
+// The last list of every tag there is the editor read: a later opening
+// draws it at once, then reads it again.
+let last: TagList | null = null;
+
+/** Opens the tag editor of `ctl`'s artifact under `button` at once, or
+ * closes it when it is open there: with the list it last read, or saying
+ * it is reading it (the first opening on this page). */
 export function toggleTagEditor(button: HTMLButtonElement, ctl: ArtifactController): void {
   toggle(button, ctl, "Edit tags", (pop, close) => {
-    const view = mount(TagEditor, { target: pop, props: { ctl, onClose: () => close(true) } });
+    const view = mount(TagEditor, { target: pop, props: { ctl, first: last ? { list: last, error: null } : undefined, onList: (l: TagList) => { last = l; }, onClose: () => close(true) } });
     return () => { void unmount(view); };
   });
 }

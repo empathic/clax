@@ -30,39 +30,7 @@ host_files(
     visibility = ["//crates/clax-worker:__pkg__"],
 )
 
-# The NDK's LLVM for the machine the build runs on. The NDK repository names
-# its prebuilt directory by that host, and holds only that one, so these
-# aliases of its root name it instead of a per-host label (`llvm_clang`,
-# `llvm_ar`, `llvm_binaries`: bazel/android/rules_android_ndk.patch). A
-# select over the host would name both hosts' labels, and `bazel query`
-# loads every branch of a select: the branch for the other host names a
-# package no fetched NDK has (scripts/affected-tests.sh).
-alias(
-    name = "ndk_clang",
-    actual = "@androidndk//:llvm_clang",
-)
-
-alias(
-    name = "ndk_llvm_ar",
-    actual = "@androidndk//:llvm_ar",
-)
-
-alias(
-    name = "ndk_llvm_files",
-    actual = "@androidndk//:llvm_binaries",
-)
-
-# WASM32_CC and WASM32_AR for ring's and sqlite-wasm-rs's build scripts
-# (MODULE.bazel).
-wasm_c_tools(
-    name = "c_tools",
-    ar = ":ndk_llvm_ar",
-    clang = ":ndk_clang",
-    files = [":ndk_llvm_files"],
-    visibility = ["//visibility:public"],
-)
-
-# The machine the build runs on, for the tools the Worker's bundle runs
+# The machine the build runs on, for the tools the Worker's build runs
 # (bazel/wasm/tools.MODULE.bazel).
 
 config_setting(
@@ -134,6 +102,49 @@ alias(
         ":exec_darwin_x86_64": "@esbuild_darwin_x86_64//:bin/esbuild",
         ":exec_linux_arm64": "@esbuild_linux_arm64//:bin/esbuild",
         ":exec_linux_x86_64": "@esbuild_linux_x86_64//:bin/esbuild",
+    }),
+)
+
+# WASM32_CC and WASM32_AR for ring's and sqlite-wasm-rs's build scripts
+# (MODULE.bazel): wasi-sdk's clang and llvm-ar for the machine the build
+# script runs on (bazel/wasm/tools.MODULE.bazel). Every branch names a
+# repository MODULE.bazel declares, so `bazel query` loads each of them
+# (scripts/affected-tests.sh); a build fetches only the one it runs.
+wasm_c_tools(
+    name = "c_tools",
+    ar = ":wasm_llvm_ar",
+    clang = ":wasm_clang",
+    files = [":wasm_llvm_files"],
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "wasm_clang",
+    actual = select({
+        ":exec_darwin_arm64": "@wasm_llvm_darwin_arm64//:bin/clang",
+        ":exec_darwin_x86_64": "@wasm_llvm_darwin_x86_64//:bin/clang",
+        ":exec_linux_arm64": "@wasm_llvm_linux_arm64//:bin/clang",
+        ":exec_linux_x86_64": "@wasm_llvm_linux_x86_64//:bin/clang",
+    }),
+)
+
+alias(
+    name = "wasm_llvm_ar",
+    actual = select({
+        ":exec_darwin_arm64": "@wasm_llvm_darwin_arm64//:bin/llvm-ar",
+        ":exec_darwin_x86_64": "@wasm_llvm_darwin_x86_64//:bin/llvm-ar",
+        ":exec_linux_arm64": "@wasm_llvm_linux_arm64//:bin/llvm-ar",
+        ":exec_linux_x86_64": "@wasm_llvm_linux_x86_64//:bin/llvm-ar",
+    }),
+)
+
+alias(
+    name = "wasm_llvm_files",
+    actual = select({
+        ":exec_darwin_arm64": "@wasm_llvm_darwin_arm64//:files",
+        ":exec_darwin_x86_64": "@wasm_llvm_darwin_x86_64//:files",
+        ":exec_linux_arm64": "@wasm_llvm_linux_arm64//:files",
+        ":exec_linux_x86_64": "@wasm_llvm_linux_x86_64//:files",
     }),
 )
 

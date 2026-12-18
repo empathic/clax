@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { type Page } from "@playwright/test";
 import { api, commentModeIn, contentFrame, expect, postThread, publishAs, registerSession, test } from "./fixtures";
 import { settle } from "./time";
+import { showThreads } from "./threads-helpers";
 
 const PAGE = `<main><h2>Quarterly goals</h2><p>Grow revenue and keep costs flat this quarter.</p></main>`;
 
@@ -52,7 +53,7 @@ test("at phone width a long word, URL, table and code line stay inside the card,
   await postThread(daemon.base, artifact.id, WIDE);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${daemon.base}/a/${artifact.id}`);
-  if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+  await showThreads(page);
   const card = page.locator(".section-open .thread-card").first();
   const body = card.locator(".msg .body");
   await expect(body.locator("table th")).toHaveCount(12);
@@ -173,7 +174,7 @@ test("a Markdown comment and an agent's reply render as elements, with no image,
     for (const [size, viewport] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]] as const) {
       await page.setViewportSize(viewport);
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-      if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+      await showThreads(page);
       await card.scrollIntoViewIfNeeded();
       await settle(page);
       await page.screenshot({ path: join(dir, `${theme}-${size}-page.png`) });

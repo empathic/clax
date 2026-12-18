@@ -4,7 +4,7 @@
 // question module's chunk carries neither. Pure: no DOM.
 import type { CardPerson, InboxApproval, InboxItem, QAgent } from "../api";
 import { agentLabel, answerText, cutHeader } from "./model";
-import { whose } from "../view/working-model";
+import { harnessLabel, whose } from "../view/working-model";
 import { plainText } from "../view/md-load.svelte";
 import { queueRequestLine } from "./queue-request-line";
 
@@ -98,13 +98,25 @@ export function accessTitle(i: InboxItem): string {
   return `${a.by ?? "Someone"} added you to ${a.queue_name ?? "a deleted queue"} as ${a.role}`;
 }
 
-/** A connection request's line, as its card reads: "<agent> wants to
- * connect to <name> (<origin>) to read <url>" (without "to read" when it
- * named no page). */
-export function remoteRequestText(i: InboxItem, others: InboxItem[] = []): string {
+/** Who asks to connect, as the request's card and its own page say it:
+ * the person's own agent by its harness's product name ("Claude Code"),
+ * anyone else's by its name, and "your agent" when none is named. */
+export const remoteRequestWho = (i: InboxItem, others: InboxItem[] = []): string =>
+  !i.agent ? "your agent" : i.agent.own === false ? named(i.agent, others) : harnessLabel(i.agent.harness);
+
+/** A connection request's heading on its card: "<who> wants to work on
+ * <name>", with the instance's origin when its name is not its host. */
+export function remoteRequestTitle(i: InboxItem, others: InboxItem[] = []): string {
   const r = i.remote_request;
   if (!r) return "A request to connect a Clax";
-  return `${named(i.agent, others)} wants to connect to ${r.name} (${r.origin})${r.url ? ` to read ${r.url}` : ""}`;
+  const who = remoteRequestWho(i, others);
+  return `${who[0].toUpperCase()}${who.slice(1)} wants to work on ${r.name}${r.origin.endsWith(`//${r.name}`) ? "" : ` (${r.origin})`}`;
+}
+
+/** A connection request on one line: its heading, then the page it asked for when it named one. */
+export function remoteRequestText(i: InboxItem, others: InboxItem[] = []): string {
+  const url = i.remote_request?.url;
+  return `${remoteRequestTitle(i, others)}${url ? `: ${url}` : ""}`;
 }
 
 

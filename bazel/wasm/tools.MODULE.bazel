@@ -6,6 +6,10 @@ Worker's wasm-bindgen crate is in Cargo.lock (scripts/bazel-derive.py's
 features check fails when they differ), binaryen's wasm-opt 132 and esbuild
 0.28.2, each for the machine the build runs on; and the JavaScript shim
 worker-build wraps the module in, from its crate.
+
+It also pins the clang and llvm-ar that ring's and sqlite-wasm-rs's build
+scripts compile their C for wasm32 with (bazel/wasm/c_tools.bzl): wasi-sdk
+25's (LLVM 19.1.5), for each machine a build may run on.
 """
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
@@ -108,6 +112,63 @@ http_archive(
     integrity = "sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==",
     strip_prefix = "package",
     url = "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
+)
+
+# clang and llvm-ar, and what they read beside themselves: the clang-19 that
+# bin/clang links to, the LLVM and clang libraries both load from ../lib, and
+# clang's resource directory's headers.
+WASM_LLVM_BUILD = """
+exports_files(["bin/clang", "bin/llvm-ar"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "files",
+    srcs = ["bin/clang-19"] + glob(["lib/lib*", "lib/clang/19/include/**"]),
+    visibility = ["//visibility:public"],
+)
+"""
+
+http_archive(
+    name = "wasm_llvm_darwin_arm64",
+    build_file_content = WASM_LLVM_BUILD,
+    # Without wasi-sdk's sysroot, which clang would otherwise search: for
+    # wasm32-unknown-unknown it reads its own headers only.
+    patch_cmds = ["rm -rf share"],
+    sha256 = "e1e529ea226b1db0b430327809deae9246b580fa3cae32d31c82dfe770233587",
+    strip_prefix = "wasi-sdk-25.0-arm64-macos",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-arm64-macos.tar.gz",
+)
+
+http_archive(
+    name = "wasm_llvm_darwin_x86_64",
+    build_file_content = WASM_LLVM_BUILD,
+    # Without wasi-sdk's sysroot, which clang would otherwise search: for
+    # wasm32-unknown-unknown it reads its own headers only.
+    patch_cmds = ["rm -rf share"],
+    sha256 = "55e3ff3fee1a15678a16eeccba0129276c9f6be481bc9c283e7f9f65bf055c11",
+    strip_prefix = "wasi-sdk-25.0-x86_64-macos",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-macos.tar.gz",
+)
+
+http_archive(
+    name = "wasm_llvm_linux_arm64",
+    build_file_content = WASM_LLVM_BUILD,
+    # Without wasi-sdk's sysroot, which clang would otherwise search: for
+    # wasm32-unknown-unknown it reads its own headers only.
+    patch_cmds = ["rm -rf share"],
+    sha256 = "47fccad8b2498f2239e05e1115c3ffc652bf37e7de2f88fb64b2d663c976ce2d",
+    strip_prefix = "wasi-sdk-25.0-arm64-linux",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-arm64-linux.tar.gz",
+)
+
+http_archive(
+    name = "wasm_llvm_linux_x86_64",
+    build_file_content = WASM_LLVM_BUILD,
+    # Without wasi-sdk's sysroot, which clang would otherwise search: for
+    # wasm32-unknown-unknown it reads its own headers only.
+    patch_cmds = ["rm -rf share"],
+    sha256 = "52640dde13599bf127a95499e61d6d640256119456d1af8897ab6725bcf3d89c",
+    strip_prefix = "wasi-sdk-25.0-x86_64-linux",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-linux.tar.gz",
 )
 
 http_archive(

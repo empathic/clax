@@ -26,11 +26,16 @@ export function personLine(p: PresenceView, now: Date): string {
 }
 
 /** Everyone to list: the artifact's people, then present viewers who never
- * commented (presence supplies their names). A gone entry adds no one. */
-export function roster(people: Participants["people"], presence: PresenceView[]): Participants["people"] {
+ * commented (presence supplies their names), then the viewer (`me`), who
+ * is here whether or not presence has said so yet: the roster has the
+ * viewer from the first render, so presence's answer adds no one late. A
+ * gone entry adds no one. */
+export function roster(people: Participants["people"], presence: PresenceView[], me: { public_id: string; display_name: string | null } | null = null): Participants["people"] {
   const known = new Set(people.map(p => p.public_id));
   const extra = presence.filter(p => p.state !== "gone" && !known.has(p.public_id)).map(p => ({ public_id: p.public_id, display_name: p.display_name, seen: null }));
-  return [...people, ...extra];
+  for (const p of extra) known.add(p.public_id);
+  const self = me && !known.has(me.public_id) ? [{ public_id: me.public_id, display_name: me.display_name, seen: null }] : [];
+  return [...people, ...extra, ...self];
 }
 
 /** Public ID → state, for the roster's here and away marks. */

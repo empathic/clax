@@ -23,17 +23,20 @@
  * - `address()` resolves where this page is in Clax: `origin`, the Clax
  *   that frames it (`https://clax.dev`, `http://localhost:7480`), and
  *   `url`, this artifact's address there (`<origin>/a/<ID>`, the latest
- *   version), the one to give an agent to watch. It resolves `null` in
- *   the Clax app. The page cannot learn the origin otherwise: its site
- *   sends no referrer, so `document.referrer` is empty.
+ *   version), the one to give an agent to watch; `hosted`, whether that
+ *   Clax is a hosted one (people sign in to it) and not a Clax on the
+ *   viewer's machine. It resolves `null` in the Clax app. The page cannot
+ *   learn the origin otherwise: its site sends no referrer, so
+ *   `document.referrer` is empty.
  *
  * It says only whether a named control is shown, and the Clax and
  * address the page is already shown at; nothing about who else is here,
  * which agent works on the artifact, or any credential.
  */
 declare namespace ClaxShell {
-  /** `comment`: the Comment button. `threads`: the Threads button.
-   * `versions`: the version menu's button. `publish`: Publish (or the
+  /** `comment`: the Comment button. `threads`: what shows the threads:
+   * the closed sidebar's strip, the Threads tab on a phone, else the more
+   * menu's button (its menu's Show threads). `versions`: the version menu's button. `publish`: Publish (or the
    * linked site's button). `fork`: Fork. `send`: the first Send to agent
    * in the threads sidebar. */
   type Control = "comment" | "threads" | "versions" | "publish" | "fork" | "send";
@@ -56,10 +59,11 @@ declare namespace ClaxShell {
     address(): Promise<Address | null>;
   }
 
-  /** `address()`'s answer: the framing Clax's origin, and this artifact's address there. */
+  /** `address()`'s answer: the framing Clax's origin, this artifact's address there, and whether that Clax is a hosted one. */
   interface Address {
     origin: string;
     url: string;
+    hosted: boolean;
   }
 }
 

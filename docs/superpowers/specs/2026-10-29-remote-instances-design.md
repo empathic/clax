@@ -153,19 +153,24 @@ thing is open to agents: a **connection request**.
 - **Rate limit.** A new request for an origin the person dismissed with
   "Not now" is refused for 24 hours. Each session may open at most 3 new
   requests a day. Times come from the store's injected clock.
-- **Muting.** "Never for this instance" mutes the origin until the owner
+- **Muting.** "Never for this Clax" mutes the origin until the owner
   unmutes it in Settings, Remotes. A muted origin's request answers
   `{"status":"muted"}` and nobody is asked.
 - **Telling the person.** Once, when the request opens, the daemon puts
   it in front of the person the way `where_to_ask` and `ask` already
   place a question: the gallery's inbox, and the asking agent's thread
   when it was working in one. The card reads "<agent> wants to connect
-  to <name> (<origin>) to read <url>", with three buttons: **Connect**,
-  **Not now**, and **Never for this instance**.
+  to <name> (<origin>) to work on <url>", with three buttons: **Connect**,
+  **Not now**, and **Never for this Clax**. The browser the agent's tool
+  opens lands on the request's own page, `/inbox?connect=<id>`: that one
+  question, "Let <agent> work on <name>?", with no inbox around it.
 - **Connect** runs the owner's existing `add` from the person's browser
-  session: the device flow, then the remote's approval page in a new tab.
-  The person approves there, as today. The final yes is always the
-  person's, on the remote.
+  session: the device flow, then the remote's approval page in the same
+  tab. The person approves there, as today. When the request named a
+  page on that origin, the approval page opens it after Approve, never
+  coming back through this Clax; otherwise, and on Deny, the tab comes
+  back to the request's page. The final yes is always the person's, on
+  the remote.
 - **Waiting for the answer.** The agent waits with
   `GET /api/remotes/requests/<id>?wait=` (a long-poll like
   `wait_for_feedback`). Possible answers:

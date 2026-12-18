@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { artifact, artifactViewHooks, mountView, waitFor } from "../test/artifact-view";
+import { ID, artifact, artifactViewHooks, mountView, waitFor } from "../test/artifact-view";
 import { mount } from "../test/svelte";
 import { MOUNT_TIMEOUT_MS } from "../test/timeouts";
 import PhoneTabs from "./PhoneTabs.svelte";
@@ -32,6 +32,20 @@ describe("the shell's marked controls", () => {
     const phoneTab = marked("threads");
     expect(findControl("threads", document, el => el === phoneTab)).toBe(phoneTab);
     expect(findControl("threads", document, () => true)).toBe(topBar);
+  });
+
+  it("finds_a_shown_fallback_only_where_no_marked_control_shows", () => {
+    // The more menu's button comes first in the page, before the strip and the phone's tab.
+    const more = document.createElement("button");
+    more.dataset.shellFallback = "threads";
+    document.body.append(more);
+    const strip = marked("threads");
+    const phoneTab = marked("threads");
+    expect(findControl("threads", document, () => true)).toBe(strip);
+    expect(findControl("threads", document, el => el === phoneTab || el === more)).toBe(phoneTab);
+    expect(findControl("threads", document, el => el === more)).toBe(more);
+    expect(findControl("threads", document, () => false)).toBeNull();
+    expect(findControl("comment", document, () => true)).toBeNull();
   });
 
   it("a_disabled_or_inert_control_is_not_shown", () => {
@@ -88,12 +102,18 @@ describe("the shell's marked controls", () => {
   describe("every_name_is_marked_somewhere", { timeout: MOUNT_TIMEOUT_MS }, () => {
     artifactViewHooks();
 
+    // As the artifact entry starts it (artifact-main.ts): what decides the
+    // bar's optional controls, the owner's token among them (Fork), then the
+    // controls' code.
     const owner = async (links: unknown[] = []) => {
-      (await import("./more-menu.svelte")).loadMoreMenu();
-      return mountView(async url => {
+      const answer = async (url: string) => {
         if (url.endsWith("/remotes")) return new Response(JSON.stringify({ links, remotes: [] }));
         return new Response(JSON.stringify(url === "/api/token" ? { token: "tk" } : artifact(1)));
-      });
+      };
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => answer(String(input))));
+      (await import("../view/deciders.svelte")).startDeciders(ID, null);
+      (await import("./more-menu.svelte")).loadMoreMenu();
+      return mountView(answer);
     };
     const only = (root: Element, name: string) => {
       const all = root.querySelectorAll<HTMLElement>(`[data-shell-control="${name}"]`);
@@ -101,7 +121,7 @@ describe("the shell's marked controls", () => {
       return all[0];
     };
 
-    it("marks the top bar's Comment, Threads, version and Fork buttons, each on its own button", async () => {
+    it("marks the top bar's Comment, version and Fork buttons, each on its own button, and the more menu's button as the threads' stand-in", async () => {
       const view = await owner();
       for (const name of ["comment", "threads", "versions", "fork"]) {
         await waitFor(() => view.root.querySelector(`[data-shell-control="${name}"]`), `the ${name} control`);
@@ -109,10 +129,13 @@ describe("the shell's marked controls", () => {
       const bar = view.root;
       expect(only(bar, "comment").matches("button.comment")).toBe(true);
       expect(only(bar, "comment").textContent).toContain("Comment");
-      // Threads is marked twice: the top bar's button and the phone's tab, in that order.
+      // The top bar has no Threads button: the phone's tab is marked (the strip, when it shows,
+      // too), and the more menu's button stands in for them where neither shows.
       const threads = [...bar.querySelectorAll<HTMLElement>('[data-shell-control="threads"]')];
-      expect(threads.map(t => t.matches("button.threads") ? "bar" : t.closest(".phone-tabs") ? "tab" : "other")).toEqual(["bar", "tab"]);
-      expect(threads[0].textContent).toContain("Threads");
+      expect(threads.map(t => t.closest(".phone-tabs") ? "tab" : t.matches("button.rail") ? "strip" : "other").filter(k => k !== "strip")).toEqual(["tab"]);
+      expect(bar.querySelector(".topbar [data-shell-control=\"threads\"]")).toBeNull();
+      const more = await waitFor(() => bar.querySelector<HTMLElement>('[data-shell-fallback="threads"]'), "the more menu's button");
+      expect(more.matches(".more > button.icon")).toBe(true);
       expect(only(bar, "versions").matches("button.vbtn")).toBe(true);
       expect(only(bar, "fork").matches("button.icon.fork")).toBe(true);
       expect(only(bar, "fork").getAttribute("aria-label")).toBe("Fork");

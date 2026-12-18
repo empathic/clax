@@ -14,6 +14,8 @@
 // stream must say `ready` within `CONNECT_MS` and must not go silent for
 // `IDLE_MS` (the daemon sends a keep-alive every 15 s); a subscription that
 // does not answer within `STUCK_MS` fails the connection, which reconnects.
+// The connection's watchdog runs on the shell's clock (`./clock` `after`),
+// as the retries do, so a test that holds the shell's timers holds both.
 //
 // A server that carries the stream over a WebSocket (a Durable Object, which
 // holds hibernatable sockets, not response bodies) answers the plain
@@ -233,7 +235,7 @@ export class Hub {
   /** Cancels the pending reconnect after a backoff, if any. */
   private retry: (() => void) | undefined;
   private linger: Timer | undefined;
-  private watchdog: Timer | undefined;
+  private watchdog: (() => void) | undefined;
   private pinger: ReturnType<typeof setInterval> | undefined;
   private syncing = false;
   private dirty = false;
@@ -324,7 +326,7 @@ export class Hub {
         break;
       case "wake":
         // A tab heard Clax answer: a reconnect waiting out its backoff goes now.
-        if (this.retry && !this.conn) { this.retry(); this.retry = undefined; if (this.wanted().size) this.connect(); }
+        if (this.retry && !this.conn) { this.halt(); if (this.wanted().size) this.connect(); }
         break;
       case "ping": break;
     }
@@ -373,7 +375,7 @@ export class Hub {
     else { clearInterval(this.pinger); this.pinger = undefined; }
     if (!want.size) {
       if (this.conn && this.linger === undefined) this.linger = setTimeout(() => { this.linger = undefined; if (!this.wanted().size) this.closeIdle(); }, LINGER_MS);
-      if (!this.conn) { this.retry?.(); this.retry = undefined; }
+      if (!this.conn) this.halt();
       else if (this.up) void this.flush();
       return;
     }
@@ -412,8 +414,7 @@ export class Hub {
 
   private connect(): void {
     this.drop();
-    this.retry?.();
-    this.retry = undefined;
+    this.halt();
     this.ended = null;
     // A new stream request answers any reopen a tab asked for.
     this.reopenAtReady = false;
@@ -508,8 +509,8 @@ export class Hub {
   /** Fails connection `ac` unless it is heard from within `ms`; never on the host. */
   private arm(ac: AbortController, ms: number): void {
     if (this.env.host) return;
-    clearTimeout(this.watchdog);
-    this.watchdog = setTimeout(() => { if (this.conn === ac) this.fail(); }, ms);
+    this.watchdog?.();
+    this.watchdog = after(ms, () => { if (this.conn === ac) this.fail(); });
   }
 
   private frame(ac: AbortController, name: string, raw: string, id: string | undefined): void {
@@ -658,8 +659,7 @@ export class Hub {
 
   /** Ends the open connection without telling the tabs. */
   private drop(): void {
-    clearTimeout(this.watchdog);
-    this.watchdog = undefined;
+    this.watchdog?.();
     this.conn?.abort();
     this.conn = null;
     this.up = false;
@@ -673,7 +673,7 @@ export class Hub {
     this.drop();
     const final = this.env.host && this.ended?.reason === "stream_refused" && FINAL.has(this.ended.status as number);
     this.ended = null;
-    if (final) { this.retry?.(); this.retry = undefined; return; }
+    if (final) return this.halt();
     if ((!this.toldDown || why !== this.downWhy) && !this.env.host) {
       this.toldDown = true;
       this.downWhy = why;
@@ -684,12 +684,17 @@ export class Hub {
     this.retry = after(backoff(this.failures++), () => { this.retry = undefined; if (this.wanted().size) this.connect(); }, RETRY_LABEL);
   }
 
+  /** Cancels a reconnect waiting out its backoff. */
+  private halt(): void {
+    this.retry?.();
+    this.retry = undefined;
+  }
+
   /** No tab wants anything: the connection closes, and the next starts afresh. */
   private closeIdle(): void {
     clearTimeout(this.linger);
     this.linger = undefined;
-    this.retry?.();
-    this.retry = undefined;
+    this.halt();
     this.drop();
     this.streamId = null;
     this.server.clear();

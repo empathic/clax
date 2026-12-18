@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, openArtifact, postThread, publish, startDaemon, test } from "./fixtures";
 import { fakeMessages, finishTurn, scriptTurn } from "./fake-messages";
+import { showThreads } from "./threads-helpers";
 
 /** A daemon of the test's own, on `fake`. */
 const botDaemon = (fake: { base: string }) => startDaemon({
@@ -27,7 +28,7 @@ test("a Send to ClaxBot runs on the daemon and the run panel follows it to its e
     const { artifact } = await publish(d.base, d.token, "Send to ClaxBot", { "index.html": "<main><h2>Totals</h2></main>" });
     const t = await postThread(d.base, artifact.id, "The totals row should round to cents.");
     await openArtifact(page, d.base, artifact.id, 1);
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
     await card.getByRole("button", { name: "Choose the agent" }).click();
     const bot = card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ });
@@ -123,7 +124,7 @@ test("an admin turns web on and a run searches, fetches a fixture page and lists
     const { artifact } = await publish(d.base, d.token, "Web run", { "index.html": "<main><h2>Runes</h2></main>" });
     const t = await postThread(d.base, artifact.id, "Add a line on what runes are.");
     await openArtifact(page, d.base, artifact.id, 1);
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
     await card.getByRole("button", { name: "Choose the agent" }).click();
     await card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ }).click();

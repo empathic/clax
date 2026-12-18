@@ -34,10 +34,11 @@ export function freePort(): Promise<number> {
 
 /** Builds the Worker (`build.sh`, into target/clax-worker/build). The web
  * UI is built separately, first. `out` takes its stdout ("ignore" drops
- * it), or as a file descriptor both its stdout and its stderr. */
-export async function buildWorker(out: "inherit" | "ignore" | number = "inherit"): Promise<void> {
+ * it), or as a file descriptor both its stdout and its stderr. `fast`
+ * builds the one for this machine only (`build.sh --fast`). */
+export async function buildWorker(out: "inherit" | "ignore" | number = "inherit", fast = false): Promise<void> {
   const err = typeof out === "number" ? out : "inherit";
-  const b = spawn(join(WORKER_DIR, "build.sh"), [], { cwd: WORKER_DIR, stdio: ["ignore", out, err] });
+  const b = spawn(join(WORKER_DIR, "build.sh"), fast ? ["--fast"] : [], { cwd: WORKER_DIR, stdio: ["ignore", out, err] });
   await exited(b);
   if (b.exitCode !== 0) throw new Error(`crates/clax-worker/build.sh failed (${b.exitCode ?? b.signalCode})`);
 }

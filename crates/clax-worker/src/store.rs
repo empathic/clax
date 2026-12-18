@@ -217,3 +217,48 @@ impl PageStore for DoPageStore {
         })
     }
 }
+
+/// Database files held in memory alone: what a clax's object that holds
+/// no copy answers its site's requests over (`crate::clax`), so that it
+/// answers as the instance answered for an artifact that does not exist
+/// while it writes nothing to its storage. Gone with the object.
+#[derive(Default)]
+pub struct MemPages {
+    files: std::cell::RefCell<std::collections::HashMap<String, (u64, Chunks)>>,
+}
+
+impl PageStore for MemPages {
+    fn size(&self, file: &str) -> Result<Option<u64>, StoreError> {
+        Ok(self.files.borrow().get(file).map(|f| f.0))
+    }
+
+    fn read_chunk(&self, file: &str, index: u64) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self
+            .files
+            .borrow()
+            .get(file)
+            .and_then(|f| f.1.get(&index).cloned()))
+    }
+
+    fn commit(
+        &self,
+        file: &str,
+        size: u64,
+        chunks: &Rc<Chunks>,
+        keep_below: u64,
+    ) -> Result<(), StoreError> {
+        let mut files = self.files.borrow_mut();
+        let f = files.entry(file.to_owned()).or_default();
+        f.0 = size;
+        for (i, c) in chunks.iter() {
+            f.1.insert(*i, c.clone());
+        }
+        f.1.retain(|i, _| *i < keep_below);
+        Ok(())
+    }
+
+    fn delete(&self, file: &str) -> Result<(), StoreError> {
+        self.files.borrow_mut().remove(file);
+        Ok(())
+    }
+}

@@ -47,9 +47,9 @@
 //   seated and Sam still a spectator before any browser subscribes again,
 //   and comments still arrive live;
 // - room sockets a page opens on its site host through its site session
-//   (Sam's, on a board shared with him, and the owner's) reopen across the
-//   wake as their holders, and removing Sam's share closes his (4403
-//   `revoked`) and leaves the owner's open;
+//   (Sam's, on a board shared with him, and the owner's), held by the
+//   board's own object, stay open across the instance's wake, and removing
+//   Sam's share closes his (4403 `revoked`) and leaves the owner's open;
 // - a world visitor's load of a counted page (its bridge tag marked
 //   `data-count`) is reported through the Worker to the instance and
 //   counted once, its country the one workerd's `request.cf` names, never
@@ -60,7 +60,8 @@
 //
 // Prints one line per check and a JSON summary; exits non-zero on the first
 // failure. `node e2e-hosted.mjs --no-build` skips the build;
-// CLAX_E2E_SHOTS=<dir> saves screenshots there.
+// CLAX_E2E_SHOTS=<dir> saves screenshots there. Each artifact's site is
+// served by its own object (src/clax.rs).
 
 import { mkdirSync } from "node:fs";
 import { request } from "node:http";
@@ -209,8 +210,16 @@ function watchLive(page) {
 }
 
 async function threads(page) {
-  const toggle = page.locator("button.threads");
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  // The top bar has no Threads button: the closed sidebar's strip, else the more menu's Show threads.
+  await page.locator(".topbar .more > button.icon").waitFor({ timeout: HANG_MS });
+  if (!(await page.locator("aside.sidebar").isVisible())) {
+    const strip = page.locator(".viewer button.rail");
+    if (await strip.isVisible()) await strip.click();
+    else {
+      await page.locator(".topbar .more > button.icon").click();
+      await page.getByRole("menuitem", { name: /^Show threads/ }).click();
+    }
+  }
   await page.locator(".new-comment-open").waitFor({ timeout: HANG_MS });
 }
 
@@ -280,7 +289,8 @@ function siteRefused(r) {
   if (r.status === 404) return true;
   if (r.status !== 401) return false;
   try {
-    return JSON.parse(r.text)?.error?.code === "site_session_required";
+    const code = JSON.parse(r.text)?.error?.code;
+    return code === "site_session_required";
   } catch {
     return false;
   }
@@ -837,16 +847,18 @@ async function main() {
 
     {
       const { board, share, samRoom, adaRoom, welcomes, roomState, joined } = siteRooms;
-      // Reopened as who their site sessions name, each is welcomed again.
+      // They are the board's own object's, which the instance's wake
+      // leaves as they were: open, welcomed once.
+      const welcomed = 1;
       for (const [who, p] of [["Sam's", samRoom], ["the owner's", adaRoom]]) {
-        await until(`${who} site room socket reopened after the wake`, async () => {
+        await until(`${who} site room socket stays open after the wake`, async () => {
           const s = await roomState(p);
           if (s.closed) throw new Error(`closed: ${JSON.stringify(s)}`);
-          return (await welcomes(p)) === 2;
+          return (await welcomes(p)) === welcomed;
         });
         await joined(p, `${who} site room socket answers after the wake`);
       }
-      check(true, "after the wake the site room sockets reopen as their holders, a person's and the owner's");
+      check(true, "after the instance's wake the site room sockets, the board's own object's, stay open and answer");
       const removed = await call(ada, "DELETE", `/api/hosted/artifacts/${board.id}/shares/${share}`);
       check(removed.status === 200, "the owner removes Sam's share of the board", removed);
       const gone = await until("Sam's site room socket closes", async () => (await roomState(samRoom)).closed);

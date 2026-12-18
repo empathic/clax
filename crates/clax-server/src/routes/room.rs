@@ -600,6 +600,11 @@ impl RoomCheck {
         let Some(hash) = self.session.clone() else {
             return true;
         };
+        // A clax's own server holds no hosted session: the instance, which
+        // decided the socket's caller ([`RoomDecision`]), answers.
+        if let Some(link) = &s.instance_link {
+            return link.session_reads(&hash, &self.aid).await;
+        }
         let aid = self.aid.clone();
         matches!(
             s.store_call(move |st| match st.browser_session_of_hash(&hash)? {
@@ -678,7 +683,7 @@ impl RoomCheck {
                     _ => Ask::Nothing,
                 }
             }
-            Event::Access { artifact_id }
+            Event::Access { artifact_id, .. }
                 if reader && artifact_id.as_deref().is_none_or(|a| a == self.aid) =>
             {
                 Ask::Recheck
@@ -1008,6 +1013,89 @@ pub type RoomOpen = (
 #[derive(Clone)]
 pub struct RoomOpened(pub std::sync::Arc<std::sync::Mutex<Option<RoomOpen>>>);
 
+/// Marks a `GET /api/artifacts/<aid>/room` on wasm32 that another server
+/// holds the socket of (a clax's own, whose store cannot decide an app
+/// host's caller): the route admits it as ever, refusing it as ever, and
+/// answers `200` with the [`RoomDecision`] instead of opening a socket.
+#[derive(Clone, Copy, Debug)]
+pub struct RoomDecideOnly;
+
+/// Who a room socket's caller is, as the server that admitted it decided
+/// ([`RoomDecideOnly`], [`readmit`]), for the server that holds the socket
+/// ([`RoomSocket::open_decided`]): the peer and who it speaks for, the
+/// level, the seat its writes are checked against, the hosted browser
+/// session (its hash) it is checked again by, and the credentials it is
+/// decided again by after its host lost it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RoomDecision {
+    pub peer: String,
+    pub by: Option<String>,
+    pub viewer: Option<String>,
+    pub level: Level,
+    pub seat: Option<clax_core::seats::Claim>,
+    pub session: Option<String>,
+    pub creds: clax_http::identity::SocketCredentials,
+}
+
+impl RoomDecision {
+    /// The decision of `a`, admitted with `creds`.
+    pub fn of(a: RoomAdmission, creds: clax_http::identity::SocketCredentials) -> RoomDecision {
+        RoomDecision {
+            peer: a.who.peer,
+            by: a.who.by,
+            viewer: a.who.viewer,
+            level: a.level,
+            seat: a.seat,
+            session: a.session,
+            creds,
+        }
+    }
+}
+
+impl RoomSocket {
+    /// A socket of `aid` for the caller `d` another server decided, in
+    /// `rooms`, on this server's own rooms: the topics are what this
+    /// server's store says `aid` declares (`None`, and so `not_granted`,
+    /// when it holds no such artifact).
+    ///
+    /// # Errors
+    /// As [`RoomSocket::open`].
+    pub async fn open_decided(
+        s: &AppState,
+        aid: &str,
+        d: RoomDecision,
+        rooms: &[String],
+    ) -> Result<(RoomSocket, Vec<String>), RoomStep> {
+        let id = clax_core::ArtifactId::parse(aid).ok();
+        let artifact = match id {
+            Some(id) => s
+                .store_call(move |st| st.get_artifact(&id))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let topics = artifact
+            .as_ref()
+            .filter(|a| a.capabilities.get("room").is_some())
+            .map(|a| Topics::from_capabilities(&a.capabilities).unwrap_or_default());
+        let a = RoomAdmission {
+            aid: aid.to_string(),
+            who: Who {
+                peer: d.peer,
+                by: d.by,
+                viewer: d.viewer,
+            },
+            level: d.level,
+            topics,
+            seat: d.seat,
+            site: None,
+            session: d.session,
+        };
+        RoomSocket::open(s, a, rooms)
+    }
+}
+
 /// `GET /api/artifacts/{aid}/room` on wasm32, where the socket is the
 /// host's (a Durable Object's): admitted as [`room`] admits it, and
 /// answered `200` with a [`RoomOpened`] extension the host replaces with
@@ -1046,7 +1134,13 @@ pub async fn room_socket(
     }
     let aid = id.as_str().to_string();
     let client = clax_http::socket_caps::SocketClient::of_request(&s, &headers, &extensions);
-    let slot = s.sockets.admit(&client)?;
+    // Decided for another server's socket: that server counts it.
+    let decide = extensions.get::<RoomDecideOnly>().is_some();
+    let slot = if decide {
+        None
+    } else {
+        Some(s.sockets.admit(&client)?)
+    };
     let caller = d.caller(&s).await.ok();
     let mut creds = subscriber.credentials(&s.token, &extensions);
     creds.address = client.address();
@@ -1062,7 +1156,13 @@ pub async fn room_socket(
             admission(st, &a, peer, caller.as_ref(), resolved, site, session)
         })
         .await?;
-    let opened = RoomSocket::open(&s, admitted, &[]).map(|(r, f)| (r.holding(slot), f));
+    if decide {
+        return Ok(axum::Json(RoomDecision::of(admitted, creds)).into_response());
+    }
+    let opened = RoomSocket::open(&s, admitted, &[]).map(|(r, f)| match slot {
+        Some(slot) => (r.holding(slot), f),
+        None => (r, f),
+    });
     let mut res = axum::http::StatusCode::OK.into_response();
     res.extensions_mut()
         .insert(RoomOpened(std::sync::Arc::new(std::sync::Mutex::new(
@@ -1091,6 +1191,23 @@ pub async fn reopen(
     site: Option<&SiteCredentials>,
 ) -> Option<Result<(RoomSocket, Vec<String>), RoomStep>> {
     let client = clax_http::socket_caps::SocketClient::of_credentials(creds);
+    let admitted = readmit(s, aid, peer, creds, site).await?;
+    let slot = s.sockets.hold(&client);
+    Some(RoomSocket::open(s, admitted, rooms).map(|(r, f)| (r.holding(slot), f)))
+}
+
+/// How [`reopen`] admits a room socket of `aid` under `peer` again, kept
+/// with `creds` (and `site`, for one opened on the artifact's site host):
+/// what it is opened with, or `None` when it may no longer open. A host
+/// that holds the socket for another server's decision asks that server
+/// this ([`RoomDecision::of`]).
+pub async fn readmit(
+    s: &AppState,
+    aid: &str,
+    peer: &str,
+    creds: &clax_http::identity::SocketCredentials,
+    site: Option<&SiteCredentials>,
+) -> Option<RoomAdmission> {
     let (creds, a, token, peer, site) = (
         creds.clone(),
         aid.to_string(),
@@ -1099,44 +1216,12 @@ pub async fn reopen(
         site.cloned(),
     );
     let hosted = s.hosted.is_some();
-    let admitted = s
-        .store_call(move |st| {
-            let (who, session) = creds.reopen(st, &token)?;
-            if let Some(sc) = site {
-                let id = clax_core::ArtifactId::parse(&a).map_err(|_| CoreError::NotFound)?;
-                let found = sc.check(st, hosted, &id)?.ok_or(CoreError::NotFound)?;
-                let who = super::site_api::site_hosted_request(st, hosted, &found)?.identity(who);
-                let caller = who.caller(st, None).ok();
-                if caller
-                    .as_ref()
-                    .is_some_and(clax_http::auth::Caller::is_agent)
-                {
-                    return Err(CoreError::NotFound);
-                }
-                let resolved = clax_http::db_caller::site_caller_at(st, hosted, &found, &a)?;
-                return admission(st, &a, peer, caller.as_ref(), resolved, Some(sc), None);
-            }
-            // On a hosted daemon only a session or the token opened it.
-            if hosted && session.is_none() && !who.token {
-                return Err(CoreError::NotFound);
-            }
-            if let Some(sv) = &session
-                && !clax_http::hosted::session_reads(st, sv, &a)?
-            {
-                return Err(CoreError::NotFound);
-            }
-            // The token on a hosted daemon is the owner's, scoped as the
-            // owner's session is.
-            if hosted
-                && session.is_none()
-                && !clax_http::hosted::MemberRights::owner(st)?.allows_at(
-                    st,
-                    (clax_core::rights::RightType::Artifacts, "read"),
-                    &a,
-                )?
-            {
-                return Err(CoreError::NotFound);
-            }
+    s.store_call(move |st| {
+        let (who, session) = creds.reopen(st, &token)?;
+        if let Some(sc) = site {
+            let id = clax_core::ArtifactId::parse(&a).map_err(|_| CoreError::NotFound)?;
+            let found = sc.check(st, hosted, &id)?.ok_or(CoreError::NotFound)?;
+            let who = super::site_api::site_hosted_request(st, hosted, &found)?.identity(who);
             let caller = who.caller(st, None).ok();
             if caller
                 .as_ref()
@@ -1144,21 +1229,50 @@ pub async fn reopen(
             {
                 return Err(CoreError::NotFound);
             }
-            let resolved = clax_http::db_caller::base_caller_at(st, hosted, who.token, &who, &a)?;
-            admission(
+            let resolved = clax_http::db_caller::site_caller_at(st, hosted, &found, &a)?;
+            return admission(st, &a, peer, caller.as_ref(), resolved, Some(sc), None);
+        }
+        // On a hosted daemon only a session or the token opened it.
+        if hosted && session.is_none() && !who.token {
+            return Err(CoreError::NotFound);
+        }
+        if let Some(sv) = &session
+            && !clax_http::hosted::session_reads(st, sv, &a)?
+        {
+            return Err(CoreError::NotFound);
+        }
+        // The token on a hosted daemon is the owner's, scoped as the
+        // owner's session is.
+        if hosted
+            && session.is_none()
+            && !clax_http::hosted::MemberRights::owner(st)?.allows_at(
                 st,
+                (clax_core::rights::RightType::Artifacts, "read"),
                 &a,
-                peer,
-                caller.as_ref(),
-                resolved,
-                None,
-                creds.session.clone(),
-            )
-        })
-        .await
-        .ok()?;
-    let slot = s.sockets.hold(&client);
-    Some(RoomSocket::open(s, admitted, rooms).map(|(r, f)| (r.holding(slot), f)))
+            )?
+        {
+            return Err(CoreError::NotFound);
+        }
+        let caller = who.caller(st, None).ok();
+        if caller
+            .as_ref()
+            .is_some_and(clax_http::auth::Caller::is_agent)
+        {
+            return Err(CoreError::NotFound);
+        }
+        let resolved = clax_http::db_caller::base_caller_at(st, hosted, who.token, &who, &a)?;
+        admission(
+            st,
+            &a,
+            peer,
+            caller.as_ref(),
+            resolved,
+            None,
+            creds.session.clone(),
+        )
+    })
+    .await
+    .ok()
 }
 
 #[cfg(test)]

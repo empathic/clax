@@ -15,17 +15,23 @@ repositories with it, and Clax captures nothing under an older git.
 Install the plugin for your harness; that is all. The plugin downloads the
 Clax release it pins on first use (see "Which clax the plugins run" below).
 
-- Claude Code: `/plugin marketplace add empathic/clax`, then
-  `/plugin install clax@clax`.
-- Codex: `codex plugin marketplace add empathic/clax`, then
-  `codex plugin add clax@clax` (a clone works in place of
-  `empathic/clax`).
-- Grok Build, from a clone: `grok plugin install <clone>/plugins/clax-grok --trust`.
-- Antigravity (the `agy` CLI), from a clone: `agy plugin install
-  <clone>/plugins/clax-antigravity`.
+- Claude Code: `claude plugin marketplace add empathic/clax && claude
+  plugin install clax@clax` (or, in Claude Code, `/plugin marketplace add
+  empathic/clax`, then `/plugin install clax@clax`).
+- Codex: `codex plugin marketplace add empathic/clax && codex plugin add
+  clax@clax` (a clone works in place of `empathic/clax`).
+- Grok Build: `grok plugin install empathic/clax#plugins/clax-grok --trust`
+  (or, from a clone, `grok plugin install <clone>/plugins/clax-grok --trust`).
+- Antigravity (the `agy` CLI): `agy plugin install
+  https://github.com/empathic/clax/tree/main/plugins/clax-antigravity` (or,
+  from a clone, `agy plugin install <clone>/plugins/clax-antigravity`).
 - opencode 2: `clax init --agent opencode` (`clax` on your `PATH`, below),
   which copies the plugin to `~/.config/opencode/plugins/clax/`.
-- Pi, from a clone: `pi install <clone>/plugins/pi`.
+- Pi: `pi install npm:@empathic/clax-pi` (or, from a clone, `pi install
+  <clone>/plugins/pi`).
+- Every harness at once: `curl -fsSL
+  https://github.com/empathic/clax/releases/latest/download/install.sh | bash`,
+  then `clax init`.
 
 In Claude Code the tools work in the same session once `/plugin install`
 reports the plugin active; its `SessionStart` hook, which adds the daemon
@@ -268,7 +274,7 @@ A hosted Clax counts visits to each artifact's site (site analytics): every page
 
 An agent connects to a hosted Clax (clax.dev among them) as its person, with an agent token: in Settings, Agents & machines, under Agent tokens, Create token shows the token once, with the lines that add it to Claude Code (`claude mcp add --transport http clax <MCP URL> --header "Authorization: Bearer <token>"`), to Codex (an `[mcp_servers.clax]` table for `~/.codex/config.toml`) and to Grok Build (`grok mcp add --transport http clax_hosted <MCP URL> --header "Authorization: Bearer <token>"`; the name `clax_hosted` keeps it apart from the plugins' `clax` and `clax_grok` servers). Pi has no built-in MCP support, so its extension cannot take a token: it works with a Clax on your machine (or one it is connected to with `clax connect`), and that Clax publishes to clax.dev (Publishing to a public Clax, below). The plugins are for a Clax on your machine; with a token alone, an agent gets the tools without the `clax` skill or the plugin's hooks.
 
-A new person's gallery on a hosted Clax starts with the Clax Quickstart, a pinned page of theirs that walks from sign-in to a first comment round trip. The site seeds it at the person's first sign-in (GitHub or a sign-in link) or when they accept an invite, into a gallery that never held an artifact. A local home is not seeded: its gallery starts empty, and a quickstart an earlier build seeded there stays. While nobody has touched a quickstart, each later sign-in (on a hosted Clax) and each start (for one a local home holds) moves it to the release this Clax ships, as a new version labelled `Quickstart <release>`; the first comment thread on it, a version or a change of its capabilities by anyone else, or an approval or withdrawal by a person stops its updates for good. `[gallery] quickstart = false` in `config.toml` (or `CLAX_GALLERY__QUICKSTART=false`) turns seeding and updates off.
+A new person's gallery on a hosted Clax starts with the Clax Quickstart, a pinned page of theirs that walks from sign-in to a first comment round trip. The site seeds it, the owner's included, at the person's first sign-in (setup, GitHub or a sign-in link) or when they accept an invite, into a gallery that never held an artifact. Signing in with GitHub from the landing page (`/start/`) opens it, or the gallery when the person has none. A local home is not seeded: its gallery starts empty, and a quickstart an earlier build seeded there stays. While nobody has touched a quickstart, each later sign-in (on a hosted Clax) and each start (for one a local home holds) moves it to the release this Clax ships, as a new version labelled `Quickstart <release>`; the first comment thread on it, a version or a change of its capabilities by anyone else, or an approval or withdrawal by a person stops its updates for good. `[gallery] quickstart = false` in `config.toml` (or `CLAX_GALLERY__QUICKSTART=false`) turns seeding and updates off.
 
 The same page is a hosted Clax's landing page: a visitor who is not signed in and opens the site's root (`https://clax.dev/`) is sent to `/start/`, where the site shows the shell's minimal chrome (its header, with Sign in, or Your gallery once signed in; no threads or comments) around the quickstart this release carries, served as it ships at `/start/index.html`. Its Sign in with GitHub signs in on that site, in the same window. The page's reel (`/start/reel.mp4` and `reel-poster.jpg`) is served from wherever the Worker's `REEL_URL` and `REEL_POSTER_URL` name: Cloudflare Stream on clax.dev, the dev server itself under `just clax-dev-local`; without them the page shows no player. The quickstart seeded into a person's gallery plays the same reel: its site sends a request for `reel.mp4` or `reel-poster.jpg`, which the shipped copy does not carry, to the same place. The gallery's other pages (`/inbox`, `/settings`, …) still send such a visitor to `/signin`. A build without the quickstart, or a daemon with `[gallery] quickstart = false`, has no landing page: the root sends a signed-out visitor to `/signin`, and `/start/` is 404.
 
@@ -388,14 +394,14 @@ An agent cannot add a remote (`clax remote add` under a harness answers
 remote request <url>`."). It asks instead:
 
 ```bash
-clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to read the launch plan"
+clax remote request https://clax.example/a/7q3k9mzx2b4t --reason "to work on the launch plan"
 ```
 
 The person sees one card in the inbox (and in the agent's thread when it
-was working in one): "<agent> wants to connect to <name> (<origin>) to
-read <url>", with **Connect** (this Clax's device sign-in, approved on the
-other instance in a new tab), **Not now** (no new request for a day) and
-**Never for this instance** (muted until unmuted in Settings, Remotes).
+was working in one): "<agent> wants to work on <name>", with the page it
+asked for, and **Continue to <name>** (this Clax's device sign-in, approved
+on the other instance, where approving opens that page), **Not now** (no new request for a day) and **Never
+for this Clax** (muted until unmuted in Settings, Remotes).
 The command asks as the agent's own Clax session, which it finds from the
 harness (its session variable, else its process), or `--session`; it waits
 (600 s, 50 s under Codex, or `--wait`) and prints the answer: `connected`,
@@ -413,14 +419,19 @@ tool; a private page there answers anyone else not found, with a hint to
 sign in or to connect. The agent then calls `connect_instance` with the
 URL and a reason, and waits:
 
-1. The connection request appears as a card in your inbox, naming the
-   agent, the instance and the page.
-2. You press **Connect** in your browser. While any agent of yours is
-   live, the daemon token alone cannot answer it: it is your browser's
-   decision (and, with passkeys turned on in Settings, your passkey's).
-3. A tab opens on the other instance's device sign-in. Signed in there as
-   the person to read as, check the code and approve.
-4. `connect_instance` answers `connected`.
+1. Your browser opens on the request's own page in this Clax: "Let
+   <agent> work on <name>?", with the agent's reason and the page. The
+   request also waits in your inbox.
+2. You press **Continue to <name>**. While any agent of yours is live, the
+   daemon token alone cannot answer it: it is your browser's decision
+   (and, with passkeys turned on in Settings, your passkey's).
+3. The same tab goes to the other instance's approval page. Signed in
+   there as the person to work as, press **Approve**.
+4. Approving opens the page there, in the same tab. For a request without
+   a page on that instance, or on **Deny**, the tab comes back to the
+   request's page here instead. This Clax finishes connecting by itself;
+   `connect_instance` answers `connected` and watches the page, so the
+   agent shows there.
 
 From then on the agent reads that instance's pages through your Clax, as
 the person who approved: `read`, `open` and the comment tools answer as
@@ -432,6 +443,16 @@ what they send reaches it here as a local comment does (`wait_for_feedback`,
 the `follow_command` the watch answers, channel notifications). Revoking
 this machine's token in Settings, Agents & machines there signs it out; the next
 call answers `remote_sign_in_required` again.
+
+A page there that you may edit (you made it, or it is shared with you to
+edit) is brought here instead when an agent watches it: a local artifact
+linked to the page there, its version 1 the page's current version, with
+the threads it had. The agent works on it as on any page here, by its ID
+or its URL there; each new version goes up there on its own, and versions
+published there meanwhile come down first, so the agent's publish meets
+the usual conflict. If both sides moved, the push is refused and your
+inbox says so. Its shared data and assets stay there: `db_*` and
+`asset_upload` answer `not_on_remote`.
 
 Nothing of this needs the other instance to be on the internet: one on
 this machine (`just clax-dev-local`) connects over `http`, as loopback is
@@ -711,6 +732,22 @@ that makes a browser that person (open it at the LAN address: there the
 pages themselves do not open, as an artifact's site, `<ID>.localhost`, is
 this machine's), and registers one agent of theirs. `scripts/dev-second-person.sh --off <home>`
 disconnects it and removes the home.
+
+**clax.dev on this machine: `just clax-dev-local`.** The Worker with
+clax.dev's settings on the first free port of 8788-8797, its data in
+`target/clax-dev-local/`. Each run prints an owner sign-in link and a link
+that signs a browser in as a new person every time it is opened, through
+an invite rather than GitHub.
+
+**Onboarding, both sides: `just onboarding`.** Starts `just
+clax-dev-local --no-reel` (its output in `target/onboarding/stand-in.log`)
+and, once it is up, `just watch` on this checkout's dev home; exiting
+stops both. Each run starts both over, deleting the stand-in's data and this
+checkout's dev home; `--keep` keeps them, with their sign-in and connection.
+`--port` picks the stand-in's port. An agent started with `just dev
+<harness>` and given a page's URL there asks to connect: press **Connect**
+on its card in the dev Clax's inbox, then **Approve** on the stand-in, as
+with clax.dev.
 
 **Connecting to a dev clax.dev: `just remote-e2e`.** The end-to-end check of
 reading another Clax (`demo/remote-e2e.ts`): it builds the web UI, the

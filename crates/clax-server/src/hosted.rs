@@ -33,15 +33,33 @@ fn end_replaced(
     Ok(())
 }
 
-/// Tells the room sockets of site holders that who may read changed
-/// (`Event::Access`): at artifact `aid`, or at any (`None`: a browser
-/// session ended, and the site sessions made from it with it; a person
-/// removed or their rights changed). Each checks again that its holder
+/// Tells the room sockets of site holders, and the claxen's own sites
+/// (`clax_http::site_host::SiteSync`), that who may read artifact `aid`
+/// changed (`Event::Access`). Each socket checks again that its holder
 /// still reads its artifact.
-pub(crate) fn access_changed(s: &AppState, aid: Option<&str>) {
+pub(crate) fn access_changed(s: &AppState, aid: &str) {
     s.events.publish(clax_core::Event::Access {
-        artifact_id: aid.map(str::to_string),
+        artifact_id: Some(aid.to_string()),
+        of: Vec::new(),
     });
+}
+
+/// [`access_changed`] at every artifact, for those whose reading changed
+/// (`of`): a browser session ended, and the site sessions made from it
+/// with it; a person removed, their rights changed or returned to a
+/// plain viewer. Empty when no site holder's did. The claxen's own sites
+/// are sent the rows of those holders alone.
+pub(crate) fn access_changed_of(s: &AppState, of: Vec<clax_core::events::AccessOf>) {
+    s.events.publish(clax_core::Event::Access {
+        artifact_id: None,
+        of,
+    });
+}
+
+/// The browser session a cookie value `token` named, as site holders'
+/// admissions name it (its SHA-256).
+pub(crate) fn browser_of(token: &str) -> clax_core::events::AccessOf {
+    clax_core::events::AccessOf::Browser(clax_core::secret::sha256_hex(token))
 }
 
 fn hosted_of(s: &AppState) -> std::sync::Arc<Hosted> {
@@ -198,13 +216,17 @@ async fn legal_page(
 /// quickstart release this build carries ([`LANDING`]), 404 when it has
 /// none by that name. `/start` itself redirects to the directory. The
 /// reel's files redirect to where hosted mode serves the reel from
-/// ([`Hosted::with_reel`]), when it names a place.
+/// ([`Hosted::with_reel`]), when it names a place; then, or when the
+/// release carries the reel, `/start/index.html` is marked as having it
+/// ([`crate::shell::REEL_MARK`]).
 ///
 /// [`Hosted::with_reel`]: clax_http::hosted::Hosted::with_reel
 async fn landing(
     State(s): State<AppState>,
     _d: clax_http::agent::DeniedToGrants,
+    instance: Option<Extension<std::sync::Arc<crate::integrations::instance::Instance>>>,
     uri: axum::http::Uri,
+    extensions: axum::http::Extensions,
     req: HeaderMap,
 ) -> Result<Response, ApiError> {
     let Some(release) = s.quickstart.clone() else {
@@ -215,12 +237,14 @@ async fn landing(
     }
     let file = uri.path().strip_prefix(LANDING).unwrap_or("");
     if file.is_empty() {
-        return crate::shell::bare_gallery(&s, &req);
+        let i = instance.as_ref().map(|Extension(i)| &**i);
+        return crate::shell::auth_page(&s, i, &uri, &extensions, &req).await;
     }
     if let Some(to) = reel_elsewhere(&s, file) {
         return Ok(axum::response::Redirect::temporary(&to).into_response());
     }
-    crate::shell::landing_file(&release, &req, file)
+    let reel = reel_elsewhere(&s, "reel.mp4").is_some() || release.files.contains_key("reel.mp4");
+    crate::shell::landing_file(&release, &req, file, reel)
 }
 
 /// Where a hosted daemon serves the reel's file `file` (`reel.mp4`,
@@ -309,7 +333,7 @@ async fn setup(
         return Err(ApiError::not_found());
     }
     let old = session_token(&headers, h.cookie_name());
-    let replaced = old.is_some();
+    let ended: Vec<_> = old.as_deref().map(browser_of).into_iter().collect();
     let legal = legal_version(&h);
     let signed = s
         .store_call(move |st| {
@@ -320,9 +344,10 @@ async fn setup(
             Ok(signed)
         })
         .await?;
-    if replaced {
-        access_changed(&s, None);
+    if !ended.is_empty() {
+        access_changed_of(&s, ended);
     }
+    crate::quickstart::sign_in(&s, &signed.who).await;
     Ok(signed_in_response(&h, signed, json!({}), "person"))
 }
 
@@ -334,8 +359,9 @@ async fn peek_invite(
     extensions: axum::http::Extensions,
     code: Result<Path<String>, PathRejection>,
 ) -> Result<Response, ApiError> {
-    hosted_of(&s).attempt(Attempt::SignIn, &headers, &extensions)?;
     let code = crate::routes::artifacts::path(code)?;
+    // A page loaded again looks its code up again: once per code per client counts.
+    hosted_of(&s).attempt_once(Attempt::SignIn, &code, &headers, &extensions)?;
     let peek = s.store_call(move |st| st.peek_invite(&code)).await?;
     match peek {
         Some(p) => Ok(no_store(Json(json!(p)).into_response())),
@@ -406,7 +432,7 @@ async fn accept_invite(
         return Err(session_exists(current));
     }
     let old = session_token(&headers, h.cookie_name());
-    let replaced = old.is_some();
+    let ended: Vec<_> = old.as_deref().map(browser_of).into_iter().collect();
     let legal = legal_version(&h);
     let signed = s
         .store_call(move |st| {
@@ -421,8 +447,8 @@ async fn accept_invite(
             "invalid_invite" => ApiError::not_found(),
             _ => e,
         })?;
-    if replaced {
-        access_changed(&s, None);
+    if !ended.is_empty() {
+        access_changed_of(&s, ended);
     }
     crate::routes::grants::announce(
         &s,
@@ -492,8 +518,9 @@ async fn peek_signin_link(
     extensions: axum::http::Extensions,
     code: Result<Path<String>, PathRejection>,
 ) -> Result<Response, ApiError> {
-    hosted_of(&s).attempt(Attempt::SignIn, &headers, &extensions)?;
     let code = crate::routes::artifacts::path(code)?;
+    // A page loaded again looks its code up again: once per code per client counts.
+    hosted_of(&s).attempt_once(Attempt::SignIn, &code, &headers, &extensions)?;
     match s.store_call(move |st| st.peek_signin_link(&code)).await? {
         Some(p) => Ok(no_store(Json(json!(p)).into_response())),
         None => Err(ApiError::not_found()),
@@ -528,7 +555,7 @@ async fn accept_signin_link(
         }
     }
     let old = session_token(&headers, h.cookie_name());
-    let replaced = old.is_some();
+    let ended: Vec<_> = old.as_deref().map(browser_of).into_iter().collect();
     let legal = legal_version(&h);
     let signed = s
         .store_call(move |st| {
@@ -539,14 +566,12 @@ async fn accept_signin_link(
             Ok(signed)
         })
         .await?;
-    if replaced {
-        access_changed(&s, None);
+    if !ended.is_empty() {
+        access_changed_of(&s, ended);
     }
     // A person's quickstart moves to the current release (a seed that
-    // failed is retried); the owner's and a guest's gallery is not seeded.
-    if !signed.who.owner && !signed.who.guest {
-        crate::quickstart::sign_in(&s, &signed.who.viewer.public_id).await;
-    }
+    // failed is retried).
+    crate::quickstart::sign_in(&s, &signed.who).await;
     Ok(signed_in_response(&h, signed, json!({}), "person"))
 }
 
@@ -560,10 +585,11 @@ async fn sign_out(
     browser_only(&headers)?;
     let h = hosted_of(&s);
     if let Some(t) = session_token(&headers, h.cookie_name()) {
+        let ended = browser_of(&t);
         s.store_call(move |st| st.end_browser_session(&audit.resolve(st)?, &t, "sign_out"))
             .await?;
         // Its site sessions end with it, and the room sockets opened on them.
-        access_changed(&s, None);
+        access_changed_of(&s, vec![ended]);
     }
     let mut res = no_store(StatusCode::NO_CONTENT.into_response());
     res.headers_mut()
@@ -818,7 +844,7 @@ async fn set_link(
         .map_err(forbidden_code)?;
     // A link viewer's and a guest's site sessions read while it is shared
     // by link.
-    access_changed(&s, Some(&id));
+    access_changed(&s, &id);
     // A person whose rights there came from the link, and the link's own
     // read tokens, lose their git tokens before this answers; when the
     // host fails, the next settle retries. Stopping sharing rechecks every
@@ -857,6 +883,29 @@ pub fn may_share(
         Some(who.viewer.public_id.as_str())
     };
     Ok(who.member() && st.artifact_created_by(aid, maker)?)
+}
+
+/// Whether the browser `r` signs in may share artifact `aid`, as its
+/// sharing routes answer it (`can_share`, [`get_sharing`]): a member's
+/// session (not a guest's), the owner's only within the owner's reach
+/// ([`owner_reaches`]), and [`may_share`]. False on a local daemon (`r`
+/// `None`) and without a session (a request with `Authorization` speaks
+/// for that credential, not a browser).
+///
+/// # Errors
+/// The store's.
+pub fn browser_may_share(
+    st: &clax_store::Store,
+    r: Option<&HostedRequest>,
+    aid: &str,
+) -> clax_core::Result<bool> {
+    let Some(who) = r.and_then(|r| r.session.as_ref()) else {
+        return Ok(false);
+    };
+    if !who.member() || (who.owner && !owner_reaches(st, aid)?) {
+        return Ok(false);
+    }
+    may_share(st, who, aid)
 }
 
 /// Whether the owner reaches artifact `aid` other than by its link: the
@@ -1074,6 +1123,11 @@ async fn put_share(
         })
         .await
         .map_err(forbidden_code)?;
+    // Its shares are what its site reads: a clax's own server takes them
+    // again.
+    s.events.publish(clax_core::Event::SiteRows {
+        artifact_id: page.as_str().to_string(),
+    });
     // A lowered share loses the git tokens it no longer allows.
     if clax_http::git_remotes::recheck(&s, Some(&page))
         .await
@@ -1111,7 +1165,7 @@ async fn delete_share(
         })
         .await
         .map_err(forbidden_code)?;
-    access_changed(&s, Some(&page));
+    access_changed(&s, &page);
     if clax_http::git_remotes::recheck(&s, None).await.is_err() {
         s.git_remotes.recheck_soon();
     }
@@ -1234,21 +1288,42 @@ async fn public_list(State(s): State<AppState>) -> Result<Response, ApiError> {
     ))
 }
 
-/// A sign-in page (`/join/<code>`, `/signin[/<code>]`): the gallery's
-/// entry, which shows it by its path, sending no referrer (its URL holds a
-/// code).
+/// A sign-in page (`/join/<code>`, `/signin[/<code>]`, `/device`): the
+/// gallery's entry, which shows it by its path with its first-load data
+/// ([`crate::shell::auth_page`]), sending no referrer (its URL holds a
+/// code). `/signin?next=<path>` in a browser already signed in redirects
+/// there (`303`), where the page would go itself
+/// ([`crate::shell::signin::signed_in_next`]).
 async fn signin_page(
     State(s): State<AppState>,
     _d: clax_http::agent::DeniedToGrants,
+    instance: Option<Extension<std::sync::Arc<crate::integrations::instance::Instance>>>,
+    uri: axum::http::Uri,
+    extensions: axum::http::Extensions,
     req: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let mut res = crate::shell::bare_gallery(&s, &req)?;
+    let signed_in = extensions
+        .get::<HostedRequest>()
+        .is_some_and(|r| r.session.is_some());
+    if signed_in
+        && matches!(uri.path(), "/signin" | "/signin/")
+        && let Some(next) = crate::shell::signin::signed_in_next(uri.query())
+    {
+        let mut res = axum::response::Redirect::to(&next).into_response();
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res.headers_mut().insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+        return Ok(res);
+    }
+    let i = instance.as_ref().map(|Extension(i)| &**i);
+    let mut res = crate::shell::auth_page(&s, i, &uri, &extensions, &req).await?;
     res.headers_mut().insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(res)
 }
 
@@ -1257,13 +1332,16 @@ async fn signin_page(
 async fn setup_page(
     State(s): State<AppState>,
     d: clax_http::agent::DeniedToGrants,
+    instance: Option<Extension<std::sync::Arc<crate::integrations::instance::Instance>>>,
+    uri: axum::http::Uri,
+    extensions: axum::http::Extensions,
     req: HeaderMap,
 ) -> Result<Response, ApiError> {
     let h = hosted_of(&s);
     if h.setup_secret.is_none() || !s.store_call(|st| st.hosted_needs_setup()).await? {
         return Err(ApiError::not_found());
     }
-    signin_page(State(s), d, req).await
+    signin_page(State(s), d, instance, uri, extensions, req).await
 }
 
 #[derive(Deserialize, Default)]

@@ -2,7 +2,7 @@
 
 <script lang="ts">
   // Settings, Remotes (spec 2026-10-29-remote-instances §3): the Clax
-  // instances the owner answered "Never for this instance", each with
+  // instances the owner answered "Never for this Clax", each with
   // **Unmute**, after which its agents may ask again. The owner's browser
   // alone unmutes (M20); a refusal shows as it is. Origins are text.
   import { onMount } from "svelte";

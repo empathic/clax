@@ -1047,7 +1047,7 @@ impl Store {
                 )
                 .optional()?;
             if let Some(v) = viewer
-                && release_unconnected(self, tx, ctx, Some(&v), &now)? > 0
+                && !release_unconnected(self, tx, ctx, Some(&v), &now)?.is_empty()
             {
                 // Back to `*unconnected` (M14, M17).
                 self.visibility_changed();
@@ -2231,6 +2231,15 @@ impl Store {
     /// (denied, expired or cancelled) once [`UNISSUED_RETENTION_SECS`] old.
     /// Returns what each expiry ended.
     pub fn expire_grants(&self) -> Result<Vec<RevokedGrant>> {
+        Ok(self.expire_grants_releasing()?.0)
+    }
+
+    /// [`Store::expire_grants`], and the public IDs of the people it
+    /// returned to plain viewers.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn expire_grants_releasing(&self) -> Result<(Vec<RevokedGrant>, Vec<String>)> {
         let pending_cutoff = self.ago(PENDING_TTL_SECS);
         let retention_cutoff = self.ago(UNISSUED_RETENTION_SECS);
         let idle_cutoff = self.ago(GRANT_IDLE_SECS);
@@ -2277,12 +2286,13 @@ impl Store {
                         OR (status IN ('expired', 'revoked') AND ended_at IS NOT NULL))",
                 params![retention_cutoff],
             )?;
-            if release_unconnected(self, tx, &EXPIRY, None, &now)? > 0 {
+            let released = release_unconnected(self, tx, &EXPIRY, None, &now)?;
+            if !released.is_empty() {
                 self.visibility_changed();
             }
             // A request that lapsed unanswered leaves nothing to decide.
             super::inbox::connections_lapsed(tx, &now)?;
-            Ok(out)
+            Ok((out, released))
         })
     }
 
@@ -2545,14 +2555,14 @@ const UNFINISHED_STALE: &str = "((status = 'pending' AND created_at < ?1)
 /// unrevoked, have no live invite and never redeemed one (a hosted
 /// daemon's browser redeems an invite without a grant): an invite's
 /// person whose invites were revoked or expired unredeemed. Every elevation one of them gave is
-/// dropped (`person_released`, under `ctx`). Returns how many it returned.
+/// dropped (`person_released`, under `ctx`). Returns their public IDs.
 fn release_unconnected(
     st: &Store,
     tx: &Transaction<'_>,
     ctx: &AuditCtx,
     viewer_id: Option<&str>,
     now: &str,
-) -> Result<usize> {
+) -> Result<Vec<String>> {
     let released: Vec<String> = {
         let mut stmt = tx.prepare(
             "UPDATE viewers SET person = 0, rights_json = NULL
@@ -2570,7 +2580,7 @@ fn release_unconnected(
     for p in &released {
         super::elevations::drop_granted_in(st, tx, ctx, p, "person_released")?;
     }
-    Ok(released.len())
+    Ok(released)
 }
 
 fn unhex32(s: &str) -> Option<[u8; 32]> {

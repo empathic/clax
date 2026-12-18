@@ -1346,7 +1346,7 @@ type PushLocks = std::sync::Mutex<
 
 /// The lock of pushes of `aid` to remote `rid`. Unheld locks are dropped
 /// as others are taken.
-fn push_lock(aid: &str, rid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn push_lock(aid: &str, rid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     static LOCKS: std::sync::LazyLock<PushLocks> = std::sync::LazyLock::new(Default::default);
     let mut m = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
     m.retain(|_, l| std::sync::Arc::strong_count(l) > 1);

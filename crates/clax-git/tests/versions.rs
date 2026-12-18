@@ -55,6 +55,85 @@ async fn publish(
     r.commit
 }
 
+/// A host whose repositories are deleted just after they are opened: each
+/// call on a repository it opened answers `not_found`, as the Worker's
+/// host does once a deletion removed the repository a read had opened
+/// (each call reads it by name, crates/clax-worker/src/repos/db.rs).
+struct DeletedOnOpen(MemoryHost);
+
+struct Gone(String);
+
+impl Gone {
+    fn gone<T>(&self) -> clax_git::Result<T> {
+        Err(GitError::NotFound(format!("No repository {}", self.0)))
+    }
+}
+
+impl Repo for Gone {
+    async fn read_object(&self, _id: &ObjectId) -> clax_git::Result<Option<clax_git::Object>> {
+        self.gone()
+    }
+
+    async fn refs(&self) -> clax_git::Result<BTreeMap<String, ObjectId>> {
+        self.gone()
+    }
+
+    async fn apply(
+        &self,
+        _objects: Vec<clax_git::Object>,
+        _updates: &[clax_git::RefUpdate],
+        _atomic: bool,
+    ) -> clax_git::Result<Vec<clax_git::RefStatus>> {
+        self.gone()
+    }
+}
+
+impl clax_git::RepoHost for DeletedOnOpen {
+    type Repo = Gone;
+
+    async fn open(&self, name: &str) -> clax_git::Result<Option<Gone>> {
+        Ok(self.0.open(name).await?.map(|_| Gone(name.to_string())))
+    }
+
+    async fn create(&self, name: &str) -> clax_git::Result<()> {
+        self.0.create(name).await
+    }
+
+    async fn fork(&self, from: &str, to: &str) -> clax_git::Result<()> {
+        self.0.fork(from, to).await
+    }
+
+    async fn delete(&self, name: &str) -> clax_git::Result<()> {
+        self.0.delete(name).await
+    }
+
+    fn can_prune(&self) -> bool {
+        self.0.can_prune()
+    }
+
+    async fn prune(&self, name: &str) -> clax_git::Result<()> {
+        self.0.prune(name).await
+    }
+}
+
+/// A read whose repository is deleted after it was opened finds no file,
+/// as a read that opens after the deletion does: never an error.
+#[tokio::test]
+async fn a_read_whose_repository_is_deleted_after_it_opened_finds_no_file() {
+    let host = MemoryHost::new();
+    let v = GitVersions::new(host.clone());
+    v.create(A).await.unwrap();
+    publish(&v, 1, None, &[("index.html", Some("one"))]).await;
+    let racing = GitVersions::new(DeletedOnOpen(host));
+    assert_eq!(
+        racing
+            .read_file(A, &Rev::Version(1), "index.html")
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 #[tokio::test]
 async fn publish_carries_files_forward_and_reads_by_version() {
     let host = MemoryHost::new();

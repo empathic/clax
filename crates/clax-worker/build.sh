@@ -12,6 +12,12 @@
 # none, so on macOS CC defaults to Homebrew LLVM, elsewhere to `clang` and
 # the newest `llvm-ar` on PATH.
 #
+# `build.sh --fast` builds a stand-in for this machine instead, never one to
+# deploy: with Bazel, //crates/clax-worker:bundle_fast (opt-level 1, no LTO,
+# no wasm-opt), which a change to one crate rebuilds in a fraction of the
+# time and which is several times the size Cloudflare takes. It leaves no
+# record, so `deploy.mjs --no-build` refuses it. Natively it changes nothing.
+#
 # Given CLAX_BUILD_COMMIT (deploy.mjs gives it the checked-out commit), it
 # records the build beside it, in target/clax-worker/built-from.json: that
 # commit and index_bg.wasm's sha256, which `deploy.mjs --no-build` checks
@@ -21,6 +27,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="$root/target/clax-worker/build"
 cd "$root"
+target=//crates/clax-worker:bundle
+if [ "${1:-}" = --fast ]; then
+    shift
+    target=//crates/clax-worker:bundle_fast
+    unset CLAX_BUILD_COMMIT
+fi
 # shellcheck source=scripts/lib/build-system.sh
 . scripts/lib/build-system.sh
 build_system_choose rust >/dev/null || exit $?
@@ -41,8 +53,8 @@ record_build() {
 }
 
 if [ "$BUILD_SYSTEM" = bazel ]; then
-    "$BAZEL" build --lockfile_mode=error "$@" //crates/clax-worker:bundle
-    built="$("$BAZEL" cquery --lockfile_mode=error --output=files "$@" //crates/clax-worker:bundle 2>/dev/null)"
+    "$BAZEL" build --lockfile_mode=error "$@" "$target"
+    built="$("$BAZEL" cquery --lockfile_mode=error --output=files "$@" "$target" 2>/dev/null)"
     [ -d "$built" ] || { echo "build.sh: Bazel built no bundle directory ($built)" >&2; exit 1; }
     # A link, not a copy: Bazel's output is the bundle.
     rm -rf "$out"

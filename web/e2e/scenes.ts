@@ -3,6 +3,7 @@
 import type { BrowserContext, Cookie, Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { CONTRACT, api, contentFrame, expect, postThread, publishAs, publishNext, registerSession, seenOf, setWorking } from "./fixtures";
+import { showThreads } from "./threads-helpers";
 
 export type Seeded = { base: string; token: string; aid: string; sid: string; threads: string[] };
 export type Scene = { name: string; path(s: Seeded): string; prepare?(page: Page, s: Seeded): Promise<void> };
@@ -172,7 +173,7 @@ export const SCENES: Scene[] = [
   { name: "comment", path: s => `/a/${s.aid}`, prepare: async page => { await page.getByRole("button", { name: /^Comment/ }).click(); } },
   { name: "keys", path: s => `/a/${s.aid}`, prepare: async page => { await page.locator("body").press("Shift+?"); await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor(); } },
   { name: "threads", path: s => `/a/${s.aid}`, prepare: async page => {
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     await page.locator(".thread-card").first().click();
   } },
   // The claude session works on the artifact and on its first thread: the
@@ -181,7 +182,7 @@ export const SCENES: Scene[] = [
   { name: "working", path: s => `/a/${s.aid}`, prepare: async (page, s) => {
     await setWorking(s.base, s.token, s.sid, s.aid, { thread_ids: [s.threads[0]] });
     await page.reload();
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     await page.locator(".strip .hk").waitFor();
   } },
   // The gallery while the claude session works: the card's chip and roster.
@@ -195,7 +196,7 @@ export const SCENES: Scene[] = [
   // the addressed pins.
   { name: "changelog", path: () => "/", prepare: async (page, s) => {
     await changelog(page, s);
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     await page.locator(".section-addressed .thread-card").first().waitFor();
   } },
   // The version menu open over the same state; at phone width, where the
@@ -217,7 +218,7 @@ export const SCENES: Scene[] = [
     const watcher = await registerSession(s.base, s.token, "codex", "shots-bulk");
     await api(s.base, s.token, `/api/sessions/${watcher.id}/watches/${s.aid}`, { method: "PUT" });
     await page.reload();
-    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    await showThreads(page);
     const boxes = page.locator(".section-open .thread-check");
     await boxes.nth(0).click();
     await boxes.nth(2).click({ modifiers: ["Shift"] });

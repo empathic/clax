@@ -5,7 +5,10 @@ import { inspectQuery, migrateQuery } from "../route";
  * page on its site ask for its cookie where the browser keeps a frame's
  * cookies apart. */
 const FRAME_ALLOW = "clipboard-write; fullscreen; storage-access";
-const FRAME_TITLE = "artifact content";
+/** The frame's accessible name. An `aria-label`, not a `title`: a
+ * browser shows a title as a tooltip over the page while the pointer rests
+ * on the frame. */
+const FRAME_LABEL = "artifact content";
 /** The app's inspect view (`?app=1&inspect=1`, `app/host.ts`) names its
  * frame `INSPECT_FRAME` before it loads, so the page's bridge keeps its
  * errors from its first script (`bridge/src/inspect.ts`). */
@@ -16,14 +19,14 @@ const inspecting = () => inspectQuery(location.search);
 const frameName = (): string | null => (migrateQuery(location.search) ? MIGRATE_FRAME : inspecting() ? INSPECT_FRAME : null);
 
 /** Whether `el`, a frame the daemon put in the stage, is the one the shell
- * would make for `src`: the same `src`, `allow`, title and class, no
+ * would make for `src`: the same `src`, `allow`, label and class, no
  * sandbox, and named as `frameName` says (the daemon names it so too,
  * `frame_name` in `crates/clax-server/src/shell/boot.rs`). */
 function servedAs(el: HTMLIFrameElement, src: string): boolean {
   return el.getAttribute("name") === frameName() && el.getAttribute("src") === src
     && !el.hasAttribute("sandbox")
     && el.getAttribute("allow") === FRAME_ALLOW
-    && el.getAttribute("title") === FRAME_TITLE
+    && el.getAttribute("aria-label") === FRAME_LABEL
     && el.className === "frame";
 }
 
@@ -64,7 +67,7 @@ export class FrameHost {
     el.className = "frame";
     const name = frameName();
     if (name) el.name = name;
-    el.title = FRAME_TITLE;
+    el.setAttribute("aria-label", FRAME_LABEL);
     el.setAttribute("allow", FRAME_ALLOW);
     el.src = src;
     this.take(el, key, src);
@@ -84,6 +87,12 @@ export class FrameHost {
   /** Sends the frame back to the `src` it was last given, in place. */
   again(): void {
     this.go(this.src);
+  }
+
+  /** Shows the frame (`.shown`): until then it is laid out but hidden,
+   * so the handshake's documents before the page never show (theme.css). */
+  reveal(): void {
+    this.el?.classList.add("shown");
   }
 
   /** Removes the frame, and a served one not adopted. */

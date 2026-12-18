@@ -3,7 +3,7 @@ import { FakeWorker } from "./test/fake-worker";
 import { dispatchTrusted } from "../../bridge/test/trusted";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SKELETON_HTML } from "./view/skeleton";
+import { SKELETON_HTML } from "./view/skeleton-html";
 import { settled } from "./test/settled";
 import { MOUNT_TIMEOUT_MS } from "./test/timeouts";
 import { waitFor } from "./test/wait-for";
@@ -20,7 +20,7 @@ const SITE = `http://${ID}.localhost${location.port ? `:${location.port}` : ""}`
 /** The served frame's address: the site's handshake for version 2's index. */
 const START = `${SITE}/_clax/session/start?next=%2F_clax%2Fv%2F2%2F`;
 const ALLOW = "clipboard-write; fullscreen; storage-access";
-const SERVED = `<iframe class="frame" title="artifact content" src="${START}" allow="${ALLOW}"></iframe>`;
+const SERVED = `<iframe class="frame" aria-label="artifact content" src="${START}" allow="${ALLOW}"></iframe>`;
 const HELLO = { type: "clax:hello", artifact: ID, version: 2, file: "index.html" };
 const CODE = `${SITE}/_clax/session?code=c1&next=%2F_clax%2Fv%2F2%2F`;
 
@@ -102,7 +102,8 @@ describe("the first load from the daemon's HTML", { timeout: MOUNT_TIMEOUT_MS },
     expect(urls).not.toContain(`/api/artifacts/${ID}`);
     expect(urls.some(u => u.includes("/threads"))).toBe(false);
     expect(urls).not.toContain("/api/viewers/me");
-    expect(root.querySelector(".topbar h1")!.textContent).toBe("T");
+    // A title the daemon did not write into the page comes with the top bar's controls.
+    await waitFor(() => root.querySelector(".topbar h1")!.textContent === "T", "the title");
   });
 
   it("replays the served frame's handshake state, asks a code for it and sends the frame to the code", async () => {
@@ -177,9 +178,9 @@ describe("the first load from the daemon's HTML", { timeout: MOUNT_TIMEOUT_MS },
   it("keeps a served frame whose attributes differ from the shell's out of the page", async () => {
     stubFetch();
     for (const odd of [
-      `<iframe class="frame" title="artifact content" src="${START}" allow="${ALLOW}" sandbox="allow-scripts allow-same-origin"></iframe>`,
-      `<iframe class="frame" title="artifact content" src="${START}" allow="clipboard-write; fullscreen"></iframe>`,
-      `<iframe class="frame" title="artifact content" src="${SITE}/_clax/v/2/" allow="${ALLOW}"></iframe>`,
+      `<iframe class="frame" aria-label="artifact content" src="${START}" allow="${ALLOW}" sandbox="allow-scripts allow-same-origin"></iframe>`,
+      `<iframe class="frame" aria-label="artifact content" src="${START}" allow="clipboard-write; fullscreen"></iframe>`,
+      `<iframe class="frame" aria-label="artifact content" src="${SITE}/_clax/v/2/" allow="${ALLOW}"></iframe>`,
     ]) {
       const root = served(odd);
       const el = root.querySelector("iframe")!;
@@ -273,13 +274,15 @@ describe("readBoot", () => {
     expect(readBoot()).toEqual(boot());
   });
 
-  it("leaves out the viewer and its attention of a page reached through history, which may come from the cache", async () => {
+  it("leaves out the viewer, its attention and the deciders of a page reached through history, which may come from the cache", async () => {
     const { readBoot } = await import("./view/boot");
     const attention = { addressed: [], addressed_v: null, new_replies: [], open_in: ["t1"], seen: 1, looked: {} };
-    block(JSON.stringify({ ...boot(), attention }));
+    const deciders = { status: { feedback: 200 }, feedback: { enabled: false }, bot: null, hosted: null, summary: null, questions: null, clone: null, inbox: false, owner: false };
+    block(JSON.stringify({ ...boot(), attention, deciders }));
     expect(readBoot(document, "navigate")!.viewer).toEqual(viewer);
     expect(readBoot(document, "navigate")!.attention).toEqual(attention);
-    expect(readBoot(document, "back_forward")).toEqual({ ...boot(), viewer: null, attention: null });
+    expect(readBoot(document, "navigate")!.deciders).toEqual(deciders);
+    expect(readBoot(document, "back_forward")).toEqual({ ...boot(), viewer: null, attention: null, deciders: null });
   });
 
   it("refuses a block that does not parse or is not version 1", async () => {

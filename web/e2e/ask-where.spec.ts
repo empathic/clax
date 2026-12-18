@@ -20,6 +20,7 @@ import { mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { advance, pauseTime, settle } from "./time";
+import { showThreads } from "./threads-helpers";
 
 const PAGE = { "index.html": "<main><h2>Quarterly goals</h2><p>Revenue, hiring and the roadmap.</p></main>" };
 const TWO_PAGES = { ...PAGE, "about.html": "<main><h2>Our team</h2></main>" };
@@ -48,14 +49,6 @@ async function namedSession(base: string, token: string) {
   return s;
 }
 
-/** Opens the threads panel: the Threads tab on a phone, else the top bar's toggle. */
-async function showThreads(page: Page, size: Size) {
-  const toggle = phone(size) ? page.locator(".phone-tabs button", { hasText: "Threads" }) : page.locator("button.threads");
-  await expect(toggle).toHaveAttribute("aria-pressed", /^(true|false)$/);
-  if ((await toggle.getAttribute("aria-pressed")) === "false") await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("aside.sidebar")).toBeVisible();
-}
 
 /** Checks that the page does not scroll sideways, and with CLAX_E2E_SHOTS photographs it as `<state>-<width>-<theme>.png`. */
 async function shot(page: Page, state: string, size: Size, theme: Theme) {
@@ -106,7 +99,7 @@ for (const theme of THEMES) {
       const tid = await threadAsOwner(d.base, d.token, artifact.id, "Make the title bigger?");
       await page.clock.install();
       await openArtifact(page, d.base, artifact.id, 1);
-      await showThreads(page, size);
+      await showThreads(page);
       const card = page.locator(`.thread-card[data-thread="${tid}"]`);
       await expect(card).toBeVisible();
       // No question: no count, and the card's slot takes no space.
@@ -162,7 +155,7 @@ for (const theme of THEMES) {
       const { artifact } = await publishAs(d.base, d.token, s.id, "Quarterly Review", PAGE);
       const tid = await threadAsOwner(d.base, d.token, artifact.id, "Which chart reads best?");
       await openArtifact(page, d.base, artifact.id, 1);
-      await showThreads(page, size);
+      await showThreads(page);
       await expect(page.locator(`.thread-card[data-thread="${tid}"]`)).toBeVisible();
       await expect(inboxCount(page, size)).toHaveCount(0);
       // Both arrive live: the terminal card loads on demand.
@@ -235,7 +228,7 @@ for (const theme of THEMES) {
       const tid = await threadAsOwner(d.base, d.token, artifact.id, "Name the team?", "about.html");
       const q = await ask(d.base, d.token, s.id, { source: "ask", artifact_id: artifact.id, thread_id: tid, questions: [{ question: "Which name?", header: "Team", options: [{ label: "Makers" }, { label: "Crew" }] }] });
       await openArtifact(page, d.base, artifact.id, 1);
-      await showThreads(page, size);
+      await showThreads(page);
       const card = page.locator(`.thread-card[data-thread="${tid}"]`);
       await expect(card).toHaveClass(/\bfolded\b/);
       await page.locator(".side-q a.q-thread").click();
@@ -274,7 +267,7 @@ for (const size of SIZES) {
     const tid = await threadAsOwner(d.base, d.token, artifact.id, "Make the title bigger?");
     await page.clock.install();
     await openArtifact(page, d.base, artifact.id, 1);
-    await showThreads(page, size);
+    await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${tid}"]`);
     await expect(card).toBeVisible();
     const before = await cardPlace(card);
@@ -305,7 +298,7 @@ for (const size of SIZES) {
     const tid = await threadAsOwner(d.base, d.token, artifact.id, "Make the title bigger?");
     const q = await ask(d.base, d.token, s.id, { source: "ask", artifact_id: artifact.id, thread_id: tid, questions: [SIZE_Q] });
     await openArtifact(page, d.base, artifact.id, 1);
-    await showThreads(page, size);
+    await showThreads(page);
     await expect(page.locator(`.thread-card[data-thread="${tid}"] .qcard[data-question="${q.question.id}"]`)).toBeVisible();
     await expect(page.locator(".side-q .qcard")).toHaveCount(0);
     await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${tid}/resolve`, { method: "POST", session: s.id, body: JSON.stringify({ as: "agent" }) });

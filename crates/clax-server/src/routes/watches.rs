@@ -382,6 +382,13 @@ fn remote_view(r: &clax_store::remotes::Remote, raid: &str) -> Value {
 /// here for the public copy of an artifact this home pushed: its local
 /// artifact is the one to watch. Records `watch.start` as the session's
 /// agent.
+///
+/// An artifact the token's person may edit there is pulled instead
+/// ([`crate::pull::pullable`], [`crate::pull::pull`]): its mirror, or a
+/// new artifact, becomes a local artifact whose version 1 is its current
+/// version there, linked with its new versions pushed without asking, and
+/// the session watches it. The answer then names it in `pulled:
+/// {artifact_id, version, remote_version}`, with no `mirror`.
 pub async fn remote_put(
     State(s): State<AppState>,
     d: DeniedToGrants,
@@ -424,12 +431,33 @@ pub async fn remote_put(
         Ok(v) => v,
         Err(f) => return Err(super::remote_artifacts::failed(&s, &r.remote, f).await),
     };
+    let armed = b.replies_armed.unwrap_or(true);
+    if crate::pull::pullable(&there) {
+        let (a, v, watch) = crate::pull::pull(
+            &s,
+            &r.remote,
+            r.token.clone(),
+            &raid,
+            &there,
+            sid,
+            audit,
+            armed,
+        )
+        .await?;
+        let mut out = remote_view(&r.remote, &raid);
+        out["watch"] = json!(watch);
+        out["pulled"] = json!({
+            "artifact_id": a.id,
+            "version": v.n,
+            "remote_version": there["artifact"]["current_version"],
+        });
+        return Ok(Json(out));
+    }
     let title = there["artifact"]["title"]
         .as_str()
         .unwrap_or_default()
         .to_string();
     let url = format!("{}/a/{raid}", r.remote.origin);
-    let armed = b.replies_armed.unwrap_or(true);
     let (rid, r2, ctx) = (r.remote.id.clone(), raid.clone(), s.feedback_ctx());
     let (mirror, watch) = s
         .store_call(move |st| {

@@ -28,3 +28,6 @@ __pycache__/
 
 # Wrangler's local state (wrangler dev at the repository root).
 .wrangler/
+
+# The upgrade rehearsal's older builds (crates/clax-worker/upgrade-base.sh).
+/build/

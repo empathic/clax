@@ -32,6 +32,18 @@ changes), then
 - `node test-feedback.mjs`: clax.dev's own feedback path over HTTP on a
   hosted instance, from the config and token routes to the overlay's
   same-origin reporter reads (`docs/feedback.md`, "What is clax.dev's own");
+- `node test-per-clax.mjs`: each clax's own site server (`src/clax.rs`)
+  over HTTP on a hosted instance: the frame handshake and
+  version files answered by the artifact's own object, a share removed, a
+  link turned off and a sign-out refusing the next site request, across a
+  restart; a page's document write heard on the owner's stream and kept in
+  the instance's history, a page view counted in the instance's totals, a
+  page's asset upload and deletion kept by the instance and listed on the
+  site at once, an agent's draft served on the site, and of those only the
+  asset writes, the draft's file and the page's read of its artifact
+  reaching the instance as requests; an app host's room socket and a
+  site's sharing one hub; and an object with no copy asking the instance
+  once, and none once every artifact has its copy;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;
@@ -44,6 +56,38 @@ changes), then
   against a fresh hosted `wrangler dev --local` with `REPO_STORE=memory`.
 
 Each takes `--no-build` to skip `build.sh`.
+
+### Upgrade rehearsal
+
+`e2e-upgrade.mjs` deploys this checkout's Worker over an older one's hosted
+state, as a deploy over a live instance does, and lists every answer that
+changed: state made through the older Worker's HTTP API (people signed in,
+a guest, an agent token, artifacts with versions, shares, a link, a site
+open to the world, db documents written from a site, a room, threads, an
+inbox, a tag, a deleted artifact), then a fixed list of requests with each
+actor's own cookies and tokens, replayed on this Worker with no new
+sign-in, at once and again after its pass over every artifact completes,
+then a few writes and a sign-out. The
+script's header says what it compares and how; a difference the change
+intends goes in its `ALLOWED`, citing where it is documented.
+
+The older Worker is built outside this workspace, so the rehearsal is a
+manual Bazel test that runs on this machine:
+
+```sh
+# The merge base with main (or name a commit); prints the directory.
+old="$(crates/clax-worker/upgrade-base.sh -- --config=cache)"
+bazelisk test --config=cache //crates/clax-worker:e2e_upgrade \
+  --test_env=CLAX_UPGRADE_OLD="$old" --test_output=streamed
+```
+
+`upgrade-base.sh` builds the commit's `//crates/clax-worker:bundle` and
+`//web:dist` from a `git archive` of it in `build/upgrade-base/<sha>/src`
+(git-ignored, and outside this workspace's packages) and copies them, with
+its `wrangler.jsonc`, beside it; a commit built once is kept. The report,
+`upgrade-report.json`, is in the test's outputs
+(`bazel-testlogs/crates/clax-worker/e2e_upgrade/test.outputs/`). To
+rehearse another change, run the same two commands from its checkout.
 
 To try clax.dev itself on this machine (its signed-out pages, setup,
 GitHub sign-up and sign-in against real GitHub, invites, the Terms and the
@@ -342,6 +386,7 @@ account.
 | `CLAX_INSTANCE_DO` | Durable Object (`InstanceDo`, SQLite-backed) | One Clax instance: its database (through the VFS), its sockets, its alarm |
 | `REPO` | Durable Object (`RepoDO`, SQLite-backed) | The git stand-in's repositories (`REPO_STORE=memory`) and the repository token ledger in both modes |
 | `APP_DATA` | Durable Object (`AppDataDo`, SQLite-backed) | One artifact's app data (the `db` capability's documents, leases and their audit records), one object per artifact named by its ID (`src/app_data.rs`); only the instance's object calls it |
+| `CLAX_ARTIFACT_DO` | Durable Object (`ClaxArtifactDo`, SQLite-backed) | One artifact's site host served by an object of its own, named by its ID, over a copy of its rows the instance's object hands it (`src/clax.rs`) |
 | `CLAX_DB` | Durable Object (`ClaxDb`) | The VFS spike; reached only with `CLAX_TEST_ROUTES=1` |
 | `ASSETS` | R2 bucket `clax-assets` | Artifact assets, in both `REPO_STORE` modes |
 | `ARTIFACTS` | Cloudflare Artifacts, namespace `clax` | Artifact versions as git repositories, when `REPO_STORE=artifacts` |

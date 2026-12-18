@@ -802,7 +802,8 @@ export class DaemonClient {
   }
 
   /** `PUT /api/sessions/<sid>/remote-watches`: watches artifact `raid` of
-   * connected remote `rid` (at `url` there); `{watch, mirror, artifact_id, url, remote}`. */
+   * connected remote `rid` (at `url` there); `{watch, mirror, artifact_id, url, remote}`, or
+   * `{watch, pulled: {artifact_id, version, remote_version}, artifact_id, url, remote}` for one pulled. */
   remoteWatch(rid: string, raid: string, url: string, replies: boolean): Promise<any> {
     return this.json(() => `${this.sessionPath()}/remote-watches`, this.jsonBody("PUT", { remote: rid, artifact_id: raid, url, replies_armed: replies }));
   }
