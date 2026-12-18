@@ -292,7 +292,10 @@ pub async fn ticket_for(
     }
     let of = if s.hosted.is_some() {
         let h = extensions.get::<crate::hosted::HostedRequest>();
-        match h.filter(|h| h.session.is_some()).and_then(|h| h.cookie_sha256.clone()) {
+        match h
+            .filter(|h| h.session.is_some())
+            .and_then(|h| h.cookie_sha256.clone())
+        {
             Some(sha) => Of::Hosted(sha),
             None if h.is_some_and(|h| h.session.is_none())
                 && crate::auth::has_token(headers, &s.token) =>
@@ -347,7 +350,11 @@ async fn take_reply(s: &AppState, aid: &ArtifactId, reply: &AccessReply) {
 ///
 /// # Errors
 /// The host's (`NotFound` for a missing or deleted clax).
-pub async fn pass_for_ticket(s: &AppState, aid: &ArtifactId, ticket: &str) -> Result<Option<String>> {
+pub async fn pass_for_ticket(
+    s: &AppState,
+    aid: &ArtifactId,
+    ticket: &str,
+) -> Result<Option<String>> {
     let op = AccessOp::PassForTicket {
         ticket: ticket.to_string(),
     };

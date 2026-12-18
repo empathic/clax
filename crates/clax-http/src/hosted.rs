@@ -1556,9 +1556,7 @@ pub fn guest_need(method: &Method, path: &str, query: Option<&str>) -> GuestNeed
             at(aid, RightType::Artifacts, "read", false)
         }
         // A pass for the page's frame: a link viewer's too.
-        ["api", "artifacts", aid, "pass"] if post => {
-            at(aid, RightType::Artifacts, "read", false)
-        }
+        ["api", "artifacts", aid, "pass"] if post => at(aid, RightType::Artifacts, "read", false),
         // An app's head and bundles, and counting an install of it: anyone
         // who may open it, as the Clax app does without signing in.
         ["api", "artifacts", aid, "head"] if get => at(aid, RightType::Artifacts, "read", false),

@@ -414,7 +414,12 @@ async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<Stri
         return None;
     }
     let v: Value = res.json().await.unwrap();
-    let src = ts.pass_src(aid, v["pass"].as_str().unwrap(), clax_testkit::SITE_STATE, "/");
+    let src = ts.pass_src(
+        aid,
+        v["pass"].as_str().unwrap(),
+        clax_testkit::SITE_STATE,
+        "/",
+    );
     Some(ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await)
 }
 
@@ -716,7 +721,12 @@ async fn a_link_viewers_writes_are_counted_as_a_visitors() {
         .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let src = ts.pass_src(&aid, v["pass"].as_str().unwrap(), clax_testkit::SITE_STATE, "/");
+    let src = ts.pass_src(
+        &aid,
+        v["pass"].as_str().unwrap(),
+        clax_testkit::SITE_STATE,
+        "/",
+    );
     let cookie = ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await;
     let api = on(&ts, &aid, Some(&cookie));
     let (s, v) = api.send(Method::GET, "whoami", None).await;
@@ -1314,7 +1324,12 @@ async fn link_viewers_and_guests_read_no_other_apps_documents() {
         .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let src = ts.pass_src(&a, v["pass"].as_str().unwrap(), clax_testkit::SITE_STATE, "/");
+    let src = ts.pass_src(
+        &a,
+        v["pass"].as_str().unwrap(),
+        clax_testkit::SITE_STATE,
+        "/",
+    );
     let link = ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await;
     // A guest: a browser that named itself on a page shared by link.
     let res = ts

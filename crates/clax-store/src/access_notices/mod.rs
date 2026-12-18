@@ -212,7 +212,8 @@ const SESSION_COLUMNS: &str = "sha256, viewer_id, ended_at IS NOT NULL, expires_
 
 /// [`SESSION_COLUMNS`] of a local daemon's owner browser session
 /// (`owner_browser_sessions`), its viewer the owner's.
-const OWNER_SESSION_COLUMNS: &str = "sha256, COALESCE((SELECT id FROM viewers WHERE owner = 1 LIMIT 1), ''),
+const OWNER_SESSION_COLUMNS: &str =
+    "sha256, COALESCE((SELECT id FROM viewers WHERE owner = 1 LIMIT 1), ''),
      ended_at IS NOT NULL, expires_at";
 
 /// The audit ID of the daemon's own session: the owner, asking with the
@@ -222,7 +223,8 @@ const OWNER_SESSION_COLUMNS: &str = "sha256, COALESCE((SELECT id FROM viewers WH
 pub const DAEMON_SESSION: &str = "daemon";
 
 /// The daemon's own session's row ([`DAEMON_SESSION`]): the owner's.
-const DAEMON_SESSION_COLUMNS: &str = "'daemon', COALESCE((SELECT id FROM viewers WHERE owner = 1 LIMIT 1), ''),
+const DAEMON_SESSION_COLUMNS: &str =
+    "'daemon', COALESCE((SELECT id FROM viewers WHERE owner = 1 LIMIT 1), ''),
      0, '9999-12-31T00:00:00Z'";
 
 /// The audit ID of a local daemon's owner browser session whose cookie's
@@ -347,7 +349,10 @@ impl Store {
     ///
     /// # Errors
     /// As [`Store::access_ticket`]'s.
-    pub fn access_owner_ticket(&self, sha256: &str) -> Result<Option<(SignedTicket, TicketClaims)>> {
+    pub fn access_owner_ticket(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<(SignedTicket, TicketClaims)>> {
         self.owner_viewer(false)?;
         self.ticket_of(sha256, Some(true))
     }

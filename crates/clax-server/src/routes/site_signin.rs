@@ -89,7 +89,8 @@ async fn pass_of(
     if sees.check(&s.live_ids, aid.as_str()).is_err() {
         return Ok(None);
     }
-    let (st, aid, headers, extensions) = (s.clone(), aid.clone(), headers.clone(), extensions.clone());
+    let (st, aid, headers, extensions) =
+        (s.clone(), aid.clone(), headers.clone(), extensions.clone());
     // The hosts' calls are not `Send` on wasm32: on a task of its own.
     let pass = clax_rt::spawn(async move {
         let ticket = match ticket {

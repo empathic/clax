@@ -275,11 +275,18 @@ pub enum AccessOp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "issue", rename_all = "snake_case")]
 pub enum WireIssue {
-    Pass { pass: String },
+    Pass {
+        pass: String,
+    },
     /// Rule 6: the instance records a first pass of `session` first.
-    AskInstance { session: String, person: String },
+    AskInstance {
+        session: String,
+        person: String,
+    },
     /// No pass, and why (`NoPass` as `Debug` writes it).
-    Refused { why: String },
+    Refused {
+        why: String,
+    },
 }
 
 impl From<&clax_store::shell_access::Issue> for WireIssue {
@@ -424,10 +431,15 @@ pub fn apply(
             at,
             instance_key,
         } => shell.session_ended(&session, at, &key_of(&instance_key)?)?,
-        AccessOp::PassForTicket { ticket } => return issued(shell, shell.pass_for_ticket(&ticket, now)?),
+        AccessOp::PassForTicket { ticket } => {
+            return issued(shell, shell.pass_for_ticket(&ticket, now)?);
+        }
         AccessOp::FirstPassRecorded { ticket, answer } => {
             let (recorded, key) = answer.parse()?;
-            return issued(shell, shell.first_pass_recorded(&ticket, &recorded, &key, now)?);
+            return issued(
+                shell,
+                shell.first_pass_recorded(&ticket, &recorded, &key, now)?,
+            );
         }
         AccessOp::LinkPass => return issued(shell, shell.link_pass(now)?),
     };

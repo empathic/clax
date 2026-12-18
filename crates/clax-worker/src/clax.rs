@@ -245,7 +245,9 @@ impl clax_http::app_access::FactsStore for KvFacts {
 
 /// The app object of the clax whose object is on `state`
 /// ([`clax_http::app_access::AppSites`] over [`KvFacts`]).
-pub(crate) fn object_apps(state: &worker::State) -> std::sync::Arc<clax_http::app_access::AppSites> {
+pub(crate) fn object_apps(
+    state: &worker::State,
+) -> std::sync::Arc<clax_http::app_access::AppSites> {
     let facts = KvFacts(worker::send::SendWrapper(state.storage().sql()));
     let now: clax_http::app_access::Now =
         std::sync::Arc::new(|| (worker::Date::now().as_millis() / 1000) as i64);

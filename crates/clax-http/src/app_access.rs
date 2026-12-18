@@ -157,7 +157,10 @@ impl FactsStore for FileFacts {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(facts).map_err(std::io::Error::other)?)?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(facts).map_err(std::io::Error::other)?,
+        )?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
@@ -282,9 +285,9 @@ impl AppSites {
     pub fn with<T>(&self, aid: &ArtifactId, f: impl FnOnce(&mut AppObject, i64) -> T) -> Result<T> {
         let (out, changed) = {
             let mut objects = self.objects.lock().unwrap_or_else(|e| e.into_inner());
-            let obj = objects.entry(aid.as_str().to_string()).or_insert_with(|| {
-                AppObject::wake(aid.as_str(), self.facts.load(aid), nonce())
-            });
+            let obj = objects
+                .entry(aid.as_str().to_string())
+                .or_insert_with(|| AppObject::wake(aid.as_str(), self.facts.load(aid), nonce()));
             let before = obj.facts().clone();
             let out = f(obj, (self.now)());
             let changed = (*obj.facts() != before).then(|| obj.facts().clone());
@@ -293,7 +296,11 @@ impl AppSites {
         if let Some(facts) = changed {
             self.facts.keep(aid, &facts)?;
             let open = facts.current.as_ref().is_some_and(|g| g.open);
-            let hooks = self.on_change.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let hooks = self
+                .on_change
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             for h in hooks {
                 h(aid, open);
             }
@@ -307,7 +314,9 @@ impl AppSites {
     /// # Errors
     /// The storage's.
     pub fn open(&self, aid: &ArtifactId) -> Result<bool> {
-        self.with(aid, |o, _| o.facts().current.as_ref().is_some_and(|g| g.open))
+        self.with(aid, |o, _| {
+            o.facts().current.as_ref().is_some_and(|g| g.open)
+        })
     }
 
     /// Forgets clax `aid`'s app object and its facts: its storage erased.
@@ -359,7 +368,14 @@ impl AppSites {
         };
         // Its acknowledgements go back at once; they ask nothing more.
         if !step.send.is_empty() {
-            let _ = shell.call(aid, AccessOp::App { messages: step.send }).await;
+            let _ = shell
+                .call(
+                    aid,
+                    AccessOp::App {
+                        messages: step.send,
+                    },
+                )
+                .await;
         }
         step.renewed
     }

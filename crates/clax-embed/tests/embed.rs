@@ -150,7 +150,11 @@ async fn handshake(embed: &Embed, id: &str) {
         .to_string();
     let (status, v) = call_json(
         embed,
-        head("POST", &format!("/api/artifacts/{id}/pass"), As::OwnerBrowser),
+        head(
+            "POST",
+            &format!("/api/artifacts/{id}/pass"),
+            As::OwnerBrowser,
+        ),
         Some(json!({})),
     )
     .await;

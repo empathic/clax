@@ -2248,10 +2248,11 @@ impl Host {
         if let Ok(old) = old {
             old.sockets.borrow_mut().clear();
         }
-        let fresh = match Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps) {
-            Ok(i) => i,
-            Err(e) => return Some(Response::error(e.to_string(), 500)),
-        };
+        let fresh =
+            match Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps) {
+                Ok(i) => i,
+                Err(e) => return Some(Response::error(e.to_string(), 500)),
+            };
         let _ = self.inner.replace(Ok(fresh));
         self.revived.set(false);
         Some(Response::ok("rebuilt"))
@@ -3035,13 +3036,7 @@ impl Host {
     /// a live or room socket's goes to what it carries, and a room
     /// socket's named rooms are kept in its attachment. A message on a
     /// socket the object no longer holds (closed) is dropped.
-    fn on_text(
-        &self,
-        inst: &Instance,
-        ws: &WebSocket,
-        att: &mut Attachment,
-        t: &str,
-    ) {
+    fn on_text(&self, inst: &Instance, ws: &WebSocket, att: &mut Attachment, t: &str) {
         let mut sockets = inst.sockets.borrow_mut();
         let Some(s) = sockets.get_mut(&att.sock) else {
             return;

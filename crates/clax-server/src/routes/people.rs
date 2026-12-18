@@ -731,7 +731,8 @@ pub async fn set_rights(
         })
         .await?;
     // Their site sockets follow the rights too.
-    crate::hosted::access_changed_of(&s, vec![clax_core::events::AccessOf::Person(who.clone())]).await;
+    crate::hosted::access_changed_of(&s, vec![clax_core::events::AccessOf::Person(who.clone())])
+        .await;
     // Their repository tokens and their agents' follow the rights.
     clax_http::git_remotes::rights_changed(&s, &who, before.as_ref(), after.as_ref()).await?;
     Ok(Json(json!({"person": person})))
@@ -786,7 +787,8 @@ pub async fn revoke_person(
         .await?;
     // Their site sockets close, and their world sites' visitors' with
     // them: those sites are down while they are revoked.
-    crate::hosted::access_changed_of(&s, vec![clax_core::events::AccessOf::Person(who.clone())]).await;
+    crate::hosted::access_changed_of(&s, vec![clax_core::events::AccessOf::Person(who.clone())])
+        .await;
     for artifact_id in world {
         s.events.publish(clax_core::Event::SiteAccess {
             artifact_id,

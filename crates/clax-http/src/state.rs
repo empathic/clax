@@ -532,8 +532,7 @@ impl AppState {
         let vis_gen = VisGen::install(&p.store);
         let app_data = crate::app_data_host::default_host(&p.store, &p.home);
         let apps = crate::app_access::default_sites(&p.store);
-        let access =
-            crate::access_host::default_host(&p.store, &p.home, p.hosted.is_some(), &apps);
+        let access = crate::access_host::default_host(&p.store, &p.home, p.hosted.is_some(), &apps);
         let settings = Arc::new(crate::settings::Settings::at_start(
             &p.home,
             p.hosted.is_some(),

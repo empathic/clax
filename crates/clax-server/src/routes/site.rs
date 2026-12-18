@@ -134,7 +134,10 @@ async fn session(
     let mut res = (StatusCode::FOUND, [(header::LOCATION, next)]).into_response();
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     // A frame's sign-in (its pass's re-proof due, rule 11) keeps its
     // cookie partitioned, as the frame's handshake set it.
     let framed = headers
@@ -147,9 +150,8 @@ async fn session(
 
 /// Whether `state` is the browser's state cookie.
 fn state_matches(headers: &HeaderMap, secure: bool, state: &str) -> bool {
-    clax_http::site_access::state_in(headers, secure).is_some_and(|held| {
-        clax_core::secret::constant_time_eq(held.as_bytes(), state.as_bytes())
-    })
+    clax_http::site_access::state_in(headers, secure)
+        .is_some_and(|held| clax_core::secret::constant_time_eq(held.as_bytes(), state.as_bytes()))
 }
 
 /// `/_clax/session`'s query.
@@ -187,7 +189,10 @@ async fn session_post(
     let mut res = StatusCode::NO_CONTENT.into_response();
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::SET_COOKIE, sa::pass_cookie(secure, true, &body.pass));
+    h.insert(
+        header::SET_COOKIE,
+        sa::pass_cookie(secure, true, &body.pass),
+    );
     Ok(res)
 }
 

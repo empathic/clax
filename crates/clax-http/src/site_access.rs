@@ -50,6 +50,7 @@
 //! which hands it to the shell (`postMessage`), gets the pass the shell
 //! got (`POST /api/artifacts/<id>/pass`) and posts it to `/_clax/session`.
 
+use crate::app_access::Served;
 use crate::error::ApiError;
 use crate::host::SiteRequest;
 use crate::hosted::cookie_value;
@@ -59,7 +60,6 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use crate::app_access::Served;
 use clax_core::ArtifactId;
 use clax_core::access::app::Authority;
 use clax_store::site_sessions::Holder;
@@ -160,15 +160,18 @@ impl SiteCredentials {
         };
         let (st, id) = (s.clone(), aid.clone());
         // The hosts' calls are not `Send` on wasm32: on a task of its own.
-        let (state, _) = clax_rt::spawn(async move { st.apps.socket(&*st.access, &id, &att).await })
-            .await
-            .map_err(|_| clax_core::CoreError::TaskFailed)??;
+        let (state, _) =
+            clax_rt::spawn(async move { st.apps.socket(&*st.access, &id, &att).await })
+                .await
+                .map_err(|_| clax_core::CoreError::TaskFailed)??;
         let SocketState::Live(authority) = state else {
             return Ok(None);
         };
         let visitor = match self {
             SiteCredentials::Visitor(v) => v.clone(),
-            SiteCredentials::Pass(_) => return caller_of(s, &authority, String::new).await.map(Some),
+            SiteCredentials::Pass(_) => {
+                return caller_of(s, &authority, String::new).await.map(Some);
+            }
         };
         Ok(Some(SiteCaller::Visitor(visitor)))
     }
@@ -969,14 +972,20 @@ pub async fn site_access_layer(
     let secure = secure(&s);
     let held = pass_in(req.headers(), secure);
     let page_load = navigation(req.method(), req.headers());
-    let decided = decide(&s, &site.artifact, held.as_ref().map(|(p, _)| p.clone()), page_load).await;
+    let decided = decide(
+        &s,
+        &site.artifact,
+        held.as_ref().map(|(p, _)| p.clone()),
+        page_load,
+    )
+    .await;
     // A clax that is missing or deleted is answered as one whose pass
     // is refused.
     let decided = match decided {
         Err(clax_core::CoreError::NotFound) if page_load => Ok(Served::Redirect),
-        Err(clax_core::CoreError::NotFound) => Ok(Served::Refuse(
-            clax_core::access::app::Refusal::NotOpen,
-        )),
+        Err(clax_core::CoreError::NotFound) => {
+            Ok(Served::Refuse(clax_core::access::app::Refusal::NotOpen))
+        }
         other => other,
     };
     let (authority, renewed) = match decided {

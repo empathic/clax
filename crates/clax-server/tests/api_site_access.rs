@@ -184,8 +184,8 @@ impl Site {
         };
         let state = body["state"].as_str().unwrap_or(STATE);
         let next = body["next"].as_str().unwrap_or("/");
-        let mut u = reqwest::Url::parse(&format!("http://{}/_clax/session", self.site_host(aid)))
-            .unwrap();
+        let mut u =
+            reqwest::Url::parse(&format!("http://{}/_clax/session", self.site_host(aid))).unwrap();
         u.query_pairs_mut()
             .append_pair("pass", pass)
             .append_pair("state", state)
@@ -556,7 +556,10 @@ async fn a_page_load_past_the_passs_reproof_goes_to_sign_in() {
             .unwrap()
             .contains("/site-signin?")
     );
-    assert_eq!(site.on_site(&aid, "/a.css", Some(&cookie)).await.status(), 200);
+    assert_eq!(
+        site.on_site(&aid, "/a.css", Some(&cookie)).await.status(),
+        200
+    );
 }
 
 #[tokio::test]
@@ -712,7 +715,10 @@ async fn a_frame_starts_its_handshake_with_a_state_it_sets_its_pass_beside() {
         )),
         "{html}"
     );
-    assert!(html.contains("for(const o of S)parent.postMessage(M,o);"), "{html}");
+    assert!(
+        html.contains("for(const o of S)parent.postMessage(M,o);"),
+        "{html}"
+    );
     // It takes a pass from those origins alone, and posts it to its own
     // site beside its state.
     assert!(html.contains("!S.includes(e.origin)"), "{html}");
@@ -918,7 +924,6 @@ async fn deleting_the_artifact_ends_every_site_session_the_owners_too() {
 async fn a_world_site_is_read_by_anyone_until_it_is_private_again() {
     let site = Site::new().await;
     let aid = site.artifact("Plan").await;
-    let id = clax_core::ArtifactId::parse(&aid).unwrap();
     site.ts.set_world(&aid, true).await;
     let r = site.on_site(&aid, "/a.css", None).await;
     assert_eq!(r.status(), 200);
@@ -5106,7 +5111,11 @@ async fn a_raised_level_serves_the_pass_held_at_once() {
     let (s, after) = site
         .site_api(&aid, &cookie, reqwest::Method::GET, "whoami", None)
         .await;
-    assert_eq!((s, after["kind"].as_str()), (200, Some("person")), "{after}");
+    assert_eq!(
+        (s, after["kind"].as_str()),
+        (200, Some("person")),
+        "{after}"
+    );
 }
 
 /// A person removed reads a site open to the world as any visitor does,
