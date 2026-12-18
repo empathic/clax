@@ -877,19 +877,8 @@ impl Store {
             call: None,
         };
         self.with_tx(|tx| {
-            let legacy = match viewer_by_cookie(self, tx, cookie)? {
-                Some(v) if !v.person => {
-                    let local: bool = tx.query_row(
-                        "SELECT minted_local = 1 FROM viewers WHERE id = ?1",
-                        params![v.id],
-                        |r| r.get::<_, Option<bool>>(0).map(|b| b.unwrap_or(false)),
-                    )?;
-                    if !local {
-                        return Ok(Claim::Nothing);
-                    }
-                    v
-                }
-                _ => return Ok(Claim::Nothing),
+            let Some(legacy) = claimed_viewer(self, tx, cookie)? else {
+                return Ok(Claim::Nothing);
             };
             // Authorship moves (M17).
             self.visibility_changed();
@@ -930,6 +919,39 @@ impl Store {
             }
         })
     }
+}
+
+/// The viewer `cookie` names, when a claim for the owner
+/// ([`Store::claim_for_owner`]) takes it: one minted on this machine, not a
+/// person's.
+fn claimed_viewer(st: &Store, c: &rusqlite::Connection, cookie: &str) -> Result<Option<Viewer>> {
+    let Some(v) = viewer_by_cookie(st, c, cookie)?.filter(|v| !v.person) else {
+        return Ok(None);
+    };
+    let local: bool = c.query_row(
+        "SELECT minted_local = 1 FROM viewers WHERE id = ?1",
+        params![v.id],
+        |r| r.get::<_, Option<bool>>(0).map(|b| b.unwrap_or(false)),
+    )?;
+    Ok(local.then_some(v))
+}
+
+/// The viewer a claim of `cookie` for the owner folds, and the one it
+/// folds it into, as [`Store::claim_for_owner`] decides them; `None` for a
+/// claim that folds none.
+pub(super) fn claim_pair(
+    st: &Store,
+    c: &rusqlite::Connection,
+    cookie: &str,
+) -> Result<Option<(Viewer, Viewer)>> {
+    let Some(legacy) = claimed_viewer(st, c, cookie)? else {
+        return Ok(None);
+    };
+    Ok(match owner_row(c)? {
+        Some((owner, true)) => Some((legacy, owner)),
+        Some((cli, _)) => Some((cli, legacy)),
+        None => None,
+    })
 }
 
 impl Store {

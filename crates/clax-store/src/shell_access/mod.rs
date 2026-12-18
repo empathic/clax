@@ -915,6 +915,17 @@ impl ShellAccess {
         self.change(|_, st| Ok(st.issued(link_issue(st, now)?)))
     }
 
+    /// The record as the instance's replica takes it, as it stands, read
+    /// alone: it changes nothing and does not fence the import.
+    ///
+    /// # Errors
+    /// [`CoreError::NotFound`] before the import; the database's.
+    pub fn replica(&self) -> Result<Replica> {
+        Ok(State::load(&self.conn)?
+            .ok_or(CoreError::NotFound)?
+            .replica())
+    }
+
     /// What the alarm sends now: the generation, until the app object
     /// confirms it (rule 4); each ended session it has not confirmed taking
     /// (rule 7); the record, until the instance confirms its version.
