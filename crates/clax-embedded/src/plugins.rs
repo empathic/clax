@@ -44,11 +44,13 @@ plugin_dir!(PiSrc, "$CLAX_PLUGINS_DIR/pi/src/", "pi/src/");
 plugin_dir!(PiSkills, "$CLAX_PLUGINS_DIR/pi/skills/", "pi/skills/");
 #[cfg(not(clax_no_plugins))]
 plugin_dir!(PiScripts, "$CLAX_PLUGINS_DIR/pi/scripts/", "pi/scripts/");
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(
     OpencodeSkills,
     "$CLAX_PLUGINS_DIR/opencode/skills/",
     "opencode/skills/"
 );
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(
     OpencodeScripts,
     "$CLAX_PLUGINS_DIR/opencode/scripts/",
@@ -65,8 +67,11 @@ const GROK_MARKETPLACE: &str = include_str!("../../../.grok-plugin/marketplace.j
 const PI_PACKAGE: &[u8] = include_bytes!("../../../plugins/pi/package.json");
 #[cfg(not(clax_no_plugins))]
 const PI_README: &[u8] = include_bytes!("../../../plugins/pi/README.md");
+#[cfg(not(clax_no_plugins))]
 const OPENCODE_SERVER: &[u8] = include_bytes!("../../../plugins/opencode/server.ts");
+#[cfg(not(clax_no_plugins))]
 const OPENCODE_PACKAGE: &[u8] = include_bytes!("../../../plugins/opencode/package.json");
+#[cfg(not(clax_no_plugins))]
 const OPENCODE_README: &[u8] = include_bytes!("../../../plugins/opencode/README.md");
 
 /// Every file of an embed: (path under `plugins/`, contents).
