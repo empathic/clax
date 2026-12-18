@@ -289,6 +289,19 @@ impl Store {
         self.with_read(|c| Ok(facts(c, "public_id", person)?.map(|f| f.rights)))
     }
 
+    /// The cookie SHA-256 of the hosted browser session whose audit ID is
+    /// `session` (`browser-` and 20 hex digits); `None` for any other ID,
+    /// or one that names no session or two.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn access_browser_session_sha(&self, session: &str) -> Result<Option<String>> {
+        if !session.starts_with("browser-") {
+            return Ok(None);
+        }
+        self.with_read(|c| Ok(session_by_id(c, session)?.map(|r| r.sha256)))
+    }
+
     /// Rule 6: records that `session` (an audit ID) has a pass at clax
     /// `aid`, for `person` (a public ID), while the session is live and
     /// theirs; the answer says whether it recorded it, with what the

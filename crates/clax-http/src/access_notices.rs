@@ -346,7 +346,9 @@ async fn take_reply(s: &AppState, aid: &ArtifactId, reply: &AccessReply) {
 
 /// A pass at clax `aid` for the session of `ticket` (rules 5 and 6), from
 /// its shell object: a session's first pass there is recorded at the
-/// instance first ([`record_first_pass`]). `None` when it is refused.
+/// instance first ([`record_first_pass`]), and its holder admitted to the
+/// clax's own server ([`crate::site_host::admit_pass`]). `None` when it is
+/// refused.
 ///
 /// # Errors
 /// The host's (`NotFound` for a missing or deleted clax).
@@ -367,10 +369,23 @@ pub async fn pass_for_ticket(
     };
     let call = FirstPass {
         artifact: aid.as_str().to_string(),
-        session,
+        session: session.clone(),
         person,
     };
     let answer = record_first_pass(s, call).await?;
+    // Where the clax's own server serves its site, the holder is admitted
+    // there and their rows sent before the pass is issued: its requests
+    // find who they are in the clax's copy, and later changes to their
+    // rights reach it (`site_host::admit_pass`).
+    if s.hosted.is_some() {
+        let sha = s
+            .store
+            .call(move |st| st.access_browser_session_sha(&session))
+            .await?;
+        if let Some(sha) = sha {
+            crate::site_host::admit_pass(s, aid, &sha).await?;
+        }
+    }
     let op = AccessOp::FirstPassRecorded {
         ticket: ticket.to_string(),
         answer,

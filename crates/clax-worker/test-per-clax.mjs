@@ -60,6 +60,9 @@
 //     off, both reach its object: the new version is served there, a link
 //     viewer is refused, the socket stays open, and a third request for
 //     the artifact is answered;
+// 14. a member who reads by their rights alone, shared nothing, is served
+//     by the clax's own object once their first pass admitted them there,
+//     and refused at the next request once their rights are narrowed;
 // 13. a share and a link change land in the clax's shell object (src/shell.rs)
 //     and in the instance's rows, which agree on the record's version, and
 //     both hold them across a restart (`GET /_worker/access`);
@@ -265,6 +268,20 @@ async function run() {
     check(off.status === 200, `${mode}: the owner turns the link off`, off.text.slice(0, 300));
     const gone = await onSite(a, "/", viewer);
     check(gone.status === 401, `${mode}: the next site request after the link is off is refused`, { status: gone.status, text: gone.text.slice(0, 200) });
+
+    // 14. A member who reads by their rights alone, shared nothing: their
+    // first pass admits them at the clax's own object, which serves them;
+    // their rights narrowed reach it, and the next request is refused.
+    const c = await publish("Survey notes");
+    const rights = (r) => shell(ada, "PUT", `/api/people/${samPid}/rights`, { rights: r });
+    const widened = await rights([{ type: "clax-artifacts", actions: ["read"], locations: ["*"] }]);
+    check(widened.status === 200, `${mode}: the owner lets Sam read every artifact`, widened.text.slice(0, 300));
+    const samC = await frame(c);
+    await served(c, samC, "Survey notes");
+    const narrowed = await rights([]);
+    check(narrowed.status === 200, `${mode}: the owner takes Sam's rights back`, narrowed.text.slice(0, 300));
+    const byRights = await onSite(c, "/", samC);
+    check(byRights.status === 401, `${mode}: the next site request after Sam's rights narrowed is refused`, { status: byRights.status, text: byRights.text.slice(0, 200) });
 
     // 13. The share and the link changes are in the shell object and the
     // instance's rows alike.

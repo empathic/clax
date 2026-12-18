@@ -209,7 +209,8 @@ impl SiteHost for LocalSites {
 /// room socket of `aid` for that session, which `aid`'s own server holds,
 /// and sends that server the holder's rows, one at a time with the
 /// artifact's other copies ([`Sends`]): a later sign-out, change of the
-/// person's rights or revocation then reaches that server ([`SiteSync`]), and its room recheck closes the socket. The
+/// person's rights or revocation then reaches that server ([`SiteSync`]),
+/// and its room recheck closes the socket. The
 /// session is read again with the admission, so one that stopped reading
 /// `aid` before it is refused rather than missed. Nothing is done where
 /// this server's own store serves every site.
@@ -228,25 +229,7 @@ pub async fn admit_room(s: &crate::state::AppState, aid: &ArtifactId, session: &
     let (rows, seq) = s
         .store
         .call(move |st| {
-            if st.clax_deleted(&id)? {
-                return Err(CoreError::NotFound);
-            }
-            let sv = st
-                .browser_session_of_hash(&hash)?
-                .ok_or(CoreError::NotFound)?;
-            if !crate::hosted::session_reads(st, &sv, id.as_str())? {
-                return Err(CoreError::NotFound);
-            }
-            let holder = if sv.owner {
-                Holder::Owner
-            } else if sv.member() {
-                Holder::Person(sv.viewer.public_id.clone())
-            } else if sv.guest {
-                Holder::Guest(sv.viewer.public_id.clone())
-            } else {
-                return Err(CoreError::NotFound);
-            };
-            st.clax_admit(&id, &holder, Some(&hash))?;
+            let holder = admit_in(st, &id, &hash)?;
             Ok((st.export_holder(&holder, Some(&hash))?, sends.mint(st)?))
         })
         .await?;
@@ -264,6 +247,58 @@ pub async fn admit_room(s: &crate::state::AppState, aid: &ArtifactId, session: &
         s.site_sends.again(aid.as_str());
     }
     sent
+}
+
+/// [`admit_room`] as the instance records session `session`'s first pass
+/// at `aid` (rule 6), before the pass is issued: the holder admitted, and
+/// a whole copy of the artifact with their rows sent ([`resend`]), as the
+/// artifact's server may hold none yet.
+///
+/// # Errors
+/// As [`admit_room`]'s.
+pub async fn admit_pass(s: &crate::state::AppState, aid: &ArtifactId, session: &str) -> Result<()> {
+    if s.site_host.served_here() {
+        return Ok(());
+    }
+    let (id, hash) = (aid.clone(), session.to_string());
+    let admission = s
+        .store
+        .call(move |st| {
+            let holder = admit_in(st, &id, &hash)?;
+            Ok(Admission {
+                artifact_id: id.as_str().to_string(),
+                holder,
+                browser_session: Some(hash),
+                admitted_at: String::new(),
+            })
+        })
+        .await?;
+    resend(s, aid.as_str(), vec![admission]).await
+}
+
+/// Admits the holder of the hosted browser session whose cookie's SHA-256
+/// is `hash` to `aid`'s own site, while the session reads it.
+fn admit_in(st: &clax_store::Store, aid: &ArtifactId, hash: &str) -> Result<Holder> {
+    if st.clax_deleted(aid)? {
+        return Err(CoreError::NotFound);
+    }
+    let sv = st
+        .browser_session_of_hash(hash)?
+        .ok_or(CoreError::NotFound)?;
+    if !crate::hosted::session_reads(st, &sv, aid.as_str())? {
+        return Err(CoreError::NotFound);
+    }
+    let holder = if sv.owner {
+        Holder::Owner
+    } else if sv.member() {
+        Holder::Person(sv.viewer.public_id.clone())
+    } else if sv.guest {
+        Holder::Guest(sv.viewer.public_id.clone())
+    } else {
+        return Err(CoreError::NotFound);
+    };
+    st.clax_admit(aid, &holder, Some(hash))?;
+    Ok(holder)
 }
 
 /// Sends `copy` to artifact `aid`'s own server, bounded ([`SEND_TIMEOUT`]).
