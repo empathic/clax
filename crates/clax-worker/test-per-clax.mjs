@@ -71,7 +71,13 @@
 // 12. a publish and the link turned off sent at once for one artifact,
 //     round after round: once the link-off is answered, whatever the
 //     publish's own request is doing, the link viewer's next site request
-//     is refused.
+//     is refused;
+// 15. a site room socket whose pass's renewal goes unanswered (the test
+//     routes' gate, `POST /_worker/clax-renewals`) is held (rule 10): what
+//     its page sends waits in its object's storage and reaches no one,
+//     and it is sent nothing of its rooms; once the renewal is answered,
+//     its object's alarm finds it stays, and what each side sent arrives;
+//     refused, it closes 4403 and what it sent reaches no one.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -429,6 +435,9 @@ async function run() {
       }
     }
 
+    // 15. A site room socket held for its pass's renewal.
+    await heldRoom({ mode, port, shell, owner, ada, samPid, siteHost, framed, onSite });
+
     // 11. Two changes at once to an artifact a hosted session's room
     // socket is open on.
     await racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, issued, framed, onSite });
@@ -595,6 +604,72 @@ function roomSocket(url, headers) {
   ws.onclose = (e) => (closed = { code: e.code, reason: e.reason });
   ws.onerror = (e) => (closed ??= { error: String(e.message ?? e.type) });
   return { frames, closed: () => closed, close: () => ws.close(), send: (v) => ws.send(JSON.stringify(v)) };
+}
+
+/** Check 15 (see the top): a site room socket held for its pass's
+ * renewal, answered at last, then (a second board) refused. */
+async function heldRoom({ mode, port, shell, owner, ada, samPid, siteHost, framed, onSite }) {
+  for (const refused of [false, true]) {
+    const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Slack water", capabilities: { room: {} }, files: { "index.html": { content: "<h1>Slack water</h1>", encoding: "utf8" } } });
+    check(made.status === 201, `${mode}: the owner publishes a page declaring room, to hold a socket on`, made.text.slice(0, 300));
+    const aid = made.json.artifact.id;
+    const shared = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/shares`, { person: samPid, access: "viewer" });
+    check(shared.status === 200, `${mode}: the owner shares ${aid} with Sam`, shared.text.slice(0, 300));
+    const gate = (body) => send(port, body ? "POST" : "GET", "/_worker/clax-renewals", { host: siteHost(aid) }, body);
+    const open = async (peer) => {
+      const { site } = await framed(ada, aid);
+      check(site, `${mode}: the owner's pass is set on ${aid}'s site`);
+      const ws = roomSocket(`ws://${siteHost(aid)}/_clax/api/room?peer=${peer}`, { origin: `http://${siteHost(aid)}`, cookie: `clax_site=${site}` });
+      await until(`${peer} is welcomed`, async () => {
+        if (ws.closed()) throw new Error(`closed: ${JSON.stringify(ws.closed())}`);
+        return ws.frames.find((f) => f.t === "welcome");
+      });
+      return ws;
+    };
+    const msg = (ws, topic) => ws.frames.some((f) => f.t === "msg" && f.msg?.topic === topic);
+    const acked = (ws, id) => ws.frames.some((f) => f.t === "ack" && f.id === id);
+    const stashed = async (needle) => (await onSite(aid, `/_worker/clax-storage?needle=${needle}`, null)).json?.holds === true;
+    const held = await open("000000000000000h");
+    // Renewals go unanswered; removing Sam's share raises the generation,
+    // past which the socket's pass asks to be renewed.
+    check((await gate("unanswered")).status === 200, `${mode}: ${aid}'s renewals are held back`);
+    const removed = await shell(ada, "DELETE", `/api/hosted/artifacts/${aid}/shares/${shared.json.share.id}`);
+    check(removed.status === 200, `${mode}: the owner removes Sam's share of ${aid}`, removed.text.slice(0, 300));
+    const seen = await until("the owner's socket is held", async () => {
+      const g = (await gate()).json;
+      return g?.held_sockets === 1 && g;
+    });
+    check(seen.held > 0, `${mode}: the socket's check asked for a renewal, and holds it unanswered`, seen);
+    // A socket on a pass of the new generation is not held.
+    const other = await open("000000000000000o");
+    held.send({ t: "emit", room: null, topic: "from-held", data: {}, id: 1 });
+    await until("what the held socket's page sent waits in its object's storage", () => stashed("from-held"));
+    other.send({ t: "emit", room: null, topic: "from-other", data: {}, id: 2 });
+    await until("the other socket's emit is acked", async () => acked(other, 2));
+    check(!msg(other, "from-held") && !acked(held, 1) && !msg(held, "from-other"), `${mode}: a held socket's page sent reaches no one, and it is sent nothing`, { held: held.frames, other: other.frames });
+    check(!held.closed(), `${mode}: the held socket stays open`, held.closed());
+    // The renewal is answered (or refused) at the socket's next check:
+    // its object's alarm.
+    check((await gate(refused ? "refused" : "answered")).status === 200, `${mode}: ${aid}'s renewals are ${refused ? "refused" : "answered"}`);
+    const alarmed = await send(port, "POST", "/_worker/clax-alarm", { host: siteHost(aid) });
+    check(alarmed.status === 200, `${mode}: ${aid}'s object runs its alarm`, alarmed.status);
+    if (refused) {
+      const closed = await until("the refused socket closes", async () => held.closed());
+      check(closed.code === 4403, `${mode}: a held socket whose renewal is refused closes 4403`, closed);
+      other.send({ t: "emit", room: null, topic: "probe", data: {}, id: 3 });
+      await until("the other socket's probe is acked", async () => acked(other, 3));
+      check(!msg(other, "from-held"), `${mode}: what a refused socket's page sent reaches no one`, other.frames);
+    } else {
+      await until("the held socket's emit is acked once it stays", async () => acked(held, 1) && msg(held, "from-other"));
+      await until("the other socket hears what the held one sent", async () => msg(other, "from-held"));
+      check(true, `${mode}: once its renewal is answered a held socket takes what waited for it, and what it sent arrives`);
+    }
+    check(!(await stashed("from-held")), `${mode}: nothing its page sent is kept once it ${refused ? "closed" : "stays"}`);
+    check((await gate()).json?.held_sockets === 0, `${mode}: no socket of ${aid} is held`);
+    await gate("answered");
+    held.close();
+    other.close();
+  }
 }
 
 /** Part of check 7: the app host's room and the site's are one hub. */

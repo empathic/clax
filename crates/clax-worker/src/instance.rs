@@ -99,6 +99,18 @@
 //! topics again; a live or room socket joins again and is sent its welcome
 //! (and its rooms' peers).
 //!
+//! A site room socket whose pass's renewal goes unanswered is held (rule
+//! 10, `clax_server::routes::room::held_after`, as the daemon's room loop
+//! holds one): its rooms' frames wait in its receivers, what its page
+//! sends waits in the object's storage (`room_held:<key>`, at most
+//! [`MAX_STASH`] bytes), and its attachment says since when. It is
+//! checked again at each event that asks (a change to its site's access)
+//! and by the object's alarm, set every `ASK_AGAIN_S` while one is held:
+//! it resumes, what waited handed over in order; or closes, what waited
+//! forgotten; and held past `GIVE_UP_S` it closes 1013 `try again`. One
+//! held when the object woke is not opened again until a check finds it
+//! stays ([`Carried::Held`]).
+//!
 //! # Seats and presence across a wake
 //!
 //! The live seats held and the live presence reports are kept in the
@@ -211,7 +223,7 @@ use clax_http::site_access::SiteCredentials;
 use clax_http::state::AppState;
 use clax_realtime::stream::Conn;
 use clax_server::routes::live_layers::{LiveOpened, LiveSocket, LiveStep};
-use clax_server::routes::room::{RoomCheck, RoomOpened, RoomSocket, RoomStep};
+use clax_server::routes::room::{self, RoomCheck, RoomOpened, RoomSocket, RoomStep, Standing};
 use clax_server::routes::stream::{SocketStream, open_stream};
 use clax_store::Store;
 use serde::{Deserialize, Serialize};
@@ -321,6 +333,11 @@ struct Attachment {
     /// ([`RoomSocket::site`]), which its caller is found again by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     site: Option<SiteCredentials>,
+    /// Since when (the server's clock, Unix seconds) a site room socket is
+    /// held for its pass's renewal (rule 10): what the page sent meanwhile
+    /// waits in the object's storage ([`stash_key`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<i64>,
     #[serde(flatten)]
     creds: SocketCredentials,
 }
@@ -334,7 +351,28 @@ enum Carried {
     Stream(Box<Conn>),
     Live(Box<LiveSocket>),
     Room(Box<RoomSocket>),
+    /// A site room socket found held (its attachment's `held`) when the
+    /// object woke: not opened again until a check finds it stays.
+    Held(Box<HeldRoom>),
 }
+
+/// A site room socket held for its pass's renewal across a wake
+/// ([`Carried::Held`]): what it is checked by, and since when it is held.
+struct HeldRoom {
+    check: RoomCheck,
+    since: Option<i64>,
+}
+
+/// The storage key of what the page of held socket `sock` sent while it
+/// was held, in order (JSON, a list of text messages).
+fn stash_key(sock: &str) -> String {
+    format!("room_held:{sock}")
+}
+
+/// The most a held socket's page may send while it is held (bytes, all
+/// messages together): past it the socket closes [`room::GIVE_UP`], as
+/// one held too long does, and its page connects again.
+const MAX_STASH: usize = 1024 * 1024;
 
 /// A socket and what it carries.
 struct Socket {
@@ -347,6 +385,9 @@ pub(crate) struct Instance {
     pub(crate) app: AppState,
     pub(crate) router: axum::Router,
     sockets: RefCell<HashMap<String, Socket>>,
+    /// The object's storage, where held sockets' messages wait
+    /// ([`stash_key`]).
+    sql: worker::SqlStorage,
     /// The seats and presence last written to storage, as written.
     kept: RefCell<String>,
     /// Whether the open hook questions' graces were started.
@@ -1283,6 +1324,7 @@ impl Instance {
             app,
             router,
             sockets: RefCell::default(),
+            sql: state.storage().sql(),
             kept: RefCell::new(kept_json),
             graced: Cell::new(false),
             analytics_read: Cell::new(false),
@@ -1325,15 +1367,198 @@ impl Instance {
 
     /// Sends every socket what it has; closes those that ended; checks
     /// again the room sockets that asked ([`RoomStep::Recheck`]: a new
-    /// version, or for a site holder's a change to who may read), closing
-    /// each that no longer [`RoomCheck::stays`].
+    /// version, or for a site holder's a change to who may read), and
+    /// judges each by what the check finds ([`Instance::judge`]).
     pub(crate) async fn settle(&self) {
         let recheck = self.drain_all();
         for (key, check) in recheck {
-            if let Some((code, why)) = check.closing(&self.app).await {
-                self.close(&key, code, why);
+            let found = check.standing(&self.app).await;
+            self.judge(&key, found).await;
+        }
+    }
+
+    /// Checks again every room socket held for its pass's renewal (rule
+    /// 10), as the alarm does: each resumes, stays held, or closes.
+    pub(crate) async fn recheck_held(&self) {
+        let held: Vec<(String, RoomCheck)> = self
+            .sockets
+            .borrow()
+            .iter()
+            .filter_map(|(k, s)| match &s.carried {
+                Carried::Room(r) if r.held_since().is_some() => Some((k.clone(), r.check())),
+                Carried::Held(h) => Some((k.clone(), h.check.clone())),
+                _ => None,
+            })
+            .collect();
+        for (key, check) in held {
+            let found = check.standing(&self.app).await;
+            self.judge(&key, found).await;
+        }
+        self.settle().await;
+    }
+
+    /// How many room sockets are held for their pass's renewal: the alarm
+    /// checks them again every `ASK_AGAIN_S` meanwhile.
+    pub(crate) fn held_count(&self) -> usize {
+        self.sockets
+            .borrow()
+            .values()
+            .filter(|s| match &s.carried {
+                Carried::Room(r) => r.held_since().is_some(),
+                Carried::Held(_) => true,
+                _ => false,
+            })
+            .count()
+    }
+
+    /// What check `found` does to room socket `key` (rule 10,
+    /// [`room::held_after`]): it closes; it is held, which its attachment
+    /// keeps; or it stays, and what its page sent while it was held is
+    /// handed to it in order and what its rooms kept for it is sent. A
+    /// socket held across a wake ([`Carried::Held`]) is opened again
+    /// first.
+    async fn judge(&self, key: &str, found: Standing) {
+        let now = self.app.apps.now();
+        let (ws, was, verdict, reopen) = {
+            let mut sockets = self.sockets.borrow_mut();
+            let Some(s) = sockets.get_mut(key) else {
+                return;
+            };
+            match &mut s.carried {
+                Carried::Room(room) => {
+                    let was = room.held_since();
+                    let verdict = room.judge(now, found);
+                    (
+                        s.ws.clone(),
+                        was,
+                        verdict.map(|c| (c, room.held_since())),
+                        false,
+                    )
+                }
+                Carried::Held(h) => {
+                    let was = h.since;
+                    let verdict = room::held_after(now, Some(found), &mut h.since);
+                    let stays = verdict.is_none() && h.since.is_none();
+                    (s.ws.clone(), was, verdict.map(|c| (c, h.since)), stays)
+                }
+                _ => return,
+            }
+        };
+        if let Some(((code, why), _)) = verdict {
+            self.close(key, code, why);
+            return;
+        }
+        // Neither held nor freed: nothing changes.
+        if was.is_none() && !reopen && self.held_now(key).is_none() {
+            return;
+        }
+        let Ok(Some(mut att)) = ws.deserialize_attachment::<Attachment>() else {
+            return;
+        };
+        let since = self.held_now(key);
+        if since.is_some() {
+            // Held now, or still: its attachment says so across a wake.
+            if was.is_none() || att.held.is_none() {
+                att.held = since;
+                let _ = ws.serialize_attachment(&att);
+            }
+            return;
+        }
+        // It stays: opened again first if it was held across a wake.
+        if reopen {
+            let opened = room::reopen(
+                &self.app,
+                &att.aid,
+                &att.peer,
+                &att.rooms,
+                &att.creds,
+                att.site.as_ref(),
+            )
+            .await;
+            match opened {
+                Some(Ok((r, first))) => {
+                    for f in first {
+                        let _ = ws.send_with_str(f);
+                    }
+                    att.rooms = r.joined();
+                    if let Some(s) = self.sockets.borrow_mut().get_mut(key) {
+                        s.carried = Carried::Room(Box::new(r));
+                    }
+                }
+                Some(Err(RoomStep::Close(c, r))) => {
+                    self.close(key, c, r);
+                    return;
+                }
+                _ => {
+                    self.close(key, 1008, "the room could not be reopened");
+                    return;
+                }
             }
         }
+        att.held = None;
+        // What its page sent while it was held, in order.
+        let stashed = self.take_stash(key);
+        if let Some(s) = self.sockets.borrow_mut().get_mut(key)
+            && let Carried::Room(room) = &mut s.carried
+        {
+            for t in stashed {
+                for f in room.message(&t) {
+                    let _ = ws.send_with_str(f);
+                }
+            }
+            att.rooms = room.joined();
+        }
+        let _ = ws.serialize_attachment(&att);
+        self.drain(key);
+    }
+
+    /// Since when socket `key` is held, if it is a held room socket.
+    fn held_now(&self, key: &str) -> Option<i64> {
+        match self.sockets.borrow().get(key).map(|s| &s.carried) {
+            Some(Carried::Room(r)) => r.held_since(),
+            Some(Carried::Held(h)) => h.since,
+            _ => None,
+        }
+    }
+
+    /// Keeps text `t` that the page of held socket `key` sent, after what
+    /// it sent before; `false` when that passes [`MAX_STASH`].
+    fn stash(&self, key: &str, t: &str) -> bool {
+        let k = stash_key(key);
+        let mut kept: Vec<String> = kv_get(&self.sql, &k)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        kept.push(t.to_string());
+        if kept.iter().map(String::len).sum::<usize>() > MAX_STASH {
+            return false;
+        }
+        match serde_json::to_string(&kept) {
+            Ok(j) => kv_put(&self.sql, &k, &j).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// What the page of socket `key` sent while it was held, forgotten
+    /// here.
+    fn take_stash(&self, key: &str) -> Vec<String> {
+        let k = stash_key(key);
+        let kept = kv_peek(&self.sql, &k)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        let _ = self.forget_stash(key);
+        kept
+    }
+
+    /// Forgets what the page of socket `key` sent while it was held.
+    fn forget_stash(&self, key: &str) -> Result<()> {
+        if kv_peek(&self.sql, &stash_key(key))?.is_some() {
+            kv_delete(&self.sql, &stash_key(key))?;
+        }
+        Ok(())
     }
 
     /// [`Instance::drain`] for every socket with something pending: the
@@ -1346,6 +1571,7 @@ impl Instance {
             .filter(|(_, s)| match &s.carried {
                 Carried::Stream(c) => c.pending(),
                 Carried::Live(_) | Carried::Room(_) => true,
+                Carried::Held(_) => false,
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -1355,7 +1581,11 @@ impl Instance {
     }
 
     fn close(&self, key: &str, code: u16, reason: &str) {
-        if let Some(s) = self.sockets.borrow_mut().remove(key) {
+        let removed = self.sockets.borrow_mut().remove(key);
+        if let Some(s) = removed {
+            if matches!(s.carried, Carried::Room(_) | Carried::Held(_)) {
+                let _ = self.forget_stash(key);
+            }
             let _ = s.ws.close(Some(code), Some(reason));
         }
     }
@@ -1400,10 +1630,13 @@ impl Instance {
                     }
                 }
             }
+            // Opened again only once a check finds it stays.
+            Carried::Held(_) => {}
         }
         if let Some((code, reason)) = end {
             let _ = s.ws.close(Some(code), Some(reason));
             sockets.remove(key);
+            let _ = self.forget_stash(key);
             return None;
         }
         recheck
@@ -1771,6 +2004,19 @@ impl Host {
                     }
                 }
             }
+            // A site room socket held for its pass's renewal (rule 10)
+            // stays held, and is opened again once a check finds it stays
+            // (`Instance::judge`); the alarm checks it meanwhile.
+            Kind::Room if att.held.is_some() && att.site.is_some() => {
+                Carried::Held(Box::new(HeldRoom {
+                    check: RoomCheck {
+                        aid: att.aid.clone(),
+                        site: att.site.clone(),
+                        session: None,
+                    },
+                    since: att.held,
+                }))
+            }
             // An app host's room socket on a clax's object: its caller is
             // decided again by the instance, which decided it first.
             Kind::Room if self.role == Role::Artifact && att.site.is_none() => {
@@ -1915,10 +2161,14 @@ impl Host {
                 let retry = self.outbox.retry_in().map_or(0.0, |d| d.as_millis() as f64);
                 let waiting = (self.outbox_waiting() || inst.app.analytics.handed_waiting())
                     .then_some(now + retry);
-                match (sweep, waiting) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                }
+                // A held room socket is checked again every `ASK_AGAIN_S`
+                // (rule 10), until it stays or closes.
+                let held = (inst.held_count() > 0)
+                    .then_some(now + (clax_core::access::app::ASK_AGAIN_S * 1000) as f64);
+                [sweep, waiting, held]
+                    .into_iter()
+                    .flatten()
+                    .reduce(f64::min)
             }
         };
         // A copy a clax's server did not take yet is sent again soon.
@@ -2035,6 +2285,7 @@ impl Host {
             peer,
             rooms: Vec::new(),
             site: None,
+            held: None,
             creds,
         };
         let out = self.accept(inst, opened, att);
@@ -2061,6 +2312,7 @@ impl Host {
             peer,
             rooms: Vec::new(),
             site: None,
+            held: None,
             creds,
         };
         let ext = res.extensions_mut();
@@ -2786,7 +3038,7 @@ impl Host {
             // what waits for the instance (its views' sums among them).
             inst.app.sweep().await;
             self.tell_instance(&inst, true).await;
-            inst.settle().await;
+            inst.recheck_held().await;
             self.schedule(&inst).await;
             return Response::ok("");
         }
@@ -3058,8 +3310,10 @@ impl Host {
     /// A text message on socket `ws`: a stream's `ping` (the runtime
     /// answers it unless it arrives with other text) is answered `pong`;
     /// a live or room socket's goes to what it carries, and a room
-    /// socket's named rooms are kept in its attachment. A message on a
-    /// socket the object no longer holds (closed) is dropped.
+    /// socket's named rooms are kept in its attachment. A held room
+    /// socket's (rule 10) waits in the object's storage until a check
+    /// finds it stays ([`Instance::judge`]). A message on a socket the
+    /// object no longer holds (closed) is dropped.
     fn on_text(&self, inst: &Instance, ws: &WebSocket, att: &mut Attachment, t: &str) {
         let mut sockets = inst.sockets.borrow_mut();
         let Some(s) = sockets.get_mut(&att.sock) else {
@@ -3079,24 +3333,34 @@ impl Host {
                 Some(LiveStep::Close(c, r)) => close = Some((c, r)),
                 None => {}
             },
+            Carried::Room(_) | Carried::Held(_) if t.len() > MAX_ROOM_MESSAGE => {
+                close = Some((1009, "message too big"));
+            }
+            Carried::Held(_) => {
+                if !inst.stash(&att.sock, t) {
+                    close = Some(room::GIVE_UP);
+                }
+            }
+            Carried::Room(room) if room.held_since().is_some() => {
+                if !inst.stash(&att.sock, t) {
+                    close = Some(room::GIVE_UP);
+                }
+            }
             Carried::Room(room) => {
-                if t.len() > MAX_ROOM_MESSAGE {
-                    close = Some((1009, "message too big"));
-                } else {
-                    for f in room.message(t) {
-                        let _ = ws.send_with_str(f);
-                    }
-                    let joined = room.joined();
-                    if joined != att.rooms {
-                        att.rooms = joined;
-                        let _ = ws.serialize_attachment(&*att);
-                    }
+                for f in room.message(t) {
+                    let _ = ws.send_with_str(f);
+                }
+                let joined = room.joined();
+                if joined != att.rooms {
+                    att.rooms = joined;
+                    let _ = ws.serialize_attachment(&*att);
                 }
             }
         }
         if let Some((c, r)) = close {
             let _ = ws.close(Some(c), Some(r));
             sockets.remove(&att.sock);
+            let _ = inst.forget_stash(&att.sock);
         }
     }
 
@@ -3107,6 +3371,9 @@ impl Host {
         let Ok(inst) = self.instance() else { return };
         if let Ok(Some(att)) = ws.deserialize_attachment::<Attachment>() {
             inst.sockets.borrow_mut().remove(&att.sock);
+            if att.held.is_some() {
+                let _ = inst.forget_stash(&att.sock);
+            }
         }
         self.schedule(&inst).await;
     }
@@ -3395,6 +3662,7 @@ mod tests {
             peer: "0123456789abcdef".into(),
             rooms: vec!["chat".into()],
             site: None,
+            held: None,
             creds: SocketCredentials {
                 session: Some("f".repeat(64)),
                 ..SocketCredentials::default()
@@ -3420,6 +3688,7 @@ mod tests {
             peer: "0123456789abcdef".into(),
             rooms: (0..8).map(|i| format!("room-{i:0>40}")).collect(),
             site: None,
+            held: None,
             creds: SocketCredentials {
                 viewer: Some("01J00000000000000000000000".into()),
                 token: Some("0".repeat(16)),

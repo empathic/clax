@@ -535,7 +535,7 @@ async fn session(
                     Err(RecvError::Lagged(_)) => Some(check.standing(&s).await),
                     Err(RecvError::Closed) => return,
                 };
-                if let Some((code, why)) = held_after(&s, found, &mut held) {
+                if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
                     drop(conn);
                     let _ = socket.send(close(code, why)).await;
                     return;
@@ -550,7 +550,7 @@ async fn session(
             }
             _ = held_tick.tick(), if held.is_some() => {
                 let found = Some(check.standing(&s).await);
-                if let Some((code, why)) = held_after(&s, found, &mut held) {
+                if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
                     drop(conn);
                     let _ = socket.send(close(code, why)).await;
                     return;
@@ -581,7 +581,7 @@ async fn session(
                 // first: a right lost is lost for the very next message,
                 // and a socket held waits with it.
                 let found = check.ended_by_pending(&s, &mut events).await;
-                if let Some((code, why)) = held_after(&s, found, &mut held) {
+                if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
                     drop(conn);
                     let _ = socket.send(close(code, why)).await;
                     return;
@@ -627,13 +627,14 @@ fn took(
     }
 }
 
-/// What check `found` (none: nothing asked) does to a socket held since
-/// `held`: it stays (no longer held), it is held (from now, if it was not),
-/// or it closes, and held past `GIVE_UP_S` it closes 1013 `try again`, to
-/// connect again.
-#[cfg(not(target_arch = "wasm32"))]
-fn held_after(
-    s: &AppState,
+/// What check `found` (none: nothing asked) does, at `now` (the server's
+/// clock, Unix seconds), to a socket held since `held`: it stays (no
+/// longer held), it is held (from now, if it was not), or it closes, and
+/// held past `GIVE_UP_S` it closes [`GIVE_UP`], to connect again. The
+/// daemon's room loop and a host that holds the socket itself
+/// ([`RoomSocket::judge`]) both hold by it.
+pub fn held_after(
+    now: i64,
     found: Option<Standing>,
     held: &mut Option<i64>,
 ) -> Option<(u16, &'static str)> {
@@ -644,16 +645,14 @@ fn held_after(
         }
         Standing::Close(code, why) => Some((code, why)),
         Standing::Held => {
-            let now = s.apps.now();
             let since = *held.get_or_insert(now);
             (now.saturating_sub(since) >= clax_core::access::app::GIVE_UP_S).then_some(GIVE_UP)
         }
     }
 }
 
-/// The close of a socket held past `GIVE_UP_S`.
-#[cfg(not(target_arch = "wasm32"))]
-const GIVE_UP: (u16, &str) = (1013, "try again");
+/// The close of a socket held past `GIVE_UP_S`: 1013 `try again`.
+pub const GIVE_UP: (u16, &str) = (1013, "try again");
 
 /// What a check finds of a room socket ([`RoomCheck::standing`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -883,8 +882,16 @@ pub enum RoomStep {
 /// request, message and alarm sends what [`RoomSocket::drain`] gives. The
 /// rules are [`session`]'s; presence held back by the send budget goes out
 /// at the next drain, not on a 25 ms tick. Dropping it leaves its rooms.
+///
+/// The host answers each [`RoomStep::Recheck`] with
+/// [`RoomSocket::judge`]: a socket held for its pass's renewal (rule 10)
+/// sends nothing from its rooms (they wait in its receivers) until a check
+/// finds it stays, and the host keeps what its page sends meanwhile and
+/// hands it over ([`RoomSocket::message`]) only once it does.
 pub struct RoomSocket {
     conn: Conn,
+    /// Held for its pass's renewal since then (the server's clock).
+    held: Option<i64>,
     receivers: Receivers,
     claim: clax_realtime::room::Claim,
     events: tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
@@ -968,6 +975,7 @@ impl RoomSocket {
         Ok((
             RoomSocket {
                 conn,
+                held: None,
                 receivers,
                 claim,
                 events: s.events.subscribe(),
@@ -997,6 +1005,25 @@ impl RoomSocket {
         self.check.site.as_ref()
     }
 
+    /// Since when (the server's clock) the socket is held for its pass's
+    /// renewal (rule 10), if it is.
+    pub fn held_since(&self) -> Option<i64> {
+        self.held
+    }
+
+    /// What the socket is checked again by: for its host to check a held
+    /// socket again at its alarm.
+    pub fn check(&self) -> RoomCheck {
+        self.check.clone()
+    }
+
+    /// What check `found`, at `now` (the server's clock), does to the
+    /// socket ([`held_after`]): the close to send, or `None` while it
+    /// stays or is held.
+    pub fn judge(&mut self, now: i64, found: Standing) -> Option<(u16, &'static str)> {
+        held_after(now, Some(found), &mut self.held)
+    }
+
     /// The named rooms the socket is in, for its host to keep.
     pub fn joined(&self) -> Vec<String> {
         self.conn.named.keys().cloned().collect()
@@ -1016,7 +1043,8 @@ impl RoomSocket {
     /// visitor's) its site closed to the world, or [`RoomStep::Recheck`]
     /// after a new version and (a site holder's) after a change to who may
     /// read the artifact ([`RoomCheck::ask`]); the host answers it with
-    /// [`RoomCheck::stays`].
+    /// [`RoomCheck::standing`] and [`RoomSocket::judge`]. A held socket
+    /// takes none of its rooms' frames and sends no presence: they wait.
     pub fn drain(&mut self) -> Vec<RoomStep> {
         use futures::FutureExt;
         let mut out = Vec::new();
@@ -1038,6 +1066,12 @@ impl RoomSocket {
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => recheck = true,
                 Err(_) => break,
             }
+        }
+        if self.held.is_some() {
+            if recheck {
+                out.push(RoomStep::Recheck(self.check.clone()));
+            }
+            return out;
         }
         self.conn.flush();
         let who = self.conn.who.clone();
@@ -1404,6 +1438,35 @@ pub async fn readmit(
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    /// A socket is held from the first check that holds it, stays held
+    /// through later ones until `GIVE_UP_S` from then, closes 1013 past it,
+    /// and is free again at the first check that finds it stays.
+    #[test]
+    fn a_held_socket_stays_held_until_it_stays_or_gives_up() {
+        use clax_core::access::app::GIVE_UP_S;
+        let mut held = None;
+        assert_eq!(held_after(100, None, &mut held), None);
+        assert_eq!(held, None, "nothing asked holds nothing");
+        assert_eq!(held_after(100, Some(Standing::Held), &mut held), None);
+        assert_eq!(held, Some(100));
+        assert_eq!(
+            held_after(100 + GIVE_UP_S - 1, Some(Standing::Held), &mut held),
+            None
+        );
+        assert_eq!(held, Some(100), "held since its first check");
+        assert_eq!(held_after(130, Some(Standing::Stays), &mut held), None);
+        assert_eq!(held, None);
+        assert_eq!(held_after(200, Some(Standing::Held), &mut held), None);
+        assert_eq!(
+            held_after(200 + GIVE_UP_S, Some(Standing::Held), &mut held),
+            Some(GIVE_UP)
+        );
+        assert_eq!(
+            held_after(201, Some(Standing::Close(4403, "revoked")), &mut held),
+            Some((4403, "revoked"))
+        );
+    }
 
     #[expect(
         clippy::disallowed_methods,

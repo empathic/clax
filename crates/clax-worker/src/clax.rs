@@ -181,7 +181,12 @@
 //! copy, its storage deleted, as an object made before any copy was sent
 //! holds none; `POST /_worker/clax-forget-access` there makes its app
 //! object forget its facts, as one that never asked its shell object;
-//! and `POST /_worker/clax-alarm` there runs its alarm now.
+//! `POST /_worker/clax-alarm` there runs its alarm now; and `POST
+//! /_worker/clax-renewals` there, its body `answered`, `unanswered` or
+//! `refused`, sets how its server's renewals reach its shell object (as
+//! that object answers them, not at all, or each refused), and `GET` there
+//! answers `{held, held_sockets}`, how many it held back or refused and
+//! how many of its room sockets are held for a renewal.
 //!
 //! In its artifact role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep and no
@@ -286,6 +291,8 @@ const HEALTH_PATH: &str = "/_clax/healthz";
 const FORGET_PATH: &str = "/_worker/clax-forget";
 /// The test route that runs the object's alarm now (see the module docs).
 const ALARM_PATH: &str = "/_worker/clax-alarm";
+/// The test route that gates the object's renewals (see the module docs).
+const RENEWALS_PATH: &str = "/_worker/clax-renewals";
 /// The test route that makes the object's app object forget its facts
 /// (see the module docs).
 const FORGET_ACCESS_PATH: &str = "/_worker/clax-forget-access";
@@ -556,6 +563,26 @@ impl Host {
         }
         if test_routes && url.path() == ALARM_PATH && req.method() == worker::Method::Post {
             return self.alarm().await;
+        }
+        if test_routes && url.path() == RENEWALS_PATH {
+            let held = self.artifact.borrow().clone();
+            let Some(aid) = held else {
+                return Response::error("no artifact held", 404);
+            };
+            if req.method() == worker::Method::Post {
+                let mode = match req.text().await?.trim() {
+                    "answered" => crate::shell::Renewals::Answered,
+                    "unanswered" => crate::shell::Renewals::Unanswered,
+                    "refused" => crate::shell::Renewals::Refused,
+                    other => return Response::error(format!("no such gate: {other}"), 400),
+                };
+                crate::shell::set_renewals(&aid, mode);
+            }
+            let sockets = self.instance().map_or(0, |i| i.held_count());
+            return Response::from_json(&serde_json::json!({
+                "held": crate::shell::renewals_held(&aid),
+                "held_sockets": sockets,
+            }));
         }
         if test_routes && url.path() == FORGET_ACCESS_PATH && req.method() == worker::Method::Post {
             let held = self.artifact.borrow().clone();

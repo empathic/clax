@@ -459,13 +459,91 @@ impl AccessHost for WorkerAccess {
 pub struct ClaxAccess {
     shell: WorkerAccess,
     env: worker::send::SendWrapper<Env>,
+    /// With the test routes on, renewals pass [`test_renewals`]' gate.
+    gated: bool,
+}
+
+/// How the test routes' gate lets a clax's renewals through
+/// (`POST /_worker/clax-renewals`, `crate::clax`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Renewals {
+    /// As the shell object answers them.
+    #[default]
+    Answered,
+    /// Not at all, as a shell object not reached.
+    Unanswered,
+    /// Each refused.
+    Refused,
+}
+
+thread_local! {
+    /// The test routes' gate on each clax's renewals, and the renewals it
+    /// held back: in the isolate's memory alone, read only with the test
+    /// routes on (a Worker isolate runs on one thread).
+    static GATES: RefCell<std::collections::HashMap<String, (Renewals, u64)>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Sets how clax `aid`'s renewals pass (the test routes alone).
+pub(crate) fn set_renewals(aid: &str, mode: Renewals) {
+    GATES.with(|g| g.borrow_mut().entry(aid.to_string()).or_default().0 = mode);
+}
+
+/// The renewals of clax `aid` the gate held back or refused.
+pub(crate) fn renewals_held(aid: &str) -> u64 {
+    GATES.with(|g| g.borrow().get(aid).map_or(0, |e| e.1))
+}
+
+/// `messages` past the test routes' gate on clax `aid`'s renewals: what
+/// goes on to the shell object, and the answers of the renewals it
+/// refused.
+fn test_renewals(aid: &str, messages: Vec<ToShell>) -> (Vec<ToShell>, Vec<ToApp>) {
+    let mode = GATES.with(|g| g.borrow().get(aid).map(|e| e.0).unwrap_or_default());
+    if mode == Renewals::Answered {
+        return (messages, Vec::new());
+    }
+    let (renewals, rest): (Vec<ToShell>, Vec<ToShell>) = messages
+        .into_iter()
+        .partition(|m| matches!(m, ToShell::Renew { .. }));
+    GATES.with(|g| g.borrow_mut().entry(aid.to_string()).or_default().1 += renewals.len() as u64);
+    let refused = match mode {
+        Renewals::Refused => renewals
+            .into_iter()
+            .filter_map(|m| match m {
+                ToShell::Renew { pass, generation } => {
+                    Some(ToApp::Renewed(clax_core::access::messages::Renewed {
+                        pass,
+                        generation,
+                        renewed: None,
+                    }))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    (rest, refused)
 }
 
 impl ClaxAccess {
     pub fn new(env: Env) -> ClaxAccess {
+        let gated = crate::instance::var(&env, "CLAX_TEST_ROUTES") == "1";
         ClaxAccess {
             shell: WorkerAccess::new(env.clone()),
             env: worker::send::SendWrapper(env),
+            gated,
+        }
+    }
+
+    /// `op` on the shell object, asking the instance to move the record
+    /// there when it holds none yet.
+    async fn call_shell(&self, aid: &ArtifactId, op: AccessOp) -> clax_core::Result<AccessReply> {
+        match self.shell.call(aid, op.clone()).await {
+            Err(CoreError::NotFound) => {
+                self.ask_move(aid).await?;
+                self.shell.call(aid, op).await
+            }
+            other => other,
         }
     }
 
@@ -507,13 +585,20 @@ impl ClaxAccess {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl AccessHost for ClaxAccess {
     async fn call(&self, aid: &ArtifactId, op: AccessOp) -> clax_core::Result<AccessReply> {
-        match self.shell.call(aid, op.clone()).await {
-            Err(CoreError::NotFound) => {
-                self.ask_move(aid).await?;
-                self.shell.call(aid, op).await
-            }
-            other => other,
+        let AccessOp::App { messages } = op else {
+            return self.call_shell(aid, op).await;
+        };
+        if !self.gated {
+            return self.call_shell(aid, AccessOp::App { messages }).await;
         }
+        let (messages, refused) = test_renewals(aid.as_str(), messages);
+        let mut reply = if messages.is_empty() {
+            AccessReply::default()
+        } else {
+            self.call_shell(aid, AccessOp::App { messages }).await?
+        };
+        reply.to_app.extend(refused);
+        Ok(reply)
     }
 
     async fn erase(&self, aid: &ArtifactId) -> clax_core::Result<()> {
