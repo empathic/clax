@@ -2814,8 +2814,10 @@ pub const MIGRATIONS: &[&str] = &[
     // was recorded at and each shared with them, and their removal or
     // reinstatement a `maker` notice to each clax they made; a session
     // ended or deleted while live owes a `session` notice to each clax it
-    // was recorded at. A notice owed again replaces the one owed before,
-    // with the newer revision, and is due at once.
+    // was recorded at; so does a local daemon's owner browser session
+    // (`owner-` and its SHA-256's first 20 digits). A notice owed again
+    // replaces the one owed before, with the newer revision, and is due at
+    // once.
     //
     // `access_notices_owed` is the migration's mark (`MARKS_AFTER_APP`).
     "ALTER TABLE viewers ADD COLUMN access_revision INTEGER NOT NULL DEFAULT 0;
@@ -2875,6 +2877,15 @@ pub const MIGRATIONS: &[&str] = &[
         SELECT artifact_id, 'session', 'browser-' || substr(OLD.sha256, 1, 20)
           FROM access_passes_at WHERE sha256 = OLD.sha256;
         DELETE FROM access_passes_at WHERE sha256 = OLD.sha256;
+    END;
+    CREATE TRIGGER access_owner_session_ended
+    AFTER UPDATE OF ended_at ON owner_browser_sessions
+    WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
+    BEGIN
+        INSERT OR REPLACE INTO access_notices_owed (artifact_id, kind, subject)
+        SELECT artifact_id, 'session', 'owner-' || substr(NEW.sha256, 1, 20)
+          FROM access_passes_at WHERE sha256 = NEW.sha256;
+        DELETE FROM access_passes_at WHERE sha256 = NEW.sha256;
     END;",
 ];
 
@@ -6502,6 +6513,7 @@ mod tests {
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
                  DROP TRIGGER access_session_deleted;
+                 DROP TRIGGER access_owner_session_ended;
                  DROP TABLE access_notices_owed;
                  DROP TABLE access_passes_at;
                  ALTER TABLE viewers DROP COLUMN access_revision;
@@ -6588,6 +6600,7 @@ mod tests {
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
                  DROP TRIGGER access_session_deleted;
+                 DROP TRIGGER access_owner_session_ended;
                  DROP TABLE access_notices_owed;
                  DROP TABLE access_passes_at;
                  ALTER TABLE viewers DROP COLUMN access_revision;
@@ -6653,6 +6666,7 @@ mod tests {
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
                  DROP TRIGGER access_session_deleted;
+                 DROP TRIGGER access_owner_session_ended;
                  DROP TABLE access_notices_owed;
                  DROP TABLE access_passes_at;
                  ALTER TABLE viewers DROP COLUMN access_revision;
@@ -6807,6 +6821,7 @@ mod tests {
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
                  DROP TRIGGER access_session_deleted;
+                 DROP TRIGGER access_owner_session_ended;
                  DROP TABLE access_notices_owed;
                  DROP TABLE access_passes_at;
                  ALTER TABLE viewers DROP COLUMN access_revision;

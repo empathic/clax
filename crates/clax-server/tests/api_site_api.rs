@@ -79,10 +79,8 @@ async fn artifact(ts: &TestServer, caps: Value) -> String {
         .to_string()
 }
 
-fn open_to_world(ts: &TestServer, aid: &str) {
-    ts.store
-        .set_site_open_to_world_for_test(&ArtifactId::parse(aid).unwrap(), true)
-        .unwrap();
+async fn open_to_world(ts: &TestServer, aid: &str) {
+    ts.set_world(aid, true).await;
 }
 
 /// A new visitor's cookie on `aid`'s world-open site: what its first
@@ -211,7 +209,7 @@ async fn a_visitor_reads_and_writes_only_what_public_rules_allow() {
         .send(Method::GET, "docs/tasks/t1", None)
         .await;
     assert_eq!((s, code(&v)), (401, "site_session_required"));
-    open_to_world(&ts, &aid);
+    open_to_world(&ts, &aid).await;
     let me = visitor(&ts, &aid).await;
     let api = on(&ts, &aid, Some(&me));
     let (s, v) = api
@@ -263,7 +261,7 @@ async fn a_visitor_has_a_self_subtree() {
         json!({"db": {"rules": [{"path": "data/users/{self}", "read": "public", "write": "public"}]}}),
     )
     .await;
-    open_to_world(&ts, &aid);
+    open_to_world(&ts, &aid).await;
     let (one, two) = (visitor(&ts, &aid).await, visitor(&ts, &aid).await);
     assert_ne!(one, two);
     let id = |c: &str| {
@@ -404,11 +402,11 @@ async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<Stri
     let origin = format!("http://localhost:{}", ts.addr.port());
     let res = ts
         .client
-        .post(format!("{}/api/artifacts/{aid}/site-code", ts.base))
+        .post(format!("{}/api/artifacts/{aid}/pass", ts.base))
         .header(HOST, format!("localhost:{}", ts.addr.port()))
         .header(ORIGIN, origin)
         .header(COOKIE, format!("clax_session={session}"))
-        .json(&json!({"state": clax_testkit::SITE_STATE}))
+        .json(&json!({}))
         .send()
         .await
         .unwrap();
@@ -416,10 +414,8 @@ async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<Stri
         return None;
     }
     let v: Value = res.json().await.unwrap();
-    Some(
-        ts.redeem_site_code(v["src"].as_str().unwrap(), clax_testkit::SITE_STATE)
-            .await,
-    )
+    let src = ts.pass_src(aid, v["pass"].as_str().unwrap(), clax_testkit::SITE_STATE, "/");
+    Some(ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await)
 }
 
 async fn signed_in(ts: &TestServer, path: &str, body: Value, cookie: Option<&str>) -> String {
@@ -533,7 +529,7 @@ async fn whoami_names_the_caller() {
         "{v}"
     );
     // Anyone, once the site is open to the world.
-    open_to_world(&ts, &aid);
+    open_to_world(&ts, &aid).await;
     let (s, v) = on(&ts, &aid, None).send(Method::GET, "whoami", None).await;
     assert_eq!(s, 200);
     assert_eq!(
@@ -557,7 +553,7 @@ async fn visitor_writes_are_rate_limited() {
         json!({"db": {"rules": [{"path": "data/guestbook", "read": "public", "write": "public"}]}}),
     )
     .await;
-    open_to_world(&ts, &aid);
+    open_to_world(&ts, &aid).await;
     let me = visitor(&ts, &aid).await;
     let api = on(&ts, &aid, Some(&me));
     let write = |n: u32| {
@@ -594,7 +590,7 @@ async fn the_room_opens_on_the_site_host_from_its_own_origin() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let ts = TestServer::spawn().await;
     let aid = artifact(&ts, json!({"room": {}})).await;
-    open_to_world(&ts, &aid);
+    open_to_world(&ts, &aid).await;
     let connect = |origin: String| {
         let mut req = format!(
             "{}/_clax/api/room?peer=0123456789abcdef",
@@ -708,21 +704,20 @@ async fn a_link_viewers_writes_are_counted_as_a_visitors() {
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
-    // A link viewer: a site code with no session.
+    // A link viewer: a link pass with no session.
     let res = ts
         .client
-        .post(format!("{}/api/artifacts/{aid}/site-code", ts.base))
+        .post(format!("{}/api/artifacts/{aid}/pass", ts.base))
         .header(HOST, &public)
         .header(ORIGIN, format!("http://{public}"))
-        .json(&json!({"state": clax_testkit::SITE_STATE}))
+        .json(&json!({}))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let cookie = ts
-        .redeem_site_code(v["src"].as_str().unwrap(), clax_testkit::SITE_STATE)
-        .await;
+    let src = ts.pass_src(&aid, v["pass"].as_str().unwrap(), clax_testkit::SITE_STATE, "/");
+    let cookie = ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await;
     let api = on(&ts, &aid, Some(&cookie));
     let (s, v) = api.send(Method::GET, "whoami", None).await;
     assert_eq!((s, v["kind"].as_str()), (200, Some("link")), "{v}");
@@ -941,7 +936,7 @@ async fn only_the_owner_deletes_an_asset_through_the_site() {
         "an editor deleted the owner's asset: {s}"
     );
     // Nor a visitor, once the site is open to the world.
-    open_to_world(&ts, &aid);
+    open_to_world(&ts, &aid).await;
     let anyone = visitor(&ts, &aid).await;
     let (s, _) = on(&ts, &aid, Some(&anyone))
         .send(Method::DELETE, &path, None)
@@ -1007,7 +1002,7 @@ async fn a_docs_read_answers_304_until_its_artifacts_documents_change() {
     assert_ne!(after.as_deref(), Some(before.as_str()));
     // Another caller's validator is never this one's: a visitor reads
     // other documents at the same sequence.
-    open_to_world(&ts, &aid);
+    open_to_world(&ts, &aid).await;
     let me = visitor(&ts, &aid).await;
     let theirs = on(&ts, &aid, Some(&me));
     let (s, tag) = get_tagged(&theirs, list, after.as_deref()).await;
@@ -1307,21 +1302,20 @@ async fn link_viewers_and_guests_read_no_other_apps_documents() {
         assert_eq!(s, 200, "{v}");
     }
     let public = format!("localhost:{}", ts.addr.port());
-    // A link viewer: a site code minted with no session.
+    // A link viewer: a link pass with no session.
     let res = ts
         .client
-        .post(format!("{}/api/artifacts/{a}/site-code", ts.base))
+        .post(format!("{}/api/artifacts/{a}/pass", ts.base))
         .header(HOST, &public)
         .header(ORIGIN, format!("http://{public}"))
-        .json(&json!({"state": clax_testkit::SITE_STATE}))
+        .json(&json!({}))
         .send()
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
-    let link = ts
-        .redeem_site_code(v["src"].as_str().unwrap(), clax_testkit::SITE_STATE)
-        .await;
+    let src = ts.pass_src(&a, v["pass"].as_str().unwrap(), clax_testkit::SITE_STATE, "/");
+    let link = ts.redeem_site_code(&src, clax_testkit::SITE_STATE).await;
     // A guest: a browser that named itself on a page shared by link.
     let res = ts
         .client

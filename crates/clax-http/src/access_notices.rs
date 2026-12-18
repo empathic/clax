@@ -17,7 +17,7 @@
 //!   request to record that a session has a pass at its clax (rule 6),
 //!   as [`WireRecorded`].
 
-use crate::access_host::{AccessHost, AccessOp, AccessReply, key_hex, key_of};
+use crate::access_host::{AccessHost, AccessOp, AccessReply, WireIssue, key_hex, key_of};
 use crate::state::AppState;
 use clax_core::access::{PersonRights, VerifyingKey};
 use clax_core::content::ArtifactLocks;
@@ -268,6 +268,124 @@ pub async fn record_first_pass(s: &AppState, call: FirstPass) -> Result<WireReco
             ))
         })
         .await
+}
+
+/// A ticket for the browser of a request with `headers` and `extensions`
+/// (the access design of 2026-12-17, "Callers and routes outside the
+/// rules"): its hosted session's; on a local daemon its owner browser
+/// session's (`Store::access_owner_ticket`); for the owner asking with the
+/// daemon's token, the daemon's own session's
+/// (`Store::access_daemon_ticket`). `None` for anyone else, or a session
+/// that ended.
+///
+/// # Errors
+/// The store's.
+pub async fn ticket_for(
+    s: &AppState,
+    headers: &axum::http::HeaderMap,
+    extensions: &axum::http::Extensions,
+) -> Result<Option<String>> {
+    enum Of {
+        Hosted(String),
+        Owner(String),
+        Daemon,
+    }
+    let of = if s.hosted.is_some() {
+        let h = extensions.get::<crate::hosted::HostedRequest>();
+        match h.filter(|h| h.session.is_some()).and_then(|h| h.cookie_sha256.clone()) {
+            Some(sha) => Of::Hosted(sha),
+            None if h.is_some_and(|h| h.session.is_none())
+                && crate::auth::has_token(headers, &s.token) =>
+            {
+                Of::Daemon
+            }
+            None => return Ok(None),
+        }
+    } else {
+        let who = crate::identity::Identity::from_parts(headers, extensions, &s.token);
+        if !who.is_owner() {
+            return Ok(None);
+        }
+        let browser = extensions
+            .get::<crate::local_trust::OwnerSession>()
+            .filter(|_| crate::local_trust::session_counts(headers, extensions))
+            .filter(|m| m.owner)
+            .and_then(|m| m.session.clone());
+        match browser {
+            Some(sha) => Of::Owner(sha),
+            None => Of::Daemon,
+        }
+    };
+    let t = s
+        .store
+        .call(move |st| match of {
+            Of::Hosted(sha) => st.access_ticket(&sha),
+            Of::Owner(sha) => st.access_owner_ticket(&sha),
+            Of::Daemon => st.access_daemon_ticket(),
+        })
+        .await?;
+    Ok(t.map(|(t, _)| t.expose().to_string()))
+}
+
+/// Takes the record a pass's reply answered into the instance's rows, and
+/// confirms it, as a notice's is (a ticket can lower its person's rights).
+async fn take_reply(s: &AppState, aid: &ArtifactId, reply: &AccessReply) {
+    let Some(wire) = &reply.replica else { return };
+    let out = async {
+        crate::access_host::take_replica(s, aid, wire).await?;
+        let version = wire.version;
+        s.access.call(aid, AccessOp::Confirmed { version }).await
+    };
+    if let Err(e) = out.await {
+        tracing::warn!(artifact = aid.as_str(), error = %e, "a clax's record answered to a pass was not taken");
+    }
+}
+
+/// A pass at clax `aid` for the session of `ticket` (rules 5 and 6), from
+/// its shell object: a session's first pass there is recorded at the
+/// instance first ([`record_first_pass`]). `None` when it is refused.
+///
+/// # Errors
+/// The host's (`NotFound` for a missing or deleted clax).
+pub async fn pass_for_ticket(s: &AppState, aid: &ArtifactId, ticket: &str) -> Result<Option<String>> {
+    let op = AccessOp::PassForTicket {
+        ticket: ticket.to_string(),
+    };
+    let reply = s.access.call(aid, op).await?;
+    take_reply(s, aid, &reply).await;
+    let (session, person) = match reply.issue {
+        Some(WireIssue::Pass { pass }) => return Ok(Some(pass)),
+        Some(WireIssue::AskInstance { session, person }) => (session, person),
+        _ => return Ok(None),
+    };
+    let call = FirstPass {
+        artifact: aid.as_str().to_string(),
+        session,
+        person,
+    };
+    let answer = record_first_pass(s, call).await?;
+    let op = AccessOp::FirstPassRecorded {
+        ticket: ticket.to_string(),
+        answer,
+    };
+    let reply = s.access.call(aid, op).await?;
+    take_reply(s, aid, &reply).await;
+    Ok(match reply.issue {
+        Some(WireIssue::Pass { pass }) => Some(pass),
+        _ => None,
+    })
+}
+
+/// A link pass at clax `aid`, while it is shared by link; `None` else.
+///
+/// # Errors
+/// The host's.
+pub async fn link_pass(s: &AppState, aid: &ArtifactId) -> Result<Option<String>> {
+    let reply = s.access.call(aid, AccessOp::LinkPass).await?;
+    Ok(match reply.issue {
+        Some(WireIssue::Pass { pass }) => Some(pass),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

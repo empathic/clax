@@ -1470,6 +1470,7 @@ pub async fn delete(
     let working = s.working.clone();
     let live_ids = s.live_ids.clone();
     let drafts = s.drafts.clone();
+    let gone = id.clone();
     s.store_call_async(move |st| async move {
         let st = &*st;
         st.delete_artifact_async(&audit, &id).await?;
@@ -1487,6 +1488,17 @@ pub async fn delete(
         Ok(())
     })
     .await?;
+    // Its shell object and app object are erased now, so its site refuses
+    // the very next request; one that fails is erased by the pass over
+    // every clax (`clax_http::access_host::pass`). On a task of its own:
+    // the hosts' calls are not `Send` on wasm32.
+    let st = s.clone();
+    let _ = clax_rt::spawn(async move {
+        if let Err(e) = st.access.erase(&gone).await {
+            tracing::warn!(artifact = gone.as_str(), error = %e, "a deleted clax's shell was not erased at once");
+        }
+    })
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

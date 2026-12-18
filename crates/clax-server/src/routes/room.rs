@@ -18,8 +18,11 @@
 //! stays open across new versions that keep declaring `room`.
 //!
 //! A socket opened on an artifact's site host (`/_clax/api/room`) keeps its
-//! caller's [`SiteCredentials`] and is checked again by them: a holder's
-//! whenever who may read changes (`Event::Access`, `Event::SiteAccess`),
+//! caller's [`SiteCredentials`] (its pass, or a visitor's ID) on the
+//! socket and is checked again by them, by the artifact's app object
+//! (rule 10 of the access design of 2026-12-17): a holder's whenever its
+//! app object keeps new facts (`Event::SiteAccess`) or who may read
+//! changes (`Event::Access`),
 //! before the next message it sends after such a change, and when a host
 //! reopens it ([`reopen`]); a visitor's when the site is closed to the
 //! world.
@@ -34,7 +37,6 @@
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use chrono::{DateTime, Utc};
 use clax_core::db::{Caller, Level};
 use clax_core::room::{
     MAX_JOINED, Topics, check_json, check_presence, peer_label_ok, room_name_ok, topic_ok,
@@ -48,7 +50,6 @@ use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use clax_realtime::room::{Frame, Membership, Rooms, Sender, Who};
 use clax_rt::time::Instant;
-use clax_store::site_sessions::SITE_SESSION_RENEW_SECS;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -479,7 +480,6 @@ async fn session(
         site,
         session,
     };
-    let mut renewed = s.store.now_utc();
     let mut shutdown = s.shutdown.clone();
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     let hello = [
@@ -544,12 +544,7 @@ async fn session(
                     return;
                 }
                 match msg {
-                    Some(Ok(Message::Text(t))) => {
-                        if check.renewal_due(&mut renewed, s.store.now_utc()) {
-                            check.renew(&s).await;
-                        }
-                        conn.handle(t.as_str(), &mut streams)
-                    }
+                    Some(Ok(Message::Text(t))) => conn.handle(t.as_str(), &mut streams),
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
                     Some(Ok(_)) => continue,
                 }
@@ -625,42 +620,7 @@ impl RoomCheck {
         let Ok(id) = parse_id(&self.aid) else {
             return false;
         };
-        let hosted = s.hosted.is_some();
-        matches!(
-            s.store_call(move |st| site.check(st, hosted, &id)).await,
-            Ok(Some(_))
-        )
-    }
-
-    /// Whether a message at `now` renews the socket's site session (a
-    /// holder's: a visitor's has none): its last renewal, `last` (the
-    /// socket's opening, before any), is [`SITE_SESSION_RENEW_SECS`] old or
-    /// older. When it is, `last` moves to `now`.
-    pub fn renewal_due(&self, last: &mut DateTime<Utc>, now: DateTime<Utc>) -> bool {
-        if !matches!(self.site, Some(SiteCredentials::Session(_))) {
-            return false;
-        }
-        if now - *last < chrono::Duration::seconds(SITE_SESSION_RENEW_SECS) {
-            return false;
-        }
-        *last = now;
-        true
-    }
-
-    /// Renews the socket's site session ([`clax_store::Store::site_session_renew`]):
-    /// a message on a holder's socket is a use of it, as a request on the
-    /// site is, so a socket in use outlives the session's TTL counted from
-    /// its opening. One that has expired is not renewed.
-    pub async fn renew(&self, s: &AppState) {
-        let Some(SiteCredentials::Session(hash)) = self.site.clone() else {
-            return;
-        };
-        let Ok(id) = parse_id(&self.aid) else {
-            return;
-        };
-        let _ = s
-            .store_call(move |st| st.site_session_renew(&hash, &id))
-            .await;
+        matches!(site.check(s, &id).await, Ok(Some(_)))
     }
 
     /// What event `e` asks of the socket: [`Ask::Close`] when the artifact
@@ -680,6 +640,9 @@ impl RoomCheck {
                 match &self.site {
                     Some(c) if c.visitor() && !world => Ask::Close,
                     Some(_) if holder => Ask::Recheck,
+                    // The app object's new facts may be who reads: a
+                    // hosted session's socket asks the instance again.
+                    None if self.session.is_some() => Ask::Recheck,
                     _ => Ask::Nothing,
                 }
             }
@@ -763,8 +726,6 @@ pub struct RoomSocket {
     events: tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
     /// What it is checked again by.
     check: RoomCheck,
-    /// When its site session was last renewed ([`RoomCheck::renewal_due`]).
-    renewed: DateTime<Utc>,
     /// Its place in its client's cap ([`clax_http::socket_caps`]).
     _slot: Option<clax_http::socket_caps::SocketSlot>,
 }
@@ -844,7 +805,6 @@ impl RoomSocket {
                 claim,
                 events: s.events.subscribe(),
                 check,
-                renewed: s.store.now_utc(),
                 _slot: None,
             },
             first,
@@ -872,15 +832,6 @@ impl RoomSocket {
     /// The named rooms the socket is in, for its host to keep.
     pub fn joined(&self) -> Vec<String> {
         self.conn.named.keys().cloned().collect()
-    }
-
-    /// What the socket's message at `now` asks its host to renew, when its
-    /// site session is due ([`RoomCheck::renewal_due`]): the host answers
-    /// it with [`RoomCheck::renew`].
-    pub fn renewal(&mut self, now: DateTime<Utc>) -> Option<RoomCheck> {
-        self.check
-            .renewal_due(&mut self.renewed, now)
-            .then(|| self.check.clone())
     }
 
     /// The socket's text message `t`: the frames that answer it.
@@ -1176,8 +1127,8 @@ pub async fn room_socket(
 /// host that lost its server (a Durable Object woken from hibernation):
 /// admitted again as [`room`] admits it, as whoever the credentials are
 /// now, a hosted session still reading the page. On a site host its caller
-/// is found again from `site` ([`SiteCredentials::check`]: a holder's site
-/// session still live and still reading the artifact, a visitor's site
+/// is found again from `site` by the artifact's app object
+/// ([`SiteCredentials::check`]: a pass it still serves, a visitor's site
 /// still open to the world) and its identity rebuilt as the site API
 /// builds it. `None` when it may no longer open: the host closes it. On a
 /// hosted daemon that is also a socket opened on the public host with
@@ -1216,11 +1167,17 @@ pub async fn readmit(
         site.cloned(),
     );
     let hosted = s.hosted.is_some();
+    // A site socket's caller is its app object's to find again (rule 10).
+    let found = match &site {
+        Some(sc) => {
+            let id = clax_core::ArtifactId::parse(&a).ok()?;
+            Some(sc.check(s, &id).await.ok().flatten()?)
+        }
+        None => None,
+    };
     s.store_call(move |st| {
         let (who, session) = creds.reopen(st, &token)?;
-        if let Some(sc) = site {
-            let id = clax_core::ArtifactId::parse(&a).map_err(|_| CoreError::NotFound)?;
-            let found = sc.check(st, hosted, &id)?.ok_or(CoreError::NotFound)?;
+        if let (Some(sc), Some(found)) = (site, found) {
             let who = super::site_api::site_hosted_request(st, hosted, &found)?.identity(who);
             let caller = who.caller(st, None).ok();
             if caller

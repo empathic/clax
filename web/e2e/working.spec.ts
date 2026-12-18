@@ -17,7 +17,7 @@ test.beforeEach(({ daemon, page }) => {
   page.on("pageerror", e => trail.push(`${at()} pageerror: ${e.message}`));
   page.on("framenavigated", f => trail.push(`${at()} frame ${f === page.mainFrame() ? "main" : "child"}: ${f.url()}`));
   page.on("requestfailed", r => trail.push(`${at()} failed ${r.method()} ${r.url()}: ${r.failure()?.errorText}`));
-  page.on("response", r => { if (r.status() >= 400 || /\/site-code$|\/_clax\/session/.test(new URL(r.url()).pathname)) trail.push(`${at()} ${r.status()} ${r.request().method()} ${r.url()}`); });
+  page.on("response", r => { if (r.status() >= 400 || /\/pass$|\/_clax\/session/.test(new URL(r.url()).pathname)) trail.push(`${at()} ${r.status()} ${r.request().method()} ${r.url()}`); });
 });
 test.afterEach(async ({ page }, info) => {
   if (info.status === info.expectedStatus) return;

@@ -649,8 +649,8 @@ mod l10 {
             "ends the caller's own session's subscription to a queue's wakes; it changes no content",
         ),
         (
-            "site_signin::site_code",
-            "mints a one-use code for the caller's own browser to read a site it may read; changes nothing",
+            "site_signin::pass",
+            "asks a clax's shell object for a pass for the caller's own browser; records the browser's first pass there (rule 6), changes no content",
         ),
         (
             "login::create",

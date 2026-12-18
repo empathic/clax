@@ -242,7 +242,7 @@ pub async fn callback(
     clax_http::access_host::bind_shares(&s, 64).await;
     if !ended.is_empty() {
         // The session it replaced ended, and its site sessions with it.
-        crate::hosted::access_changed_of(&s, ended);
+        crate::hosted::access_changed_of(&s, ended).await;
     }
     if outcome == GitHubOutcome::New {
         crate::routes::grants::announce(

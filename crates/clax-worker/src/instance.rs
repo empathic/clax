@@ -88,13 +88,13 @@
 //! the token when it was presented, a hosted session by its cookie's hash,
 //! never a token or a cookie) and what reopens it (the stream's ID; the
 //! artifact; a room socket's peer label and named rooms, and for one opened
-//! on a site host its `SiteCredentials`: the site session's hash, or the
+//! on a site host its `SiteCredentials`: the pass it lives by, or the
 //! visitor's ID). An object rebuilt
 //! after hibernation or eviction has empty hubs: at its first event it
 //! reopens each socket as the same caller, checked against the store again
 //! (a hosted session must still be live and still read the page; a site
-//! holder's site session too, a site visitor's site still open to the
-//! world): a
+//! holder's pass is decided by the clax's app object, a site visitor's
+//! site still open to the world): a
 //! stream gets a new stream and its `ready`, and the shell subscribes its
 //! topics again; a live or room socket joins again and is sent its welcome
 //! (and its rooms' peers).
@@ -466,8 +466,8 @@ pub(crate) struct Host {
     /// yet (`crate::clax`), read from its storage at its first use.
     pub(crate) outbox: clax_http::clax_link::Outbox,
     /// In the artifact role, its app object (`crate::clax`), woken from its
-    /// storage at its first use.
-    pub(crate) app: RefCell<Option<clax_core::access::app::AppObject>>,
+    /// storage at its first use: the one its server decides its site by.
+    pub(crate) apps: Arc<clax_http::app_access::AppSites>,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -546,9 +546,26 @@ fn rust_err(e: impl std::fmt::Display) -> worker::Error {
     worker::Error::RustError(e.to_string())
 }
 
+/// What reaches an object's SQL storage: its `State`, or the storage.
+pub(crate) trait Stored {
+    fn stored_sql(&self) -> worker::SqlStorage;
+}
+
+impl Stored for State {
+    fn stored_sql(&self) -> worker::SqlStorage {
+        self.storage().sql()
+    }
+}
+
+impl Stored for worker::SqlStorage {
+    fn stored_sql(&self) -> worker::SqlStorage {
+        self.clone()
+    }
+}
+
 /// The object's own key-value rows (`_clax_instance`).
-fn kv_table(state: &State) -> Result<worker::SqlStorage> {
-    let sql = state.storage().sql();
+fn kv_table(state: &impl Stored) -> Result<worker::SqlStorage> {
+    let sql = state.stored_sql();
     run(
         &sql,
         "CREATE TABLE IF NOT EXISTS _clax_instance (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -557,7 +574,7 @@ fn kv_table(state: &State) -> Result<worker::SqlStorage> {
     Ok(sql)
 }
 
-pub(crate) fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
+pub(crate) fn kv_get(state: &impl Stored, key: &str) -> Result<Option<String>> {
     let sql = kv_table(state)?;
     let row = sql
         .exec_raw(
@@ -575,8 +592,8 @@ pub(crate) fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
 
 /// [`kv_get`] that writes nothing: `None` while the table does not exist
 /// (a clax's object that never took a copy holds none).
-pub(crate) fn kv_peek(state: &State, key: &str) -> Result<Option<String>> {
-    let sql = state.storage().sql();
+pub(crate) fn kv_peek(state: &impl Stored, key: &str) -> Result<Option<String>> {
+    let sql = state.stored_sql();
     let held = sql
         .exec_raw(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_clax_instance'",
@@ -592,7 +609,7 @@ pub(crate) fn kv_peek(state: &State, key: &str) -> Result<Option<String>> {
     kv_get(state, key)
 }
 
-pub(crate) fn kv_delete(state: &State, key: &str) -> Result<()> {
+pub(crate) fn kv_delete(state: &impl Stored, key: &str) -> Result<()> {
     let sql = kv_table(state)?;
     run(
         &sql,
@@ -601,7 +618,7 @@ pub(crate) fn kv_delete(state: &State, key: &str) -> Result<()> {
     )
 }
 
-pub(crate) fn kv_put(state: &State, key: &str, value: &str) -> Result<()> {
+pub(crate) fn kv_put(state: &impl Stored, key: &str, value: &str) -> Result<()> {
     let sql = kv_table(state)?;
     run(
         &sql,
@@ -1038,8 +1055,9 @@ impl Instance {
         state: &State,
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
+        apps: &Arc<clax_http::app_access::AppSites>,
     ) -> Result<Rc<Instance>> {
-        Self::build_on(role, state, env, content, false)
+        Self::build_on(role, state, env, content, apps, false)
     }
 
     /// The artifact role's server over an empty database in memory, with a
@@ -1051,8 +1069,9 @@ impl Instance {
         state: &State,
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
+        apps: &Arc<clax_http::app_access::AppSites>,
     ) -> Result<Rc<Instance>> {
-        Self::build_on(Role::Artifact, state, env, content, true)
+        Self::build_on(Role::Artifact, state, env, content, apps, true)
     }
 
     /// [`Instance::build`], over a database in memory when `absent`
@@ -1062,6 +1081,7 @@ impl Instance {
         state: &State,
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
+        apps: &Arc<clax_http::app_access::AppSites>,
         absent: bool,
     ) -> Result<Rc<Instance>> {
         let content = content.clone().map_err(worker::Error::RustError)?;
@@ -1147,14 +1167,22 @@ impl Instance {
         // Each clax's access record is its shell object's (`crate::shell`),
         // moved there from the instance's rows; a clax's own server keeps
         // none.
+        // A clax's own server reaches its shell object directly, and
+        // decides its site by the app object its host keeps.
         app.access = match role {
             Role::Instance => Arc::new(clax_http::access_host::MovingAccess::new(
                 crate::shell::WorkerAccess::new(env.clone()),
                 app.store.clone(),
                 app.hosted.is_some(),
             )),
-            Role::Artifact => Arc::new(clax_http::access_host::NoAccess),
+            Role::Artifact => Arc::new(crate::shell::WorkerAccess::new(env.clone())),
         };
+        if role == Role::Artifact {
+            app.apps = apps.clone();
+            // The server built last is the one told.
+            apps.clear_on_change();
+            app.watch_apps();
+        }
         // A clax's visitors are the instance's: known by its keys, which
         // its copies carry.
         if role == Role::Artifact && !absent {
@@ -1639,7 +1667,7 @@ impl Host {
         if self.role == Role::Artifact && (self.artifact.borrow().is_none() || self.erased.get()) {
             return built;
         }
-        let again = Instance::build(self.role, &self.state, &self.env, &self.content)
+        let again = Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps)
             .map_err(|e| e.to_string());
         if again.is_ok() {
             self.revived.set(false);
@@ -2220,7 +2248,7 @@ impl Host {
         if let Ok(old) = old {
             old.sockets.borrow_mut().clear();
         }
-        let fresh = match Instance::build(self.role, &self.state, &self.env, &self.content) {
+        let fresh = match Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps) {
             Ok(i) => i,
             Err(e) => return Some(Response::error(e.to_string(), 500)),
         };
@@ -2481,10 +2509,11 @@ impl Host {
                 .ok()
                 .flatten()
                 .is_some();
+        let apps = crate::clax::object_apps(&state);
         let inner = if role == Role::Artifact && artifact.is_none() {
             Err(crate::clax::NO_COPY.to_string())
         } else {
-            Instance::build(role, &state, &env, &content).map_err(|e| e.to_string())
+            Instance::build(role, &state, &env, &content, &apps).map_err(|e| e.to_string())
         };
         Host {
             role,
@@ -2509,7 +2538,7 @@ impl Host {
             sync_complete: Cell::new(false),
             absent: RefCell::new(None),
             outbox: clax_http::clax_link::Outbox::default(),
-            app: RefCell::new(None),
+            apps,
         }
     }
 
@@ -2694,10 +2723,8 @@ impl Host {
         // (the input gate opens while a request awaits a fetch) closes the
         // socket, and on_text then drops the message.
         inst.settle().await;
-        if let (Some(t), Some(mut att)) = (text, att)
-            && let Some(check) = self.on_text(&inst, &ws, &mut att, t)
-        {
-            check.renew(&inst.app).await;
+        if let (Some(t), Some(mut att)) = (text, att) {
+            self.on_text(&inst, &ws, &mut att, t);
         }
         inst.settle().await;
         self.flush(&inst).await;
@@ -3007,20 +3034,19 @@ impl Host {
     /// answers it unless it arrives with other text) is answered `pong`;
     /// a live or room socket's goes to what it carries, and a room
     /// socket's named rooms are kept in its attachment. A message on a
-    /// socket the object no longer holds (closed) is dropped. What it
-    /// answers is the site session to renew, when the message is a room
-    /// socket's that is due ([`RoomSocket::renewal`]).
+    /// socket the object no longer holds (closed) is dropped.
     fn on_text(
         &self,
         inst: &Instance,
         ws: &WebSocket,
         att: &mut Attachment,
         t: &str,
-    ) -> Option<RoomCheck> {
+    ) {
         let mut sockets = inst.sockets.borrow_mut();
-        let s = sockets.get_mut(&att.sock)?;
+        let Some(s) = sockets.get_mut(&att.sock) else {
+            return;
+        };
         let mut close: Option<(u16, &'static str)> = None;
-        let mut renew = None;
         match &mut s.carried {
             Carried::Stream(_) => {
                 if t == "ping" {
@@ -3038,7 +3064,6 @@ impl Host {
                 if t.len() > MAX_ROOM_MESSAGE {
                     close = Some((1009, "message too big"));
                 } else {
-                    renew = room.renewal(inst.app.store.now_utc());
                     for f in room.message(t) {
                         let _ = ws.send_with_str(f);
                     }
@@ -3054,7 +3079,6 @@ impl Host {
             let _ = ws.close(Some(c), Some(r));
             sockets.remove(&att.sock);
         }
-        renew
     }
 
     /// Drops what a closed socket carried: a stream detaches and is dropped
@@ -3385,7 +3409,7 @@ mod tests {
             },
         };
         for site in [
-            SiteCredentials::Session("e".repeat(64)),
+            SiteCredentials::Pass("e".repeat(64)),
             SiteCredentials::Visitor(format!("v_{}", "0".repeat(22))),
         ] {
             let att = Attachment {

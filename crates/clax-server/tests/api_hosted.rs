@@ -5387,17 +5387,12 @@ async fn a_site_domain_names_the_sites_and_the_retired_content_origin_only_redir
         .build()
         .unwrap();
     let (s, v) = site
-        .post(
-            &owner,
-            &format!("/api/artifacts/{aid}/site-code"),
-            json!({"partitioned": true, "state": "st"}),
-        )
+        .post(&owner, &format!("/api/artifacts/{aid}/pass"), json!({}))
         .await;
     assert_eq!(s, 200, "{v}");
-    let src = v["src"].as_str().unwrap();
-    assert!(
-        src.starts_with(&format!("http://{host}/_clax/session?code=")),
-        "{src}"
+    let src = format!(
+        "http://{host}/_clax/session?pass={}&state=st&next=%2F",
+        v["pass"].as_str().unwrap()
     );
     let r = raw
         .get(site.url(&src[src.find("/_clax/").unwrap()..]))

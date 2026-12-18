@@ -727,15 +727,18 @@ async fn a_site_host_answers_its_own_404_not_the_instances_hint() {
     let raw = unfollowed();
     let r = ts
         .client
-        .post(format!("{}/api/artifacts/{aid}/site-code", ts.base))
+        .post(format!("{}/api/artifacts/{aid}/pass", ts.base))
         .header(ORIGIN, &origin)
         .header(COOKIE, &owner)
-        .json(&json!({"partitioned": true, "state": "st"}))
+        .json(&json!({}))
         .send()
         .await
         .unwrap();
     let v: serde_json::Value = r.json().await.unwrap();
-    let src = v["src"].as_str().unwrap();
+    let src = format!(
+        "http://{host}/_clax/session?pass={}&state=st&next=%2F",
+        v["pass"].as_str().unwrap()
+    );
     let r = raw
         .get(format!(
             "{}{}",

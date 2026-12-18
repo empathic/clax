@@ -48,9 +48,7 @@ async fn artifact(ts: &TestServer, private: bool) -> String {
         .unwrap()
         .to_string();
     if !private {
-        ts.store
-            .set_site_open_to_world_for_test(&ArtifactId::parse(&aid).unwrap(), true)
-            .unwrap();
+        ts.set_world(&aid, true).await;
     }
     aid
 }
@@ -303,9 +301,7 @@ async fn what_is_not_counted_is_answered_204_all_the_same() {
         .id
         .to_string();
     let draft_id = ArtifactId::parse(&draft).unwrap();
-    ts.store
-        .set_site_open_to_world_for_test(&draft_id, true)
-        .unwrap();
+    ts.set_world(draft_id.as_str(), true).await;
     assert_eq!(
         status(view(&ts, &draft).json(&report("index.html", 1))).await,
         204

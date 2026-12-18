@@ -56,9 +56,9 @@ test("no other origin can frame a site page", async ({ page }) => {
   } finally { other.close(); }
 });
 
-test("a frame whose code is refused offers the page in a tab", async ({ page }) => {
+test("a frame whose pass is refused offers the page in a tab", async ({ page }) => {
   const { artifact } = await publish(d.base, d.token, "Refused", { "index.html": `<p id="hi">hi</p>` });
-  await page.route(`**/api/artifacts/${artifact.id}/site-code`, r => r.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: { code: "not_found", message: "not found" } }) }));
+  await page.route(`**/api/artifacts/${artifact.id}/pass`, r => r.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: { code: "not_found", message: "not found" } }) }));
   await page.goto(`${d.base}/a/${artifact.id}`);
   const link = page.getByRole("link", { name: "Open in a tab" });
   await expect(link).toHaveAttribute("href", `http://${artifact.id}.localhost:${new URL(d.base).port}/_clax/v/1/`);

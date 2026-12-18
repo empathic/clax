@@ -5,18 +5,18 @@
 //! intercepted Android request's alike), so the core keeps each site's
 //! cookies in the browser's place: what a site's answer sets, per site,
 //! sent with every later request of a content frame of that site. The
-//! handshake then runs as the web shell's does: the shell asks the core
-//! for a code (`POST /api/artifacts/<id>/site-code`, as the owner), the
-//! frame loads `/_clax/session/start` (which sets the state cookie here)
-//! and `/_clax/session?code=…` (which redeems it beside that state and
-//! sets the site cookie here).
+//! handshake then runs as the web shell's does: the frame loads
+//! `/_clax/session/start` (which sets the state cookie here), the shell
+//! asks the core for a pass (`POST /api/artifacts/<id>/pass`, as the
+//! owner) and hands it to the frame, which posts it to `/_clax/session`
+//! (which sets the site cookie here, beside that state).
 //!
 //! Only the site cookies' names and values are kept; their attributes
 //! (`HttpOnly`, `Path=/`, `SameSite`, `Partitioned`) hold by construction:
 //! no page script reads the jar, every one is the site's root path, and
 //! only the frames of the site the cookie came from send it. A cookie set
 //! with `Max-Age=0` (or no value) is removed. The jar lives as long as the
-//! core: closing it ends every site session's cookie, as quitting a browser
+//! core: closing it ends every site pass's cookie, as quitting a browser
 //! ends a session cookie.
 
 use axum::http::{HeaderMap, header};

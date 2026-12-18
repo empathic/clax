@@ -1362,30 +1362,33 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
   });
 
   describe("the frame's handshake with its site", () => {
-    const CODE = `${SITE}/_clax/session?code=c1&next=%2F_clax%2Fv%2F2%2F`;
+    /** What the frame is handed: the pass, as `goes` records it. */
+    const CODE = "pass:p1";
     const STATE = { type: "clax:site-state", state: "s1", next: "/_clax/v/2/" };
-    /** Answers `POST /api/artifacts/<id>/site-code` with `answer`, keeping each call. */
+    /** Answers `POST /api/artifacts/<id>/pass` with `answer`, keeping each call. */
     function codes(answer: () => Response) {
       const base = fetch;
       const calls: [string, RequestInit | undefined][] = [];
       vi.stubGlobal("fetch", vi.fn(async (u: string, i?: RequestInit) => {
-        if (String(u).endsWith("/site-code")) { calls.push([String(u), i]); return answer(); }
+        if (String(u).endsWith("/pass")) { calls.push([String(u), i]); return answer(); }
         return base(u, i);
       }));
       return calls;
     }
-    const sent = () => new Response(JSON.stringify({ src: CODE }));
+    const sent = () => new Response(JSON.stringify({ pass: "p1" }));
     /** Where the frame was sent (`FrameHost.go`, which navigates it in
-     * place: jsdom does not follow that navigation). */
+     * place: jsdom does not follow that navigation), and the passes it was
+     * handed (`FrameHost.pass`, as `pass:<pass>`, for its site's origin). */
     async function goes() {
       const { FrameHost } = await import("./frame-host");
       const went: string[] = [];
       const go = FrameHost.prototype.go;
       vi.spyOn(FrameHost.prototype, "go").mockImplementation(function (this: InstanceType<typeof FrameHost>, url: string) { went.push(url); go.call(this, url); });
+      vi.spyOn(FrameHost.prototype, "pass").mockImplementation((pass: string, origin: string) => { went.push(origin === SITE ? `pass:${pass}` : `pass for ${origin}`); });
       return went;
     }
 
-    it("asks a code for the state the frame's site posts, with the token, and sends the frame to it", async () => {
+    it("asks a pass when the frame's site posts its state, with the token, and hands it to the frame", async () => {
       const { ctl, frame } = await started();
       const calls = codes(sent);
       const went = await goes();
@@ -1400,10 +1403,10 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       fromFrame(win, STATE);
       await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
       expect(calls).toHaveLength(1);
-      expect(calls[0][0]).toBe(`/api/artifacts/${ID}/site-code`);
+      expect(calls[0][0]).toBe(`/api/artifacts/${ID}/pass`);
       expect(calls[0][1]?.method).toBe("POST");
       expect((calls[0][1]!.headers as Record<string, string>).authorization).toBe("Bearer tk");
-      expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ next: "/_clax/v/2/", partitioned: true, state: "s1" });
+      expect(JSON.parse(String(calls[0][1]?.body))).toEqual({});
       // Past its start, the frame's states ask nothing more. A request would
       // follow the token's answer, which has resolved: awaiting it here
       // resumes after any such request is made.
@@ -1425,8 +1428,8 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     });
 
     for (const [what, answer] of [
-      ["a code off the site's origin", () => new Response(JSON.stringify({ src: "http://evil.example/_clax/session?code=c1" }))],
-      ["a refused code", () => new Response(JSON.stringify({ error: { code: "not_found", message: "no" } }), { status: 404 })],
+      ["an answer without a pass", () => new Response(JSON.stringify({}))],
+      ["a refused pass", () => new Response(JSON.stringify({ error: { code: "not_found", message: "no" } }), { status: 404 })],
     ] as const) {
       it(`offers the page in a tab, and removes the frame, for ${what}`, async () => {
         const { ctl, frame } = await started();
@@ -1457,7 +1460,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       });
     }
 
-    it("starts the handshake again at Clax's next answer after a code request that found no Clax", async () => {
+    it("starts the handshake again at Clax's next answer after a pass request that found no Clax", async () => {
       const { ctl, frame } = await started();
       let down = true;
       const calls = codes(() => (down ? new Response("error code: 1016", { status: 530, headers: { "content-type": "text/plain" } }) : sent()));
@@ -1470,7 +1473,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       // Any answer of Clax's (here the probe's, as reach.ts hears it) starts the frame's site over.
       (await import("../reach")).heard(null);
       await vi.waitFor(() => expect(went.at(-1)).toBe(START));
-      // The site posts its state again, and this time the code comes.
+      // The site posts its state again, and this time the pass comes.
       fromFrame(frame.contentWindow!, STATE);
       await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
       expect(ctl.state.get().openInTab).toBeNull();

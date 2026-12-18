@@ -26,15 +26,10 @@
 //!   one: its copy is sent as [`SiteSync`] sends any, and the answer
 //!   ([`Pulled`]) says whether the instance holds the artifact and whether
 //!   a pass has sent every artifact its copy.
-//! - [`hand_off`], at each site code minted
-//!   (`clax_server::routes::site_signin`): the artifact's app data is
-//!   moved to its own store first (`AppDataHost`), the admission is
-//!   recorded ([`clax_store::Store::clax_admit`]), and one call hands the
-//!   artifact's rows, the holder's rows and the code's row to its server:
-//!   the code redeems there, and the instance keeps no copy of it.
 //! - [`admit_room`], as the instance decides an app host room socket of a
 //!   hosted browser session that an artifact's own server holds: the
-//!   session's holder is admitted, as for a code, and its rows sent.
+//!   session's holder is admitted and its rows sent. That socket stays the
+//!   instance's; a socket on the clax's own site lives by its pass.
 //!
 //! Copies of one artifact are read and sent one at a time ([`Sends`]), so
 //! a copy read later never arrives before one read earlier.
@@ -208,39 +203,13 @@ impl SiteHost for LocalSites {
     }
 }
 
-/// Hands site code `code`, minted for `holder` bound to browser session
-/// `browser` (its cookie's SHA-256), to artifact `aid`'s own server (see
-/// the module docs): its app data moved first, the admission recorded,
-/// then one [`SiteCopy`] of its rows, the holder's and the code's.
-///
-/// It runs on a task of its own: the hosts' calls are not `Send` on
-/// wasm32, and once started it is seen through though its request gives
-/// up.
-///
-/// # Errors
-/// `NotFound` for a missing or deleted artifact; the stores', the app
-/// data host's and the site host's. The code redeems nowhere then.
-pub async fn hand_off(
-    s: &crate::state::AppState,
-    aid: &ArtifactId,
-    holder: Holder,
-    browser: Option<String>,
-    code: SiteCode,
-) -> Result<()> {
-    let (s, aid) = (s.clone(), aid.clone());
-    clax_rt::spawn(async move { send_code(&s, &aid, holder, browser, code).await })
-        .await
-        .map_err(|_| CoreError::TaskFailed)?
-}
-
 /// Admits the holder of the hosted browser session whose cookie's SHA-256
 /// is `session` to artifact `aid`'s own site
 /// ([`clax_store::Store::clax_admit`]) as the instance decides an app host
 /// room socket of `aid` for that session, which `aid`'s own server holds,
 /// and sends that server the holder's rows, one at a time with the
 /// artifact's other copies ([`Sends`]): a later sign-out, change of the
-/// person's rights or revocation then reaches that server as for a code
-/// handed off ([`SiteSync`]), and its room recheck closes the socket. The
+/// person's rights or revocation then reaches that server ([`SiteSync`]), and its room recheck closes the socket. The
 /// session is read again with the admission, so one that stopped reading
 /// `aid` before it is refused rather than missed. Nothing is done where
 /// this server's own store serves every site.
@@ -295,71 +264,6 @@ pub async fn admit_room(s: &crate::state::AppState, aid: &ArtifactId, session: &
         s.site_sends.again(aid.as_str());
     }
     sent
-}
-
-/// [`hand_off`]'s work, on its task.
-async fn send_code(
-    s: &crate::state::AppState,
-    aid: &ArtifactId,
-    holder: Holder,
-    browser: Option<String>,
-    code: SiteCode,
-) -> Result<()> {
-    let id = aid.clone();
-    let moved = s.store.call(move |st| st.app_data_state(&id)).await?.moved;
-    if !moved {
-        // The move runs here, at the instance, which holds the rows: the
-        // clax's own server never runs one (its app data host refuses an
-        // import, `app_data_host::NoImport`).
-        s.site_sends
-            .bounded(
-                s.app_data
-                    .call(aid, clax_store::app_data::AppDataOp::FoldMark),
-            )
-            .await?;
-    }
-    let _one = s.site_sends.hold(aid.as_str()).await?;
-    let id = aid.clone();
-    let sends = s.site_sends.clone();
-    let (rows, sessions, seq) = s
-        .store
-        .call(move |st| {
-            if st.clax_deleted(&id)? {
-                return Err(CoreError::NotFound);
-            }
-            st.clax_admit(&id, &holder, browser.as_deref())?;
-            let mut rows = vec![
-                st.export_clax(&id)?,
-                st.export_holder(&holder, browser.as_deref())?,
-            ];
-            let sessions = match first_sessions(st, &id)? {
-                Some((sessions, holders)) => {
-                    for a in holders {
-                        rows.push(st.export_holder(&a.holder, a.browser_session.as_deref())?);
-                    }
-                    Some(sessions)
-                }
-                None => None,
-            };
-            Ok((rows, sessions, sends.mint(st)?))
-        })
-        .await?;
-    let handed = sessions.is_some();
-    let copy = SiteCopy {
-        artifact: aid.as_str().to_string(),
-        keys: s.visitor_keys(),
-        rows,
-        code: Some(code),
-        sessions,
-        seq,
-    };
-    if let Err(e) = send_copy(s, aid, copy).await {
-        // A copy that may yet arrive late is overtaken by a whole one (its
-        // code then older than it, and never taken in).
-        s.site_sends.again(aid.as_str());
-        return Err(e);
-    }
-    sessions_handed(s, aid, handed).await
 }
 
 /// Sends `copy` to artifact `aid`'s own server, bounded ([`SEND_TIMEOUT`]).

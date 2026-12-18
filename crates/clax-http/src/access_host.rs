@@ -258,6 +258,46 @@ pub enum AccessOp {
     /// What the clax's app object says to its shell object: answered in
     /// [`AccessReply::to_app`], never by a call back.
     App { messages: Vec<ToShell> },
+    /// Rules 5 and 6: a pass for the session of `ticket`, answered in
+    /// [`AccessReply::issue`].
+    PassForTicket { ticket: String },
+    /// Rule 6's second half: the instance's answer to the record a
+    /// [`WireIssue::AskInstance`] asked for, and the ticket it was for.
+    FirstPassRecorded {
+        ticket: String,
+        answer: crate::access_notices::WireRecorded,
+    },
+    /// A link pass, while the clax is shared by link.
+    LinkPass,
+}
+
+/// What a request for a pass gets ([`clax_store::shell_access::Issue`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "issue", rename_all = "snake_case")]
+pub enum WireIssue {
+    Pass { pass: String },
+    /// Rule 6: the instance records a first pass of `session` first.
+    AskInstance { session: String, person: String },
+    /// No pass, and why (`NoPass` as `Debug` writes it).
+    Refused { why: String },
+}
+
+impl From<&clax_store::shell_access::Issue> for WireIssue {
+    fn from(i: &clax_store::shell_access::Issue) -> WireIssue {
+        use clax_store::shell_access::Issue;
+        match i {
+            Issue::Pass(p) => WireIssue::Pass {
+                pass: p.expose().to_string(),
+            },
+            Issue::AskInstance { session, person } => WireIssue::AskInstance {
+                session: session.clone(),
+                person: person.clone(),
+            },
+            Issue::Refused(why) => WireIssue::Refused {
+                why: format!("{why:?}"),
+            },
+        }
+    }
 }
 
 /// What an operation answers.
@@ -278,6 +318,9 @@ pub struct AccessReply {
     /// The shell object's answers to [`AccessOp::App`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to_app: Vec<ToApp>,
+    /// The answer to a request for a pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<WireIssue>,
 }
 
 /// An operation run on a store, before what it owes its app object is
@@ -381,6 +424,12 @@ pub fn apply(
             at,
             instance_key,
         } => shell.session_ended(&session, at, &key_of(&instance_key)?)?,
+        AccessOp::PassForTicket { ticket } => return issued(shell, shell.pass_for_ticket(&ticket, now)?),
+        AccessOp::FirstPassRecorded { ticket, answer } => {
+            let (recorded, key) = answer.parse()?;
+            return issued(shell, shell.first_pass_recorded(&ticket, &recorded, &key, now)?);
+        }
+        AccessOp::LinkPass => return issued(shell, shell.link_pass(now)?),
     };
     // Every operation sends again what an earlier one left owed.
     let owed = match (&sends.instance, sends.to_app().is_empty()) {
@@ -409,6 +458,32 @@ pub fn apply(
         clax,
         app,
         confirm: sends.confirm,
+    })
+}
+
+/// A request for a pass's answer: the issue, with what it owes the
+/// instance and the app object (a ticket that lowered its person's rights
+/// raised the generation).
+fn issued(shell: &ShellAccess, i: clax_store::shell_access::Issued) -> Result<Applied> {
+    let app = i.sends.to_app();
+    let replica = match i.sends.instance {
+        Some(r) => Some(r),
+        None => shell.owed()?.instance,
+    };
+    let clax = match &replica {
+        Some(r) => r.clax.clone(),
+        None if app.is_empty() => String::new(),
+        None => shell.replica()?.clax,
+    };
+    Ok(Applied {
+        reply: AccessReply {
+            replica: replica.as_ref().map(WireReplica::from),
+            issue: Some(WireIssue::from(&i.answer)),
+            ..AccessReply::default()
+        },
+        clax,
+        app,
+        confirm: None,
     })
 }
 
@@ -471,7 +546,7 @@ pub trait AccessHost: Send + Sync {
 
 /// Each clax's store as a SQLite file in the home
 /// ([`clax_core::Home::access_path`]), opened for each call on a blocking
-/// thread, and its app object in process ([`crate::app_access::LocalApps`]).
+/// thread, and its app object in process ([`crate::app_access::AppSites`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub struct LocalAccess {
     home: clax_core::Home,
@@ -490,9 +565,7 @@ impl LocalAccess {
     /// The stores in `store`'s home, with app objects of their own, on
     /// `store`'s clock.
     pub fn of(store: &Arc<Store>) -> LocalAccess {
-        let now = now_of(store);
-        let apps = crate::app_access::LocalApps::new(store.home().clone(), now.clone());
-        LocalAccess::new(store.home().clone(), Arc::new(Arc::new(apps)), now)
+        LocalAccess::new(store.home().clone(), local_apps(store), now_of(store))
     }
 
     /// Runs `f` on `path`'s store on a blocking thread.
@@ -504,6 +577,19 @@ impl LocalAccess {
             .await
             .map_err(|_| CoreError::TaskFailed)?
     }
+}
+
+/// The app objects of a local daemon over `store`: their facts in files in
+/// its home, on its clock.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local_apps(store: &Arc<Store>) -> Arc<crate::app_access::AppSites> {
+    let facts = crate::app_access::FileFacts {
+        home: store.home().clone(),
+    };
+    Arc::new(crate::app_access::AppSites::new(
+        Arc::new(facts),
+        now_of(store),
+    ))
 }
 
 /// The time on `store`'s clock, Unix seconds.
@@ -658,20 +744,19 @@ pub fn default_host(
     store: &Arc<Store>,
     home: &clax_core::Home,
     hosted: bool,
+    apps: &Arc<crate::app_access::AppSites>,
 ) -> Arc<dyn AccessHost> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let now = now_of(store);
-        let apps = Arc::new(crate::app_access::LocalApps::new(home.clone(), now.clone()));
         Arc::new(MovingAccess::new(
-            LocalAccess::new(home.clone(), Arc::new(apps), now),
+            LocalAccess::new(home.clone(), apps.clone(), now_of(store)),
             store.clone(),
             hosted,
         ))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = home;
+        let _ = (home, apps);
         Arc::new(MovingAccess::new(NoAccess, store.clone(), hosted))
     }
 }
@@ -1531,10 +1616,10 @@ mod tests {
         assert_eq!(due(&st), (0, 0));
     }
 
-    /// [`crate::app_access::LocalApps`], whose deliveries fail while
+    /// [`crate::app_access::AppSites`], whose deliveries fail while
     /// `down` is set (a lost message), and which counts them.
     struct Flaky {
-        apps: Arc<crate::app_access::LocalApps>,
+        apps: Arc<crate::app_access::AppSites>,
         down: std::sync::atomic::AtomicBool,
         delivered: std::sync::atomic::AtomicUsize,
     }
@@ -1551,16 +1636,13 @@ mod tests {
         }
 
         async fn erase(&self, aid: &ArtifactId) -> Result<()> {
-            self.apps.erase(aid).await
+            self.apps.erase(aid)
         }
     }
 
     fn flaky(st: &Arc<Store>) -> (Arc<Flaky>, MovingAccess<LocalAccess>) {
         let now = now_of(st);
-        let apps = Arc::new(crate::app_access::LocalApps::new(
-            st.home().clone(),
-            now.clone(),
-        ));
+        let apps = local_apps(st);
         let link = Arc::new(Flaky {
             apps,
             down: false.into(),
@@ -1641,7 +1723,7 @@ mod tests {
             instance_key: key,
         };
         host.call(&aid, ended).await.unwrap();
-        let path = link.apps.facts_path(&aid);
+        let path = st.home().artifact_dir(&aid).join("app-access.json");
         let kept = std::fs::read(&path).unwrap();
         // Erased: its file and its memory.
         std::fs::remove_file(&path).unwrap();

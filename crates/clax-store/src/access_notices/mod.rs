@@ -210,12 +210,41 @@ fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
 
 const SESSION_COLUMNS: &str = "sha256, viewer_id, ended_at IS NOT NULL, expires_at";
 
+/// [`SESSION_COLUMNS`] of a local daemon's owner browser session
+/// (`owner_browser_sessions`), its viewer the owner's.
+const OWNER_SESSION_COLUMNS: &str = "sha256, COALESCE((SELECT id FROM viewers WHERE owner = 1 LIMIT 1), ''),
+     ended_at IS NOT NULL, expires_at";
+
+/// The audit ID of the daemon's own session: the owner, asking with the
+/// daemon's token rather than a browser session of theirs (the access
+/// design of 2026-12-17, "Callers and routes outside the rules"). It never
+/// ends; its passes' re-proof keeps them fresh.
+pub const DAEMON_SESSION: &str = "daemon";
+
+/// The daemon's own session's row ([`DAEMON_SESSION`]): the owner's.
+const DAEMON_SESSION_COLUMNS: &str = "'daemon', COALESCE((SELECT id FROM viewers WHERE owner = 1 LIMIT 1), ''),
+     0, '9999-12-31T00:00:00Z'";
+
+/// The audit ID of a local daemon's owner browser session whose cookie's
+/// SHA-256 is `sha256`: `owner-` and its first 20 hex digits.
+pub fn owner_session_id(sha256: &str) -> String {
+    format!("owner-{}", &sha256[..sha256.len().min(20)])
+}
+
 /// The session whose audit ID is `session` (`browser-` and the first 20
 /// hex digits of its cookie's SHA-256); `None` for no such session, or
 /// for two (the ID names neither).
 fn session_by_id(c: &Connection, session: &str) -> Result<Option<SessionRow>> {
-    let Some(prefix) = session.strip_prefix("browser-") else {
-        return Ok(None);
+    if session == DAEMON_SESSION {
+        return Ok(c
+            .query_row(&format!("SELECT {DAEMON_SESSION_COLUMNS}"), [], session_row)
+            .optional()?
+            .filter(|r| !r.viewer_id.is_empty()));
+    }
+    let (prefix, table, columns) = match session.split_once('-') {
+        Some(("browser", p)) => (p, "browser_sessions", SESSION_COLUMNS),
+        Some(("owner", p)) => (p, "owner_browser_sessions", OWNER_SESSION_COLUMNS),
+        _ => return Ok(None),
     };
     if prefix.len() != 20
         || !prefix
@@ -226,7 +255,7 @@ fn session_by_id(c: &Connection, session: &str) -> Result<Option<SessionRow>> {
     }
     // Every digit is below 'g': the range is the prefix's.
     let mut q = c.prepare_cached(&format!(
-        "SELECT {SESSION_COLUMNS} FROM browser_sessions
+        "SELECT {columns} FROM {table}
           WHERE sha256 >= ?1 AND sha256 < ?1 || 'g' LIMIT 2"
     ))?;
     let mut rows: Vec<SessionRow> = q
@@ -309,15 +338,53 @@ impl Store {
     /// # Errors
     /// The database's; `invalid_claims` for a viewer a ticket cannot carry.
     pub fn access_ticket(&self, sha256: &str) -> Result<Option<(SignedTicket, TicketClaims)>> {
+        self.ticket_of(sha256, Some(false))
+    }
+
+    /// [`Store::access_ticket`] for a local daemon's owner browser session
+    /// (`owner_browser_sessions`), whose cookie's SHA-256 is `sha256`: the
+    /// session is named [`owner_session_id`], its person the owner.
+    ///
+    /// # Errors
+    /// As [`Store::access_ticket`]'s.
+    pub fn access_owner_ticket(&self, sha256: &str) -> Result<Option<(SignedTicket, TicketClaims)>> {
+        self.owner_viewer(false)?;
+        self.ticket_of(sha256, Some(true))
+    }
+
+    /// [`Store::access_ticket`] for the daemon's own session
+    /// ([`DAEMON_SESSION`]): the owner asking with the daemon's token. Its
+    /// session expires with the ticket's re-proof, a day on.
+    ///
+    /// # Errors
+    /// As [`Store::access_ticket`]'s.
+    pub fn access_daemon_ticket(&self) -> Result<Option<(SignedTicket, TicketClaims)>> {
+        self.owner_viewer(false)?;
+        self.ticket_of(DAEMON_SESSION, None)
+    }
+
+    /// The ticket of a browser session (`Some(false)`), a local daemon's
+    /// owner browser session (`Some(true)`) or the daemon's own (`None`).
+    fn ticket_of(
+        &self,
+        sha256: &str,
+        owner: Option<bool>,
+    ) -> Result<Option<(SignedTicket, TicketClaims)>> {
         let key = self.access_ticket_key()?;
         let now = self.now_utc().timestamp();
+        let (table, columns) = match owner {
+            Some(true) => ("owner_browser_sessions", OWNER_SESSION_COLUMNS),
+            Some(false) => ("browser_sessions", SESSION_COLUMNS),
+            None => ("", DAEMON_SESSION_COLUMNS),
+        };
         let claims = self.with_read(|c| {
-            let row = c
-                .prepare_cached(&format!(
-                    "SELECT {SESSION_COLUMNS} FROM browser_sessions WHERE sha256 = ?1"
-                ))?
-                .query_row(params![sha256], session_row)
-                .optional()?;
+            let row = match owner {
+                None => session_by_id(c, DAEMON_SESSION)?,
+                Some(_) => c
+                    .prepare_cached(&format!("SELECT {columns} FROM {table} WHERE sha256 = ?1"))?
+                    .query_row(params![sha256], session_row)
+                    .optional()?,
+            };
             let Some(row) = row else { return Ok(None) };
             let Some(who) = facts(c, "id", &row.viewer_id)? else {
                 return Ok(None);
@@ -326,11 +393,18 @@ impl Store {
                 return Ok(None);
             }
             Ok(Some(TicketClaims {
-                session: browser_session_id(&row.sha256),
+                session: match owner {
+                    Some(true) => owner_session_id(&row.sha256),
+                    Some(false) => browser_session_id(&row.sha256),
+                    None => DAEMON_SESSION.to_string(),
+                },
                 person: who.public_id,
                 person_rights: who.rights,
                 issued: now,
-                session_expires: unix(&row.expires_at).unwrap_or(now),
+                session_expires: match owner {
+                    None => now + 24 * 3600,
+                    Some(_) => unix(&row.expires_at).unwrap_or(now),
+                },
             }))
         })?;
         let Some(claims) = claims else {

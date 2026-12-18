@@ -836,23 +836,25 @@ export class ArtifactController {
   }
 
   /** The frame's site handed over its state: the shell asks its own API
-   * for a code bound to it (`POST /api/artifacts/<id>/site-code`) and sends
-   * the frame to it; a code Clax refused offers the page in a tab. When
-   * Clax was not reached (no answer, an answer that is not Clax's), the
-   * frame stays as it is and the connection notice says why, and the
-   * handshake starts again at Clax's next answer (`reach.ts` `onBack`). */
-  private async redeem(hs: NonNullable<ArtifactController["hs"]>, st: { state: string; next: string }): Promise<void> {
+   * for a pass for this browser (`POST /api/artifacts/<id>/pass`, a ticket
+   * and the clax's shell object behind it) and hands it to the frame
+   * (`clax:site-pass`), whose page sets it beside its state and goes on to
+   * its page; a pass Clax refused offers the page in a tab. When Clax was
+   * not reached (no answer, an answer that is not Clax's), the frame stays
+   * as it is and the connection notice says why, and the handshake starts
+   * again at Clax's next answer (`reach.ts` `onBack`). */
+  private async redeem(hs: NonNullable<ArtifactController["hs"]>, _st: { state: string; next: string }): Promise<void> {
     hs.phase = "asking";
-    let src: unknown = null;
+    let pass: unknown = null;
     let away = false;
     try {
       const token = await getToken();
-      const r = await fetch(`/api/artifacts/${encodeURIComponent(this.id)}/site-code`, {
+      const r = await fetch(`/api/artifacts/${encodeURIComponent(this.id)}/pass`, {
         method: "POST",
         headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ next: st.next, partitioned: true, state: st.state }),
+        body: "{}",
       });
-      src = (await readJson<{ src?: unknown }>(r)).src;
+      pass = (await readJson<{ pass?: unknown }>(r)).pass;
     } catch (e) { away = unreached(e); }
     if (this.disposed || this.hs !== hs || this.frame?.el !== hs.el) return;
     if (away) {
@@ -867,9 +869,9 @@ export class ArtifactController {
       this.life.defer(off);
       return;
     }
-    if (typeof src !== "string" || !src.startsWith(`${this.s.origin}/`)) { this.offerInTab(); return; }
+    if (typeof pass !== "string" || !pass || !this.s.origin) { this.offerInTab(); return; }
     hs.phase = "code";
-    this.frame.go(src);
+    this.frame.pass(pass, this.s.origin);
   }
 
   /** The frame's document reported `clax:no-cookie` (the site has no

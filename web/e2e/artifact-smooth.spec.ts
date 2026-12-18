@@ -80,7 +80,7 @@ const ORDER: StageRule[] = [
   { name: "threads", match: u => /^\/api\/artifacts\/[^/]+\/threads$/.test(u.pathname) },
   { name: "viewer", match: u => u.pathname === "/api/viewers/me" },
   { name: "frame", match: (u, r) => r.isNavigationRequest() },
-  { name: "site-code", match: u => u.pathname.endsWith("/site-code") },
+  { name: "pass", match: u => /^\/api\/artifacts\/[^/]+\/pass$/.test(u.pathname) },
   // What decides the optional controls (Clone's options, Share's sharing,
   // the feedback config, Inbox and the questions): slower than the frame.
   { name: "controls", match: u => /^\/api\/(artifacts\/[^/]+\/(git-token|remotes)|hosted\/artifacts\/[^/]+\/sharing|inbox(\/summary)?|questions|bot\/runs)$/.test(u.pathname) || u.pathname.startsWith("/_app/feedback/") },

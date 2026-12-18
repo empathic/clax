@@ -142,7 +142,7 @@ pub async fn sweep(s: &AppState) -> Result<usize, ApiError> {
             .into_iter()
             .map(clax_core::events::AccessOf::Person)
             .collect();
-        crate::hosted::access_changed_of(s, of);
+        crate::hosted::access_changed_of(s, of).await;
     }
     Ok(ended)
 }
@@ -324,7 +324,8 @@ pub async fn create_invite(
     crate::hosted::access_changed_of(
         &s,
         vec![clax_core::events::AccessOf::Person(invite.person.clone())],
-    );
+    )
+    .await;
     let mut view = json!({
         "id": invite.id,
         "expires_at": invite.expires_at,
@@ -389,7 +390,8 @@ pub async fn revoke_invite(
     crate::hosted::access_changed_of(
         &s,
         vec![clax_core::events::AccessOf::Person(invite.person.clone())],
-    );
+    )
+    .await;
     Ok(Json(json!({"invite": invite_view(&invite)})))
 }
 

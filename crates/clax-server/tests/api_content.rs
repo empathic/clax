@@ -353,10 +353,10 @@ async fn a_deleted_artifacts_files_are_not_served_while_its_content_remains() {
     for p in &paths {
         assert_eq!(ts.get(p).await.status(), 404, "{p}");
     }
-    // Its site's access check refuses it first: no one reads a deleted
-    // artifact's site.
+    // Nor on its site: its app object, told nothing by a row changed
+    // underneath it, still serves the pass, and the site finds no files.
     for p in site {
-        assert_eq!(ts.site_get(id, p).await.status(), 401, "{p}");
+        assert_eq!(ts.site_get(id, p).await.status(), 404, "{p}");
     }
 }
 

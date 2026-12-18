@@ -1,7 +1,7 @@
-//! Who reads an artifact's site (`clax_http::site_access`): a site session
-//! made by a one-use code from the shell (`POST
-//! /api/artifacts/<id>/site-code`) or the public host's `/site-signin`,
-//! checked against the holder's right on every request.
+//! Who reads an artifact's site (`clax_http::site_access`): a pass from the
+//! clax's shell object (`POST /api/artifacts/<id>/pass`, or the public
+//! host's `/site-signin`), decided by the clax's app object on every
+//! request (the access design of 2026-12-17).
 
 use clax_core::working::ManualClock;
 use clax_testkit::TestServer;
@@ -165,21 +165,32 @@ impl Site {
         self.ts.site_host(aid)
     }
 
-    /// `b`'s site code for `aid`, bound to [`STATE`] unless `body` names
-    /// a state: the status, and the `src` it answers.
-    async fn code(&self, b: &Browser, aid: &str, mut body: Value) -> (u16, String) {
-        if body.get("state").is_none() {
-            body["state"] = json!(STATE);
-        }
+    /// `b`'s pass for `aid` (`POST /api/artifacts/<id>/pass`), as the
+    /// address a tab's `/site-signin` sends it to: the site's
+    /// `/_clax/session?pass=&state=&next=`, bound to [`STATE`] unless
+    /// `body` names a state, going on to `body`'s `next` (`/`). The status,
+    /// and that address ("" without a pass).
+    async fn code(&self, b: &Browser, aid: &str, body: Value) -> (u16, String) {
         let (s, v) = self
             .send(
                 b,
                 reqwest::Method::POST,
-                &format!("/api/artifacts/{aid}/site-code"),
-                body,
+                &format!("/api/artifacts/{aid}/pass"),
+                json!({}),
             )
             .await;
-        (s, v["src"].as_str().unwrap_or_default().to_string())
+        let Some(pass) = v["pass"].as_str() else {
+            return (s, String::new());
+        };
+        let state = body["state"].as_str().unwrap_or(STATE);
+        let next = body["next"].as_str().unwrap_or("/");
+        let mut u = reqwest::Url::parse(&format!("http://{}/_clax/session", self.site_host(aid)))
+            .unwrap();
+        u.query_pairs_mut()
+            .append_pair("pass", pass)
+            .append_pair("state", state)
+            .append_pair("next", next);
+        (s, u.to_string())
     }
 
     /// Follows `src` on `aid`'s site host with [`STATE`]'s cookie: the
@@ -310,31 +321,43 @@ async fn a_private_sites_subresource_without_a_session_is_401() {
     assert_eq!(site.on_site(&aid, "/_clax/nope", None).await.status(), 404);
 }
 
+/// The frame's pass, posted by its handshake page beside its state, is set
+/// partitioned; a tab's, from `/site-signin`'s hand-back, `SameSite=Lax`.
 #[tokio::test]
-async fn the_shell_code_signs_the_frame_in_and_the_cookie_is_partitioned() {
+async fn the_frames_pass_is_set_partitioned_and_a_tabs_lax() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
-    let (s, src) = site
-        .code(
+    let (s, v) = site
+        .send(
             &owner,
-            &aid,
-            json!({"next": "/_clax/v/1/", "partitioned": true}),
+            reqwest::Method::POST,
+            &format!("/api/artifacts/{aid}/pass"),
+            json!({}),
         )
         .await;
-    assert_eq!(s, 200);
-    assert!(
-        src.starts_with(&format!(
-            "http://{}/_clax/session?code=",
-            site.site_host(&aid)
-        )),
-        "{src}"
-    );
-    assert!(src.ends_with("&next=%2F_clax%2Fv%2F1%2F"), "{src}");
-    let r = site.redeem(&aid, &src).await;
-    assert_eq!(r.status(), 302);
-    assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
-    assert_eq!(r.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(s, 200, "{v}");
+    let pass = v["pass"].as_str().unwrap();
+    let post = |state: &str, cookie: Option<&str>| {
+        let mut r = site
+            .raw
+            .post(format!("{}/_clax/session", site.ts.base))
+            .header(HOST, site.site_host(&aid))
+            .header(ORIGIN, format!("http://{}", site.site_host(&aid)))
+            .json(&json!({"pass": pass, "state": state}));
+        if let Some(c) = cookie {
+            r = r.header(COOKIE, format!("clax_site_state={c}"));
+        }
+        async move { r.send().await.unwrap() }
+    };
+    // Beside another state, or none, nothing is set.
+    for held in [Some("another"), None] {
+        let r = post(STATE, held).await;
+        assert_eq!(r.status(), 403, "{held:?}");
+        assert!(!sets_session(&r));
+    }
+    let r = post(STATE, Some(STATE)).await;
+    assert_eq!(r.status(), 204);
     let set = r.headers()[SET_COOKIE].to_str().unwrap().to_string();
     for attr in [
         "clax_site=",
@@ -351,45 +374,44 @@ async fn the_shell_code_signs_the_frame_in_and_the_cookie_is_partitioned() {
     let r = site.on_site(&aid, "/", Some(cookie)).await;
     assert_eq!(r.status(), 200);
     assert!(r.text().await.unwrap().contains("<h1>Plan</h1>"));
-    // A top-level code's cookie is `SameSite=Lax`, unpartitioned.
-    let (_, src) = site.code(&owner, &aid, json!({})).await;
+    // A tab's hand-back is `SameSite=Lax`, unpartitioned, and goes on to
+    // its page.
+    let (_, src) = site
+        .code(&owner, &aid, json!({"next": "/_clax/v/1/"}))
+        .await;
     let r = site.redeem(&aid, &src).await;
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
+    assert_eq!(r.headers()["referrer-policy"], "no-referrer");
     let set = r.headers()[SET_COOKIE].to_str().unwrap();
     assert!(
         set.contains("SameSite=Lax") && !set.contains("Partitioned"),
         "{set}"
     );
-    // An agent's credential mints none; neither does no one.
+    // No one gets no pass where the artifact is not shared by link.
     let (s, _) = site.code(&Browser::default(), &aid, json!({})).await;
     assert_eq!(s, 404, "the artifact is not shared by link");
 }
 
+/// A tab's hand-back sets its pass only beside the state it names: in
+/// another browser it sets nothing and sends the browser to sign in.
 #[tokio::test]
-async fn a_code_is_single_use_and_expires_after_sixty_seconds() {
+async fn a_pass_is_set_only_beside_its_state() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
     let (_, src) = site.code(&owner, &aid, json!({})).await;
-    site.session(&aid, &src).await;
-    let again = site.redeem(&aid, &src).await;
-    assert_eq!(again.status(), 302);
-    assert!(!sets_session(&again));
-    assert!(
-        again.headers()[LOCATION]
-            .to_str()
-            .unwrap()
-            .starts_with(&format!("{}/site-signin?", site.origin))
-    );
-    let (_, late) = site.code(&owner, &aid, json!({})).await;
-    site.clock.advance(61);
-    let r = site.redeem(&aid, &late).await;
-    assert!(!sets_session(&r));
-    assert!(
-        r.headers()[LOCATION]
-            .to_str()
-            .unwrap()
-            .contains("/site-signin?")
-    );
+    for held in [Some("another-browsers-state"), None] {
+        let r = site.redeem_as(&aid, &src, held).await;
+        assert_eq!(r.status(), 302, "{held:?}");
+        assert!(!sets_session(&r));
+        assert!(
+            r.headers()[LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("/site-signin?")
+        );
+    }
 }
 
 #[tokio::test]
@@ -494,33 +516,47 @@ async fn a_link_viewer_reads_without_signing_in_until_the_link_is_turned_off() {
 }
 
 #[tokio::test]
-async fn a_site_session_is_for_one_artifact() {
+async fn a_pass_is_for_one_artifact() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let (a, b) = (site.artifact("A").await, site.artifact("B").await);
-    let (_, src) = site.code(&owner, &a, json!({})).await;
-    // A's code redeems on A's host alone.
-    let r = site.redeem(&b, &src).await;
-    assert!(!sets_session(&r));
+    // A's pass reads A's site alone: B's app object refuses it.
     let (_, src) = site.code(&owner, &a, json!({})).await;
     let cookie = site.session(&a, &src).await;
     assert_eq!(site.on_site(&a, "/", Some(&cookie)).await.status(), 200);
     assert_eq!(site.on_site(&b, "/", Some(&cookie)).await.status(), 401);
 }
 
+/// A pass is served for its session's life; a page load past an hour from
+/// its proof goes to `/site-signin` for a new one, while the page's other
+/// requests are still served.
 #[tokio::test]
-async fn a_session_expires_after_an_hour_unused_and_renews_by_use() {
+async fn a_page_load_past_the_passs_reproof_goes_to_sign_in() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
-    let (_, src) = site.code(&owner, &aid, json!({})).await;
-    let cookie = site.session(&aid, &src).await;
-    for _ in 0..3 {
-        site.clock.advance(3599);
-        assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 200);
-    }
-    site.clock.advance(3600);
-    assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 401);
+    let cookie = site.site_cookie(&owner, &aid).await;
+    let page = |cookie: &str| {
+        let r = site
+            .raw
+            .get(format!("{}/", site.ts.base))
+            .header(HOST, site.site_host(&aid))
+            .header(ACCEPT, "text/html")
+            .header("sec-fetch-mode", "navigate")
+            .header(COOKIE, cookie.to_string());
+        async move { r.send().await.unwrap() }
+    };
+    assert_eq!(page(&cookie).await.status(), 200);
+    site.clock.advance(3601);
+    let r = page(&cookie).await;
+    assert_eq!(r.status(), 302);
+    assert!(
+        r.headers()[LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("/site-signin?")
+    );
+    assert_eq!(site.on_site(&aid, "/a.css", Some(&cookie)).await.status(), 200);
 }
 
 #[tokio::test]
@@ -528,10 +564,6 @@ async fn next_never_leaves_the_site_host() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.artifact("Plan").await;
-    let (_, src) = site
-        .code(&owner, &aid, json!({"next": "https://evil.example/"}))
-        .await;
-    assert!(src.ends_with("&next=%2F"), "{src}");
     for evil in [
         "https%3A%2F%2Fevil.example%2F",
         "%2F%2Fevil.example",
@@ -588,7 +620,7 @@ async fn site_signin_signs_in_checks_the_right_and_sends_the_browser_back() {
     assert_eq!(r.status(), 302);
     let to = r.headers()[LOCATION].to_str().unwrap().to_string();
     assert!(
-        to.starts_with(&format!("http://{host}/_clax/session?code=")),
+        to.starts_with(&format!("http://{host}/_clax/session?pass=")),
         "{to}"
     );
     let red = site.redeem(&aid, &to).await;
@@ -621,7 +653,7 @@ async fn a_local_daemons_owner_holds_the_site_and_no_one_else() {
 }
 
 #[tokio::test]
-async fn a_frame_starts_its_handshake_with_a_state_the_shell_binds_its_code_to() {
+async fn a_frame_starts_its_handshake_with_a_state_it_sets_its_pass_beside() {
     let ts = TestServer::spawn().await;
     let aid = ts.publish("Doc", &[("index.html", "<p>doc")]).await["artifact"]["id"]
         .as_str()
@@ -676,10 +708,16 @@ async fn a_frame_starts_its_handshake_with_a_state_the_shell_binds_its_code_to()
     let html = r.text().await.unwrap();
     assert!(
         html.contains(&format!(
-            "for(const o of {shell_list})parent.postMessage({{\"next\":\"/_clax/v/1/\",\"state\":\"{state}\",\"type\":\"clax:site-state\"}},o);"
+            "const S={shell_list},M={{\"next\":\"/_clax/v/1/\",\"state\":\"{state}\",\"type\":\"clax:site-state\"}};"
         )),
         "{html}"
     );
+    assert!(html.contains("for(const o of S)parent.postMessage(M,o);"), "{html}");
+    // It takes a pass from those origins alone, and posts it to its own
+    // site beside its state.
+    assert!(html.contains("!S.includes(e.origin)"), "{html}");
+    assert!(html.contains("\"clax:site-pass\""), "{html}");
+    assert!(csp.contains("connect-src 'self'"), "{csp}");
     // Another tab's frame starting while this one signs in shares the
     // state the browser holds, so neither undoes the other's.
     let again = raw
@@ -696,41 +734,30 @@ async fn a_frame_starts_its_handshake_with_a_state_the_shell_binds_its_code_to()
             .unwrap()
             .starts_with(&format!("clax_site_state={state};"))
     );
-    // The shell asks for a code bound to it; the frame redeems it beside
-    // its state cookie, which a frame's redemption keeps for those tabs.
-    let code = |state: Option<&str>| {
-        let mut body = json!({"next": "/_clax/v/1/", "partitioned": true});
-        if let Some(st) = state {
-            body["state"] = json!(st);
-        }
-        let req = ts
-            .authed(
-                ts.client
-                    .post(format!("{}/api/artifacts/{aid}/site-code", ts.base)),
-            )
-            .json(&body);
-        async move { req.send().await.unwrap() }
-    };
-    let r = code(None).await;
-    assert_eq!(r.status(), 400, "a code needs a state");
-    assert_eq!(
-        r.json::<Value>().await.unwrap()["error"]["code"],
-        "invalid_args"
-    );
-    let src: Value = code(Some(&state)).await.json().await.unwrap();
-    let src = src["src"].as_str().unwrap();
+    // The shell gets a pass; the frame posts it beside its state cookie,
+    // which a frame's post keeps for those tabs.
+    let v: Value = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/pass", ts.base)),
+        )
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pass = v["pass"].as_str().expect("a pass");
     let r = raw
-        .get(format!(
-            "{}{}",
-            ts.base,
-            &src[src.find("/_clax/session").unwrap()..]
-        ))
+        .post(format!("{}/_clax/session", ts.base))
         .header(HOST, ts.site_host(&aid))
         .header(COOKIE, format!("clax_site_state={state}"))
+        .json(&json!({"pass": pass, "state": state}))
         .send()
         .await
         .unwrap();
-    assert_eq!(r.headers()[LOCATION], "/_clax/v/1/");
+    assert_eq!(r.status(), 204);
     let sets: Vec<String> = r
         .headers()
         .get_all(SET_COOKIE)
@@ -783,7 +810,7 @@ async fn a_frame_without_the_sites_cookies_is_told_so_rather_than_sent_to_sign_i
     // cookie at all: the browser keeps the frame's cookies from the site.
     for path in [
         "/_clax/v/1/",
-        "/_clax/session?code=nope&next=%2F_clax%2Fv%2F1%2F",
+        "/_clax/session?pass=nope&next=%2F_clax%2Fv%2F1%2F",
     ] {
         let r = get(path, true, None).await;
         assert_eq!(r.status(), 200, "{path}");
@@ -825,97 +852,6 @@ async fn a_frame_without_the_sites_cookies_is_told_so_rather_than_sent_to_sign_i
                 .contains("/site-signin?")
         );
     }
-}
-
-#[tokio::test]
-async fn a_code_minted_for_one_browser_signs_no_other_in() {
-    let site = Site::new().await;
-    let owner = site.owner().await;
-    let aid = site.artifact("Plan").await;
-    // An attacker's code, minted for the attacker's own state, handed to a
-    // victim's browser: no state cookie, or the victim's own, redeems it.
-    for victim in [None, Some("the-victims-state")] {
-        let (_, src) = site
-            .code(&owner, &aid, json!({"state": "the-attackers-state"}))
-            .await;
-        let r = site.redeem_as(&aid, &src, victim).await;
-        assert_eq!(r.status(), 302, "{victim:?}");
-        let sets: Vec<String> = r
-            .headers()
-            .get_all(SET_COOKIE)
-            .iter()
-            .map(|v| v.to_str().unwrap().to_string())
-            .collect();
-        assert!(
-            sets.iter().all(|c| !c.starts_with("clax_site=")),
-            "{victim:?}: {sets:?}"
-        );
-        assert!(
-            r.headers()[LOCATION]
-                .to_str()
-                .unwrap()
-                .starts_with(&format!("{}/site-signin?", site.origin))
-        );
-    }
-    // The top-level handshake: the site's redirect sets the state the
-    // sign-in binds its code to.
-    let r = site
-        .raw
-        .get(format!("{}/", site.ts.base))
-        .header(HOST, site.site_host(&aid))
-        .header(ACCEPT, "text/html")
-        .send()
-        .await
-        .unwrap();
-    let to = r.headers()[LOCATION].to_str().unwrap().to_string();
-    let state = to.rsplit_once("&state=").unwrap().1.to_string();
-    let r = site
-        .public(
-            &owner,
-            reqwest::Method::GET,
-            &to[to.find("/site-signin").unwrap()..],
-        )
-        .send()
-        .await
-        .unwrap();
-    let src = r.headers()[LOCATION].to_str().unwrap().to_string();
-    assert!(
-        site.redeem_as(&aid, &src, Some("another"))
-            .await
-            .headers()
-            .get_all(SET_COOKIE)
-            .iter()
-            .all(|c| !c.to_str().unwrap().starts_with("clax_site="))
-    );
-    let r = site
-        .public(
-            &owner,
-            reqwest::Method::GET,
-            &to[to.find("/site-signin").unwrap()..],
-        )
-        .send()
-        .await
-        .unwrap();
-    let src = r.headers()[LOCATION].to_str().unwrap().to_string();
-    let r = site.redeem_as(&aid, &src, Some(&state)).await;
-    assert!(
-        r.headers()[SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .starts_with("clax_site=")
-    );
-    // /site-signin without a state mints nothing.
-    let host = site.site_host(&aid);
-    let r = site
-        .public(
-            &owner,
-            reqwest::Method::GET,
-            &format!("/site-signin?host={host}&next=%2F"),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 400);
 }
 
 #[tokio::test]
@@ -983,20 +919,14 @@ async fn a_world_site_is_read_by_anyone_until_it_is_private_again() {
     let site = Site::new().await;
     let aid = site.artifact("Plan").await;
     let id = clax_core::ArtifactId::parse(&aid).unwrap();
-    site.ts
-        .store
-        .set_site_open_to_world_for_test(&id, true)
-        .unwrap();
+    site.ts.set_world(&aid, true).await;
     let r = site.on_site(&aid, "/a.css", None).await;
     assert_eq!(r.status(), 200);
     // An open site's files are public, revalidated on every request.
     assert_eq!(r.headers()["cache-control"], "public, no-cache");
     let r = site.on_site(&aid, "/_clax/v/1/a.css", None).await;
     assert_eq!(r.headers()["cache-control"], "public, no-cache");
-    site.ts
-        .store
-        .set_site_open_to_world_for_test(&id, false)
-        .unwrap();
+    site.ts.set_world(&aid, false).await;
     assert_eq!(site.on_site(&aid, "/a.css", None).await.status(), 401);
 }
 
@@ -1811,13 +1741,11 @@ async fn revoking_a_redeemed_invite_leaves_its_persons_room_socket_open() {
     stays_open(&mut sams).await;
 }
 
-/// A site room socket in use renews its site session, so it outlives the
-/// session's hour counted from its opening: an unrelated access change
-/// past that hour leaves it open, while one opened as long ago and unused
-/// since closes; the holder losing the right still closes it.
+/// A site room socket lives by the pass it opened with, on the socket
+/// (rule 10): an unrelated access change leaves it open, used or not; the
+/// holder losing the right closes it.
 #[tokio::test]
-async fn a_site_room_socket_in_use_outlives_its_sessions_first_hour() {
-    use clax_store::site_sessions::{SITE_SESSION_RENEW_SECS, SITE_SESSION_TTL_SECS};
+async fn a_site_room_socket_lives_by_its_pass_while_its_holder_reads() {
     let site = Site::new().await;
     let owner = site.owner().await;
     let aid = site.room_artifact("Board").await;
@@ -1832,12 +1760,10 @@ async fn a_site_room_socket_in_use_outlives_its_sessions_first_hour() {
     let mut owners = site
         .holder_room(&aid, &owner_cookie, "000000000000000o")
         .await;
-    // Sam's page sends messages through the hour; the owner's sends none.
-    for _ in 0..(SITE_SESSION_TTL_SECS / SITE_SESSION_RENEW_SECS) {
-        site.clock.advance(SITE_SESSION_RENEW_SECS);
-        stays_open(&mut sams).await;
-    }
-    site.clock.advance(SITE_SESSION_RENEW_SECS);
+    // Within the pass's re-proof, used or not, each lives on (a socket
+    // whose pass is renewed past it needs a fresh ticket, which a socket
+    // has none of: that page reconnects).
+    site.clock.advance(50 * 60);
     // Someone else signing out asks every holder's socket to be checked.
     let (s, _) = site
         .send(
@@ -1849,12 +1775,7 @@ async fn a_site_room_socket_in_use_outlives_its_sessions_first_hour() {
         .await;
     assert_eq!(s, 204);
     stays_open(&mut sams).await;
-    let (code, reason) = closed(&mut owners).await;
-    assert_eq!(
-        (code, reason.as_str()),
-        REVOKED,
-        "the unused session expired"
-    );
+    stays_open(&mut owners).await;
     let (s, _) = site
         .send(
             &owner,
@@ -1866,6 +1787,7 @@ async fn a_site_room_socket_in_use_outlives_its_sessions_first_hour() {
     assert_eq!(s, 200);
     let (code, reason) = closed(&mut sams).await;
     assert_eq!((code, reason.as_str()), REVOKED);
+    stays_open(&mut owners).await;
 }
 
 /// A site's room socket as a Durable Object holds it
@@ -1886,7 +1808,7 @@ async fn a_kept_site_room_socket_reopens_as_its_holder_while_they_read() {
     let share = site.share(&owner, &aid, &sam_pid).await;
     let kept = |cookie: &str| {
         let value = cookie.split_once('=').unwrap().1;
-        SiteCredentials::Session(clax_core::secret::sha256_hex(value))
+        SiteCredentials::Pass(value.split_once('.').unwrap().1.to_string())
     };
     let sams = kept(&site.site_cookie(&sam, &aid).await);
     let owners = kept(&site.site_cookie(&owner, &aid).await);
@@ -1908,7 +1830,7 @@ async fn a_kept_site_room_socket_reopens_as_its_holder_while_they_read() {
     };
     // A session that is not one, or another artifact's, reopens nothing.
     let other = site.room_artifact("Other").await;
-    let forged = SiteCredentials::Session("0".repeat(64));
+    let forged = SiteCredentials::Pass("0".repeat(64));
     for (a, c) in [(&aid, &forged), (&other, &sams)] {
         assert!(
             room::reopen(s, a, "000000000000000f", &[], &none, Some(c))
@@ -2353,155 +2275,6 @@ async fn answer_of(
     (status, headers, body)
 }
 
-/// A site session of `holder` on `aid`, its code minted in `store` bound
-/// to browser session `browser` and redeemed through `router`: the `Cookie`
-/// header that carries it.
-async fn session_via(
-    site: &Site,
-    router: &axum::Router,
-    store: &clax_store::Store,
-    aid: &str,
-    holder: &clax_store::site_sessions::Holder,
-    browser: &str,
-) -> String {
-    use tower::ServiceExt as _;
-    let id = clax_core::ArtifactId::parse(aid).unwrap();
-    let code = store
-        .site_code_mint(&id, holder, Some(browser), false, STATE)
-        .unwrap();
-    let req = axum::http::Request::get(format!("/_clax/session?code={code}&next=/"))
-        .header("host", site.site_host(aid))
-        .header("cookie", format!("clax_site_state={STATE}"))
-        .body(axum::body::Body::empty())
-        .unwrap();
-    let res = router.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), 302);
-    let c = res.headers()["set-cookie"].to_str().unwrap();
-    assert!(c.starts_with("clax_site="), "{c}");
-    c.split(';').next().unwrap().to_string()
-}
-
-/// An artifact's site rows copied to a fresh store
-/// (`clax_store::Store::export_clax`, `export_holder`, `import_clax`): a
-/// router over the copy answers the artifact's site as one over the
-/// original does, and once the source stops letting its holder in, so does
-/// the copy after the next import. The copy shares the original's content
-/// store; the two routers share every other part of their state.
-#[tokio::test]
-async fn a_copy_of_an_artifacts_site_rows_answers_its_site_as_the_original() {
-    use clax_store::site_sessions::Holder;
-    let site = Site::new().await;
-    let owner = site.owner().await;
-    let aid = site.artifact("Plan").await;
-    let id = clax_core::ArtifactId::parse(&aid).unwrap();
-    let r = site
-        .ts
-        .authed(
-            site.ts
-                .client
-                .post(format!("{}/api/artifacts/{aid}/versions", site.ts.base)),
-        )
-        .json(&json!({"if_version": 1, "files": {
-            "index.html": {"content": "<h1>Plan, again</h1>", "encoding": "utf8"},
-            "b.js": {"content": "let b;", "encoding": "utf8"},
-        }}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 201, "{}", r.text().await.unwrap());
-    let asset = site
-        .ts
-        .upload_asset(&aid, "notes.txt", "text/plain", b"notes".to_vec())
-        .await["asset"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let (sam, sam_pid) = site.member(&owner, "Sam").await;
-    let share = site.share(&owner, &aid, &sam_pid).await;
-    let a = site.ts.store.clone();
-    a.set_link_access_for_test(
-        &clax_core::audit::AuditCtx::DAEMON,
-        &aid,
-        Some(clax_store::hosted::LinkAccess::Viewer),
-    )
-    .unwrap();
-    let holder = Holder::Person(sam_pid.clone());
-    let browser = clax_core::secret::sha256_hex(sam.cookie.as_deref().unwrap());
-
-    let dir = tempfile::tempdir().unwrap();
-    let b = Arc::new(
-        clax_store::Store::open_with_clock(
-            &clax_core::Home::at(dir.path().join("ax")),
-            site.clock.clone(),
-        )
-        .unwrap()
-        .with_content(a.content().clone()),
-    );
-    let copy = |b: &clax_store::Store| {
-        b.import_clax(&a.export_clax(&id).unwrap()).unwrap();
-        b.import_clax(&a.export_holder(&holder, Some(&browser)).unwrap())
-            .unwrap();
-    };
-    copy(&b);
-    let over_a = clax_server::router::build_router(site.ts.state.clone());
-    let over_b = {
-        let mut s = site.ts.state.clone();
-        s.store = b.clone();
-        s.wrap_cache = Arc::new(clax_http::wrap_cache::WrapCache::new(
-            clax_http::wrap_cache::DEFAULT_MAX_BYTES,
-        ));
-        clax_server::router::build_router(s)
-    };
-    let in_a = session_via(&site, &over_a, &a, &aid, &holder, &browser).await;
-    let in_b = session_via(&site, &over_b, &b, &aid, &holder, &browser).await;
-    let paths = [
-        "/".to_string(),
-        "/a.css".to_string(),
-        "/_clax/v/1/".to_string(),
-        "/_clax/v/1/a.css".to_string(),
-        format!("/_clax/blob/{asset}"),
-        "/_clax/api/artifact".to_string(),
-        "/_clax/api/whoami".to_string(),
-    ];
-    let same = |when: &'static str, status: u16| {
-        let (site, over_a, over_b, in_a, in_b, paths) =
-            (&site, &over_a, &over_b, &in_a, &in_b, &paths);
-        let aid = aid.clone();
-        async move {
-            for p in paths {
-                let from_a = answer_of(site, over_a, &aid, p, in_a).await;
-                let from_b = answer_of(site, over_b, &aid, p, in_b).await;
-                assert_eq!(from_a.0, status, "{when}: {p} over the original");
-                assert_eq!((from_b.0, &from_b.1), (from_a.0, &from_a.1), "{when}: {p}");
-                assert!(
-                    from_b.2 == from_a.2,
-                    "{when}: {p}: {} != {}",
-                    String::from_utf8_lossy(&from_b.2),
-                    String::from_utf8_lossy(&from_a.2)
-                );
-            }
-        }
-    };
-    same("shared and open by link", 200).await;
-    // Without the share Sam reads by the link alone: the same.
-    let (s, _) = site
-        .send(
-            &owner,
-            reqwest::Method::DELETE,
-            &format!("/api/hosted/artifacts/{aid}/shares/{share}"),
-            Value::Null,
-        )
-        .await;
-    assert!(s == 200 || s == 204, "{s}");
-    copy(&b);
-    same("open by link", 200).await;
-    // Without the link either, both refuse him alike.
-    a.set_link_access_for_test(&clax_core::audit::AuditCtx::DAEMON, &aid, None)
-        .unwrap();
-    copy(&b);
-    same("neither", 401).await;
-}
-
 /// The sites of a hosted daemon served by each artifact's own server, as
 /// the Worker serves them: every copy handed off is taken in by one server
 /// over a store of its own ([`ObjectSites::clax`], set once the daemon is
@@ -2797,6 +2570,9 @@ async fn served_elsewhere_timed(
     ));
     assert!(sites.owner_token.set(site.ts.state.token.clone()).is_ok());
     clax.events = clax_core::EventBus::new();
+    // Its app object is the clax's own, as on the Worker: what it keeps
+    // reaches the clax's server's sockets too.
+    clax.watch_apps();
     clax.live_ids = Arc::new(clax_realtime::live::LiveIds::default());
     clax.site_host = Arc::new(clax_http::site_host::LocalSites);
     clax.wrap_cache = Arc::new(clax_http::wrap_cache::WrapCache::new(
@@ -2843,90 +2619,6 @@ async fn redeem_on(site: &Site, router: &axum::Router, aid: &str, src: &str) -> 
         .map(|c| c.to_str().unwrap())
         .find(|c| c.starts_with("clax_site="))
         .map(|c| c.split(';').next().unwrap().to_string())
-}
-
-/// A site code minted for a site served elsewhere: the artifact's app data
-/// moves first, one copy carries its rows, the holder's and the code's,
-/// the code redeems there and not at the instance, and the admission is
-/// kept; removing the share and then signing out each refuse the next site
-/// request there once the instance's sync ran.
-#[tokio::test]
-async fn a_code_for_a_site_served_elsewhere_redeems_there_alone() {
-    let (site, sites, clax, sync) = served_elsewhere().await;
-    let owner = site.owner().await;
-    let aid = site.artifact("Plan").await;
-    let (sam, sam_pid) = site.member(&owner, "Sam").await;
-    let share = site.share(&owner, &aid, &sam_pid).await;
-    let (s, src) = site.code(&sam, &aid, json!({"partitioned": true})).await;
-    assert_eq!(s, 200);
-    {
-        let sent = sites.sent.lock().unwrap();
-        assert_eq!(sent.len(), 1, "one call");
-        let (copy, moved) = &sent[0];
-        assert!(moved, "the artifact's app data moved before the copy left");
-        assert_eq!(copy.artifact, aid);
-        assert_eq!(
-            copy.keys,
-            clax_http::site_access::VisitorKeys::of_token(&site.ts.state.token)
-        );
-        assert_eq!(copy.rows.len(), 2, "the artifact's rows and the holder's");
-        assert_eq!(copy.code.as_ref().unwrap().artifact_id, aid);
-    }
-    let a = site.ts.store.clone();
-    assert!(
-        a.app_data_state(&clax_core::ArtifactId::parse(&aid).unwrap())
-            .unwrap()
-            .moved
-    );
-    let admitted = a.clax_admissions(None).unwrap();
-    assert_eq!(admitted.len(), 1);
-    assert_eq!(
-        admitted[0].holder,
-        clax_store::site_sessions::Holder::Person(sam_pid.clone())
-    );
-    // The instance keeps no redeemable copy: presented there, it signs no
-    // one in (and is not spent for the clax's server).
-    assert!(!sets_session(&site.redeem(&aid, &src).await));
-    let cookie = redeem_on(&site, &clax, &aid, &src)
-        .await
-        .expect("it redeems there");
-    for p in ["/", "/a.css", "/_clax/v/1/"] {
-        assert_eq!(
-            answer_of(&site, &clax, &aid, p, &cookie).await.0,
-            200,
-            "{p}"
-        );
-    }
-    // Removing the share: the next request there is refused.
-    let (s, _) = site
-        .send(
-            &owner,
-            reqwest::Method::DELETE,
-            &format!("/api/hosted/artifacts/{aid}/shares/{share}"),
-            Value::Null,
-        )
-        .await;
-    assert!(s == 200 || s == 204, "{s}");
-    sync.flush(&site.ts.state).await;
-    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
-    // Shared again and signed in again, then signed out.
-    site.share(&owner, &aid, &sam_pid).await;
-    sync.flush(&site.ts.state).await;
-    let (_, src) = site.code(&sam, &aid, json!({"partitioned": true})).await;
-    let cookie = redeem_on(&site, &clax, &aid, &src).await.unwrap();
-    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
-    let (s, _) = site
-        .send(
-            &sam,
-            reqwest::Method::POST,
-            "/api/hosted/signout",
-            json!({}),
-        )
-        .await;
-    assert!(s == 200 || s == 204, "{s}");
-    sync.flush(&site.ts.state).await;
-    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
-    assert!(!sync.behind());
 }
 
 /// At the top level (`/site-signin`), a link viewer's code goes to the
@@ -3109,9 +2801,19 @@ async fn a_copy_whose_object_calls_back_never_waits_on_its_own_send() {
         copies_of(&sites, &aid) >= before + 2,
         "the version's copy, then the link's"
     );
-    assert_eq!(
-        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
-        401,
+    // The link turned off underneath the routes reaches the clax's rows
+    // (its site is its app object's to decide, which no route told).
+    assert!(
+        sites
+            .clax
+            .get()
+            .unwrap()
+            .store
+            .clax_access(&aid)
+            .unwrap()
+            .unwrap()
+            .link()
+            .is_none(),
         "the link turned off reached the object before the flush returned"
     );
     assert!(!sync.behind(), "nothing is left due");
@@ -3301,76 +3003,18 @@ async fn a_copy_that_timed_out_and_arrives_late_never_overwrites_a_newer_one() {
     clax_http::site_host::take_in(clax_state, unsequenced)
         .await
         .unwrap();
-    assert_eq!(
-        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
-        200,
-        "without its sequence the late copy would have let the viewer back in"
+    // Its site is its app object's to decide; the clax's rows are what the
+    // copy would have put back.
+    assert!(
+        clax_state
+            .store
+            .clax_access(&aid)
+            .unwrap()
+            .unwrap()
+            .link()
+            .is_some(),
+        "without its sequence the late copy would have turned the link back on"
     );
-}
-
-/// A copy of a holder's rows alone whose send timed out, arriving after the
-/// holder signed out and a newer copy was taken, does not sign them back
-/// in: the timeout left the artifact's whole copy due, which overtakes it.
-#[tokio::test]
-async fn a_late_copy_of_a_holders_rows_never_brings_back_a_session() {
-    use clax_http::site_host::SEND_TIMEOUT;
-    use std::sync::atomic::Ordering;
-    let timer = Arc::new(clax_testkit::ManualSleeper::default());
-    let (site, sites, clax, sync) = served_elsewhere_timed(Some(timer.clone())).await;
-    let owner = site.owner().await;
-    let aid = site.artifact("Plan").await;
-    let state = &site.ts.state;
-    let (sam, sam_pid) = site.member(&owner, "Sam").await;
-    site.share(&owner, &aid, &sam_pid).await;
-    sync.flush(state).await;
-    let (s, src) = site.code(&sam, &aid, json!({"partitioned": true})).await;
-    assert_eq!(s, 200);
-    let cookie = redeem_on(&site, &clax, &aid, &src).await.unwrap();
-    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
-    // Sam's rows alone leave (their reading changed), and time out.
-    sites.stall.store(true, Ordering::SeqCst);
-    state.events.publish(clax_core::Event::Access {
-        artifact_id: None,
-        of: vec![clax_core::events::AccessOf::Person(sam_pid.clone())],
-    });
-    let (_, fired) = tokio::join!(
-        clax_testkit::within("the flush", sync.flush(state)),
-        async {
-            timer.wait_for(SEND_TIMEOUT, 1).await;
-            timer.fire(SEND_TIMEOUT)
-        }
-    );
-    assert_eq!(fired, 1);
-    let late = sites
-        .late
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the copy in flight");
-    assert!(!clax_http::site_host::carries_artifact(&late), "rows alone");
-    sites.stall.store(false, Ordering::SeqCst);
-    let (s, _) = site
-        .send(
-            &sam,
-            reqwest::Method::POST,
-            "/api/hosted/signout",
-            json!({}),
-        )
-        .await;
-    assert!(s == 200 || s == 204, "{s}");
-    sync.flush(state).await;
-    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
-    assert!(!sync.behind());
-    let refused = clax_http::site_host::take_in(sites.clax.get().unwrap(), late)
-        .await
-        .unwrap();
-    assert!(refused.is_some(), "refused as older than the last taken");
-    assert_eq!(
-        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
-        401,
-        "the late rows brought nothing back"
-    );
-    assert!(!sync.behind());
 }
 
 /// The instance starting again numbers its copies after every copy it sent
@@ -4703,116 +4347,6 @@ async fn a_first_copy_of_holders_rows_alone_is_refused() {
     assert!(clax.store.clax_holds(&id).unwrap());
 }
 
-/// A site session the instance's own store made before the artifact's own
-/// server took any copy (as every session made before each site was served
-/// by its artifact's own server) goes with the first copy, and that server
-/// then answers its cookie as the instance did: a read, a document write
-/// and a room socket's opening. It is sent once: a later copy carries none,
-/// so none comes back there. Its browser session ending at the instance
-/// refuses it there at the next sync, as for a session made after.
-#[tokio::test]
-async fn a_site_session_made_before_the_first_copy_goes_with_it() {
-    let (site, sites, clax, sync) = served_elsewhere().await;
-    let owner = site.owner().await;
-    let r = site
-        .ts
-        .authed(
-            site.ts
-                .client
-                .post(format!("{}/api/artifacts", site.ts.base)),
-        )
-        .json(&json!({"contract": "clax@1.0", "title": "Board",
-            "capabilities": {"db": {}, "room": {}},
-            "files": {"index.html": {"content": "<h1>Board</h1>", "encoding": "utf8"}}}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 201);
-    let aid = r.json::<Value>().await.unwrap()["artifact"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let id = clax_core::ArtifactId::parse(&aid).unwrap();
-    // Made at the instance, as the instance made every site session before.
-    let st = site.ts.store.clone();
-    let browser = clax_core::secret::sha256_hex(owner.cookie.as_deref().unwrap());
-    let code = st
-        .site_code_mint(
-            &id,
-            &clax_store::site_sessions::Holder::Owner,
-            Some(&browser),
-            true,
-            STATE,
-        )
-        .unwrap();
-    let (session, _, _) = st
-        .site_code_redeem(&code, &id, Some(STATE))
-        .unwrap()
-        .expect("it redeems at the instance");
-    let cookie = format!("clax_site={session}");
-    assert_eq!(
-        answer_of(&site, &clax, &aid, "/", &cookie).await.0,
-        401,
-        "its server holds no copy yet"
-    );
-    clax_http::site_host::pull(&site.ts.state, &id)
-        .await
-        .unwrap();
-    {
-        let sent = sites.sent.lock().unwrap();
-        let first = sent.iter().rfind(|(c, _)| c.artifact == aid).unwrap();
-        assert!(first.0.sessions.is_some(), "the first copy carries them");
-    }
-    assert!(st.clax_sessions_handed(&id).unwrap());
-    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 200);
-    let (s, b) = on_clax(
-        &site,
-        &clax,
-        &aid,
-        "PUT",
-        "/_clax/api/docs/notes/n1",
-        &cookie,
-        Some(("application/json", br#"{"data": {"t": 1}}"#.to_vec())),
-    )
-    .await;
-    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
-    // The room's access check lets it in (no upgrade here: what follows
-    // is the socket's own refusal of a plain GET), and refuses no cookie.
-    let room = "/_clax/api/room?peer=0123456789abcdef";
-    let (s, b) = on_clax(&site, &clax, &aid, "GET", room, &cookie, None).await;
-    assert!(
-        ![401, 403, 404].contains(&s),
-        "{s} {}",
-        String::from_utf8_lossy(&b)
-    );
-    assert_eq!(
-        on_clax(&site, &clax, &aid, "GET", room, "", None).await.0,
-        401
-    );
-    // A later copy carries none.
-    clax_http::site_host::pull(&site.ts.state, &id)
-        .await
-        .unwrap();
-    {
-        let sent = sites.sent.lock().unwrap();
-        let last = sent.iter().rfind(|(c, _)| c.artifact == aid).unwrap();
-        assert!(last.0.sessions.is_none(), "sent once");
-    }
-    // The browser session behind it ends at the instance.
-    let (s, _) = site
-        .send(
-            &owner,
-            reqwest::Method::POST,
-            "/api/hosted/signout",
-            json!({}),
-        )
-        .await;
-    assert!(s == 200 || s == 204, "{s}");
-    sync.flush(&site.ts.state).await;
-    assert_eq!(answer_of(&site, &clax, &aid, "/", &cookie).await.0, 401);
-    assert!(!sync.behind());
-}
-
 /// The artifacts made before the sync heard of them are sent by a pass,
 /// a bounded batch at a time in ID order, resumed by a sync made after a
 /// restart where the last one stopped, and its end is recorded.
@@ -4847,75 +4381,6 @@ async fn a_pass_sends_the_artifacts_made_before_the_sync_in_batches() {
     assert_eq!(sent(), all, "each once, in ID order");
     assert!(!again.passing(state).await);
     assert!(state.store.clax_sync_state().unwrap().complete_at.is_some());
-}
-
-/// A browser signing out is sent only to the claxen it was admitted to,
-/// and only its holder's rows: Ann's three artifacts get her rows, Bob's
-/// gets nothing, and her next request on each is refused while his is
-/// served.
-#[tokio::test]
-async fn a_sign_out_is_sent_only_where_its_browser_was_admitted() {
-    let (site, sites, clax, sync) = served_elsewhere().await;
-    let owner = site.owner().await;
-    let (ann, ann_pid) = site.member(&owner, "Ann").await;
-    let (bob, bob_pid) = site.member(&owner, "Bob").await;
-    let mut anns = Vec::new();
-    for t in ["One", "Two", "Three"] {
-        let aid = site.artifact(t).await;
-        site.share(&owner, &aid, &ann_pid).await;
-        let (s, src) = site.code(&ann, &aid, json!({"partitioned": true})).await;
-        assert_eq!(s, 200);
-        let cookie = redeem_on(&site, &clax, &aid, &src)
-            .await
-            .expect("it redeems");
-        anns.push((aid, cookie));
-    }
-    let bobs = site.artifact("Four").await;
-    site.share(&owner, &bobs, &bob_pid).await;
-    let (_, src) = site.code(&bob, &bobs, json!({"partitioned": true})).await;
-    let bob_cookie = redeem_on(&site, &clax, &bobs, &src)
-        .await
-        .expect("it redeems");
-    sync.flush(&site.ts.state).await;
-    sites.sent.lock().unwrap().clear();
-    let (s, _) = site
-        .send(
-            &ann,
-            reqwest::Method::POST,
-            "/api/hosted/signout",
-            json!({}),
-        )
-        .await;
-    assert!(s == 200 || s == 204, "{s}");
-    sync.flush(&site.ts.state).await;
-    {
-        let sent = sites.sent.lock().unwrap();
-        let mut to: Vec<&str> = sent.iter().map(|(c, _)| c.artifact.as_str()).collect();
-        to.sort_unstable();
-        let mut want: Vec<&str> = anns.iter().map(|(a, _)| a.as_str()).collect();
-        want.sort_unstable();
-        assert_eq!(to, want, "Ann's three, once each, and not Bob's");
-        for (c, _) in sent.iter() {
-            assert!(
-                c.rows
-                    .iter()
-                    .all(|r| r.tables.iter().all(|t| t.table != "artifacts")),
-                "the holder's rows alone"
-            );
-        }
-    }
-    for (aid, cookie) in &anns {
-        assert_eq!(
-            answer_of(&site, &clax, aid, "/", cookie).await.0,
-            401,
-            "{aid}"
-        );
-    }
-    assert_eq!(
-        answer_of(&site, &clax, &bobs, "/", &bob_cookie).await.0,
-        200
-    );
-    assert!(!sync.behind());
 }
 
 /// An app host room socket of `b`'s hosted browser session on `aid`, held
@@ -5593,4 +5058,116 @@ async fn a_draft_on_a_site_served_elsewhere_is_served_by_the_instance() {
         *sites.handing.get().unwrap().handed.lock().unwrap(),
         [format!("GET {url}")]
     );
+}
+
+/// A share added lets its person in at once: before it the clax's shell
+/// object issues them no pass, after it their pass reads the site.
+#[tokio::test]
+async fn a_share_added_lets_its_person_in_at_once() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let (s, src) = site.code(&sam, &aid, json!({})).await;
+    assert_eq!((s, src.as_str()), (404, ""), "no pass before the share");
+    site.share(&owner, &aid, &sam_pid).await;
+    let (s, src) = site.code(&sam, &aid, json!({})).await;
+    assert_eq!(s, 200);
+    let cookie = site.session(&aid, &src).await;
+    assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 200);
+}
+
+/// A share's level raised serves the person's pass at once: a raise takes
+/// nothing away, so the pass they hold reads on, and the site's API reads
+/// their level from the share as it is now.
+#[tokio::test]
+async fn a_raised_level_serves_the_pass_held_at_once() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    let cookie = site.site_cookie(&sam, &aid).await;
+    let (s, before) = site
+        .site_api(&aid, &cookie, reqwest::Method::GET, "whoami", None)
+        .await;
+    assert_eq!(s, 200, "{before}");
+    let shares = format!("/api/hosted/artifacts/{aid}/shares");
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &shares,
+            json!({"person": sam_pid, "access": "editor"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 200);
+    let (s, after) = site
+        .site_api(&aid, &cookie, reqwest::Method::GET, "whoami", None)
+        .await;
+    assert_eq!((s, after["kind"].as_str()), (200, Some("person")), "{after}");
+}
+
+/// A person removed reads a site open to the world as any visitor does,
+/// never as themselves; their pass of a private site is refused.
+#[tokio::test]
+async fn a_removed_person_reads_an_open_site_as_a_visitor() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    let cookie = site.site_cookie(&sam, &aid).await;
+    let (s, v) = site.site_access(&owner, &aid, "world").await;
+    assert_eq!(s, 200, "{v}");
+    let (s, me) = site
+        .site_api(&aid, &cookie, reqwest::Method::GET, "whoami", None)
+        .await;
+    assert_eq!((s, me["kind"].as_str()), (200, Some("person")), "{me}");
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/people/{sam_pid}"),
+            Value::Null,
+        )
+        .await;
+    assert!(s == 200 || s == 204, "{s} {v}");
+    let (s, me) = site
+        .site_api(&aid, &cookie, reqwest::Method::GET, "whoami", None)
+        .await;
+    assert_eq!((s, me["kind"].as_str()), (200, Some("visitor")), "{me}");
+}
+
+/// Deleting a clax erases its app object's facts from storage.
+#[tokio::test]
+async fn deleting_a_clax_erases_its_app_objects_storage() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let cookie = site.site_cookie(&owner, &aid).await;
+    assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 200);
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let facts = site
+        .ts
+        .store
+        .home()
+        .artifact_dir(&id)
+        .join("app-access.json");
+    assert!(facts.exists(), "the app object keeps its facts");
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .delete(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .header(HOST, site.public_host())
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    assert!(!facts.exists(), "its facts are erased");
+    assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 401);
 }
