@@ -21,14 +21,14 @@ if (SIGN_IN_PATH.test(location.pathname)) {
 } else if (location.pathname === LANDING_PATH) {
   void Promise.all([import("./hosted/Landing.svelte"), import("./hosted/signin-boot")]).then(([m, b]) => {
     const boot = b.readSignInBoot();
-    const signedIn = b.statusOf(boot, "hosted") === 200 ? !!boot?.hosted?.signed_in : null;
+    const member = b.statusOf(boot, "hosted") === 200 ? !!boot?.hosted?.member : null;
     // The quickstart's frame stays where the static frame put it (moving
     // an iframe loads it again); the landing's header takes the frame's.
     const stage = landingStage();
     const box = stage.parentElement!;
     for (const n of [...target.childNodes]) if (n !== box) n.remove();
     box.querySelector(":scope > .gbar")?.remove();
-    mount(m.default, { target: box, anchor: stage, props: { signedIn } });
+    mount(m.default, { target: box, anchor: stage, props: { member } });
   });
 } else if (location.pathname === "/inbox" && /[?&]connect=./.test(location.search)) {
   void import("./q/ConnectPage.svelte").then(m => { target.replaceChildren(); mount(m.default, { target }); });

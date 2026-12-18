@@ -84,13 +84,14 @@ export const SIGNIN_SKELETON_HTML = `<div class="vh" role="status">${LOADING}</d
  * root's `data-page` is `auth`; `data-auth` says which, from the inline
  * `clax-page` script), after the gallery's in `#app`, shown only on them:
  * the header `SignIn.svelte` and `Landing.svelte` render, with the
- * landing's Sign in link (the landing page only); and the sign-in card
+ * landing's Sign in link (the landing page only; Your gallery where the
+ * daemon's block says the browser is a member's); and the sign-in card
  * with its heading (the inline `clax-framed` script writes the page's
  * own) over the skeleton, and the footer's line, its text left to the
  * page. On the landing page the same script adds the quickstart's frame
  * after the header, so it loads beside the shell's code; the landing's
  * entry keeps it and mounts its header in place of this one. */
-export const AUTH_FRAME_HTML = `<div class="aframe"><header class="gbar"><a href="/" class="home" aria-label="Gallery"><span class="mark" data-size="bar" role="img" aria-label="Clax">${MARK_SVG}</span></a><h1>Clax</h1><span class="gsp"></span>${THEME_SWITCH_HTML}<a class="primary lgo" href="/signin">Sign in</a></header>`
+export const AUTH_FRAME_HTML = `<div class="aframe"><header class="gbar"><a href="/" class="home" aria-label="Gallery"><span class="mark" data-size="bar" role="img" aria-label="Clax">${MARK_SVG}</span></a><h1>Clax</h1><span class="gsp"></span>${THEME_SWITCH_HTML}<a class="primary lgo" href="/signin?next=%2Fstart%2F">Sign in</a></header>`
   + `<main class="signin" aria-busy="true"><section class="sicard" aria-labelledby="si-h"><h2 id="si-h"></h2>${SIGNIN_SKELETON_HTML}</section><footer class="silegal" aria-hidden="true"></footer></main></div>`;
 
 /** Mounts the page in place of the static frame's header and `main` in

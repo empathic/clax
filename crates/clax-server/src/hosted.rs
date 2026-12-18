@@ -261,10 +261,13 @@ pub(crate) fn reel_elsewhere(s: &AppState, file: &str) -> Option<String> {
     }
 }
 
-/// `GET /api/hosted/me` → `{origin, setup_open, github, signed_in, person,
-/// legal}`; `legal` is null when the instance shows no documents, else
-/// `{terms_url, privacy_url, version, agreed}`, `agreed` null for a guest
-/// or no session.
+/// `GET /api/hosted/me` → `{origin, setup_open, github, signed_in, member,
+/// person, legal}`; `member` is whether the session is a member's (the
+/// owner's or a connected person's, [`SessionViewer::member`]): only then
+/// does `/` open the gallery, which the gate sends a guest and a browser
+/// with no session to the landing page from. `legal` is null when the
+/// instance shows no documents, else `{terms_url, privacy_url, version,
+/// agreed}`, `agreed` null for a guest or no session.
 async fn me(
     State(s): State<AppState>,
     Extension(r): Extension<HostedRequest>,
@@ -301,6 +304,7 @@ async fn me(
             "setup_open": open,
             "github": h.github.is_some(),
             "signed_in": r.session.is_some(),
+            "member": r.session.as_ref().is_some_and(SessionViewer::member),
             "person": r.session.as_ref().map(person_view),
             "legal": legal,
         }))
@@ -1291,9 +1295,10 @@ async fn public_list(State(s): State<AppState>) -> Result<Response, ApiError> {
 /// A sign-in page (`/join/<code>`, `/signin[/<code>]`, `/device`): the
 /// gallery's entry, which shows it by its path with its first-load data
 /// ([`crate::shell::auth_page`]), sending no referrer (its URL holds a
-/// code). `/signin?next=<path>` in a browser already signed in redirects
-/// there (`303`), where the page would go itself
-/// ([`crate::shell::signin::signed_in_next`]).
+/// code). `/signin?next=<path>` in a browser signed in as a member
+/// redirects there (`303`), where the page would go itself
+/// ([`crate::shell::signin::signed_in_next`]); a guest's is the page, so
+/// its Sign in is not sent back where it came from.
 async fn signin_page(
     State(s): State<AppState>,
     _d: clax_http::agent::DeniedToGrants,
@@ -1302,10 +1307,11 @@ async fn signin_page(
     extensions: axum::http::Extensions,
     req: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let signed_in = extensions
+    let member = extensions
         .get::<HostedRequest>()
-        .is_some_and(|r| r.session.is_some());
-    if signed_in
+        .and_then(|r| r.session.as_ref())
+        .is_some_and(SessionViewer::member);
+    if member
         && matches!(uri.path(), "/signin" | "/signin/")
         && let Some(next) = crate::shell::signin::signed_in_next(uri.query())
     {
