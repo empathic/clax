@@ -739,7 +739,7 @@ mod tests {
                    scope_expires_at = '2999-01-01T00:00:00.000Z', narrow_json = '[]'
                  WHERE id = '{sam_g}';
                  PRAGMA user_version = {};",
-                crate::migrations::UNTITLED_MIGRATION
+                crate::migrations::PULLED_LINKS_MIGRATION
             ))
             .unwrap();
         }

@@ -896,7 +896,17 @@ async fn a_member_mints_agent_tokens_with_their_rights_and_revokes_them() {
     let gc = site.ts.store.grant_caller(&gid, None).unwrap();
     let (_, me) = site.get(&sam, "/api/people/me").await;
     assert_eq!(gc.person.as_deref(), me["person"]["public_id"].as_str());
-    assert_eq!(gc.rights.to_json(), me["person"]["rights"]);
+    assert_eq!(
+        gc.rights.without_zero_default().to_json(),
+        me["person"]["rights"]
+    );
+    // And, by its person's grant, the right to ask them for a queue.
+    assert!(gc.rights.allows(
+        clax_core::rights::RightType::QueueRequests,
+        "request",
+        None,
+        &|_| false
+    ));
     // It lists without its token, and People shows it as a bearer machine.
     let (s, list) = site.get(&sam, "/api/hosted/agent-tokens").await;
     assert_eq!(
