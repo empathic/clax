@@ -142,6 +142,7 @@ mod l10 {
         ("bot::draft_index", Bot),
         ("bot::draft_file", Bot),
         ("bot::events", Bot),
+        ("admin::payments", Bot),
         ("admin::people", Bot),
         ("admin::set_flags", Bot),
         ("admin::set_role", Bot),

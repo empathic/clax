@@ -7132,6 +7132,7 @@ router), and a test fails when it differs:
 | `GET /admin` | Denied | no |
 | `GET /api/access/grants` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/access/grants/{id}` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/admin/payments` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/admin/people` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/people/{person}/credits` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/admin/people/{person}/flags` | Denied | yes: 403 `not_for_agents` |

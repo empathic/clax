@@ -35,7 +35,7 @@ describe("Admin", () => {
   });
 
   it("shows the screen its tab names, under that screen's name", async () => {
-    stubFetch({ "GET /api/me/bot": meBot({ role: "admin" }), "GET /api/admin/usage": usage() });
+    stubFetch({ "GET /api/me/bot": meBot({ role: "admin" }), "GET /api/admin/usage": usage(), "GET /api/admin/payments": { orders: [], events: [], balances: [] } });
     const m = mount(AdminPage, { tab: "usage" });
     await vi.waitFor(() => expect(m.root.textContent).toContain("Credits spent (paid)"));
     expect(m.root.querySelector("h2")!.textContent).toBe("Usage");
@@ -863,8 +863,21 @@ describe("Admin › Pricing", () => {
 });
 
 describe("Admin › Usage", () => {
+  it("shows recorded orders, events and purchased balances without claiming refunds", async () => {
+    stubFetch({ "GET /api/admin/usage": usage(), "GET /api/admin/payments": {
+      orders: [{ id: "ord_1", person: "p_sam", provider: "stripe", provider_ref: "cs_test_1", at: "2026-12-15", state: "paid", amount_minor: 1000, currency: "usd", credits_milli: 1000000 }],
+      events: [{ event_id: "evt_1", provider: "stripe", provider_ref: "cs_test_1", kind: "checkout.session.completed", at: "2026-12-15" }],
+      purchases: [], balances: [{ person: "p_sam", purchased_milli: 1000000, used_milli: 250000, balance_milli: 750000 }]
+    } });
+    const m = mount(AdminUsage, {});
+    await settle();
+    expect(m.root.textContent).toContain("ord_1");
+    expect(m.root.textContent).toContain("evt_1");
+    expect(m.root.textContent).toContain("750");
+    expect(m.root.textContent).toContain("Refunds are not recorded here yet");
+  });
   it("shows revenue, cost, the free tier's cost and the margin before and after it, by person and by line", async () => {
-    stubFetch({ "GET /api/admin/usage": usage() });
+    stubFetch({ "GET /api/admin/usage": usage(), "GET /api/admin/payments": { orders: [], events: [], balances: [] } });
     const m = mount(AdminUsage, {});
     await settle();
     const stats = m.root.querySelector(".stats")!.textContent!;
@@ -874,6 +887,6 @@ describe("Admin › Usage", () => {
     expect(stats).toContain("32.8%");
     expect(stats).toContain("after the free tier: 19.4%");
     expect(m.root.textContent).toContain("Week of Oct 19 – Oct 25");
-    expect([...m.root.querySelectorAll("tbody tr")].map(r => r.querySelector("td")!.textContent)).toEqual(["Sam", "Script compute"]);
+    expect([...m.root.querySelectorAll("section[aria-labelledby=us-p] tbody tr, section[aria-labelledby=us-l] tbody tr")].map(r => r.querySelector("td")!.textContent)).toEqual(["Sam", "Script compute"]);
   });
 });
