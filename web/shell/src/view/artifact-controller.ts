@@ -878,12 +878,14 @@ export class ArtifactController {
 
   /** The frame's document reported `clax:no-cookie` (the site has no
    * session from it: the browser kept the frame's cookie, or its session
-   * ended): the shell asks it for storage access, once per report. The
-   * page's own script can post the report too, which costs it only a fresh
-   * handshake or the frame. */
+   * ended): the shell asks it for storage access, once per report, and only
+   * once it has sent the frame its pass (a report before that is no
+   * frame's answer). The page's own script can post the report too, which
+   * costs it only a fresh handshake or the frame. */
   private noCookie(): void {
     const hs = this.hs;
     if (!hs || hs.el !== this.frame?.el || hs.storage) return;
+    if (hs.phase !== "code" && hs.phase !== "done") return;
     hs.storage = true;
     this.send({ type: "clax:storage-access" });
   }
@@ -1421,7 +1423,9 @@ export class ArtifactController {
         // agent's script may greet as one: it gets no capability).
         const greeted = typeof m.file === "string" && m.file ? m.file : INDEX_FILE;
         this.gate.hello(this.s.showDraft === null && helloMatches(m, this.id, this.shown()) && this.holds(greeted));
-        if (this.hs?.phase === "code") { this.hs.phase = "done"; if (this.hs.el === this.frame?.el) this.frame.reveal(); }
+        // The handshake landed: a later report without its cookie starts
+        // its tries over.
+        if (this.hs?.phase === "code") { this.hs.phase = "done"; this.hs.tries = 0; if (this.hs.el === this.frame?.el) this.frame.reveal(); }
         this.pendingPick = null;
         this.failedParts.clear();
         // Another document's reports go with it; the same document greeting

@@ -1526,10 +1526,42 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       fromFrame(win, { type: "clax:storage-access", granted: true });
       expect(went).toEqual([CODE, START]);
       expect(ctl.state.get().openInTab).toBeNull();
+      const again = CODE.replace("state=s1", "state=s2");
+      fromFrame(win, { ...STATE, state: "s2" });
+      await vi.waitFor(() => expect(went.at(-1)).toBe(again));
       fromFrame(win, { type: "clax:no-cookie" });
       fromFrame(win, { type: "clax:storage-access", granted: true });
-      expect(went).toEqual([CODE, START]);
+      expect(went).toEqual([CODE, START, again]);
       expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+      ctl.dispose();
+    });
+
+    it("takes a report without its cookie only once the frame was sent its pass, and a greeting starts the tries over", async () => {
+      const { ctl, frame } = await started();
+      codes(sent);
+      const went = await goes();
+      const win = frame.contentWindow!;
+      const posted: unknown[] = [];
+      win.postMessage = ((m: unknown) => { posted.push(m); }) as Window["postMessage"];
+      const asks = () => posted.filter(m => (m as { type?: string }).type === "clax:storage-access").length;
+      // Before its pass, a report is no frame's answer.
+      fromFrame(win, { type: "clax:no-cookie" });
+      expect(asks()).toBe(0);
+      fromFrame(win, STATE);
+      await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+      fromFrame(win, { type: "clax:no-cookie" });
+      expect(asks()).toBe(1);
+      fromFrame(win, { type: "clax:storage-access", granted: false });
+      expect(went).toEqual([CODE, START]);
+      fromFrame(win, { ...STATE, state: "s2" });
+      await vi.waitFor(() => expect(went.at(-1)).toBe(CODE.replace("state=s1", "state=s2")));
+      hello(win);
+      // Its session ended later: a fresh start, not the tab.
+      fromFrame(win, { type: "clax:no-cookie" });
+      expect(asks()).toBe(2);
+      fromFrame(win, { type: "clax:storage-access", granted: false });
+      expect(went.at(-1)).toBe(START);
+      expect(ctl.state.get().openInTab).toBeNull();
       ctl.dispose();
     });
 
