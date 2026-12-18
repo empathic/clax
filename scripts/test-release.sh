@@ -53,10 +53,10 @@ if (cd "$T" && scripts/bump-version.sh 9.8.7 >/dev/null) && [ "$(cd "$T" && scri
     pass "bump-version writes every version, the launcher copies, skill blocks and fleet image tags included"
 else fail "bump-version writes every version"; fi
 # Bumping to a new version clears PINNED_VERSION and all four SHA256_* across
-# scripts/ensure-clax.sh and all five plugin copies so a release binary never
+# scripts/ensure-clax.sh and all six plugin copies so a release binary never
 # embeds the previous release's pin.
 pin_cleared=1
-for w in scripts/ensure-clax.sh plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/ensure-clax.sh plugins/clax-grok/scripts/ensure-clax.sh plugins/clax-antigravity/scripts/ensure-clax.sh plugins/pi/scripts/ensure-clax.sh; do
+for w in scripts/ensure-clax.sh plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/ensure-clax.sh plugins/clax-grok/scripts/ensure-clax.sh plugins/clax-antigravity/scripts/ensure-clax.sh plugins/pi/scripts/ensure-clax.sh plugins/opencode/scripts/ensure-clax.sh; do
     grep -qx 'PINNED_VERSION=""' "$T/$w" \
         && ! grep -E '^SHA256_[A-Z0-9_]+="[^"]+"$' "$T/$w" >/dev/null \
         && [ "$(grep -cE '^SHA256_[A-Z0-9_]+=""$' "$T/$w")" = 4 ] \

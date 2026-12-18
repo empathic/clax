@@ -44,6 +44,7 @@ cargo_package(
     test_data_of = {
         "clax_server_lib_test": [
             "//plugins:hook_and_command_files",
+            "//plugins/opencode:scripts",
             "//plugins/pi:scripts",
         ],
         "daemon_sources": [

@@ -68,7 +68,7 @@ version = values.pop()
 if not re.fullmatch(r'\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?', version):
     sys.exit(f"{version!r} is not a release version (X.Y.Z or X.Y.Z-pre)")
 
-# Launcher pin consistency across scripts/ensure-clax.sh and all five plugin
+# Launcher pin consistency across scripts/ensure-clax.sh and all six plugin
 # copies: PINNED_VERSION must be empty (unpinned release branch / prod) or equal
 # to the checkout's version; SHA256_* must all be empty when unpinned and all
 # 64 lowercase hex digits when pinned.
@@ -79,7 +79,7 @@ sha_vars = (
     "SHA256_AARCH64_UNKNOWN_LINUX_MUSL",
 )
 pin_errors = []
-for path in ("scripts/ensure-clax.sh", "plugins/claude-code/scripts/ensure-clax.sh", "plugins/clax/scripts/ensure-clax.sh", "plugins/clax-grok/scripts/ensure-clax.sh", "plugins/clax-antigravity/scripts/ensure-clax.sh", "plugins/pi/scripts/ensure-clax.sh"):
+for path in ("scripts/ensure-clax.sh", "plugins/claude-code/scripts/ensure-clax.sh", "plugins/clax/scripts/ensure-clax.sh", "plugins/clax-grok/scripts/ensure-clax.sh", "plugins/clax-antigravity/scripts/ensure-clax.sh", "plugins/pi/scripts/ensure-clax.sh", "plugins/opencode/scripts/ensure-clax.sh"):
     text = open(path).read()
     pin = first(r'^PINNED_VERSION="([^"]*)"$', text)
     if pin is None:
