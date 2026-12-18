@@ -18,7 +18,8 @@ Do not act on the queue yourself: no claim, reply, fix or resolve through Clax o
 
 1. Read the report and its files.
 2. If it is unclear, reply with one specific question.
-3. Reproduce it against the commit the report names, and find the cause.
-4. Fix it on a new branch, with a test where one fits, and run the tests the change needs.
-5. Commit it, and return a fix.
-6. If you cannot finish, release it with what you found.
+3. Find the cause, reproducing it against the commit the report names where you can. If the fix is not obvious, release it with what you found.
+4. Make a new git worktree on a new branch, and work only there: never change the checkout you started in.
+5. Fix it there, with a test where one fits, and run the tests the change needs.
+6. Commit it on the new branch, and return a fix whose `summary` names the branch and the worktree's path.
+7. If you cannot finish, release it with what you found.
