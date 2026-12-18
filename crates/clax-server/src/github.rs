@@ -4,8 +4,9 @@
 //! origin ([`clax_http::site_access::safe_next`]: anything else is `/`),
 //! under its MAC, and a sign-in redirects there; a `next` of the landing
 //! page ([`clax_http::hosted::LANDING`]) redirects to the person's own
-//! quickstart ([`crate::quickstart::page_of`]), or to `/` when they have
-//! none. The client the daemon holds is [`clax_http::github::GitHub`].
+//! quickstart the first time ([`crate::quickstart::first_page_of`]), and
+//! to `/` after that or when they have none. The client the daemon holds
+//! is [`clax_http::github::GitHub`].
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -253,8 +254,7 @@ pub async fn callback(
     // sees it; errors are logged only, never failing the sign-in.
     crate::quickstart::sign_in(&s, &signed.who).await;
     let next = if next == clax_http::hosted::LANDING {
-        let person = (!signed.who.owner).then(|| signed.who.viewer.public_id.clone());
-        crate::quickstart::page_of(&s, person)
+        crate::quickstart::first_page_of(&s, &signed.who)
             .await
             .unwrap_or_else(|| "/".into())
     } else {

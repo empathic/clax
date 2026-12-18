@@ -78,10 +78,13 @@ pub(crate) async fn sign_in(s: &AppState, who: &SessionViewer) {
     update(s, person).await;
 }
 
-/// The shell page, `/a/<ID>`, of the quickstart of `person` (`None`: the
-/// owner) while it is a live artifact of theirs; else `None`. A failure is
-/// logged.
-pub(crate) async fn page_of(s: &AppState, person: Option<String>) -> Option<String> {
+/// Where a sign-in from the landing page takes `who`, the owner as a
+/// member: the shell page, `/a/<ID>`, of their quickstart while it is a
+/// live artifact of theirs, once per account. A sign-in that goes there
+/// marks it ([`clax_store::Store::mark_quickstart_opened`]), and none goes
+/// there again. Else `None`. A failure is logged.
+pub(crate) async fn first_page_of(s: &AppState, who: &SessionViewer) -> Option<String> {
+    let person = (!who.owner).then(|| who.viewer.public_id.clone());
     let found = s
         .store_call(move |st| {
             let q = st.quickstart_of(person.as_deref())?;
@@ -91,7 +94,8 @@ pub(crate) async fn page_of(s: &AppState, person: Option<String>) -> Option<Stri
             let theirs = st
                 .get_artifact(&id)?
                 .is_some_and(|a| a.authors.creator == person);
-            Ok(theirs.then(|| format!("/a/{}", id.as_str())))
+            let first = theirs && st.mark_quickstart_opened(person.as_deref())?;
+            Ok(first.then(|| format!("/a/{}", id.as_str())))
         })
         .await;
     found.unwrap_or_else(|e| {

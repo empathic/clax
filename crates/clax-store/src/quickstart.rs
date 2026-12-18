@@ -299,6 +299,22 @@ impl Store {
         }))
     }
 
+    /// Records that a sign-in from the landing page opened the quickstart
+    /// of `person` (`None`: the owner): `true` the first time, `false` once
+    /// one has. The mark is the account's, kept in `install` under
+    /// `quickstart_opened:<person key>` with the time it was made, so no
+    /// browser, device or session changes it.
+    pub fn mark_quickstart_opened(&self, person: Option<&str>) -> Result<bool> {
+        let k = format!("quickstart_opened:{}", person_key(person));
+        let now = self.now();
+        self.with_tx(|tx| {
+            Ok(tx.execute(
+                "INSERT OR IGNORE INTO install (k, v) VALUES (?1, ?2)",
+                params![k, now],
+            )? == 1)
+        })
+    }
+
     /// Runs the untouched rule on the row of `key` in one write
     /// transaction, setting `stopped_at` when it stops updates.
     fn apply_rule(&self, key: &str) -> Result<Rule> {
@@ -537,6 +553,19 @@ mod tests {
         assert_eq!(q.person, "p7k2");
         assert_eq!(q.artifact_id, Some(id_of(&artifact)));
         assert!(st.quickstart_of(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_quickstart_is_marked_opened_once_per_person() {
+        let (_d, st) = store();
+        assert!(st.mark_quickstart_opened(Some("p7k2")).unwrap());
+        assert!(!st.mark_quickstart_opened(Some("p7k2")).unwrap());
+        assert!(
+            st.mark_quickstart_opened(None).unwrap(),
+            "the owner's is their own"
+        );
+        assert!(!st.mark_quickstart_opened(None).unwrap());
+        assert!(st.mark_quickstart_opened(Some("q3m8")).unwrap());
     }
 
     #[tokio::test]
