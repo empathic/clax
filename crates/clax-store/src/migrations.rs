@@ -6258,7 +6258,10 @@ mod tests {
             super::CLAX_ERASES_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 34].contains("ADD COLUMN pulled"));
-        assert_eq!(super::GRANT_RAISES_MIGRATION, super::PULLED_LINKS_MIGRATION + 1);
+        assert_eq!(
+            super::GRANT_RAISES_MIGRATION,
+            super::PULLED_LINKS_MIGRATION + 1
+        );
         assert!(MIGRATIONS[first + 35].contains("CREATE TABLE grant_elevations ("));
         assert_eq!(MIGRATIONS.len() as u32, super::GRANT_RAISES_MIGRATION);
     }
