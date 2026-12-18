@@ -452,7 +452,7 @@ pub(super) fn rights_of_row(c: &rusqlite::Connection, viewer_id: &str) -> Result
 
 /// The rights set on viewer row `viewer_id` (by default the collaborator
 /// preset), without its artifact shares: what People shows and edits.
-fn stored_rights_of_row(c: &rusqlite::Connection, viewer_id: &str) -> Result<Rights> {
+pub(crate) fn stored_rights_of_row(c: &rusqlite::Connection, viewer_id: &str) -> Result<Rights> {
     Ok(stored_row(c, viewer_id)?.1)
 }
 

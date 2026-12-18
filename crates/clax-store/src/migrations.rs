@@ -2800,6 +2800,82 @@ pub const MIGRATIONS: &[&str] = &[
         artifact_id TEXT PRIMARY KEY,
         version INTEGER
     );",
+    // 78 (`ACCESS_NOTICES_MIGRATION`): the notices each clax's shell object
+    // is owed (`crate::access_notices`, the access design of 2026-12-17,
+    // rules 6 to 9 and 13). `viewers.access_revision` rises with each
+    // change of what a site reads of a viewer: their being a person, their
+    // removal or reinstatement, their rights, their display name.
+    // `access_passes_at` keeps each browser session (its cookie's SHA-256)
+    // a clax's shell object recorded a first pass for (rule 6), until the
+    // session ends. `access_notices_owed` keeps a notice owed to a moving
+    // or moved clax, written by these triggers in the transaction of the
+    // change that owes it, until its shell object took it: a viewer's
+    // change owes a `person` notice to each clax a live session of theirs
+    // was recorded at and each shared with them, and their removal or
+    // reinstatement a `maker` notice to each clax they made; a session
+    // ended or deleted while live owes a `session` notice to each clax it
+    // was recorded at. A notice owed again replaces the one owed before,
+    // with the newer revision, and is due at once.
+    //
+    // `access_notices_owed` is the migration's mark (`MARKS_AFTER_APP`).
+    "ALTER TABLE viewers ADD COLUMN access_revision INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE access_passes_at (
+        sha256 TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (sha256, artifact_id)
+    );
+    CREATE TABLE access_notices_owed (
+        artifact_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('person', 'maker', 'session')),
+        subject TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_try TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (artifact_id, kind, subject)
+    );
+    CREATE INDEX access_notices_owed_by_next_try ON access_notices_owed(next_try);
+    CREATE TRIGGER access_person_changed
+    AFTER UPDATE OF person, person_revoked_at, rights_json, display_name ON viewers
+    WHEN OLD.person IS NOT NEW.person OR OLD.person_revoked_at IS NOT NEW.person_revoked_at
+      OR OLD.rights_json IS NOT NEW.rights_json OR OLD.display_name IS NOT NEW.display_name
+    BEGIN
+        UPDATE viewers SET access_revision = access_revision + 1 WHERE id = NEW.id;
+        INSERT OR REPLACE INTO access_notices_owed (artifact_id, kind, subject, revision)
+        SELECT p.artifact_id, 'person', NEW.public_id, NEW.access_revision + 1
+          FROM access_passes_at p JOIN browser_sessions b ON b.sha256 = p.sha256
+         WHERE b.viewer_id = NEW.id AND b.ended_at IS NULL
+           AND p.artifact_id IN (SELECT artifact_id FROM clax_access_moved)
+        UNION
+        SELECT s.artifact_id, 'person', NEW.public_id, NEW.access_revision + 1
+          FROM artifact_shares s
+         WHERE s.viewer_id = NEW.id
+           AND s.artifact_id IN (SELECT artifact_id FROM clax_access_moved);
+        INSERT OR REPLACE INTO access_notices_owed (artifact_id, kind, subject, revision)
+        SELECT a.id, 'maker', NEW.public_id, NEW.access_revision + 1
+          FROM artifacts a
+         WHERE a.person = NEW.public_id
+           AND (OLD.person_revoked_at IS NULL) != (NEW.person_revoked_at IS NULL)
+           AND a.id IN (SELECT artifact_id FROM clax_access_moved);
+    END;
+    CREATE TRIGGER access_session_ended
+    AFTER UPDATE OF ended_at ON browser_sessions
+    WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
+    BEGIN
+        INSERT OR REPLACE INTO access_notices_owed (artifact_id, kind, subject)
+        SELECT artifact_id, 'session', 'browser-' || substr(NEW.sha256, 1, 20)
+          FROM access_passes_at WHERE sha256 = NEW.sha256;
+        DELETE FROM access_passes_at WHERE sha256 = NEW.sha256;
+    END;
+    CREATE TRIGGER access_session_deleted
+    AFTER DELETE ON browser_sessions
+    WHEN OLD.ended_at IS NULL
+    BEGIN
+        INSERT OR REPLACE INTO access_notices_owed (artifact_id, kind, subject)
+        SELECT artifact_id, 'session', 'browser-' || substr(OLD.sha256, 1, 20)
+          FROM access_passes_at WHERE sha256 = OLD.sha256;
+        DELETE FROM access_passes_at WHERE sha256 = OLD.sha256;
+    END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2924,9 +3000,12 @@ pub const CLAX_ERASES_MIGRATION: u32 = CLAX_ADMISSIONS_MIGRATION + 1;
 /// The migration that adds `remote_links.pulled`, as a schema version.
 pub const PULLED_LINKS_MIGRATION: u32 = CLAX_ERASES_MIGRATION + 1;
 
-/// The migration that adds `clax_access_moved`, as a schema version, and
-/// this build's last.
+/// The migration that adds `clax_access_moved`, as a schema version.
 pub const ACCESS_MOVED_MIGRATION: u32 = PULLED_LINKS_MIGRATION + 1;
+
+/// The migration that adds the notices owed to the claxen's shell objects
+/// (`access_notices_owed`), as a schema version, and this build's last.
+pub const ACCESS_NOTICES_MIGRATION: u32 = ACCESS_MOVED_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3089,11 +3168,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`ACCESS_MOVED_MIGRATION`]. They follow the app's in every
+/// [`ACCESS_NOTICES_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 28] = [
+const MARKS_AFTER_APP: [Mark<'static>; 29] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3122,6 +3201,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 28] = [
     Mark::Trigger("clax_erase_owed_on_purge"),
     Mark::Column("remote_links", "pulled"),
     Mark::Table("clax_access_moved"),
+    Mark::Table("access_notices_owed"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -6244,7 +6324,12 @@ mod tests {
             super::PULLED_LINKS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 35].contains("CREATE TABLE clax_access_moved ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(
+            super::ACCESS_NOTICES_MIGRATION,
+            super::ACCESS_MOVED_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 36].contains("CREATE TABLE access_notices_owed ("));
+        assert_eq!(MIGRATIONS.len() as u32, super::ACCESS_NOTICES_MIGRATION);
     }
 
     #[test]
@@ -6414,7 +6499,13 @@ mod tests {
             // The schema as it was at 67 (without 68's analytics and 69's
             // queue requests), with an artifact.
             c.execute_batch(
-                "DROP TABLE clax_access_moved;
+                "DROP TRIGGER access_person_changed;
+                 DROP TRIGGER access_session_ended;
+                 DROP TRIGGER access_session_deleted;
+                 DROP TABLE access_notices_owed;
+                 DROP TABLE access_passes_at;
+                 ALTER TABLE viewers DROP COLUMN access_revision;
+                 DROP TABLE clax_access_moved;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
@@ -6447,7 +6538,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6494,7 +6585,13 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "DROP TABLE clax_access_moved;
+                "DROP TRIGGER access_person_changed;
+                 DROP TRIGGER access_session_ended;
+                 DROP TRIGGER access_session_deleted;
+                 DROP TABLE access_notices_owed;
+                 DROP TABLE access_passes_at;
+                 ALTER TABLE viewers DROP COLUMN access_revision;
+                 DROP TABLE clax_access_moved;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
@@ -6518,7 +6615,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6553,7 +6650,13 @@ mod tests {
             // inbox as migration 70 made it), with an inbox item of each
             // kind it took and a queue with members.
             c.execute_batch(&format!(
-                "DROP TABLE clax_access_moved;
+                "DROP TRIGGER access_person_changed;
+                 DROP TRIGGER access_session_ended;
+                 DROP TRIGGER access_session_deleted;
+                 DROP TABLE access_notices_owed;
+                 DROP TABLE access_passes_at;
+                 ALTER TABLE viewers DROP COLUMN access_revision;
+                 DROP TABLE clax_access_moved;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
@@ -6646,7 +6749,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6701,7 +6804,13 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "DROP TABLE clax_access_moved;
+                "DROP TRIGGER access_person_changed;
+                 DROP TRIGGER access_session_ended;
+                 DROP TRIGGER access_session_deleted;
+                 DROP TABLE access_notices_owed;
+                 DROP TABLE access_passes_at;
+                 ALTER TABLE viewers DROP COLUMN access_revision;
+                 DROP TABLE clax_access_moved;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP INDEX clax_erase_owed_by_next_try;
@@ -6718,7 +6827,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
@@ -6787,7 +6896,9 @@ mod tests {
         assert_eq!(super::CLAX_ADMISSIONS_MIGRATION, 74);
         assert_eq!(super::CLAX_ERASES_MIGRATION, 75);
         assert_eq!(super::PULLED_LINKS_MIGRATION, 76);
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(super::ACCESS_MOVED_MIGRATION, 77);
+        assert_eq!(super::ACCESS_NOTICES_MIGRATION, 78);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7567,7 +7678,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8067,14 +8178,15 @@ mod tests {
         // to 66, the Content Security Policy's to 67, analytics' to 68, the
         // preview fixes' to 69, the queue requests' to 70, the queue makers' to 71,
         // the queue access's to 72, the grant graph's to 73, the clax
-        // admissions' to 74, the clax erases' to 75 and the pulled links' to 76.
+        // admissions' to 74, the clax erases' to 75, the pulled links' to 76,
+        // the access moves' to 77 and the access notices' to 78.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+            assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -8082,8 +8194,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::ACCESS_MOVED_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 76 after it are one later now"
+            super::ACCESS_NOTICES_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 78 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -8102,7 +8214,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&copied), super::ACCESS_NOTICES_MIGRATION);
         assert_eq!(
             every_row(&copied),
             before,
@@ -8116,7 +8228,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::ACCESS_MOVED_MIGRATION + 1, schema, rows)
+            (super::ACCESS_NOTICES_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8390,7 +8502,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(last, super::ACCESS_NOTICES_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -9018,7 +9130,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9294,7 +9406,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9384,7 +9496,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9706,7 +9818,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -9966,7 +10078,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_MOVED_MIGRATION);
+        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -9977,7 +10089,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::ACCESS_MOVED_MIGRATION
+                    if found == super::ACCESS_NOTICES_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

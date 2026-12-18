@@ -122,13 +122,28 @@ impl Store {
             .clax_access(aid.as_str())?
             .filter(|a| !a.deleted)
             .ok_or(CoreError::NotFound)?;
-        let (link, listed): (Option<String>, bool) = self.with_read(|c| {
-            Ok(c.query_row(
-                "SELECT link_access, link_listed FROM artifacts WHERE id = ?1",
-                params![aid.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?)
-        })?;
+        // The maker's revision (`viewers.access_revision`) as the record's
+        // takedown revision: a maker notice it already holds, still owed
+        // across the move, changes nothing at the shell object.
+        let (link, listed, takedown_revision): (Option<String>, bool, u64) =
+            self.with_read(|c| {
+                let (link, listed) = c.query_row(
+                    "SELECT link_access, link_listed FROM artifacts WHERE id = ?1",
+                    params![aid.as_str()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let revision: Option<i64> = match access.maker.as_deref() {
+                    None => None,
+                    Some(maker) => c
+                        .query_row(
+                            "SELECT access_revision FROM viewers WHERE public_id = ?1",
+                            params![maker],
+                            |r| r.get(0),
+                        )
+                        .optional()?,
+                };
+                Ok((link, listed, revision.map_or(0, |r| r.max(0) as u64)))
+            })?;
         let mut shares: Vec<_> = (access.shares.iter())
             .map(|s| (s.public_id.clone(), s.access))
             .collect();
@@ -145,7 +160,7 @@ impl Store {
                 listed: listed && link.is_some(),
                 world: access.world,
             },
-            takedown_revision: 0,
+            takedown_revision,
             instance_key: self.access_ticket_key()?.verifying_key(),
         })
     }

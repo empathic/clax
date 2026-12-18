@@ -576,6 +576,38 @@ async fn accept_signin_link(
     Ok(signed_in_response(&h, signed, json!({}), "person"))
 }
 
+/// `POST /api/hosted/ticket` → `{ticket, expires}`: a ticket for the
+/// browser's live session (the access design of 2026-12-17), signed by the
+/// instance's key, carrying the session's audit ID, its viewer's public ID,
+/// what the instance says of them (revision, rights as set, display name)
+/// and the session's expiry; `expires` (Unix seconds) is the end of its
+/// life. 401 `sign_in_required` without a live session.
+async fn ticket(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Extension(r): Extension<HostedRequest>,
+) -> Result<Response, ApiError> {
+    browser_only(&headers)?;
+    session_of(&r)?;
+    let sha = r.cookie_sha256.clone().unwrap_or_default();
+    let issued = s.store_call(move |st| st.access_ticket(&sha)).await?;
+    // Ended or expired since the gate read it.
+    let Some((signed, claims)) = issued else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "sign_in_required",
+            "sign in to Clax first",
+        ));
+    };
+    Ok(no_store(
+        Json(json!({
+            "ticket": signed.expose(),
+            "expires": clax_store::access_notices::ticket_expires(&claims),
+        }))
+        .into_response(),
+    ))
+}
+
 /// `POST /api/hosted/signout`: ends the browser's session and clears its
 /// cookie; 204 whether or not one was live.
 async fn sign_out(
@@ -1679,6 +1711,7 @@ pub fn router() -> Router<AppState> {
             post(accept_signin_link),
         )
         .route("/api/hosted/signout", post(sign_out))
+        .route("/api/hosted/ticket", post(ticket))
         .route(
             "/api/hosted/agent-tokens",
             get(list_tokens).post(mint_token),

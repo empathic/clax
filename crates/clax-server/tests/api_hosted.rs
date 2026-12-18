@@ -852,6 +852,49 @@ async fn signing_out_ends_the_session_and_clears_the_cookie() {
     assert_eq!(s, 204);
 }
 
+/// A ticket is the browser's live session's alone: signed by the
+/// instance's key, naming the session by its audit ID and its person with
+/// their revision, rights as set and display name; none once it ended.
+#[tokio::test]
+async fn a_ticket_names_the_live_session_and_what_the_instance_says_of_its_person() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let sam = site.person(&owner, "Sam").await;
+    let (s, v) = site.post(&sam, "/api/hosted/ticket", json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    let st = &site.ts.store;
+    let key = st.access_ticket_key().unwrap().verifying_key();
+    let now = clax_core::working::Clock::now(&*site.clock).timestamp();
+    let t = clax_core::access::verify_ticket(v["ticket"].as_str().unwrap(), &[key], now).unwrap();
+    let c = t.claims();
+    let cookie = sam.cookie.as_deref().unwrap();
+    assert_eq!(
+        c.session,
+        clax_store::hosted::browser_session_id(&clax_core::secret::sha256_hex(cookie))
+    );
+    let pid = site.pid(&sam).await;
+    assert_eq!(c.person, pid);
+    assert_eq!(c.person_rights, st.access_person(&pid).unwrap().unwrap());
+    assert!(c.person_rights.named);
+    assert!(c.person_rights.rights.is_some());
+    assert_eq!(c.issued, now);
+    assert_eq!(
+        v["expires"].as_i64(),
+        Some(now + clax_core::access::TICKET_LIFE_S)
+    );
+    // No session, no ticket.
+    let (s, _) = site
+        .post(&Browser::default(), "/api/hosted/ticket", json!({}))
+        .await;
+    assert_eq!(s, 401);
+    site.req(&sam, reqwest::Method::POST, "/api/hosted/signout")
+        .send()
+        .await
+        .unwrap();
+    let (s, v) = site.post(&sam, "/api/hosted/ticket", json!({})).await;
+    assert_eq!((s, code(&v)), (401, "sign_in_required"));
+}
+
 #[tokio::test]
 async fn a_member_mints_agent_tokens_with_their_rights_and_revokes_them() {
     let site = Site::new().await;
