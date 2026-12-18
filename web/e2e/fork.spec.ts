@@ -1,5 +1,6 @@
 import { test, expect, type Daemon, publish } from "./fixtures";
 import { guestOn, hostedDaemon, ownerOf, shareByLink } from "./hosted-helpers";
+import { walkthroughShot } from "./walkthrough";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -24,6 +25,7 @@ test("the owner forks the version shown, lands on the fork and sees where it cam
   const dialog = page.getByRole("dialog", { name: "Fork this version?" });
   await expect(dialog).toContainText("Fork v1 of “Fork me” into an artifact of your own?");
   await expect(dialog.getByRole("button", { name: "Fork", exact: true })).toBeFocused();
+  await walkthroughShot(page, "fork-dialog");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await fork.click();
@@ -41,6 +43,7 @@ test("the owner forks the version shown, lands on the fork and sees where it cam
   const lineage = page.locator(".ttl .by a.lineage");
   await expect(lineage).toHaveText("Forked from Fork me v1");
   await expect(lineage).toHaveAttribute("href", `/a/${id}/v/1`);
+  await walkthroughShot(page, "forked", { clip: page.locator(".topbar") });
   const body = await (await fetch(`${d.base}/api/artifacts/${fid}/versions/1/files/index.html`)).text();
   expect(body).toBe("<main><h2>One</h2></main>");
   // The link goes back to the source's version.
@@ -55,8 +58,14 @@ test("at phone width Fork is in the more menu and the source stays named", async
   await page.goto(`${d.base}/a/${id}`);
   await expect(page.locator(".topbar button.fork")).toBeHidden();
   await page.locator(".topbar button[aria-label=More]").click();
-  await page.getByRole("menuitem", { name: "Fork…" }).click();
-  await page.getByRole("dialog", { name: "Fork this version?" }).getByRole("button", { name: "Fork", exact: true }).click();
+  const item = page.getByRole("menuitem", { name: "Fork…" });
+  await expect(item).toBeVisible();
+  await walkthroughShot(page, "phone-menu");
+  await item.click();
+  const dialog = page.getByRole("dialog", { name: "Fork this version?" });
+  await expect(dialog.getByRole("button", { name: "Fork", exact: true })).toBeFocused();
+  await walkthroughShot(page, "phone-dialog");
+  await dialog.getByRole("button", { name: "Fork", exact: true }).click();
   await expect(page).not.toHaveURL(new RegExp(`/a/${id}`));
   await expect(page.locator(".ttl .by a.lineage")).toHaveText("Forked from Phone fork v2");
   await expect(page.locator(".ttl .by a.lineage")).toBeVisible();
