@@ -83,6 +83,10 @@ pub struct ConsumeArgs {
     /// with the arguments after `--`, then the prompt.
     #[arg(long, value_name = "PROGRAM", conflicts_with = "agent")]
     pub exec: Option<OsString>,
+    /// Let the harness edit files and run commands without asking, as it
+    /// must to fix a report and write its outcome.
+    #[arg(long)]
+    pub allow_edits: bool,
     /// Seconds between renewals of the claim while a report is worked.
     #[arg(long, hide = true, default_value_t = 120)]
     pub renew_secs: u64,
@@ -121,6 +125,64 @@ impl Agent {
             Agent::Antigravity => "Antigravity",
         }
     }
+
+    /// The options `--allow-edits` passes: the narrowest of the harness's
+    /// own that let a run without a person edit files anywhere, run
+    /// commands and commit (Pi asks nothing).
+    fn edit_options(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => &[
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Bash,Read,Edit,Write",
+            ],
+            Agent::Codex => &["--sandbox", "danger-full-access"],
+            Agent::Pi => &[],
+            Agent::Grok => &["--always-approve"],
+            Agent::Antigravity => &["--dangerously-skip-permissions"],
+        }
+    }
+
+    /// The harness's own options that set what it may do without asking:
+    /// with one of them among the arguments after `--`, `--allow-edits`
+    /// adds nothing.
+    fn permission_options(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => &[
+                "--permission-mode",
+                "--dangerously-skip-permissions",
+                "--allowedTools",
+                "--allowed-tools",
+            ],
+            Agent::Codex => &[
+                "-s",
+                "--sandbox",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--approve-for-me",
+            ],
+            Agent::Pi => &[],
+            Agent::Grok => &[
+                "--always-approve",
+                "--permission-mode",
+                "--allow",
+                "--allowedTools",
+                "--allowed-tools",
+            ],
+            Agent::Antigravity => &["--mode", "--dangerously-skip-permissions"],
+        }
+    }
+}
+
+/// Whether `args` holds one of the options `names`, alone or as
+/// `name=value`.
+fn has_option(args: &[String], names: &[&str]) -> bool {
+    args.iter().any(|a| {
+        names.iter().any(|n| {
+            a.strip_prefix(n)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        })
+    })
 }
 
 /// What works each report: a harness, or the program `--exec` names.
@@ -150,28 +212,174 @@ impl Worker {
     /// The arguments of one run on `prompt` for the report whose files are
     /// in `dir`, with `extra` arguments: a harness runs once without a
     /// person, with `dir` added to the directories it may use (Pi uses
-    /// any); a program gets `extra`, then the prompt.
-    pub fn args(&self, prompt: &str, dir: &Path, extra: &[String]) -> Vec<OsString> {
-        let dir = dir.as_os_str();
-        let (head, prompt_last): (Vec<&OsStr>, bool) = match self {
-            Worker::Agent(Agent::Claude | Agent::Grok | Agent::Antigravity) => {
-                (vec!["--add-dir".as_ref(), dir, "-p".as_ref()], false)
-            }
-            Worker::Agent(Agent::Codex) => (vec!["exec".as_ref(), "--add-dir".as_ref(), dir], true),
-            Worker::Agent(Agent::Pi) => (vec!["-p".as_ref()], true),
-            Worker::Exec(_) => (vec![], true),
+    /// any), and with `allow_edits` its [`Agent::edit_options`] unless
+    /// `extra` sets its permissions; Claude Code streams its steps as JSON
+    /// unless `extra` names an output format. A program gets `extra`, then
+    /// the prompt.
+    pub fn args(
+        &self,
+        prompt: &str,
+        dir: &Path,
+        extra: &[String],
+        allow_edits: bool,
+    ) -> Vec<OsString> {
+        let mut out: Vec<OsString> = match self {
+            Worker::Agent(Agent::Codex) => vec!["exec".into(), "--add-dir".into(), dir.into()],
+            Worker::Agent(Agent::Pi) | Worker::Exec(_) => vec![],
+            Worker::Agent(_) => vec!["--add-dir".into(), dir.into()],
         };
-        let mut out: Vec<OsString> = head.into_iter().map(OsString::from).collect();
+        if let Worker::Agent(a) = self
+            && allow_edits
+            && !has_option(extra, a.permission_options())
+        {
+            out.extend(a.edit_options().iter().map(OsString::from));
+        }
+        if self.streams(extra) {
+            out.extend(["--output-format", "stream-json", "--verbose"].map(OsString::from));
+        }
         let extra = extra.iter().map(OsString::from);
-        if prompt_last {
-            out.extend(extra);
-            out.push(prompt.into());
-        } else {
-            out.push(prompt.into());
-            out.extend(extra);
+        match self {
+            Worker::Agent(Agent::Claude | Agent::Grok | Agent::Antigravity) => {
+                out.extend(["-p".into(), prompt.into()]);
+                out.extend(extra);
+            }
+            Worker::Agent(Agent::Pi) => {
+                out.push("-p".into());
+                out.extend(extra);
+                out.push(prompt.into());
+            }
+            Worker::Agent(Agent::Codex) | Worker::Exec(_) => {
+                out.extend(extra);
+                out.push(prompt.into());
+            }
         }
         out
     }
+
+    /// Whether its output is Claude Code's `stream-json`, shown as
+    /// [`claude_step`] lines: Claude Code's, unless `extra` names an
+    /// output format.
+    fn streams(&self, extra: &[String]) -> bool {
+        *self == Worker::Agent(Agent::Claude) && !has_option(extra, &["--output-format"])
+    }
+
+    /// Whether a run may stop at a permission prompt nobody answers: a
+    /// harness that asks before edits, run without `allow_edits` or a
+    /// permission option of its own in `extra`.
+    fn gated(&self, allow_edits: bool, extra: &[String]) -> bool {
+        match self {
+            Worker::Agent(a) => {
+                !a.edit_options().is_empty()
+                    && !allow_edits
+                    && !has_option(extra, a.permission_options())
+            }
+            Worker::Exec(_) => false,
+        }
+    }
+}
+
+/// The longest step line shown, in characters.
+const STEP_CHARS: usize = 120;
+
+/// The line one line of Claude Code's `stream-json` output shows: each
+/// tool it calls and its text, and how a run that failed or was refused a
+/// tool ended; `None` for anything else. Paths under one of `bases` are
+/// shown relative to it. A line that is not JSON is shown as it is.
+pub fn claude_step(line: &str, bases: &[&Path]) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Some(one_line(line));
+    };
+    let shown = match v["type"].as_str()? {
+        "assistant" => v["message"]["content"]
+            .as_array()?
+            .iter()
+            .filter_map(|b| match b["type"].as_str()? {
+                "text" => Some(b["text"].as_str()?.to_string()),
+                "tool_use" => Some(tool_step(b["name"].as_str()?, &b["input"], bases)),
+                _ => None,
+            })
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("; "),
+        "result" => result_step(&v)?,
+        _ => return None,
+    };
+    (!shown.is_empty()).then(|| one_line(&shown))
+}
+
+fn tool_step(name: &str, input: &Value, bases: &[&Path]) -> String {
+    let path = |key: &str| input[key].as_str().map(|p| relative(p, bases));
+    let text = |key: &str| input[key].as_str().map(str::to_string);
+    let step = match name {
+        "Read" => path("file_path").map(|p| format!("reading {p}")),
+        "Edit" | "MultiEdit" => path("file_path").map(|p| format!("editing {p}")),
+        "NotebookEdit" => path("notebook_path").map(|p| format!("editing {p}")),
+        "Write" => path("file_path").map(|p| format!("writing {p}")),
+        "Bash" => text("command").map(|c| format!("running: {c}")),
+        "Grep" | "Glob" => text("pattern").map(|p| format!("searching for {p}")),
+        "WebFetch" => text("url").map(|u| format!("fetching {u}")),
+        "Task" | "Agent" => text("description").map(|d| format!("starting a subagent: {d}")),
+        _ => None,
+    };
+    step.unwrap_or_else(|| format!("using {name}"))
+}
+
+fn result_step(v: &Value) -> Option<String> {
+    let mut out = Vec::new();
+    if v["is_error"] == true {
+        let why = v["errors"]
+            .as_array()
+            .and_then(|e| e.first())
+            .and_then(Value::as_str)
+            .or(v["result"].as_str())
+            .or(v["subtype"].as_str())
+            .unwrap_or("an error");
+        out.push(format!("stopped: {why}"));
+    }
+    let mut denied: Vec<&str> = Vec::new();
+    for d in v["permission_denials"].as_array().into_iter().flatten() {
+        if let Some(t) = d["tool_name"].as_str()
+            && !denied.contains(&t)
+        {
+            denied.push(t);
+        }
+    }
+    if !denied.is_empty() {
+        out.push(format!("not allowed: {}", denied.join(", ")));
+    }
+    (!out.is_empty()).then(|| out.join("; "))
+}
+
+/// `path` relative to the first of `bases` it is under, else as it is.
+fn relative(path: &str, bases: &[&Path]) -> String {
+    bases
+        .iter()
+        .find_map(|b| {
+            Path::new(path)
+                .strip_prefix(b)
+                .ok()
+                .filter(|r| !r.as_os_str().is_empty())
+        })
+        .map_or_else(|| path.to_string(), |r| r.to_string_lossy().into_owned())
+}
+
+/// `raw` on one line, safe to print, its spaces collapsed, at most
+/// [`STEP_CHARS`] long.
+fn one_line(raw: &str) -> String {
+    let flat = term::clean_line(raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.chars().count() <= STEP_CHARS {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(STEP_CHARS - 1).collect();
+    cut.push('…');
+    cut
 }
 
 /// What the prompt is made of: the procedure (`None`: the default), the
@@ -241,15 +449,27 @@ pub enum Ended {
 }
 
 /// How a run of `who` that exited `status` ended, with its outcome file's
-/// text `file` (`None`: no file).
-pub fn ended(who: &str, status: Result<ExitStatus, String>, file: Option<String>) -> Ended {
+/// text `file` (`None`: no file); `gated`: it ran without leave to edit
+/// files, as [`Worker::gated`] says.
+pub fn ended(
+    who: &str,
+    status: Result<ExitStatus, String>,
+    file: Option<String>,
+    gated: bool,
+) -> Ended {
     match status {
         Err(e) => return Ended::Failed(format!("{who} did not run: {e}")),
         Ok(s) if !s.success() => return Ended::Failed(format!("{who} {s}")),
         Ok(_) => {}
     }
     let Some(text) = file else {
-        return Ended::Failed(format!("{who} wrote no outcome.json"));
+        return Ended::Failed(if gated {
+            format!(
+                "{who} wrote no outcome.json, and ran without --allow-edits, which may have kept it from writing one"
+            )
+        } else {
+            format!("{who} wrote no outcome.json")
+        });
     };
     match serde_json::from_str::<Outcome>(&text) {
         Ok(Outcome::Fix { summary, .. }) if summary.trim().is_empty() => {
@@ -338,13 +558,22 @@ fn call(
     c.request_with(method, path, body, timeout, &[])
 }
 
-/// The consumer this run is.
+/// The consumer this run is; its name is not known to a token's run.
 struct Consumer {
     queue: String,
     id: String,
+    name: Option<String>,
 }
 
 impl Consumer {
+    /// How status lines name it.
+    fn shown(&self) -> String {
+        match &self.name {
+            Some(n) => format!("\"{}\"", term::clean_line(n)),
+            None => format!("consumer {}", self.id),
+        }
+    }
+
     fn at(&self, tail: &str) -> String {
         format!("/api/queues/{}/consumers/{}{tail}", self.queue, self.id)
     }
@@ -375,7 +604,12 @@ fn open(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<(Clien
                 "--as names a consumer to run with your own credentials; a token is its own consumer's"
             );
         }
-        return Ok((Client::for_instance(url, token), Consumer { queue, id }));
+        let k = Consumer {
+            queue,
+            id,
+            name: None,
+        };
+        return Ok((Client::for_instance(url, token), k));
     }
     let queue = queue_id(&QueueArg { queue: named_queue })?;
     let conn = match &a.remote {
@@ -401,22 +635,57 @@ fn open(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<(Clien
     let all = list(|p| conn.get(p), &queue)?;
     let k = pick(&all, a.consumer.as_deref())?;
     let id = k["id"].as_str().unwrap_or_default().to_string();
-    Ok((conn, Consumer { queue, id }))
+    let name = k["name"].as_str().map(str::to_string);
+    Ok((conn, Consumer { queue, id, name }))
 }
 
-/// `worker`'s run on `prompt` for the report whose files are in `dir`,
-/// with `extra` arguments: in the current directory, with `dir` named in
-/// `CLAX_REPORT_DIR`, no consumer token in its environment, and its output
-/// on stderr.
-fn command(worker: &Worker, prompt: &str, dir: &Path, extra: &[String]) -> anyhow::Result<Command> {
+/// `w`'s worker's run on `prompt` for the report whose files are in `dir`:
+/// in the current directory, with `dir` named in `CLAX_REPORT_DIR`, no
+/// consumer token in its environment, and its output on stderr, or piped
+/// when it [streams](Worker::streams).
+fn command(w: &Working<'_>, prompt: &str, dir: &Path) -> anyhow::Result<Command> {
     use std::os::fd::AsFd;
-    let mut c = Command::new(worker.program());
-    c.args(worker.args(prompt, dir, extra))
+    let mut c = Command::new(w.worker.program());
+    c.args(w.worker.args(prompt, dir, w.extra, w.allow_edits))
         .env("CLAX_REPORT_DIR", dir)
         .env_remove("CLAX_CONSUMER_TOKEN")
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?));
+        .stdin(Stdio::null());
+    if w.worker.streams(w.extra) {
+        c.stdout(Stdio::piped());
+    } else {
+        c.stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?));
+    }
     Ok(c)
+}
+
+/// Shows each line of Claude Code's `stream-json` on `out` as its
+/// [`claude_step`] on stderr, until `out` closes; the receiver hears when
+/// it has.
+fn show_steps(out: std::process::ChildStdout, dir: &Path) -> mpsc::Receiver<()> {
+    use std::io::BufRead;
+    let dir = dir.to_path_buf();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        let bases = [dir.as_path(), cwd.as_path()];
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some(step) = claude_step(&line, &bases) {
+                eprintln!("  {step}");
+            }
+        }
+        let _ = done.send(());
+    });
+    finished
+}
+
+/// `d` as status lines show it: `45s`, `2m`, `1h05m`.
+fn took(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        _ => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
+    }
 }
 
 /// Whether `bin` names a file that can run: as a path, or found on `PATH`.
@@ -554,10 +823,26 @@ fn work(c: &Client, k: &Consumer, tid: &str, w: &Working<'_>) -> anyhow::Result<
         Err(e) => return Err(e),
     };
     let fence = lease["fence"].as_u64().unwrap_or_default();
+    let title = lease["report"]["artifact"]["title"]
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .map_or_else(
+            || tid.to_string(),
+            |t| format!("\"{}\"", term::clean_line(t)),
+        );
+    eprintln!(
+        "claimed {title}: {}",
+        term::clean_line(&report_url(c, k, tid))
+    );
     let dir = fresh_dir(tid)?;
     let worked = run_on(c, k, tid, &lease["report"], fence, &dir, w);
     let _ = std::fs::remove_dir_all(&dir);
     worked.map(Some)
+}
+
+/// Report `tid`'s page, for a person.
+fn report_url(c: &Client, k: &Consumer, tid: &str) -> String {
+    c.browser_url(&format!("/queues/{}/{tid}", k.queue))
 }
 
 /// What every report is worked with.
@@ -565,6 +850,7 @@ struct Working<'a> {
     worker: &'a Worker,
     plan: &'a Plan,
     extra: &'a [String],
+    allow_edits: bool,
     renew_every: Duration,
     ctrl_c: &'a Listening,
     /// A refused claim is another process's: go on.
@@ -583,7 +869,7 @@ fn run_on(
     write_files(c, k, report, dir)?;
     let text = prompt(w.plan, &k.queue, tid, &dir.to_string_lossy());
     let who = w.worker.name();
-    let mut cmd = command(w.worker, &text, dir, w.extra)?;
+    let mut cmd = command(w, &text, dir)?;
     {
         // Its own process group: a terminal's Ctrl-C reaches this process
         // alone, which stops it by its PID.
@@ -596,6 +882,12 @@ fn run_on(
             &json!({"retry": retry, "fence": fence}),
         )
     };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    eprintln!(
+        "running {who} in {}; report files in {}",
+        term::clean_line(&cwd.to_string_lossy()),
+        term::clean_line(&dir.to_string_lossy())
+    );
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -603,6 +895,8 @@ fn run_on(
             bail!("cannot run {}: {e}", w.worker.program().to_string_lossy());
         }
     };
+    let started = std::time::Instant::now();
+    let steps = child.stdout.take().map(|out| show_steps(out, dir));
     let pid = child.id();
     let (tx, heard) = mpsc::channel();
     let exited = tx.clone();
@@ -621,7 +915,7 @@ fn run_on(
             }
             Err(RecvTimeoutError::Timeout) => {
                 match c.post(&k.report(tid, "/renew"), &json!({"fence": fence})) {
-                    Ok(_) => {}
+                    Ok(_) => eprintln!("still working, {}", took(started.elapsed())),
                     Err(e) if gone(&e) => {
                         stop_group(pid, &heard);
                         *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -636,8 +930,12 @@ fn run_on(
         }
     };
     *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let Some(steps) = steps {
+        // A process the worker left behind may hold its output open.
+        let _ = steps.recv_timeout(STOP_GRACE);
+    }
     let file = std::fs::read_to_string(dir.join("outcome.json")).ok();
-    let e = ended(&who, status, file);
+    let e = ended(&who, status, file, w.worker.gated(w.allow_edits, w.extra));
     for (tail, body) in calls(&e, fence) {
         match c.post(&k.report(tid, tail), &body) {
             Ok(_) => {}
@@ -720,10 +1018,28 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
         worker: &worker,
         plan: &plan,
         extra: &a.worker_args,
+        allow_edits: a.allow_edits,
         renew_every: Duration::from_secs(a.renew_secs.max(1)),
         ctrl_c: &ctrl_c,
         skip_taken: a.report.is_none(),
     };
+    let who = worker.name();
+    if worker.gated(a.allow_edits, &a.worker_args) {
+        eprintln!(
+            "warning: without --allow-edits, {who} can read each report but may not be allowed to change files or write its outcome"
+        );
+    }
+    let waiting = if a.report.is_some() {
+        ""
+    } else {
+        ": waiting for reports"
+    };
+    eprintln!(
+        "consuming queue {} as {} with {}{waiting}",
+        k.queue,
+        k.shown(),
+        term::clean_line(&who)
+    );
     loop {
         let tid = match &a.report {
             Some(r) => r.clone(),
@@ -741,7 +1057,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
             }
             Err(err) => return Err(err),
         };
-        let url = c.browser_url(&format!("/queues/{}/{tid}", k.queue));
+        let url = report_url(&c, &k, &tid);
         let e = match worked {
             Worked::Posted(e) => e,
             Worked::Lost(why) => {
@@ -757,6 +1073,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
                 if a.report.is_some() || a.once {
                     return Ok(());
                 }
+                eprintln!("waiting for reports");
                 continue;
             }
         };
@@ -782,6 +1099,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
         if a.report.is_some() || a.once {
             return Ok(());
         }
+        eprintln!("waiting for reports");
     }
 }
 
@@ -864,6 +1182,7 @@ mod tests {
             Some(
                 r#"{"outcome":"fix","summary":"Rounds the total","url":"https://x/pull/1"}"#.into(),
             ),
+            false,
         );
         assert_eq!(
             calls(&fix, 3),
@@ -876,6 +1195,7 @@ mod tests {
             "claude",
             ok(),
             Some(r#"{"outcome":"reply","body":"Which order?"}"#.into()),
+            false,
         );
         assert_eq!(
             calls(&reply, 3),
@@ -888,6 +1208,7 @@ mod tests {
             "claude",
             ok(),
             Some(r#"{"outcome":"release","note":"No repro"}"#.into()),
+            false,
         );
         assert_eq!(
             calls(&release, 3),
@@ -913,7 +1234,7 @@ mod tests {
             ),
             (Err("not found".to_string()), None, "codex did not run"),
         ] {
-            let e = ended("codex", status, file);
+            let e = ended("codex", status, file, false);
             let Ended::Failed(got) = &e else {
                 panic!("{e:?}");
             };
@@ -962,25 +1283,173 @@ mod tests {
         )));
     }
 
+    fn line(w: &Worker, extra: &[&str], allow_edits: bool) -> String {
+        let extra: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
+        let args = w.args("PROMPT", Path::new("/r"), &extra, allow_edits);
+        let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+        format!("{} {}", w.program().to_string_lossy(), args.join(" "))
+    }
+
     #[test]
     fn each_worker_runs_once_on_the_prompt_with_the_report_directory() {
-        let run = |w: Worker| {
-            let args = w.args("PROMPT", Path::new("/r"), &["-x".into(), "y".into()]);
-            let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
-            format!("{} {}", w.program().to_string_lossy(), args.join(" "))
-        };
-        for (agent, line) in [
-            (Agent::Claude, "claude --add-dir /r -p PROMPT -x y"),
-            (Agent::Codex, "codex exec --add-dir /r -x y PROMPT"),
-            (Agent::Pi, "pi -p -x y PROMPT"),
-            (Agent::Grok, "grok --add-dir /r -p PROMPT -x y"),
-            (Agent::Antigravity, "agy --add-dir /r -p PROMPT -x y"),
+        let stream = "--output-format stream-json --verbose";
+        let claude_edits = "--permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write";
+        for (agent, plain, edits) in [
+            (
+                Agent::Claude,
+                format!("claude --add-dir /r {stream} -p PROMPT -x y"),
+                format!("claude --add-dir /r {claude_edits} {stream} -p PROMPT -x y"),
+            ),
+            (
+                Agent::Codex,
+                "codex exec --add-dir /r -x y PROMPT".into(),
+                "codex exec --add-dir /r --sandbox danger-full-access -x y PROMPT".into(),
+            ),
+            (
+                Agent::Pi,
+                "pi -p -x y PROMPT".into(),
+                "pi -p -x y PROMPT".into(),
+            ),
+            (
+                Agent::Grok,
+                "grok --add-dir /r -p PROMPT -x y".into(),
+                "grok --add-dir /r --always-approve -p PROMPT -x y".into(),
+            ),
+            (
+                Agent::Antigravity,
+                "agy --add-dir /r -p PROMPT -x y".into(),
+                "agy --add-dir /r --dangerously-skip-permissions -p PROMPT -x y".into(),
+            ),
         ] {
-            assert_eq!(run(Worker::Agent(agent)), line);
+            let w = Worker::Agent(agent);
+            assert_eq!(line(&w, &["-x", "y"], false), plain);
+            assert_eq!(line(&w, &["-x", "y"], true), edits);
+            assert_eq!(w.gated(false, &[]), agent != Agent::Pi, "{agent:?}");
+            assert!(!w.gated(true, &[]), "{agent:?}");
         }
-        assert_eq!(run(Worker::Exec("./work".into())), "./work -x y PROMPT");
+        let work = Worker::Exec("./work".into());
+        assert_eq!(line(&work, &["-x", "y"], true), "./work -x y PROMPT");
+        assert!(!work.gated(false, &[]));
         assert_eq!(Worker::Exec("/opt/bin/work".into()).name(), "work");
         assert_eq!(Worker::Agent(Agent::Antigravity).name(), "agy");
+    }
+
+    #[test]
+    fn a_permission_or_output_option_of_the_users_own_is_left_alone() {
+        let claude = Worker::Agent(Agent::Claude);
+        let own = ["--permission-mode=bypassPermissions"];
+        assert_eq!(
+            line(&claude, &own, true),
+            "claude --add-dir /r --output-format stream-json --verbose -p PROMPT --permission-mode=bypassPermissions"
+        );
+        assert!(!claude.gated(false, &own.map(String::from)));
+        assert_eq!(
+            line(&claude, &["--output-format", "text"], false),
+            "claude --add-dir /r -p PROMPT --output-format text"
+        );
+        assert!(!claude.streams(&["--output-format".into(), "json".into()]));
+        let codex = Worker::Agent(Agent::Codex);
+        assert_eq!(
+            line(&codex, &["-s", "workspace-write"], true),
+            "codex exec --add-dir /r -s workspace-write PROMPT"
+        );
+        assert!(!has_option(&["--modelx".into()], &["--mode"]));
+    }
+
+    #[test]
+    fn claudes_stream_shows_one_line_per_step() {
+        let bases = [
+            Path::new("/tmp/clax-report-01JB9T00000000000000000001"),
+            Path::new("/work/app"),
+        ];
+        let shown: Vec<String> = include_str!("consume.claude-stream.jsonl")
+            .lines()
+            .filter_map(|l| claude_step(l, &bases))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "reading a.txt",
+                "running: git worktree add ../wt -b fix-a && printf 'b\\n' > ../wt/b.txt && git -C ../wt add b.txt && git -C ../wt commit…",
+                "writing /work/wt/c.txt",
+                "writing outcome.json",
+                "stopped: Reached maximum number of turns (2)",
+                "Both calls are done: - `a.txt` contains one line: `hello world`. - `outcome.json` was created in the report directory w…",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_step_is_one_safe_line_and_unknown_events_show_nothing() {
+        let step = |l: &str| claude_step(l, &[Path::new("/w")]);
+        assert_eq!(step(r#"{"type":"stream_event","event":{}}"#), None);
+        assert_eq!(
+            step(
+                r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"x"}]}}"#
+            ),
+            None
+        );
+        assert_eq!(
+            step(r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#),
+            None
+        );
+        assert_eq!(step(r#"{"type":"assistant"}"#), None);
+        assert_eq!(step("  "), None);
+        assert_eq!(
+            step("Error: not signed in").as_deref(),
+            Some("Error: not signed in")
+        );
+        for (block, shown) in [
+            (
+                r#"{"type":"tool_use","name":"Edit","input":{"file_path":"/w/src/x.rs"}}"#,
+                "editing src/x.rs",
+            ),
+            (
+                r#"{"type":"tool_use","name":"Grep","input":{"pattern":"total"}}"#,
+                "searching for total",
+            ),
+            (
+                r#"{"type":"tool_use","name":"TodoWrite","input":{}}"#,
+                "using TodoWrite",
+            ),
+            (
+                r#"{"type":"tool_use","name":"Bash","input":{"command":"cargo test\necho \u001b[31mdone"}}"#,
+                "running: cargo test echo \\x1b[31mdone",
+            ),
+            (
+                r#"{"type":"text","text":"  Found it.\n\nThe total skips tax.  "}"#,
+                "Found it. The total skips tax.",
+            ),
+        ] {
+            let l = format!(r#"{{"type":"assistant","message":{{"content":[{block}]}}}}"#);
+            assert_eq!(step(&l).as_deref(), Some(shown), "{block}");
+        }
+        let refused = r#"{"type":"result","subtype":"success","is_error":false,"permission_denials":[{"tool_name":"Write"},{"tool_name":"Bash"},{"tool_name":"Write"}]}"#;
+        assert_eq!(step(refused).as_deref(), Some("not allowed: Write, Bash"));
+    }
+
+    #[test]
+    fn a_run_without_leave_to_edit_that_wrote_nothing_says_so() {
+        let Ended::Failed(why) = ended("claude", ok(), None, true) else {
+            panic!()
+        };
+        assert!(why.contains("--allow-edits"), "{why}");
+        assert!(matches!(
+            ended(
+                "claude",
+                ok(),
+                Some(r#"{"outcome":"release"}"#.into()),
+                true
+            ),
+            Ended::Outcome(_)
+        ));
+    }
+
+    #[test]
+    fn a_duration_is_shown_short() {
+        for (secs, shown) in [(5, "5s"), (125, "2m"), (3900, "1h05m")] {
+            assert_eq!(took(Duration::from_secs(secs)), shown);
+        }
     }
 
     #[test]
@@ -989,6 +1458,7 @@ mod tests {
             "claude",
             ok(),
             Some(r#"{"outcome":"fix","summary":"S","url":"","verify_url":"  "}"#.into()),
+            false,
         );
         assert_eq!(
             calls(&fix, 1),
