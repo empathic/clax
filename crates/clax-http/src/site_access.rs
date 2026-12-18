@@ -446,11 +446,11 @@ pub fn site_cookie_name(secure: bool) -> &'static str {
     }
 }
 
-/// `Set-Cookie` for site session `value`: host-only, `Path=/`, `HttpOnly`,
+/// `Set-Cookie` for site cookie `value`: host-only, `Path=/`, `HttpOnly`,
 /// lasting the browser's session; `SameSite=None; Secure; Partitioned`
 /// when `partitioned` (the shell's frame), else `SameSite=Lax`, `Secure`
-/// when `secure`.
-pub fn site_cookie(secure: bool, partitioned: bool, value: &str) -> HeaderValue {
+/// when `secure`. `None` for a value no header may carry.
+pub fn site_cookie(secure: bool, partitioned: bool, value: &str) -> Option<HeaderValue> {
     let name = site_cookie_name(secure);
     let tail = if partitioned {
         "; Secure; SameSite=None; Partitioned"
@@ -459,8 +459,7 @@ pub fn site_cookie(secure: bool, partitioned: bool, value: &str) -> HeaderValue 
     } else {
         "; SameSite=Lax"
     };
-    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly{tail}"))
-        .expect("site session IDs are header-safe")
+    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly{tail}")).ok()
 }
 
 /// The state cookie's name: [`SECURE_STATE_COOKIE`] when `secure`, else
@@ -913,10 +912,27 @@ pub fn pass_in(headers: &HeaderMap, secure: bool) -> Option<(String, bool)> {
 }
 
 /// `Set-Cookie` for pass `pass` ([`site_cookie`], its value marked for
-/// [`pass_in`]).
-pub fn pass_cookie(secure: bool, partitioned: bool, pass: &str) -> HeaderValue {
+/// [`pass_in`]); `None` for anything not shaped as a pass ([`pass_shaped`]).
+pub fn pass_cookie(secure: bool, partitioned: bool, pass: &str) -> Option<HeaderValue> {
     let mark = if partitioned { "f" } else { "t" };
-    site_cookie(secure, partitioned, &format!("{mark}.{pass}"))
+    pass_shaped(pass)
+        .then(|| site_cookie(secure, partitioned, &format!("{mark}.{pass}")))
+        .flatten()
+}
+
+/// The longest pass a site takes, in bytes: well past any the shell
+/// object issues.
+pub const MAX_PASS_LEN: usize = 4096;
+
+/// Whether `pass` is shaped as a pass: base64url, not empty and at most
+/// [`MAX_PASS_LEN`] bytes. Anything else, a browser's choosing, is set
+/// as no cookie.
+pub fn pass_shaped(pass: &str) -> bool {
+    !pass.is_empty()
+        && pass.len() <= MAX_PASS_LEN
+        && pass
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The access check of a site request (see the module docs): inserts
@@ -1060,8 +1076,9 @@ pub async fn site_access_layer(
     // Rule 11: the browser keeps the renewed pass, as its cookie was set.
     if let Some(p) = renewed {
         let partitioned = held.is_some_and(|(_, f)| f);
-        res.headers_mut()
-            .append(header::SET_COOKIE, pass_cookie(secure, partitioned, &p));
+        if let Some(c) = pass_cookie(secure, partitioned, &p) {
+            res.headers_mut().append(header::SET_COOKIE, c);
+        }
     }
     res.extensions_mut().insert(SiteAnswer {
         world,
@@ -1076,18 +1093,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_pass_shaped_value_is_set_as_a_cookie() {
+        assert!(pass_cookie(true, true, "AQKE48FGN_x-y").is_some());
+        for bad in ["", "a\nb", "a b", "a;b", "a.b", "a=b", "\u{7f}"] {
+            assert!(pass_cookie(true, false, bad).is_none(), "{bad:?}");
+        }
+        assert!(pass_cookie(false, false, &"a".repeat(MAX_PASS_LEN + 1)).is_none());
+        assert!(site_cookie(false, false, "a\rb").is_none());
+    }
+
+    #[test]
     fn the_cookie_is_host_only_and_http_only_and_partitioned_in_a_frame() {
-        let framed = site_cookie(true, true, "v").to_str().unwrap().to_string();
+        let framed = site_cookie(true, true, "v")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             framed,
             "__Host-clax_site=v; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
         );
-        let top = site_cookie(true, false, "v").to_str().unwrap().to_string();
+        let top = site_cookie(true, false, "v")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             top,
             "__Host-clax_site=v; Path=/; HttpOnly; Secure; SameSite=Lax"
         );
-        let local = site_cookie(false, false, "v").to_str().unwrap().to_string();
+        let local = site_cookie(false, false, "v")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(local, "clax_site=v; Path=/; HttpOnly; SameSite=Lax");
         assert!(!local.contains("Domain") && !local.contains("Max-Age"));
     }

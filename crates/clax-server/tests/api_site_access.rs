@@ -400,6 +400,33 @@ async fn the_frames_pass_is_set_partitioned_and_a_tabs_lax() {
     assert_eq!(s, 404, "the artifact is not shared by link");
 }
 
+/// A pass the browser chose that no header may carry, or that is not
+/// shaped as one, beside the right state, sets nothing and keeps the site
+/// answering.
+#[tokio::test]
+async fn a_malformed_pass_sets_no_cookie() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    for bad in ["%0A", "a%0D%0ASet-Cookie:%20x=1", "a%3Bb", "a.b"] {
+        let r = site
+            .raw
+            .get(format!(
+                "{}/_clax/session?pass={bad}&state={STATE}&next=%2F",
+                site.ts.base
+            ))
+            .header(HOST, site.site_host(&aid))
+            .header(COOKIE, format!("clax_site_state={STATE}"))
+            .send()
+            .await
+            .unwrap();
+        assert!(!r.status().is_server_error(), "{bad}");
+        assert!(!sets_session(&r), "{bad}");
+    }
+    let cookie = site.site_cookie(&owner, &aid).await;
+    assert_eq!(site.on_site(&aid, "/", Some(&cookie)).await.status(), 200);
+}
+
 /// A tab's hand-back sets its pass only beside the state it names: in
 /// another browser it sets nothing and sends the browser to sign in.
 #[tokio::test]

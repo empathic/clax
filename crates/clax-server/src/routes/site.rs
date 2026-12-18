@@ -132,9 +132,14 @@ async fn session(
     let (Some(pass), Some(state)) = (q.pass.as_deref(), q.state.as_deref()) else {
         return Ok(sa::signin(&s, &headers, &next));
     };
-    if !state_matches(&headers, secure, state) || pass.is_empty() {
+    // A pass the browser chose, not shaped as one, sets nothing.
+    let framed = headers
+        .get("sec-fetch-dest")
+        .is_some_and(|v| v.as_bytes() == b"iframe");
+    let cookie = sa::pass_cookie(secure, framed, pass);
+    let Some(cookie) = cookie.filter(|_| state_matches(&headers, secure, state)) else {
         return Ok(sa::signin(&s, &headers, &next));
-    }
+    };
     let mut res = (StatusCode::FOUND, [(header::LOCATION, next)]).into_response();
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -142,10 +147,7 @@ async fn session(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    let framed = headers
-        .get("sec-fetch-dest")
-        .is_some_and(|v| v.as_bytes() == b"iframe");
-    h.insert(header::SET_COOKIE, sa::pass_cookie(secure, framed, pass));
+    h.insert(header::SET_COOKIE, cookie);
     if !framed {
         h.append(header::SET_COOKIE, sa::clear_state_cookie(secure, false));
     }
