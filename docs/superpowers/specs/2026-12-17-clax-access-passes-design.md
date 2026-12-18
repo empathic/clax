@@ -1,8 +1,8 @@
 # Access lives with the clax: passes, tickets and generations
 
-Status: approved to build, 2026-12-17. Not built. This is the protocol that
-replaces the copy of each clax's access the instance pushes to its object
-(`crates/clax-http/src/site_host.rs`).
+Status: approved to build, 2026-12-17; built, and stated here as built. This
+is the protocol that replaces the copy of each clax's access the instance
+pushes to its object (`crates/clax-http/src/site_host.rs`).
 
 ## Parts
 
@@ -38,6 +38,31 @@ it keeps no state to hold a clax's key in. The instance signs tickets with a
 key of its own, whose public key it gives a shell object with each notice and
 answer.
 
+## Handing a browser its pass
+
+A pass never appears in an address, in a response body a page can read, or in
+a message. The instance gets the pass (rules 5 and 6, or a link pass) and has
+the clax's shell object hold it under the SHA-256 of a random code that is
+single-use, lives 60 seconds and is bound to the browser's state. The browser
+is given the code alone and sent to `<site>/_clax/session?code=&state=&next=`:
+a framed page by the shell, which navigates its frame there; a tab of its own
+by `/site-signin` on the instance's origin, which redirects there.
+
+The state is a secret the site issues, signed for its clax under a key only
+the site's server holds, good for 10 minutes and kept in an HttpOnly cookie of
+the site; only its SHA-256 travels, as `state`. A frame's handshake gets it
+from the site's `/_clax/session/start`, which posts the hash to the shell; a
+tab's, from the site's redirect to `/site-signin`. The site spends the code
+first, whatever follows, and sets the pass as an HttpOnly cookie only when its
+state cookie holds a secret it signed for this clax within the last 10 minutes
+whose SHA-256 is `state`. Any failure redirects to an address holding no code
+or state, which sends the browser to sign in.
+
+Known limit: an artifact whose content security policy is `unrestricted` can
+register a service worker that impersonates the start page and intercepts the
+navigation to the code, so its author can redeem the viewer's pass elsewhere,
+good until the hard limit or a generation raise.
+
 ## Rules
 
 1. **Generation.** The shell object raises its clax's generation, in the
@@ -52,7 +77,8 @@ answer.
    whose pass is refused, for whatever reason and after any renewal rule 11
    gives it, is an anonymous visitor's: served as one, with nothing of the
    pass's person or level. A socket whose pass is refused is closed; the
-   page's next one is a visitor's.
+   page's next one is a visitor's. A request waiting on a renewal no shell
+   object answers is a visitor's the same way.
 3. **Largest wins.** The app object takes a generation only if it is larger
    than its own, and keeps it in storage before it answers. The
    open-to-the-world fact travels with the generation that set it; closing
@@ -64,7 +90,9 @@ answer.
 4. **Answering a change.** The shell object answers a change that takes
    access away only once its app object has kept the new generation, or
    answers that the change is kept and the site has not confirmed it. The
-   unconfirmed number is sent again from its alarm until it is taken.
+   unconfirmed number is sent again from its alarm until it is taken. Every
+   answer to a change of a share, the link, the listing or the world says
+   which (`confirmed`).
 5. **Issuing and renewing.** The shell object issues or renews a pass only
    for someone its record admits, and never for a session it was told has
    ended. A renewal of a pass proved longer ago than the re-proof limit
@@ -74,6 +102,9 @@ answer.
    instance refuses to record it for an ended session, and no pass is
    issued then. The shell object hands the pass out only while the ticket it
    was asked with is still alive, checked when the instance's answer arrives.
+   Where the clax's own server serves its site, the instance also admits the
+   holder there and sends their rows to its copy before the pass is issued,
+   so the levels and rights read there are current.
 7. **Ending a session.** The instance marks the session ended, stops its
    tickets, and owes a notice to every clax recorded under rule 6, all in
    one transaction. A shell object that takes the notice remembers the
@@ -92,7 +123,10 @@ answer.
    that was never owed a notice still learns them. A shell
    object ignores a revision no larger than the one it holds.
 9. **Notices** are kept until taken, and sent again after a failure. Each can
-   arrive late, twice or out of order.
+   arrive late, twice or out of order. A route that owes notices (a sign-out,
+   the local daemon's ending of the owner's browser sessions, removing a
+   person, a change of rights) sends them before it answers; what is not taken
+   stays owed.
 10. **Sockets.** The app object closes a socket whose pass it would no longer
     serve: when it learns the pass's session ended, when the session expires,
     and when the hard limit passes. When it takes a larger generation it
@@ -100,6 +134,16 @@ answer.
     socket nor takes from it until the answer: a renewed one goes on, and a
     refused one is closed, unless it was asked at a smaller generation than
     the app object now holds; then it asks again at that one.
+    While held, the local daemon stops reading the socket; on the Worker what
+    the page sends waits in the object's storage, up to 1 MiB, and is handed
+    over in order if the socket goes on. A held socket is checked again at
+    each change to its site's access and at every ask-again interval, and
+    closes 1013 if still held past the give-up limit or past 1 MiB, for the
+    page to connect again. A socket refused only because its pass is past the
+    re-proof limit with no ticket, or past the hard limit, closes 4401; the
+    page's room script connects once more, with the pass its browser holds
+    then. The app object's alarm closes a socket at its session's expiry and
+    at the hard limit, with no other event.
     The pass a socket lives by is kept on the socket itself, so an app object
     that wakes with sockets open and its memory gone holds each one whose
     generation is older than the stored one, and asks again. It sets its alarm
@@ -113,9 +157,11 @@ answer.
     ask at a time for a given pass and generation, and asks again if no answer
     comes.
     Past the re-proof limit, or once the pass's session expiry has passed, a
-    ticket is needed. A page framed by the shell: the shell page gets one, and
-    a new pass, in the background before the limit, when a request is refused,
-    and when it is back after being asleep or offline. A tab of its own: the
+    ticket is needed. A page framed by the shell: the shell runs the hand-off
+    again in a hidden frame of the same site, whose cookie lands in the
+    content frame's, every 50 minutes while a content frame is live, and once
+    when the frame reports it lost its cookie after having one, at most once
+    per 10 minutes for such reports. A tab of its own: the
     app object answers a page load with a redirect by way of the instance's
     origin, as a first visit is.
     Access given or raised raises no generation, so a request that needs a
@@ -124,8 +170,10 @@ answer.
     asks again for that pass only after a short wait.
     A pass past the re-proof limit whose generation is current is served until
     the hard limit, for requests that are not page loads.
-12. **A newer pass on an open socket.** A browser may present a newer pass of
-    the same session on an open socket, which then lives by the newer one.
+12. **A newer pass on an open socket.** A socket takes a newer pass only from
+    an answered renewal: each socket living by the asked pass lives by the
+    renewed one from then on. A newer pass the browser holds reaches a socket
+    only when the page connects again.
 
 13. **Taking a maker down.** Removing a person also takes down every clax they
     made, and reinstating them brings those back. Each owes a notice, with the
@@ -144,6 +192,13 @@ generation included; the replica takes only a larger version. The shell
 object sends its record again from its alarm until the instance has kept it.
 Neither the replica nor the instance decides a request to a clax's site.
 
+The instance moves a clax's record to its shell object before it sends the
+clax's server any whole copy, and when that server's shell object holds no
+record (an app object's first question included), so a site open to the
+world serves visitors as soon as that question is answered. The move confirms
+the record's version at once, so the shell object owes the instance nothing
+for it.
+
 ## Limits
 
 | Limit | Value |
@@ -151,6 +206,11 @@ Neither the replica nor the instance decides a request to a clax's site.
 | A ticket's life | 5 minutes |
 | Re-proof: the age of `proved` past which a renewal needs a ticket | 1 hour |
 | Hard limit: the age of `proved` past which no pass is served | 24 hours |
+| A code's life (hand-off) | 60 seconds |
+| A state secret's life (hand-off) | 10 minutes |
+| A framed page's background hand-off | every 50 minutes |
+| Ask-again interval: a renewal or generation unanswered | 5 seconds |
+| Give-up limit: a held socket closes | 60 seconds |
 
 The hard limit covers a tab of its own that never loads a page: such a tab
 cannot re-prove, and is refused after 24 hours until it reloads. The page
@@ -227,12 +287,6 @@ These keep what they do today.
   two questions below are decided.
 - **The app host's room socket** is on the instance's origin and stays the
   instance's to decide.
-- **A framed page's pass.** The shell page asks the instance's origin for a
-  ticket, then the clax's shell object for a pass, by a route on the
-  instance's origin that the Worker sends to that object. It hands the pass
-  to the frame over the frame handshake, and the frame posts it to its own
-  site, which sets the cookie only when the browser's state cookie matches,
-  as the handshake's code is bound today.
 
 ## Not decided here
 
