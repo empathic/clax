@@ -1375,6 +1375,9 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       return calls;
     }
     const sent = () => new Response(JSON.stringify({ code: "c1" }));
+    /** Until the page's background refresh is loaded and its timer runs
+     * (`site-refresh.ts`, loaded once the handshake lands). */
+    const refreshing = () => vi.waitFor(() => expect((globalThis as unknown as { claxTestClock: { dueIn(l: string): number | null } }).claxTestClock.dueIn("site pass refresh")).not.toBeNull());
     /** Where the frame was sent (`FrameHost.go`, which navigates it in
      * place: jsdom does not follow that navigation). */
     async function goes() {
@@ -1560,6 +1563,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
         fromFrame(win, { ...STATE, state: "s2" });
         await vi.waitFor(() => expect(went.at(-1)).toBe(CODE.replace("state=s1", "state=s2")));
         hello(win);
+        await refreshing();
         // Its session ended later, after ten quiet minutes: its pass is
         // made again in the background first, then a fresh start, not the
         // tab.
@@ -1591,6 +1595,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
         fromFrame(win, STATE);
         await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
         hello(win);
+        await refreshing();
         const hiddenFrames = () => [...document.querySelectorAll<HTMLIFrameElement>("iframe.site-refresh")];
         // The page's own script: a report, the answer to the shell's ask,
         // a greeting once the frame is back; and again.
@@ -1634,6 +1639,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
         fromFrame(win, STATE);
         await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
         hello(win);
+        await refreshing();
         const { REFRESH_MS } = await import("./site-refresh");
         const hiddenFrames = () => [...document.querySelectorAll<HTMLIFrameElement>("iframe.site-refresh")];
         await vi.advanceTimersByTimeAsync(REFRESH_MS - 1000);

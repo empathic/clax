@@ -47,7 +47,7 @@ import type { AgentView, Working } from "./working-model";
 import type { DraftChanged, DraftView } from "./draft-model";
 import type { Drafts } from "./drafts";
 import { decideInbox, decided as known, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
-import { SiteRefresh } from "./site-refresh";
+import type { SiteRefresh } from "./site-refresh";
 
 /** `file` is the page the frame opens on, from the shell URL (`index.html` when it names none). */
 /** How long a reopen asked of an unnamed viewer waits for its name. */
@@ -453,7 +453,8 @@ export class ArtifactController {
   private refreshedAt = -Infinity;
   /** The content frame's pass made again in the background every
    * `REFRESH_MS` from the page's greeting, so it never needs its holder
-   * proved again while the page stays (`site-refresh.ts`). */
+   * proved again while the page stays (`site-refresh.ts`, loaded once a
+   * page's handshake lands: a view without a site frame never loads it). */
   private refresh: SiteRefresh | null = null;
 
   /** `init.boot`: the daemon's first-load data for this artifact, read in
@@ -1471,8 +1472,16 @@ export class ArtifactController {
           this.hs.phase = "done";
           if (this.hs.el === this.frame?.el) this.frame.reveal();
           if (this.hs.page && this.s.origin) {
-            this.refresh ??= new SiteRefresh({ origin: this.s.origin, codeFor: state => this.codeFor(state) });
-            this.refresh.made();
+            const landed = this.hs;
+            const site = this.s.origin;
+            // A module that does not load leaves the page its timer-less
+            // pass, which the site's own report (`clax:no-cookie`) still
+            // brings back.
+            void import("./site-refresh").then(mod => {
+              if (this.disposed || this.hs !== landed) return;
+              this.refresh ??= new mod.SiteRefresh({ origin: site, codeFor: state => this.codeFor(state) });
+              this.refresh.made();
+            }, () => {});
           }
         }
         this.pendingPick = null;
