@@ -451,6 +451,76 @@ impl AccessHost for WorkerAccess {
     }
 }
 
+/// A clax's own server's way to its shell object: [`WorkerAccess`], and,
+/// when the shell object holds no record yet (the instance has not moved
+/// it there), the instance asked to move it
+/// ([`crate::clax::MOVE_PATH`]), then the shell object asked again. A
+/// clax the instance does not hold stays `NotFound`.
+pub struct ClaxAccess {
+    shell: WorkerAccess,
+    env: worker::send::SendWrapper<Env>,
+}
+
+impl ClaxAccess {
+    pub fn new(env: Env) -> ClaxAccess {
+        ClaxAccess {
+            shell: WorkerAccess::new(env.clone()),
+            env: worker::send::SendWrapper(env),
+        }
+    }
+
+    /// Asks the instance to move `aid`'s record to its shell object.
+    async fn ask_move(&self, aid: &ArtifactId) -> clax_core::Result<()> {
+        let body = serde_json::json!({ "artifact": aid.as_str() }).to_string();
+        let env = self.env.0.clone();
+        worker::send::SendFuture::new(async move {
+            let mut init = worker::RequestInit::new();
+            init.with_method(worker::Method::Post)
+                .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+            let req = Request::new_with_init(
+                &format!(
+                    "http://{}{}",
+                    crate::INSTANCE_INTERNAL,
+                    crate::clax::MOVE_PATH
+                ),
+                &init,
+            )
+            .map_err(io)?;
+            let res = crate::instance_stub(&env)
+                .map_err(io)?
+                .fetch_with_request(req)
+                .await
+                .map_err(io)?;
+            match res.status_code() {
+                200 => Ok(()),
+                404 => Err(CoreError::NotFound),
+                status => Err(io(format!(
+                    "the instance answered {status} to move the access record of {aid}"
+                ))),
+            }
+        })
+        .await
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl AccessHost for ClaxAccess {
+    async fn call(&self, aid: &ArtifactId, op: AccessOp) -> clax_core::Result<AccessReply> {
+        match self.shell.call(aid, op.clone()).await {
+            Err(CoreError::NotFound) => {
+                self.ask_move(aid).await?;
+                self.shell.call(aid, op).await
+            }
+            other => other,
+        }
+    }
+
+    async fn erase(&self, aid: &ArtifactId) -> clax_core::Result<()> {
+        self.shell.erase(aid).await
+    }
+}
+
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests {

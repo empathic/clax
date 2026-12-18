@@ -444,7 +444,7 @@ pub(crate) struct Host {
     /// over, document changes told, view batches handed over, copies
     /// asked for, app host room callers decided (and decided again), and
     /// hosted sessions checked again.
-    pub(crate) from_claxen: Cell<[u64; 6]>,
+    pub(crate) from_claxen: Cell<[u64; 7]>,
     /// In the instance role, the times the Worker asked where the claxen's
     /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
@@ -1175,7 +1175,9 @@ impl Instance {
                 app.store.clone(),
                 app.hosted.is_some(),
             )),
-            Role::Artifact => Arc::new(crate::shell::WorkerAccess::new(env.clone())),
+            // One that holds no copy has no record to have moved.
+            Role::Artifact if absent => Arc::new(crate::shell::WorkerAccess::new(env.clone())),
+            Role::Artifact => Arc::new(crate::shell::ClaxAccess::new(env.clone())),
         };
         if role == Role::Artifact {
             app.apps = apps.clone();
@@ -2130,10 +2132,12 @@ impl Host {
     /// - `GET /_worker/access?artifact=<ID>`: where the clax's access record
     ///   stands: `{instance: {moved, version, shares, link, listed, world},
     ///   shell}`, the instance's rows and the record its shell object holds
-    ///   (`null` with none), read from the object directly;
+    ///   (`null` with none), read from the object directly; `POST` there
+    ///   erases the shell object's record and forgets the move, as for a
+    ///   clax whose copy went to its server before its record moved;
     /// - `GET /_worker/requests`: `{requests, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
-    ///   sessions}}`, the
+    ///   sessions, moves}}`, the
     ///   requests the object took since it was made (this route's aside; the
     ///   claxen's calls and the Worker's among them), where the claxen's
     ///   copies stand ([`Host::site_copies`]), how often the Worker asked
@@ -2178,6 +2182,9 @@ impl Host {
                     .await,
             );
         }
+        if path == "/_worker/access" && req.method() == axum::http::Method::POST {
+            return Some(self.unmove(inst, req.uri().query().unwrap_or("")).await);
+        }
         if path == "/_worker/access" {
             return Some(
                 self.access_probe(inst, req.uri().query().unwrap_or(""))
@@ -2189,12 +2196,12 @@ impl Host {
                 Ok(v) => v,
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
-            let [handed, docs, views, pulls, rooms, sessions] = self.from_claxen.get();
+            let [handed, docs, views, pulls, rooms, sessions, moves] = self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
-                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions},
+                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2357,6 +2364,23 @@ impl Host {
             Err(clax_core::CoreError::Invalid { message, .. }) => Response::error(message, 400),
             Err(clax_core::CoreError::NotFound) => Response::error("not found", 404),
             Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
+    /// `POST /_worker/access?artifact=<ID>` (see [`InstanceDo::test_route`]).
+    async fn unmove(&self, inst: &Rc<Instance>, query: &str) -> Result<Response> {
+        let url = worker::Url::parse(&format!("http://probe/?{query}")).map_err(rust_err)?;
+        let arg = url
+            .query_pairs()
+            .find(|(k, _)| k == "artifact")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+        let Ok(aid) = clax_core::ArtifactId::parse(&arg) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        match inst.app.access.erase(&aid).await {
+            Ok(()) => Response::ok("unmoved"),
+            Err(e) => Response::error(format!("{e}"), 500),
         }
     }
 
@@ -2532,7 +2556,7 @@ impl Host {
             artifact: RefCell::new(artifact),
             erased: Cell::new(erased),
             served: Cell::new(0),
-            from_claxen: Cell::new([0; 6]),
+            from_claxen: Cell::new([0; 7]),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
             refused: Cell::new(false),

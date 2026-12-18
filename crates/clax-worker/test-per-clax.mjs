@@ -20,7 +20,8 @@
 //    no request of the instance's (its app object kept its facts), and
 //    signing out refuses the next site request;
 // 6. a site opened to the world answers a visitor no one admitted, from
-//    its own object;
+//    its own object, also when its record had not moved to its shell
+//    object (its server has the instance move it);
 //    The owner's token there is answered as the instance answered it
 //    (a site session still needed, a world site served), another token
 //    is the gate's 401;
@@ -430,9 +431,41 @@ async function run() {
 
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
+
+    // 6, last: an open clax whose record had not moved.
+    await unmovedOpen({ mode, port, owner, onSite, counted, publish, siteHost });
   } finally {
     await w.stop();
   }
+}
+
+/** Check 6, last (it leaves the claxen' objects work of their own): an
+ * open clax whose copy reached its server before its record moved to its
+ * shell object. The server's app object, asking that shell object and
+ * finding no record, has the instance move it, and serves the visitor. */
+async function unmovedOpen({ mode, port, owner, onSite, counted, publish, siteHost }) {
+  const open = await publish("Unmoved log");
+  const opened = await owner("PATCH", `/api/artifacts/${open}`, { site_access: "world" });
+  check(opened.status === 200, `${mode}: the owner opens ${open}'s site to the world`, opened.text.slice(0, 300));
+  const first = await onSite(open, "/", null);
+  check(first.status === 200, `${mode}: a visitor reads ${open}'s site`, { status: first.status, text: first.text.slice(0, 200) });
+  // The instance's alarm first: its pass over the claxen' records
+  // found nothing owed, so it moves none of them again by itself.
+  const alarmed = await owner("POST", "/_worker/alarm");
+  check(alarmed.status === 200, `${mode}: the instance runs its alarm`, alarmed.text);
+  const unmoved = await owner("POST", `/_worker/access?artifact=${open}`);
+  check(unmoved.status === 200, `${mode}: ${open}'s record is put back in the instance's rows alone`, unmoved.text);
+  const bare = await owner("GET", `/_worker/access?artifact=${open}`).then((r) => r.json);
+  check(bare?.instance?.moved === false && bare?.shell === null, `${mode}: ${open}'s shell object holds no record, and the instance has not moved it`, bare);
+  const forgot = await send(port, "POST", "/_worker/clax-forget-access", { host: siteHost(open) });
+  check(forgot.status === 200, `${mode}: ${open}'s object forgets what its shell object told it`, forgot.text);
+  const before = await counted();
+  const anon = await onSite(open, "/?unmoved", null, { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+  check(anon.status === 200 && anon.text.includes("Unmoved log"), `${mode}: an anonymous page load of ${open}, whose record had not moved, is served`, { status: anon.status, text: anon.text.slice(0, 200) });
+  const after = await counted();
+  check(after.from_claxen.moves - before.from_claxen.moves === 1, `${mode}: ${open}'s server had the instance move its record`, { before: before.from_claxen, after: after.from_claxen, by: anon.headers["x-clax-served-by"] });
+  const moved = await owner("GET", `/_worker/access?artifact=${open}`).then((r) => r.json);
+  check(moved?.instance?.moved && moved?.shell?.record?.world === true, `${mode}: ${open}'s record is in its shell object, open to the world`, moved);
 }
 
 /** `n` well-formed artifact IDs that no artifact has. */

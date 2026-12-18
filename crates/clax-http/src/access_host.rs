@@ -581,6 +581,17 @@ where
 pub trait AccessHost: Send + Sync {
     async fn call(&self, aid: &ArtifactId, op: AccessOp) -> Result<AccessReply>;
 
+    /// Moves clax `aid`'s record to its store now, if it has not moved
+    /// (see the module docs' The move): before a copy of the clax goes to
+    /// its own server, whose app object asks that store. A host that moves
+    /// nothing has nothing to do.
+    ///
+    /// # Errors
+    /// `NotFound` for a clax that is missing or deleted; the stores'.
+    async fn ensure_moved(&self, _aid: &ArtifactId) -> Result<()> {
+        Ok(())
+    }
+
     /// Removes clax `aid`'s store, when it has one.
     async fn erase(&self, aid: &ArtifactId) -> Result<()>;
 }
@@ -765,10 +776,15 @@ impl<H: AccessHost> AccessHost for MovingAccess<H> {
     /// `NotFound` for a clax that is missing or deleted, before its store
     /// is reached.
     async fn call(&self, aid: &ArtifactId, op: AccessOp) -> Result<AccessReply> {
-        if !self.moved(aid).await? {
-            self.move_record(aid).await?;
-        }
+        self.ensure_moved(aid).await?;
         self.inner.call(aid, op).await
+    }
+
+    async fn ensure_moved(&self, aid: &ArtifactId) -> Result<()> {
+        if self.moved(aid).await? {
+            return Ok(());
+        }
+        self.move_record(aid).await
     }
 
     /// Erases `aid`'s store, then forgets its move.

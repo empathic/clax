@@ -179,7 +179,9 @@
 //! (`COPY_TAKEN_KEY`) and the one its built server's store recorded (each
 //! `null` when there is none); `POST /_worker/clax-forget` there makes the object forget its
 //! copy, its storage deleted, as an object made before any copy was sent
-//! holds none; and `POST /_worker/clax-alarm` there runs its alarm now.
+//! holds none; `POST /_worker/clax-forget-access` there makes its app
+//! object forget its facts, as one that never asked its shell object;
+//! and `POST /_worker/clax-alarm` there runs its alarm now.
 //!
 //! In its artifact role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep and no
@@ -238,8 +240,10 @@ impl clax_http::app_access::FactsStore for KvFacts {
     }
 
     fn erase(&self, _aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
-        // The object's erase deletes all its storage.
-        Ok(())
+        // The object's own erase deletes all its storage; this, its app
+        // object's facts alone.
+        crate::instance::kv_delete(&self.0.0, ACCESS_FACTS_KEY)
+            .map_err(|e| clax_core::CoreError::invalid("storage", e.to_string()))
     }
 }
 
@@ -282,6 +286,9 @@ const HEALTH_PATH: &str = "/_clax/healthz";
 const FORGET_PATH: &str = "/_worker/clax-forget";
 /// The test route that runs the object's alarm now (see the module docs).
 const ALARM_PATH: &str = "/_worker/clax-alarm";
+/// The test route that makes the object's app object forget its facts
+/// (see the module docs).
+const FORGET_ACCESS_PATH: &str = "/_worker/clax-forget-access";
 /// The header the Worker sets, in place of the `Authorization` that
 /// carried it, on a site request that presented the instance owner's token
 /// (`crate::SyncComplete`): the object never sees that token.
@@ -549,6 +556,16 @@ impl Host {
         }
         if test_routes && url.path() == ALARM_PATH && req.method() == worker::Method::Post {
             return self.alarm().await;
+        }
+        if test_routes && url.path() == FORGET_ACCESS_PATH && req.method() == worker::Method::Post {
+            let held = self.artifact.borrow().clone();
+            let Some(aid) = held.and_then(|a| clax_core::ArtifactId::parse(&a).ok()) else {
+                return Response::error("no artifact held", 404);
+            };
+            return match self.apps.erase(&aid) {
+                Ok(()) => Response::ok("forgotten"),
+                Err(e) => Response::error(format!("{e}"), 500),
+            };
         }
         // The Worker alone sets it (`crate::SyncComplete`).
         if req.headers().get(SYNC_COMPLETE_HEADER)?.as_deref() == Some("1") {
@@ -1129,6 +1146,10 @@ const ROOM_AGAIN_PATH: &str = "/_internal/clax/room-again";
 /// The instance's call for whether a hosted browser session still reads
 /// an artifact.
 const SESSION_READS_PATH: &str = "/_internal/clax/session-reads";
+/// The instance's call to move a clax's access record to its shell
+/// object now (`AccessHost::ensure_moved`), from a clax's server whose
+/// shell object holds none yet (`crate::shell::ClaxAccess`).
+pub(crate) const MOVE_PATH: &str = "/_internal/clax/move";
 /// The header naming the path and query an app host's room request came
 /// to.
 const HANDED_PATH: &str = "x-clax-handed-path";
@@ -1426,6 +1447,24 @@ impl Host {
                     Response::from_json(&clax_server::routes::room::RoomDecision::of(a, creds))
                 }
                 None => Response::error("Not found", 404),
+            }
+        } else if path == MOVE_PATH && req.method() == worker::Method::Post {
+            count(6);
+            #[derive(serde::Deserialize)]
+            struct Move {
+                artifact: String,
+            }
+            let asked: Move = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let Ok(aid) = ArtifactId::parse(&asked.artifact) else {
+                return Response::error("Not found", 404);
+            };
+            match inst.app.access.ensure_moved(&aid).await {
+                Ok(()) => Response::ok("moved"),
+                Err(clax_core::CoreError::NotFound) => Response::error("Not found", 404),
+                Err(e) => Response::error(format!("{e}"), 503),
             }
         } else if path == SESSION_READS_PATH && req.method() == worker::Method::Post {
             count(5);

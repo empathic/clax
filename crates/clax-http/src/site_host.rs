@@ -1690,6 +1690,14 @@ async fn send_rows(
         // A move that failed leaves the artifact due again; the copy goes
         // now all the same.
         let _ = move_app_data(s, &id).await;
+        // Its access record is in its store before its server serves from
+        // the copy, so the server's app object finds it there; one that
+        // did not move is moved when that server asks for it.
+        if let Err(e) = s.access.ensure_moved(&id).await
+            && !matches!(e, CoreError::NotFound)
+        {
+            tracing::warn!(artifact = aid, error = %e, "a clax's access record did not move before its copy");
+        }
     }
     let Some(mut one) = s.site_sends.hold_for(aid, wait, Owe::Copy).await? else {
         return Ok(None);
