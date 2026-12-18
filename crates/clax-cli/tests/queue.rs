@@ -604,19 +604,21 @@ fn create_as_an_agent_files_a_request_and_takes_the_grant_once_approved() {
     assert!(!stdout.contains("cxq_"), "{stdout}");
 }
 
-/// A stand-in for `claude`: run as `claude --add-dir DIR -p PROMPT
+/// A stand-in for `claude`: run as `claude --add-dir DIR … -p PROMPT
 /// OUTCOME`, it checks the report's files are in `$CLAX_REPORT_DIR` and no
 /// consumer token reached it, says something on stdout, and writes OUTCOME
-/// there as `outcome.json`; with OUTCOME `block` it runs until stopped,
-/// and with `stubborn` it ignores SIGTERM and leaves a child of its own,
-/// whose PID it writes beside itself as `grandchild.pid`.
+/// there as `outcome.json`; with OUTCOME `nothing` it writes none, with
+/// `block` it runs until stopped, and with `stubborn` it ignores SIGTERM
+/// and leaves a child of its own, whose PID it writes beside itself as
+/// `grandchild.pid`.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 test -z "$CLAX_CONSUMER_TOKEN" || exit 7
 test -f "$CLAX_REPORT_DIR/report.json" || exit 3
 test -f "$CLAX_REPORT_DIR/clip.png" || exit 4
 test -f "$CLAX_REPORT_DIR/diagnostics.jsonl" || exit 5
 test "$2" = "$CLAX_REPORT_DIR" || exit 6
-if [ "$5" = stubborn ]; then
+eval "outcome=\${$#}"
+if [ "$outcome" = stubborn ]; then
   trap '' TERM
   tail -f /dev/null &
   echo $! > "$(dirname "$0")/grandchild.pid"
@@ -624,8 +626,29 @@ if [ "$5" = stubborn ]; then
   exec tail -f /dev/null
 fi
 echo "claude: working"
-if [ "$5" = block ]; then exec tail -f /dev/null; fi
-printf '%s' "$5" > "$CLAX_REPORT_DIR/outcome.json"
+if [ "$outcome" = block ]; then exec tail -f /dev/null; fi
+test "$outcome" = nothing || printf '%s' "$outcome" > "$CLAX_REPORT_DIR/outcome.json"
+"#;
+
+/// A stand-in for `claude` that streams: run with `--allow-edits`'s
+/// options and `--output-format stream-json --verbose`, it prints a few
+/// steps as Claude Code's `stream-json` does, then writes its last
+/// argument as the report's `outcome.json`.
+const FAKE_CLAUDE_STREAM: &str = r#"#!/bin/sh
+case " $* " in
+  *" --permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write --output-format stream-json --verbose -p "*) ;;
+  *) exit 9 ;;
+esac
+cat <<JSON
+{"type":"system","subtype":"init","cwd":"/w","session_id":"s"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"$CLAX_REPORT_DIR/report.json"}}]},"session_id":"s"}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]},"session_id":"s"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"cargo test -p app totals"}}]},"session_id":"s"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"The total skipped tax. Fixed on fix-totals."}]},"session_id":"s"}
+{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s"}
+JSON
+eval "outcome=\${$#}"
+printf '%s' "$outcome" > "$CLAX_REPORT_DIR/outcome.json"
 "#;
 
 /// A stand-in for `codex`: run as `codex exec --add-dir DIR OUTCOME
@@ -698,14 +721,28 @@ fn consume_works_an_offered_report_with_the_owners_credentials() {
         "{stdout}{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let url = format!(
+        "http://localhost:{}/queues/{}/{tid}",
+        d.info()["port"],
+        d.queue
+    );
+    assert_eq!(stdout, format!("fix proposed: {url}\n"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
     assert_eq!(
-        stdout.trim(),
+        lines[0],
+        "warning: without --allow-edits, claude can read each report but may not be allowed to change files or write its outcome"
+    );
+    assert_eq!(
+        lines[1],
         format!(
-            "fix proposed: http://localhost:{}/queues/{}/{tid}",
-            d.info()["port"],
+            "consuming queue {} as \"ci\" with claude: waiting for reports",
             d.queue
         )
     );
+    assert_eq!(lines[2], format!("claimed \"Invoice 4821\": {url}"));
+    assert!(lines[3].starts_with("running claude in "), "{stderr}");
+    assert!(lines[3].contains("; report files in "), "{stderr}");
     let r = d.report(&tid);
     assert_eq!(r["state"], "fix_proposed", "{r}");
     assert_eq!(r["fixes"][0]["proposer_kind"], "consumer");
@@ -797,6 +834,87 @@ fn consume_with_a_token_needs_no_daemon_and_releases_what_it_cannot_post() {
     assert_eq!(text.trim(), "consumer laptop is auto");
     let text = d.queue(&["consumer", "rm", "laptop"]);
     assert_eq!(text.trim(), "removed consumer laptop");
+}
+
+#[test]
+fn consume_shows_claudes_steps_and_lets_it_edit_when_asked() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let claude = clax_fake_exe::install(
+        &d.dir.path().join("stream").join("claude"),
+        FAKE_CLAUDE_STREAM,
+    );
+    let out = clax(&d.home())
+        .env("PATH", path_with(&claude))
+        .args(["queue", "consume", "--queue", &d.queue, "--once"])
+        .args(["--allow-edits", "--json", "--"])
+        .arg(r#"{"outcome":"fix","summary":"Totals include tax, on branch fix-totals"}"#)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let line: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)));
+    assert_eq!(line["outcome"], "fix", "{line}");
+    assert!(!stderr.contains("warning:"), "{stderr}");
+    let steps: Vec<&str> = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("  "))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "reading report.json",
+            "running: cargo test -p app totals",
+            "The total skipped tax. Fixed on fix-totals.",
+        ],
+        "{stderr}"
+    );
+    assert_eq!(d.report(&tid)["state"], "fix_proposed");
+}
+
+#[test]
+fn consume_without_leave_to_edit_warns_and_says_why_nothing_was_written() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let args = ["--queue", d.queue.as_str(), "--report", tid.as_str()];
+    let out = d.consume(&d.home(), &args, "nothing");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.starts_with("warning: without --allow-edits, claude "),
+        "{stderr}"
+    );
+    let why = "claude wrote no outcome.json, and ran without --allow-edits, which may have kept it from writing one";
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.starts_with(&format!("released ({why}): ")),
+        "{stdout}"
+    );
+    let r = d.report(&tid);
+    let note = r["comments"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(note["body"], format!("clax queue consume: {why}"), "{note}");
+
+    // A permission option of the user's own is leave enough.
+    d.queue(&["send", &tid, "--to", "ci"]);
+    let out = clax(&d.home())
+        .env("PATH", path_with(&d.fake_claude()))
+        .args(["queue", "consume"])
+        .args(args)
+        .args(["--", "--permission-mode", "bypassPermissions", "nothing"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("warning:"), "{stderr}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .starts_with("released (claude wrote no outcome.json): "),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }
 
 #[test]
