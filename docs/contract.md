@@ -12932,7 +12932,12 @@ was made; and a run's end, sent until it is acknowledged.
   `document.requestStorageAccess()`'s outcome) and, once it answers,
   starts the handshake once more; a second report, or a code refused,
   shows "Open in a tab" with the page's address on its site in place of
-  the frame. The
+  the frame. The tries start over only after ten minutes without a
+  report (a greeting, which the page's own script can send, starts
+  nothing over), and a report makes the pass again in the background at
+  most once in ten minutes, so a page that reports and greets over and
+  over costs at most one handshake more and one in the background before
+  the tab is offered. The
   bridge takes orders only from the origin its tag's `data-origin` names
   (the daemon's public origin, always written; for a local daemon's
   loopback names, each of them at its port).

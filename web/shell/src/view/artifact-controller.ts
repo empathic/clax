@@ -19,7 +19,7 @@ import { nav } from "../nav";
 import { type SiteHosts, artifactOrigin, pageSrc, startSrc } from "../origin";
 import { appQuery, inspectQuery, parseShellPath, shellPath } from "../route";
 import { type Thread, type Viewer, addComment, createThread, currentViewer, fetchThread, getViewer, listThreads, onViewer, reopenThread, resolveThread, seedViewer, sendBatch, sendToAgent, upsert } from "../threads";
-import { after } from "../clock";
+import { after, now as clockNow } from "../clock";
 import { afterPaint, nextFrame } from "./after-paint";
 import { EMPTY_SELECTION, type Selection, prune, toggle, unsent } from "./batch-model";
 import { AnchorHandles } from "./anchor-handles";
@@ -258,6 +258,11 @@ const threadIds = (ts: Thread[]) => ts.map(t => t.id).join(",");
 /** How long a thread the address names waits for its card to render. */
 const REVEAL_MS = 5000;
 
+/** How long a content frame goes without reporting it lost its cookie
+ * before its handshake's tries start over, and the least time between two
+ * background handshakes a report asks for. */
+export const QUIET_MS = 10 * 60 * 1000;
+
 export class ArtifactController {
   readonly state: Store<ViewState>;
   readonly id: string;
@@ -437,11 +442,15 @@ export class ArtifactController {
    * `clax:no-cookie` (the site's document for a framed navigation without
    * one, or the bridge on a 401 `whoami`): the shell asks that document for
    * storage access (`storage`, until it answers), then starts the
-   * handshake once more; a second report offers the page in a tab. `page`
-   * is false for a draft, which never greets. `refreshed`: a report after
-   * the page greeted had its pass made again in the background first
-   * (`refresh`), once per greeting. */
-  private hs: { el: HTMLIFrameElement; phase: "start" | "asking" | "code" | "done"; tries: number; page: boolean; storage?: boolean; refreshed?: boolean } | null = null;
+   * handshake once more; a second report offers the page in a tab. The
+   * tries start over only after `QUIET_MS` without a report (`reportAt`,
+   * the last one's time), never at a greeting, which the page's own
+   * script can send. `page` is false for a draft, which never greets. */
+  private hs: { el: HTMLIFrameElement; phase: "start" | "asking" | "code" | "done"; tries: number; page: boolean; storage?: boolean; reportAt?: number } | null = null;
+  /** When a report after the page greeted last had its pass made again in
+   * the background (`refresh`): at most once per `QUIET_MS`, besides the
+   * timer's. */
+  private refreshedAt = -Infinity;
   /** The content frame's pass made again in the background every
    * `REFRESH_MS` from the page's greeting, so it never needs its holder
    * proved again while the page stays (`site-refresh.ts`). */
@@ -902,10 +911,14 @@ export class ArtifactController {
     if (!hs || hs.el !== this.frame?.el || hs.storage) return;
     if (hs.phase !== "code" && hs.phase !== "done") return;
     hs.storage = true;
-    // The page had its pass: it is made again in the background first,
-    // once per greeting, then the report goes on as any other.
-    if (hs.phase === "done" && hs.page && this.refresh && !hs.refreshed) {
-      hs.refreshed = true;
+    // A report after a quiet spell starts the tries over.
+    const t = clockNow();
+    if (hs.reportAt !== undefined && t - hs.reportAt >= QUIET_MS) hs.tries = 0;
+    hs.reportAt = t;
+    // The page had its pass: it is made again in the background first, at
+    // most once per quiet spell, then the report goes on as any other.
+    if (hs.phase === "done" && hs.page && this.refresh && t - this.refreshedAt >= QUIET_MS) {
+      this.refreshedAt = t;
       void this.refresh.now().finally(() => {
         if (this.disposed || this.hs !== hs || hs.el !== this.frame?.el) return;
         this.send({ type: "clax:storage-access" });
@@ -1452,12 +1465,10 @@ export class ArtifactController {
         // agent's script may greet as one: it gets no capability).
         const greeted = typeof m.file === "string" && m.file ? m.file : INDEX_FILE;
         this.gate.hello(this.s.showDraft === null && helloMatches(m, this.id, this.shown()) && this.holds(greeted));
-        // The handshake landed: a later report without its cookie starts
-        // its tries over.
+        // The handshake landed. Its tries go on: a greeting is the page's
+        // own to send, and starts nothing over.
         if (this.hs?.phase === "code") {
           this.hs.phase = "done";
-          this.hs.tries = 0;
-          this.hs.refreshed = false;
           if (this.hs.el === this.frame?.el) this.frame.reveal();
           if (this.hs.page && this.s.origin) {
             this.refresh ??= new SiteRefresh({ origin: this.s.origin, codeFor: state => this.codeFor(state) });

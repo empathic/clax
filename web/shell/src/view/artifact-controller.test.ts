@@ -1538,38 +1538,89 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       ctl.dispose();
     });
 
-    it("takes a report without its cookie only once the frame was sent its pass, and a greeting starts the tries over", async () => {
-      const { ctl, frame } = await started();
-      codes(sent);
-      const went = await goes();
-      const win = frame.contentWindow!;
-      const posted: unknown[] = [];
-      win.postMessage = ((m: unknown) => { posted.push(m); }) as Window["postMessage"];
-      const asks = () => posted.filter(m => (m as { type?: string }).type === "clax:storage-access").length;
-      // Before its pass, a report is no frame's answer.
-      fromFrame(win, { type: "clax:no-cookie" });
-      expect(asks()).toBe(0);
-      fromFrame(win, STATE);
-      await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
-      fromFrame(win, { type: "clax:no-cookie" });
-      expect(asks()).toBe(1);
-      fromFrame(win, { type: "clax:storage-access", granted: false });
-      expect(went).toEqual([CODE, START]);
-      fromFrame(win, { ...STATE, state: "s2" });
-      await vi.waitFor(() => expect(went.at(-1)).toBe(CODE.replace("state=s1", "state=s2")));
-      hello(win);
-      // Its session ended later: its pass is made again in the background
-      // first, then a fresh start, not the tab.
-      fromFrame(win, { type: "clax:no-cookie" });
-      const hidden = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>("iframe.site-refresh")!);
-      fromFrame(hidden.contentWindow!, { ...STATE, state: "s3" });
-      await vi.waitFor(() => expect(hidden.src).toContain("/_clax/session?code=c1&state=s3"));
-      hidden.dispatchEvent(new Event("load"));
-      await vi.waitFor(() => expect(asks()).toBe(2));
-      fromFrame(win, { type: "clax:storage-access", granted: false });
-      expect(went.at(-1)).toBe(START);
-      expect(ctl.state.get().openInTab).toBeNull();
-      ctl.dispose();
+    it("takes a report without its cookie only once the frame was sent its pass, and its tries start over after ten quiet minutes", async () => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      try {
+        const { ctl, frame } = await started();
+        codes(sent);
+        const went = await goes();
+        const win = frame.contentWindow!;
+        const posted: unknown[] = [];
+        win.postMessage = ((m: unknown) => { posted.push(m); }) as Window["postMessage"];
+        const asks = () => posted.filter(m => (m as { type?: string }).type === "clax:storage-access").length;
+        // Before its pass, a report is no frame's answer.
+        fromFrame(win, { type: "clax:no-cookie" });
+        expect(asks()).toBe(0);
+        fromFrame(win, STATE);
+        await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+        fromFrame(win, { type: "clax:no-cookie" });
+        expect(asks()).toBe(1);
+        fromFrame(win, { type: "clax:storage-access", granted: false });
+        expect(went).toEqual([CODE, START]);
+        fromFrame(win, { ...STATE, state: "s2" });
+        await vi.waitFor(() => expect(went.at(-1)).toBe(CODE.replace("state=s1", "state=s2")));
+        hello(win);
+        // Its session ended later, after ten quiet minutes: its pass is
+        // made again in the background first, then a fresh start, not the
+        // tab.
+        const { QUIET_MS } = await import("./artifact-controller");
+        vi.advanceTimersByTime(QUIET_MS);
+        fromFrame(win, { type: "clax:no-cookie" });
+        const hidden = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>("iframe.site-refresh")!);
+        fromFrame(hidden.contentWindow!, { ...STATE, state: "s3" });
+        await vi.waitFor(() => expect(hidden.src).toContain("/_clax/session?code=c1&state=s3"));
+        hidden.dispatchEvent(new Event("load"));
+        await vi.waitFor(() => expect(asks()).toBe(2));
+        fromFrame(win, { type: "clax:storage-access", granted: false });
+        expect(went.at(-1)).toBe(START);
+        expect(ctl.state.get().openInTab).toBeNull();
+        ctl.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("gives a page that reports a lost cookie and greets over and over at most one more handshake and one background one in ten minutes", async () => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      try {
+        const { ctl, frame } = await started();
+        const calls = codes(sent);
+        const went = await goes();
+        const win = frame.contentWindow!;
+        win.postMessage = (() => {}) as Window["postMessage"];
+        fromFrame(win, STATE);
+        await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+        hello(win);
+        const hiddenFrames = () => [...document.querySelectorAll<HTMLIFrameElement>("iframe.site-refresh")];
+        // The page's own script: a report, the answer to the shell's ask,
+        // a greeting once the frame is back; and again.
+        let cycles = 0;
+        for (let i = 0; i < 6 && ctl.state.get().openInTab === null; i++) {
+          vi.advanceTimersByTime(60 * 1000);
+          fromFrame(win, { type: "clax:no-cookie" });
+          const [hidden] = hiddenFrames();
+          if (hidden) {
+            fromFrame(hidden.contentWindow!, { ...STATE, state: `h${i}` });
+            await vi.waitFor(() => expect(hidden.src).toContain("/_clax/session?code="));
+            hidden.dispatchEvent(new Event("load"));
+          }
+          await vi.waitFor(() => expect(hiddenFrames()).toHaveLength(0));
+          fromFrame(win, { type: "clax:storage-access", granted: true });
+          if (ctl.state.get().openInTab !== null) break;
+          cycles++;
+          fromFrame(win, { ...STATE, state: `s${i + 2}` });
+          await vi.waitFor(() => expect(went.at(-1)).toContain(`state=s${i + 2}`));
+          hello(win);
+        }
+        // The first handshake, one more for the page, and one in the
+        // background; then the tab.
+        expect(cycles).toBe(1);
+        expect(calls).toHaveLength(3);
+        expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+        ctl.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("makes the page's pass again in a hidden frame every 50 minutes, leaving the page alone", async () => {
