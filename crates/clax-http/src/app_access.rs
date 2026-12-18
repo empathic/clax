@@ -531,6 +531,7 @@ impl AppLink for AppSites {
 mod tests {
     use super::*;
     use clax_core::access::messages::EndedSession;
+    use clax_core::db::Level;
     use std::sync::{Arc, OnceLock, Weak};
 
     /// Facts kept in memory, each write checking that the app objects'
@@ -579,15 +580,111 @@ mod tests {
         }
     }
 
+    /// A shell object that renews every pass it is asked to, its first
+    /// call held until the test releases it.
+    struct Gate {
+        key: clax_core::access::SigningKey,
+        calls: std::sync::atomic::AtomicUsize,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl AccessHost for Gate {
+        async fn call(
+            &self,
+            _: &ArtifactId,
+            op: AccessOp,
+        ) -> Result<crate::access_host::AccessReply> {
+            let AccessOp::App { messages } = op else {
+                return Ok(Default::default());
+            };
+            if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            let to_app = messages
+                .into_iter()
+                .filter_map(|m| match m {
+                    ToShell::Renew { pass, generation } => {
+                        let mut claims = clax_core::access::verify_pass(
+                            &pass,
+                            &[self.key.verifying_key()],
+                            "7q3k9mzx2b4t",
+                            1_800_000_000,
+                        )
+                        .ok()?
+                        .claims()
+                        .clone();
+                        claims.generation = generation;
+                        let renewed = self.key.sign_pass(&claims).ok()?.expose().to_owned();
+                        Some(ToApp::Renewed(Renewed {
+                            pass,
+                            generation,
+                            renewed: Some(renewed),
+                        }))
+                    }
+                    _ => None,
+                })
+                .collect();
+            Ok(crate::access_host::AccessReply {
+                to_app,
+                ..Default::default()
+            })
+        }
+
+        async fn erase(&self, _: &ArtifactId) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Rule 10: a socket whose pass another socket is renewing asks for
+    /// the renewal too and lives, rather than being held past its rounds.
     #[tokio::test]
-    async fn an_open_site_serves_a_visitor_when_a_renewal_finds_no_shell() {
+    async fn a_socket_whose_pass_another_is_renewing_lives_by_its_own_ask() {
+        use clax_core::access::app::{SocketAttachment, SocketState};
+        let (sites, aid, key, stale) = stale_pass(false);
+        let gate = Arc::new(Gate {
+            key,
+            calls: 0.into(),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let att = SocketAttachment {
+            pass: Some(stale),
+            needs: Level::View,
+        };
+        let first = {
+            let (sites, gate, aid, att) = (sites.clone(), gate.clone(), aid.clone(), att.clone());
+            tokio::spawn(async move { sites.socket(&*gate, &aid, &att).await })
+        };
+        gate.entered.notified().await;
+        let (state, renewed) = sites.socket(&*gate, &aid, &att).await.unwrap();
+        assert!(matches!(state, SocketState::Live(_)), "{state:?}");
+        assert_ne!(renewed.pass, att.pass, "it lives by the renewed pass");
+        gate.release.notify_one();
+        let (state, _) = first.await.unwrap().unwrap();
+        assert!(matches!(state, SocketState::Live(_)), "{state:?}");
+    }
+
+    /// Sites whose clax `aid` holds generation 2 (open to the world when
+    /// `open`), and a view pass of the generation before, signed by the
+    /// shell object's key.
+    fn stale_pass(
+        open: bool,
+    ) -> (
+        Arc<AppSites>,
+        ArtifactId,
+        clax_core::access::SigningKey,
+        String,
+    ) {
         use clax_core::access::messages::Generation;
         use clax_core::access::{Holder, PassClaims, SessionHolder, SigningKey};
-        use clax_core::db::Level;
         let key = SigningKey::from_seed(&[2; 32]);
         let aid = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
         let now = 1_800_000_000;
-        let facts = |open| StoredFacts {
+        let store = Arc::new(MemoryFacts::default());
+        let facts = StoredFacts {
             current: Some(Generation {
                 generation: 2,
                 open,
@@ -595,7 +692,7 @@ mod tests {
             }),
             ended: Default::default(),
         };
-        // A pass of the generation before: its request waits on a renewal.
+        store.keep(&aid, &facts).unwrap();
         let stale = key
             .sign_pass(&PassClaims {
                 clax: aid.as_str().into(),
@@ -611,11 +708,12 @@ mod tests {
             .unwrap()
             .expose()
             .to_owned();
-        let req = Request {
-            pass: Some(&stale),
-            needs: Level::Public,
-            page_load: false,
-        };
+        let sites = Arc::new(AppSites::new(store, Arc::new(move || now)));
+        (sites, aid, key, stale)
+    }
+
+    #[tokio::test]
+    async fn an_open_site_serves_a_visitor_when_a_renewal_finds_no_shell() {
         for (open, want) in [
             (
                 true,
@@ -626,9 +724,14 @@ mod tests {
             ),
             (false, Served::Refuse(Refusal::RenewalRefused)),
         ] {
-            let store = Arc::new(MemoryFacts::default());
-            store.keep(&aid, &facts(open)).unwrap();
-            let sites = AppSites::new(store, Arc::new(move || now));
+            // A pass of the generation before: its request waits on a
+            // renewal no shell object answers.
+            let (sites, aid, _, stale) = stale_pass(open);
+            let req = Request {
+                pass: Some(&stale),
+                needs: Level::Public,
+                page_load: false,
+            };
             assert_eq!(
                 sites.decide(&Away, &aid, &req).await.unwrap(),
                 want,
