@@ -74,6 +74,10 @@ pub struct VersionAuthors {
     /// `versions.file_authors_json`: each file's authors, fixed at
     /// publish; `None` (and a file it does not list): the publisher's.
     pub files: Option<BTreeMap<String, Vec<Option<String>>>>,
+    /// `version_tags.person`: who wrote each version tag on this version
+    /// (`None` for the owner, `Some(public_id)` for a connected person or
+    /// their agent). Keyed by display tag string.
+    pub tags: BTreeMap<String, Option<String>>,
 }
 
 fn html_kind() -> String {
@@ -115,6 +119,10 @@ pub struct Version {
     /// `None` only on versions written before content hashes, until backfill.
     #[serde(default)]
     pub content_sha256: Option<String>,
+    /// Lightweight per-artifact version tags carried by this version, sorted
+    /// case-insensitively ([`crate::version_tags`]).
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// Who wrote it, for the visibility filter. Never served.
     #[serde(skip)]
     pub authors: VersionAuthors,
