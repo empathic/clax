@@ -531,7 +531,7 @@ pub fn channel(origin: &str) -> &'static str {
 /// ```json
 /// {"enabled": true, "instance": "<origin>", "queue": "<queue ID>",
 ///  "context": {"release": {"version": "…", "commit": "…", "id": "<build>", "channel": "prod"|"dev"},
-///              "flags": {"claxbot": true, "claxbot_unenforced": false},
+///              "flags": {"claxbot": true, "claxbot_unenforced": false, "claxbot_buy": true},
 ///              "app": {"repo": "https://github.com/empathic/clax"}}}
 /// ```
 ///

@@ -127,6 +127,7 @@ mod clax;
 pub mod diag;
 mod instance;
 mod log;
+pub mod payments;
 pub mod repos;
 pub mod sandbox;
 mod store;

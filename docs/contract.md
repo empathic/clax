@@ -7120,6 +7120,8 @@ router), and a test fails when it differs:
 | `GET /_blob/{aid}/{asset_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /_blob/{asset_id}` | Denied | yes: 403 `not_for_agents` |
 | `GET /_clax/blob/{asset_id}` | Denied | yes: 403 `not_for_agents` |
+| `GET /_clax/buy/return` | Denied | no |
+| `POST /_clax/stripe/webhook` | Denied | no |
 | `GET /_clax/{*path}` | Denied | no |
 | `GET /a/{aid}` | Denied | yes: 403 `not_for_agents` |
 | `GET /a/{aid}/` | Denied | yes: 403 `not_for_agents` |
@@ -7279,6 +7281,8 @@ router), and a test fails when it differs:
 | `PUT /api/me/bot` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/me/bot/key` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/me/bot/key` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/me/bot/purchase` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/me/bot/purchase/confirm` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/flags` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/usage` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/passkeys` | Denied | yes: 403 `not_for_agents` |
