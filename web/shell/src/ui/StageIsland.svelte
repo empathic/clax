@@ -64,7 +64,7 @@
     import("./KeysSheet.svelte").then(m => { KeysSheet = m.default; }, () => ctl.sheetFailed()).finally(() => { loading = false; });
   });
   // The page in a tab, the first time the frame could not open it.
-  let OpenInTab: Component<{ href: string | null }> | null = $state(null);
+  let OpenInTab: Component<{ href: string | null; cookiesBlocked?: boolean }> | null = $state(null);
   $effect(() => { if ((s.openInTab || s.elsewhere) && !OpenInTab) import("../view/open-in-tab.svelte").then(m => { OpenInTab = m.default; }, partFailed); });
   // A spectator's banner loads with spectator mode, the first time the view is one.
   let SpectatorBanner: Component<{ code: string; joinable: boolean; onJoin(): void }> | null = $state(null);
@@ -86,7 +86,7 @@
   {:else if missing}
     <p class="empty">v{shown} has no page {missing}. <a href={shellPath(ctl.id, s.pinnedVersion, INDEX_FILE)}>Open the index</a></p>
   {:else if (s.openInTab || s.elsewhere) && OpenInTab}
-    <OpenInTab href={s.openInTab} />
+    <OpenInTab href={s.openInTab} cookiesBlocked={s.cookiesBlocked} />
   {/if}
   {#if !s.deleted && !missing && !s.openInTab && !s.elsewhere}
     <div class="frame-shield" aria-hidden="true" {@attach shield}><div></div><div></div><div></div><div></div></div>
