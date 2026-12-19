@@ -1318,18 +1318,23 @@ fn wrap(state: AppState, inner: axum::Router) -> axum::Router {
             shell::app_for_the_refused,
         ));
     let r = if hosted {
-        r.layer(axum::middleware::from_fn_with_state(
+        let r = r.layer(axum::middleware::from_fn_with_state(
             state.clone(),
             clax_http::hosted::gate,
-        ))
+        ));
         // Before the gate, on a clax's shell object's server alone: the
-        // ticket stands for the session (`shell_gate`).
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            clax_http::shell_gate::layer,
-        ))
+        // ticket stands for the session (`shell_gate`). No other server
+        // carries the layer.
+        let r = if state.ticket_gate {
+            r.layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                clax_http::shell_gate::layer,
+            ))
+        } else {
+            r
+        };
         // Outside the gate: its refusals of a Get in Clax page, as a page.
-        .layer(axum::middleware::from_fn_with_state(
+        r.layer(axum::middleware::from_fn_with_state(
             state.clone(),
             get_page::refusals,
         ))

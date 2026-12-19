@@ -209,10 +209,16 @@ async fn row_of(
 /// The gate (see the module docs): a request on a server with
 /// [`AppState::ticket_gate`] passes only with a ticket that gets a pass at
 /// the clax its path names; any other server's pass untouched.
-pub async fn layer(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
+pub async fn layer(State(s): State<AppState>, req: Request, next: Next) -> Response {
     if !s.ticket_gate {
         return next.run(req).await;
     }
+    // On the heap: the gate's work stays out of every request's stack.
+    Box::pin(gated(s, req, next)).await
+}
+
+/// [`layer`]'s work on a server with [`AppState::ticket_gate`].
+async fn gated(s: AppState, mut req: Request, next: Next) -> Response {
     req.headers_mut().remove(header::COOKIE);
     if req.headers().contains_key(header::AUTHORIZATION) {
         return ApiError::unauthorized().into_response();
