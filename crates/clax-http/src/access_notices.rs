@@ -16,7 +16,10 @@
 //! - **A first pass.** [`pass_for_ticket`], where a shell object answers
 //!   that a session's first pass at its clax waits for the instance,
 //!   records it there ([`record_first_pass`], rule 6) and hands the
-//!   shell object the answer ([`WireRecorded`]) before the pass is issued.
+//!   shell object the answer ([`WireRecorded`]) before the pass is issued;
+//!   and [`record_first_pass`] answers a shell object's server's request
+//!   to record one, for a browser it takes by its ticket
+//!   (`crate::shell_gate`).
 
 use crate::access_host::{AccessHost, AccessOp, AccessReply, WireIssue, key_hex, key_of};
 use crate::state::AppState;

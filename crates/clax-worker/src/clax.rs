@@ -10,6 +10,23 @@
 //! at each change, and for the artifacts made before in a pass from the
 //! instance's alarm.
 //!
+//! # The shell object
+//!
+//! The clax's shell object (`crate::shell::ClaxShellDo`, named by the same
+//! ID) runs the same server again, in the shell role, over a database of
+//! its own beside its access store: [`WorkerSites`] sends it every copy
+//! and erase it sends the artifact object, and it pulls its copy on a miss
+//! as the artifact object does (Before a copy). It serves the app host's
+//! requests of its clax that [`shell_route`] names (the reads of its
+//! versions, files and assets; its presence, its live layers' socket, its
+//! own stream) when they carry the instance's ticket for a browser's
+//! session and no other credential: the Worker sends it those
+//! (`crate::carries_ticket_alone`), and the instance every other. Its
+//! server takes them by the ticket alone (`clax_http::shell_gate`): no
+//! cookie reaches it, and a missing or bad ticket is 401. Anything else
+//! it answers 404 `not_found`, as it does once its clax was deleted or
+//! when the instance holds no such clax.
+//!
 //! # Before a copy
 //!
 //! An object that never took a copy builds no server over its storage and
@@ -719,6 +736,11 @@ impl Host {
             Ok(s) => s.unwrap_or_else(clax_http::host::SiteHosts::local),
             Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
         };
+        if self.role == Role::Shell {
+            return self
+                .serve_shell(req, &url, sites.target(&host).is_some())
+                .await;
+        }
         let Some(target) = sites.target(&host).map(|t| t.artifact) else {
             // The app host's room of its artifact (see the module docs).
             return match crate::app_room(url.path()) {
@@ -742,6 +764,41 @@ impl Host {
         // Outside requests: its own artifact's site host alone.
         if self.artifact.borrow().as_deref() != Some(target.as_str()) {
             return Response::error("Not found", 404);
+        }
+        self.serve_site(req).await
+    }
+
+    /// An outside request to a clax's shell object (see the module docs'
+    /// The shell object): a shell route of its own clax on the app host
+    /// ([`shell_route`]), its copy pulled on a miss as the artifact
+    /// object's is; anything else, a site host's request among them, is
+    /// 404 `not_found`. Its server takes the request by its ticket alone
+    /// (`clax_http::shell_gate`).
+    async fn serve_shell(
+        &self,
+        req: Request,
+        url: &worker::Url,
+        on_site: bool,
+    ) -> Result<Response> {
+        let Some(aid) =
+            shell_route(&req.method(), url.path()).and_then(|a| ArtifactId::parse(a).ok())
+        else {
+            return not_found();
+        };
+        if on_site || self.erased.get() {
+            return not_found();
+        }
+        if self.artifact.borrow().is_none() {
+            let ask = !self.refused.get() && !self.sync_complete.get();
+            if ask && self.pull_copy(&aid).await == Pull::Failed {
+                return instance_unreachable();
+            }
+            if self.artifact.borrow().is_none() {
+                return not_found();
+            }
+        }
+        if self.artifact.borrow().as_deref() != Some(aid.as_str()) {
+            return not_found();
         }
         self.serve_site(req).await
     }
@@ -1237,6 +1294,9 @@ impl Host {
             );
         }
         self.erased.set(true);
+        // Its sockets close as one of a deleted artifact's closes: their
+        // clients do not wait on a server that is gone.
+        crate::instance::close_deleted(&self.state);
         self.apps.forget_memory();
         // The server and its connection go before the storage does.
         let _ = self.inner.replace(Err("erased".into()));
@@ -1262,6 +1322,44 @@ fn copy_taken_to_keep(seq: u64, kept: u64) -> Option<u64> {
     (seq != 0 && seq > kept).then_some(seq)
 }
 
+/// The clax an app host request `method` `path` is of that its shell
+/// object answers (see the module docs' The shell object), the ID well
+/// formed:
+///
+/// - the reads of its versions, files and assets: `GET
+///   /api/artifacts/<ID>/versions`, `/versions/<n>`, `/files` and
+///   `/assets`, which read only rows its copy carries
+///   (`clax_store::clax_rows::CLAX_TABLES`);
+/// - its realtime: `GET` and `PUT /api/artifacts/<ID>/presence`, `GET
+///   /api/artifacts/<ID>/live` (the live layers' socket), `GET
+///   /api/artifacts/<ID>/stream` (its own stream's socket) and `POST
+///   /api/artifacts/<ID>/stream/<stream ID>`.
+pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
+    use worker::Method::{Get, Post, Put};
+    let segs: Vec<&str> = path.split('/').collect();
+    let aid = match (method, segs.as_slice()) {
+        (Get, ["", "api", "artifacts", aid, "versions" | "files" | "assets"]) => *aid,
+        (Get, ["", "api", "artifacts", aid, "versions", n])
+            if !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            *aid
+        }
+        (Get | Put, ["", "api", "artifacts", aid, "presence"])
+        | (Get, ["", "api", "artifacts", aid, "live" | "stream"]) => *aid,
+        (Post, ["", "api", "artifacts", aid, "stream", sid]) if !sid.is_empty() => *aid,
+        _ => return None,
+    };
+    ArtifactId::parse(aid).is_ok().then_some(aid)
+}
+
+/// 404 `not_found` as JSON, as the instance answers an artifact that is
+/// not there: what a shell object answers a request it does not take, or
+/// once its clax was deleted.
+fn not_found() -> Result<Response> {
+    use axum::response::IntoResponse;
+    Response::try_from(clax_http::error::ApiError::not_found().into_response())
+}
+
 /// What an erased object answers an internal call at `path`: an erase is
 /// done already (200); a copy is refused as gone (410), which the instance
 /// takes as sent ([`taken`]), so a copy that left before the erase is never
@@ -1282,8 +1380,10 @@ fn taken(path: &str, status: u16) -> bool {
     (200..300).contains(&status) || (matches!(path, COPY_PATH | DRAFTS_PATH) && status == 410)
 }
 
-/// The Worker's claxen's own servers: each artifact's [`ClaxArtifactDo`],
-/// reached from the instance's object by `get_by_name(<artifact ID>)`.
+/// The Worker's claxen's own servers: each artifact's [`ClaxArtifactDo`]
+/// and its shell object (`crate::shell::ClaxShellDo`), both reached from
+/// the instance's object by `get_by_name(<artifact ID>)`. Each copy and
+/// each erase goes to both, one after the other.
 pub struct WorkerSites {
     env: worker::send::SendWrapper<Env>,
 }
@@ -1295,12 +1395,28 @@ impl WorkerSites {
         }
     }
 
-    /// POSTs `body` (text, or bytes as they are) to `path` on `aid`'s
-    /// object; `Ok` when it is done with it ([`taken`]), with the copy it
-    /// holds instead when it answers a copy 200 `{"taken": n}`
-    /// ([`refused_as_older`]).
+    /// POSTs `body` (text, or bytes as they are) to `path` on both of
+    /// `aid`'s objects; `Ok` when each is done with it ([`taken`]), with
+    /// the greater copy either holds instead when one answers a copy 200
+    /// `{"taken": n}` ([`refused_as_older`]).
     async fn post(
         &self,
+        aid: &ArtifactId,
+        path: &str,
+        body: std::result::Result<String, Vec<u8>>,
+    ) -> Result<Option<u64>> {
+        let artifact = self.post_to(CLAX_BINDING, aid, path, body.clone()).await?;
+        let shell = self
+            .post_to(crate::shell::CLAX_SHELL_BINDING, aid, path, body)
+            .await?;
+        Ok(artifact.max(shell))
+    }
+
+    /// POSTs `body` to `path` on `aid`'s object of `binding`, as
+    /// [`WorkerSites::post`] answers for one.
+    async fn post_to(
+        &self,
+        binding: &str,
         aid: &ArtifactId,
         path: &str,
         body: std::result::Result<String, Vec<u8>>,
@@ -1308,7 +1424,7 @@ impl WorkerSites {
         let stub = self
             .env
             .0
-            .durable_object(CLAX_BINDING)?
+            .durable_object(binding)?
             .get_by_name(aid.as_str())?;
         let body: wasm_bindgen::JsValue = match body {
             Ok(text) => wasm_bindgen::JsValue::from_str(&text),
@@ -1372,8 +1488,10 @@ impl SiteHost for WorkerSites {
         drafts: clax_http::site_host::DraftsCopy,
     ) -> clax_core::Result<()> {
         let body = drafts.encode();
+        // The drafts are served on the clax's site, by its artifact's
+        // object alone: its shell object serves none.
         worker::send::SendFuture::new(async move {
-            self.post(aid, DRAFTS_PATH, Err(body))
+            self.post_to(CLAX_BINDING, aid, DRAFTS_PATH, Err(body))
                 .await
                 .map(drop)
                 .map_err(io)
@@ -2135,6 +2253,40 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
                 .into_response()
             }
         }
+    }
+
+    async fn first_pass(
+        &self,
+        call: clax_http::access_notices::FirstPass,
+    ) -> clax_core::Result<clax_http::access_notices::WireRecorded> {
+        let body = serde_json::to_string(&call).map_err(io)?;
+        let env = self.env.0.clone();
+        worker::send::SendFuture::new(async move {
+            let asked = async {
+                let mut init = worker::RequestInit::new();
+                init.with_method(worker::Method::Post)
+                    .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+                let call = Request::new_with_init(
+                    &format!(
+                        "http://{}{}",
+                        crate::INSTANCE_INTERNAL,
+                        crate::shell::FIRST_PASS_PATH
+                    ),
+                    &init,
+                )?;
+                let mut res = crate::instance_stub(&env)?.fetch_with_request(call).await?;
+                match res.status_code() {
+                    200 => Ok(Ok(res.json().await?)),
+                    404 => Ok(Err(CoreError::NotFound)),
+                    status => {
+                        let text = res.text().await.unwrap_or_default();
+                        Ok(Err(io(format!("the instance answered {status}: {text}"))))
+                    }
+                }
+            };
+            bounded("a first pass", asked).await.map_err(io)?
+        })
+        .await
     }
 }
 

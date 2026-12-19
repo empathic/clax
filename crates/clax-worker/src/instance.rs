@@ -157,8 +157,9 @@
 //! sent from the alarm, which every request sets for the next one due.
 //! A session's first pass at a clax is recorded (rule 6) by the instance's
 //! own pass routes (`clax_http::access_notices::pass_for_ticket`) before it
-//! asks the clax's shell object for the pass: no shell object calls the
-//! instance for it.
+//! asks the clax's shell object for the pass, and, for a browser the shell
+//! object's own server takes by its ticket (`clax_http::shell_gate`), at
+//! `POST /_internal/clax-shell/first-pass`, which that server calls.
 //!
 //! # Pushes
 //!
@@ -449,6 +450,10 @@ pub(crate) enum Role {
     Instance,
     /// A clax's own: its site host alone, over a copy of its rows.
     Artifact,
+    /// A clax's shell object's (`crate::shell::ClaxShellDo`): the app
+    /// host's requests a browser makes of its clax by a ticket
+    /// (`clax_http::shell_gate`), over a copy of its rows of its own.
+    Shell,
 }
 
 impl Role {
@@ -457,7 +462,14 @@ impl Role {
         match self {
             Role::Instance => "instance",
             Role::Artifact => "artifact",
+            Role::Shell => "shell",
         }
+    }
+
+    /// Whether the role is a clax's own server, over a copy of its rows
+    /// (the artifact's or the shell's).
+    pub(crate) fn of_a_clax(self) -> bool {
+        matches!(self, Role::Artifact | Role::Shell)
     }
 }
 
@@ -1204,8 +1216,10 @@ impl Instance {
         // at once, and they must not share one in the VFS's registry.
         let file = match role {
             Role::Instance => DB_FILE.to_string(),
-            Role::Artifact if absent => format!("absent-{}.db", state.id()),
+            Role::Artifact | Role::Shell if absent => format!("absent-{}.db", state.id()),
             Role::Artifact => format!("clax-{}.db", state.id()),
+            // Beside the shell object's access store (`shell-<ID>.db`).
+            Role::Shell => format!("shell-copy-{}.db", state.id()),
         };
         let (conn, db) = clax_do_vfs::open(&file, pages)
             .map_err(rust_err)?
@@ -1234,13 +1248,20 @@ impl Instance {
                 ))
             }
             (Role::Artifact, None) => Arc::new(clax_http::app_data_host::NoAppData),
+            // A clax's shell object's server holds none of the documents:
+            // it reaches them in the clax's own object, as the instance does,
+            // moving nothing and copying no audit record.
+            (Role::Shell, _) => Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
+                clax_http::app_data_host::NoImport(crate::app_docs::AppDocs::new(env.clone())),
+                store.clone(),
+            )),
         };
         let token = match role {
             Role::Instance => owner_token(state, env)?,
-            Role::Artifact if absent => random_hex(32)?,
+            Role::Artifact | Role::Shell if absent => random_hex(32)?,
             // Its own, made at its first copy (it builds no server before
             // one): never the owner's.
-            Role::Artifact => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
+            Role::Artifact | Role::Shell => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
                 .ok_or_else(|| rust_err("a clax's object serves only once it holds a copy"))?,
         };
         let public = var(env, "PUBLIC_ORIGIN");
@@ -1290,9 +1311,15 @@ impl Instance {
                 app.hosted.is_some(),
             )),
             // One that holds no copy has no record to have moved.
-            Role::Artifact if absent => Arc::new(crate::shell::WorkerAccess::new(env.clone())),
+            Role::Artifact | Role::Shell if absent => {
+                Arc::new(crate::shell::WorkerAccess::new(env.clone()))
+            }
             Role::Artifact => Arc::new(crate::shell::ClaxAccess::new(env.clone())),
+            // The shell object's own store, in this object.
+            Role::Shell => crate::shell::OwnAccess::of(state, env)?,
         };
+        // The shell object's server takes a browser by its ticket alone.
+        app.ticket_gate = role == Role::Shell;
         if role == Role::Artifact {
             app.apps = apps.clone();
             // The server built last is the one told.
@@ -1317,7 +1344,7 @@ impl Instance {
         }
         // A clax's visitors are known by its artifact's own keys, which
         // its copies carry.
-        if role == Role::Artifact && !absent {
+        if role.of_a_clax() && !absent {
             let kept = kv_get(state, crate::clax::VISITOR_KEYS_KEY)?
                 .ok_or_else(|| rust_err("a clax's object holds no visitor keys"))?;
             app.site_keys = Some(serde_json::from_str(&kept).map_err(rust_err)?);
@@ -1326,15 +1353,15 @@ impl Instance {
         app.analytics = Arc::new(match role {
             Role::Instance => clax_http::analytics::Analytics::with_max_age(age),
             // Its views' sums are the instance's, handed over from its alarm.
-            Role::Artifact => clax_http::analytics::Analytics::handing_off(age),
+            Role::Artifact | Role::Shell => clax_http::analytics::Analytics::handing_off(age),
         });
         // What a clax's server cannot answer from its copy goes to the
         // instance (`clax_http::clax_link`), and its documents' changes are
         // told there.
         let heard = match role {
             Role::Instance => None,
-            Role::Artifact if absent => None,
-            Role::Artifact => {
+            Role::Artifact | Role::Shell if absent => None,
+            Role::Artifact | Role::Shell => {
                 let aid = kv_get(state, crate::clax::ARTIFACT_KEY)?
                     .ok_or_else(|| rust_err("a clax's object holds no artifact"))?;
                 app.instance_link = Some(Arc::new(crate::clax::WorkerInstanceLink::new(
@@ -1373,7 +1400,7 @@ impl Instance {
                 let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
                 (Some(bot), web, test_web)
             }
-            Role::Artifact => (None, None, None),
+            Role::Artifact | Role::Shell => (None, None, None),
         };
         app.seats
             .set_limits(clax_core::seats::SeatLimits::from_env(|k| {
@@ -1396,7 +1423,7 @@ impl Instance {
             }
             // The stream hub's and the seats' listeners alone: no git
             // remotes, linked threads, people or jobs listeners.
-            Role::Artifact => {
+            Role::Artifact | Role::Shell => {
                 let _ = app.start_listeners();
             }
         }
@@ -1404,7 +1431,7 @@ impl Instance {
         // A clax's server reads its page views' open day now, as it is
         // built, never at a request (`InstanceDo::revive` reads the
         // instance's at its first event).
-        if role == Role::Artifact
+        if role.of_a_clax()
             && app.hosted.is_some()
             && let Err(e) = app.analytics.sweep(&app.store)
         {
@@ -1422,9 +1449,9 @@ impl Instance {
             bot,
             heard,
             sync,
-            access_passed: Cell::new(role == Role::Artifact),
+            access_passed: Cell::new(role.of_a_clax()),
             docs_passed: Cell::new(
-                role == Role::Artifact
+                role.of_a_clax()
                     || crate::app_docs::PassAt::of(
                         kv_peek(state, crate::app_docs::DOCS_PASS_KEY)?.as_deref(),
                     ) == crate::app_docs::PassAt::Done,
@@ -1799,6 +1826,30 @@ impl Instance {
     }
 }
 
+/// Closes every socket `state` holds as a deleted artifact's closes on
+/// the instance: a live layers' socket 4410 `artifact deleted`
+/// (`clax_server::routes::live_layers::CLOSE_DELETED`), a room socket 4403
+/// `revoked`, a stream 1000, whose client then finds the clax's own stream
+/// gone (404) and refuses its topics.
+pub(crate) fn close_deleted(state: &State) {
+    for ws in state.get_websockets() {
+        let kind = ws
+            .deserialize_attachment::<Attachment>()
+            .ok()
+            .flatten()
+            .map(|a| a.kind);
+        let (code, reason) = match kind {
+            Some(Kind::Live) => (
+                clax_server::routes::live_layers::CLOSE_DELETED,
+                "artifact deleted",
+            ),
+            Some(Kind::Room) => (4403, "revoked"),
+            _ => (1000, "the artifact was deleted"),
+        };
+        let _ = ws.close(Some(code), Some(reason));
+    }
+}
+
 /// Erases each deleted artifact's documents (`AppDataHost::erase`: its
 /// object's storage, and its old documents object's while they had not
 /// moved) and its shell object (`AccessHost::erase`) as the instance
@@ -2038,7 +2089,7 @@ impl Host {
             return built;
         }
         // A clax's object with no copy, or erased, builds nothing.
-        if self.role == Role::Artifact && (self.artifact.borrow().is_none() || self.erased.get()) {
+        if self.role.of_a_clax() && (self.artifact.borrow().is_none() || self.erased.get()) {
             return built;
         }
         let again = Instance::build(
@@ -2325,7 +2376,7 @@ impl Host {
             Role::Instance => self.next_due(inst).await,
             // What its own state needs, read from memory alone: no query;
             // and soon while something waits for the instance.
-            Role::Artifact => {
+            Role::Artifact | Role::Shell => {
                 let sweep = inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64);
                 // Later after each failed send in a row.
                 let retry = self.outbox.retry_in().map_or(0.0, |d| d.as_millis() as f64);
@@ -2335,7 +2386,12 @@ impl Host {
                 // (rule 10), until it stays or closes.
                 let held = (inst.held_count() > 0)
                     .then_some(now + (clax_core::access::app::ASK_AGAIN_S * 1000) as f64);
-                [sweep, waiting, held]
+                // A shell object's access store's sends, which share the
+                // object's one alarm (`crate::shell`'s What it owes).
+                let resend = (self.role == Role::Shell)
+                    .then(|| crate::shell::resend_at(&self.state))
+                    .flatten();
+                [sweep, waiting, held, resend]
                     .into_iter()
                     .flatten()
                     .reduce(f64::min)
@@ -2784,6 +2840,25 @@ impl Host {
         }
     }
 
+    /// `POST /_internal/clax-shell/first-pass` (`crate::shell`): a shell
+    /// object's server's request to record a session's first pass at its
+    /// clax (`clax_http::access_notices::FirstPass`), answered with
+    /// `clax_http::access_notices::WireRecorded`; 400 for a body that is
+    /// no request, 404 for a missing or deleted clax or no such person,
+    /// 503 for another failure.
+    async fn record_first_pass(&self, inst: &Rc<Instance>, mut req: Request) -> Result<Response> {
+        let call: clax_http::access_notices::FirstPass = match req.json().await {
+            Ok(c) => c,
+            Err(e) => return Response::error(format!("{e}"), 400),
+        };
+        match clax_http::access_notices::record_first_pass(&inst.app, call).await {
+            Ok(answer) => Response::from_json(&answer),
+            Err(clax_core::CoreError::Invalid { message, .. }) => Response::error(message, 400),
+            Err(clax_core::CoreError::NotFound) => Response::error("not found", 404),
+            Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
     /// `POST /_worker/access?artifact=<ID>` (see [`InstanceDo::test_route`]).
     async fn unmove(&self, inst: &Rc<Instance>, query: &str) -> Result<Response> {
         let url = worker::Url::parse(&format!("http://probe/?{query}")).map_err(rust_err)?;
@@ -2965,10 +3040,12 @@ impl Host {
         // with none opens no database and writes nothing.
         let artifact = match role {
             Role::Instance => None,
-            Role::Artifact => kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten(),
+            Role::Artifact | Role::Shell => {
+                kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten()
+            }
         };
         // An erase keeps that it was one, and nothing else.
-        let erased = role == Role::Artifact
+        let erased = role.of_a_clax()
             && kv_peek(&state, crate::clax::ERASED_KEY)
                 .ok()
                 .flatten()
@@ -2976,7 +3053,7 @@ impl Host {
         let apps = crate::clax::object_apps(&state);
         let docs =
             (role == Role::Artifact).then(|| Rc::new(crate::clax::object_docs(&state, &env)));
-        let inner = if role == Role::Artifact && artifact.is_none() {
+        let inner = if role.of_a_clax() && artifact.is_none() {
             Err(crate::clax::NO_COPY.to_string())
         } else {
             Instance::build(role, &state, &env, &content, &apps, docs.as_ref())
@@ -3033,9 +3110,9 @@ impl Host {
         }
         let mut res = match self.role {
             Role::Instance => self.serve(req).await?,
-            Role::Artifact => self.serve_clax(req).await?,
+            Role::Artifact | Role::Shell => self.serve_clax(req).await?,
         };
-        if self.role == Role::Artifact && self.sync_complete.get() && res.status_code() != 101 {
+        if self.role.of_a_clax() && self.sync_complete.get() && res.status_code() != 101 {
             // For the Worker, which remembers it ([`crate::SyncComplete`]).
             let _ = res
                 .headers_mut()
@@ -3079,6 +3156,9 @@ impl Host {
                     Ok(v) => Response::from_json(&v),
                     Err(e) => Response::error(format!("{e}"), 503),
                 };
+            }
+            if url.path() == crate::shell::FIRST_PASS_PATH {
+                return self.record_first_pass(&inst, req).await;
             }
             if url.path() == crate::shell::RECORD_PATH {
                 let out = self.take_record(&inst, req).await;
@@ -3281,7 +3361,7 @@ impl Host {
             return Response::ok("");
         };
         self.revive(&inst).await;
-        if self.role == Role::Artifact {
+        if self.role.of_a_clax() {
             // What its own state needs alone: the in-memory sweeps, then
             // what waits for the instance (its views' sums among them).
             inst.app.sweep().await;
