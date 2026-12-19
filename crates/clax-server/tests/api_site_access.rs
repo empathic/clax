@@ -949,15 +949,6 @@ async fn a_local_daemons_owner_holds_the_site_and_no_one_else() {
         .to_string();
     assert_eq!(ts.site_get_anon(&aid, "/").await.status(), 401);
     assert_eq!(ts.site_get(&aid, "/").await.status(), 200);
-    let r = ts
-        .client
-        .post(format!("{}/api/artifacts/{aid}/site-code", ts.base))
-        .header("cookie", format!("clax_viewer={}", ts.local_browser()))
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 404, "only the owner's credential mints a code");
 }
 
 #[tokio::test]
@@ -3113,23 +3104,9 @@ async fn the_owner_signs_in_to_no_site_of_another_persons_page() {
     // Mia signs in to her own site.
     let (s, _) = site.code(&mia, &mias, json!({})).await;
     assert_eq!(s, 200);
-    // The owner's browser and the owner's token mint no code for it.
+    // The owner's browser mints no code for it.
     let (s, _) = site.code(&owner, &mias, json!({})).await;
     assert_eq!(s, 404);
-    let r = site
-        .ts
-        .authed(
-            site.ts
-                .client
-                .post(format!("{}/api/artifacts/{mias}/site-code", site.ts.base)),
-        )
-        .header(HOST, site.public_host())
-        .header(ORIGIN, &site.origin)
-        .json(&json!({"state": sh}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 404);
     // A top-level visit is sent to the page, which is not there for them.
     let host = site.site_host(&mias);
     let r = site
@@ -3913,7 +3890,7 @@ async fn a_link_viewers_site_served_elsewhere_follows_the_instance() {
             .lock()
             .unwrap()
             .iter()
-            .any(|(c, _)| c.artifact == aid && c.code.is_none()),
+            .any(|(c, _)| c.artifact == aid),
         "its copy was sent before anyone was admitted"
     );
     let host = site.site_host(&aid);
@@ -5111,7 +5088,7 @@ async fn a_draft_deleted_for_good_has_its_store_erased_by_the_pass() {
     while sync.pass(state, 10).await {}
     assert_eq!(*sites.erased.lock().unwrap(), [did.as_str()]);
     assert!(st.clax_erases_owed(10).unwrap().is_empty());
-    assert!(!st.clax_sessions_handed(&did).unwrap());
+    assert!(!st.clax_object_was_made(&did).unwrap());
 }
 
 /// An erase owed after a pass found none, by a deletion no event tells of,
@@ -5453,7 +5430,6 @@ async fn a_world_site_served_elsewhere_answers_a_visitor_never_admitted() {
         let ours: Vec<_> = sent.iter().filter(|(c, _)| c.artifact == aid).collect();
         assert_eq!(ours.len(), 1, "one copy at its creation");
         assert_eq!(ours[0].0.rows.len(), 1, "the artifact's rows alone");
-        assert!(ours[0].0.code.is_none());
     }
     let r = site
         .ts
@@ -5590,8 +5566,6 @@ async fn a_first_copy_of_holders_rows_alone_is_refused() {
         artifact: aid.clone(),
         keys: state.visitor_keys(),
         rows: vec![holders],
-        code: None,
-        sessions: None,
         seq: 0,
     };
     assert!(!clax_http::site_host::carries_artifact(&copy));
@@ -5605,8 +5579,6 @@ async fn a_first_copy_of_holders_rows_alone_is_refused() {
         artifact: aid.clone(),
         keys: state.visitor_keys(),
         rows: vec![state.store.export_clax(&id).unwrap()],
-        code: None,
-        sessions: None,
         seq: 0,
     };
     assert!(clax_http::site_host::carries_artifact(&whole));

@@ -362,9 +362,9 @@ pub struct TestServer {
     /// minted on first use.
     browser: std::sync::OnceLock<String>,
     extension_id: String,
-    /// The owner's site session per artifact that [`TestServer::site_get`]
-    /// made, as a browser keeps its cookie.
-    site_sessions: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The owner's site cookie per artifact, kept by
+    /// [`TestServer::site_get`] as a browser keeps it.
+    site_cookies: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// The proof of each owner browser session [`TestServer::login`]
     /// opened, by its owner cookie (`name=value`).
     login_proofs: std::sync::Mutex<std::collections::HashMap<String, String>>,
@@ -869,7 +869,7 @@ impl TestServer {
             owner_session,
             browser: std::sync::OnceLock::new(),
             extension_id,
-            site_sessions: std::sync::Mutex::default(),
+            site_cookies: std::sync::Mutex::default(),
             login_proofs: std::sync::Mutex::default(),
             _v6_twin: v6_twin,
             _dir: dir,
@@ -976,7 +976,7 @@ impl TestServer {
             async move { req.send().await.unwrap() }
         };
         let kept = self
-            .site_sessions
+            .site_cookies
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
@@ -989,7 +989,7 @@ impl TestServer {
         }
         let fresh = self.try_site_cookie(id).await;
         if let Some(c) = &fresh {
-            self.site_sessions
+            self.site_cookies
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id.to_string(), c.clone());
@@ -1064,13 +1064,13 @@ impl TestServer {
         }
         let v: serde_json::Value = res.json().await.unwrap();
         let src = self.code_src(id, v["code"].as_str().unwrap(), &state.hash(), "/");
-        Some(self.redeem_site_code(&src, &state.secret).await)
+        Some(self.redeem_pass_code(&src, &state.secret).await)
     }
 
     /// A handshake state for artifact `id`'s site as the site issues one
     /// (`clax_http::site_access::new_state_secret`, under this daemon's
     /// key): its secret goes in the state cookie
-    /// ([`TestServer::redeem_site_code`]), its hash in the address and
+    /// ([`TestServer::redeem_pass_code`]), its hash in the address and
     /// the pass request.
     pub fn site_state(&self, id: &str) -> clax_http::site_access::StateSecret {
         let aid = clax_core::ArtifactId::parse(id).unwrap();
@@ -1102,7 +1102,7 @@ impl TestServer {
     ///
     /// # Panics
     /// When it sets no site cookie.
-    pub async fn redeem_site_code(&self, src: &str, secret: &str) -> String {
+    pub async fn redeem_pass_code(&self, src: &str, secret: &str) -> String {
         let rest = src.split_once("://").map_or(src, |(_, r)| r);
         let at = rest.find('/').unwrap_or(rest.len());
         let (host, path) = rest.split_at(at);

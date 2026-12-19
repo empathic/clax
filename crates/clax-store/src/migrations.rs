@@ -5,9 +5,10 @@
 /// migration, its marker) where no earlier one did, with triggers that
 /// refuse to change or remove a row of it, and inserts `$name`. Nothing
 /// else writes the table, so the marker stays as long as the database.
-/// Use: `concat!(migration_marker!("name"), "UPDATE …;")`. No migration
-/// of this numbering uses it; the tests build earlier numberings with it.
-#[cfg(test)]
+/// Use: `concat!(migration_marker!("name"), "UPDATE …;")`. Migration 80
+/// (`SITE_SESSIONS_DROPPED_MIGRATION`), which drops tables and changes rows
+/// and makes nothing, leaves its mark so; the tests build earlier
+/// numberings with it too.
 macro_rules! migration_marker {
     ($name:literal) => {
         concat!(
@@ -2899,6 +2900,33 @@ pub const MIGRATIONS: &[&str] = &[
           FROM access_passes_at WHERE sha256 = NEW.sha256;
         DELETE FROM access_passes_at WHERE sha256 = NEW.sha256;
     END;",
+    // 80 (`SITE_SESSIONS_DROPPED_MIGRATION`): drops what site codes and
+    // site sessions (migration 53) kept, which nothing reads or writes
+    // since a clax's site is entered by a pass (the access design of
+    // 2026-12-17): `site_codes`, `site_sessions` and its index. Every row
+    // in them had expired within the hour; `artifacts.site_access`, which
+    // migration 53 added too, stays. The instance's `install` keys
+    // `clax_sessions_handed:<ID>`, which recorded that an artifact's own
+    // store took those sessions and so is owed its erase on deletion
+    // (migration 74's and 75's triggers), become that artifact's
+    // `clax_object:<ID>` key, where none was, so the erase it is owed
+    // stays owed. Dropping a table writes the freelist's trunk pages and
+    // the schema's, not the table's pages, so its transaction writes a few
+    // pages on the hosted Worker's VFS at any number of rows (see migration
+    // 64; `crates/clax-worker/tests/store_on_vfs.rs` holds it under a bound
+    // beside 4,000 sessions and codes).
+    //
+    // Its marker `site_sessions_dropped` is the migration's mark
+    // (`MARKS_AFTER_APP`): it makes nothing else a mark could name.
+    concat!(
+        migration_marker!("site_sessions_dropped"),
+        "DROP TABLE site_codes;
+    DROP TABLE site_sessions;
+    INSERT OR IGNORE INTO install (k, v)
+    SELECT 'clax_object:' || substr(k, length('clax_sessions_handed:') + 1), v
+      FROM install WHERE k LIKE 'clax_sessions_handed:%';
+    DELETE FROM install WHERE k LIKE 'clax_sessions_handed:%';"
+    ),
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -3031,8 +3059,12 @@ pub const UNTITLED_MIGRATION: u32 = PULLED_LINKS_MIGRATION + 1;
 pub const ACCESS_MOVED_MIGRATION: u32 = UNTITLED_MIGRATION + 1;
 
 /// The migration that adds the notices owed to the claxen's shell objects
-/// (`access_notices_owed`), as a schema version, and this build's last.
+/// (`access_notices_owed`), as a schema version.
 pub const ACCESS_NOTICES_MIGRATION: u32 = ACCESS_MOVED_MIGRATION + 1;
+
+/// The migration that drops site codes and site sessions (`site_codes`,
+/// `site_sessions`), as a schema version, and this build's last.
+pub const SITE_SESSIONS_DROPPED_MIGRATION: u32 = ACCESS_NOTICES_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3136,7 +3168,6 @@ pub(crate) enum Mark<'a> {
     /// name its SQL inserts into `migration_marks` through
     /// `migration_marker!`, which no other code writes and the database
     /// keeps from being changed or removed.
-    #[cfg_attr(not(test), allow(dead_code))]
     Marker(&'a str),
 }
 
@@ -3195,15 +3226,17 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`ACCESS_NOTICES_MIGRATION`]. They follow the app's in every
+/// [`SITE_SESSIONS_DROPPED_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 30] = [
+const MARKS_AFTER_APP: [Mark<'static>; 31] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
-    Mark::Table("site_codes"),
+    // Migration 53's `site_codes` is dropped by migration 80; the column
+    // it added stays.
+    Mark::Column("artifacts", "site_access"),
     Mark::Index("assets_by_id"),
     Mark::Column("device_codes", "return_to"),
     Mark::Column("versions", "capabilities_json"),
@@ -3230,6 +3263,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 30] = [
     Mark::Column("artifacts", "untitled"),
     Mark::Table("clax_access_moved"),
     Mark::Table("access_notices_owed"),
+    Mark::Marker("site_sessions_dropped"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -4103,6 +4137,32 @@ mod tests {
         }
     }
 
+    /// Takes a database at [`super::SITE_SESSIONS_DROPPED_MIGRATION`] back
+    /// to the one before it, for a test that takes it further back: the
+    /// tables migration 53 made and 80 dropped are made again, empty, and
+    /// 80's marker goes with `migration_marks`, which only it makes in this
+    /// numbering.
+    const UNDO_SITE_SESSIONS_DROPPED: &str = "DROP TABLE migration_marks;
+        CREATE TABLE site_codes (
+            code_hash TEXT PRIMARY KEY,
+            artifact_id TEXT NOT NULL,
+            holder_kind TEXT NOT NULL CHECK (holder_kind IN ('person','guest','link','owner')),
+            holder TEXT,
+            browser_session TEXT,
+            partitioned INTEGER NOT NULL,
+            state_hash TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+        CREATE TABLE site_sessions (
+            id_hash TEXT PRIMARY KEY,
+            artifact_id TEXT NOT NULL,
+            holder_kind TEXT NOT NULL,
+            holder TEXT,
+            browser_session TEXT,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX site_sessions_by_browser ON site_sessions(browser_session);";
     #[test]
     fn migration_5_gives_viewers_public_ids_and_rewrites_resolved_by() {
         let dir = tempfile::tempdir().unwrap();
@@ -6356,7 +6416,15 @@ mod tests {
             super::ACCESS_MOVED_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 37].contains("CREATE TABLE access_notices_owed ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(
+            super::SITE_SESSIONS_DROPPED_MIGRATION,
+            super::ACCESS_NOTICES_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 38].contains("DROP TABLE site_sessions;"));
+        assert_eq!(
+            MIGRATIONS.len() as u32,
+            super::SITE_SESSIONS_DROPPED_MIGRATION
+        );
     }
 
     #[test]
@@ -6525,6 +6593,7 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 67 (without 68's analytics and the
             // migrations 69 to 73 after it), with an artifact.
+            c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
@@ -6567,7 +6636,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6613,6 +6682,7 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
+            c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
@@ -6646,7 +6716,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6680,6 +6750,7 @@ mod tests {
             // The schema as it was just before `QUEUE_ACCESS_MIGRATION` (the
             // inbox as migration 70 made it), with an inbox item of each
             // kind it took and a queue with members.
+            c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(&format!(
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
@@ -6782,7 +6853,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6836,6 +6907,7 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
+            c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(&format!(
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
@@ -6862,7 +6934,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
@@ -6893,6 +6965,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(owed(&c), ["abcdefghjkmn", "bcdefghjkmnp"]);
+    }
+
+    /// A database at 79 with site codes and sessions, and an artifact whose
+    /// own store took them (`clax_sessions_handed:`) with or without a
+    /// copy recorded (`clax_object:`), comes to 80 without the two tables
+    /// and their rows, every other row kept, and each such artifact owing
+    /// its erase on deletion by its `clax_object:` key alone.
+    #[test]
+    fn migration_80_drops_site_codes_and_sessions_and_keeps_the_erases_owed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("ax"));
+        drop(Store::open(&home).unwrap());
+        {
+            let c = Connection::open(home.db_path()).unwrap();
+            c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
+            c.execute_batch(&format!(
+                "INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
+                 VALUES ('abcdefghjkmn', 'Handed', 'x', 'x', 1, '1'),
+                        ('bcdefghjkmnp', 'Both', 'x', 'x', 1, '1'),
+                        ('cdefghjkmnpq', 'Never', 'x', 'x', 1, '1');
+                 INSERT INTO site_codes (code_hash, artifact_id, holder_kind, holder, browser_session,
+                        partitioned, state_hash, expires_at)
+                 VALUES ('c1', 'abcdefghjkmn', 'owner', NULL, NULL, 1, 's1', 'x');
+                 INSERT INTO site_sessions (id_hash, artifact_id, holder_kind, holder, browser_session,
+                        expires_at, created_at)
+                 VALUES ('s1', 'abcdefghjkmn', 'person', 'u_sam', 'b1', 'x', 'x'),
+                        ('s2', 'bcdefghjkmnp', 'link', NULL, NULL, 'x', 'x');
+                 INSERT INTO install (k, v) VALUES ('clax_sessions_handed:abcdefghjkmn', 'h1'),
+                                                   ('clax_sessions_handed:bcdefghjkmnp', 'h2'),
+                                                   ('clax_object:bcdefghjkmnp', 'o2');
+                 PRAGMA user_version = {};",
+                super::ACCESS_NOTICES_MIGRATION
+            ))
+            .unwrap();
+        }
+        let before = {
+            let c = Connection::open(home.db_path()).unwrap();
+            let rows = every_row(&c);
+            rows.into_iter()
+                .filter(|(t, _)| !matches!(t.as_str(), "site_codes" | "site_sessions" | "install"))
+                .collect::<Vec<_>>()
+        };
+        drop(Store::open(&home).unwrap());
+        let c = Connection::open(home.db_path()).unwrap();
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
+        assert_eq!(table_count(&c, "site_codes"), 0);
+        assert_eq!(table_count(&c, "site_sessions"), 0);
+        assert!(super::has_mark(&c, &super::Mark::Marker("site_sessions_dropped")).unwrap());
+        assert!(super::has_mark(&c, &super::Mark::Column("artifacts", "site_access")).unwrap());
+        let after: Vec<_> = every_row(&c)
+            .into_iter()
+            .filter(|(t, _)| !matches!(t.as_str(), "install" | "migration_marks"))
+            .collect();
+        assert_eq!(after, before, "every other row kept");
+        let keys: Vec<(String, String)> = c
+            .prepare("SELECT k, v FROM install WHERE k LIKE 'clax_%' ORDER BY k")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            keys,
+            [
+                ("clax_object:abcdefghjkmn".to_string(), "h1".to_string()),
+                ("clax_object:bcdefghjkmnp".to_string(), "o2".to_string()),
+            ],
+            "each handed artifact keeps a copy recorded, the first record's time kept"
+        );
+        c.execute_batch("UPDATE artifacts SET deleted_at = 'x'")
+            .unwrap();
+        let owed: Vec<String> = c
+            .prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(owed, ["abcdefghjkmn", "bcdefghjkmnp"]);
     }
 
     #[test]
@@ -6934,7 +7085,8 @@ mod tests {
         assert_eq!(super::UNTITLED_MIGRATION, 77);
         assert_eq!(super::ACCESS_MOVED_MIGRATION, 78);
         assert_eq!(super::ACCESS_NOTICES_MIGRATION, 79);
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(super::SITE_SESSIONS_DROPPED_MIGRATION, 80);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7714,7 +7866,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8215,15 +8367,15 @@ mod tests {
         // preview fixes' to 69, the queue requests' to 70, the queue makers' to 71,
         // the queue access's to 72, the grant graph's to 73, the clax
         // admissions' to 74, the clax erases' to 75, the pulled links' to 76,
-        // the untitled flag's to 77, the access moves' to 78 and the access
-        // notices' to 79.
+        // the untitled flag's to 77, the access moves' to 78, the access
+        // notices' to 79 and the site sessions' drop to 80.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+            assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -8231,8 +8383,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::ACCESS_NOTICES_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 79 after it are one later now"
+            super::SITE_SESSIONS_DROPPED_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 80 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -8251,7 +8403,10 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(
+            user_version(&copied),
+            super::SITE_SESSIONS_DROPPED_MIGRATION
+        );
         assert_eq!(
             every_row(&copied),
             before,
@@ -8265,7 +8420,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::ACCESS_NOTICES_MIGRATION + 1, schema, rows)
+            (super::SITE_SESSIONS_DROPPED_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8539,7 +8694,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(last, super::SITE_SESSIONS_DROPPED_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -9167,7 +9322,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9443,7 +9598,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9533,7 +9688,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9855,7 +10010,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -10115,7 +10270,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
+        assert_eq!(user_version(&c), super::SITE_SESSIONS_DROPPED_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -10126,7 +10281,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::ACCESS_NOTICES_MIGRATION
+                    if found == super::SITE_SESSIONS_DROPPED_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

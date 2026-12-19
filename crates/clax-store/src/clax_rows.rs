@@ -8,16 +8,17 @@
 //!   and `whoami`, and the access check before them), by the table list
 //!   [`CLAX_TABLES`]: each table's selection rule and how an import takes
 //!   it in. That list is the one place to extend.
-//! - [`Store::export_holder`] reads the rows that say whether a site
-//!   session's holder may still read: their viewer row and, when their
-//!   session is bound to a browser session, that session's row (its
-//!   cookie's SHA-256 alone, never the cookie) ([`HOLDER_TABLES`]).
+//! - [`Store::export_holder`] reads the rows that say whether a holder
+//!   admitted to the artifact's own store (`crate::clax_admissions`) may
+//!   still read: their viewer row and, when their admission is bound to a
+//!   browser session, that session's row (its cookie's SHA-256 alone,
+//!   never the cookie) ([`HOLDER_TABLES`]).
 //! - [`Store::import_clax`] takes either in, in one transaction, replacing
 //!   what the target holds for that artifact (or that browser session):
 //!   importing the same rows twice equals importing them once, and a newer
 //!   export replaces an older one. It never deletes an `artifacts` or a
-//!   `viewers` row: the target's own rows (its site sessions, say) may
-//!   name them.
+//!   `viewers` row: the target's own rows (its admissions' holders, say)
+//!   may name them.
 //!
 //! Rows cross an object boundary as JSON ([`ClaxRows`]): each table's
 //! column names and its rows' values, as SQLite holds them. An import
@@ -176,21 +177,6 @@ pub const CLAX_TABLES: &[ClaxTable] = &[
     },
 ];
 
-/// The tables an artifact's first copy carries besides
-/// ([`Store::export_site_sessions`]): the site sessions the instance's own
-/// store made for it before a store of its own served its site, each by
-/// the SHA-256 of its ID alone (never the ID), `?1` the artifact's ID and
-/// `?2` now. They are taken in beside the target's own, which an import
-/// never deletes.
-pub const SESSION_TABLES: &[ClaxTable] = &[ClaxTable {
-    name: "site_sessions",
-    rows: "artifact_id = ?1 AND expires_at > ?2",
-    take: Take::Put,
-    why: "the sessions its site's visitors signed in with on the instance \
-          (site_session_of_hash), so they stay signed in when its own store \
-          serves the site",
-}];
-
 /// The tables [`Store::export_holder`] carries, `?1` its holder's public
 /// ID (null for the owner, or no one) and `?2` the browser session's
 /// cookie SHA-256 (null for none). `browser_sessions` is replaced by that
@@ -209,7 +195,8 @@ pub const HOLDER_TABLES: &[ClaxTable] = &[
         name: "browser_sessions",
         rows: "sha256 = ?1",
         take: Take::Replace,
-        why: "the browser session a site session is bound to (bound_session_live)",
+        why: "the browser session an admission is bound to (browser_session_of_hash: a \
+              hosted session's app host room socket ends with it)",
     },
 ];
 
@@ -303,7 +290,6 @@ fn spec_of(name: &str) -> Option<&'static ClaxTable> {
     CLAX_TABLES
         .iter()
         .chain(HOLDER_TABLES)
-        .chain(SESSION_TABLES)
         .find(|t| t.name == name)
 }
 
@@ -442,53 +428,11 @@ impl Store {
         })
     }
 
-    /// Artifact `aid`'s site sessions that have not expired
-    /// ([`SESSION_TABLES`]), and each one's holder with the browser session
-    /// it is bound to (its cookie's SHA-256), once each, read in one
-    /// snapshot.
-    ///
-    /// # Errors
-    /// The database's.
-    #[allow(clippy::type_complexity)]
-    pub fn export_site_sessions(
-        &self,
-        aid: &ArtifactId,
-    ) -> Result<(
-        ClaxRows,
-        Vec<(crate::site_sessions::Holder, Option<String>)>,
-    )> {
-        let now = self.now();
-        self.with_read(|c| {
-            let id = aid.as_str();
-            let rows = select(c, &SESSION_TABLES[0], Some(id), &[&id, &now])?;
-            let mut stmt = c.prepare(
-                "SELECT DISTINCT holder_kind, holder, browser_session FROM site_sessions
-                  WHERE artifact_id = ?1 AND expires_at > ?2
-                  ORDER BY holder_kind, holder, browser_session",
-            )?;
-            let holders = stmt
-                .query_map(params![id, now], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-                .into_iter()
-                .filter_map(|(kind, who, browser)| {
-                    crate::site_sessions::Holder::from_parts(&kind, who).map(|h| (h, browser))
-                })
-                .collect();
-            Ok((ClaxRows { tables: vec![rows] }, holders))
-        })
-    }
-
-    /// The rows that decide whether site session holder `holder` may still
+    /// The rows that decide whether admitted holder `holder` may still
     /// read ([`HOLDER_TABLES`]), read in one snapshot: their viewer row (the
     /// owner's for [`Holder::Owner`](crate::site_sessions::Holder::Owner),
     /// none for a link viewer), and when `browser_session_sha256` names the
-    /// browser session the site session is bound to, that session's row
+    /// browser session the admission is bound to, that session's row
     /// (none when the source no longer holds it) and its viewer's row.
     ///
     /// # Errors
@@ -748,32 +692,6 @@ mod tests {
         let before = b.visibility_generation();
         b.import_clax(&rows(&a, &aid)).unwrap();
         assert!(b.visibility_generation() > before);
-    }
-
-    #[test]
-    fn a_code_made_in_one_store_redeems_in_the_store_that_keeps_it_alone() {
-        let (_a, a, _, aid, _) = source();
-        let (_b, b) = store();
-        b.import_clax(&rows(&a, &aid)).unwrap();
-        let holder = crate::site_sessions::Holder::Owner;
-        let (code, row) = a.site_code_new(&aid, &holder, None, false, "st");
-        b.site_code_put(&row).unwrap();
-        assert!(
-            a.site_code_redeem(&code, &aid, Some("st"))
-                .unwrap()
-                .is_none(),
-            "the store that made it keeps no copy"
-        );
-        let (_, h, _) = b
-            .site_code_redeem(&code, &aid, Some("st"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(h, holder);
-        let json = serde_json::to_string(&row).unwrap();
-        assert_eq!(
-            serde_json::from_str::<crate::site_sessions::SiteCode>(&json).unwrap(),
-            row
-        );
     }
 
     #[test]
