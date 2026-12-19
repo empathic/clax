@@ -2786,7 +2786,19 @@ pub const MIGRATIONS: &[&str] = &[
     //
     // `remote_links.pulled` is the migration's mark (`MARKS_AFTER_APP`).
     "ALTER TABLE remote_links ADD COLUMN pulled INTEGER NOT NULL DEFAULT 0;",
-    // 77 (`ACCESS_MOVED_MIGRATION`): each clax whose access record is moving
+    // 77: an artifact without a title of its own (`artifacts.untitled`):
+    // 1 when it was made without one or its title was cleared, so its
+    // `title` holds what to show in its place (its current page's
+    // `<title>`, else `Untitled`) and follows its page from version to
+    // version; 0 when `title` is its own, as every artifact made before
+    // this migration has. One `ADD COLUMN` with a constant default, which
+    // changes the schema's text alone, so its transaction writes the same
+    // few pages on the hosted Worker's VFS at any number of rows (see
+    // migration 64).
+    //
+    // `artifacts.untitled` is the migration's mark (`MARKS_AFTER_APP`).
+    "ALTER TABLE artifacts ADD COLUMN untitled INTEGER NOT NULL DEFAULT 0;",
+    // 78 (`ACCESS_MOVED_MIGRATION`): each clax whose access record is moving
     // or moved to its shell object (`crate::access_replica`): `version` is
     // `NULL` from before its import until the import landed, then the
     // largest version of the record the instance's rows took from it (0
@@ -2800,7 +2812,7 @@ pub const MIGRATIONS: &[&str] = &[
         artifact_id TEXT PRIMARY KEY,
         version INTEGER
     );",
-    // 78 (`ACCESS_NOTICES_MIGRATION`): the notices each clax's shell object
+    // 79 (`ACCESS_NOTICES_MIGRATION`): the notices each clax's shell object
     // is owed (`crate::access_notices`, the access design of 2026-12-17,
     // rules 6 to 9 and 13). `viewers.access_revision` rises with each
     // change of what a site reads of a viewer: their being a person, their
@@ -3000,8 +3012,12 @@ pub const CLAX_ERASES_MIGRATION: u32 = CLAX_ADMISSIONS_MIGRATION + 1;
 /// The migration that adds `remote_links.pulled`, as a schema version.
 pub const PULLED_LINKS_MIGRATION: u32 = CLAX_ERASES_MIGRATION + 1;
 
+/// The migration that marks an artifact without a title of its own
+/// (`artifacts.untitled`), as a schema version.
+pub const UNTITLED_MIGRATION: u32 = PULLED_LINKS_MIGRATION + 1;
+
 /// The migration that adds `clax_access_moved`, as a schema version.
-pub const ACCESS_MOVED_MIGRATION: u32 = PULLED_LINKS_MIGRATION + 1;
+pub const ACCESS_MOVED_MIGRATION: u32 = UNTITLED_MIGRATION + 1;
 
 /// The migration that adds the notices owed to the claxen's shell objects
 /// (`access_notices_owed`), as a schema version, and this build's last.
@@ -3172,7 +3188,7 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 29] = [
+const MARKS_AFTER_APP: [Mark<'static>; 30] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3200,6 +3216,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 29] = [
     Mark::Table("clax_admissions"),
     Mark::Trigger("clax_erase_owed_on_purge"),
     Mark::Column("remote_links", "pulled"),
+    Mark::Column("artifacts", "untitled"),
     Mark::Table("clax_access_moved"),
     Mark::Table("access_notices_owed"),
 ];
@@ -6319,16 +6336,15 @@ mod tests {
             super::CLAX_ERASES_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 34].contains("ADD COLUMN pulled"));
-        assert_eq!(
-            super::ACCESS_MOVED_MIGRATION,
-            super::PULLED_LINKS_MIGRATION + 1
-        );
-        assert!(MIGRATIONS[first + 35].contains("CREATE TABLE clax_access_moved ("));
+        assert_eq!(super::UNTITLED_MIGRATION, super::PULLED_LINKS_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 35].contains("ALTER TABLE artifacts ADD COLUMN untitled"));
+        assert_eq!(super::ACCESS_MOVED_MIGRATION, super::UNTITLED_MIGRATION + 1);
+        assert!(MIGRATIONS[first + 36].contains("CREATE TABLE clax_access_moved ("));
         assert_eq!(
             super::ACCESS_NOTICES_MIGRATION,
             super::ACCESS_MOVED_MIGRATION + 1
         );
-        assert!(MIGRATIONS[first + 36].contains("CREATE TABLE access_notices_owed ("));
+        assert!(MIGRATIONS[first + 37].contains("CREATE TABLE access_notices_owed ("));
         assert_eq!(MIGRATIONS.len() as u32, super::ACCESS_NOTICES_MIGRATION);
     }
 
@@ -6496,8 +6512,8 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
-            // The schema as it was at 67 (without 68's analytics and 69's
-            // queue requests), with an artifact.
+            // The schema as it was at 67 (without 68's analytics and the
+            // migrations 69 to 73 after it), with an artifact.
             c.execute_batch(
                 "DROP TRIGGER access_person_changed;
                  DROP TRIGGER access_session_ended;
@@ -6530,6 +6546,7 @@ mod tests {
                  ALTER TABLE grants DROP COLUMN scope;
                  ALTER TABLE grants DROP COLUMN scope_expires_at;
                  ALTER TABLE device_codes DROP COLUMN scope;
+                 ALTER TABLE artifacts DROP COLUMN untitled;
                  INSERT INTO artifacts (id, title, created_at, updated_at, current_version, contract_version)
                  VALUES ('abcdefghjkmn', 'Plan', 'x', 'x', 1, '1');
                  PRAGMA user_version = 67;",
@@ -6592,6 +6609,7 @@ mod tests {
                  DROP TABLE access_passes_at;
                  ALTER TABLE viewers DROP COLUMN access_revision;
                  DROP TABLE clax_access_moved;
+                 ALTER TABLE artifacts DROP COLUMN untitled;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
@@ -6657,6 +6675,7 @@ mod tests {
                  DROP TABLE access_passes_at;
                  ALTER TABLE viewers DROP COLUMN access_revision;
                  DROP TABLE clax_access_moved;
+                 ALTER TABLE artifacts DROP COLUMN untitled;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
@@ -6811,6 +6830,7 @@ mod tests {
                  DROP TABLE access_passes_at;
                  ALTER TABLE viewers DROP COLUMN access_revision;
                  DROP TABLE clax_access_moved;
+                 ALTER TABLE artifacts DROP COLUMN untitled;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP INDEX clax_erase_owed_by_next_try;
@@ -6896,8 +6916,9 @@ mod tests {
         assert_eq!(super::CLAX_ADMISSIONS_MIGRATION, 74);
         assert_eq!(super::CLAX_ERASES_MIGRATION, 75);
         assert_eq!(super::PULLED_LINKS_MIGRATION, 76);
-        assert_eq!(super::ACCESS_MOVED_MIGRATION, 77);
-        assert_eq!(super::ACCESS_NOTICES_MIGRATION, 78);
+        assert_eq!(super::UNTITLED_MIGRATION, 77);
+        assert_eq!(super::ACCESS_MOVED_MIGRATION, 78);
+        assert_eq!(super::ACCESS_NOTICES_MIGRATION, 79);
         assert_eq!(user_version(&c), super::ACCESS_NOTICES_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
@@ -8179,7 +8200,8 @@ mod tests {
         // preview fixes' to 69, the queue requests' to 70, the queue makers' to 71,
         // the queue access's to 72, the grant graph's to 73, the clax
         // admissions' to 74, the clax erases' to 75, the pulled links' to 76,
-        // the access moves' to 77 and the access notices' to 78.
+        // the untitled flag's to 77, the access moves' to 78 and the access
+        // notices' to 79.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
@@ -8195,7 +8217,7 @@ mod tests {
         assert_eq!(
             user_version(&c),
             super::ACCESS_NOTICES_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 78 after it are one later now"
+            "ClaxBot's 50 and the migrations 51 to 79 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
