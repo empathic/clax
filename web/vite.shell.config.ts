@@ -84,6 +84,7 @@ export const PRELOAD: Record<string, string | string[]> = {
   tags: "/src/ui/TagsPage.svelte",
   queues: "/src/queues/Queues.svelte",
   settings: "/src/settings/Settings.svelte",
+  inspect: "/src/inspect/InspectPage.svelte",
   legal: ["/src/hosted/legal.ts", "/src/hosted/LegalPrompt.svelte"],
   signin: "/src/hosted/SignIn.svelte",
   // The landing page reads its block with the sign-in pages' reader (`gallery-main.ts`).

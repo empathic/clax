@@ -16,27 +16,9 @@
 // screen to another, the queues from the list to a queue's view) keeps
 // the page's frame and shows the next view once it has its first data:
 // no stage shows a loading line.
-import type { Page } from "@playwright/test";
 import { test, expect, type Daemon, api, startDaemon } from "./fixtures";
-import { GALLERY_APART, HEADER_MARKS, type Landmark, formatShifts, landmarks, layoutShifts, overlaps, placesDiffer, recordLayoutShifts, shiftTotal } from "./layout-shift";
-import { FORMS, NAME, ORDER, SUB, type Stage, type Who, hasBlock, headerHolds, heightHolds, loadingShown, probeMain, seed, stagedVisit } from "./gallery-stages";
-import { stageLoad } from "./load-stages";
-import { quietEval } from "./time";
-
-/** What is still missing once a page beside the gallery has settled for
- * `who`: the page's own `here` (a JavaScript expression answering true or
- * what is missing), the page in the skeleton's place, the header's
- * subtitle, and the live stream (unless `stream` is false: a browser
- * that is not a member's opens none on `/inbox` or `/settings`). */
-const pageMissing = (here: string, who: Who = "owner", stream = true) => (page: Page) => quietEval<string[]>(page, `(() => {
-  const missing = [];
-  const here = ${here};
-  if (here !== true) missing.push(here);
-  if (document.querySelector("main .gpage.pending, main .gskel")) missing.push("the page in place of the skeleton");
-  if (!/seen as ${NAME[who]}/.test(document.querySelector(${JSON.stringify(SUB)})?.textContent ?? "")) missing.push("the subtitle naming the viewer");
-  if (${stream} && !(window.claxStreamLive > 0)) missing.push("the live stream");
-  return missing;
-})()`);
+import { HEADER_MARKS, type Landmark, formatShifts, layoutShifts, placesDiffer, recordLayoutShifts, shiftTotal } from "./layout-shift";
+import { FORMS, hasBlock, holds, loadingShown, onOwnPage, pageMissing, seed, stagedMove, stagedVisit } from "./gallery-stages";
 
 /** A Settings screen with its data: its pane shown, and none on its way. */
 const screenHere = (id: string) => `location.pathname === "/settings/${id}" && !!document.querySelector("main .stg .stg-body > .stg-pane") && !document.querySelector("main .stg .stg-held") || "the ${id} screen with its data"`;
@@ -84,67 +66,11 @@ async function seedQueue(d: Daemon): Promise<string> {
   return r.queue.id;
 }
 
-/** Runs `f` on a page of its own in `page`'s context: each staged load
- * starts with none of another's init scripts or held routes. */
-async function onOwnPage(page: Page, f: (p: Page) => Promise<void>): Promise<void> {
-  const p = await page.context().newPage();
-  try { await f(p); } finally { await p.close(); }
-}
-
-/** What sticks out past the window's right edge at the settled page (the
- * page then scrolls sideways, and on a phone the browser widens its
- * layout to fit, so the window is the viewport the test set): each such
- * box outside a box that scrolls or clips it. */
-const sideways = (page: Page) => quietEval<string[]>(page, `(() => {
-  const w = Math.min(document.documentElement.clientWidth, ${page.viewportSize()?.width ?? 1e9});
-  const out = [];
-  if (document.documentElement.scrollWidth > w) out.push("the page is " + document.documentElement.scrollWidth + " wide in a window of " + w);
-  const clipped = e => { for (let n = e.parentElement; n && n !== document.body; n = n.parentElement) { const o = getComputedStyle(n).overflowX; if (o !== "visible") return true; } return false; };
-  for (const e of document.querySelectorAll("#app *")) {
-    const r = e.getBoundingClientRect();
-    if (r.width && r.right > w + 0.5 && !clipped(e)) out.push(e.localName + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\\s+/).join(".") : "") + " ends at " + Math.round(r.right) + " of " + w);
-  }
-  return out.slice(0, 8);
-})()`);
-
-/** Every check of a staged load of a page beside the gallery. */
-async function holds(page: Page, order: string[], stages: Stage[], again: boolean): Promise<void> {
-  const shifts = await layoutShifts(page);
-  const released = `released in order:\n  ${order.join("\n  ")}`;
-  expect.soft(shiftTotal(shifts), `${formatShifts(shifts)}\n${released}`).toBe(0);
-  expect.soft(await overlaps(page, GALLERY_APART), "boxes that overlap, or leave the header, at the settled page").toEqual([]);
-  expect.soft(headerHolds(stages, again), released).toEqual([]);
-  expect.soft(loadingShown(stages), `loading lines shown\n${released}`).toEqual([]);
-  expect.soft(heightHolds(stages, again), released).toEqual([]);
-  expect.soft(await sideways(page), "boxes past the window's right edge at the settled page").toEqual([]);
-}
-
 /** ClaxBot's daemon: its provider an address nothing answers, never asked while a page loads. */
 const botDaemon = () => startDaemon({
   config: `[sample]\napi_key_env = "CLAX_E2E_UNSET_KEY"\n[bot]\nbase_url = "http://127.0.0.1:9"\napi_key_env = "CLAX_E2E_BOT_KEY"\n`,
   env: { CLAX_E2E_BOT_KEY: "sk-ant-e2e-not-a-real-key-0000" },
 });
-
-/** Moves inside the page with `act`, staged from then on, until `missing`
- * answers nothing; answers the stages, each with the header's landmarks
- * and the place of `frame` (what the move keeps). */
-async function stagedMove(page: Page, act: () => Promise<void>, missing: (p: Page) => Promise<string[]>, frame: string): Promise<{ order: string[]; stages: (Stage & { frame: string | null })[] }> {
-  const load = await stageLoad(page, ORDER);
-  const stages: (Stage & { frame: string | null })[] = [];
-  const each = async (stage: string | null) => {
-    const places = await landmarks(page, [...HEADER_MARKS, { name: "frame", skeleton: null, content: frame }]);
-    const { bottom, loading } = await probeMain(page);
-    stages.push({ stage, skeleton: false, cards: 0, skeletonCards: 0, places, bottom, loading, frame: JSON.stringify(places.frame) });
-  };
-  await act();
-  let last: string[] = [];
-  const order = await load.drive(async () => (last = await missing(page)).length === 0, { each }).catch((e: unknown) => {
-    throw new Error(`${String(e)}\nstill missing: ${last.join(", ")}\nreleased in order:\n  ${load.released.join("\n  ")}`);
-  });
-  await each("settled");
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  return { order, stages };
-}
 
 for (const [form, use] of FORMS) {
   test.describe(`on a ${form}`, () => {

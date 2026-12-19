@@ -8,15 +8,19 @@
   // page's own image type), or, for anything else, its size and type. A
   // stored file is untrusted: its text is shown as text (each character
   // that reorders or hides text by its code point), never rendered, and
-  // an SVG shows its source.
+  // an SVG shows its source. Shown in a pane of the page, the open file
+  // holds the pane's reveal until its contents are on screen (an image once
+  // it is drawn); `pick` is the file the page is moving to, marked at once.
   import type { Version } from "../api";
   import { shownText } from "../caps/shown-text";
+  import { holdReveal } from "../settings/first-data";
   import { versionRows } from "../view/version-rows";
   import { fileText, imageUrl } from "./api";
   import { type FileNode, bytesText, fileCount, fileTree, numbered, showAs } from "./model";
+  import InspectWait from "./InspectWait.svelte";
 
-  let { id, versions, current, version, file, onFile, onVersion }: {
-    id: string; versions: Version[]; current: number; version: number | null; file: string | null;
+  let { id, versions, current, version, file, pick = file, onFile, onVersion }: {
+    id: string; versions: Version[]; current: number; version: number | null; file: string | null; pick?: string | null;
     onFile(path: string | null): void; onVersion(n: number): void;
   } = $props();
   const shown = $derived(version !== null && versions.some(v => v.n === version) ? version : current);
@@ -30,6 +34,11 @@
   let text = $state<string | null>(null);
   let image = $state<string | null>(null);
   let failed = $state<string | null>(null);
+  // svelte-ignore state_referenced_locally
+  const reads = how?.as === "text" || how?.as === "image";
+  // The pane shows once the open file's contents are on screen: its text, an image drawn, or why it could not be read.
+  const drawn = reads ? holdReveal() : () => {};
+  $effect(() => { if (text !== null || failed) drawn(); });
   $effect(() => {
     const [f, n, as, m] = [file, shown, how?.as, meta];
     text = null; image = null; failed = null;
@@ -38,7 +47,7 @@
     let made: string | null = null;
     const type = m.content_type.split(";")[0].trim().toLowerCase();
     (as === "text" ? fileText(id, n, f).then(t => { if (!gone) text = t; }) : imageUrl(id, n, f, type).then(u => { made = u; if (gone) URL.revokeObjectURL(u); else image = u; }))
-      .catch(e => { if (!gone) failed = `It could not be read: ${e instanceof Error ? e.message : String(e)}`; });
+      .catch((e: unknown) => { if (!gone) failed = `It could not be read: ${e instanceof Error ? e.message : String(e)}`; });
     return () => { gone = true; if (made) URL.revokeObjectURL(made); };
   });
   const lines = $derived(text === null ? [] : numbered(shownText(text)));
@@ -59,7 +68,7 @@
             {#if n.kind === "dir"}
               <details open><summary>{shownText(n.name)}/</summary>{@render branch(n.children)}</details>
             {:else}
-              <button type="button" class="ifile" aria-current={n.path === file ? "true" : undefined} title={shownText(n.path)} onclick={() => onFile(n.path)}>{shownText(n.name)}<small>{bytesText(n.meta.size)}</small></button>
+              <button type="button" class="ifile" aria-current={n.path === pick ? "true" : undefined} title={shownText(n.path)} onclick={() => onFile(n.path)}>{shownText(n.name)}<small>{bytesText(n.meta.size)}</small></button>
             {/if}
           </li>
         {/each}
@@ -79,12 +88,12 @@
       </div>
       {#if failed}<p class="ierr" role="alert">{failed}</p>{/if}
       {#if how?.as === "text"}
-        {#if text === null && !failed}<p class="inone">Loading…</p>{/if}
+        {#if text === null && !failed}<InspectWait />{/if}
         {#if text !== null}
           <div class="isrc" role="region" aria-label="Contents" tabindex="-1"><pre class="iln" aria-hidden="true">{lines.map(l => l.n).join("\n")}</pre><pre class="itx">{lines.map(l => l.text).join("\n")}</pre></div>
         {/if}
       {:else if how?.as === "image"}
-        {#if image}<img class="iimg" src={image} alt={shownText(file)} />{:else if !failed}<p class="inone">Loading…</p>{/if}
+        {#if image}<img class="iimg" src={image} alt={shownText(file)} onload={drawn} onerror={drawn} />{:else if !failed}<InspectWait />{/if}
       {:else}
         <p class="inone">{how?.note}</p>
       {/if}
