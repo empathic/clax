@@ -859,4 +859,54 @@ void main() {
     expect(await fits(const Size(402, 874), TargetPlatform.iOS), isFalse);
     expect(ClaxFamily.forPlatform(TargetPlatform.iOS), ClaxFamily.apple);
   });
+
+  testWidgets('⇧Ctrl+H on Material split shell returns from an app and from '
+      'Inbox to Home', (tester) async {
+    await pumpShell(tester, size: const Size(1280, 800));
+    final first = model.host.state.apps.first.id;
+    model.select(AppSelected(first));
+    await tester.pump();
+    expect(model.selection, AppSelected(first));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(model.selection, const HomeSelected());
+
+    // From Inbox rail destination back to Home.
+    await tester.tap(find.text('Inbox'));
+    await tester.pump();
+    expect(find.text('inbox pane'), findsOneWidget);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(find.text('inbox pane'), findsNothing);
+    expect(find.text('home grid'), findsOneWidget);
+    expect(model.selection, const HomeSelected());
+  }, variant: _android);
+
+  testWidgets('⇧⌘H on Apple split shell returns from an app to Home', (
+    tester,
+  ) async {
+    await pumpShell(tester, size: const Size(1200, 800));
+    final first = model.host.state.apps.first.id;
+    model.select(AppSelected(first));
+    await tester.pump();
+    expect(model.selection, AppSelected(first));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+    expect(model.selection, const HomeSelected());
+  }, variant: _ipad);
 }

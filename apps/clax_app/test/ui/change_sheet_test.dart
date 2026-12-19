@@ -25,6 +25,7 @@ Future<void> _show(
   Size size = const Size(412, 915),
   TargetPlatform platform = TargetPlatform.android,
   VoidCallback? onStop,
+  VoidCallback? onViewPlan,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -51,6 +52,7 @@ Future<void> _show(
                 onThread: (_, _, {reply = false}) {},
                 onStop: onStop,
                 onRetry: () {},
+                onViewPlan: onViewPlan,
               ),
               child: const Text('show'),
             ),
@@ -190,6 +192,46 @@ void main() {
       await _show(tester, ends['spent']!);
       expect(find.byKey(const ValueKey('change-retry')), findsNothing);
       expect(find.byKey(const ValueKey('change-done')), findsOneWidget);
+    });
+
+    testWidgets('View plan shows when onViewPlan is provided across running, '
+        'landed, and ended states, closes the sheet and calls back', (
+      tester,
+    ) async {
+      var opened = 0;
+      await _show(tester, _working, onStop: () {}, onViewPlan: () => opened++);
+      final viewPlan = find.byKey(const ValueKey('change-view-plan'));
+      expect(viewPlan, findsOneWidget);
+      await tester.tap(viewPlan);
+      await tester.pumpAndSettle();
+      expect(opened, 1);
+      expect(find.byKey(const ValueKey('change-sheet')), findsNothing);
+
+      // Ended (failed) state.
+      await _show(tester, ends['failed']!, onViewPlan: () => opened++);
+      expect(viewPlan, findsOneWidget);
+      await tester.tap(viewPlan);
+      await tester.pumpAndSettle();
+      expect(opened, 2);
+
+      // Landed state.
+      ChangeTracker landed(String tid) =>
+          ChangeTracker(timings: const NoTimings(), artifact: 'a')
+            ..sent(tid)
+            ..workerWorking([tid])
+            ..workerLanded(2)
+            ..frame(2);
+      await _show(tester, landed, onViewPlan: () => opened++);
+      expect(viewPlan, findsOneWidget);
+      await tester.tap(viewPlan);
+      await tester.pumpAndSettle();
+      expect(opened, 3);
+      // Let auto-close timer expire cleanly if any.
+      await tester.pump(ChangeSheet.closeAfter);
+
+      // Omitted when onViewPlan is null.
+      await _show(tester, _working);
+      expect(viewPlan, findsNothing);
     });
   });
 }
