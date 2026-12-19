@@ -6,9 +6,18 @@ import { makeRoomHandler } from "./room";
 function setup(inApp = false) {
   const posted: ShellToBridge[] = [];
   const fns = new Set<(v: unknown) => void>();
+  const passes = new Set<() => void>();
   const viewers = (fn: (v: unknown) => void) => { fns.add(fn); return () => { fns.delete(fn); }; };
-  const env = { aid: "7q3k9mzx2b4t", post: (m: ShellToBridge) => posted.push(m) } as unknown as CapEnv;
-  return { h: makeRoomHandler(viewers, () => inApp)(env, null as never), posted, change: () => { for (const fn of [...fns]) fn({}); }, fns };
+  const onSitePass = (fn: () => void) => { passes.add(fn); return () => { passes.delete(fn); }; };
+  const env = { aid: "7q3k9mzx2b4t", post: (m: ShellToBridge) => posted.push(m), onSitePass } as unknown as CapEnv;
+  return {
+    h: makeRoomHandler(viewers, () => inApp)(env, null as never),
+    posted,
+    change: () => { for (const fn of [...fns]) fn({}); },
+    made: () => { for (const fn of [...passes]) fn(); },
+    fns,
+    passes,
+  };
 }
 
 describe("room's viewer reports in the shell", () => {
@@ -28,13 +37,24 @@ describe("room's viewer reports in the shell", () => {
     expect(posted).toEqual([{ type: "clax:event", ns: "room", topic: "viewer", data: null }]);
   });
 
+  it("tells a watching frame each time its site pass was made again, and nothing before", async () => {
+    const { h, posted, made } = setup();
+    made();
+    expect(posted).toEqual([]);
+    await h.call("watch", []);
+    await h.call("watch", []);
+    made();
+    expect(posted).toEqual([{ type: "clax:event", ns: "room", topic: "pass", data: null }]);
+  });
+
   it("stops at a new document, when it leaves, and once disposed", async () => {
     for (const end of ["reset", "leave", "dispose"] as const) {
-      const { h, posted, change, fns } = setup();
+      const { h, posted, change, made, fns, passes } = setup();
       await h.call("watch", []);
       h[end]!();
       change();
-      expect([posted, fns.size]).toEqual([[], 0]);
+      made();
+      expect([posted, fns.size, passes.size]).toEqual([[], 0, 0]);
     }
   });
 

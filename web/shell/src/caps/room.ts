@@ -4,7 +4,11 @@
 // opens; the shell knows when its viewer changes (a guest who names
 // themselves), so once the bridge asks (`watch`, a call per frame document)
 // it says so (`room/viewer`), and the bridge reopens the socket under the
-// same label at the new level. It sends nothing else. In the Clax app,
+// same label at the new level; and when the frame's site pass was made
+// again in the background it says so too (`room/pass`): a room socket
+// refused on the pass the frame held before connects once more with the
+// new one (rule 10 of the access design of 2026-12-17). It sends nothing
+// else. In the Clax app,
 // whose scheme handlers carry no WebSocket, `watch` is refused
 // `capability_disabled`, and the bridge then opens no socket and refuses
 // every room call so. A lazy chunk (registry.ts), loaded on the page's first
@@ -19,12 +23,14 @@ export type Viewers = (fn: (v: unknown) => void) => () => void;
 export function makeRoomHandler(viewers: Viewers = onViewer as Viewers, inApp: () => boolean = () => onHost()): HandlerFactory {
   return env => {
     let off: (() => void) | null = null;
-    const stop = () => { off?.(); off = null; };
+    let passOff: (() => void) | null = null;
+    const stop = () => { off?.(); off = null; passOff?.(); passOff = null; };
     return {
       async call(method) {
         if (method !== "watch") throw new CapError("capability_removed", `room.${String(method)} is not part of this runtime`);
         if (inApp()) throw new CapError("capability_disabled", "rooms are not available in the Clax app");
         off ??= viewers(() => env.post({ type: "clax:event", ns: "room", topic: "viewer", data: null }));
+        passOff ??= env.onSitePass?.(() => env.post({ type: "clax:event", ns: "room", topic: "pass", data: null })) ?? null;
         return null;
       },
       reset: stop,

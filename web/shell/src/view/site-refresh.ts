@@ -6,7 +6,9 @@
 // it, and the hidden frame redeems the code at `/_clax/session`. Framed
 // by the same shell, its cookie lands in the content frame's partitioned
 // jar, so the page's next request (and its sockets' next connection)
-// carries the fresh pass, and the page itself is left alone.
+// carries the fresh pass, and the page itself is left alone; the shell
+// then tells the page's room script, which connects with it once more if
+// its socket was refused (`onMade`).
 //
 // Timers do not run while the computer sleeps: a page back after being
 // asleep or offline (its document visible again, or the browser online
@@ -34,6 +36,9 @@ export interface RefreshDeps {
   codeFor(state: string): Promise<unknown>;
   /** Where the hidden frame goes; `document.body` by default. */
   parent?: HTMLElement;
+  /** Told each time a background handshake landed: the content frame's
+   * cookie holds the new pass. */
+  onMade?(): void;
 }
 
 /** The background handshakes of one content frame: every [`REFRESH_MS`]
@@ -112,7 +117,10 @@ export class SiteRefresh {
    * the hidden frame redeemed a code. */
   now(): Promise<boolean> {
     this.running ??= this.once().then(ok => {
-      if (ok) this.madeAt = wall();
+      if (ok) {
+        this.madeAt = wall();
+        this.deps.onMade?.();
+      }
       return ok;
     }).finally(() => { this.running = null; });
     return this.running;

@@ -24,11 +24,13 @@ function visible(v: DocumentVisibilityState) {
 describe("SiteRefresh's wake", () => {
   let refresh: SiteRefresh;
   let asked: number;
+  let made: number;
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     asked = 0;
-    refresh = new SiteRefresh({ origin: SITE, codeFor: async () => { asked++; return "c1"; } });
+    made = 0;
+    refresh = new SiteRefresh({ origin: SITE, codeFor: async () => { asked++; return "c1"; }, onMade: () => { made++; } });
     refresh.start();
   });
 
@@ -79,9 +81,10 @@ describe("SiteRefresh's wake", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(hiddenFrames()).toBe(0);
     expect(asked).toBe(0);
+    expect(made, "one given up made nothing").toBe(0);
   });
 
-  it("does not count a pass made in the background as old", async () => {
+  it("does not count a pass made in the background as old, and says it was made", async () => {
     sleep(60 * MINUTE);
     visible("visible");
     const [frame] = document.querySelectorAll<HTMLIFrameElement>("iframe.site-refresh");
@@ -92,9 +95,11 @@ describe("SiteRefresh's wake", () => {
       source: frame.contentWindow,
     }));
     await vi.waitFor(() => expect(frame.src).toContain("code=c1"));
+    expect(made).toBe(0);
     frame.dispatchEvent(new Event("load"));
     await vi.advanceTimersByTimeAsync(0);
     expect(hiddenFrames()).toBe(0);
+    expect(made).toBe(1);
     sleep(40 * MINUTE);
     visible("visible");
     expect(hiddenFrames()).toBe(0);

@@ -17,9 +17,11 @@ class FakeSocket {
   end(code: number, reason = "") { this.onclose?.({ code, reason }); }
 }
 
-/** A framing shell serving room: `viewer()` reports a viewer change. */
+/** A framing shell serving room: `viewer()` reports a viewer change,
+ * `pass()` a pass it made again in the background. */
 function framingShell(refuse?: string) {
   const fns: ((d: unknown) => void)[] = [];
+  const passes: ((d: unknown) => void)[] = [];
   const asked: string[] = [];
   return {
     use: async (n: string) => (n === "room" ? { config: {} } : null),
@@ -28,8 +30,13 @@ function framingShell(refuse?: string) {
       if (refuse) throw new CapabilityError(refuse, "no rooms here");
       return null;
     },
-    on: (_ns: string, topic: string, fn: (d: unknown) => void) => { if (topic === "viewer") fns.push(fn); return () => {}; },
+    on: (_ns: string, topic: string, fn: (d: unknown) => void) => {
+      if (topic === "viewer") fns.push(fn);
+      if (topic === "pass") passes.push(fn);
+      return () => {};
+    },
     viewer: () => { for (const fn of fns) fn(null); },
+    pass: () => { for (const fn of passes) fn(null); },
     asked,
   };
 }
@@ -135,7 +142,8 @@ describe("the room's socket on the page's own origin", () => {
 
   it("connects again once when its site pass was too old to renew, and ends when that connection is refused", async () => {
     vi.useFakeTimers();
-    const { t, sockets, pushed } = room();
+    let whoami: () => unknown = () => ({ kind: "member", id: "per_1", level: "view" });
+    const { t, sockets, pushed } = room(false, () => whoami());
     await t.call("room", "connect", []);
     sockets[0].open();
     // Closed to be proved again: the next socket carries the browser's
@@ -145,15 +153,81 @@ describe("the room's socket on the page's own origin", () => {
     expect(sockets).toHaveLength(2);
     sockets[1].open();
     expect(pushed.filter(([topic]) => topic === "error")).toEqual([]);
-    // Again later; this time the browser holds no pass the site takes:
-    // the socket closes unopened, and the room ends rather than looping.
+    // Again later; this time the browser holds no pass the site takes (its
+    // whoami says 401): the socket closes unopened, and the room ends
+    // rather than looping.
+    whoami = () => { throw new CapabilityError("unauthenticated", "no site session", {}, "user"); };
     sockets[1].end(4401, "reproof");
     await vi.advanceTimersByTimeAsync(RECONNECT_MS[0]);
     expect(sockets).toHaveLength(3);
     sockets[2].end(1006);
+    await vi.advanceTimersByTimeAsync(0);
     expect(pushed.at(-1)).toEqual(["error", { room: null, code: "revoked", message: "this view's access to the room was withdrawn" }]);
     await vi.advanceTimersByTimeAsync(RECONNECT_MS.at(-1)! * 3);
     expect(sockets).toHaveLength(3);
+  });
+
+  it("takes a socket closed unopened while proving again for a network error, not a refusal, when the site is not reached or serves the pass", async () => {
+    vi.useFakeTimers();
+    let whoami: () => unknown = () => { throw new CapabilityError("upstream_error", "the site could not be reached", {}, "user"); };
+    const { t, sockets, pushed } = room(false, () => whoami());
+    await t.call("room", "connect", []);
+    sockets[0].open();
+    sockets[0].end(4401, "reproof");
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS[0]);
+    // Offline: closed unopened, and the site not reached either.
+    sockets[1].end(1006);
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS.at(-1)!);
+    expect(sockets).toHaveLength(3);
+    // Reached, and the pass served: still not a refusal.
+    whoami = () => ({ kind: "member", id: "per_1", level: "view" });
+    sockets[2].end(1006);
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS.at(-1)!);
+    expect(sockets).toHaveLength(4);
+    sockets[3].open();
+    expect(pushed.filter(([topic]) => topic === "error")).toEqual([]);
+  });
+
+  it("framed, connects once more after its shell's next hand-off when the pass it held was refused too, and ends when that one is", async () => {
+    vi.useFakeTimers();
+    const shell = framingShell();
+    const refused = () => { throw new CapabilityError("unauthenticated", "no site session", {}, "user"); };
+    const { t, sockets, pushed } = room(shell, refused);
+    await t.call("room", "connect", []);
+    sockets[0].open();
+    sockets[0].end(4401, "reproof");
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS[0]);
+    sockets[1].end(1006);
+    // Refused: it waits for the shell, however long, and ends nothing.
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS.at(-1)! * 10);
+    expect(sockets).toHaveLength(2);
+    expect(pushed.filter(([topic]) => topic === "error")).toEqual([]);
+    // The shell made the frame's pass again: once more.
+    shell.pass();
+    expect(sockets).toHaveLength(3);
+    sockets[2].end(1006);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pushed.at(-1)).toEqual(["error", { room: null, code: "revoked", message: "this view's access to the room was withdrawn" }]);
+    shell.pass();
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS.at(-1)! * 3);
+    expect(sockets).toHaveLength(3);
+  });
+
+  it("framed, goes on once the socket after its shell's hand-off opens", async () => {
+    vi.useFakeTimers();
+    const shell = framingShell();
+    const refused = () => { throw new CapabilityError("unauthenticated", "no site session", {}, "user"); };
+    const { t, sockets, pushed } = room(shell, refused);
+    await t.call("room", "connect", []);
+    sockets[0].open();
+    sockets[0].end(4401, "reproof");
+    await vi.advanceTimersByTimeAsync(RECONNECT_MS[0]);
+    sockets[1].end(1006);
+    await vi.advanceTimersByTimeAsync(0);
+    shell.pass();
+    sockets[2].open();
+    expect(pushed.filter(([topic]) => topic === "error")).toEqual([]);
+    expect(pushed.at(-1)).toEqual(["connection", { connected: true }]);
   });
 
   it("answers an emit while down as not dropped, and ends a room the site refuses to join again", async () => {
