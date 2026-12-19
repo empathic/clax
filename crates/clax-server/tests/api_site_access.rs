@@ -983,14 +983,20 @@ async fn a_world_site_is_read_by_anyone_until_it_is_private_again() {
     let site = Site::new().await;
     let aid = site.artifact("Plan").await;
     let id = clax_core::ArtifactId::parse(&aid).unwrap();
-    site.ts.store.set_site_open_to_world(&id, true).unwrap();
+    site.ts
+        .store
+        .set_site_open_to_world_for_test(&id, true)
+        .unwrap();
     let r = site.on_site(&aid, "/a.css", None).await;
     assert_eq!(r.status(), 200);
     // An open site's files are public, revalidated on every request.
     assert_eq!(r.headers()["cache-control"], "public, no-cache");
     let r = site.on_site(&aid, "/_clax/v/1/a.css", None).await;
     assert_eq!(r.headers()["cache-control"], "public, no-cache");
-    site.ts.store.set_site_open_to_world(&id, false).unwrap();
+    site.ts
+        .store
+        .set_site_open_to_world_for_test(&id, false)
+        .unwrap();
     assert_eq!(site.on_site(&aid, "/a.css", None).await.status(), 401);
 }
 
@@ -2413,7 +2419,7 @@ async fn a_copy_of_an_artifacts_site_rows_answers_its_site_as_the_original() {
     let (sam, sam_pid) = site.member(&owner, "Sam").await;
     let share = site.share(&owner, &aid, &sam_pid).await;
     let a = site.ts.store.clone();
-    a.set_link_access(
+    a.set_link_access_for_test(
         &clax_core::audit::AuditCtx::DAEMON,
         &aid,
         Some(clax_store::hosted::LinkAccess::Viewer),
@@ -2490,7 +2496,7 @@ async fn a_copy_of_an_artifacts_site_rows_answers_its_site_as_the_original() {
     copy(&b);
     same("open by link", 200).await;
     // Without the link either, both refuse him alike.
-    a.set_link_access(&clax_core::audit::AuditCtx::DAEMON, &aid, None)
+    a.set_link_access_for_test(&clax_core::audit::AuditCtx::DAEMON, &aid, None)
         .unwrap();
     copy(&b);
     same("neither", 401).await;
@@ -3072,7 +3078,7 @@ async fn a_copy_whose_object_calls_back_never_waits_on_its_own_send() {
     );
     *sites.during.lock().unwrap() = Some(Box::new(move || {
         store
-            .set_link_access(&clax_core::audit::AuditCtx::DAEMON, &off, None)
+            .set_link_access_for_test(&clax_core::audit::AuditCtx::DAEMON, &off, None)
             .unwrap();
         events.publish(clax_core::Event::SiteAccess {
             artifact_id: off,
@@ -5090,7 +5096,10 @@ async fn a_visitor_is_the_same_on_the_instance_and_on_a_clax_holding_only_its_ke
     let _owner = site.owner().await;
     let aid = site.artifact("Open plan").await;
     let id = clax_core::ArtifactId::parse(&aid).unwrap();
-    site.ts.store.set_site_open_to_world(&id, true).unwrap();
+    site.ts
+        .store
+        .set_site_open_to_world_for_test(&id, true)
+        .unwrap();
     site.ts.state.events.publish(clax_core::Event::SiteRows {
         artifact_id: aid.clone(),
     });
@@ -5129,7 +5138,10 @@ async fn a_write_that_publishes_no_other_event_reaches_a_site_served_elsewhere()
     let _owner = site.owner().await;
     let aid = site.artifact("Open plan").await;
     let id = clax_core::ArtifactId::parse(&aid).unwrap();
-    site.ts.store.set_site_open_to_world(&id, true).unwrap();
+    site.ts
+        .store
+        .set_site_open_to_world_for_test(&id, true)
+        .unwrap();
     site.ts.state.events.publish(clax_core::Event::SiteRows {
         artifact_id: aid.clone(),
     });

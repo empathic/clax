@@ -722,7 +722,7 @@ mod tests {
         let before = on("before");
         clock.advance(1);
         let share = st
-            .share_artifact(
+            .share_artifact_for_test(
                 DAEMON,
                 &aid,
                 &ShareTo::Person(ana.clone()),
@@ -769,7 +769,7 @@ mod tests {
             st.record_event(DAEMON, rec).unwrap()
         };
         clock.advance(1);
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             &aid,
             &ShareTo::Person(ana.clone()),
@@ -815,7 +815,7 @@ mod tests {
         let again = st.artifact_shares(&aid).unwrap()[0].id.clone();
         st.unshare_artifact(DAEMON, &aid, &again).unwrap();
         clock.advance(1);
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             &aid,
             &ShareTo::Person(ana.clone()),

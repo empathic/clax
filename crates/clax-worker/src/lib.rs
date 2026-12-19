@@ -1,7 +1,8 @@
 //! A Cloudflare Worker that runs the Clax server: one Durable Object per
 //! Clax instance ([`instance::InstanceDo`]), one per artifact for its app
 //! data ([`app_data::AppDataDo`]), one per artifact serving its site
-//! ([`clax::ClaxArtifactDo`]), the web UI from Workers Static Assets,
+//! ([`clax::ClaxArtifactDo`]), one per artifact keeping its access record
+//! ([`shell::ClaxShellDo`]), the web UI from Workers Static Assets,
 //! and, beside them, the SQLite-on-Durable-Object spike ([`ClaxDb`]) the
 //! VFS was proved with.
 //!
@@ -12,7 +13,7 @@
 //!
 //! - `/_internal/` on any host, and any request naming an internal host
 //!   ([`INSTANCE_INTERNAL`], `app_data::APP_DATA_INTERNAL`,
-//!   `clax::CLAX_INTERNAL`), is 404 (see
+//!   `clax::CLAX_INTERNAL`, `shell::CLAX_SHELL_INTERNAL`), is 404 (see
 //!   Pushes), as is any request whose `Host` names a port that is no number;
 //! - a site host, `<artifact ID>.<SITE_DOMAIN>` (`<artifact ID>.localhost`
 //!   without `SITE_DOMAIN` or `HOSTED`; `instance::site_hosts`), is that
@@ -129,6 +130,7 @@ mod instance;
 mod log;
 pub mod repos;
 pub mod sandbox;
+mod shell;
 mod store;
 mod web;
 pub mod web_source;
@@ -155,6 +157,7 @@ use clax_http::host::SiteHosts;
 pub use crate::app_data::AppDataDo;
 pub use crate::clax::ClaxArtifactDo;
 pub use crate::instance::InstanceDo;
+pub use crate::shell::ClaxShellDo;
 
 /// The web UI's static assets (`assets.binding` in `wrangler.jsonc`); the
 /// `ASSETS` name is the artifact assets' R2 bucket ([`repos::worker`]).
@@ -655,6 +658,7 @@ fn route<'a>(
         INSTANCE_INTERNAL,
         app_data::APP_DATA_INTERNAL,
         clax::CLAX_INTERNAL,
+        shell::CLAX_SHELL_INTERNAL,
     ];
     if path.starts_with("/_internal/")
         || url_host.is_some_and(|h| internal.contains(&h))
@@ -1360,6 +1364,7 @@ mod tests {
             super::INSTANCE_INTERNAL,
             super::app_data::APP_DATA_INTERNAL,
             super::clax::CLAX_INTERNAL,
+            super::shell::CLAX_SHELL_INTERNAL,
         ] {
             assert_eq!(
                 route("/", Some(internal), APP, &sites, true),

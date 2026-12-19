@@ -442,7 +442,7 @@ async fn a_visitor_reads_the_declaration_in_force() {
     let ts = TestServer::spawn().await;
     let aid = app(&ts, json!({"net": {"hosts": [HOST_NAME]}, "db": {}})).await;
     ts.store
-        .set_site_open_to_world(&clax_core::ArtifactId::parse(&aid).unwrap(), true)
+        .set_site_open_to_world_for_test(&clax_core::ArtifactId::parse(&aid).unwrap(), true)
         .unwrap();
     let site = ts.site_host(&aid);
     let at = |path: &str, cookie: Option<&str>| {

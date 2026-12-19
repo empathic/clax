@@ -549,7 +549,7 @@ async fn site_responses_carry_the_isolation_headers() {
     assert_isolated(&res, "same-origin", false, "401");
     // Open to the world: its files may be embedded anywhere.
     ts.store
-        .set_site_open_to_world(&clax_core::ArtifactId::parse(&id).unwrap(), true)
+        .set_site_open_to_world_for_test(&clax_core::ArtifactId::parse(&id).unwrap(), true)
         .unwrap();
     for (path, page) in [("/", true), ("/a.css", false), (blob.as_str(), false)] {
         let res = ts

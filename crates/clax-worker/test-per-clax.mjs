@@ -58,6 +58,9 @@
 //     off, both reach its object: the new version is served there, a link
 //     viewer is refused, the socket stays open, and a third request for
 //     the artifact is answered;
+// 13. a share and a link change land in the clax's shell object (src/shell.rs)
+//     and in the instance's rows, which agree on the record's version, and
+//     both hold them across a restart (`GET /_worker/access`);
 // 12. a publish and the link turned off sent at once for one artifact,
 //     round after round: once the link-off is answered, whatever the
 //     publish's own request is doing, the link viewer's next site request
@@ -249,6 +252,29 @@ async function run() {
     const gone = await onSite(a, "/", viewer);
     check(gone.status === 401, `${mode}: the next site request after the link is off is refused`, { status: gone.status, text: gone.text.slice(0, 200) });
 
+    // 13. The share and the link changes are in the shell object and the
+    // instance's rows alike.
+    const accessOf = (aid) => owner("GET", `/_worker/access?artifact=${aid}`).then((r) => r.json);
+    const linkB = await shell(ada, "PUT", `/api/hosted/artifacts/${b}/link`, { access: "commenter" });
+    check(linkB.status === 200, `${mode}: the owner shares ${b} by link`, linkB.text.slice(0, 300));
+    const agree = (x, what) => {
+      const { instance: i, shell: sh } = x ?? {};
+      check(
+        i?.moved && sh && i.version === sh.version && JSON.stringify(i.shares) === JSON.stringify(sh.record.shares) && i.link === sh.record.link && i.world === sh.record.world,
+        `${mode}: ${what}: the shell object and the instance's rows hold one record`,
+        x,
+      );
+      return x;
+    };
+    const atB = agree(await accessOf(b), `${b} shared with Sam and by link`);
+    check(
+      JSON.stringify(atB.shell.record.shares) === JSON.stringify([[samPid, "viewer"]]) && atB.shell.record.link === "commenter",
+      `${mode}: ${b}'s shell object holds Sam's share and the link`,
+      atB,
+    );
+    const atA = agree(await accessOf(a), `${a} after the share's removal and the link off`);
+    check(atA.shell.record.shares.length === 0 && atA.shell.record.link === null && atA.shell.version >= 4, `${mode}: ${a}'s shell object holds neither the share nor the link`, atA);
+
     // 8. Before every artifact has its copy: a clax's object with none asks
     // for it once, and answers as for an artifact that does not exist when
     // there is none.
@@ -259,6 +285,10 @@ async function run() {
     w = await start(dir, config, 2, port);
     const still = await onSite(b, "/", samB);
     check(still.status === 200, `${mode}: after a restart Sam's site of ${b} is served`, { status: still.status, text: still.text.slice(0, 200) });
+    const afterB = agree(await accessOf(b), `${b} after a restart`);
+    check(JSON.stringify(afterB) === JSON.stringify(atB), `${mode}: ${b}'s record is as it was before the restart`, { before: atB, after: afterB });
+    const afterA = agree(await accessOf(a), `${a} after a restart`);
+    check(afterA.shell.version === atA.shell.version, `${mode}: ${a}'s record is as it was before the restart`, { before: atA, after: afterA });
     const out = await shell(sam, "POST", "/api/hosted/signout", {});
     check(out.status < 300, `${mode}: Sam signs out`, { status: out.status, text: out.text.slice(0, 300) });
     const signedOut = await onSite(b, "/", samB);

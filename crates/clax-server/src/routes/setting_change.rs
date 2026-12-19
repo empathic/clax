@@ -303,9 +303,14 @@ pub async fn apply(s: &AppState, ctx: AuditCtx, admitted: Admitted) -> Result<()
     match change {
         SettingChange::SiteAccess(access) => {
             let world = access == SiteAccess::World;
+            // The clax's shell object decides first; the instance's rows
+            // follow its answer (`clax_http::access_host`).
             let id = artifact.clone();
-            s.store_call(move |st| st.set_site_open_to_world(&id, world))
-                .await?;
+            let op = clax_http::access_host::AccessOp::World { open: world };
+            clax_http::access_host::change_access(s, &artifact, op, move |st, replica| {
+                st.set_site_open_to_world_answered(&id, world, replica)
+            })
+            .await?;
             s.events.publish(clax_core::Event::SiteAccess {
                 artifact_id: artifact.as_str().to_string(),
                 world,

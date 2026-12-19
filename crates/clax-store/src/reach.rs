@@ -212,9 +212,9 @@ mod tests {
     #[test]
     fn a_revoked_makers_artifacts_are_gone_to_everyone_until_reinstated() {
         let (_d, st, mia, sam, owners, mias) = world();
-        st.set_general_access(DAEMON, &mias, Some(LinkAccess::Viewer), Some(true))
+        st.set_general_access_for_test(DAEMON, &mias, Some(LinkAccess::Viewer), Some(true))
             .unwrap();
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             &mias,
             &ShareTo::Person(sam.clone()),
@@ -340,7 +340,7 @@ mod tests {
     fn share_rights_of_holds_shares_alone() {
         let (_d, st, _mia, sam, owners, mias) = world();
         assert!(!reads(&st, &sam, &mias));
-        st.share_artifact(
+        st.share_artifact_for_test(
             DAEMON,
             &mias,
             &ShareTo::Person(sam.clone()),

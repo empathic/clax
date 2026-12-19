@@ -265,6 +265,24 @@ impl Core {
                 clax_http::app_data_host::move_pending(&store, &*host).await;
             }));
         }
+        // Each clax's access record moves to its own store now, a batch at
+        // a time, rather than each at its first change; the deleted ones'
+        // stores are erased. Then the shares a login waited on are bound
+        // through their stores, and each moved clax's rows take what its
+        // store answered before the daemon stopped and they never wrote
+        // (one store opened per clax).
+        {
+            let state = state.clone();
+            tasks.push(tokio::spawn(async move {
+                use clax_http::access_host::{bind_shares, pass, reconcile};
+                while pass(&state, 64).await > Some(0) {}
+                while bind_shares(&state, 64).await == 64 {}
+                let mut after = None;
+                while let Some(next) = reconcile(&state, after, 64).await {
+                    after = Some(next);
+                }
+            }));
+        }
         // A local home is not seeded with the quickstart (only a hosted
         // site's galleries are, at sign-in and invite accept); a quickstart
         // a local home already holds still follows each release until

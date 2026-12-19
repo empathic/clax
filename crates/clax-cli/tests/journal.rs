@@ -219,7 +219,13 @@ fn a_killed_daemon_resumes_its_journal_byte_for_byte() {
         if a != b {
             let (a, b) = (String::from_utf8_lossy(a), String::from_utf8_lossy(b));
             let n = a.lines().zip(b.lines()).position(|(x, y)| x != y);
-            panic!("{name}: the resumed journal differs from a fresh one at line {n:?}");
+            let line = |t: &str| n.and_then(|n| t.lines().nth(n)).unwrap_or("").to_string();
+            panic!(
+                "{name}: the resumed journal differs from a fresh one at line {n:?}\n\
+                 resumed: {}\n  fresh: {}",
+                line(&a),
+                line(&b)
+            );
         }
     }
     let all: String = resumed

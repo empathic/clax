@@ -436,22 +436,22 @@ impl Store {
     }
 
     /// Opens artifact `aid`'s site to the world (`world`) or closes it. The
-    /// clax's shell object is not asked
-    /// ([`Store::set_site_open_to_world_answered`] writes its answer).
+    /// shell object is not asked: product code opens it through
+    /// [`Store::set_site_open_to_world_answered`].
     ///
     /// # Errors
     /// `NotFound` when the artifact does not exist; the database's.
     #[doc(hidden)]
-    pub fn set_site_open_to_world(&self, aid: &ArtifactId, world: bool) -> Result<()> {
+    pub fn set_site_open_to_world_for_test(&self, aid: &ArtifactId, world: bool) -> Result<()> {
         self.set_site_open_to_world_answered(aid, world, None)
     }
 
-    /// [`Store::set_site_open_to_world`], with the record of the
+    /// [`Store::set_site_open_to_world_for_test`], with the record of the
     /// clax's shell object answered (`crate::access_replica`), taken in the
     /// same transaction ([`Store::answered`]).
     ///
     /// # Errors
-    /// [`Store::set_site_open_to_world`]'s.
+    /// [`Store::set_site_open_to_world_for_test`]'s.
     pub fn set_site_open_to_world_answered(
         &self,
         aid: &ArtifactId,
@@ -771,9 +771,9 @@ mod tests {
         let (_d, st) = crate::test_util::store();
         let a = artifact(&st);
         assert!(!st.site_open_to_world(&a).unwrap());
-        st.set_site_open_to_world(&a, true).unwrap();
+        st.set_site_open_to_world_for_test(&a, true).unwrap();
         assert!(st.site_open_to_world(&a).unwrap());
-        st.set_site_open_to_world(&a, false).unwrap();
+        st.set_site_open_to_world_for_test(&a, false).unwrap();
         assert!(!st.site_open_to_world(&a).unwrap());
     }
 }

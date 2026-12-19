@@ -81,7 +81,7 @@ async fn artifact(ts: &TestServer, caps: Value) -> String {
 
 fn open_to_world(ts: &TestServer, aid: &str) {
     ts.store
-        .set_site_open_to_world(&ArtifactId::parse(aid).unwrap(), true)
+        .set_site_open_to_world_for_test(&ArtifactId::parse(aid).unwrap(), true)
         .unwrap();
 }
 
