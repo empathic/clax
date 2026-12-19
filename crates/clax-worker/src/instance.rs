@@ -531,9 +531,9 @@ pub(crate) struct Host {
     /// it since it was made, by kind (`crate::clax`): site requests handed
     /// over, document changes told, view batches handed over, copies
     /// asked for, app host room callers decided (and decided again),
-    /// hosted sessions checked again, records moved, and live drafts asked
-    /// for.
-    pub(crate) from_claxen: Cell<[u64; 8]>,
+    /// hosted sessions checked again, records moved, live drafts asked
+    /// for, and people's engagement told.
+    pub(crate) from_claxen: Cell<[u64; 9]>,
     /// In the instance role, the times the Worker asked where the claxen's
     /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
@@ -2703,7 +2703,7 @@ impl Host {
     ///   clax whose copy went to its server before its record moved;
     /// - `GET /_worker/requests`: `{requests, seen, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
-    ///   sessions, moves, drafts}}`, the
+    ///   sessions, moves, drafts, engaged}}`, the
     ///   requests the object took since it was made (this route's aside; the
     ///   claxen's calls and the Worker's among them) and what the latest
     ///   were (`<method> <host><path>`), where the claxen's
@@ -2763,14 +2763,23 @@ impl Host {
                 Ok(v) => v,
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
-            let [handed, docs, views, pulls, rooms, sessions, moves, drafts] =
-                self.from_claxen.get();
+            let [
+                handed,
+                docs,
+                views,
+                pulls,
+                rooms,
+                sessions,
+                moves,
+                drafts,
+                engaged,
+            ] = self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "seen": self.seen.borrow().iter().collect::<Vec<_>>(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
-                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves, "drafts": drafts},
+                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves, "drafts": drafts, "engaged": engaged},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -3159,7 +3168,7 @@ impl Host {
             erased: Cell::new(erased),
             served: Cell::new(0),
             seen: RefCell::default(),
-            from_claxen: Cell::new([0; 8]),
+            from_claxen: Cell::new([0; 9]),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
             refused: Cell::new(false),
@@ -3335,6 +3344,9 @@ impl Host {
         // documents (`crate::clax`), kept first, sent after the answer
         // leaves: the answer never waits for it.
         self.tell_instance_soon(&inst);
+        // Its people's engagement, when the request changed it, before the
+        // answer leaves (`crate::clax::Host::tell_engagement`).
+        self.tell_engagement(&inst).await;
         let out = match Self::opened(&mut res) {
             Some((carried, att)) => self.accept(&inst, carried, att),
             None => {

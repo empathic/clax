@@ -182,6 +182,12 @@
 //!   `clax_http::clax_link::VIEW_BATCHES_PER_CALL` a call; the instance
 //!   takes each well-formed one in once and names those it refused
 //!   (`{taken, refused}`), which the object drops, logged.
+//! - `POST /_internal/clax/engaged` `{artifact, changes}` (the shell
+//!   object): its people's engagement on its page, each time it changed
+//!   and once per `clax_http::engagement::RENEW` while it holds, never per
+//!   presence report (`clax_http::engagement`), for the instance's
+//!   suggestion of where to ask; a change that fails waits in memory for
+//!   the next call (204).
 //! - `<method> /_internal/clax/site/<site path>`: a site request it cannot
 //!   answer from its copy, an asset uploaded or deleted, a draft's file or
 //!   a holder's read of its artifact through the page runtime (a world
@@ -1702,6 +1708,8 @@ pub(crate) const FROM_CLAX_PREFIX: &str = "/_internal/clax/";
 const DOCS_PATH: &str = "/_internal/clax/docs";
 /// The instance's call for a clax's view batches.
 const VIEWS_PATH: &str = "/_internal/clax/views";
+/// The instance's call for a clax's people's engagement.
+const ENGAGED_PATH: &str = "/_internal/clax/engaged";
 /// The instance's call for a clax's copy, from an object that holds none.
 const PULL_PATH: &str = "/_internal/clax/pull";
 /// The instance's call for a clax's live drafts.
@@ -1927,6 +1935,32 @@ impl Host {
             aid,
         };
         self.outbox.tell(&link, &keep, heard, with_views).await;
+        self.tell_engagement(inst).await;
+    }
+
+    /// Tells the instance its people's engagement on the clax's page, when
+    /// it changed (`clax_http::engagement`); what is not taken is put back
+    /// for the next time. After a request it is told before the answer
+    /// leaves, as the presence report that changed it expects.
+    pub(crate) async fn tell_engagement(&self, inst: &Instance) {
+        let Some(aid) = self.artifact.borrow().clone() else {
+            return;
+        };
+        let changes = inst.app.engagement_told.take(&aid);
+        if changes.is_empty() {
+            return;
+        }
+        let link = ToInstance {
+            env: self.env.clone(),
+            aid: aid.clone(),
+        };
+        let call = clax_http::engagement::EngagedChanges {
+            changes: changes.clone(),
+        };
+        if let Err(e) = link.post(ENGAGED_PATH, call).await {
+            worker::console_warn!("the instance was not told of {aid}'s engagement: {e}");
+            inst.app.engagement_told.put_back(&aid, changes);
+        }
     }
 
     /// After a site request: the document changes its server's bus carried
@@ -2001,6 +2035,17 @@ impl Host {
                     Response::empty().map(|r| r.with_status(204))
                 }
             }
+        } else if path == ENGAGED_PATH && req.method() == worker::Method::Post {
+            count(8);
+            let call: FromClax<clax_http::engagement::EngagedChanges> = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let Ok(aid) = ArtifactId::parse(&call.artifact) else {
+                return Response::error("not an artifact ID", 400);
+            };
+            clax_http::engagement::engaged(&inst.app, &aid, call.body.changes);
+            Response::empty().map(|r| r.with_status(204))
         } else if path == VIEWS_PATH && req.method() == worker::Method::Post {
             count(2);
             let call: FromClax<Views> = match req.json().await {

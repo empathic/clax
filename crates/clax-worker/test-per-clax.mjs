@@ -91,7 +91,9 @@
 // 16. a browser's requests of a clax's live side and reads that carry the
 //     instance's ticket for its session (`POST /api/hosted/ticket`) are
 //     answered by the clax's shell object (`x-clax-served-by: shell`):
-//     its versions, one version, its files and its assets, its presence,
+//     its versions, one version, its files and its assets, its presence
+//     (a focused tab's engagement reaching the instance once, not per
+//     report),
 //     and its own stream (opened with `?ticket=`), on which a version
 //     published through the instance arrives; the same reads with no
 //     ticket are the instance's, as before; a ticket that does not verify
@@ -614,8 +616,13 @@ async function shellObject({ mode, port, host, origin, owner, shell, ada, publis
   const withToken = await ticketed(sam, samTicket, "GET", `/api/artifacts/${c}/versions`, undefined, { authorization: `Bearer ${TOKEN}` });
   check(withToken.headers["x-clax-served-by"] === "instance", `${mode}: a ticket beside an Authorization goes to the instance`, { status: withToken.status, by: withToken.headers["x-clax-served-by"] });
 
-  const here = await ticketed(sam, samTicket, "PUT", `/api/artifacts/${c}/presence`, { state: "here", tab: "s1" });
+  const told = async () => (await owner("GET", "/_worker/requests")).json.from_claxen;
+  const beforeHere = await told();
+  const here = await ticketed(sam, samTicket, "PUT", `/api/artifacts/${c}/presence`, { state: "here", tab: "s1", focused: true });
   check(here.status === 200 && here.headers["x-clax-served-by"] === "shell", `${mode}: Kai's presence on ${c} is reported to its shell object`, { status: here.status, by: here.headers["x-clax-served-by"], text: here.text.slice(0, 200) });
+  const again = await ticketed(sam, samTicket, "PUT", `/api/artifacts/${c}/presence`, { state: "here", tab: "s1", focused: true });
+  const afterHere = await told();
+  check(again.status === 200 && afterHere.engaged - beforeHere.engaged === 1, `${mode}: Kai's engagement reaches the instance once, not per report`, { before: beforeHere, after: afterHere });
 
   const own = async (cookie, ticket) => {
     const st = await socketOn(host, origin, `/api/artifacts/${c}/stream?ticket=${encodeURIComponent(ticket)}`);
