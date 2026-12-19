@@ -671,7 +671,8 @@ pub async fn purchase_confirm(
 /// audit record for the owner. With take-back off a full refund moves no
 /// credits (200 `take_back: "off"`, logged for the owner to adjust by
 /// hand). A partial refund without readable amounts takes back nothing:
-/// the owner adjusts credits by hand ([`Store::admin_adjust_credits`])
+/// the owner takes credits back by hand against the order
+/// ([`Store::refund_order_credits`]), so a later full refund counts them
 /// (200 `partial`). A refund that names no order here is 200 `ignored`; one
 /// whose order is for another person is 200 `refused: order_mismatch`,
 /// or that names the order without its person, 200 `refused:
@@ -909,7 +910,7 @@ async fn charge_refunded(
         (Some((done, of)), _) if of > 0 && (1..=of).contains(&done) => Some((done, of)),
         (_, true) => None,
         _ => {
-            tracing::warn!(charge = %r.charge, order = ?r.order, "payment webhook: a partial refund without readable amounts takes back nothing; the owner adjusts credits by hand");
+            tracing::warn!(charge = %r.charge, order = ?r.order, "payment webhook: a partial refund without readable amounts takes back nothing; the owner takes credits back by hand against the order");
             return Ok(Json(
                 json!({"recorded": false, "ignored": true, "partial": true}),
             ));

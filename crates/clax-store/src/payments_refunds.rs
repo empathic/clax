@@ -54,6 +54,16 @@ fn reversed(tx: &Transaction<'_>, order: &str) -> Result<i64> {
         .unwrap_or(0))
 }
 
+/// What a refund of an order should have reversed in all.
+enum Due {
+    /// The order's credits.
+    All,
+    /// The share (amount refunded so far, amount charged) of them.
+    Share(i64, i64),
+    /// These credits more, by hand.
+    Credits(i64),
+}
+
 impl Store {
     /// Refunds paid order `id` through `refund_id` (the provider's id of
     /// the refund, recorded as a `payment_events` row so a retried call
@@ -101,18 +111,62 @@ impl Store {
                 "a refund names an amount refunded from 1 up to what was charged",
             ));
         }
+        self.refund_order(
+            ctx,
+            id,
+            refund_id,
+            refunded.map_or(Due::All, |(done, of)| Due::Share(done, of)),
+        )
+    }
+
+    /// Takes back `credits_milli` more of paid order `id`'s credits by
+    /// hand, for a refund whose amounts the provider's event did not
+    /// carry: the owner's fix, recorded against the order as an
+    /// `admin.refund` through `refund_id` like any other. A later refund
+    /// of the order counts it, so a full refund after it takes only the
+    /// rest. Never more than the order's credits in all.
+    ///
+    /// # Errors
+    /// As [`Store::admin_refund_order`]; `invalid_refund` for credits
+    /// below 1.
+    pub fn refund_order_credits(
+        &self,
+        ctx: &AuditCtx,
+        id: &str,
+        refund_id: &str,
+        credits_milli: i64,
+    ) -> Result<Refunded> {
+        if credits_milli < 1 {
+            return Err(CoreError::invalid(
+                "invalid_refund",
+                "a refund by hand takes back at least 1 credit",
+            ));
+        }
+        self.refund_order(ctx, id, refund_id, Due::Credits(credits_milli))
+    }
+
+    fn refund_order(
+        &self,
+        ctx: &AuditCtx,
+        id: &str,
+        refund_id: &str,
+        due: Due,
+    ) -> Result<Refunded> {
         self.with_tx(|tx| {
             let o = order_for_refund(tx, id)?;
-            // The refunded share of the order's credits, rounded down so a
-            // partial refund never takes more than its share.
-            let due = match refunded {
-                None => o.credits_milli,
-                Some((done, of)) => {
+            let before = reversed(tx, id)?;
+            // What the order's refunds should have reversed in all once
+            // this one is done: a share rounded down, so a partial refund
+            // never takes more than its share.
+            let due = match due {
+                Due::All => o.credits_milli,
+                Due::Share(done, of) => {
                     i64::try_from(i128::from(o.credits_milli) * i128::from(done) / i128::from(of))
                         .unwrap_or(o.credits_milli)
                 }
+                Due::Credits(c) => before.saturating_add(c).min(o.credits_milli),
             };
-            let owed = due - reversed(tx, id)?;
+            let owed = due - before;
             if owed <= 0 {
                 return Err(CoreError::invalid(
                     "already_refunded",
@@ -227,6 +281,52 @@ mod tests {
         )
         .unwrap();
         st.order(&order.id).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_refund_by_hand_counts_toward_a_later_full_refund() {
+        let clock = Arc::new(ManualClock::at("2026-12-15T10:00:00Z"));
+        let (_d, st) = store_with_clock(clock);
+        let sam = person(&st, "Sam", 1);
+        let order = paid_order(&st, &sam, 10_000);
+
+        // A partial refund whose amounts the event did not carry: the
+        // owner takes back 3 credits by hand, against the order.
+        let r = st
+            .refund_order_credits(DAEMON, &order.id, "hand_re_1", 3_000)
+            .unwrap();
+        assert_eq!((r.clawed_back_milli, r.shortfall_milli), (3_000, 0));
+        // The full refund that follows takes only the rest.
+        let r = st
+            .refund_order_share(DAEMON, &order.id, "evt_full", Some((100, 100)))
+            .unwrap();
+        assert_eq!((r.clawed_back_milli, r.shortfall_milli), (7_000, 0));
+        assert_eq!(st.with_read(|c| purchased_in(c, &sam)).unwrap(), 0);
+        // Nothing is left to take, by hand or otherwise.
+        assert_eq!(
+            refused(st.refund_order_credits(DAEMON, &order.id, "hand_re_2", 1_000)),
+            "already_refunded"
+        );
+        assert_eq!(
+            refused(st.refund_order_credits(DAEMON, &order.id, "hand_re_3", 0)),
+            "invalid_refund"
+        );
+    }
+
+    #[test]
+    fn a_refund_by_hand_never_takes_more_than_the_order() {
+        let clock = Arc::new(ManualClock::at("2026-12-15T10:00:00Z"));
+        let (_d, st) = store_with_clock(clock);
+        let sam = person(&st, "Sam", 1);
+        let order = paid_order(&st, &sam, 5_000);
+        let r = st
+            .refund_order_share(DAEMON, &order.id, "evt_half", Some((50, 100)))
+            .unwrap();
+        assert_eq!(r.clawed_back_milli, 2_500);
+        let r = st
+            .refund_order_credits(DAEMON, &order.id, "hand_re_1", 9_000)
+            .unwrap();
+        assert_eq!((r.clawed_back_milli, r.shortfall_milli), (2_500, 0));
     }
 
     #[test]
