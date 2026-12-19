@@ -3809,6 +3809,22 @@ fn jobs_tables_disagree(
         Ok(rows)
     };
     let a = |kind: &str| if kind == "index" { "an" } else { "a" };
+    // `job_threads` as the threads-moved migration leaves it, without its
+    // foreign key to `threads` (JOB_THREADS_RELAXED).
+    let relaxed_job_threads: Option<String> = made
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'job_threads'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .map(|sql| {
+            let mut sql = sql;
+            for (from, to) in JOB_THREADS_RELAXED {
+                sql = sql.replacen(from, to, 1);
+            }
+            normalised_sql(&sql)
+        });
     for table in JOBS_TABLES {
         let there = has_table(tx, table)?;
         if !held {
@@ -3834,7 +3850,13 @@ fn jobs_tables_disagree(
                         "lacks the {kind} {name} of the jobs migration's table {table}"
                     )));
                 }
-                Some((k, _, s)) if k != kind || s != sql => {
+                Some((k, _, s))
+                    if k != kind
+                        || (s != sql
+                            && !(kind == "table"
+                                && name == "job_threads"
+                                && relaxed_job_threads.as_ref() == Some(s))) =>
+                {
                     return Ok(Some(format!(
                         "has {} {k} {name} whose SQL is not the jobs migration's",
                         a(k)

@@ -221,7 +221,7 @@ fn take_outbox(a: &Store, b: &Store, aid: &ArtifactId) -> Vec<String> {
 fn new_thread(body: &str, key: Option<WireKey>) -> ThreadWrite {
     ThreadWrite::Create {
         version_n: 1,
-        anchor: anchor(),
+        anchor: Box::new(anchor()),
         author_name: "Sam".into(),
         author_public_id: None,
         body: body.into(),

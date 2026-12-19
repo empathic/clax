@@ -107,11 +107,11 @@ fn taken(
 /// read (sent to an agent, its owner) over it, as [`Store::take_held`]
 /// does.
 fn delivered(st: &Store, t: &mut Thread, side: &mut ThreadSide) -> clax_core::Result<()> {
-    if st.thread_is_summarised(&t.id)? {
-        if let Some(f) = st.facts_thread(&t.id)? {
-            t.sent_to_agent = f.sent_to_agent;
-            side.target_session_id = st.thread_target(&t.id)?;
-        }
+    if st.thread_is_summarised(&t.id)?
+        && let Some(f) = st.facts_thread(&t.id)?
+    {
+        t.sent_to_agent = f.sent_to_agent;
+        side.target_session_id = st.thread_target(&t.id)?;
     }
     Ok(())
 }
@@ -225,7 +225,7 @@ pub(super) async fn create(
     use base64::Engine as _;
     let write = ThreadWrite::Create {
         version_n: t.version_n,
-        anchor: t.anchor,
+        anchor: Box::new(t.anchor),
         author_name: name,
         author_public_id: public_id,
         body: t.body,
@@ -449,14 +449,14 @@ pub(super) async fn changed(
 ) -> Result<Value, ApiError> {
     let (t, side) = held_one(s, id, tid).await?;
     let ctx = s.feedback_ctx();
-    Ok(s.store_call(move |st| {
+    s.store_call(move |st| {
         let vis = vf.build(st)?;
         let (mut t, mut side) = (t, side);
         delivered(st, &mut t, &mut side)?;
         publish_held(&ctx, st, &t, &side);
         view_of(&vis, st, &t, &side, ctx.codex_push(), with_path)
     })
-    .await?)
+    .await
 }
 
 /// [`super::resolve`] for a held artifact.

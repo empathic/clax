@@ -438,7 +438,7 @@ pub enum ThreadWrite {
     /// PNG's bytes, base64.
     Create {
         version_n: u32,
-        anchor: clax_core::Anchor,
+        anchor: Box<clax_core::Anchor>,
         author_name: String,
         author_public_id: Option<String>,
         body: String,
@@ -617,7 +617,7 @@ impl Store {
                 };
                 let t = crate::threads::NewThread {
                     version_n,
-                    anchor,
+                    anchor: *anchor,
                     author_name,
                     author_public_id,
                     body,
