@@ -1519,6 +1519,20 @@ impl Instance {
                     self.close(key, c, r);
                     return;
                 }
+                // Stale again before it opened: held again from now.
+                Some(Err(RoomStep::Recheck(check))) => {
+                    if let Some(s) = self.sockets.borrow_mut().get_mut(key) {
+                        let hold = check.hold(&self.app);
+                        s.carried = Carried::Held(Box::new(HeldRoom {
+                            check,
+                            since: Some(now),
+                            hold,
+                        }));
+                    }
+                    att.held = Some(now);
+                    let _ = ws.serialize_attachment(&att);
+                    return;
+                }
                 _ => {
                     self.close(key, 1008, "the room could not be reopened");
                     return;
@@ -2107,6 +2121,19 @@ impl Host {
                         }
                         att.rooms = room.joined();
                         Carried::Room(Box::new(room))
+                    }
+                    // Its pass's renewal not answered yet (a generation the
+                    // object took while it slept): held, as a socket held
+                    // before the wake is, and checked again at its alarm.
+                    Some(Err(RoomStep::Recheck(check))) => {
+                        let since = inst.app.apps.now();
+                        att.held = Some(since);
+                        let hold = check.hold(&inst.app);
+                        Carried::Held(Box::new(HeldRoom {
+                            check,
+                            since: Some(since),
+                            hold,
+                        }))
                     }
                     Some(Err(RoomStep::Close(c, r))) => {
                         let _ = ws.close(Some(c), Some(r));

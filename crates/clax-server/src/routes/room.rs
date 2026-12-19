@@ -1506,7 +1506,10 @@ pub async fn room_socket(
 /// still open to the world) and its identity rebuilt as the site API
 /// builds it. `None` when it may no longer open: the host closes it. On a
 /// hosted daemon that is also a socket opened on the public host with
-/// neither the token nor a session, or whose session has ended.
+/// neither the token nor a session, or whose session has ended. A site
+/// socket whose pass's renewal its check is waiting for is not opened but
+/// held (rule 10): [`RoomStep::Recheck`] with what it is checked by, for
+/// its host to hold and check again at its alarm.
 pub async fn reopen(
     s: &AppState,
     aid: &str,
@@ -1516,7 +1519,17 @@ pub async fn reopen(
     site: Option<&SiteCredentials>,
 ) -> Option<Result<(RoomSocket, Vec<String>), RoomStep>> {
     let client = clax_http::socket_caps::SocketClient::of_credentials(creds);
-    let admitted = readmit(s, aid, peer, creds, site).await?;
+    let admitted = match admit_again(s, aid, peer, creds, site).await {
+        Ok(a) => a,
+        Err(Readmit::Held) => {
+            return Some(Err(RoomStep::Recheck(RoomCheck {
+                aid: aid.to_string(),
+                site: site.cloned(),
+                session: None,
+            })));
+        }
+        Err(Readmit::Gone) => return None,
+    };
     let slot = s.sockets.hold(&client);
     Some(RoomSocket::open(s, admitted, rooms).map(|(r, f)| (r.holding(slot), f)))
 }
@@ -1533,6 +1546,26 @@ pub async fn readmit(
     creds: &clax_http::identity::SocketCredentials,
     site: Option<&SiteCredentials>,
 ) -> Option<RoomAdmission> {
+    admit_again(s, aid, peer, creds, site).await.ok()
+}
+
+/// Why [`admit_again`] admits no socket.
+enum Readmit {
+    /// Its site pass's renewal is not answered yet (rule 10).
+    Held,
+    /// It may no longer open.
+    Gone,
+}
+
+/// [`readmit`], telling a site socket held for its pass's renewal from one
+/// that may no longer open.
+async fn admit_again(
+    s: &AppState,
+    aid: &str,
+    peer: &str,
+    creds: &clax_http::identity::SocketCredentials,
+    site: Option<&SiteCredentials>,
+) -> Result<RoomAdmission, Readmit> {
     let (creds, a, token, peer, site) = (
         creds.clone(),
         aid.to_string(),
@@ -1544,8 +1577,12 @@ pub async fn readmit(
     // A site socket's caller is its app object's to find again (rule 10).
     let found = match &site {
         Some(sc) => {
-            let id = clax_core::ArtifactId::parse(&a).ok()?;
-            Some(sc.check(s, &id).await.ok().flatten()?)
+            let id = clax_core::ArtifactId::parse(&a).map_err(|_| Readmit::Gone)?;
+            match sc.check(s, &id).await {
+                Ok(Some(found)) => Some(found),
+                Err(CoreError::WouldBlock { .. }) => return Err(Readmit::Held),
+                Ok(None) | Err(_) => return Err(Readmit::Gone),
+            }
         }
         None => None,
     };
@@ -1603,7 +1640,7 @@ pub async fn readmit(
         )
     })
     .await
-    .ok()
+    .map_err(|_| Readmit::Gone)
 }
 
 #[cfg(test)]

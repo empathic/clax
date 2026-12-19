@@ -2043,6 +2043,50 @@ async fn a_held_room_socket_neither_sends_nor_takes_until_its_renewal_is_answere
     }
 }
 
+/// A site room socket a host reopens (a Durable Object waking) on a pass
+/// its app object took a larger generation than while it slept, whose
+/// renewal goes unanswered, is held (rule 10), not closed: its host is
+/// given what to check it again by. Once the renewal is answered it opens.
+#[tokio::test]
+async fn a_site_room_socket_reopened_stale_while_its_renewal_is_unanswered_is_held() {
+    use clax_http::identity::SocketCredentials;
+    use clax_http::site_access::SiteCredentials;
+    use clax_server::routes::room::{self, RoomStep, Standing};
+    let (site, shell) = site_with_held_shell().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (_mia, mia_pid) = site.member(&owner, "Mia").await;
+    let mias = site.share(&owner, &aid, &mia_pid).await;
+    let cookie = site.site_cookie(&owner, &aid).await;
+    let value = cookie.split_once('=').unwrap().1;
+    let pass = SiteCredentials::Pass(value.split_once('.').unwrap().1.to_string());
+    *shell.mode.lock().unwrap() = Renewals::Unanswered;
+    let (st, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{mias}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let s = &site.ts.state;
+    let none = SocketCredentials::default();
+    let check = match room::reopen(s, &aid, "000000000000000o", &[], &none, Some(&pass)).await {
+        Some(Err(RoomStep::Recheck(check))) => check,
+        Some(Ok(_)) => panic!("opened while its renewal is unanswered"),
+        Some(Err(other)) => panic!("closed: {other:?}"),
+        None => panic!("closed as gone"),
+    };
+    assert_eq!(check.site, Some(pass.clone()));
+    *shell.mode.lock().unwrap() = Renewals::Answered;
+    assert_eq!(check.standing(s).await, Standing::Stays);
+    assert!(matches!(
+        room::reopen(s, &aid, "000000000000000o", &[], &none, Some(&pass)).await,
+        Some(Ok(_))
+    ));
+}
+
 /// Two room sockets on one pass, both checked again when the site's
 /// generation is raised while the renewal goes unanswered: both are held,
 /// and once it is answered neither closes, and each takes what the other
