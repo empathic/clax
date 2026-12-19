@@ -161,11 +161,11 @@ impl TryFrom<&WireReplica> for Replica {
     }
 }
 
-fn key_hex(k: &VerifyingKey) -> String {
+pub(crate) fn key_hex(k: &VerifyingKey) -> String {
     k.to_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn key_of(hex: &str) -> Result<VerifyingKey> {
+pub(crate) fn key_of(hex: &str) -> Result<VerifyingKey> {
     let mut out = [0u8; 32];
     if hex.len() != 64 {
         return Err(bad("instance key"));
@@ -227,6 +227,29 @@ pub enum AccessOp {
     Record,
     /// The instance's replica keeps `version`.
     Confirmed { version: u64 },
+    /// Rule 8: what the instance, signing with `instance_key` (hex), says
+    /// of `person` at `revision`: their rights as set (`Rights::to_json`;
+    /// `None` once removed) and whether they have a display name.
+    PersonNotice {
+        person: String,
+        revision: u64,
+        rights: Option<serde_json::Value>,
+        named: bool,
+        instance_key: String,
+    },
+    /// Rule 13: the clax's maker was removed (`down`) or reinstated, at
+    /// their `revision`.
+    MakerNotice {
+        revision: u64,
+        down: bool,
+        instance_key: String,
+    },
+    /// Rule 7: `session` (an audit ID) ended; sent at `at`, Unix seconds.
+    SessionEnded {
+        session: String,
+        at: i64,
+        instance_key: String,
+    },
 }
 
 /// What an operation answers.
@@ -310,6 +333,34 @@ pub fn apply(
             shell.general_access(link, listed)?
         }
         AccessOp::World { open } => shell.world(open)?,
+        AccessOp::PersonNotice {
+            person,
+            revision,
+            rights,
+            named,
+            instance_key,
+        } => {
+            let rights = rights
+                .as_ref()
+                .map(clax_core::rights::Rights::parse_internal)
+                .transpose()?;
+            let facts = clax_core::access::PersonRights {
+                revision,
+                rights,
+                named,
+            };
+            shell.person_notice(&person, facts, &key_of(&instance_key)?)?
+        }
+        AccessOp::MakerNotice {
+            revision,
+            down,
+            instance_key,
+        } => shell.maker_notice(revision, down, &key_of(&instance_key)?)?,
+        AccessOp::SessionEnded {
+            session,
+            at,
+            instance_key,
+        } => shell.session_ended(&session, at, &key_of(&instance_key)?)?,
     };
     let mut confirmed = 0;
     if (sends.app.is_some() || !sends.app_ended.is_empty())
@@ -639,7 +690,7 @@ where
     changed_in(&s.access_changes, &*s.access, &s.store, aid, op, write).await
 }
 
-async fn changed_in<T, F>(
+pub(crate) async fn changed_in<T, F>(
     locks: &ArtifactLocks,
     host: &dyn AccessHost,
     store: &Arc<Store>,
