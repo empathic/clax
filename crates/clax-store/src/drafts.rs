@@ -788,7 +788,7 @@ mod tests {
         let swept = draft("Swept");
         let never = draft("Never copied");
         st.clax_object_made(&deleted).unwrap();
-        st.clax_sessions_hand(&swept).unwrap();
+        st.clax_object_made(&swept).unwrap();
         assert!(st.delete_draft(DAEMON, &deleted).unwrap());
         assert!(st.delete_draft(DAEMON, &never).unwrap());
         assert_eq!(st.clax_erases_owed(10).unwrap(), [deleted.as_str()]);

@@ -416,7 +416,7 @@ async fn hosted_cookie(ts: &TestServer, session: &str, aid: &str) -> Option<Stri
     }
     let v: Value = res.json().await.unwrap();
     let src = ts.code_src(aid, v["code"].as_str().unwrap(), &state.hash(), "/");
-    Some(ts.redeem_site_code(&src, &state.secret).await)
+    Some(ts.redeem_pass_code(&src, &state.secret).await)
 }
 
 async fn signed_in(ts: &TestServer, path: &str, body: Value, cookie: Option<&str>) -> String {
@@ -719,7 +719,7 @@ async fn a_link_viewers_writes_are_counted_as_a_visitors() {
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
     let src = ts.code_src(&aid, v["code"].as_str().unwrap(), &state.hash(), "/");
-    let cookie = ts.redeem_site_code(&src, &state.secret).await;
+    let cookie = ts.redeem_pass_code(&src, &state.secret).await;
     let api = on(&ts, &aid, Some(&cookie));
     let (s, v) = api.send(Method::GET, "whoami", None).await;
     assert_eq!((s, v["kind"].as_str()), (200, Some("link")), "{v}");
@@ -1318,7 +1318,7 @@ async fn link_viewers_and_guests_read_no_other_apps_documents() {
     assert_eq!(res.status(), 200);
     let v: Value = res.json().await.unwrap();
     let src = ts.code_src(&a, v["code"].as_str().unwrap(), &state.hash(), "/");
-    let link = ts.redeem_site_code(&src, &state.secret).await;
+    let link = ts.redeem_pass_code(&src, &state.secret).await;
     // A guest: a browser that named itself on a page shared by link.
     let res = ts
         .client

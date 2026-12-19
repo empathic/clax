@@ -1,9 +1,12 @@
 //! What the instance keeps of the artifacts' sites served by stores of
 //! their own.
 //!
-//! Who was admitted (migration 74): each site code the instance handed to
-//! such a store, by its artifact, its holder and the browser session it
-//! was bound to (the cookie's SHA-256, never the cookie), with when. The
+//! Who was admitted (migration 74): each holder the instance let into such
+//! a store, by its artifact, its holder and the browser session it was
+//! bound to (the cookie's SHA-256, never the cookie), with when: an app
+//! host room socket a hosted session opened on a clax's object
+//! (`clax_http::site_host::admit_room`), and a first pass a clax's shell
+//! object recorded (`clax_http::site_host::admit_pass`). The
 //! instance re-sends these holders' rows ([`Store::export_holder`]) to that
 //! store whenever who may read changes, so a revocation reaches the copy;
 //! the rows outlive a restart of the instance.
@@ -15,9 +18,8 @@
 //!
 //! Which deleted artifacts' stores are owed their erase
 //! (`clax_erase_owed`, migrations 74 and 75): an artifact whose store was
-//! sent a copy ([`Store::clax_object_made`], or its site sessions handed,
-//! [`Store::clax_sessions_hand`]) owes one from the transaction that
-//! deletes it, by triggers on `artifacts`: one marking it deleted
+//! sent a copy ([`Store::clax_object_made`]) owes one from the transaction
+//! that deletes it, by triggers on `artifacts`: one marking it deleted
 //! (`deleted_at`), or one deleting its row for good while unmarked (a
 //! draft deleted or swept), but for a row of no version, whose ID the
 //! create that replaces it writes again. It owes it until
@@ -67,10 +69,6 @@ pub struct SyncPass {
 const SYNC_AFTER: &str = "clax_sync_after";
 /// `install`'s key of when a pass first sent every artifact.
 const SYNC_COMPLETE_AT: &str = "clax_sync_complete_at";
-/// `install`'s key, before an artifact's ID, of when its own server was
-/// first sent the site sessions this store made for it
-/// ([`Store::clax_sessions_handed`]).
-const SESSIONS_HANDED: &str = "clax_sessions_handed:";
 /// `install`'s key, before an artifact's ID, of when a first copy left for
 /// its own server ([`Store::clax_object_made`]). Migration 74's trigger
 /// reads it by this spelling.
@@ -343,35 +341,18 @@ impl Store {
         })
     }
 
-    /// Whether artifact `aid`'s own server was sent the site sessions this
-    /// store made for it ([`Store::export_site_sessions`]): they are sent
-    /// once, with its first copy, and live there alone after.
+    /// Whether a copy left for artifact `aid`'s own store
+    /// ([`Store::clax_object_made`]), read without a write.
     ///
     /// # Errors
     /// The database's.
-    pub fn clax_sessions_handed(&self, aid: &ArtifactId) -> Result<bool> {
+    pub fn clax_object_was_made(&self, aid: &ArtifactId) -> Result<bool> {
         self.with_read(|c| {
             Ok(c.query_row(
                 "SELECT EXISTS (SELECT 1 FROM install WHERE k = ?1)",
-                params![format!("{SESSIONS_HANDED}{}", aid.as_str())],
+                params![format!("{OBJECT_MADE}{}", aid.as_str())],
                 |r| r.get(0),
             )?)
-        })
-    }
-
-    /// Records that artifact `aid`'s own server took the site sessions this
-    /// store made for it, now; a second record keeps the first's time.
-    ///
-    /// # Errors
-    /// The database's.
-    pub fn clax_sessions_hand(&self, aid: &ArtifactId) -> Result<()> {
-        let now = self.now();
-        self.with_tx(|tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO install (k, v) VALUES (?1, ?2)",
-                params![format!("{SESSIONS_HANDED}{}", aid.as_str()), now],
-            )?;
-            Ok(())
         })
     }
 
@@ -446,8 +427,8 @@ impl Store {
     }
 
     /// Records that a copy is about to leave for artifact `aid`'s own
-    /// store (its first, until its site sessions were handed): from now
-    /// on its deletion owes that store its erase
+    /// store (its first): from now on its deletion owes that store its
+    /// erase
     /// ([`Store::clax_erases_owed`]). A second record keeps the first's
     /// time.
     ///
@@ -555,11 +536,8 @@ impl Store {
                 params![aid],
             )?;
             tx.execute(
-                "DELETE FROM install WHERE k IN (?1, ?2)",
-                params![
-                    format!("{OBJECT_MADE}{aid}"),
-                    format!("{SESSIONS_HANDED}{aid}")
-                ],
+                "DELETE FROM install WHERE k = ?1",
+                params![format!("{OBJECT_MADE}{aid}")],
             )?;
             Ok(())
         })
@@ -641,16 +619,18 @@ mod tests {
         let (_d, st) = store();
         let ctx = clax_core::audit::AuditCtx::DAEMON;
         let copied = artifact(&st, None);
-        let handed = artifact(&st, None);
+        let second = artifact(&st, None);
         let never = artifact(&st, None);
+        assert!(!st.clax_object_was_made(&copied).unwrap());
         st.clax_object_made(&copied).unwrap();
         st.clax_object_made(&copied).unwrap();
-        st.clax_sessions_hand(&handed).unwrap();
+        assert!(st.clax_object_was_made(&copied).unwrap());
+        st.clax_object_made(&second).unwrap();
         assert!(st.clax_erases_owed(10).unwrap().is_empty(), "none deleted");
-        for a in [&copied, &handed, &never] {
+        for a in [&copied, &second, &never] {
             st.delete_artifact(&ctx, a).unwrap();
         }
-        let mut want = vec![copied.as_str().to_string(), handed.as_str().to_string()];
+        let mut want = vec![copied.as_str().to_string(), second.as_str().to_string()];
         want.sort();
         assert_eq!(
             st.clax_erases_owed(10).unwrap(),
@@ -659,12 +639,12 @@ mod tests {
         );
         assert_eq!(st.clax_erases_owed(1).unwrap(), want[..1]);
         st.clax_forget(copied.as_str()).unwrap();
-        assert_eq!(st.clax_erases_owed(10).unwrap(), [handed.as_str()]);
+        assert_eq!(st.clax_erases_owed(10).unwrap(), [second.as_str()]);
         assert!(
-            !st.clax_sessions_handed(&copied).unwrap(),
+            !st.clax_object_was_made(&copied).unwrap(),
             "nothing of it is kept"
         );
-        st.clax_forget(handed.as_str()).unwrap();
+        st.clax_forget(second.as_str()).unwrap();
         assert!(st.clax_erases_owed(10).unwrap().is_empty());
     }
 
