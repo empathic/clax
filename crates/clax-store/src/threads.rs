@@ -187,11 +187,10 @@ impl ThreadOwner {
     }
 }
 
-/// The owner session of each thread of `?1` (a JSON array).
-const OWNERS_OF_MANY: &str = "SELECT t.id, s.id, s.agent_handle, s.name, s.person,
+/// Each session of `?1` (a JSON array of session IDs) as a thread's owner.
+const OWNERS_OF_SESSIONS: &str = "SELECT s.id, s.agent_handle, s.name, s.person,
     s.ended_at IS NULL, s.harness FROM json_each(?1) j
-    CROSS JOIN threads t ON t.id = j.value
-    JOIN sessions s ON s.id = t.target_session_id";
+    CROSS JOIN sessions s ON s.id = j.value";
 
 fn row_to_owner(r: &Row<'_>, at: usize) -> rusqlite::Result<ThreadOwner> {
     Ok(ThreadOwner {
@@ -577,7 +576,7 @@ fn row_to_comment(r: &Row<'_>) -> rusqlite::Result<Comment> {
 /// person `person` (`None`: the owner, as `thread.owner.person` names it)
 /// whose display name is `raw`, given as stored, as browsers read names
 /// ([`super::attention::browser_name`]); `None` with no name.
-fn comment_agent(
+pub(crate) fn comment_agent(
     name: Option<String>,
     person: Option<String>,
     raw: Option<String>,
@@ -1026,6 +1025,17 @@ impl Store {
                 "UPDATE quickstarts SET stopped_at = ?2 WHERE artifact_id = ?1 AND stopped_at IS NULL",
                 params![id.as_str(), now],
             )?;
+            // Where its threads are held by a store of their own, the
+            // instance's quickstart row is the one to stop.
+            if super::thread_rows::held_in(tx, id.as_str())? {
+                super::thread_rows::outbox_put(
+                    tx,
+                    id.as_str(),
+                    "quickstart.stop",
+                    &serde_json::json!({ "at": now }),
+                    &now,
+                )?;
+            }
             let cid = new_ulid();
             tx.execute(
                 "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at)
@@ -1558,15 +1568,30 @@ impl Store {
                 comment.agent_person = p;
             }
             if comment.author_kind == AUTHOR_AGENT {
-                super::inbox::note_reply(
-                    tx,
-                    &comment.id,
-                    thread_id,
-                    &t.artifact_id,
-                    c.via_session_id.as_deref(),
-                    &comment.body,
-                    &self.now(),
-                )?;
+                if super::thread_rows::held_in(tx, &t.artifact_id)? {
+                    // The people are this store's to read; the inbox is
+                    // the instance's.
+                    let now = self.now();
+                    let op = serde_json::json!({
+                        "comment_id": comment.id,
+                        "thread_id": thread_id,
+                        "session_id": c.via_session_id,
+                        "body": comment.body,
+                        "at": now,
+                        "people": super::inbox::in_thread_people(tx, thread_id)?,
+                    });
+                    super::thread_rows::outbox_put(tx, &t.artifact_id, "inbox.reply", &op, &now)?;
+                } else {
+                    super::inbox::note_reply(
+                        tx,
+                        &comment.id,
+                        thread_id,
+                        &t.artifact_id,
+                        c.via_session_id.as_deref(),
+                        &comment.body,
+                        &self.now(),
+                    )?;
+                }
             }
             self.record_audit(tx, ctx, comment_record(&t.artifact_id, &comment))?;
             if comment.author_kind == AUTHOR_VIEWER {
@@ -1708,6 +1733,20 @@ impl Store {
     /// ([`Store::addressed_in`]), its sends ([`Store::thread_sends`]), and
     /// the current display name of the viewer named by `resolved_by`.
     pub fn thread_extras(&self, threads: &[Thread], codex_push: bool) -> Result<Vec<ThreadExtras>> {
+        self.thread_extras_with(threads, None, codex_push)
+    }
+
+    /// [`Store::thread_extras`], with what its thread tables add to each of
+    /// `threads` given (`held`, in the same order: their own store's
+    /// answer, [`crate::thread_calls`]) or read here (`None`). Deliveries,
+    /// the owner (by the session the thread was sent to), display names and
+    /// remote links are read here either way.
+    pub fn thread_extras_with(
+        &self,
+        threads: &[Thread],
+        held: Option<&[crate::thread_calls::ThreadSide]>,
+        codex_push: bool,
+    ) -> Result<Vec<ThreadExtras>> {
         if threads.is_empty() {
             return Ok(Vec::new());
         }
@@ -1720,73 +1759,33 @@ impl Store {
             .map(str::to_string)
             .collect();
         self.with_read(|c| {
-            let arr = id_array(&ids);
-            let mut live_paths: HashMap<String, String> = HashMap::new();
-            let mut moves: HashMap<String, Vec<ThreadMove>> = HashMap::new();
-            {
-                let mut stmt = c.prepare_cached(LIVE_PATHS_OF_MANY)?;
-                let mut rows = stmt.query(params![arr])?;
-                while let Some(r) = rows.next()? {
-                    live_paths.insert(r.get(0)?, r.get(1)?);
-                }
-                let mut stmt = c.prepare_cached(MOVES_OF_MANY)?;
-                let mut rows = stmt.query(params![arr])?;
-                while let Some(r) = rows.next()? {
-                    let m = ThreadMove {
-                        from_artifact_id: r.get(1)?,
-                        from_url: r.get(2)?,
-                        to_artifact_id: r.get(3)?,
-                        to_url: r.get(4)?,
-                        moved_by: r.get(5)?,
-                        moved_by_name: None,
-                        rule_id: r.get(6)?,
-                        at: r.get(7)?,
-                        kind: r.get(8)?,
-                    };
+            let mut sides = match held {
+                Some(h) => ids.iter().cloned().zip(h.iter().cloned()).collect(),
+                None => crate::thread_calls::thread_sides_in(c, &ids)?,
+            };
+            for s in sides.values() {
+                for m in &s.moves {
                     if let Some(p) = m.moved_by.strip_prefix("viewer:")
                         && clax_core::is_public_id(p)
                     {
                         resolvers.push(p.to_string());
                     }
-                    moves.entry(r.get(0)?).or_default().push(m);
                 }
             }
             let mut states = deliveries_in(c, &ids, codex_push)?;
-            let mut addressed: HashMap<String, Vec<u32>> = HashMap::new();
-            let mut stmt = c.prepare_cached(ADDRESSED_IN_MANY)?;
-            let mut rows = stmt.query(params![arr])?;
-            while let Some(r) = rows.next()? {
-                addressed.entry(r.get(0)?).or_default().push(r.get(1)?);
-            }
-            drop(rows);
-            let mut sends: HashMap<String, Vec<ThreadSend>> = HashMap::new();
-            let mut stmt = c.prepare_cached(SENDS_OF_MANY)?;
-            let mut rows = stmt.query(params![arr])?;
-            while let Some(r) = rows.next()? {
-                sends.entry(r.get(0)?).or_default().push(ThreadSend {
-                    batch_id: r.get(1)?,
-                    size: r.get(2)?,
-                    note: r.get(3)?,
-                    sent_by: r.get(4)?,
-                    sent_at: r.get(5)?,
-                    sender: r.get(6)?,
-                });
-            }
-            drop(rows);
-            let mut pending: HashMap<String, (String, String)> = HashMap::new();
-            let mut stmt = c.prepare_cached(PENDING_OF_MANY)?;
-            let mut rows = stmt.query(params![arr])?;
-            while let Some(r) = rows.next()? {
-                pending.insert(r.get(0)?, (r.get(1)?, r.get(2)?));
-            }
-            drop(rows);
+            let targets: Vec<String> = sides
+                .values()
+                .filter_map(|s| s.target_session_id.clone())
+                .collect();
             let mut owners: HashMap<String, ThreadOwner> = HashMap::new();
-            let mut stmt = c.prepare_cached(OWNERS_OF_MANY)?;
-            let mut rows = stmt.query(params![arr])?;
-            while let Some(r) = rows.next()? {
-                owners.insert(r.get(0)?, row_to_owner(r, 1)?);
+            if !targets.is_empty() {
+                let mut stmt = c.prepare_cached(OWNERS_OF_SESSIONS)?;
+                let mut rows = stmt.query(params![id_array(&targets)])?;
+                while let Some(r) = rows.next()? {
+                    let o = row_to_owner(r, 0)?;
+                    owners.insert(o.session_id.clone(), o);
+                }
             }
-            drop(rows);
             let mut names: HashMap<String, Option<String>> = HashMap::new();
             if !resolvers.is_empty() {
                 let mut stmt = c.prepare_cached(NAMES_OF_MANY)?;
@@ -1797,31 +1796,37 @@ impl Store {
             }
             Ok(threads
                 .iter()
-                .map(|t| ThreadExtras {
-                    delivery: states.remove(&t.id),
-                    addressed_in: addressed.remove(&t.id).unwrap_or_default(),
-                    sends: sends.remove(&t.id).unwrap_or_default(),
-                    resolved_by_name: t
-                        .resolved_by
-                        .as_deref()
-                        .and_then(|by| by.strip_prefix("viewer:"))
-                        .and_then(|p| names.get(p).cloned().flatten()),
-                    addressed_pending: pending.remove(&t.id),
-                    owner: owners.remove(&t.id),
-                    linked: linked.remove(&t.id),
-                    live_path: live_paths.remove(&t.id),
-                    moves: moves
-                        .remove(&t.id)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|mut m| {
-                            m.moved_by_name = m
-                                .moved_by
-                                .strip_prefix("viewer:")
-                                .and_then(|p| names.get(p).cloned().flatten());
-                            m
-                        })
-                        .collect(),
+                .map(|t| {
+                    let side = sides.remove(&t.id).unwrap_or_default();
+                    ThreadExtras {
+                        delivery: states.remove(&t.id),
+                        addressed_in: side.addressed_in,
+                        sends: side.sends.into_iter().map(Into::into).collect(),
+                        resolved_by_name: t
+                            .resolved_by
+                            .as_deref()
+                            .and_then(|by| by.strip_prefix("viewer:"))
+                            .and_then(|p| names.get(p).cloned().flatten()),
+                        addressed_pending: side.addressed_pending,
+                        owner: side
+                            .target_session_id
+                            .as_deref()
+                            .and_then(|sid| owners.get(sid).cloned()),
+                        linked: linked.remove(&t.id),
+                        live_path: side.live_path,
+                        moves: side
+                            .moves
+                            .into_iter()
+                            .map(|m| {
+                                let mut m: ThreadMove = m.into();
+                                m.moved_by_name = m
+                                    .moved_by
+                                    .strip_prefix("viewer:")
+                                    .and_then(|p| names.get(p).cloned().flatten());
+                                m
+                            })
+                            .collect(),
+                    }
                 })
                 .collect())
         })

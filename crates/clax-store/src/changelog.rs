@@ -15,6 +15,11 @@ fn insert_link(
     source: LinkSource,
     now: &str,
 ) -> Result<()> {
+    if super::thread_rows::moved_in(tx, aid)? {
+        // Its threads are in their own store: linked there, and in what
+        // the instance keeps of them.
+        return super::thread_rows::link_moved_in(tx, aid, n, tid, source.as_str(), now);
+    }
     tx.execute(
         "INSERT OR IGNORE INTO version_threads (artifact_id, version_n, thread_id, source, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -23,15 +28,9 @@ fn insert_link(
     Ok(())
 }
 
+/// Whether `tid` is a thread of `aid`, here or moved to its own store.
 fn thread_on(tx: &Transaction<'_>, aid: &str, tid: &str) -> Result<bool> {
-    Ok(tx
-        .query_row(
-            "SELECT 1 FROM threads WHERE id = ?1 AND artifact_id = ?2",
-            params![tid, aid],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
+    super::thread_rows::thread_of_in(tx, aid, tid)
 }
 
 /// Links an agent-resolved thread to its artifact's current version when it
@@ -91,14 +90,22 @@ pub(crate) fn link_version(
     Ok(())
 }
 
-/// Sets each version's `addresses`, in link order.
+/// Sets each version's `addresses`, in link order (of a moved artifact's
+/// threads, from their summaries).
 pub(crate) fn fill_addresses(
     c: &Connection,
     aid: &ArtifactId,
     versions: &mut [Version],
 ) -> Result<()> {
     let mut stmt = c.prepare(
-        "SELECT version_n, thread_id FROM version_threads WHERE artifact_id = ?1 ORDER BY created_at, rowid",
+        "SELECT version_n, thread_id FROM (
+           SELECT version_n, thread_id, created_at, rowid AS ord FROM version_threads
+            WHERE artifact_id = ?1
+           UNION ALL
+           SELECT sv.version_n, sv.thread_id, sv.created_at, sv.ord
+             FROM thread_summaries ts CROSS JOIN thread_summary_versions sv ON sv.thread_id = ts.thread_id
+            WHERE ts.artifact_id = ?1)
+          ORDER BY created_at, ord",
     )?;
     let rows = stmt.query_map(params![aid.as_str()], |r| {
         Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?))

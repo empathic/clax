@@ -47,7 +47,7 @@ mod tests;
 pub mod wire;
 
 pub use instance::AppDataState;
-pub(crate) use instance::log_fold;
+pub(crate) use instance::log_fold_of;
 pub use wire::{AppDataOp, AppDataReply, WireCaller, WireError};
 
 use crate::audit::AuditRow;
@@ -256,6 +256,13 @@ pub struct Fold {
     pub new: String,
     pub into_owner: bool,
     pub audit: AuditEnv,
+    /// The two viewers' row IDs, for a store holding an artifact's threads
+    /// (their looks are by row ID); none in a fold logged before they
+    /// were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_viewer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_viewer_id: Option<String>,
 }
 
 /// The checks of a batch of `writes` that need no store: 1 to

@@ -74,7 +74,7 @@ pub enum Updated {
 }
 
 /// Where a row stands under the untouched rule.
-enum Rule {
+pub(crate) enum Rule {
     /// The person has no row.
     NoRow,
     /// Updates have stopped (just now, or before).
@@ -204,7 +204,8 @@ impl Store {
         let written = self
             .publish_version_then_async(ctx, &artifact_id, p, None, |tx, n| {
                 let threads: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1)",
+                    "SELECT EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1)
+                         OR EXISTS (SELECT 1 FROM thread_summaries WHERE artifact_id = ?1)",
                     params![artifact_id.as_str()],
                     |r| r.get(0),
                 )?;
@@ -301,7 +302,7 @@ impl Store {
 
     /// Runs the untouched rule on the row of `key` in one write
     /// transaction, setting `stopped_at` when it stops updates.
-    fn apply_rule(&self, key: &str) -> Result<Rule> {
+    pub(crate) fn apply_rule(&self, key: &str) -> Result<Rule> {
         let now = self.now();
         self.with_tx(|tx| {
             let rule = rule_in(tx, key)?;
@@ -383,6 +384,7 @@ fn rule_in(tx: &Transaction<'_>, key: &str) -> Result<Rule> {
             "SELECT a.current_version = ?2
                 AND (SELECT MAX(v.n) FROM versions v WHERE v.artifact_id = a.id) = ?2
                 AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.artifact_id = a.id)
+                AND NOT EXISTS (SELECT 1 FROM thread_summaries t WHERE t.artifact_id = a.id)
              FROM artifacts a WHERE a.id = ?1 AND a.deleted_at IS NULL",
             params![id, version_n],
             |r| r.get(0),

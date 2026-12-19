@@ -24,18 +24,21 @@ pub struct AppDataState {
 }
 
 /// Appends a fold of viewer `old` into `new` to the log, in the fold's
-/// transaction `tx`, recorded under `ctx`.
-pub(crate) fn log_fold(
+/// transaction `tx`, recorded under `ctx`, with the two viewers' row IDs,
+/// which a store holding an artifact's threads needs to move their looks
+/// ([`Store::fold_threads`]).
+pub(crate) fn log_fold_of(
     tx: &rusqlite::Transaction<'_>,
     ctx: &AuditCtx,
-    old: &str,
-    new: &str,
+    (old, old_id): (&str, Option<&str>),
+    (new, new_id): (&str, Option<&str>),
     into_owner: bool,
 ) -> Result<()> {
     let audit = serde_json::to_string(&AuditEnv::of(ctx)).expect("serialisable envelope");
     tx.execute(
-        "INSERT INTO app_data_folds (old, new, into_owner, audit) VALUES (?1, ?2, ?3, ?4)",
-        params![old, new, into_owner, audit],
+        "INSERT INTO app_data_folds (old, new, into_owner, audit, old_viewer_id, new_viewer_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![old, new, into_owner, audit, old_id, new_id],
     )?;
     Ok(())
 }
@@ -152,30 +155,52 @@ impl Store {
     /// The viewer folds in the log with a `seq` above `seq`, oldest first.
     pub fn app_data_folds_after(&self, seq: i64) -> Result<Vec<Fold>> {
         self.with_read(|c| {
-            let rows: Vec<(i64, String, String, bool, String)> = c
+            type Row = (
+                i64,
+                String,
+                String,
+                bool,
+                String,
+                Option<String>,
+                Option<String>,
+            );
+            let rows: Vec<Row> = c
                 .prepare_cached(
-                    "SELECT seq, old, new, into_owner, audit FROM app_data_folds
-                      WHERE seq > ?1 ORDER BY seq",
+                    "SELECT seq, old, new, into_owner, audit, old_viewer_id, new_viewer_id
+                       FROM app_data_folds WHERE seq > ?1 ORDER BY seq",
                 )?
                 .query_map(params![seq], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             rows.into_iter()
-                .map(|(seq, old, new, into_owner, audit)| {
-                    let audit = serde_json::from_str(&audit).map_err(|_| CoreError::Corrupt {
-                        artifact_id: String::new(),
-                        column: "app_data_folds.audit",
-                        version: None,
-                    })?;
-                    Ok(Fold {
-                        seq,
-                        old,
-                        new,
-                        into_owner,
-                        audit,
-                    })
-                })
+                .map(
+                    |(seq, old, new, into_owner, audit, old_viewer_id, new_viewer_id)| {
+                        let audit =
+                            serde_json::from_str(&audit).map_err(|_| CoreError::Corrupt {
+                                artifact_id: String::new(),
+                                column: "app_data_folds.audit",
+                                version: None,
+                            })?;
+                        Ok(Fold {
+                            seq,
+                            old,
+                            new,
+                            into_owner,
+                            audit,
+                            old_viewer_id,
+                            new_viewer_id,
+                        })
+                    },
+                )
                 .collect()
         })
     }

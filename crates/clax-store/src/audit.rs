@@ -401,9 +401,31 @@ impl Store {
             call: call_id,
             ..ids
         };
+        // A record about threads this store holds for their artifact goes
+        // to the instance through the outbox (`crate::thread_rows`).
+        if crate::thread_rows::audit_to_outbox(tx, &at, kind, &actor, &ids, &body)? {
+            return Ok(0);
+        }
         insert_row(tx, &at, kind, &actor, &ids, &body, false)?;
         self.audit.recorded.store(true, Ordering::Relaxed);
         Ok(tx.last_insert_rowid())
+    }
+
+    /// Records an audit row as another store recorded it (`at`, `kind`,
+    /// `actor` and `body` as stored), in `tx`: a clax's outbox operation
+    /// (`crate::thread_rows`).
+    pub(crate) fn record_audit_row(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        at: &str,
+        kind: &str,
+        actor: &str,
+        ids: &AuditIds,
+        body: &str,
+    ) -> Result<()> {
+        insert_row(tx, at, kind, actor, ids, body, false)?;
+        self.audit.recorded.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Installs `nudge`, called after each commit that recorded an audit

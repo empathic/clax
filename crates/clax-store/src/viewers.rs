@@ -384,7 +384,7 @@ pub(super) fn name_owner_in(
 /// whose app data has not moved to a store of its own: the fold is logged
 /// (`app_data_folds`), and each artifact store applies it before its next
 /// call ([`super::app_data::AppData::fold`]).
-fn fold(
+pub(crate) fn fold(
     st: &Store,
     ctx: &AuditCtx,
     tx: &rusqlite::Transaction<'_>,
@@ -392,6 +392,14 @@ fn fold(
     into: &Viewer,
 ) -> Result<()> {
     let (old, new) = (from.public_id.as_str(), into.public_id.as_str());
+    // A fold rewrites the threads of an artifact whose threads are moving
+    // too: the export after it carries what it changed, and the store that
+    // takes them applies the folds logged after that export
+    // (`crate::thread_rows`).
+    tx.execute(
+        "INSERT OR IGNORE INTO threads_fence_lifted (one) VALUES (1)",
+        [],
+    )?;
     let into_owner: bool = tx.query_row(
         "SELECT owner FROM viewers WHERE id = ?1",
         params![into.id],
@@ -465,10 +473,23 @@ fn fold(
         "DELETE FROM viewer_threads WHERE viewer_id = ?1",
         params![from.id],
     )?;
+    // What the instance keeps of moved threads.
+    super::thread_rows::fold_summaries_in(
+        tx,
+        None,
+        (old, Some(from.id.as_str())),
+        (new, Some(into.id.as_str())),
+    )?;
     move_private_docs(st, ctx, tx, old, new)?;
     // The artifacts whose app data moved to stores of their own apply it
     // there, each before its store's next call.
-    super::app_data::log_fold(tx, ctx, old, new, into_owner)?;
+    super::app_data::log_fold_of(
+        tx,
+        ctx,
+        (old, Some(from.id.as_str())),
+        (new, Some(into.id.as_str())),
+        into_owner,
+    )?;
     forget_cookies(tx, &from.id)?;
     assert_folded(tx, &from.id)?;
     tx.execute("DELETE FROM viewers WHERE id = ?1", params![from.id])?;
@@ -478,6 +499,7 @@ fn fold(
             params![into.id],
         )?;
     }
+    tx.execute("DELETE FROM threads_fence_lifted", [])?;
     Ok(())
 }
 
@@ -1475,6 +1497,7 @@ mod tests {
         "invites",
         "legal_agreements",
         "signin_links",
+        "thread_summary_looks",
         "viewer_cookies",
         "viewer_seen",
         "viewer_threads",

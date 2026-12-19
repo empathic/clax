@@ -2944,6 +2944,294 @@ pub const MIGRATIONS: &[&str] = &[
         visitor_id TEXT NOT NULL,
         made_at TEXT NOT NULL
     );",
+    // 82 (`THREADS_MOVED_MIGRATION`): an artifact's threads held by a store
+    // of its own (`crate::thread_rows`). At the instance, `threads_moved`
+    // marks an artifact whose thread rows are moving (`moving`), being
+    // forgotten in the move's last transaction (`forgetting`) or gone to
+    // its own store (`moved`); `threads_fenced` names the first and last,
+    // and a trigger on each table of `thread_rows::THREAD_TABLES` aborts
+    // any write of a row of a fenced artifact with `threads_moved`, so the
+    // instance takes no thread write of an artifact while it moves or once
+    // it moved, by whatever path, except a viewer fold's: the fold lifts
+    // the fence in its own transaction (`threads_fence_lifted`) and is
+    // logged in `app_data_folds`, now with the two viewers' row IDs, for
+    // the artifact's own store to apply past the fold its rows reflect. At
+    // the artifact's own store, `threads_held` marks the artifact whose
+    // thread rows it holds, whether it has written any since (an import
+    // then refuses) and the newest fold they reflect, and
+    // `clax_outbox` keeps, in the transaction of each thread write, what
+    // that write changes of the instance's own rows, until the instance
+    // took it; the instance records each operation it applied in
+    // `clax_ops_applied`, so one delivered again changes nothing.
+    //
+    // At the instance, `thread_summaries` and its `thread_summary_*` rows
+    // keep what it reads of a moved artifact's threads without their rows
+    // (`thread_rows::ThreadSummary`: status, who wrote and is mentioned,
+    // agents' activity, addressing versions, looks); at the artifact's own
+    // store, a trigger on each table they are read from marks a written
+    // thread of a held artifact in `threads_dirty`, and the write's
+    // transaction puts its summary in `clax_outbox` before it commits.
+    // The other way, `threads_inbound` keeps at the instance what it wrote
+    // of a moved artifact's threads (a publish's version links) until the
+    // artifact's own store took it, which records each in
+    // `thread_ops_applied`.
+    //
+    // A trigger aborts the insert of a feedback row for a thread of a
+    // fenced artifact with `threads_moved`, as the thread tables' do, so no
+    // delivery is made of a thread while its rows move. `feedback` keeps
+    // its foreign keys to `threads` and `comments` (a rebuild without them
+    // would copy every row in one transaction, which the hosted Worker's
+    // VFS bounds, see migration 64): a move refuses an artifact with
+    // feedback rows (`thread_rows::move_refusal`), so none references a
+    // row the move forgets.
+    //
+    // `threads_moved` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE threads_moved (
+        artifact_id TEXT PRIMARY KEY,
+        state TEXT NOT NULL CHECK (state IN ('moving', 'forgetting', 'moved')),
+        at TEXT NOT NULL
+    );
+    CREATE TABLE threads_fence_lifted (one INTEGER PRIMARY KEY CHECK (one = 1));
+    CREATE VIEW threads_fenced AS
+        SELECT artifact_id FROM threads_moved
+         WHERE state <> 'forgetting' AND NOT EXISTS (SELECT 1 FROM threads_fence_lifted);
+    CREATE TABLE threads_held (
+        artifact_id TEXT PRIMARY KEY,
+        imported_at TEXT NOT NULL,
+        written INTEGER NOT NULL DEFAULT 0,
+        fold_seq INTEGER NOT NULL DEFAULT 0
+    );
+    ALTER TABLE app_data_folds ADD COLUMN old_viewer_id TEXT;
+    ALTER TABLE app_data_folds ADD COLUMN new_viewer_id TEXT;
+    CREATE TABLE clax_outbox (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        op_id TEXT NOT NULL UNIQUE,
+        artifact_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        body_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX clax_outbox_by_artifact ON clax_outbox(artifact_id, seq);
+    CREATE TABLE clax_ops_applied (
+        op_id TEXT PRIMARY KEY,
+        artifact_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        applied_at TEXT NOT NULL
+    );
+    CREATE INDEX clax_ops_applied_by_artifact ON clax_ops_applied(artifact_id, seq);
+    CREATE TRIGGER threads_fenced_insert BEFORE INSERT ON threads
+        WHEN NEW.artifact_id IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER threads_fenced_update BEFORE UPDATE ON threads
+        WHEN OLD.artifact_id IN (SELECT artifact_id FROM threads_fenced) OR NEW.artifact_id IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER threads_fenced_delete BEFORE DELETE ON threads
+        WHEN OLD.artifact_id IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER comments_fenced_insert BEFORE INSERT ON comments
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER comments_fenced_update BEFORE UPDATE ON comments
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER comments_fenced_delete BEFORE DELETE ON comments
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER mentions_fenced_insert BEFORE INSERT ON mentions
+        WHEN (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = NEW.comment_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER mentions_fenced_update BEFORE UPDATE ON mentions
+        WHEN (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = OLD.comment_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = NEW.comment_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER mentions_fenced_delete BEFORE DELETE ON mentions
+        WHEN (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = OLD.comment_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER page_authors_fenced_insert BEFORE INSERT ON page_authors
+        WHEN (NEW.kind = 'comment' AND (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = NEW.id) IN (SELECT artifact_id FROM threads_fenced))
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER page_authors_fenced_update BEFORE UPDATE ON page_authors
+        WHEN (OLD.kind = 'comment' AND (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = OLD.id) IN (SELECT artifact_id FROM threads_fenced)) OR (NEW.kind = 'comment' AND (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = NEW.id) IN (SELECT artifact_id FROM threads_fenced))
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER page_authors_fenced_delete BEFORE DELETE ON page_authors
+        WHEN (OLD.kind = 'comment' AND (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = OLD.id) IN (SELECT artifact_id FROM threads_fenced))
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER version_threads_fenced_insert BEFORE INSERT ON version_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER version_threads_fenced_update BEFORE UPDATE ON version_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER version_threads_fenced_delete BEFORE DELETE ON version_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER viewer_threads_fenced_insert BEFORE INSERT ON viewer_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER viewer_threads_fenced_update BEFORE UPDATE ON viewer_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER viewer_threads_fenced_delete BEFORE DELETE ON viewer_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER send_batches_fenced_insert BEFORE INSERT ON send_batches
+        WHEN NEW.artifact_id IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER send_batches_fenced_update BEFORE UPDATE ON send_batches
+        WHEN OLD.artifact_id IN (SELECT artifact_id FROM threads_fenced) OR NEW.artifact_id IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER send_batches_fenced_delete BEFORE DELETE ON send_batches
+        WHEN OLD.artifact_id IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER batch_threads_fenced_insert BEFORE INSERT ON batch_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER batch_threads_fenced_update BEFORE UPDATE ON batch_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER batch_threads_fenced_delete BEFORE DELETE ON batch_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER thread_moves_fenced_insert BEFORE INSERT ON thread_moves
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER thread_moves_fenced_update BEFORE UPDATE ON thread_moves
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER thread_moves_fenced_delete BEFORE DELETE ON thread_moves
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER comment_keys_fenced_insert BEFORE INSERT ON comment_keys
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER comment_keys_fenced_update BEFORE UPDATE ON comment_keys
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER comment_keys_fenced_delete BEFORE DELETE ON comment_keys
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER live_pending_fenced_insert BEFORE INSERT ON live_pending
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER live_pending_fenced_update BEFORE UPDATE ON live_pending
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER live_pending_fenced_delete BEFORE DELETE ON live_pending
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER live_picks_fenced_insert BEFORE INSERT ON live_picks
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER live_picks_fenced_update BEFORE UPDATE ON live_picks
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TRIGGER live_picks_fenced_delete BEFORE DELETE ON live_picks
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    CREATE TABLE thread_summaries (
+        thread_id TEXT PRIMARY KEY,
+        artifact_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        resolved_by TEXT,
+        anon_at TEXT,
+        quote TEXT
+    );
+    CREATE INDEX thread_summaries_by_artifact ON thread_summaries(artifact_id, created_at, thread_id);
+    CREATE TABLE thread_summary_people (
+        thread_id TEXT NOT NULL REFERENCES thread_summaries(thread_id) ON DELETE CASCADE,
+        public_id TEXT NOT NULL,
+        wrote_at TEXT,
+        mentioned INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (thread_id, public_id)
+    );
+    CREATE INDEX thread_summary_people_by_person ON thread_summary_people(public_id);
+    CREATE TABLE thread_summary_sessions (
+        thread_id TEXT NOT NULL REFERENCES thread_summaries(thread_id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, session_id)
+    );
+    CREATE TABLE thread_summary_versions (
+        thread_id TEXT NOT NULL REFERENCES thread_summaries(thread_id) ON DELETE CASCADE,
+        version_n INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        ord INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, version_n)
+    );
+    CREATE TABLE thread_summary_looks (
+        viewer_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL REFERENCES thread_summaries(thread_id) ON DELETE CASCADE,
+        looked_at TEXT NOT NULL,
+        PRIMARY KEY (viewer_id, thread_id)
+    );
+    CREATE INDEX thread_summary_looks_by_thread ON thread_summary_looks(thread_id);
+    CREATE TABLE threads_dirty (
+        thread_id TEXT PRIMARY KEY,
+        artifact_id TEXT NOT NULL
+    );
+    CREATE TABLE threads_inbound (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        op_id TEXT NOT NULL UNIQUE,
+        artifact_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        body_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX threads_inbound_by_artifact ON threads_inbound(artifact_id, seq);
+    CREATE TABLE thread_ops_applied (
+        op_id TEXT PRIMARY KEY,
+        artifact_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        applied_at TEXT NOT NULL
+    );
+    CREATE TRIGGER threads_dirty_insert AFTER INSERT ON threads
+        WHEN NEW.artifact_id IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (NEW.id, NEW.artifact_id); END;
+    CREATE TRIGGER threads_dirty_update AFTER UPDATE ON threads
+        WHEN NEW.artifact_id IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (NEW.id, NEW.artifact_id); END;
+    CREATE TRIGGER threads_dirty_delete AFTER DELETE ON threads
+        WHEN OLD.artifact_id IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (OLD.id, OLD.artifact_id); END;
+    CREATE TRIGGER comments_dirty_insert AFTER INSERT ON comments
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (NEW.thread_id, (SELECT artifact_id FROM threads WHERE id = NEW.thread_id)); END;
+    CREATE TRIGGER comments_dirty_update AFTER UPDATE ON comments
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (NEW.thread_id, (SELECT artifact_id FROM threads WHERE id = NEW.thread_id)); END;
+    CREATE TRIGGER comments_dirty_delete AFTER DELETE ON comments
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (OLD.thread_id, (SELECT artifact_id FROM threads WHERE id = OLD.thread_id)); END;
+    CREATE TRIGGER mentions_dirty_insert AFTER INSERT ON mentions
+        WHEN (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = NEW.comment_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES ((SELECT thread_id FROM comments WHERE id = NEW.comment_id), (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = NEW.comment_id)); END;
+    CREATE TRIGGER mentions_dirty_update AFTER UPDATE ON mentions
+        WHEN (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = NEW.comment_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES ((SELECT thread_id FROM comments WHERE id = NEW.comment_id), (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = NEW.comment_id)); END;
+    CREATE TRIGGER mentions_dirty_delete AFTER DELETE ON mentions
+        WHEN (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = OLD.comment_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES ((SELECT thread_id FROM comments WHERE id = OLD.comment_id), (SELECT t.artifact_id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE c.id = OLD.comment_id)); END;
+    CREATE TRIGGER viewer_threads_dirty_insert AFTER INSERT ON viewer_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (NEW.thread_id, (SELECT artifact_id FROM threads WHERE id = NEW.thread_id)); END;
+    CREATE TRIGGER viewer_threads_dirty_update AFTER UPDATE ON viewer_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (NEW.thread_id, (SELECT artifact_id FROM threads WHERE id = NEW.thread_id)); END;
+    CREATE TRIGGER viewer_threads_dirty_delete AFTER DELETE ON viewer_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (OLD.thread_id, (SELECT artifact_id FROM threads WHERE id = OLD.thread_id)); END;
+    CREATE TRIGGER version_threads_dirty_insert AFTER INSERT ON version_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (NEW.thread_id, (SELECT artifact_id FROM threads WHERE id = NEW.thread_id)); END;
+    CREATE TRIGGER version_threads_dirty_update AFTER UPDATE ON version_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (NEW.thread_id, (SELECT artifact_id FROM threads WHERE id = NEW.thread_id)); END;
+    CREATE TRIGGER version_threads_dirty_delete AFTER DELETE ON version_threads
+        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_held)
+        BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (OLD.thread_id, (SELECT artifact_id FROM threads WHERE id = OLD.thread_id)); END;
+    CREATE TRIGGER feedback_fenced_insert BEFORE INSERT ON feedback
+        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -3084,8 +3372,14 @@ pub const ACCESS_NOTICES_MIGRATION: u32 = ACCESS_MOVED_MIGRATION + 1;
 pub const SITE_SESSIONS_DROPPED_MIGRATION: u32 = ACCESS_NOTICES_MIGRATION + 1;
 
 /// The migration that adds the earlier visitors a clax's own store keeps
-/// (`clax_visitor_bridge`), as a schema version, and this build's last.
+/// (`clax_visitor_bridge`), as a schema version.
 pub const CLAX_VISITORS_MIGRATION: u32 = SITE_SESSIONS_DROPPED_MIGRATION + 1;
+
+/// The migration that lets an artifact's threads move to a store of its
+/// own (`threads_moved`, the fences, `threads_held`, `clax_outbox`,
+/// `clax_ops_applied`, the threads' summaries and `threads_inbound`), as a
+/// schema version, and this build's last.
+pub const THREADS_MOVED_MIGRATION: u32 = CLAX_VISITORS_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3247,11 +3541,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`CLAX_VISITORS_MIGRATION`]. They follow the app's in every
+/// [`THREADS_MOVED_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 32] = [
+const MARKS_AFTER_APP: [Mark<'static>; 33] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3286,6 +3580,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 32] = [
     Mark::Table("access_notices_owed"),
     Mark::Marker("site_sessions_dropped"),
     Mark::Table("clax_visitor_bridge"),
+    Mark::Table("threads_moved"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -4119,6 +4414,77 @@ mod tests {
         MIGRATIONS, PEOPLE_MIGRATION, REPAIR_MIGRATION, VISIBILITY_MIGRATION,
         WHERE_TO_ASK_MIGRATION,
     };
+
+    /// Undoes migration 82 (`THREADS_MOVED_MIGRATION`): the schema as it
+    /// was at 79.
+    const UNDO_THREADS_MOVED: &str = "DROP TRIGGER feedback_fenced_insert;
+         DROP TRIGGER threads_fenced_insert;
+         DROP TRIGGER threads_fenced_update;
+         DROP TRIGGER threads_fenced_delete;
+         DROP TRIGGER comments_fenced_insert;
+         DROP TRIGGER comments_fenced_update;
+         DROP TRIGGER comments_fenced_delete;
+         DROP TRIGGER mentions_fenced_insert;
+         DROP TRIGGER mentions_fenced_update;
+         DROP TRIGGER mentions_fenced_delete;
+         DROP TRIGGER page_authors_fenced_insert;
+         DROP TRIGGER page_authors_fenced_update;
+         DROP TRIGGER page_authors_fenced_delete;
+         DROP TRIGGER version_threads_fenced_insert;
+         DROP TRIGGER version_threads_fenced_update;
+         DROP TRIGGER version_threads_fenced_delete;
+         DROP TRIGGER viewer_threads_fenced_insert;
+         DROP TRIGGER viewer_threads_fenced_update;
+         DROP TRIGGER viewer_threads_fenced_delete;
+         DROP TRIGGER send_batches_fenced_insert;
+         DROP TRIGGER send_batches_fenced_update;
+         DROP TRIGGER send_batches_fenced_delete;
+         DROP TRIGGER batch_threads_fenced_insert;
+         DROP TRIGGER batch_threads_fenced_update;
+         DROP TRIGGER batch_threads_fenced_delete;
+         DROP TRIGGER thread_moves_fenced_insert;
+         DROP TRIGGER thread_moves_fenced_update;
+         DROP TRIGGER thread_moves_fenced_delete;
+         DROP TRIGGER comment_keys_fenced_insert;
+         DROP TRIGGER comment_keys_fenced_update;
+         DROP TRIGGER comment_keys_fenced_delete;
+         DROP TRIGGER live_pending_fenced_insert;
+         DROP TRIGGER live_pending_fenced_update;
+         DROP TRIGGER live_pending_fenced_delete;
+         DROP TRIGGER live_picks_fenced_insert;
+         DROP TRIGGER live_picks_fenced_update;
+         DROP TRIGGER live_picks_fenced_delete;
+         DROP VIEW threads_fenced;
+         DROP TABLE threads_fence_lifted;
+         ALTER TABLE app_data_folds DROP COLUMN old_viewer_id;
+         ALTER TABLE app_data_folds DROP COLUMN new_viewer_id;
+         DROP TABLE threads_moved;
+         DROP TABLE threads_held;
+         DROP TABLE clax_outbox;
+         DROP TABLE clax_ops_applied;
+         DROP TRIGGER threads_dirty_insert;
+         DROP TRIGGER threads_dirty_update;
+         DROP TRIGGER threads_dirty_delete;
+         DROP TRIGGER comments_dirty_insert;
+         DROP TRIGGER comments_dirty_update;
+         DROP TRIGGER comments_dirty_delete;
+         DROP TRIGGER mentions_dirty_insert;
+         DROP TRIGGER mentions_dirty_update;
+         DROP TRIGGER mentions_dirty_delete;
+         DROP TRIGGER viewer_threads_dirty_insert;
+         DROP TRIGGER viewer_threads_dirty_update;
+         DROP TRIGGER viewer_threads_dirty_delete;
+         DROP TRIGGER version_threads_dirty_insert;
+         DROP TRIGGER version_threads_dirty_update;
+         DROP TRIGGER version_threads_dirty_delete;
+         DROP TABLE thread_summary_people;
+         DROP TABLE thread_summary_sessions;
+         DROP TABLE thread_summary_versions;
+         DROP TABLE thread_summary_looks;
+         DROP TABLE thread_summaries;
+         DROP TABLE threads_dirty;
+         DROP TABLE threads_inbound;
+         DROP TABLE thread_ops_applied;";
     use crate::Store;
     use crate::test_util::DAEMON;
     use clax_core::{Home, is_public_id};
@@ -6454,7 +6820,12 @@ mod tests {
             super::SITE_SESSIONS_DROPPED_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 39].contains("CREATE TABLE clax_visitor_bridge ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(
+            super::THREADS_MOVED_MIGRATION,
+            super::CLAX_VISITORS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 40].contains("CREATE TABLE threads_moved ("));
+        assert_eq!(MIGRATIONS.len() as u32, super::THREADS_MOVED_MIGRATION);
     }
 
     #[test]
@@ -6623,6 +6994,7 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 67 (without 68's analytics and the
             // migrations 69 to 73 after it), with an artifact.
+            c.execute_batch(UNDO_THREADS_MOVED).unwrap();
             c.execute_batch(UNDO_CLAX_VISITORS).unwrap();
             c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(
@@ -6667,7 +7039,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6713,6 +7085,7 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
+            c.execute_batch(UNDO_THREADS_MOVED).unwrap();
             c.execute_batch(UNDO_CLAX_VISITORS).unwrap();
             c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(
@@ -6748,7 +7121,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6782,6 +7155,7 @@ mod tests {
             // The schema as it was just before `QUEUE_ACCESS_MIGRATION` (the
             // inbox as migration 70 made it), with an inbox item of each
             // kind it took and a queue with members.
+            c.execute_batch(UNDO_THREADS_MOVED).unwrap();
             c.execute_batch(UNDO_CLAX_VISITORS).unwrap();
             c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(&format!(
@@ -6886,7 +7260,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6940,6 +7314,7 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
+            c.execute_batch(UNDO_THREADS_MOVED).unwrap();
             c.execute_batch(UNDO_CLAX_VISITORS).unwrap();
             c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(&format!(
@@ -6968,7 +7343,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
@@ -7044,7 +7419,7 @@ mod tests {
         };
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         assert_eq!(table_count(&c, "site_codes"), 0);
         assert_eq!(table_count(&c, "site_sessions"), 0);
         assert!(super::has_mark(&c, &super::Mark::Marker("site_sessions_dropped")).unwrap());
@@ -7129,7 +7504,8 @@ mod tests {
         assert_eq!(super::ACCESS_NOTICES_MIGRATION, 79);
         assert_eq!(super::SITE_SESSIONS_DROPPED_MIGRATION, 80);
         assert_eq!(super::CLAX_VISITORS_MIGRATION, 81);
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(super::THREADS_MOVED_MIGRATION, 82);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7909,7 +8285,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8411,15 +8787,15 @@ mod tests {
         // the queue access's to 72, the grant graph's to 73, the clax
         // admissions' to 74, the clax erases' to 75, the pulled links' to 76,
         // the untitled flag's to 77, the access moves' to 78, the access
-        // notices' to 79, the site sessions' drop to 80 and the clax
-        // visitors' to 81.
+        // notices' to 79, the site sessions' drop to 80, the clax
+        // visitors' to 81 and the threads moved's to 82.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+            assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -8427,8 +8803,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::CLAX_VISITORS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 81 after it are one later now"
+            super::THREADS_MOVED_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 82 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -8447,7 +8823,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&copied), super::THREADS_MOVED_MIGRATION);
         assert_eq!(
             every_row(&copied),
             before,
@@ -8461,7 +8837,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::CLAX_VISITORS_MIGRATION + 1, schema, rows)
+            (super::THREADS_MOVED_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8735,7 +9111,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(last, super::THREADS_MOVED_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -9363,7 +9739,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9639,7 +10015,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9729,7 +10105,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -10051,7 +10427,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -10311,7 +10687,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::CLAX_VISITORS_MIGRATION);
+        assert_eq!(user_version(&c), super::THREADS_MOVED_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -10322,7 +10698,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::CLAX_VISITORS_MIGRATION
+                    if found == super::THREADS_MOVED_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"

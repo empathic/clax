@@ -107,7 +107,8 @@ macro_rules! arts_live {
 /// resolved it. Columns: artifact, thread, open, the highest version
 /// addressing it since the viewer's last look (`NULL` when none), and
 /// whether someone else commented since that look. Ordered by artifact,
-/// then thread age.
+/// then thread age. A moved artifact's threads are read from their
+/// summaries ([`crate::thread_rows::ThreadSummary`]), as the same rows.
 ///
 /// The join order is fixed (`CROSS JOIN`) and the unary `+` keeps
 /// `comments_by_author` and `mentions_by_viewer` out of the per-thread
@@ -116,12 +117,14 @@ macro_rules! attention_sql {
     ($arts:expr) => {
         concat!(
             "WITH arts(id, owner) AS (", $arts, ")
-            SELECT t.artifact_id, t.id, t.status = 'open',
+            SELECT aid, tid, open, addressed_v, replied FROM (
+            SELECT t.artifact_id AS aid, t.id AS tid, t.status = 'open' AS open,
                    (SELECT MAX(vt.version_n) FROM version_threads vt
-                     WHERE vt.thread_id = t.id AND vt.created_at >= COALESCE(l.looked_at, '')),
+                     WHERE vt.thread_id = t.id AND vt.created_at >= COALESCE(l.looked_at, '')) AS addressed_v,
                    EXISTS (SELECT 1 FROM comments r
                             WHERE r.thread_id = t.id AND r.created_at > COALESCE(l.looked_at, '')
-                              AND (+r.author_public_id IS NULL OR +r.author_public_id != :pid))
+                              AND (+r.author_public_id IS NULL OR +r.author_public_id != :pid)) AS replied,
+                   t.created_at AS at
               FROM arts a
              CROSS JOIN threads t ON t.artifact_id = a.id
               LEFT JOIN viewer_threads l ON l.viewer_id = :viewer AND l.thread_id = t.id
@@ -129,13 +132,29 @@ macro_rules! attention_sql {
                 OR EXISTS (SELECT 1 FROM comments c CROSS JOIN mentions m ON m.comment_id = c.id
                             WHERE c.thread_id = t.id AND +m.public_id = :pid)
                 OR t.resolved_by = 'viewer:' || :pid
-             ORDER BY t.artifact_id, t.created_at, t.id"
+            UNION ALL
+            SELECT s.artifact_id, s.thread_id, s.status = 'open',
+                   (SELECT MAX(sv.version_n) FROM thread_summary_versions sv
+                     WHERE sv.thread_id = s.thread_id AND sv.created_at >= COALESCE(sl.looked_at, '')),
+                   COALESCE(s.anon_at, '') > COALESCE(sl.looked_at, '')
+                     OR EXISTS (SELECT 1 FROM thread_summary_people so
+                                 WHERE so.thread_id = s.thread_id AND so.public_id != :pid
+                                   AND so.wrote_at > COALESCE(sl.looked_at, '')),
+                   s.created_at
+              FROM arts a
+             CROSS JOIN thread_summaries s ON s.artifact_id = a.id
+              LEFT JOIN thread_summary_looks sl ON sl.viewer_id = :viewer AND sl.thread_id = s.thread_id
+             WHERE EXISTS (SELECT 1 FROM thread_summary_people sp
+                            WHERE sp.thread_id = s.thread_id AND sp.public_id = :pid)
+                OR s.resolved_by = 'viewer:' || :pid)
+             ORDER BY aid, at, tid"
         )
     };
 }
 
 /// People of `arts`: each viewer who wrote a comment on one of its threads,
-/// with the latest version they viewed there. Ordered by artifact, then by
+/// with the latest version they viewed there (of a moved artifact's
+/// threads, each who wrote by their summaries). Ordered by artifact, then by
 /// when the viewer first appeared.
 macro_rules! people_sql {
     ($arts:expr) => {
@@ -148,7 +167,13 @@ macro_rules! people_sql {
                       FROM arts a
                      CROSS JOIN threads t ON t.artifact_id = a.id
                      CROSS JOIN comments c ON c.thread_id = t.id
-                     WHERE +c.author_public_id IS NOT NULL) x
+                     WHERE +c.author_public_id IS NOT NULL
+                    UNION
+                    SELECT a.id, sp.public_id
+                      FROM arts a
+                     CROSS JOIN thread_summaries ts ON ts.artifact_id = a.id
+                     CROSS JOIN thread_summary_people sp ON sp.thread_id = ts.thread_id
+                     WHERE sp.wrote_at IS NOT NULL) x
              CROSS JOIN viewers v INDEXED BY viewers_public_id ON v.public_id = x.p
               LEFT JOIN viewer_seen s ON s.viewer_id = v.id AND s.artifact_id = x.aid
              ORDER BY x.aid, v.created_at"
@@ -185,6 +210,9 @@ macro_rules! agents_sql {
                        MAX(COALESCE((SELECT MAX(v.created_at) FROM versions v WHERE v.artifact_id = k.aid AND v.session_id = s.id), ''),
                            COALESCE((SELECT MAX(c.created_at) FROM threads t CROSS JOIN comments c ON c.thread_id = t.id
                                       WHERE t.artifact_id = k.aid AND +c.via_session_id = s.id), ''),
+                           COALESCE((SELECT MAX(ss.at) FROM thread_summaries ts
+                                      CROSS JOIN thread_summary_sessions ss ON ss.thread_id = ts.thread_id
+                                      WHERE ts.artifact_id = k.aid AND ss.session_id = s.id), ''),
                            COALESCE((SELECT w.created_at FROM watches w WHERE w.session_id = s.id AND w.artifact_id = k.aid), ''),
                            s.started_at) AS active_at
                   FROM rel k CROSS JOIN sessions s ON s.id = k.sid)
@@ -203,10 +231,14 @@ pub(crate) const PEOPLE_ONE: &str = people_sql!(arts_one!());
 pub(crate) const PEOPLE_LIVE: &str = people_sql!(arts_live!());
 pub(crate) const AGENTS_ONE: &str = agents_sql!(arts_one!());
 pub(crate) const AGENTS_LIVE: &str = agents_sql!(arts_live!());
-/// The viewer's looked-at marks on the threads of `:aid`.
+/// The viewer's looked-at marks on the threads of `:aid` (moved or not).
 pub(crate) const LOOKED_ONE: &str = "SELECT vt.thread_id, vt.looked_at FROM threads t
     CROSS JOIN viewer_threads vt ON vt.viewer_id = :viewer AND vt.thread_id = t.id
-    WHERE t.artifact_id = :aid";
+    WHERE t.artifact_id = :aid
+    UNION ALL
+    SELECT sl.thread_id, sl.looked_at FROM thread_summaries ts
+    CROSS JOIN thread_summary_looks sl ON sl.viewer_id = :viewer AND sl.thread_id = ts.thread_id
+    WHERE ts.artifact_id = :aid";
 
 impl Store {
     pub fn participants(&self, aid: &ArtifactId) -> Result<Participants> {
@@ -273,7 +305,13 @@ impl Store {
                 )?;
             }
             let tids = &thread_ids[..thread_ids.len().min(MAX_LOOKED)];
-            super::inbox::read_by_look(tx, viewer_id, aid.as_str(), tids, &now)?;
+            if super::thread_rows::held_in(tx, aid.as_str())? {
+                // The inbox is the instance's: it marks the items read.
+                let op = serde_json::json!({"viewer_id": viewer_id, "thread_ids": tids, "at": now});
+                super::thread_rows::outbox_put(tx, aid.as_str(), "inbox.look", &op, &now)?;
+            } else {
+                super::inbox::read_by_look(tx, viewer_id, aid.as_str(), tids, &now)?;
+            }
             looked_in(tx, viewer_id, aid.as_str())
         })
     }

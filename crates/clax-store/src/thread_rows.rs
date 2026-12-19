@@ -1,0 +1,1522 @@
+//! An artifact's threads held by a store of its own (on the Worker, the
+//! database of the clax's shell object, which holds its threads and the
+//! app host's side of it; the clax's artifact object, which serves its
+//! site, holds none): the one-time move of its thread rows out of the
+//! instance's store, and the outbox through which that store tells the
+//! instance what each thread write changes of the instance's own rows. On
+//! a local daemon the instance's store is every artifact's: nothing moves
+//! and no outbox is written.
+//!
+//! # What moves
+//!
+//! [`THREAD_TABLES`] lists every table whose rows are reachable only
+//! through a thread of the artifact, with why. Rows the instance keeps
+//! for its own reasons and that name a thread (inbox items, audit
+//! history, agents' feedback, approvals, questions, jobs, queues, remote
+//! links, ClaxBot follow-ups) do not move: what a thread write changes of
+//! them crosses through the outbox, or the move refuses
+//! ([`move_refusal`], [`UNMOVED`]).
+//!
+//! # The move
+//!
+//! At the instance, in order, each step its own transaction:
+//!
+//! 1. [`Store::begin_threads_move`] fences the artifact (`threads_moved`
+//!    state `moving`): from then on a trigger on every table of
+//!    [`THREAD_TABLES`] aborts any write of the artifact's rows at the
+//!    instance with `threads_moved`, by whatever path it comes.
+//! 2. [`Store::export_threads`] reads its rows in one snapshot (only while
+//!    fenced, so the snapshot is final).
+//! 3. The artifact's own store takes them in ([`Store::import_threads`]),
+//!    replacing what it holds of them, and marks them held
+//!    (`threads_held`).
+//! 4. [`Store::forget_threads`] deletes them at the instance and marks the
+//!    artifact `moved`, in one transaction.
+//!
+//! A stop between any two steps loses and duplicates nothing: the fence
+//! stays, so the instance's rows cannot change, and the move resumes from
+//! step 2 (an import of the same rows again equals one import). Once the
+//! artifact's own store wrote a thread row (`threads_held.written`), it
+//! refuses any import, so a late resend never overwrites its record.
+//!
+//! # The outbox
+//!
+//! In the artifact's own store, a thread write of a held artifact writes,
+//! in its own transaction, an operation ([`ClaxOp`]) for each change it
+//! makes of the instance's rows (`clax_outbox`): its audit records
+//! (`audit`), a quickstart's stop (`quickstart.stop`), an agent reply's
+//! inbox items (`inbox.reply`, with the people in the thread, which the
+//! instance cannot read), a look's read marks (`inbox.look`), and the
+//! summary of each thread it wrote ([`ThreadSummary`], `thread.summary`),
+//! from which the instance answers attention and participants. The host sends
+//! them in order ([`Store::clax_outbox`]) and drops what the instance took
+//! ([`Store::clax_outbox_taken`]); the instance applies each once
+//! ([`Store::apply_clax_ops`]), recording its ID (`clax_ops_applied`), so
+//! an operation delivered twice changes nothing.
+
+use crate::Store;
+use crate::clax_rows::{ClaxRows, ClaxTable, Take, select, take_in_with};
+use clax_core::{ArtifactId, CoreError, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+/// The tables an artifact's threads move with, in the order an import
+/// takes them in (parents first; foreign keys are checked at its commit).
+/// Each is the artifact's alone: every row is reached through one of its
+/// threads (or names the artifact and holds only its threads), so the
+/// instance needs none of it once the threads moved.
+pub const THREAD_TABLES: &[ClaxTable] = &[
+    ClaxTable {
+        name: "viewers",
+        rows: "id IN (SELECT vt.viewer_id FROM viewer_threads vt
+                        JOIN threads t ON t.id = vt.thread_id WHERE t.artifact_id = ?1)",
+        take: Take::Put,
+        why: "the viewers whose looks at its threads move (viewer_threads references \
+              viewers): put, never deleted, as a site copy's are",
+    },
+    ClaxTable {
+        name: "threads",
+        rows: "artifact_id = ?1",
+        take: Take::Replace,
+        why: "its threads: anchor, status, who resolved, the session it was sent to",
+    },
+    ClaxTable {
+        name: "comments",
+        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+        take: Take::Replace,
+        why: "every comment of its threads",
+    },
+    ClaxTable {
+        name: "mentions",
+        rows: "comment_id IN (SELECT c.id FROM comments c JOIN threads t ON t.id = c.thread_id
+                               WHERE t.artifact_id = ?1)",
+        take: Take::Replace,
+        why: "who each of its comments mentions",
+    },
+    ClaxTable {
+        name: "page_authors",
+        rows: "kind = 'comment' AND id IN (SELECT c.id FROM comments c
+                 JOIN threads t ON t.id = c.thread_id WHERE t.artifact_id = ?1)",
+        take: Take::Replace,
+        why: "the page's authors a page's comment carries (an asset's stay: assets are \
+              site rows the instance copies)",
+    },
+    ClaxTable {
+        name: "version_threads",
+        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+        take: Take::Replace,
+        why: "which version addressed each of its threads",
+    },
+    ClaxTable {
+        name: "viewer_threads",
+        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+        take: Take::Replace,
+        why: "each viewer's last look at each of its threads (attention)",
+    },
+    ClaxTable {
+        name: "send_batches",
+        rows: "artifact_id = ?1",
+        take: Take::Replace,
+        why: "the batch sends of its threads",
+    },
+    ClaxTable {
+        name: "batch_threads",
+        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+        take: Take::Replace,
+        why: "which of its threads each batch sent",
+    },
+    ClaxTable {
+        name: "thread_moves",
+        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+        take: Take::Replace,
+        why: "where each of its threads came from",
+    },
+    ClaxTable {
+        name: "comment_keys",
+        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+        take: Take::Replace,
+        why: "the Idempotency-Keys its threads and comments were written under",
+    },
+    ClaxTable {
+        name: "live_pending",
+        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+        take: Take::Replace,
+        why: "a live page's threads an agent said its next snapshot addresses",
+    },
+    ClaxTable {
+        name: "live_picks",
+        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+        take: Take::Replace,
+        why: "the element picks a live page's threads were made from",
+    },
+];
+
+/// The tables that name a thread or a comment and stay at the instance,
+/// with why: rows the instance keeps for its own reasons. A move refuses
+/// an artifact whose threads some of them reference ([`move_refusal`]),
+/// and what a thread write changes of the others crosses through the
+/// outbox or is listed in [`UNMOVED`].
+pub const STAYS: &[(&str, &str)] = &[
+    (
+        "audit_events",
+        "the instance's history; a clax's records arrive as `audit` operations",
+    ),
+    (
+        "inbox_items",
+        "each person's inbox, the instance's; listed in UNMOVED",
+    ),
+    (
+        "feedback",
+        "an agent session's deliveries, the instance's: a move refuses threads it references",
+    ),
+    (
+        "approvals",
+        "an agent's approvals, the instance's: a move refuses threads they are scoped to",
+    ),
+    (
+        "approval_requests",
+        "an agent's approval requests: a move refuses threads they are scoped to",
+    ),
+    (
+        "job_threads",
+        "the instance's jobs: a move refuses threads a job answers",
+    ),
+    (
+        "bot_follow_ups",
+        "ClaxBot's runs, the instance's: a move refuses threads with a follow-up",
+    ),
+    (
+        "linked_threads",
+        "a local daemon's remote links: a move refuses linked threads",
+    ),
+    (
+        "linked_comments",
+        "a local daemon's remote links: a move refuses linked threads",
+    ),
+    (
+        "linked_outbox",
+        "a local daemon's remote links: a move refuses linked threads",
+    ),
+    (
+        "queue_claims",
+        "a queue's reports, the instance's: a move refuses a queue's reports",
+    ),
+    (
+        "queue_fix_tickets",
+        "a queue's reports, the instance's: a move refuses a queue's reports",
+    ),
+    (
+        "report_diagnostics",
+        "a queue's reports, the instance's: a move refuses a queue's reports",
+    ),
+    (
+        "report_fixes",
+        "a queue's reports, the instance's: a move refuses a queue's reports",
+    ),
+    (
+        "thread_summaries",
+        "what the instance reads of a moved artifact's threads (ThreadSummary)",
+    ),
+    (
+        "thread_summary_people",
+        "what the instance reads of a moved artifact's threads (ThreadSummary)",
+    ),
+    (
+        "thread_summary_sessions",
+        "what the instance reads of a moved artifact's threads (ThreadSummary)",
+    ),
+    (
+        "thread_summary_versions",
+        "what the instance reads of a moved artifact's threads (ThreadSummary)",
+    ),
+    (
+        "thread_summary_looks",
+        "what the instance reads of a moved artifact's threads (ThreadSummary)",
+    ),
+    (
+        "threads_inbound",
+        "what the instance wrote of a moved artifact's threads, until their own store took it",
+    ),
+    (
+        "thread_ops_applied",
+        "at a clax's store, the instance's operations it applied",
+    ),
+    (
+        "threads_dirty",
+        "a held artifact's threads a write changed, until its transaction puts their summaries \
+         in the outbox",
+    ),
+    (
+        "questions",
+        "an agent's questions, the instance's: a question names the thread it was asked in",
+    ),
+];
+
+/// A change a thread write makes of the instance's own rows that the
+/// outbox does not carry yet, or a reader at the instance that still
+/// reads the thread tables: while any is listed, [`Store::begin_threads_move`]
+/// refuses every artifact, so no thread moves and none of these is lost.
+#[derive(Clone, Copy, Debug)]
+pub struct Unmoved {
+    pub what: &'static str,
+    pub at: &'static str,
+}
+
+/// What the outbox does not carry yet (see [`Unmoved`]). Delivered
+/// already: audit records, a quickstart's stop, an agent reply's inbox
+/// items, a look's read marks, the threads' summaries the instance reads
+/// attention, participants and a publish's inbox items from. The other way,
+/// a publish's version links ([`link_moved_in`]).
+pub const UNMOVED: &[Unmoved] = &[
+    Unmoved {
+        what: "an agent reply's ownership take, which reads and changes the agent's \
+               session and its feedback rows (threads::take_in)",
+        at: "crates/clax-store/src/threads.rs take_in",
+    },
+    Unmoved {
+        what: "sends to agents: feedback rows, approval requests and watches \
+               (feedback::send_in, send_routed, send_to_named, batches::send_batch)",
+        at: "crates/clax-store/src/feedback.rs send_in",
+    },
+    Unmoved {
+        what: "a resolve's withdrawn approval requests and dropped undelivered feedback \
+               (approvals::withdraw_thread_in)",
+        at: "crates/clax-store/src/threads.rs resolve_thread_reason_in",
+    },
+    Unmoved {
+        what: "agents' feedback read at the instance (comments_read, wait_for_feedback, \
+               feedback follow), which joins comments and threads",
+        at: "crates/clax-store/src/feedback.rs",
+    },
+    Unmoved {
+        what: "writes to a moved artifact's threads that arrive at the instance (an \
+               agent's reply, resolve, reopen, delete, send, batch send, handoff, and the \
+               clip and approves-first reads), handed to the artifact's own store as typed \
+               calls; a list and one thread's read are handed already \
+               (crate::thread_calls)",
+        at: "crates/clax-server/src/routes/threads.rs",
+    },
+    Unmoved {
+        what: "a comment's mentions resolve against every viewer's name, which the \
+               artifact's own store does not hold (threads::insert_mentions)",
+        at: "crates/clax-store/src/threads.rs insert_mentions",
+    },
+    Unmoved {
+        what: "other readers and writers of the thread tables at the instance: sessions' \
+               open owned threads and a session's end releasing them (sessions.rs, \
+               threads.target_session_id, which ownership at the instance needs a row of \
+               its own for), and an artifact's delete (artifacts.rs), which deletes its \
+               thread rows here and would leave a moved artifact's summaries and its own \
+               store's rows. A live page's threads never move (move_refusal); quickstart \
+               reads a moved artifact's summaries",
+        at: "crates/clax-store/src/sessions.rs",
+    },
+    Unmoved {
+        what: "thread events of the artifact's own bus told to the instance's stream",
+        at: "crates/clax-http/src/clax_link.rs DocsHeard",
+    },
+];
+
+/// An artifact's thread rows as one store hands them to another
+/// ([`Store::export_threads`]), with the newest viewer fold
+/// (`app_data_folds`) they reflect: the store that takes them applies
+/// the folds after it ([`Store::fold_threads`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThreadExport {
+    pub rows: ClaxRows,
+    pub fold_seq: i64,
+}
+
+/// Where an artifact's thread rows stand at the instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveState {
+    /// Fenced, still held here: the move runs or resumes.
+    Moving,
+    /// Gone to its own store.
+    Moved,
+}
+
+/// One operation of a clax's outbox: what a thread write changed of the
+/// instance's rows, named by `op_id`, in the order `seq` of its store.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClaxOp {
+    pub seq: i64,
+    pub op_id: String,
+    pub kind: String,
+    pub body: serde_json::Value,
+    pub created_at: String,
+}
+
+/// An `audit` operation's body: one audit record as the instance's
+/// history stores it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct AuditOp {
+    at: String,
+    kind: String,
+    actor: String,
+    artifact: Option<String>,
+    artifact2: Option<String>,
+    thread: Option<String>,
+    session: Option<String>,
+    question: Option<String>,
+    call: Option<String>,
+    origin: Option<String>,
+    body: String,
+}
+
+/// What the instance keeps of one moved thread, to answer without its
+/// rows what it answered from them: attention and participants
+/// (`crate::attention`). The artifact's own store puts a thread's summary
+/// in the outbox (`thread.summary`) in the transaction of each write that
+/// changes it; the instance writes the summaries of an artifact's threads
+/// as it forgets their rows ([`Store::forget_threads`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+    pub thread_id: String,
+    pub artifact_id: String,
+    /// `open` or `resolved`.
+    pub status: String,
+    pub created_at: String,
+    /// As `threads.resolved_by` (`viewer:<public ID>` for a viewer).
+    pub resolved_by: Option<String>,
+    /// The newest comment with no author public ID (an agent's).
+    pub anon_at: Option<String>,
+    /// Its anchor's quote.
+    pub quote: Option<String>,
+    /// Each person who wrote a comment or is mentioned in one.
+    pub people: Vec<SummaryPerson>,
+    /// Each session a comment came through, with its newest comment.
+    pub sessions: Vec<(String, String)>,
+    /// Each version that addressed the thread, with when and its place
+    /// among the links made then (the link's row in its store).
+    pub versions: Vec<(u32, String, i64)>,
+    /// Each viewer's look, by viewer row ID.
+    pub looks: Vec<(String, String)>,
+}
+
+/// One person of a [`ThreadSummary`]: their newest comment (`None`: they
+/// wrote none) and whether a comment mentions them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SummaryPerson {
+    pub public_id: String,
+    pub wrote_at: Option<String>,
+    pub mentioned: bool,
+}
+
+/// The summary of thread `tid` from its rows in `c` (`None`: no such
+/// thread).
+pub(crate) fn summary_in(c: &Connection, tid: &str) -> Result<Option<ThreadSummary>> {
+    type Head = (String, String, String, Option<String>, Option<String>);
+    let head: Option<Head> = c
+        .prepare_cached(
+            "SELECT artifact_id, status, created_at, resolved_by,
+                    CASE WHEN json_valid(anchor_json) THEN json_extract(anchor_json, '$.quote') END
+               FROM threads WHERE id = ?1",
+        )?
+        .query_row(params![tid], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()?;
+    let Some((artifact_id, status, created_at, resolved_by, quote)) = head else {
+        return Ok(None);
+    };
+    let anon_at: Option<String> = c
+        .prepare_cached(
+            "SELECT MAX(created_at) FROM comments WHERE thread_id = ?1 AND author_public_id IS NULL",
+        )?
+        .query_row(params![tid], |r| r.get(0))?;
+    let people: Vec<SummaryPerson> = c
+        .prepare_cached(
+            "SELECT p, MAX(wrote), MAX(mentioned) FROM (
+               SELECT author_public_id AS p, created_at AS wrote, 0 AS mentioned FROM comments
+                WHERE thread_id = ?1 AND author_public_id IS NOT NULL
+               UNION ALL
+               SELECT m.public_id, NULL, 1 FROM comments c JOIN mentions m ON m.comment_id = c.id
+                WHERE c.thread_id = ?1)
+              GROUP BY p ORDER BY p",
+        )?
+        .query_map(params![tid], |r| {
+            Ok(SummaryPerson {
+                public_id: r.get(0)?,
+                wrote_at: r.get(1)?,
+                mentioned: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let pairs = |sql: &str| -> Result<Vec<(String, String)>> {
+        Ok(c.prepare_cached(sql)?
+            .query_map(params![tid], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let sessions = pairs(
+        "SELECT via_session_id, MAX(created_at) FROM comments
+          WHERE thread_id = ?1 AND via_session_id IS NOT NULL GROUP BY 1 ORDER BY 1",
+    )?;
+    let looks = pairs(
+        "SELECT viewer_id, looked_at FROM viewer_threads WHERE thread_id = ?1 ORDER BY 1",
+    )?;
+    let versions: Vec<(u32, String, i64)> = c
+        .prepare_cached(
+            "SELECT version_n, MAX(created_at), MAX(rowid) FROM version_threads WHERE thread_id = ?1
+              GROUP BY 1 ORDER BY 1",
+        )?
+        .query_map(params![tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some(ThreadSummary {
+        thread_id: tid.to_string(),
+        artifact_id,
+        status,
+        created_at,
+        resolved_by,
+        anon_at,
+        quote,
+        people,
+        sessions,
+        versions,
+        looks,
+    }))
+}
+
+/// Replaces the instance's summary of thread `tid` with `summary` (`None`:
+/// the thread is gone), in `tx`.
+fn put_summary_in(tx: &Connection, tid: &str, summary: Option<&ThreadSummary>) -> Result<()> {
+    for table in [
+        "thread_summary_people",
+        "thread_summary_sessions",
+        "thread_summary_versions",
+        "thread_summary_looks",
+        "thread_summaries",
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE thread_id = ?1"),
+            params![tid],
+        )?;
+    }
+    let Some(s) = summary else {
+        return Ok(());
+    };
+    tx.execute(
+        "INSERT INTO thread_summaries
+           (thread_id, artifact_id, status, created_at, resolved_by, anon_at, quote)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            s.thread_id,
+            s.artifact_id,
+            s.status,
+            s.created_at,
+            s.resolved_by,
+            s.anon_at,
+            s.quote
+        ],
+    )?;
+    for p in &s.people {
+        tx.execute(
+            "INSERT INTO thread_summary_people (thread_id, public_id, wrote_at, mentioned)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![tid, p.public_id, p.wrote_at, p.mentioned],
+        )?;
+    }
+    for (sid, at) in &s.sessions {
+        tx.execute(
+            "INSERT INTO thread_summary_sessions (thread_id, session_id, at) VALUES (?1, ?2, ?3)",
+            params![tid, sid, at],
+        )?;
+    }
+    for (n, at, ord) in &s.versions {
+        tx.execute(
+            "INSERT INTO thread_summary_versions (thread_id, version_n, created_at, ord)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![tid, n, at, ord],
+        )?;
+    }
+    for (vid, at) in &s.looks {
+        tx.execute(
+            "INSERT INTO thread_summary_looks (viewer_id, thread_id, looked_at) VALUES (?1, ?2, ?3)",
+            params![vid, tid, at],
+        )?;
+    }
+    Ok(())
+}
+
+/// A viewer fold (public ID `old` into `new`, viewer rows `old_vid` into
+/// `new_vid`) applied to the instance's thread summaries in `tx`: those
+/// of thread `only`, or every one.
+pub(crate) fn fold_summaries_in(
+    tx: &Connection,
+    only: Option<&str>,
+    (old, old_vid): (&str, Option<&str>),
+    (new, new_vid): (&str, Option<&str>),
+) -> Result<()> {
+    let which = "(?3 IS NULL OR thread_id = ?3)";
+    tx.execute(
+        &format!(
+            "INSERT INTO thread_summary_people (thread_id, public_id, wrote_at, mentioned)
+             SELECT thread_id, ?2, wrote_at, mentioned FROM thread_summary_people
+              WHERE public_id = ?1 AND {which}
+             ON CONFLICT (thread_id, public_id) DO UPDATE SET
+               wrote_at = CASE WHEN wrote_at IS NULL THEN excluded.wrote_at
+                               WHEN excluded.wrote_at IS NULL THEN wrote_at
+                               ELSE MAX(wrote_at, excluded.wrote_at) END,
+               mentioned = MAX(mentioned, excluded.mentioned)"
+        ),
+        params![old, new, only],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM thread_summary_people WHERE public_id = ?1 AND {which}"),
+        params![old, new, only],
+    )?;
+    tx.execute(
+        &format!(
+            "UPDATE thread_summaries SET resolved_by = 'viewer:' || ?2
+              WHERE resolved_by = 'viewer:' || ?1 AND {which}"
+        ),
+        params![old, new, only],
+    )?;
+    if let (Some(from), Some(into)) = (old_vid, new_vid) {
+        tx.execute(
+            &format!(
+                "INSERT INTO thread_summary_looks (viewer_id, thread_id, looked_at)
+                 SELECT ?2, thread_id, looked_at FROM thread_summary_looks
+                  WHERE viewer_id = ?1 AND {which}
+                 ON CONFLICT (viewer_id, thread_id) DO UPDATE SET
+                   looked_at = MAX(looked_at, excluded.looked_at)"
+            ),
+            params![from, into, only],
+        )?;
+        tx.execute(
+            &format!("DELETE FROM thread_summary_looks WHERE viewer_id = ?1 AND {which}"),
+            params![from, into, only],
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether artifact `aid`'s threads moved, or are moving, from this
+/// store (`threads_moved`), read in `c`: what the instance writes of
+/// them then goes to their own store ([`Store::threads_inbound`]).
+pub(crate) fn moved_in(c: &Connection, aid: &str) -> Result<bool> {
+    Ok(c.prepare_cached("SELECT EXISTS (SELECT 1 FROM threads_moved WHERE artifact_id = ?1)")?
+        .query_row(params![aid], |r| r.get(0))?)
+}
+
+/// Whether `tid` is a thread of artifact `aid` here, held or summarised.
+pub(crate) fn thread_of_in(c: &Connection, aid: &str, tid: &str) -> Result<bool> {
+    Ok(c
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1 AND artifact_id = ?2)
+                 OR EXISTS (SELECT 1 FROM thread_summaries WHERE thread_id = ?1 AND artifact_id = ?2)",
+        )?
+        .query_row(params![tid, aid], |r| r.get(0))?)
+}
+
+/// At the instance, links version `n` of moved artifact `aid` to its
+/// thread `tid` (a link `source`, made `now`), in `tx`: in the thread's
+/// summary at once, so what the instance reads shows it, and as a
+/// `version.link` operation for the artifact's own store
+/// (`threads_inbound`), which the host hands it before its next request
+/// ([`Store::apply_thread_ops`] there). A link the summary has already is
+/// made again by nothing.
+pub(crate) fn link_moved_in(
+    tx: &Connection,
+    aid: &str,
+    n: u32,
+    tid: &str,
+    source: &str,
+    now: &str,
+) -> Result<()> {
+    let made = tx.execute(
+        "INSERT OR IGNORE INTO thread_summary_versions (thread_id, version_n, created_at, ord)
+         SELECT ?1, ?2, ?3, COALESCE((SELECT MAX(ord) FROM thread_summary_versions), 0) + 1
+          WHERE EXISTS (SELECT 1 FROM thread_summaries WHERE thread_id = ?1)",
+        params![tid, n, now],
+    )?;
+    let summarised: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM thread_summaries WHERE thread_id = ?1)",
+        params![tid],
+        |r| r.get(0),
+    )?;
+    if summarised && made == 0 {
+        return Ok(());
+    }
+    let body = serde_json::json!({
+        "version_n": n, "thread_id": tid, "source": source, "at": now,
+    });
+    tx.execute(
+        "INSERT INTO threads_inbound (op_id, artifact_id, kind, body_json, created_at)
+         VALUES (?1, ?2, 'version.link', ?3, ?4)",
+        params![clax_core::ids::new_ulid(), aid, body.to_string(), now],
+    )?;
+    Ok(())
+}
+
+/// At a store holding artifacts' threads, puts the summary of each thread
+/// the transaction `tx` wrote (`threads_dirty`, which triggers mark) in
+/// the outbox as `thread.summary`, with the newest viewer fold it
+/// reflects, and clears the marks. Called by every write transaction
+/// before it commits; a store holding no moved threads has no marks.
+pub(crate) fn flush_summaries_in(tx: &Connection, now: &str) -> Result<()> {
+    let dirty: Vec<(String, String)> = tx
+        .prepare_cached("SELECT thread_id, artifact_id FROM threads_dirty ORDER BY thread_id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if dirty.is_empty() {
+        return Ok(());
+    }
+    for (tid, aid) in &dirty {
+        let fold_seq: i64 = tx
+            .query_row(
+                "SELECT fold_seq FROM threads_held WHERE artifact_id = ?1",
+                params![aid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let body = serde_json::json!({
+            "thread_id": tid,
+            "fold_seq": fold_seq,
+            "summary": summary_in(tx, tid)?,
+        });
+        outbox_put(tx, aid, "thread.summary", &body, now)?;
+    }
+    tx.execute("DELETE FROM threads_dirty", [])?;
+    Ok(())
+}
+
+/// Refused: `invalid` with code `threads_not_movable`.
+fn not_movable(msg: String) -> CoreError {
+    CoreError::invalid("threads_not_movable", msg)
+}
+
+/// Why artifact `aid`'s threads cannot move, whatever the outbox carries:
+/// rows the instance keeps that reference them by a foreign key or a
+/// cascade, or that only the instance can serve (`None`: none).
+pub(crate) fn move_refusal(c: &Connection, aid: &str) -> Result<Option<String>> {
+    let checks: &[(&str, &str)] = &[
+        (
+            "a queue's reports",
+            "SELECT EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND queue_id IS NOT NULL)",
+        ),
+        (
+            "agents' feedback rows, which reference its threads",
+            "SELECT EXISTS (SELECT 1 FROM feedback WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
+        ),
+        (
+            "jobs that answer its threads",
+            "SELECT EXISTS (SELECT 1 FROM job_threads WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
+        ),
+        (
+            "threads linked to a remote",
+            "SELECT EXISTS (SELECT 1 FROM linked_threads WHERE artifact_id = ?1)",
+        ),
+        (
+            "ClaxBot follow-ups",
+            "SELECT EXISTS (SELECT 1 FROM bot_follow_ups WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
+        ),
+        (
+            "a live page's (its threads move between pages, link to its next snapshot \
+             and are counted for joined sites by the instance's own rows: live.rs, site.rs, \
+             joined.rs)",
+            "SELECT EXISTS (SELECT 1 FROM live_pages WHERE artifact_id = ?1)
+                 OR EXISTS (SELECT 1 FROM live_pending WHERE artifact_id = ?1)
+                 OR EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND live_path IS NOT NULL)",
+        ),
+        (
+            "approvals or approval requests scoped to its threads",
+            "SELECT EXISTS (SELECT 1 FROM approval_requests WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))
+                 OR EXISTS (SELECT 1 FROM approvals WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
+        ),
+    ];
+    let mut why = Vec::new();
+    for (what, sql) in checks {
+        let has: bool = c.query_row(sql, params![aid], |r| r.get(0))?;
+        if has {
+            why.push(*what);
+        }
+    }
+    Ok((!why.is_empty()).then(|| why.join(", ")))
+}
+
+/// Whether this store holds artifact `aid`'s threads as their own store
+/// (`threads_held`), read in `c`.
+pub(crate) fn held_in(c: &Connection, aid: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM threads_held WHERE artifact_id = ?1)",
+        params![aid],
+        |r| r.get(0),
+    )?)
+}
+
+/// Adds an operation of `kind` with `body` to the outbox for artifact
+/// `aid`, in the thread write's transaction `tx`, and marks the artifact's
+/// threads written here.
+pub(crate) fn outbox_put(
+    tx: &Connection,
+    aid: &str,
+    kind: &str,
+    body: &serde_json::Value,
+    now: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO clax_outbox (op_id, artifact_id, kind, body_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![clax_core::ids::new_ulid(), aid, kind, body.to_string(), now],
+    )?;
+    tx.execute(
+        "UPDATE threads_held SET written = 1 WHERE artifact_id = ?1",
+        params![aid],
+    )?;
+    Ok(())
+}
+
+/// When artifact `aid`'s threads are held here, puts an audit record
+/// about them in the outbox instead of this store's history, and answers
+/// `true`. A record is about them when it names a thread or is of a
+/// thread or comment kind.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn audit_to_outbox(
+    tx: &Connection,
+    at: &str,
+    kind: &str,
+    actor: &str,
+    ids: &clax_core::audit::AuditIds,
+    body: &str,
+) -> Result<bool> {
+    let Some(aid) = ids.artifact.as_deref() else {
+        return Ok(false);
+    };
+    let about = ids.thread.is_some() || kind.starts_with("thread.") || kind.starts_with("comment.");
+    if !about || !held_in(tx, aid)? {
+        return Ok(false);
+    }
+    let op = AuditOp {
+        at: at.to_string(),
+        kind: kind.to_string(),
+        actor: actor.to_string(),
+        artifact: ids.artifact.clone(),
+        artifact2: ids.artifact2.clone(),
+        thread: ids.thread.clone(),
+        session: ids.session.clone(),
+        question: ids.question.clone(),
+        call: ids.call.clone(),
+        origin: ids.origin.clone(),
+        body: body.to_string(),
+    };
+    let body = serde_json::to_value(&op).expect("serialisable audit operation");
+    outbox_put(tx, aid, "audit", &body, at)?;
+    Ok(true)
+}
+
+/// Fold `f` applied to artifact `aid`'s thread rows in `tx`: the
+/// statements of `crate::viewers::fold` and `fold_authorship` on the
+/// tables of [`THREAD_TABLES`], limited to the artifact's rows.
+fn fold_thread_rows_in(
+    tx: &rusqlite::Transaction<'_>,
+    aid: &str,
+    f: &crate::app_data::Fold,
+    now: &str,
+) -> Result<()> {
+    let (old, new) = (f.old.as_str(), f.new.as_str());
+    let token = if f.into_owner {
+        clax_core::visibility::OWNER
+    } else {
+        new
+    };
+    let of_threads = "SELECT id FROM threads WHERE artifact_id = ?3";
+    tx.execute(
+        &format!(
+            "UPDATE comments SET author_public_id = ?2
+              WHERE author_public_id = ?1 AND thread_id IN ({of_threads})"
+        ),
+        params![old, new, aid],
+    )?;
+    let of_comments = "SELECT c.id FROM comments c JOIN threads t ON t.id = c.thread_id
+                        WHERE t.artifact_id = ?3";
+    tx.execute(
+        &format!(
+            "UPDATE OR IGNORE mentions SET public_id = ?2
+              WHERE public_id = ?1 AND comment_id IN ({of_comments})"
+        ),
+        params![old, new, aid],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM mentions WHERE public_id = ?1 AND comment_id IN ({of_comments})"),
+        params![old, aid, aid],
+    )?;
+    tx.execute(
+        "UPDATE threads SET resolved_by = 'viewer:' || ?2
+          WHERE resolved_by = 'viewer:' || ?1 AND artifact_id = ?3",
+        params![old, new, aid],
+    )?;
+    tx.execute(
+        "UPDATE threads SET resolved_by_person = ?2 WHERE resolved_by_person = ?1 AND artifact_id = ?3",
+        params![old, token, aid],
+    )?;
+    tx.execute(
+        "UPDATE send_batches SET sender = ?2 WHERE sender = ?1 AND artifact_id = ?3",
+        params![old, token, aid],
+    )?;
+    tx.execute(
+        &format!(
+            "UPDATE OR IGNORE page_authors SET author = ?2
+              WHERE author = ?1 AND kind = 'comment' AND id IN ({of_comments})"
+        ),
+        params![old, token, aid],
+    )?;
+    tx.execute(
+        &format!(
+            "DELETE FROM page_authors WHERE author = ?1 AND kind = 'comment' AND id IN ({of_comments})"
+        ),
+        params![old, aid, aid],
+    )?;
+    if let (Some(from), Some(into)) = (f.old_viewer_id.as_deref(), f.new_viewer_id.as_deref()) {
+        tx.execute(
+            "INSERT OR IGNORE INTO viewers (id, public_id, created_at) VALUES (?1, ?2, ?3)",
+            params![into, new, now],
+        )?;
+        tx.execute(
+            &format!(
+                "INSERT INTO viewer_threads (viewer_id, thread_id, looked_at)
+                 SELECT ?2, thread_id, looked_at FROM viewer_threads
+                  WHERE viewer_id = ?1 AND thread_id IN ({of_threads})
+                 ON CONFLICT (viewer_id, thread_id) DO UPDATE SET
+                   looked_at = MAX(looked_at, excluded.looked_at)"
+            ),
+            params![from, into, aid],
+        )?;
+        tx.execute(
+            &format!(
+                "DELETE FROM viewer_threads WHERE viewer_id = ?1 AND thread_id IN ({of_threads})"
+            ),
+            params![from, into, aid],
+        )?;
+    }
+    Ok(())
+}
+
+/// The oldest `limit` operations of artifact `aid` in `table` (the
+/// outbox or the inbound queue), in order.
+fn ops_of(c: &Connection, table: &str, aid: &ArtifactId, limit: usize) -> Result<Vec<ClaxOp>> {
+    let rows: Vec<(i64, String, String, String, String)> = c
+        .prepare_cached(&format!(
+            "SELECT seq, op_id, kind, body_json, created_at FROM {table}
+              WHERE artifact_id = ?1 ORDER BY seq LIMIT ?2"
+        ))?
+        .query_map(params![aid.as_str(), limit as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    rows.into_iter()
+        .map(|(seq, op_id, kind, body, created_at)| {
+            let body = serde_json::from_str(&body).map_err(|_| CoreError::Corrupt {
+                artifact_id: aid.as_str().to_string(),
+                column: "body_json",
+                version: None,
+            })?;
+            Ok(ClaxOp {
+                seq,
+                op_id,
+                kind,
+                body,
+                created_at,
+            })
+        })
+        .collect()
+}
+
+/// The rows of artifact `aid`'s threads ([`THREAD_TABLES`]) in `c`.
+fn select_threads(c: &Connection, aid: &str) -> Result<ClaxRows> {
+    let tables = THREAD_TABLES
+        .iter()
+        .map(|t| select(c, t, Some(aid), &[&aid]))
+        .collect::<Result<_>>()?;
+    Ok(ClaxRows { tables })
+}
+
+impl Store {
+    /// Where artifact `aid`'s thread rows stand at this store (`None`:
+    /// here, and not moving).
+    pub fn threads_move_state(&self, aid: &ArtifactId) -> Result<Option<MoveState>> {
+        self.with_read(|c| {
+            let state: Option<String> = c
+                .query_row(
+                    "SELECT state FROM threads_moved WHERE artifact_id = ?1",
+                    params![aid.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(state.map(|s| match s.as_str() {
+                "moved" => MoveState::Moved,
+                _ => MoveState::Moving,
+            }))
+        })
+    }
+
+    /// Starts (or resumes) moving artifact `aid`'s threads to its own
+    /// store: fences them here ([module docs](self), step 1).
+    ///
+    /// # Errors
+    /// `threads_not_movable` while [`UNMOVED`] lists anything, or for an
+    /// artifact [`move_refusal`] names a reason for: nothing is fenced and
+    /// its threads stay here. `NotFound` for an artifact this store does
+    /// not hold.
+    pub fn begin_threads_move(&self, aid: &ArtifactId) -> Result<MoveState> {
+        if !UNMOVED.is_empty() {
+            return Err(not_movable(format!(
+                "a thread write still changes what the outbox does not carry: {}",
+                UNMOVED
+                    .iter()
+                    .map(|u| u.what)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )));
+        }
+        self.fence_threads(aid)
+    }
+
+    /// [`Store::begin_threads_move`] without [`UNMOVED`]'s refusal.
+    pub(crate) fn fence_threads(&self, aid: &ArtifactId) -> Result<MoveState> {
+        let now = self.now();
+        self.with_tx(|tx| {
+            let id = aid.as_str();
+            let held: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM artifacts WHERE id = ?1)",
+                params![id],
+                |r| r.get(0),
+            )?;
+            if !held {
+                return Err(CoreError::NotFound);
+            }
+            let state: Option<String> = tx
+                .query_row(
+                    "SELECT state FROM threads_moved WHERE artifact_id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match state.as_deref() {
+                Some("moved") => return Ok(MoveState::Moved),
+                Some(_) => return Ok(MoveState::Moving),
+                None => {}
+            }
+            if let Some(why) = move_refusal(tx, id)? {
+                return Err(not_movable(format!("its threads have {why}")));
+            }
+            tx.execute(
+                "INSERT INTO threads_moved (artifact_id, state, at) VALUES (?1, 'moving', ?2)",
+                params![id, now],
+            )?;
+            Ok(MoveState::Moving)
+        })
+    }
+
+    /// Artifact `aid`'s thread rows ([`THREAD_TABLES`]), read in one
+    /// snapshot while they are fenced ([module docs](self), step 2).
+    ///
+    /// # Errors
+    /// `threads_not_moving` (invalid) unless the artifact is fenced and
+    /// its rows still here.
+    pub fn export_threads(&self, aid: &ArtifactId) -> Result<ThreadExport> {
+        self.with_read(|c| {
+            let state: Option<String> = c
+                .query_row(
+                    "SELECT state FROM threads_moved WHERE artifact_id = ?1",
+                    params![aid.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if state.as_deref() != Some("moving") {
+                return Err(CoreError::invalid(
+                    "threads_not_moving",
+                    "an artifact's threads are exported only while they move",
+                ));
+            }
+            let fold_seq: i64 = c.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM app_data_folds",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(ThreadExport {
+                rows: select_threads(c, aid.as_str())?,
+                fold_seq,
+            })
+        })
+    }
+
+    /// Takes artifact `aid`'s thread rows `export` in as their own store,
+    /// replacing what it holds of them, and marks them held, with the
+    /// newest viewer fold they reflect, in one
+    /// transaction ([module docs](self), step 3). The artifact's own row
+    /// must be here already (its site copy).
+    ///
+    /// # Errors
+    /// `threads_written` (invalid) once this store wrote any of the
+    /// artifact's threads, and nothing is taken in; `clax_rows` for a
+    /// table [`THREAD_TABLES`] lacks; the database's (a row whose parent
+    /// is missing fails at commit).
+    pub fn import_threads(&self, aid: &ArtifactId, export: &ThreadExport) -> Result<()> {
+        let now = self.now();
+        self.with_tx(|tx| {
+            let id = aid.as_str();
+            let written: Option<bool> = tx
+                .query_row(
+                    "SELECT written FROM threads_held WHERE artifact_id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if written == Some(true) {
+                return Err(CoreError::invalid(
+                    "threads_written",
+                    "this store wrote the artifact's threads since it took them in",
+                ));
+            }
+            tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+            for t in &export.rows.tables {
+                if t.key.as_deref().is_some_and(|k| k != id) {
+                    return Err(CoreError::invalid(
+                        "clax_rows",
+                        "rows of another artifact's threads",
+                    ));
+                }
+                take_in_with(tx, t, THREAD_TABLES)?;
+            }
+            tx.execute(
+                "INSERT INTO threads_held (artifact_id, imported_at, fold_seq) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (artifact_id) DO UPDATE SET imported_at = excluded.imported_at,
+                   fold_seq = excluded.fold_seq",
+                params![id, now, export.fold_seq],
+            )?;
+            // The instance writes these threads' summaries as it forgets
+            // their rows: an import again is no write of them.
+            tx.execute(
+                "DELETE FROM threads_dirty WHERE artifact_id = ?1",
+                params![id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Deletes artifact `aid`'s thread rows here and marks it moved, in one
+    /// transaction, once its own store holds them ([module docs](self),
+    /// step 4). An artifact moved already is left as it is.
+    ///
+    /// # Errors
+    /// `threads_not_moving` (invalid) for an artifact not fenced.
+    pub fn forget_threads(&self, aid: &ArtifactId) -> Result<()> {
+        let now = self.now();
+        self.with_tx(|tx| {
+            let id = aid.as_str();
+            let state: Option<String> = tx
+                .query_row(
+                    "SELECT state FROM threads_moved WHERE artifact_id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match state.as_deref() {
+                Some("moved") => return Ok(()),
+                Some(_) => {}
+                None => {
+                    return Err(CoreError::invalid(
+                        "threads_not_moving",
+                        "an artifact's threads are forgotten only once they moved",
+                    ));
+                }
+            }
+            tx.execute(
+                "UPDATE threads_moved SET state = 'forgetting' WHERE artifact_id = ?1",
+                params![id],
+            )?;
+            // What the instance reads of them from now on.
+            let tids: Vec<String> = tx
+                .prepare("SELECT id FROM threads WHERE artifact_id = ?1")?
+                .query_map(params![id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for tid in &tids {
+                put_summary_in(tx, tid, summary_in(tx, tid)?.as_ref())?;
+            }
+            // Children first; `viewers` rows are the instance's own.
+            for t in THREAD_TABLES
+                .iter()
+                .rev()
+                .filter(|t| t.take == Take::Replace)
+            {
+                tx.execute(
+                    &format!("DELETE FROM \"{}\" WHERE {}", t.name, t.rows),
+                    params![id],
+                )?;
+            }
+            tx.execute(
+                "UPDATE threads_moved SET state = 'moved', at = ?2 WHERE artifact_id = ?1",
+                params![id, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The artifact thread `tid` belongs to as this store knows it: by its
+    /// rows here, or by its summary once its artifact's threads moved
+    /// (`None`: neither).
+    pub fn artifact_of_thread(&self, tid: &str) -> Result<Option<ArtifactId>> {
+        self.with_read(|c| {
+            let aid: Option<String> = c
+                .prepare_cached(
+                    "SELECT artifact_id FROM threads WHERE id = ?1
+                     UNION ALL SELECT artifact_id FROM thread_summaries WHERE thread_id = ?1
+                     LIMIT 1",
+                )?
+                .query_row(params![tid], |r| r.get(0))
+                .optional()?;
+            aid.map(|a| ArtifactId::parse(&a)).transpose()
+        })
+    }
+
+    /// Whether this store holds artifact `aid`'s threads as their own
+    /// store.
+    pub fn threads_held(&self, aid: &ArtifactId) -> Result<bool> {
+        self.with_read(|c| held_in(c, aid.as_str()))
+    }
+
+    /// The newest viewer fold in the log (`app_data_folds`; 0 for none).
+    pub fn fold_newest(&self) -> Result<i64> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM app_data_folds",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// The newest viewer fold artifact `aid`'s threads held here reflect.
+    ///
+    /// # Errors
+    /// `NotFound` when this store does not hold them.
+    pub fn thread_fold_mark(&self, aid: &ArtifactId) -> Result<i64> {
+        self.with_read(|c| {
+            c.query_row(
+                "SELECT fold_seq FROM threads_held WHERE artifact_id = ?1",
+                params![aid.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)
+        })
+    }
+
+    /// Applies to artifact `aid`'s threads held here each of `folds` past
+    /// the newest they reflect, in order, as the instance's fold rewrites
+    /// its own (`crate::viewers::fold`): a comment's author, a mention, who
+    /// resolved a thread, a batch's sender, a page comment's authors, and a
+    /// look (by viewer row; the new viewer's row is made, without a name,
+    /// when this store lacks it). Answers the newest fold they now reflect.
+    ///
+    /// # Errors
+    /// `NotFound` when this store does not hold them; the database's.
+    pub fn fold_threads(&self, aid: &ArtifactId, folds: &[crate::app_data::Fold]) -> Result<i64> {
+        let now = self.now();
+        self.with_tx(|tx| {
+            let id = aid.as_str();
+            let mut mark: i64 = tx
+                .query_row(
+                    "SELECT fold_seq FROM threads_held WHERE artifact_id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(CoreError::NotFound)?;
+            for f in folds {
+                if f.seq > mark {
+                    fold_thread_rows_in(tx, id, f, &now)?;
+                    mark = f.seq;
+                }
+            }
+            tx.execute(
+                "UPDATE threads_held SET fold_seq = ?2 WHERE artifact_id = ?1",
+                params![id, mark],
+            )?;
+            Ok(mark)
+        })
+    }
+
+    /// The oldest `limit` operations the instance wrote of artifact
+    /// `aid`'s moved threads for their own store, in order
+    /// ([`link_moved_in`]). The host hands them there
+    /// ([`Store::apply_thread_ops`]) and then drops them here
+    /// ([`Store::threads_inbound_taken`]).
+    pub fn threads_inbound(&self, aid: &ArtifactId, limit: usize) -> Result<Vec<ClaxOp>> {
+        self.with_read(|c| ops_of(c, "threads_inbound", aid, limit))
+    }
+
+    /// Drops the operations for artifact `aid`'s own store up to `seq`,
+    /// which it took.
+    pub fn threads_inbound_taken(&self, aid: &ArtifactId, seq: i64) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute(
+                "DELETE FROM threads_inbound WHERE artifact_id = ?1 AND seq <= ?2",
+                params![aid.as_str(), seq],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// At artifact `aid`'s own store, applies `ops`, the instance's
+    /// operations on its threads ([`Store::threads_inbound`] there), in
+    /// their order, in one transaction, each once by its ID or `seq` (as
+    /// [`Store::apply_clax_ops`]). Answers how many it applied. A
+    /// `version.link` links a version to one of the artifact's threads, as
+    /// a publish at the instance does where nothing moved.
+    ///
+    /// # Errors
+    /// `NotFound` when this store does not hold the artifact's threads;
+    /// `thread_op` (invalid) for an operation of an unknown kind or naming
+    /// another artifact's thread, and nothing is applied.
+    pub fn apply_thread_ops(&self, aid: &ArtifactId, ops: &[ClaxOp]) -> Result<usize> {
+        let now = self.now();
+        let mut ops: Vec<&ClaxOp> = ops.iter().collect();
+        ops.sort_by_key(|o| o.seq);
+        self.with_tx(|tx| {
+            let id = aid.as_str();
+            if !held_in(tx, id)? {
+                return Err(CoreError::NotFound);
+            }
+            let mut newest: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM thread_ops_applied WHERE artifact_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            let mut applied = 0;
+            for op in ops {
+                let seen: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM thread_ops_applied WHERE op_id = ?1)",
+                    params![op.op_id],
+                    |r| r.get(0),
+                )?;
+                if seen || op.seq <= newest {
+                    continue;
+                }
+                let bad = |m: &str| {
+                    CoreError::invalid("thread_op", format!("{} ({}): {m}", op.op_id, op.kind))
+                };
+                match op.kind.as_str() {
+                    "version.link" => {
+                        #[derive(Deserialize)]
+                        struct Link {
+                            version_n: u32,
+                            thread_id: String,
+                            source: String,
+                            at: String,
+                        }
+                        let l: Link = serde_json::from_value(op.body.clone())
+                            .map_err(|e| bad(&e.to_string()))?;
+                        let ours: bool = tx.query_row(
+                            "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1 AND artifact_id = ?2)",
+                            params![l.thread_id, id],
+                            |r| r.get(0),
+                        )?;
+                        if !ours {
+                            return Err(bad("a thread of another artifact"));
+                        }
+                        tx.execute(
+                            "INSERT OR IGNORE INTO version_threads
+                               (artifact_id, version_n, thread_id, source, created_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![id, l.version_n, l.thread_id, l.source, l.at],
+                        )?;
+                    }
+                    _ => return Err(bad("an operation this build does not know")),
+                }
+                tx.execute(
+                    "INSERT INTO thread_ops_applied (op_id, artifact_id, seq, applied_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![op.op_id, id, op.seq, now],
+                )?;
+                newest = op.seq;
+                applied += 1;
+            }
+            Ok(applied)
+        })
+    }
+
+    /// The oldest `limit` operations of artifact `aid`'s outbox, in order.
+    pub fn clax_outbox(&self, aid: &ArtifactId, limit: usize) -> Result<Vec<ClaxOp>> {
+        self.with_read(|c| ops_of(c, "clax_outbox", aid, limit))
+    }
+
+    /// Drops artifact `aid`'s outbox operations up to `seq`, which the
+    /// instance took.
+    pub fn clax_outbox_taken(&self, aid: &ArtifactId, seq: i64) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute(
+                "DELETE FROM clax_outbox WHERE artifact_id = ?1 AND seq <= ?2",
+                params![aid.as_str(), seq],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Applies `ops`, artifact `aid`'s own store's outbox operations, in
+    /// their order, in one transaction: each one this store applied
+    /// already (its ID recorded, or a `seq` at or below the newest applied
+    /// of `aid`) is passed over. Answers how many it applied. Acts on
+    /// `aid` alone: an operation naming another artifact is refused.
+    ///
+    /// # Errors
+    /// `clax_op` (invalid) for an operation of an unknown kind or one
+    /// naming another artifact, and nothing is applied; the database's.
+    pub fn apply_clax_ops(&self, aid: &ArtifactId, ops: &[ClaxOp]) -> Result<usize> {
+        let now = self.now();
+        let mut ops: Vec<&ClaxOp> = ops.iter().collect();
+        ops.sort_by_key(|o| o.seq);
+        self.with_tx(|tx| {
+            let id = aid.as_str();
+            let mut newest: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM clax_ops_applied WHERE artifact_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            let mut applied = 0;
+            for op in ops {
+                let seen: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM clax_ops_applied WHERE op_id = ?1)",
+                    params![op.op_id],
+                    |r| r.get(0),
+                )?;
+                if seen || op.seq <= newest {
+                    continue;
+                }
+                self.apply_clax_op(tx, id, op)?;
+                tx.execute(
+                    "INSERT INTO clax_ops_applied (op_id, artifact_id, seq, applied_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![op.op_id, id, op.seq, now],
+                )?;
+                newest = op.seq;
+                applied += 1;
+            }
+            Ok(applied)
+        })
+    }
+
+    fn apply_clax_op(&self, tx: &rusqlite::Transaction<'_>, aid: &str, op: &ClaxOp) -> Result<()> {
+        let bad =
+            |m: &str| CoreError::invalid("clax_op", format!("{} ({}): {m}", op.op_id, op.kind));
+        match op.kind.as_str() {
+            "audit" => {
+                let a: AuditOp =
+                    serde_json::from_value(op.body.clone()).map_err(|e| bad(&e.to_string()))?;
+                if a.artifact.as_deref() != Some(aid) {
+                    return Err(bad("an audit record of another artifact"));
+                }
+                let ids = clax_core::audit::AuditIds {
+                    artifact: a.artifact,
+                    artifact2: a.artifact2,
+                    thread: a.thread,
+                    session: a.session,
+                    question: a.question,
+                    call: a.call,
+                    origin: a.origin,
+                };
+                self.record_audit_row(tx, &a.at, &a.kind, &a.actor, &ids, &a.body)
+            }
+            "quickstart.stop" => {
+                let at = op
+                    .body
+                    .get("at")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| bad("no time"))?;
+                tx.execute(
+                    "UPDATE quickstarts SET stopped_at = ?2 WHERE artifact_id = ?1 AND stopped_at IS NULL",
+                    params![aid, at],
+                )?;
+                Ok(())
+            }
+            "inbox.reply" => {
+                #[derive(Deserialize)]
+                struct Reply {
+                    comment_id: String,
+                    thread_id: String,
+                    session_id: Option<String>,
+                    body: String,
+                    at: String,
+                    people: Vec<String>,
+                }
+                let r: Reply =
+                    serde_json::from_value(op.body.clone()).map_err(|e| bad(&e.to_string()))?;
+                crate::inbox::note_reply_among(
+                    tx,
+                    &r.comment_id,
+                    &r.thread_id,
+                    aid,
+                    r.session_id.as_deref(),
+                    &r.body,
+                    &r.at,
+                    |pid| Ok(r.people.iter().any(|p| p == pid)),
+                )?;
+                Ok(())
+            }
+            "inbox.look" => {
+                #[derive(Deserialize)]
+                struct Look {
+                    viewer_id: String,
+                    thread_ids: Vec<String>,
+                    at: String,
+                }
+                let l: Look =
+                    serde_json::from_value(op.body.clone()).map_err(|e| bad(&e.to_string()))?;
+                crate::inbox::read_by_look(tx, &l.viewer_id, aid, &l.thread_ids, &l.at)
+            }
+            "thread.summary" => {
+                #[derive(Deserialize)]
+                struct Summary {
+                    thread_id: String,
+                    fold_seq: i64,
+                    summary: Option<ThreadSummary>,
+                }
+                let m: Summary =
+                    serde_json::from_value(op.body.clone()).map_err(|e| bad(&e.to_string()))?;
+                let theirs: Option<String> = tx
+                    .query_row(
+                        "SELECT artifact_id FROM thread_summaries WHERE thread_id = ?1
+                         UNION ALL SELECT artifact_id FROM threads WHERE id = ?1",
+                        params![m.thread_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let ours = |a: &str| a == aid;
+                if theirs.as_deref().is_some_and(|a| !ours(a))
+                    || m.summary.as_ref().is_some_and(|s| {
+                        !ours(&s.artifact_id) || s.thread_id != m.thread_id
+                    })
+                {
+                    return Err(bad("a summary of another artifact's thread"));
+                }
+                put_summary_in(tx, &m.thread_id, m.summary.as_ref())?;
+                // Folds the instance made after those the clax applied.
+                let folds: Vec<(String, String, Option<String>, Option<String>)> = tx
+                    .prepare_cached(
+                        "SELECT old, new, old_viewer_id, new_viewer_id FROM app_data_folds
+                          WHERE seq > ?1 ORDER BY seq",
+                    )?
+                    .query_map(params![m.fold_seq], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                for (old, new, old_vid, new_vid) in &folds {
+                    fold_summaries_in(
+                        tx,
+                        Some(&m.thread_id),
+                        (old, old_vid.as_deref()),
+                        (new, new_vid.as_deref()),
+                    )?;
+                }
+                Ok(())
+            }
+            _ => Err(bad("an operation this build does not know")),
+        }
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests;

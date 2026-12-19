@@ -259,7 +259,7 @@ pub struct ClaxRows {
 
 /// The rows of `t` that its rule selects on `c` with `binds`, in a stable
 /// order (by their values), with the table's column names.
-fn select(
+pub(crate) fn select(
     c: &Connection,
     t: &ClaxTable,
     key: Option<&str>,
@@ -302,6 +302,25 @@ fn refused(msg: String) -> CoreError {
 fn take_in(tx: &rusqlite::Transaction<'_>, rows: &TableRows) -> Result<()> {
     let spec = spec_of(&rows.table)
         .ok_or_else(|| refused(format!("'{}' is not a table an export carries", rows.table)))?;
+    take_in_as(tx, rows, spec)
+}
+
+/// Takes `rows` of one table in on `tx` as `list` says its table is
+/// taken in ([`Take`]): `clax_rows` (invalid) for a table `list` lacks.
+pub(crate) fn take_in_with(
+    tx: &rusqlite::Transaction<'_>,
+    rows: &TableRows,
+    list: &'static [ClaxTable],
+) -> Result<()> {
+    let spec = list
+        .iter()
+        .find(|t| t.name == rows.table)
+        .ok_or_else(|| refused(format!("'{}' is not a table an export carries", rows.table)))?;
+    take_in_as(tx, rows, spec)
+}
+
+/// Takes `rows` in on `tx` as `spec` says.
+fn take_in_as(tx: &rusqlite::Transaction<'_>, rows: &TableRows, spec: &ClaxTable) -> Result<()> {
     let known: Vec<String> = tx
         .prepare_cached("SELECT name FROM pragma_table_info(?1)")?
         .query_map(params![spec.name], |r| r.get(0))?
