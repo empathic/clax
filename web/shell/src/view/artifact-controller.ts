@@ -456,6 +456,9 @@ export class ArtifactController {
    * proved again while the page stays (`site-refresh.ts`, loaded once a
    * page's handshake lands: a view without a site frame never loads it). */
   private refresh: SiteRefresh | null = null;
+  /** Told each time `refresh` made the content frame's pass again
+   * (`CapEnv.onSitePass`). */
+  private readonly sitePass = new Set<() => void>();
 
   /** `init.boot`: the daemon's first-load data for this artifact, read in
    * place of the first requests (the artifact, its threads, the viewer). */
@@ -825,6 +828,7 @@ export class ArtifactController {
           spectating: () => this.s.spectator !== null,
           commentsOff: () => commentsOff(this.s),
           journal: () => this.dbJournal,
+          onSitePass: (fn: () => void) => { this.sitePass.add(fn); return () => { this.sitePass.delete(fn); }; },
         };
       }));
       // It hears of the UI in the next reaction pass, as the effect that
@@ -1479,7 +1483,11 @@ export class ArtifactController {
             // brings back.
             void import("./site-refresh").then(mod => {
               if (this.disposed || this.hs !== landed) return;
-              this.refresh ??= new mod.SiteRefresh({ origin: site, codeFor: state => this.codeFor(state) });
+              this.refresh ??= new mod.SiteRefresh({
+                origin: site,
+                codeFor: state => this.codeFor(state),
+                onMade: () => { for (const fn of [...this.sitePass]) fn(); },
+              });
               this.refresh.made();
             }, () => {});
           }

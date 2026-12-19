@@ -101,6 +101,11 @@ export interface CapEnv {
    * 2026-10-21-app-push-pull §5.6): the page's comment writes and composer
    * reject `unavailable` without a request, as a spectator's do. */
   commentsOff?(): boolean;
+  /** Calls `fn` each time the frame's site pass is made again in the
+   * background (view/site-refresh.ts): the shell's hand-off landed, and a
+   * room socket refused on the pass before can connect once more (rule 10
+   * of the access design of 2026-12-17); returns the unsubscriber. */
+  onSitePass?(fn: () => void): () => void;
   /** The write journal of an app bundle's live migration (app/host.ts),
    * while one runs: `db` sends each document's value before the first write
    * to it, and writes only once the journal has it. */

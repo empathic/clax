@@ -14,6 +14,21 @@
 // (`room/viewer`, after `room.watch`), and, top-level, from the site's
 // `whoami` read again as the page comes back into view.
 //
+// Closed 4401 `reproof` (its site pass too old to go on without being proved
+// again), the room connects once more with the pass the browser holds then;
+// framed, if the site refuses that one too, once more after the shell's next
+// hand-off lands (`room/pass`: the shell made the frame's pass again in the
+// background). A socket that closes before it opens says nothing of why, so
+// the site's `whoami` tells a refusal (401) from a network error or an
+// unrelated failure, after which it goes on reconnecting; only a refusal
+// past those tries ends the room `revoked` (rule 10 of the access design of
+// 2026-12-17).
+//
+// The shell's hand-off reaches an open socket too: the room presents the
+// frame's new pass to it (`POST /_clax/api/room/pass`, the cookie carrying
+// it), which lives by it from then on (rule 12) instead of closing 4401
+// `reproof` at the hour or the hard limit of the pass it connected with.
+//
 // Framed, the socket waits for the shell's answer to `watch`: a shell whose
 // view has no rooms (the Clax app's, whose scheme handlers carry no
 // WebSocket) refuses it `capability_disabled`, and then no socket opens and
@@ -51,11 +66,14 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
   let wanted = false;
   let terminal = false;
   let attempt = 0;
-  // The server closed the socket 4401 `reproof` (its site pass too old to
-  // renew without a ticket): the next socket carries the pass the browser
-  // holds now, which the shell makes again in the background. One that
-  // closes before it opens ends the room, as a refusal does.
-  let reproofing = false;
+  // Since the server closed the socket 4401 `reproof` (its site pass too
+  // old to renew without a ticket), and until one opens: "now" while the
+  // next socket carries the pass the browser holds now; "handoff" once
+  // that was refused and a framed page waits for its shell's next hand-off
+  // (or connects with the pass it brought).
+  let reproofing: "now" | "handoff" | null = null;
+  // Framed, waiting for the shell's next hand-off to connect once more.
+  let awaitingHandoff = false;
   let seq = 0;
   const presence = new Map<string | null, unknown>();
   const joined = new Set<string>();
@@ -131,7 +149,7 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
       retired = null;
       isOpen = true;
       attempt = 0;
-      reproofing = false;
+      reproofing = null;
       push("connection", { connected: true });
       for (const [room, state] of presence) send({ t: "presence", room, state });
       for (const room of joined) rejoin(room);
@@ -153,10 +171,9 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
       if (was) push("connection", { connected: false });
       // Another viewer's socket holds the label: take a fresh one.
       if (e.code === 4403 && e.reason === "peer_taken") label = peerLabel();
-      else if (e.code === 4401 && e.reason === "reproof" && !reproofing) reproofing = true;
+      else if (e.code === 4401 && e.reason === "reproof") reproofing = "now";
       else if (reproofing && !was) {
-        terminal = true;
-        push("error", { room: null, code: "revoked", message: "this view's access to the room was withdrawn" });
+        void refusedOrNot();
         return;
       } else if (e.code === 4403 || e.code === 4409) {
         terminal = true;
@@ -166,8 +183,40 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
         }
         return;
       }
-      setTimeout(connect, RECONNECT_MS[Math.min(attempt++, RECONNECT_MS.length - 1)]);
+      retry();
     };
+  }
+
+  const retry = () => { setTimeout(connect, RECONNECT_MS[Math.min(attempt++, RECONNECT_MS.length - 1)]); };
+
+  /** A socket closed before it opened while reproofing: the site's
+   * `whoami` says whether the pass the browser holds is refused. Refused,
+   * a framed page waits for its shell's next hand-off once, and otherwise
+   * the room ends; served, or the site not reached, it connects again. */
+  async function refusedOrNot() {
+    const refused = await client.call("user", "whoami", []).then(
+      () => false,
+      e => isCapabilityError(e) && e.code === "unauthenticated",
+    );
+    if (!wanted || terminal || ws) return;
+    if (!refused) return retry();
+    if (shell && reproofing === "now") {
+      reproofing = "handoff";
+      awaitingHandoff = true;
+      return;
+    }
+    terminal = true;
+    push("error", { room: null, code: "revoked", message: "this view's access to the room was withdrawn" });
+  }
+
+  /** The shell made the frame's pass again: an open socket takes it (a
+   * refusal changes nothing), and a room waiting for it connects once
+   * more. One connecting carries it already. */
+  function handedOff() {
+    if (ws && isOpen) client.call("room", "pass", []).catch(() => {});
+    if (!awaitingHandoff) return;
+    awaitingHandoff = false;
+    connect();
   }
 
   /** The viewer changed: a new socket under the same label, at their new
@@ -193,6 +242,7 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
     ? shell.use("room").then(g => {
       if (!g) return;
       shell.on("room", "viewer", renamed);
+      shell.on("room", "pass", handedOff);
       return shell.call("room", "watch", []);
     }).catch(e => { if (isCapabilityError(e) && e.code === "capability_disabled") disabled = e; })
       .finally(() => { settled = true; })

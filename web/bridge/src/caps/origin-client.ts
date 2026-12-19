@@ -273,6 +273,10 @@ export function originClient(base: URL, relay?: SiteRelay): OriginClient {
       case "user.whoami":
         // A 401 is the site's `site_session_required`: no session reached it.
         return send("whoami", {}, (s, e) => (s === 401 ? new CapabilityError("unauthenticated", e.message ?? "no site session", {}, "user") : otherError("user")(s, e)));
+      case "room.pass":
+        // The site cookie's pass, presented to this session's open room
+        // sockets (rule 12): the pass itself is in no body.
+        return send("room/pass", { method: "POST" }, otherError("room"));
       case "artifact.get":
         return ((await send("artifact", {}, otherError("artifact"))) as { artifact: unknown }).artifact;
       default:

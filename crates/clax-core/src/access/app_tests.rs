@@ -786,6 +786,29 @@ fn rule_10_the_alarm_closes_a_socket_at_the_hard_limit_and_at_expiry() {
     );
 }
 
+/// Rule 10: each message a socket carries is judged against its session's
+/// expiry and the hard limit, by the time alone, so an alarm that rings
+/// late lets nothing through; an older generation is its check's to find.
+#[test]
+fn rule_10_a_socket_s_messages_lapse_at_the_hard_limit_and_at_expiry() {
+    let app = app_at(2);
+    let p = pass("ses_a", 2);
+    assert_eq!(app.socket_lapsed(&socket(&p), NOW + HARD_LIMIT_S), None);
+    assert_eq!(
+        app.socket_lapsed(&socket(&p), NOW + HARD_LIMIT_S + 1),
+        Some(Refusal::NotServed(NotServed::ProvedTooLongAgo))
+    );
+    let expires = NOW + 30 * DAY;
+    let late = sign(&claims("ses_a", Level::View, 2, expires - 10));
+    assert_eq!(app.socket_lapsed(&socket(&late), expires - 1), None);
+    assert_eq!(
+        app.socket_lapsed(&socket(&late), expires),
+        Some(Refusal::NotServed(NotServed::SessionExpired))
+    );
+    let older = pass("ses_a", 1);
+    assert_eq!(app.socket_lapsed(&socket(&older), NOW), None);
+}
+
 // Rule 12.
 
 /// teeth: `check_9_catches_a_socket_that_takes_another_session_s_pass` and

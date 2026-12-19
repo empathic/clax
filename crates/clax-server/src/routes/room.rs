@@ -38,12 +38,18 @@
 //! A site socket is registered with its server's app objects while it is
 //! open (`clax_http::app_access::AppSites::hold_socket`), so their alarm
 //! checks it again when its session expires or its pass passes the hard
-//! limit, with no other event.
+//! limit, with no other event. The registration holds the pass the socket
+//! lives by, which every check reads ([`follow`]): the renewal of its pass
+//! once answered (rules 11 and 12), and a newer pass of the same session its
+//! browser presents on the site's `POST /_clax/api/room/pass` (rule 12,
+//! [`room_pass`]), so a page whose pass the shell made again in the
+//! background goes on past the hour and the hard limit of the pass it
+//! connected with.
 
 #[cfg(not(target_arch = "wasm32"))]
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use clax_core::db::{Caller, Level};
 use clax_core::room::{
     MAX_JOINED, Topics, check_json, check_presence, peer_label_ok, room_name_ok, topic_ok,
@@ -482,12 +488,12 @@ async fn session(
         claim: seat,
     };
     let mut events = s.events.subscribe();
-    let check = RoomCheck {
+    let mut check = RoomCheck {
         aid: aid.clone(),
         site,
         session,
     };
-    let _site = site_hold(&s, &check);
+    let hold = site_hold(&s, &check);
     let mut shutdown = s.shutdown.clone();
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     // Rule 10: while its pass's renewal is unanswered the socket is held:
@@ -516,7 +522,11 @@ async fn session(
         }
     }
     loop {
+        // In the order written: what was published (a change to who may
+        // read, a peer label taken, the session ended) is acted on before
+        // a frame or message ready with it goes through.
         let out: Vec<Value> = tokio::select! {
+            biased;
             () = claim.replaced.notified() => {
                 drop(conn);
                 let _ = socket.send(close(4409, "replaced")).await;
@@ -529,6 +539,7 @@ async fn session(
                 return;
             }
             ev = events.recv() => {
+                follow(&mut check, hold.as_ref());
                 let found = match ev {
                     Ok(stamped) => check.ended_by(&s, &stamped.event).await,
                     // Whatever was missed may have ended it.
@@ -549,6 +560,7 @@ async fn session(
                 }
             }
             _ = held_tick.tick(), if held.is_some() => {
+                follow(&mut check, hold.as_ref());
                 let found = Some(check.standing(&s).await);
                 if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
                     drop(conn);
@@ -570,18 +582,35 @@ async fn session(
                 }
                 continue;
             }
-            Some((room, item)) = streams.next(), if held.is_none() => match item {
-                Ok(frame) => vec![render(&room, &frame, &who)],
-                Err(BroadcastStreamRecvError::Lagged(_)) => {
-                    conn.member(&room).map(|m| vec![peers_frame(&room, m, &who)]).unwrap_or_default()
+            Some((room, item)) = streams.next(), if held.is_none() => {
+                // Nothing goes out past its pass's hard limit or its
+                // session's expiry, however late its alarm rings.
+                follow(&mut check, hold.as_ref());
+                if let Some((code, why)) = check.lapsed(&s) {
+                    drop(conn);
+                    let _ = socket.send(close(code, why)).await;
+                    return;
                 }
-            },
+                match item {
+                    Ok(frame) => vec![render(&room, &frame, &who)],
+                    Err(BroadcastStreamRecvError::Lagged(_)) => {
+                        conn.member(&room).map(|m| vec![peers_frame(&room, m, &who)]).unwrap_or_default()
+                    }
+                }
+            }
             msg = socket.recv(), if held.is_none() => {
                 // The events published before this message are acted on
                 // first: a right lost is lost for the very next message,
                 // and a socket held waits with it.
+                follow(&mut check, hold.as_ref());
                 let found = check.ended_by_pending(&s, &mut events).await;
                 if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
+                    drop(conn);
+                    let _ = socket.send(close(code, why)).await;
+                    return;
+                }
+                // Nor is anything taken past them.
+                if let Some((code, why)) = check.lapsed(&s) {
                     drop(conn);
                     let _ = socket.send(close(code, why)).await;
                     return;
@@ -695,6 +724,21 @@ impl RoomCheck {
         match self.standing(s).await {
             Standing::Close(code, why) => Some((code, why)),
             Standing::Stays | Standing::Held => None,
+        }
+    }
+
+    /// How a site socket closes before it carries another message, by the
+    /// time alone (rule 10): 4401 `reproof` once its pass passed the hard
+    /// limit, 4403 `revoked` once its session expired, whether or not its
+    /// alarm has rung yet ([`clax_http::app_access::AppSites::socket_lapsed`]).
+    pub fn lapsed(&self, s: &AppState) -> Option<(u16, &'static str)> {
+        use clax_core::access::{NotServed, app::Refusal};
+        let site = self.site.as_ref()?;
+        let id = parse_id(&self.aid).ok()?;
+        match s.apps.socket_lapsed(&id, &site.attachment()) {
+            Ok(Some(Refusal::NotServed(NotServed::ProvedTooLongAgo))) => Some((4401, "reproof")),
+            Ok(Some(_)) => Some(REVOKED),
+            Ok(None) | Err(_) => None,
         }
     }
 
@@ -846,6 +890,63 @@ enum SiteStay {
     Refused,
 }
 
+/// `POST /_clax/api/room/pass` on an artifact's site host (rule 12 of the
+/// access design of 2026-12-17): the pass the request was served on (its
+/// site cookie's, or the renewal of it its access check answered with) is
+/// presented to the artifact's open room sockets, and each that lives by
+/// an older pass of the same session (or a link pass, for a link pass's)
+/// lives by it from now on
+/// ([`clax_http::app_access::AppSites::newer_pass`]). A pass never travels
+/// in a message: the browser presents the one its cookie holds. Answers
+/// `{"sockets": n}`, how many took it; a visitor's request, which carries
+/// no pass, none.
+///
+/// # Errors
+/// The app object's storage's.
+pub async fn room_pass(
+    s: &AppState,
+    aid: &clax_core::ArtifactId,
+    pass: Option<&str>,
+) -> Result<Response, ApiError> {
+    let sockets = match pass {
+        Some(p) => s.apps.newer_pass(aid, p)?,
+        None => 0,
+    };
+    Ok(axum::Json(json!({ "sockets": sockets })).into_response())
+}
+
+/// `check`'s site credentials follow the pass its registration `hold`
+/// lives by now ([`clax_http::app_access::SocketHold::pass`]: the renewal
+/// of it answered, or a newer pass its browser presented, rule 12): whether
+/// they changed.
+fn follow(check: &mut RoomCheck, hold: Option<&clax_http::app_access::SocketHold>) -> bool {
+    let (Some(SiteCredentials::Pass(held)), Some(now)) =
+        (check.site.as_mut(), hold.and_then(|h| h.pass()))
+    else {
+        return false;
+    };
+    if *held == now {
+        return false;
+    }
+    *held = now;
+    true
+}
+
+impl RoomCheck {
+    /// Its site credentials follow the pass `hold` lives by now
+    /// ([`clax_http::app_access::SocketHold::pass`]): whether they changed.
+    pub fn follow(&mut self, hold: Option<&clax_http::app_access::SocketHold>) -> bool {
+        follow(self, hold)
+    }
+
+    /// The registration of a site socket checked by this with `s`'s app
+    /// objects, for a host that holds the socket itself (see the module
+    /// docs); none for a socket on the public host.
+    pub fn hold(&self, s: &AppState) -> Option<clax_http::app_access::SocketHold> {
+        site_hold(s, self)
+    }
+}
+
 /// A site socket's registration with its server's app objects, for their
 /// alarm (see the module docs); none for a socket on the public host.
 fn site_hold(s: &AppState, check: &RoomCheck) -> Option<clax_http::app_access::SocketHold> {
@@ -860,6 +961,19 @@ enum Ask {
     Nothing,
     Close,
     Recheck,
+}
+
+/// What a host that holds a room socket itself does with a message its page
+/// sent ([`RoomSocket::offer`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Taken: send these frames.
+    Taken(Vec<String>),
+    /// Not taken yet: keep it, in order, until a check finds the socket
+    /// stays.
+    Held,
+    /// Close the socket with this code and reason.
+    Close(u16, &'static str),
 }
 
 /// What a host that holds a room socket itself (a Durable Object) does next.
@@ -892,6 +1006,13 @@ pub struct RoomSocket {
     conn: Conn,
     /// Held for its pass's renewal since then (the server's clock).
     held: Option<i64>,
+    /// A site socket's check asked and not yet judged
+    /// ([`RoomSocket::judge`]): it is held meanwhile, from the moment the
+    /// change that asks it is heard (rule 10).
+    checking: bool,
+    /// A check asked by an event [`RoomSocket::offer`] heard, for the next
+    /// drain to give its host.
+    recheck_due: bool,
     receivers: Receivers,
     claim: clax_realtime::room::Claim,
     events: tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
@@ -899,9 +1020,13 @@ pub struct RoomSocket {
     check: RoomCheck,
     /// Its place in its client's cap ([`clax_http::socket_caps`]).
     _slot: Option<clax_http::socket_caps::SocketSlot>,
+    /// Its server, whose app objects judge each message it carries
+    /// ([`RoomCheck::lapsed`]).
+    server: AppState,
     /// On a site host, its place among its site's sockets, which the app
-    /// object's alarm checks again (see the module docs).
-    _site: Option<clax_http::app_access::SocketHold>,
+    /// object's alarm checks again (see the module docs), and which holds
+    /// the pass it lives by now ([`follow`]).
+    hold: Option<clax_http::app_access::SocketHold>,
 }
 
 /// What a room socket is opened with: the artifact, the peer label, the
@@ -976,12 +1101,15 @@ impl RoomSocket {
             RoomSocket {
                 conn,
                 held: None,
+                checking: false,
+                recheck_due: false,
                 receivers,
                 claim,
                 events: s.events.subscribe(),
-                _site: site_hold(s, &check),
+                hold: site_hold(s, &check),
                 check,
                 _slot: None,
+                server: s.clone(),
             },
             first,
         ))
@@ -1000,9 +1128,19 @@ impl RoomSocket {
     }
 
     /// What its site host's access let its caller in by, for a socket
-    /// opened there: what its host keeps to reopen it ([`reopen`]).
+    /// opened there: what its host keeps to reopen it ([`reopen`]). The
+    /// pass in it is the one it lives by as of its last
+    /// [`RoomSocket::follow_pass`].
     pub fn site(&self) -> Option<&SiteCredentials> {
         self.check.site.as_ref()
+    }
+
+    /// Follows the pass the socket lives by now (the renewal of its pass
+    /// answered, or a newer pass its browser presented on its site, rule
+    /// 12): its site credentials when they changed, for its host to keep in
+    /// their place.
+    pub fn follow_pass(&mut self) -> Option<SiteCredentials> {
+        follow(&mut self.check, self.hold.as_ref()).then(|| self.check.site.clone())?
     }
 
     /// Since when (the server's clock) the socket is held for its pass's
@@ -1012,16 +1150,82 @@ impl RoomSocket {
     }
 
     /// What the socket is checked again by: for its host to check a held
-    /// socket again at its alarm.
+    /// socket again at its alarm. It carries the pass the socket lives by
+    /// now.
     pub fn check(&self) -> RoomCheck {
-        self.check.clone()
+        let mut check = self.check.clone();
+        follow(&mut check, self.hold.as_ref());
+        check
     }
 
     /// What check `found`, at `now` (the server's clock), does to the
     /// socket ([`held_after`]): the close to send, or `None` while it
     /// stays or is held.
     pub fn judge(&mut self, now: i64, found: Standing) -> Option<(u16, &'static str)> {
+        self.checking = false;
         held_after(now, Some(found), &mut self.held)
+    }
+
+    /// Whether the socket neither takes what its page sends nor sends what
+    /// its rooms carry: held for its pass's renewal, or a site socket
+    /// whose check is asked and not judged yet (rule 10).
+    pub fn holds(&self) -> bool {
+        self.held.is_some() || self.checking
+    }
+
+    /// What the events published since the last look ask of the socket:
+    /// its close, or whether it is to be checked again.
+    fn heard(&mut self) -> Result<bool, RoomStep> {
+        let mut recheck = false;
+        loop {
+            match self.events.try_recv() {
+                Ok(stamped) => match self.check.ask(&stamped.event) {
+                    Ask::Close => return Err(RoomStep::Close(REVOKED.0, REVOKED.1)),
+                    Ask::Recheck => recheck = true,
+                    Ask::Nothing => {}
+                },
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => recheck = true,
+                Err(_) => return Ok(recheck),
+            }
+        }
+    }
+
+    /// How it closes before it carries another message, by the time alone
+    /// ([`RoomCheck::lapsed`]).
+    fn lapses(&mut self) -> Option<(u16, &'static str)> {
+        follow(&mut self.check, self.hold.as_ref());
+        self.check.lapsed(&self.server)
+    }
+
+    /// A check asked: a site socket is held until it is judged.
+    fn asked(&mut self) {
+        if self.check.site.is_some() {
+            self.checking = true;
+        }
+    }
+
+    /// The page's text message `t`, as it arrives: what was published
+    /// before it is acted on first, as the daemon's room loop does. Its
+    /// answering frames ([`Offer::Taken`]); [`Offer::Held`] while the
+    /// socket [`RoomSocket::holds`], a check asked by what was published
+    /// included, for its host to keep and hand over once the socket stays
+    /// ([`RoomSocket::message`]); or the close to send.
+    pub fn offer(&mut self, t: &str) -> Offer {
+        match self.heard() {
+            Err(RoomStep::Close(code, why)) => return Offer::Close(code, why),
+            Ok(true) => {
+                self.recheck_due = true;
+                self.asked();
+            }
+            _ => {}
+        }
+        if self.holds() {
+            return Offer::Held;
+        }
+        if let Some((code, why)) = self.lapses() {
+            return Offer::Close(code, why);
+        }
+        Offer::Taken(self.message(t))
     }
 
     /// The named rooms the socket is in, for its host to keep.
@@ -1044,7 +1248,9 @@ impl RoomSocket {
     /// after a new version and (a site holder's) after a change to who may
     /// read the artifact ([`RoomCheck::ask`]); the host answers it with
     /// [`RoomCheck::standing`] and [`RoomSocket::judge`]. A held socket
-    /// takes none of its rooms' frames and sends no presence: they wait.
+    /// takes none of its rooms' frames and sends no presence: they wait; so
+    /// does a site socket from the drain that asks its check until the
+    /// check is judged.
     pub fn drain(&mut self) -> Vec<RoomStep> {
         use futures::FutureExt;
         let mut out = Vec::new();
@@ -1052,25 +1258,26 @@ impl RoomSocket {
             out.push(RoomStep::Close(4409, "replaced"));
             return out;
         }
-        let mut recheck = false;
-        loop {
-            match self.events.try_recv() {
-                Ok(stamped) => match self.check.ask(&stamped.event) {
-                    Ask::Close => {
-                        out.push(RoomStep::Close(4403, "revoked"));
-                        return out;
-                    }
-                    Ask::Recheck => recheck = true,
-                    Ask::Nothing => {}
-                },
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => recheck = true,
-                Err(_) => break,
+        let recheck = match self.heard() {
+            Err(close) => {
+                out.push(close);
+                return out;
             }
+            Ok(heard) => heard || std::mem::take(&mut self.recheck_due),
+        };
+        if recheck {
+            self.asked();
         }
-        if self.held.is_some() {
+        if self.holds() {
             if recheck {
-                out.push(RoomStep::Recheck(self.check.clone()));
+                out.push(RoomStep::Recheck(self.check()));
             }
+            return out;
+        }
+        // Nothing goes out past its pass's hard limit or its session's
+        // expiry, however late its alarm rings.
+        if let Some((code, why)) = self.lapses() {
+            out.push(RoomStep::Close(code, why));
             return out;
         }
         self.conn.flush();
@@ -1093,7 +1300,7 @@ impl RoomSocket {
             }
         }
         if recheck {
-            out.push(RoomStep::Recheck(self.check.clone()));
+            out.push(RoomStep::Recheck(self.check()));
         }
         out
     }
@@ -1265,7 +1472,6 @@ pub async fn room_socket(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
-    use axum::response::IntoResponse;
     d.refuse_agents()?;
     let upgrade = headers
         .get(axum::http::header::UPGRADE)
@@ -1334,7 +1540,10 @@ pub async fn room_socket(
 /// still open to the world) and its identity rebuilt as the site API
 /// builds it. `None` when it may no longer open: the host closes it. On a
 /// hosted daemon that is also a socket opened on the public host with
-/// neither the token nor a session, or whose session has ended.
+/// neither the token nor a session, or whose session has ended. A site
+/// socket whose pass's renewal its check is waiting for is not opened but
+/// held (rule 10): [`RoomStep::Recheck`] with what it is checked by, for
+/// its host to hold and check again at its alarm.
 pub async fn reopen(
     s: &AppState,
     aid: &str,
@@ -1344,7 +1553,17 @@ pub async fn reopen(
     site: Option<&SiteCredentials>,
 ) -> Option<Result<(RoomSocket, Vec<String>), RoomStep>> {
     let client = clax_http::socket_caps::SocketClient::of_credentials(creds);
-    let admitted = readmit(s, aid, peer, creds, site).await?;
+    let admitted = match admit_again(s, aid, peer, creds, site).await {
+        Ok(a) => a,
+        Err(Readmit::Held) => {
+            return Some(Err(RoomStep::Recheck(RoomCheck {
+                aid: aid.to_string(),
+                site: site.cloned(),
+                session: None,
+            })));
+        }
+        Err(Readmit::Gone) => return None,
+    };
     let slot = s.sockets.hold(&client);
     Some(RoomSocket::open(s, admitted, rooms).map(|(r, f)| (r.holding(slot), f)))
 }
@@ -1361,6 +1580,26 @@ pub async fn readmit(
     creds: &clax_http::identity::SocketCredentials,
     site: Option<&SiteCredentials>,
 ) -> Option<RoomAdmission> {
+    admit_again(s, aid, peer, creds, site).await.ok()
+}
+
+/// Why [`admit_again`] admits no socket.
+enum Readmit {
+    /// Its site pass's renewal is not answered yet (rule 10).
+    Held,
+    /// It may no longer open.
+    Gone,
+}
+
+/// [`readmit`], telling a site socket held for its pass's renewal from one
+/// that may no longer open.
+async fn admit_again(
+    s: &AppState,
+    aid: &str,
+    peer: &str,
+    creds: &clax_http::identity::SocketCredentials,
+    site: Option<&SiteCredentials>,
+) -> Result<RoomAdmission, Readmit> {
     let (creds, a, token, peer, site) = (
         creds.clone(),
         aid.to_string(),
@@ -1372,8 +1611,12 @@ pub async fn readmit(
     // A site socket's caller is its app object's to find again (rule 10).
     let found = match &site {
         Some(sc) => {
-            let id = clax_core::ArtifactId::parse(&a).ok()?;
-            Some(sc.check(s, &id).await.ok().flatten()?)
+            let id = clax_core::ArtifactId::parse(&a).map_err(|_| Readmit::Gone)?;
+            match sc.check(s, &id).await {
+                Ok(Some(found)) => Some(found),
+                Err(CoreError::WouldBlock { .. }) => return Err(Readmit::Held),
+                Ok(None) | Err(_) => return Err(Readmit::Gone),
+            }
         }
         None => None,
     };
@@ -1431,7 +1674,7 @@ pub async fn readmit(
         )
     })
     .await
-    .ok()
+    .map_err(|_| Readmit::Gone)
 }
 
 #[cfg(test)]

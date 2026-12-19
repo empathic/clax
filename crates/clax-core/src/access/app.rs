@@ -591,6 +591,21 @@ impl AppObject {
         }
     }
 
+    /// Rule 10: why a socket living by `att` may carry nothing more at `now`
+    /// by the time alone: its pass's session expired, or the pass passed
+    /// the hard limit. Each message a socket carries is judged by this, so
+    /// an alarm that rings late lets nothing through; anything else (an
+    /// older generation, an ended session) is its check's to find.
+    pub fn socket_lapsed(&self, att: &SocketAttachment, now: i64) -> Option<Refusal> {
+        let current = self.facts.current.as_ref()?;
+        match self.judge(current, att.pass.as_deref()?, att.needs, now) {
+            Judged::No(
+                r @ Refusal::NotServed(NotServed::SessionExpired | NotServed::ProvedTooLongAgo),
+            ) => Some(r),
+            _ => None,
+        }
+    }
+
     /// Rule 12: the attachment a socket lives by once the browser presents
     /// `new`, if it takes it: a pass of the same session (or a link pass
     /// for a link pass), no older, and served now. A visitor's socket takes
