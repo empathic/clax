@@ -4,7 +4,8 @@
 //! models and the run caps; pricing; and the week's usage.
 //!
 //! - `GET /api/admin/people` → `[person]`; `PUT
-//!   /api/admin/people/<person>/flags {claxbot?, claxbot_unenforced?}`,
+//!   /api/admin/people/<person>/flags {claxbot?, claxbot_unenforced?,
+//!   claxbot_buy?}`,
 //!   `…/role {role}` (the owner alone: else 403 `owner_only`) and
 //!   `…/credits {lift_milli, reason}` → the person. `<person>` is a person
 //!   key, URL-encoded (`%2Aowner`).
@@ -52,6 +53,7 @@
 //!   `POST /api/admin/pricing/tokenulator {model, provider?}` refreshes it
 //!   and prices a model's token lines from it.
 //! - `GET /api/admin/usage?week=`.
+//! - `GET /api/admin/payments`.
 //!
 //! Who may: the owner and admins ([`clax_http::bot::may_admin`]); agents
 //! get 403 `not_for_agents`. Every page view is recorded as `view.admin
@@ -184,6 +186,8 @@ pub struct FlagsBody {
     claxbot: Option<bool>,
     #[serde(default)]
     claxbot_unenforced: Option<bool>,
+    #[serde(default)]
+    claxbot_buy: Option<bool>,
 }
 
 /// `PUT /api/admin/people/<person>/flags` (see the module documentation).
@@ -206,6 +210,7 @@ pub async fn set_flags(
             let changes: Vec<(Flag, bool)> = [
                 (Flag::Claxbot, b.claxbot),
                 (Flag::ClaxbotUnenforced, b.claxbot_unenforced),
+                (Flag::ClaxbotBuy, b.claxbot_buy),
             ]
             .into_iter()
             .filter_map(|(f, v)| v.map(|v| (f, v)))
@@ -1721,6 +1726,54 @@ pub async fn usage(
                 "free_cost_micro_usd": r.free_tier_cost_micro_usd,
                 "by_person": by_person,
                 "by_line": r.by_line.iter().map(|(l, t)| line_total(&labels, l, t)).collect::<Vec<_>>(),
+            }))
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+/// `GET /api/admin/payments` (see the module documentation).
+pub async fn payments(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    who: Identity,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (caller, _) = admin(&s, &d).await?;
+    let bot = s.bot.clone();
+    let v = s
+        .store_call(move |st| {
+            let orders = st.recent_orders(100)?;
+            let events = st.recent_payment_events(100)?;
+            let purchases = st.recent_purchases(100)?;
+            let balances = st.purchased_balances()?;
+            viewed(st, &bot, &who, &caller, "payments", None)?;
+            Ok(json!({
+                "orders": orders.iter().map(|o| json!({
+                    "id": o.id, "person": o.person, "provider": o.provider,
+                    "credits_milli": o.credits_milli, "amount_minor": o.amount_minor,
+                    "currency": o.currency, "label": o.label,
+                    "state": match o.state {
+                        clax_store::orders::OrderState::New => "new",
+                        clax_store::orders::OrderState::Open => "open",
+                        clax_store::orders::OrderState::Refused => "refused",
+                        clax_store::orders::OrderState::Paid => "paid",
+                    },
+                    "provider_ref": o.provider_ref, "at": o.at,
+                })).collect::<Vec<_>>(),
+                "events": events.iter().map(|e| json!({
+                    "provider": e.provider, "event_id": e.event_id, "kind": e.kind,
+                    "provider_ref": e.provider_ref, "at": e.at,
+                })).collect::<Vec<_>>(),
+                "purchases": purchases.iter().map(|p| json!({
+                    "provider": p.provider, "provider_ref": p.provider_ref, "person": p.person,
+                    "credits_milli": p.credits_milli, "amount_minor": p.amount_minor,
+                    "currency": p.currency, "at": p.at,
+                })).collect::<Vec<_>>(),
+                "balances": balances.iter().map(|(person, purchased_milli, used_milli, balance_milli)| json!({
+                    "person": person, "purchased_milli": purchased_milli,
+                    "used_milli": used_milli, "balance_milli": balance_milli,
+                })).collect::<Vec<_>>(),
             }))
         })
         .await?;

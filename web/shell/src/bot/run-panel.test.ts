@@ -449,7 +449,7 @@ describe("a run stopped by a failed model call", () => {
       expect(panel.querySelector(".st")!.textContent).toBe("Stopped: the model provider answered with an error");
       expect(row.querySelector(".merr-said")!.textContent).toContain("Your credit balance is too low");
       const next = row.querySelector<HTMLAnchorElement>(".merr-next a")!;
-      expect([next.textContent, next.getAttribute("href")]).toEqual(["Check your key under Settings → Your ClaxBot.", "/settings/claxbot#me-k"]);
+      expect([next.textContent, next.getAttribute("href")]).toEqual(["Check your key under Settings → Your ClaxBot.", "/settings/claxbot?tab=key#me-k"]);
       m.unmount();
       document.body.replaceChildren();
     }

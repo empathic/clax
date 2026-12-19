@@ -12,7 +12,7 @@ describe("Settings' screens", () => {
     expect(ids(LOCAL_OWNER)).toEqual([
       ["You", ["agents", "claxbot", "confirmations"]],
       ["People", ["people", "roles"]],
-      ["ClaxBot", ["provider", "web", "pricing", "usage"]],
+      ["ClaxBot", ["provider", "web", "pricing", "usage", "payments"]],
       ["System", ["config", "report-queues", "remotes", "audit"]],
     ]);
   });
@@ -32,6 +32,17 @@ describe("Settings' screens", () => {
       ["You", ["account", "agents", "sharing", "claxbot"]],
       ["System", ["audit"]],
     ]);
+  });
+
+  it("shows buying ClaxBot credits where they are sold, a step of Your ClaxBot it never lists, and Your ClaxBot for it elsewhere", () => {
+    const sells = { ...LOCAL_OWNER, sells: true };
+    expect(ids(sells)).toEqual(ids(LOCAL_OWNER));
+    expect(search("bought credits", sells).map(h => h.href)).toContain("/settings/claxbot#me-buy");
+    // An admin still finds the Payments screen's bought credits; only the buy step is gone.
+    expect(search("bought credits", LOCAL_OWNER).map(h => h.href)).not.toContain("/settings/claxbot#me-buy");
+    expect(screenFor("buy", sells)?.id).toBe("buy");
+    expect(screenFor("buy", LOCAL_OWNER)?.id).toBe("claxbot");
+    expect(search("buy", LOCAL_OWNER)).toEqual([]);
   });
 
   it("lists nothing to a browser that is no member's", () => {
@@ -67,6 +78,7 @@ describe("the headings Settings' items name", () => {
 
   it("are IDs the screens' sources carry", () => {
     const missing = SCREENS.flatMap(s => s.items.map(i => i.at ?? ""))
+      .map(at => at.slice(at.indexOf("#") >>> 0))
       .filter(at => at.startsWith("#") && !at.startsWith("#sec-"))
       .filter(at => !sources.includes(`id="${at.slice(1)}"`));
     expect(missing).toEqual([]);
@@ -115,7 +127,7 @@ describe("Settings' search", () => {
   it("finds a model key's failed requests: the instance key's for an admin, a person's own key's for them", () => {
     expect(search("failures", LOCAL_OWNER)[0]).toMatchObject({ title: "Failures", where: "ClaxBot › Model provider", href: "/settings/provider#pv-f" });
     expect(titles("failed request", LOCAL_OWNER)).toEqual(expect.arrayContaining(["Failures", "The key's last failed request", "Your key's last failed request"]));
-    expect(search("key failed", HOSTED_MEMBER).map(h => h.href)).toEqual(["/settings/claxbot#me-k"]);
+    expect(search("key failed", HOSTED_MEMBER).map(h => h.href)).toEqual(["/settings/claxbot?tab=key#me-k"]);
   });
 
   it("finds the queue settings that live on the Queues page, for those who see it", () => {

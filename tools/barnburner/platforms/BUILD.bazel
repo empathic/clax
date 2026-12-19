@@ -1,0 +1,55 @@
+# The platforms dev/bazelrc.snippet's "remote" config names. Copy this file
+# into your repository as platforms/BUILD.bazel.
+#
+# "@@platforms", with two @, is the platforms module under the name Bazel
+# itself gives it, so this file needs no `bazel_dep(name = "platforms")` in
+# your MODULE.bazel: Bazel always has that module, for its own tools. (With
+# one @ it is "No repository visible as '@platforms' from main repository"
+# in Bazel 8 and 9 unless MODULE.bazel names it. Tried with 7.6.1, 8.4.2 and
+# 9.3.3; the workers themselves need Bazel 8 or newer.) A repository that
+# pins two versions of platforms at once (multiple_version_override) has no
+# "@@platforms": write the labels with one @ there.
+
+# What tells the workers' platform from any other Linux x86_64 machine (a
+# developer's own, a box on the deployment) when Bazel picks toolchains:
+# those look at constraint values and not at exec_properties. The workers'
+# C/C++ toolchain (dev/toolchains/BUILD.bazel) runs only on a platform with
+# this value, so the machine that runs Bazel never gets the gcc of the
+# workers' image for what it builds itself, whichever config came before.
+constraint_setting(name = "runs_on")
+
+constraint_value(
+    name = "barnburner_workers",
+    constraint_setting = ":runs_on",
+    visibility = ["//visibility:public"],
+)
+
+# Where remote actions run: the worker boxes of barnburner (Ubuntu 22.04,
+# x86_64).
+#
+# exec_properties must be exactly what the workers announce
+# (execution/worker.jsonnet): an action with other properties, or more, or
+# fewer, finds no worker.
+platform(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@@platforms//os:linux",
+        "@@platforms//cpu:x86_64",
+        ":barnburner_workers",
+    ],
+    exec_properties = {
+        "OSFamily": "linux",
+        "container-image": "docker://ghcr.io/catthehacker/ubuntu:act-22.04@sha256:dd7654ffb01d5b7b54b23b9ce928a1f7f2d08c7b3d7e320b6574b55d7ccde78b",
+    },
+)
+
+# The machine that runs Bazel, for the actions that can't run on the
+# workers (anything that needs macOS). "no-remote-exec" keeps them here:
+# Bazel doesn't send them to the workers at all.
+platform(
+    name = "local",
+    exec_properties = {
+        "no-remote-exec": "true",
+    },
+    parents = ["@@platforms//host"],
+)

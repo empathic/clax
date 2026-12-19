@@ -144,7 +144,9 @@ pub mod linked;
 pub mod live;
 pub mod migrations;
 pub mod net_grants;
+pub mod orders;
 pub mod passkeys;
+pub mod payments_admin;
 pub mod people;
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]

@@ -33,6 +33,7 @@
   // the session and lands on `/signin`; a refusal shows beside it.
   import { onDestroy, onMount, tick, type Component } from "svelte";
   import { after } from "../clock";
+  import { MOVED } from "../bot/meter";
   import { refusal } from "../people/refusal";
   import { VIEW_WAIT_MS } from "../view/view-wait";
   import type { EventStream } from "../stream";
@@ -50,11 +51,13 @@
   const BODY: Record<string, { load: () => Promise<{ default: unknown }>; part?: string; tab?: string }> = {
     account: people("account"), agents: people("agents"), sharing: people("sharing"), people: people("people"),
     claxbot: { load: () => import("../bot/MePage.svelte") },
+    buy: { load: () => import("../bot/BuyPage.svelte") },
     confirmations: { load: () => import("./Confirmations.svelte") },
     roles: admin("people"), provider: admin("provider"), web: admin("web"), pricing: admin("pricing"), usage: admin("usage"),
     config: { load: () => import("../bot/SettingsPage.svelte") },
     "report-queues": { load: () => import("./QueuePolicy.svelte") },
     remotes: { load: () => import("./Remotes.svelte") },
+    payments: { load: () => import("../bot/AdminPaymentsPage.svelte") },
     audit: { load: () => import("../bot/AuditPage.svelte") },
   };
 
@@ -123,6 +126,8 @@
   $effect(() => { if (ctx && !screen) { document.title = "Settings · Clax"; tellReady(); } });
   // A screen shown instead of the one asked for is the address's from then on.
   $effect(() => { if (screen && asked && screen.id !== asked) { history.replaceState(history.state, "", `/settings/${screen.id}${location.search}${location.hash}`); path = location.pathname; } });
+  // The gallery's page follows (its usage banner).
+  $effect(() => { void path; dispatchEvent(new Event(MOVED)); });
 
   // The heading an address's `#<ID>` names: shown and focused once drawn.
   let seeking: MutationObserver | null = null;
