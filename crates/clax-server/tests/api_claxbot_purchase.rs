@@ -553,6 +553,7 @@ fn event(ts: &TestServer, person: &str, id: &str, paid: bool, kind: &str) -> Str
         "id": id, "object": "checkout.session", "livemode": false,
         "client_reference_id": person,
         "payment_status": if paid { "paid" } else { "unpaid" },
+        "payment_intent": id.replacen("cs_", "pi_", 1),
         "amount_total": 1000, "currency": "usd",
         "metadata": {"credits_milli": "1000000", "order": order}}}})
     .to_string()
@@ -931,20 +932,9 @@ async fn without_a_webhook_secret_the_endpoint_is_not_configured() {
 /// only with `take_back` (`[hosted] refund_take_back`), and Ana's order
 /// on it, paid through a signed event: the server, Ana and the order.
 async fn refund_shop(take_back: bool) -> (TestServer, String, String) {
-    refund_shop_with(take_back, None).await
-}
-
-/// [`refund_shop`], with `provider` to read PaymentIntents from.
-async fn refund_shop_with(
-    take_back: bool,
-    provider: Option<Arc<FakePayments>>,
-) -> (TestServer, String, String) {
     let clock = Arc::new(clax_core::working::ManualClock::at("2026-12-02T10:00:00Z"));
     let ts = TestServer::spawn_hosted_with(clock, Some("setup-secret-for-tests"), move |s| {
         Arc::get_mut(&mut s.bot).unwrap().webhook_secret = Some(whsec());
-        if let Some(p) = provider {
-            Arc::get_mut(&mut s.bot).unwrap().payments = Some(p);
-        }
         s.hosted = s.hosted.take().map(|h| {
             Arc::new(
                 Arc::try_unwrap(h)
@@ -1202,19 +1192,18 @@ async fn a_refund_naming_the_order_without_its_person_is_refused() {
 }
 
 /// A dispute and an early fraud warning are kept once each, against the
-/// order when the event names one here, and listed for the owner; neither
-/// moves credits.
+/// order whose PaymentIntent they name, and listed for the owner; neither
+/// moves credits, and the webhook asks the provider nothing.
 #[tokio::test]
 async fn disputes_and_early_fraud_warnings_are_kept_and_move_no_credits() {
-    let fake = Arc::new(FakePayments::new());
-    let (ts, ana, order) = refund_shop_with(true, Some(fake.clone())).await;
-    // As Stripe sends it: the dispute names its PaymentIntent, whose
-    // metadata names the order; the dispute's own metadata is empty.
-    fake.intent("pi_1", Some(&order));
-    fake.intent("pi_bare", None);
+    // Ana's order was paid by checkout `cs_test_r1`, PaymentIntent
+    // `pi_test_r1`, which the order kept.
+    let (ts, ana, order) = refund_shop(true).await;
+    // As Stripe sends it: the dispute names its charge and PaymentIntent;
+    // its own metadata is empty.
     let dispute = json!({"id": "evt_dp1", "object": "event", "type": "charge.dispute.created",
         "data": {"object": {"id": "dp_1", "object": "dispute", "livemode": false,
-        "amount": 1000, "currency": "usd", "charge": "ch_test_r1", "payment_intent": "pi_1",
+        "amount": 1000, "currency": "usd", "charge": "ch_test_r1", "payment_intent": "pi_test_r1",
         "reason": "fraudulent", "status": "needs_response", "metadata": {},
         "evidence_details": {"due_by": 1767225600}}}})
     .to_string();
@@ -1242,7 +1231,7 @@ async fn disputes_and_early_fraud_warnings_are_kept_and_move_no_credits() {
             json!({"recorded": true, "alert": "radar.early_fraud_warning.created"})
         )
     );
-    for (id, pi) in [("evt_efw2", "pi_bare"), ("evt_efw3", "pi_gone")] {
+    for (id, pi) in [("evt_efw2", "pi_test_r1"), ("evt_efw3", "pi_gone")] {
         let w = json!({"id": id, "object": "event",
             "type": "radar.early_fraud_warning.created",
             "data": {"object": {"id": format!("issfr_{id}"), "object": "radar.early_fraud_warning",
@@ -1259,15 +1248,15 @@ async fn disputes_and_early_fraud_warnings_are_kept_and_move_no_credits() {
     };
     assert_eq!(
         note("evt_efw1"),
-        (None, Some("the event names no PaymentIntent".into()))
+        (None, Some("it names no order or PaymentIntent".into()))
     );
-    assert_eq!(
-        note("evt_efw2"),
-        (None, Some("its PaymentIntent names no order".into()))
-    );
+    assert_eq!(note("evt_efw2"), (Some(order.clone()), None));
     assert_eq!(
         note("evt_efw3"),
-        (None, Some("its PaymentIntent could not be read".into()))
+        (
+            None,
+            Some("no paid order here has its PaymentIntent".into())
+        )
     );
     let d = kept.iter().find(|a| a.event_id == "evt_dp1").unwrap();
     assert_eq!(

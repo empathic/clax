@@ -76,6 +76,10 @@ pub struct Checkout {
     /// The total, in the currency's minor unit, once the provider has one.
     pub amount_minor: Option<i64>,
     pub currency: Option<String>,
+    /// The provider's PaymentIntent for it, once it has one. A dispute or
+    /// an early fraud warning names this, not the order, so the order
+    /// keeps it when paid (`clax_store::orders`).
+    pub payment_intent: Option<String>,
 }
 
 /// Why a provider call gave no checkout. No variant carries the key.
@@ -142,11 +146,6 @@ pub trait PaymentProvider {
 
     /// Reads checkout `id` back.
     async fn checkout(&self, id: &str) -> Result<Checkout, PaymentError>;
-
-    /// The order PaymentIntent `id` names in its metadata, read from the
-    /// provider: `None` when it names none. A dispute or an early fraud
-    /// warning names its charge and PaymentIntent, not the order.
-    async fn payment_intent_order(&self, id: &str) -> Result<Option<String>, PaymentError>;
 }
 
 /// One HTTP request to a provider. `form` is an
@@ -404,28 +403,15 @@ impl<H> Stripe<H> {
     /// [`PaymentError::Invalid`] for an ID that is not letters, digits and
     /// `_` (Stripe's are), so it names one path segment.
     pub fn read_request(&self, id: &str) -> Result<HttpRequest, PaymentError> {
-        self.get("checkout/sessions", id, "not a checkout's ID")
-    }
-
-    /// The request that reads PaymentIntent `id`.
-    ///
-    /// # Errors
-    /// As [`Stripe::read_request`].
-    pub fn payment_intent_request(&self, id: &str) -> Result<HttpRequest, PaymentError> {
-        // Stripe: https://docs.stripe.com/api/payment_intents/retrieve
-        self.get("payment_intents", id, "not a PaymentIntent's ID")
-    }
-
-    fn get(&self, what: &str, id: &str, bad: &str) -> Result<HttpRequest, PaymentError> {
         if id.is_empty()
             || id.len() > 200
             || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
-            return Err(PaymentError::Invalid(bad.into()));
+            return Err(PaymentError::Invalid("not a checkout's ID".into()));
         }
         Ok(HttpRequest {
             method: "GET",
-            url: format!("{}/v1/{what}/{id}", self.base),
+            url: format!("{}/v1/checkout/sessions/{id}", self.base),
             headers: vec![self.auth(), Self::version()],
             form: None,
         })
@@ -491,39 +477,8 @@ pub fn read_stripe_session(reply: &HttpReply) -> Result<Checkout, PaymentError> 
             .and_then(|s| s.parse().ok()),
         amount_minor,
         currency,
+        payment_intent: text(&v["payment_intent"]),
     })
-}
-
-/// Reads Stripe's answer to a PaymentIntent read: the order its
-/// `metadata` names, if any.
-///
-/// # Errors
-/// As [`read_stripe_session`], for a body that is not a `payment_intent`.
-pub fn read_stripe_payment_intent_order(reply: &HttpReply) -> Result<Option<String>, PaymentError> {
-    let v: Option<Value> = serde_json::from_str(&reply.body).ok();
-    if !(200..300).contains(&reply.status) {
-        let e = v.as_ref().map(|v| &v["error"]);
-        let text = |k: &str| e.and_then(|e| e[k].as_str()).map(str::to_string);
-        return Err(PaymentError::Refused {
-            status: reply.status,
-            code: text("code").or_else(|| text("type")),
-            message: text("message").unwrap_or_else(|| "no message".into()),
-            request_id: reply.request_id.clone(),
-        });
-    }
-    let v = v.ok_or_else(|| PaymentError::Unreadable("not JSON".into()))?;
-    if v["object"] != "payment_intent" {
-        return Err(PaymentError::Unreadable("not a payment_intent".into()));
-    }
-    if v["livemode"] != false {
-        return Err(PaymentError::Unreadable(
-            "a live-mode PaymentIntent, where only test mode is taken".into(),
-        ));
-    }
-    Ok(v["metadata"]["order"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_string))
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -544,12 +499,6 @@ impl<H: HttpSend + Send + Sync> PaymentProvider for Stripe<H> {
         let reply = self.http.send(req).await.map_err(PaymentError::Transport)?;
         read_stripe_session(&reply)
     }
-
-    async fn payment_intent_order(&self, id: &str) -> Result<Option<String>, PaymentError> {
-        let req = self.payment_intent_request(id)?;
-        let reply = self.http.send(req).await.map_err(PaymentError::Transport)?;
-        read_stripe_payment_intent_order(&reply)
-    }
 }
 
 /// A payment provider in this process, for tests and development: it
@@ -561,7 +510,6 @@ impl<H: HttpSend + Send + Sync> PaymentProvider for Stripe<H> {
 pub struct FakePayments {
     pay_at_once: bool,
     made: Mutex<BTreeMap<String, Checkout>>,
-    intents: Mutex<BTreeMap<String, Option<String>>>,
 }
 
 impl FakePayments {
@@ -574,16 +522,8 @@ impl FakePayments {
     pub fn paying() -> FakePayments {
         FakePayments {
             pay_at_once: true,
-            ..FakePayments::default()
+            made: Mutex::default(),
         }
-    }
-
-    /// Makes PaymentIntent `id`, naming `order` (or none) in its metadata.
-    pub fn intent(&self, id: &str, order: Option<&str>) {
-        self.intents
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.into(), order.map(str::to_string));
     }
 
     fn made(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Checkout>> {
@@ -616,6 +556,7 @@ impl PaymentProvider for FakePayments {
             credits_milli: Some(new.credits_milli),
             amount_minor: Some(new.amount_minor),
             currency: Some(new.currency.clone()),
+            payment_intent: Some(format!("pi_fake_{}", new.order)),
         };
         // The same request makes the same checkout, as an idempotency key
         // does at a provider, and the same key for another is refused.
@@ -639,20 +580,6 @@ impl PaymentProvider for FakePayments {
                 status: 404,
                 code: Some("resource_missing".into()),
                 message: format!("No such checkout.session: {id}"),
-                request_id: None,
-            })
-    }
-
-    async fn payment_intent_order(&self, id: &str) -> Result<Option<String>, PaymentError> {
-        self.intents
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .cloned()
-            .ok_or_else(|| PaymentError::Refused {
-                status: 404,
-                code: Some("resource_missing".into()),
-                message: format!("No such payment_intent: {id}"),
                 request_id: None,
             })
     }
@@ -871,6 +798,7 @@ mod tests {
                 // (placeholder numbers), so its source amount is what is read.
                 amount_minor: Some(1117121693),
                 currency: Some("usd".into()),
+                payment_intent: Some("pi_1PgafyB7WZ01zgkWSjxsAJo3".into()),
             }
         );
     }
@@ -885,6 +813,10 @@ mod tests {
         assert!(read.paid && read.url.is_none());
         assert_eq!(read.order.as_deref(), Some("ord_k1"));
         assert_eq!(read.person.as_deref(), Some("u_77c0zz"));
+        assert_eq!(
+            read.payment_intent.as_deref(),
+            Some("pi_1PgafyB7WZ01zgkWSjxsAJo3")
+        );
         assert_eq!(
             (
                 read.credits_milli,

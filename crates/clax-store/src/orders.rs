@@ -439,16 +439,28 @@ impl Store {
     pub fn record_payment_alert(&self, a: &NewPaymentAlert<'_>) -> Result<bool> {
         let at = stamp(self.now_utc());
         self.with_tx(|tx| {
-            // With no order kept, the row says why.
-            let (order, note) = match a.order {
-                Some(id) => match order_in(tx, id)? {
+            // An order the event names, else the paid order that kept its
+            // PaymentIntent ([`Store::keep_order_payment_intent`]). With no
+            // order kept, the row says why.
+            let (order, note) = match (a.order, a.payment_intent) {
+                (Some(id), _) => match order_in(tx, id)? {
                     Some(o) => (Some(o), None),
                     None => (None, Some(format!("order {id} is not here"))),
                 },
-                None => (
-                    None,
-                    Some(a.order_note.unwrap_or("it names no order").to_string()),
-                ),
+                (None, Some(pi)) => {
+                    let id: Option<String> = tx
+                        .prepare_cached("SELECT id FROM credit_orders WHERE payment_intent = ?1")?
+                        .query_row(params![pi], |r| r.get(0))
+                        .optional()?;
+                    match id.map(|id| order_in(tx, &id)).transpose()?.flatten() {
+                        Some(o) => (Some(o), None),
+                        None => (
+                            None,
+                            Some("no paid order here has its PaymentIntent".into()),
+                        ),
+                    }
+                }
+                (None, None) => (None, Some("it names no order or PaymentIntent".into())),
             };
             let n = tx.execute(
                 "INSERT INTO payment_alerts (provider, event_id, kind, charge, payment_intent,
@@ -524,6 +536,28 @@ impl Store {
     }
 
     // Stripe: https://docs.stripe.com/checkout/fulfillment (one fulfil function for the webhook and the return page)
+    /// Keeps `payment_intent` as paid order `id`'s PaymentIntent, which a
+    /// dispute or an early fraud warning names in place of the order
+    /// ([`Store::record_payment_alert`]). Returns whether it was kept now:
+    /// an order not paid, or one that already has one, is left as it is.
+    ///
+    /// # Errors
+    /// The store's, and the order's refusal of a PaymentIntent another
+    /// order already has.
+    pub fn keep_order_payment_intent(&self, id: &str, payment_intent: &str) -> Result<bool> {
+        if payment_intent.is_empty() {
+            return Ok(false);
+        }
+        self.with_tx(|tx| {
+            let n = tx.execute(
+                "UPDATE credit_orders SET payment_intent = ?2
+                 WHERE id = ?1 AND state = 'paid' AND payment_intent IS NULL",
+                params![id, payment_intent],
+            )?;
+            Ok(n == 1)
+        })
+    }
+
     fn record_paid_in(
         &self,
         tx: &Transaction<'_>,
@@ -610,8 +644,6 @@ pub struct NewPaymentAlert<'a> {
     pub reason: Option<&'a str>,
     /// The deadline to answer a dispute by, RFC 3339.
     pub due_by: Option<&'a str>,
-    /// With no `order`: why the caller found none.
-    pub order_note: Option<&'a str>,
 }
 
 /// A recorded warning about a payment ([`Store::recent_payment_alerts`]).
@@ -865,13 +897,31 @@ mod tests {
     }
 
     /// A dispute is kept once, against its order and person when the order
-    /// is here; one naming no order here is kept without; neither moves
-    /// credits, and a row is not changed or removed.
+    /// is here, named by the event or found by the PaymentIntent it kept
+    /// when paid; one with no order here is kept without, saying why;
+    /// neither moves credits, and a row is not changed or removed.
     #[test]
     fn a_payment_alert_is_kept_once_against_its_order_when_here() {
         let (_d, st) = store();
         let sam = person(&st, "Sam", 1);
         let o = st.order_for(pack(&sam)).unwrap();
+        // An order keeps its PaymentIntent once paid, and only one.
+        assert!(!st.keep_order_payment_intent(&o.id, "pi_1").unwrap());
+        assert!(
+            st.record_paid_order(DAEMON, &o.id, paid(&sam, "cs_1"))
+                .unwrap()
+        );
+        assert!(st.keep_order_payment_intent(&o.id, "pi_1").unwrap());
+        assert!(!st.keep_order_payment_intent(&o.id, "pi_1").unwrap());
+        assert!(!st.keep_order_payment_intent(&o.id, "pi_2").unwrap());
+        assert!(
+            st.with_tx(|tx| Ok(tx.execute(
+                "UPDATE credit_orders SET payment_intent = 'pi_2' WHERE id = ?1",
+                params![o.id]
+            )?))
+            .is_err()
+        );
+        let granted = st.week_usage_now(&sam).unwrap().purchased_milli;
         let dispute = NewPaymentAlert {
             provider: "stripe",
             event_id: "evt_dp1",
@@ -883,7 +933,6 @@ mod tests {
             currency: Some("usd"),
             reason: Some("fraudulent"),
             due_by: Some("2026-12-30T00:00:00Z"),
-            order_note: None,
         };
         assert!(st.record_payment_alert(&dispute).unwrap());
         assert!(!st.record_payment_alert(&dispute).unwrap());
@@ -895,15 +944,26 @@ mod tests {
             ..dispute.clone()
         };
         assert!(st.record_payment_alert(&warning).unwrap());
-        let unnamed = NewPaymentAlert {
+        let by_intent = NewPaymentAlert {
             event_id: "evt_efw2",
             order: None,
-            order_note: Some("its PaymentIntent names no order"),
             ..warning.clone()
         };
-        assert!(st.record_payment_alert(&unnamed).unwrap());
+        assert!(st.record_payment_alert(&by_intent).unwrap());
+        let unknown = NewPaymentAlert {
+            event_id: "evt_efw3",
+            payment_intent: Some("pi_elsewhere"),
+            ..by_intent.clone()
+        };
+        assert!(st.record_payment_alert(&unknown).unwrap());
+        let bare = NewPaymentAlert {
+            event_id: "evt_efw4",
+            payment_intent: None,
+            ..by_intent.clone()
+        };
+        assert!(st.record_payment_alert(&bare).unwrap());
         let rows = st.recent_payment_alerts(10).unwrap();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 5);
         let kept = rows.iter().find(|r| r.event_id == "evt_dp1").unwrap();
         assert_eq!(
             (
@@ -926,13 +986,32 @@ mod tests {
             ),
             (None, None, Some("order ord_elsewhere is not here"))
         );
-        let unnamed = rows.iter().find(|r| r.event_id == "evt_efw2").unwrap();
+        let note = |id: &str| {
+            let r = rows.iter().find(|r| r.event_id == id).unwrap();
+            (r.order_id.clone(), r.person.clone(), r.order_note.clone())
+        };
         assert_eq!(
-            (unnamed.order_id.as_deref(), unnamed.order_note.as_deref()),
-            (None, Some("its PaymentIntent names no order"))
+            note("evt_efw2"),
+            (Some(o.id.clone()), Some(sam.clone()), None)
+        );
+        assert_eq!(
+            note("evt_efw3"),
+            (
+                None,
+                None,
+                Some("no paid order here has its PaymentIntent".into())
+            )
+        );
+        assert_eq!(
+            note("evt_efw4"),
+            (
+                None,
+                None,
+                Some("it names no order or PaymentIntent".into())
+            )
         );
         assert_eq!(kept.order_note, None);
-        assert_eq!(st.week_usage_now(&sam).unwrap().purchased_milli, 0);
+        assert_eq!(st.week_usage_now(&sam).unwrap().purchased_milli, granted);
         assert!(
             st.with_tx(|tx| Ok(tx.execute("DELETE FROM payment_alerts", [])?))
                 .is_err()

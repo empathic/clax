@@ -2926,7 +2926,11 @@ pub const MIGRATIONS: &[&str] = &[
     // owner of a payment: a dispute opened (`charge.dispute.created`) or
     // an early fraud warning (`radar.early_fraud_warning.created`), with
     // its charge and payment intent, the order and person when the event
-    // names them, the amount, the reason and the deadline to answer by.
+    // or its PaymentIntent names them, the amount, the reason and the
+    // deadline to answer by, and why no order is linked when none is.
+    // `credit_orders.payment_intent` is the provider's PaymentIntent for a
+    // paid order, kept once set: a dispute or warning names it, not the
+    // order, and the webhook asks the provider nothing.
     // Nothing moves credits; the owner answers in the provider's
     // dashboard. A row is neither changed nor removed; a second copy of an
     // event is skipped by a BEFORE INSERT trigger that ignores it.
@@ -2956,7 +2960,13 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER payment_alerts_fixed BEFORE UPDATE ON payment_alerts
     BEGIN SELECT RAISE(ABORT, 'a payment alert is not changed'); END;
     CREATE TRIGGER payment_alerts_kept BEFORE DELETE ON payment_alerts
-    BEGIN SELECT RAISE(ABORT, 'a payment alert is not removed'); END;",
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not removed'); END;
+    ALTER TABLE credit_orders ADD COLUMN payment_intent TEXT CHECK (payment_intent <> '');
+    CREATE UNIQUE INDEX credit_orders_by_payment_intent ON credit_orders(payment_intent)
+        WHERE payment_intent IS NOT NULL;
+    CREATE TRIGGER credit_orders_payment_intent_kept BEFORE UPDATE OF payment_intent ON credit_orders
+    WHEN OLD.payment_intent IS NOT NULL AND NEW.payment_intent IS NOT OLD.payment_intent
+    BEGIN SELECT RAISE(ABORT, 'an order keeps its PaymentIntent'); END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec

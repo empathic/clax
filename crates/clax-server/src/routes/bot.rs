@@ -631,6 +631,7 @@ pub async fn purchase_confirm(
                     currency: &currency,
                 },
             )?;
+            keep_paid_intent(st, &order, c.payment_intent.as_deref());
             let mut v = me_view(st, &bot, &who, &caller, &person)?;
             v["recorded"] = json!(recorded);
             v["granted_milli"] = json!(credits_milli);
@@ -789,7 +790,10 @@ pub async fn stripe_webhook(
                 told,
             );
             match r {
-                Ok(recorded) => Ok(Ok(recorded)),
+                Ok(recorded) => {
+                    keep_paid_intent(st, &order, c.payment_intent.as_deref());
+                    Ok(Ok(recorded))
+                }
                 Err(CoreError::Invalid {
                     code: "unknown_order",
                     ..
@@ -837,6 +841,17 @@ enum RefundOutcome {
 /// share of what the charge has had refunded so far, less what earlier
 /// refunds took, never below zero, under `event_id` so the event
 /// delivered again changes nothing.
+/// Keeps paid order `order`'s PaymentIntent, by which a later dispute or
+/// early fraud warning finds it ([`Store::keep_order_payment_intent`]).
+/// The purchase is recorded by then, so a failure here is logged and the
+/// alert keeps no order rather than the payment being refused.
+fn keep_paid_intent(st: &Store, order: &str, payment_intent: Option<&str>) {
+    let Some(pi) = payment_intent else { return };
+    if let Err(e) = st.keep_order_payment_intent(order, pi) {
+        tracing::warn!(order, payment_intent = pi, error = %e, "payment: the paid order's PaymentIntent was not kept");
+    }
+}
+
 /// Keeps a dispute or early fraud warning for the owner
 /// ([`Store::record_payment_alert`]), logged as a warning and listed on
 /// the admin payments screen; moves no credits. 200 `recorded` once, and
@@ -849,29 +864,8 @@ async fn payment_alert(
     event_id: String,
 ) -> Result<Json<Value>, ApiError> {
     // A dispute or warning names its charge and PaymentIntent, not the
-    // order: the PaymentIntent's metadata does (`create_request`), so read
-    // it from the provider. The grant path is not touched; what cannot be
-    // read is kept as the reason no order is linked.
-    let mut a = a;
-    let mut note: Option<String> = None;
-    if a.order.is_none() {
-        match (&a.payment_intent, payments(&s.bot)) {
-            (None, _) => note = Some("the event names no PaymentIntent".into()),
-            (Some(_), Err(_)) => {
-                note = Some("no payment provider to read its PaymentIntent".into())
-            }
-            (Some(pi), Ok(provider)) => {
-                match clax_rt::sendable(provider.payment_intent_order(pi)).await {
-                    Ok(Some(order)) => a.order = Some(order),
-                    Ok(None) => note = Some("its PaymentIntent names no order".into()),
-                    Err(e) => {
-                        tracing::warn!(payment_intent = %pi, error = %e, "payment webhook: the alert's PaymentIntent could not be read");
-                        note = Some("its PaymentIntent could not be read".into());
-                    }
-                }
-            }
-        }
-    }
+    // order: the store finds the order by the PaymentIntent it kept when
+    // paid (`keep_paid_intent`), so this asks the provider nothing.
     let (kept, ev) = (a.clone(), event_id.clone());
     let new = s
         .store_call(move |st| {
@@ -886,7 +880,6 @@ async fn payment_alert(
                 currency: kept.currency.as_deref(),
                 reason: kept.reason.as_deref(),
                 due_by: kept.due_by.as_deref(),
-                order_note: note.as_deref(),
             })
         })
         .await?;
