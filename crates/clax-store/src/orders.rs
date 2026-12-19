@@ -89,6 +89,10 @@ pub struct Order {
 const COLUMNS: &str =
     "id, person, provider, credits_milli, amount_minor, currency, label, state, provider_ref, at";
 
+/// The note of an alert whose PaymentIntent no paid order had kept when
+/// it came: [`Store::recent_payment_alerts`] finds its order once one has.
+const NO_ORDER_KEPT_ITS_INTENT: &str = "no paid order here has its PaymentIntent";
+
 fn order_of(r: &Row<'_>) -> rusqlite::Result<Order> {
     let state: String = r.get(7)?;
     Ok(Order {
@@ -487,10 +491,9 @@ impl Store {
                         (None, _) => (None, Some(format!("order {named} is not here"))),
                     }
                 }
-                (None, None) if a.payment_intent.is_some() => (
-                    None,
-                    Some("no paid order here has its PaymentIntent".into()),
-                ),
+                (None, None) if a.payment_intent.is_some() => {
+                    (None, Some(NO_ORDER_KEPT_ITS_INTENT.into()))
+                }
                 (None, None) => (None, Some("it names no order or PaymentIntent".into())),
             };
             let n = tx.execute(
@@ -533,35 +536,51 @@ impl Store {
     }
 
     /// The `limit` newest payment alerts, newest first
-    /// ([`Store::record_payment_alert`]).
+    /// ([`Store::record_payment_alert`]). An alert kept without an order
+    /// because no order had kept its PaymentIntent yet (it came before its
+    /// checkout was recorded, or before orders kept one) is shown against
+    /// the order that keeps it now. Alerts are never changed, so this is
+    /// found when they are read. One kept without an order for another
+    /// reason, such as naming a different order, stays without.
     ///
     /// # Errors
     /// The store's.
     pub fn recent_payment_alerts(&self, limit: usize) -> Result<Vec<PaymentAlert>> {
         self.with_read(|c| {
             Ok(c.prepare_cached(
-                "SELECT provider, event_id, kind, charge, payment_intent, order_id, person,
-                        amount_minor, currency, reason, due_by, order_note, at
-                 FROM payment_alerts
-                 ORDER BY at DESC, provider DESC, event_id DESC LIMIT ?1",
+                "SELECT a.provider, a.event_id, a.kind, a.charge, a.payment_intent,
+                        COALESCE(a.order_id, o.id), COALESCE(a.person, o.person),
+                        a.amount_minor, a.currency, a.reason, a.due_by,
+                        CASE WHEN o.id IS NULL THEN a.order_note END, a.at
+                 FROM payment_alerts a
+                 LEFT JOIN credit_orders o
+                   ON a.order_id IS NULL AND o.payment_intent = a.payment_intent
+                  AND (a.order_note IS NULL OR a.order_note = ?2)
+                 ORDER BY a.at DESC, a.provider DESC, a.event_id DESC LIMIT ?1",
             )?
-            .query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
-                Ok(PaymentAlert {
-                    provider: r.get(0)?,
-                    event_id: r.get(1)?,
-                    kind: r.get(2)?,
-                    charge: r.get(3)?,
-                    payment_intent: r.get(4)?,
-                    order_id: r.get(5)?,
-                    person: r.get(6)?,
-                    amount_minor: r.get(7)?,
-                    currency: r.get(8)?,
-                    reason: r.get(9)?,
-                    due_by: r.get(10)?,
-                    order_note: r.get(11)?,
-                    at: r.get(12)?,
-                })
-            })?
+            .query_map(
+                params![
+                    i64::try_from(limit).unwrap_or(i64::MAX),
+                    NO_ORDER_KEPT_ITS_INTENT
+                ],
+                |r| {
+                    Ok(PaymentAlert {
+                        provider: r.get(0)?,
+                        event_id: r.get(1)?,
+                        kind: r.get(2)?,
+                        charge: r.get(3)?,
+                        payment_intent: r.get(4)?,
+                        order_id: r.get(5)?,
+                        person: r.get(6)?,
+                        amount_minor: r.get(7)?,
+                        currency: r.get(8)?,
+                        reason: r.get(9)?,
+                        due_by: r.get(10)?,
+                        order_note: r.get(11)?,
+                        at: r.get(12)?,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -1144,6 +1163,71 @@ mod tests {
             )
         );
         assert_eq!(got("evt_nb"), (Some(b.id.clone()), Some(ana.clone()), None));
+    }
+
+    /// An alert that came before its order kept its PaymentIntent, or
+    /// before orders kept one at all, is shown against that order once it
+    /// does; the row itself is not changed.
+    #[test]
+    fn a_payment_alert_kept_before_its_order_is_shown_against_it_later() {
+        let (_d, st) = store();
+        let sam = person(&st, "Sam", 1);
+        let o = st.order_for(pack(&sam)).unwrap();
+        assert!(
+            st.record_paid_order(DAEMON, &o.id, paid(&sam, "cs_1"))
+                .unwrap()
+        );
+        let early = NewPaymentAlert {
+            provider: "stripe",
+            event_id: "evt_early",
+            kind: "radar.early_fraud_warning.created",
+            charge: "ch_1",
+            payment_intent: Some("pi_late"),
+            order: None,
+            amount_minor: None,
+            currency: None,
+            reason: Some("card_never_received"),
+            due_by: None,
+        };
+        assert!(st.record_payment_alert(&early).unwrap());
+        // As kept before migration 81: no order and no note.
+        st.with_tx(|tx| {
+            Ok(tx.execute(
+                "INSERT INTO payment_alerts (provider, event_id, kind, charge, payment_intent,
+                     at) VALUES ('stripe', 'evt_old', 'charge.dispute.created', 'ch_1',
+                     'pi_late', '2026-12-01T00:00:00Z')",
+                [],
+            )?)
+        })
+        .unwrap();
+        let shown = |st: &Store, id: &str| {
+            let rows = st.recent_payment_alerts(10).unwrap();
+            let r = rows.into_iter().find(|r| r.event_id == id).unwrap();
+            (r.order_id, r.person, r.order_note)
+        };
+        assert_eq!(
+            shown(&st, "evt_early"),
+            (None, None, Some(NO_ORDER_KEPT_ITS_INTENT.into()))
+        );
+        assert_eq!(shown(&st, "evt_old"), (None, None, None));
+        assert!(st.keep_order_payment_intent(&o.id, "pi_late").unwrap());
+        for id in ["evt_early", "evt_old"] {
+            assert_eq!(
+                shown(&st, id),
+                (Some(o.id.clone()), Some(sam.clone()), None)
+            );
+        }
+        // The rows themselves still have no order.
+        let stored: i64 = st
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM payment_alerts WHERE order_id IS NULL",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stored, 2);
     }
 
     fn events(st: &Store) -> Vec<(String, String)> {
