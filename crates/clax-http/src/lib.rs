@@ -19,6 +19,7 @@ mod access_matrix;
 pub mod access_notices;
 pub mod agent;
 pub mod analytics;
+pub mod app_access;
 pub mod app_data_host;
 pub mod audit;
 pub mod auth;
