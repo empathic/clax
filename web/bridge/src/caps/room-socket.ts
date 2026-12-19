@@ -24,6 +24,11 @@
 // past those tries ends the room `revoked` (rule 10 of the access design of
 // 2026-12-17).
 //
+// The shell's hand-off reaches an open socket too: the room presents the
+// frame's new pass to it (`POST /_clax/api/room/pass`, the cookie carrying
+// it), which lives by it from then on (rule 12) instead of closing 4401
+// `reproof` at the hour or the hard limit of the pass it connected with.
+//
 // Framed, the socket waits for the shell's answer to `watch`: a shell whose
 // view has no rooms (the Clax app's, whose scheme handlers carry no
 // WebSocket) refuses it `capability_disabled`, and then no socket opens and
@@ -204,9 +209,11 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
     push("error", { room: null, code: "revoked", message: "this view's access to the room was withdrawn" });
   }
 
-  /** The shell made the frame's pass again: a room waiting for it connects
-   * once more. */
+  /** The shell made the frame's pass again: an open socket takes it (a
+   * refusal changes nothing), and a room waiting for it connects once
+   * more. One connecting carries it already. */
   function handedOff() {
+    if (ws && isOpen) client.call("room", "pass", []).catch(() => {});
     if (!awaitingHandoff) return;
     awaitingHandoff = false;
     connect();

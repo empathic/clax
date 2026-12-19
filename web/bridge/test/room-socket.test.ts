@@ -43,13 +43,14 @@ function framingShell(refuse?: string) {
 
 function room(shell: ReturnType<typeof framingShell> | false = false, whoami: () => unknown = () => ({ kind: "visitor", id: "v_1", level: "public" })) {
   const sockets: FakeSocket[] = [];
+  const calls: string[] = [];
   const t = originRoom({
     socket: path => { const s = new FakeSocket(path); sockets.push(s); return s as unknown as WebSocket; },
-    call: async () => whoami(),
+    call: async (cap, method) => { calls.push(`${cap}.${method}`); return whoami(); },
   }, shell as never);
   const pushed: [string, unknown][] = [];
   for (const topic of ["welcome", "peers", "peer", "left", "msg", "connection", "error"]) t.on("room", topic, d => pushed.push([topic, d]));
-  return { t, sockets, pushed };
+  return { t, sockets, pushed, calls };
 }
 
 /** Sets the page's visibility and announces it. */
@@ -138,6 +139,27 @@ describe("the room's socket on the page's own origin", () => {
     expect(other.sockets).toHaveLength(2);
     expect(other.sockets[1].path).not.toBe(other.sockets[0].path);
     await expect(other.t.call("room", "frobnicate", [])).rejects.toMatchObject({ code: "capability_removed" });
+  });
+
+  it("presents the pass the shell made again to its open socket, which goes on", async () => {
+    vi.useFakeTimers();
+    const shell = framingShell();
+    const { t, sockets, calls } = room(shell);
+    await t.call("room", "connect", []);
+    // Not open yet: the socket that opens carries the new pass already.
+    shell.pass();
+    expect(calls.filter(c => c === "room.pass")).toEqual([]);
+    sockets[0].open();
+    shell.pass();
+    await Promise.resolve();
+    expect(calls.filter(c => c === "room.pass")).toEqual(["room.pass"]);
+    // The same socket goes on: nothing closed, nothing opened.
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].closed).toBeNull();
+    // Down, it presents nothing.
+    sockets[0].end(1006);
+    shell.pass();
+    expect(calls.filter(c => c === "room.pass")).toHaveLength(1);
   });
 
   it("connects again once when its site pass was too old to renew, and ends when that connection is refused", async () => {

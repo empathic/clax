@@ -260,7 +260,8 @@ pub struct SocketHold {
 
 impl SocketHold {
     /// The pass the socket lives by now: the one it was registered with,
-    /// or the renewal of it answered (rules 11 and 12). `None` for a
+    /// the renewal of it answered (rule 11), or a newer pass its browser
+    /// presented since (rule 12, [`AppSites::newer_pass`]). `None` for a
     /// visitor's socket, or once its server is gone.
     pub fn pass(&self) -> Option<String> {
         let sites = self.sites.upgrade()?;
@@ -352,6 +353,42 @@ impl AppSites {
                 att.pass = Some(new.to_owned());
             }
         }
+    }
+
+    /// Rule 12: pass `new`, which a browser presents on clax `aid`'s site,
+    /// is taken by each socket registered there that takes it
+    /// (`AppObject::socket_newer_pass`: a pass of the socket's own session,
+    /// or a link pass for a link pass's socket, no older than the one it
+    /// lives by, and served now); each lives by it from now on, its alarm
+    /// and its checks included. How many took it. A socket whose pass
+    /// changed while this was judged (a renewal answered meanwhile) keeps
+    /// the one it has.
+    ///
+    /// # Errors
+    /// The storage's.
+    pub fn newer_pass(&self, aid: &ArtifactId, new: &str) -> Result<usize> {
+        let sockets = self.sockets_of(aid.as_str());
+        let took: Vec<(u64, SocketAttachment, SocketAttachment)> = self.with(aid, |o, now| {
+            sockets
+                .into_iter()
+                .filter(|(_, att)| att.pass.as_deref() != Some(new))
+                .filter_map(|(n, att)| {
+                    let next = o.socket_newer_pass(&att, new, now)?;
+                    Some((n, att, next))
+                })
+                .collect()
+        })?;
+        let mut all = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut count = 0;
+        for (n, was, next) in took {
+            if let Some(att) = all.get_mut(aid.as_str()).and_then(|of| of.get_mut(&n))
+                && *att == was
+            {
+                *att = next;
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// When each app object with registered sockets or ended sessions next
@@ -1126,6 +1163,63 @@ mod tests {
             .to_owned();
         let now: Now = Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst));
         (Arc::new(AppSites::new(store, now)), aid, pass)
+    }
+
+    /// A view pass for session `session` of clax `aid` at generation 2,
+    /// proved at `proved`, signed by the key [`fresh_pass`] signs with.
+    fn pass_for(aid: &ArtifactId, session: &str, proved: i64, expires: i64) -> String {
+        use clax_core::access::{Holder, PassClaims, SessionHolder, SigningKey};
+        SigningKey::from_seed(&[2; 32])
+            .sign_pass(&PassClaims {
+                clax: aid.as_str().into(),
+                level: Level::View,
+                generation: 2,
+                proved,
+                holder: Holder::Session(SessionHolder {
+                    person: format!("per_{session}"),
+                    session: session.into(),
+                    session_expires: expires,
+                }),
+            })
+            .unwrap()
+            .expose()
+            .to_owned()
+    }
+
+    /// Rule 12: a newer pass a browser presents is taken by the registered
+    /// sockets of its own session alone, which live by it from then on (the
+    /// alarm reckons their hard limit from it); an older pass, or the same
+    /// one again, is taken by none.
+    #[tokio::test]
+    async fn a_socket_takes_a_newer_pass_of_its_own_session_and_lives_by_it() {
+        use clax_core::access::HARD_LIMIT_S;
+        use clax_core::access::app::SocketAttachment;
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let t0 = 1_800_000_000;
+        let expires = t0 + 3 * 86_400;
+        let clock = Arc::new(AtomicI64::new(t0));
+        let (sites, aid, first) = fresh_pass(clock.clone(), expires);
+        let att = |pass: &str| SocketAttachment {
+            pass: Some(pass.to_owned()),
+            needs: Level::Public,
+        };
+        let sams = sites.hold_socket(&aid, att(&first));
+        let mias_pass = pass_for(&aid, "mia", t0, expires);
+        let mias = sites.hold_socket(&aid, att(&mias_pass));
+        clock.store(t0 + 3_000, Ordering::SeqCst);
+        let newer = pass_for(&aid, "sam", t0 + 3_000, expires);
+        assert_eq!(sites.newer_pass(&aid, &newer).unwrap(), 1, "Sam's alone");
+        assert_eq!(sams.pass().as_deref(), Some(newer.as_str()));
+        assert_eq!(mias.pass().as_deref(), Some(mias_pass.as_str()));
+        assert_eq!(sites.newer_pass(&aid, &newer).unwrap(), 0, "taken already");
+        assert_eq!(sites.newer_pass(&aid, &first).unwrap(), 0, "older");
+        assert_eq!(sams.pass().as_deref(), Some(newer.as_str()));
+        drop(mias);
+        assert_eq!(
+            sites.next_alarm_in(),
+            Some(std::time::Duration::from_secs((HARD_LIMIT_S + 1) as u64)),
+            "the hard limit of the newer pass"
+        );
     }
 
     /// The alarm tells a site its registered socket is refused when the

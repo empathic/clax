@@ -5,10 +5,11 @@
 // themselves), so once the bridge asks (`watch`, a call per frame document)
 // it says so (`room/viewer`), and the bridge reopens the socket under the
 // same label at the new level; and when the frame's site pass was made
-// again in the background it says so too (`room/pass`): a room socket
-// refused on the pass the frame held before connects once more with the
-// new one (rule 10 of the access design of 2026-12-17). It sends nothing
-// else. In the Clax app,
+// again in the background it says so too (`room/pass`): the bridge
+// presents the new pass to its open socket, which lives by it from then on
+// (rule 12 of the access design of 2026-12-17), and a room socket refused
+// on the pass the frame held before connects once more with it (rule 10).
+// It sends nothing else. In the Clax app,
 // whose scheme handlers carry no WebSocket, `watch` is refused
 // `capability_disabled`, and the bridge then opens no socket and refuses
 // every room call so. A lazy chunk (registry.ts), loaded on the page's first

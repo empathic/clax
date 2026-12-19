@@ -90,7 +90,8 @@
 //! artifact; a room socket's peer label and named rooms, and for one opened
 //! on a site host its `SiteCredentials`: the pass it lives by, or the
 //! visitor's ID; written again at the drain after that pass changes, its
-//! renewal answered, `RoomSocket::follow_pass`). An object rebuilt
+//! renewal answered or a newer one presented on the site's
+//! `/_clax/api/room/pass`, `RoomSocket::follow_pass`). An object rebuilt
 //! after hibernation or eviction has empty hubs: at its first event it
 //! reopens each socket as the same caller, checked against the store again
 //! (a hosted session must still be live and still read the page; a site
@@ -1664,8 +1665,8 @@ impl Instance {
                 }
             }
             Carried::Room(room) => {
-                // The pass it lives by changed (its renewal answered):
-                // kept for a wake.
+                // The pass it lives by changed (its renewal answered, or a
+                // newer one its browser presented): kept for a wake.
                 if let Some(site) = room.follow_pass()
                     && let Ok(Some(mut att)) = s.ws.deserialize_attachment::<Attachment>()
                 {

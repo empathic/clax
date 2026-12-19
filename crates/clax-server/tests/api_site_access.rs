@@ -2736,6 +2736,145 @@ async fn a_kept_site_room_socket_is_held_from_the_change_until_its_check_is_judg
     assert!(matches!(owner_room.offer(&join(4)), Offer::Taken(_)));
 }
 
+impl Site {
+    /// `POST /_clax/api/room/pass` on `aid`'s site from its own origin with
+    /// site cookie `cookie` (rule 12): its status and answer.
+    async fn present_pass(&self, aid: &str, cookie: &str) -> (u16, Value) {
+        let r = self
+            .raw
+            .post(format!("{}/_clax/api/room/pass", self.ts.base))
+            .header(HOST, self.site_host(aid))
+            .header(ORIGIN, format!("http://{}", self.site_host(aid)))
+            .header(COOKIE, cookie)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        (status, r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+/// Rule 12: a framed page whose pass the shell made again in the
+/// background presents it to its open room socket, which lives by it from
+/// then on: past the hour of the pass it connected with, a generation raise
+/// renews it in place rather than closing it to connect again; past that
+/// pass's hard limit it stays, and it closes (4401 `reproof`) only at the
+/// hard limit of the newer one. Another session's pass, and a request from
+/// another origin, change no socket.
+#[tokio::test]
+async fn a_room_socket_lives_by_the_newer_pass_its_browser_presents() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let (_mia, mia_pid) = site.member(&owner, "Mia").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    let mias = site.share(&owner, &aid, &mia_pid).await;
+    let first = site.site_cookie(&sam, &aid).await;
+    let mut ws = site.holder_room(&aid, &first, "000000000000000s").await;
+    site.clock.advance(50 * 60);
+    let fresh = site.site_cookie(&sam, &aid).await;
+    // The owner's pass is another session's: Sam's socket does not take it.
+    let owners = site.site_cookie(&owner, &aid).await;
+    assert_eq!(
+        site.present_pass(&aid, &owners).await,
+        (200, json!({"sockets": 0}))
+    );
+    // Only the site's own pages present one, and only by POST.
+    let foreign = site
+        .raw
+        .post(format!("{}/_clax/api/room/pass", site.ts.base))
+        .header(HOST, site.site_host(&aid))
+        .header(ORIGIN, "http://evil.localhost")
+        .header(COOKIE, &fresh)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 403);
+    let get = site
+        .raw
+        .get(format!("{}/_clax/api/room/pass", site.ts.base))
+        .header(HOST, site.site_host(&aid))
+        .header(ORIGIN, format!("http://{}", site.site_host(&aid)))
+        .header(COOKIE, &fresh)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.status(), 405);
+    assert_eq!(
+        site.present_pass(&aid, &fresh).await,
+        (200, json!({"sockets": 1}))
+    );
+    assert_eq!(
+        site.present_pass(&aid, &first).await,
+        (200, json!({"sockets": 0})),
+        "an older pass is taken by none"
+    );
+    site.clock.advance(20 * 60);
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{mias}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    stays_open(&mut ws).await;
+    // Past the hard limit of the pass it connected with, it stays.
+    site.clock
+        .advance(clax_core::access::HARD_LIMIT_S - 70 * 60 + 1);
+    site.ts.state.sweep().await;
+    stays_open(&mut ws).await;
+    // At the newer pass's, it closes to connect again.
+    site.clock.advance(50 * 60);
+    site.ts.state.sweep().await;
+    let (code, reason) = closed(&mut ws).await;
+    assert_eq!((code, reason.as_str()), REPROOF);
+}
+
+/// A site's room socket as a Durable Object holds it follows the newer
+/// pass its browser presents (rule 12), and says so once, for its host to
+/// keep in its attachment: a wake reopens it by that pass.
+#[tokio::test]
+async fn a_kept_site_room_socket_follows_the_newer_pass_its_browser_presents() {
+    use clax_http::identity::SocketCredentials;
+    use clax_http::site_access::SiteCredentials;
+    use clax_server::routes::room;
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let kept = |cookie: &str| {
+        let value = cookie.split_once('=').unwrap().1;
+        SiteCredentials::Pass(value.split_once('.').unwrap().1.to_string())
+    };
+    let first = site.site_cookie(&owner, &aid).await;
+    let s = &site.ts.state;
+    let none = SocketCredentials::default();
+    let Some(Ok((mut socket, _))) =
+        room::reopen(s, &aid, "000000000000000o", &[], &none, Some(&kept(&first))).await
+    else {
+        panic!("the owner's socket reopens");
+    };
+    assert_eq!(socket.follow_pass(), None, "nothing presented yet");
+    site.clock.advance(50 * 60);
+    let fresh = site.site_cookie(&owner, &aid).await;
+    assert_eq!(
+        site.present_pass(&aid, &fresh).await,
+        (200, json!({"sockets": 1}))
+    );
+    assert_eq!(socket.check().site, Some(kept(&fresh)));
+    assert_eq!(socket.follow_pass(), Some(kept(&fresh)));
+    assert_eq!(socket.follow_pass(), None, "said once");
+    assert_eq!(socket.site(), Some(&kept(&fresh)));
+    assert!(
+        room::reopen(s, &aid, "000000000000000p", &[], &none, socket.site())
+            .await
+            .is_some_and(|r| r.is_ok()),
+        "a wake reopens it by the newer pass"
+    );
+}
+
 /// A site room socket lives by the pass it opened with, on the socket
 /// (rule 10): an unrelated access change leaves it open, used or not; the
 /// holder losing the right closes it.

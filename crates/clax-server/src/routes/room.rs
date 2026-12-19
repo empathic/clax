@@ -39,9 +39,12 @@
 //! open (`clax_http::app_access::AppSites::hold_socket`), so their alarm
 //! checks it again when its session expires or its pass passes the hard
 //! limit, with no other event. The registration holds the pass the socket
-//! lives by, which every check reads ([`follow`]): once the renewal of its
-//! pass is answered (rules 11 and 12), it lives by the renewed one and is
-//! checked by it from then on.
+//! lives by, which every check reads ([`follow`]): the renewal of its pass
+//! once answered (rules 11 and 12), and a newer pass of the same session its
+//! browser presents on the site's `POST /_clax/api/room/pass` (rule 12,
+//! [`room_pass`]), so a page whose pass the shell made again in the
+//! background goes on past the hour and the hard limit of the pass it
+//! connected with.
 
 #[cfg(not(target_arch = "wasm32"))]
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -887,9 +890,35 @@ enum SiteStay {
     Refused,
 }
 
+/// `POST /_clax/api/room/pass` on an artifact's site host (rule 12 of the
+/// access design of 2026-12-17): the pass the request was served on (its
+/// site cookie's, or the renewal of it its access check answered with) is
+/// presented to the artifact's open room sockets, and each that lives by
+/// an older pass of the same session (or a link pass, for a link pass's)
+/// lives by it from now on
+/// ([`clax_http::app_access::AppSites::newer_pass`]). A pass never travels
+/// in a message: the browser presents the one its cookie holds. Answers
+/// `{"sockets": n}`, how many took it; a visitor's request, which carries
+/// no pass, none.
+///
+/// # Errors
+/// The app object's storage's.
+pub async fn room_pass(
+    s: &AppState,
+    aid: &clax_core::ArtifactId,
+    pass: Option<&str>,
+) -> Result<Response, ApiError> {
+    let sockets = match pass {
+        Some(p) => s.apps.newer_pass(aid, p)?,
+        None => 0,
+    };
+    Ok(axum::Json(json!({ "sockets": sockets })).into_response())
+}
+
 /// `check`'s site credentials follow the pass its registration `hold`
 /// lives by now ([`clax_http::app_access::SocketHold::pass`]: the renewal
-/// of it answered, rules 11 and 12): whether they changed.
+/// of it answered, or a newer pass its browser presented, rule 12): whether
+/// they changed.
 fn follow(check: &mut RoomCheck, hold: Option<&clax_http::app_access::SocketHold>) -> bool {
     let (Some(SiteCredentials::Pass(held)), Some(now)) =
         (check.site.as_mut(), hold.and_then(|h| h.pass()))
@@ -1107,8 +1136,9 @@ impl RoomSocket {
     }
 
     /// Follows the pass the socket lives by now (the renewal of its pass
-    /// answered, rules 11 and 12): its site credentials when they changed,
-    /// for its host to keep in their place.
+    /// answered, or a newer pass its browser presented on its site, rule
+    /// 12): its site credentials when they changed, for its host to keep in
+    /// their place.
     pub fn follow_pass(&mut self) -> Option<SiteCredentials> {
         follow(&mut self.check, self.hold.as_ref()).then(|| self.check.site.clone())?
     }

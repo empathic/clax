@@ -13,6 +13,7 @@
 //! | `assets` | `POST` (an upload), `GET` (the list) | `/api/artifacts/<id>/assets` |
 //! | `assets/<asset ID>` | `DELETE` | `/api/artifacts/<id>/assets/<asset ID>` (an asset of `<id>`'s alone) |
 //! | `room` | `GET` (a WebSocket) | `/api/artifacts/<id>/room` |
+//! | `room/pass` | `POST` | the request's pass taken by the open room sockets of its session (rule 12; `{sockets}`, [`room::room_pass`]) |
 //! | `artifact` | `GET`, `HEAD` | `/api/artifacts/<id>`, its `capabilities` the declaration in force ([`in_force_as_declared`]; a `HEAD` answer without the `ETag` and `Content-Length` of the full one) |
 //! | `whoami` | `GET` | `{kind, id?, name?, level, can_edit}` ([`whoami`]) |
 //! | `analytics` | `POST` | a page view the bridge reports; 204, counted or not ([`page_view`]) |
@@ -257,6 +258,22 @@ async fn answer(s: AppState, api: axum::Router, mut req: Request) -> Result<Resp
             return Err(refuse(method_not_allowed()));
         }
         return whoami(&s, &site.artifact, &caller).await.map_err(refuse);
+    }
+    if rest == "room/pass" {
+        if *req.method() != Method::POST {
+            return Err(refuse(ApiError::new(
+                axum::http::StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "this route takes POST",
+            )));
+        }
+        let pass = req
+            .extensions()
+            .get::<clax_http::site_access::SitePass>()
+            .map(|p| p.0.clone());
+        return room::room_pass(&s, &site.artifact, pass.as_deref())
+            .await
+            .map_err(refuse);
     }
     if rest == "analytics" {
         if *req.method() != Method::POST {

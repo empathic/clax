@@ -9109,7 +9109,12 @@ renewed without a ticket, or passed the 24-hour limit, also with no other
 event: the page connects once more, with the pass its browser holds now,
 which the shell makes again in the background every 50 minutes and when
 the page wakes with it older than that; a socket
-that then does not open ends the room as `revoked`); 1013 `try again` (on
+that then does not open ends the room as `revoked`. A framed page's bridge
+presents each pass the shell makes again to its open socket, with `POST
+/_clax/api/room/pass` from the site's own origin, its cookie carrying the
+pass, answered `{"sockets": n}`: each open socket of the same session that
+lives by an older pass lives by that one from then on, so a framed page's
+socket reaches neither limit while the shell keeps its pass); 1013 `try again` (on
 an artifact's site, the renewal of the socket's pass went unanswered for a
 minute; while a renewal is unanswered the socket neither delivers what
 the page sends nor sends the page anything, and the page connects again
@@ -12870,7 +12875,9 @@ was made; and a run's end, sent until it is acknowledged.
   bodies: `docs/<path>` (`GET`, `PUT`, `PATCH`, `DELETE`), `docs` (the
   query), `docs:batch`, `docs:acquire`, `docs:str_replace`, `assets`
   (`POST` an upload, `GET` the list), `assets/<asset ID>` (`DELETE`, an
-  asset of this artifact's alone), `room` (the WebSocket), `artifact`
+  asset of this artifact's alone), `room` (the WebSocket), `room/pass`
+  (`POST`, the request's pass taken by its session's open room sockets,
+  "Room protocol" above), `artifact`
   (`GET`), `whoami` (`GET`), `analytics` (`POST`, a page view the bridge
   reports on a hosted Clax, below), and `read/<source>/docs` and
   `read/<source>/docs/<path>` (`GET`, `db.artifact(<source>)`'s reads,
