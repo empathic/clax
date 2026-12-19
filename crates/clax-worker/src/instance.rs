@@ -417,6 +417,10 @@ pub(crate) struct Instance {
     /// In the artifact role, its artifact's document changes heard on its own
     /// bus, which the instance is told of (`crate::clax`).
     pub(crate) heard: Option<clax_http::clax_link::DocsHeard>,
+    /// In the shell role, its place in the instance's sequence of its
+    /// clax's events (`crate::clax`'s relay): a server built anew starts
+    /// with none, and its first batch then resyncs its streams.
+    pub(crate) relayed: RefCell<clax_realtime::relay::RelayOrder>,
     /// What keeps the claxen's own servers in step
     /// (`clax_http::site_host::SiteSync`): in the instance role alone.
     pub(crate) sync: Option<clax_http::site_host::SiteSync>,
@@ -725,6 +729,43 @@ pub(crate) fn kv_peek(state: &impl Stored, key: &str) -> Result<Option<String>> 
         return Ok(None);
     }
     kv_get(state, key)
+}
+
+/// The address of a clax's own stream, which a browser session's
+/// `/api/stream` names in its `ready`
+/// (`clax_http::state::AppState::clax_stream`).
+const CLAX_STREAM: &str = "/api/artifacts/{id}/stream";
+
+/// The instance's relay numbering of each clax
+/// (`clax_http::site_host::RelayMarks`), in its own key-value rows (one
+/// row per clax, `relay:<artifact ID>` = `<epoch> <next>`), so a server
+/// built anew after a wake goes on with it.
+struct KvRelayMarks(worker::send::SendWrapper<worker::SqlStorage>);
+
+impl KvRelayMarks {
+    fn key(aid: &str) -> String {
+        format!("relay:{aid}")
+    }
+}
+
+impl clax_http::site_host::RelayMarks for KvRelayMarks {
+    fn load(&self, aid: &str) -> Option<(String, u64)> {
+        let v = kv_get(&self.0.0, &Self::key(aid)).ok().flatten()?;
+        let (epoch, next) = v.split_once(' ')?;
+        Some((epoch.to_string(), next.parse().ok()?))
+    }
+
+    fn keep(&self, aid: &str, epoch: &str, next: u64) {
+        if let Err(e) = kv_put(&self.0.0, &Self::key(aid), &format!("{epoch} {next}")) {
+            worker::console_warn!("{aid}'s relay numbering was not kept: {e}");
+        }
+    }
+
+    fn forget(&self, aid: &str) {
+        if let Err(e) = kv_delete(&self.0.0, &Self::key(aid)) {
+            worker::console_warn!("{aid}'s relay numbering was not forgotten: {e}");
+        }
+    }
 }
 
 pub(crate) fn kv_delete(state: &impl Stored, key: &str) -> Result<()> {
@@ -1380,6 +1421,13 @@ impl Instance {
             app.quickstart = clax_core::quickstart::Release::from_tree(&*app.web).map(Arc::new);
             // Each artifact's site is its own object's.
             app.site_host = Arc::new(crate::clax::WorkerSites::new(env.clone()));
+            // Its relays' numbering outlives this server (a wake).
+            app.relay_marks = Arc::new(KvRelayMarks(worker::send::SendWrapper(
+                state.storage().sql(),
+            )));
+            // A browser session's clax topics are carried by the clax's
+            // shell object (`crate::clax`'s The shell object).
+            app.clax_stream = Some(CLAX_STREAM);
         }
         // A test's scripted provider listens on a loopback http port; only
         // the test vars, never a setting an admin reaches, let the key go
@@ -1448,6 +1496,7 @@ impl Instance {
             analytics_read: Cell::new(false),
             bot,
             heard,
+            relayed: RefCell::default(),
             sync,
             access_passed: Cell::new(role.of_a_clax()),
             docs_passed: Cell::new(
@@ -2112,7 +2161,7 @@ impl Host {
     /// sockets the object holds but has
     /// nothing for (accepted before it hibernated or was evicted) reopened,
     /// and, once per server, a grace for each open hook question.
-    async fn revive(&self, inst: &Rc<Instance>) {
+    pub(crate) async fn revive(&self, inst: &Rc<Instance>) {
         // ClaxBot's driver starts at the incarnation's first event.
         if let Some(bot) = &inst.bot {
             bot.start(now_ms()).await;

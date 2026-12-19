@@ -276,6 +276,8 @@ pub(crate) const DOCS_CALL_PATH: &str = "/_internal/clax/app-data";
 pub(crate) const DOCS_PROBE_PATH: &str = "/_internal/clax/app-data-probe";
 /// The object's storage key of where its documents' move stands.
 const DOCS_MOVED_KEY: &str = crate::app_docs::DOCS_MOVED_KEY;
+/// The path of a relay of the instance's events (the shell object's).
+const RELAY_PATH: &str = "/_internal/clax/relay";
 /// The path of the shell object's messages to the app object.
 pub(crate) const ACCESS_PATH: &str = "/_internal/clax/access";
 /// A shell object's messages to its app object (see the module docs).
@@ -668,6 +670,13 @@ impl Host {
                     };
                     self.docs_probe(&v)
                 }
+                RELAY_PATH if self.role == Role::Shell => {
+                    let batch: clax_realtime::relay::RelayBatch = match req.json().await {
+                        Ok(b) => b,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    self.take_relay(batch).await
+                }
                 ACCESS_PATH => {
                     // By serde_json: a u64 past 2^53 keeps every digit.
                     let text = req.text().await?;
@@ -801,6 +810,30 @@ impl Host {
             return not_found();
         }
         self.serve_site(req).await
+    }
+
+    /// Takes `batch`, the instance's events of the shell object's clax, in
+    /// (see the module docs' Calls): its sockets revived first, so a
+    /// stream reopened after a wake has its `ready` before them. 404 for
+    /// an object that holds no copy (no stream of it exists).
+    async fn take_relay(&self, batch: clax_realtime::relay::RelayBatch) -> Result<Response> {
+        let Some(aid) = self.artifact.borrow().clone() else {
+            return Response::error("no copy", 404);
+        };
+        let Ok(inst) = self.instance() else {
+            return Response::error("no copy", 404);
+        };
+        self.revive(&inst).await;
+        let taken = {
+            let mut order = inst.relayed.borrow_mut();
+            clax_http::site_host::relay_in(&inst.app, &mut order, &aid, batch)
+        };
+        inst.settle().await;
+        self.schedule(&inst).await;
+        match taken {
+            Ok(()) => Ok(Response::empty()?.with_status(204)),
+            Err(e) => Response::error(format!("{e}"), 400),
+        }
     }
 
     /// Asks the instance once for its copy, for artifact `aid` (see the
@@ -1467,6 +1500,28 @@ impl SiteHost for WorkerSites {
         let body = serde_json::to_string(&copy).map_err(io)?;
         worker::send::SendFuture::new(async move {
             self.post(aid, COPY_PATH, Ok(body)).await.map_err(io)
+        })
+        .await
+    }
+
+    /// POSTs `batch` to `aid`'s shell object; one that answers 404 (it
+    /// holds no copy, or was erased) carries no stream of it, and the
+    /// batch is done with.
+    async fn relay(
+        &self,
+        aid: &ArtifactId,
+        batch: clax_realtime::relay::RelayBatch,
+    ) -> clax_core::Result<()> {
+        let body = serde_json::to_string(&batch).map_err(io)?;
+        worker::send::SendFuture::new(async move {
+            match self
+                .post_to(crate::shell::CLAX_SHELL_BINDING, aid, RELAY_PATH, Ok(body))
+                .await
+            {
+                Ok(_) => Ok(()),
+                Err(worker::Error::RustError(e)) if e.contains(" answered 404:") => Ok(()),
+                Err(e) => Err(io(e)),
+            }
         })
         .await
     }
