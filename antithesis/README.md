@@ -107,7 +107,11 @@ so that a new kind of failure is not lost among them:
 
 **What it tests.** The hosted Worker, where each clax's site
 (`<ID>.<site domain>`) is served by a Durable Object of its own that holds
-a copy of what the instance records (`crates/clax-worker/src/clax.rs`).
+a copy of what the instance records (`crates/clax-worker/src/clax.rs`),
+and who may read it is decided by the passes of
+`docs/superpowers/specs/2026-12-17-clax-access-passes-design.md`: the
+clax's shell object keeps its access record and issues passes, and the
+site's cookie is a pass.
 
 **The deployment** (`clax-worker/config`). One container runs the bundle
 `//crates/clax-worker:bundle` builds, with the wrangler the repository's
@@ -125,11 +129,11 @@ site host:
 | rule | what it sends |
 |---|---|
 | `publish` | a new version, as the owner |
-| `link` | the clax's link turned on, and a viewer signed in to its site; or the link turned off |
+| `link` | the clax's link turned on, and a viewer signed in to its site as a tab of its own (the site's `/_clax/session` sets its state and sends the viewer to the app host's `/site-signin`, which sends them back with a code for a link pass); or the link turned off |
 | `read_site`, `read_site_as_nobody`, `read_site_version` | the site's page as a link viewer and as a visitor nobody admitted; one version from the site |
 | `view`, `views` | a page view reported on the site; the views its instance counts |
 | `room` | a round of a room on the app host, which the clax's object serves; half the timelines, by a draw at their start, open no room socket at all, and the link change after faults is checked under a name for each half |
-| `share` | a clax shared with a person (invited and joined with a session of their own), who then signs in to its site through the frame handshake; or the share removed, then a site request with the person's old site cookie |
+| `share` | a clax shared with a person (invited and joined with a session of their own), who then signs in to its site through the frame handshake (the site's `/_clax/session/start` hands out its state's hash, the person's `POST /api/artifacts/<ID>/pass` gets a code bound to it, the site redeems the code beside its state cookie); or the share removed, then a site request with the person's old site cookie |
 | `read_shared` | the site's page with a site cookie a person was given |
 | `world` | the site opened to the world, or closed, then a request nobody admitted |
 | `sign_out` | a person signs out, then a site request with each site cookie they were given |
@@ -146,29 +150,29 @@ site host:
   link's viewer is refused once the link is off, and served when signed in
   since it was turned on; a deleted clax's site and the site of an unknown
   ID are not served.
-- Access to a clax shared with people, named after the invariants of
-  `docs/superpowers/specs/2026-12-17-clax-access-passes-design.md`, which
-  is to replace how a clax's object learns its access (a site cookie
-  stands for its pass): once a share's removal is answered, the person's
-  old site cookie is refused (invariant 1); once closing a site to the
-  world is answered, a visitor nobody admitted is refused (invariant 1);
-  once a sign-out is answered, the session's old site cookie is refused
-  (named for invariant 2, though stronger than it: the design bounds a
-  signed-out session by its notice or the 24-hour limit, not by the
-  sign-out's answer); a shared person, and a visitor to a site open to the
-  world, is served (invariant 5, sometimes). Each is judged only while
-  no change of that share or of the world in flight could explain the
-  answer. Today a change is answered after the clax's object took it,
-  unless that call failed (the waiver on `SiteSync::flush`,
-  `crates/clax-http/src/site_host.rs`); under faults these assertions
-  find that window, as the link's do.
+- Access to a clax shared with people, named after the design's
+  invariants: once a share's removal is answered as confirmed, the
+  person's old site cookie is refused (invariant 1); once closing a site
+  to the world is answered as confirmed, a visitor nobody admitted is
+  refused (invariant 1); once a sign-out is answered, the session's old
+  site cookie is refused (named for invariant 2, though stronger than it:
+  the design bounds a signed-out session by its notice or the 24-hour
+  limit, not by the sign-out's answer, so under faults this assertion
+  finds a notice not yet taken); a shared person, and a visitor to a site
+  open to the world, is served (invariant 5, sometimes). Each is judged
+  only while no change of that share or of the world in flight could
+  explain the answer. A change that takes access away (a share removed,
+  the link turned off, a site closed to the world) answered with
+  `confirmed: false` is kept and sent again until the site takes it
+  (rule 4): its immediate refusal is not asserted, only that the site
+  comes to refuse once faults stop; both answers are expected sometimes.
 - Views: the instance counts no more views than the site was sent.
 - Rooms: as for clax-fleet, on the object that now holds the room.
 - Once faults stop, with nothing new written: each site comes to serve
   its instance's current version to a viewer of a link that is on, and
   refuses the viewers of a link that is off and of a deleted clax. Then a
   link turned on anew admits a viewer to the current version, and turned
-  off refuses that viewer's next request. For a clax shared with people
+  off is answered as confirmed and refuses that viewer's next request. For a clax shared with people
   (invariant 5): a site open to the world serves a visitor nobody
   admitted; closed, each person's newest site cookie is served the
   current version while their share is on and their session live, and

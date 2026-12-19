@@ -6,10 +6,12 @@
 //! told: the version it serves, who it admits, and that neither goes back.
 //!
 //! The access assertions are named after the invariants of
-//! docs/superpowers/specs/2026-12-17-clax-access-passes-design.md, which is
-//! to replace how a clax's object learns its access: what each checks is
-//! observable today and must stay true when that design is built. A site
-//! cookie stands for the pass that design hands a browser.
+//! docs/superpowers/specs/2026-12-17-clax-access-passes-design.md. A site
+//! cookie is the pass that design hands a browser: the instance has the
+//! clax's shell object hold it for a single-use code bound to the site's
+//! state, and the site sets it beside its state cookie when the code is
+//! redeemed. A change that takes access away is judged by its answer's
+//! `confirmed`: only one the site confirmed must refuse the next request.
 
 #[path = "../room.rs"]
 mod room;
@@ -79,9 +81,58 @@ fn shown(r: &Answer) -> String {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Link {
     On,
+    /// Off, and the clax's site confirmed it.
     Off,
+    /// Off at the instance, answered before the clax's site confirmed it:
+    /// the change is sent again until the site takes it.
+    Closing,
     /// A change was sent and not answered.
     Unknown,
+}
+
+impl Link {
+    /// Off at the instance, whether or not its site has confirmed it.
+    fn off(self) -> bool {
+        matches!(self, Link::Off | Link::Closing)
+    }
+
+    /// What a change to `on` answered `r` leaves of `was`: a 2xx sets it
+    /// (`Closing` for a removal its site has not confirmed), a 4xx leaves
+    /// it, anything else makes it unknown.
+    fn after(was: Link, on: bool, r: &Answer) -> Link {
+        let acked = r.as_ref().is_ok_and(|r| r.ok());
+        let refused = r.as_ref().is_ok_and(|r| (400..500).contains(&r.status));
+        match (acked, refused, on) {
+            (true, _, true) => Link::On,
+            (true, _, false) if confirmed(r) => Link::Off,
+            (true, _, false) => Link::Closing,
+            (false, true, _) => was,
+            _ => Link::Unknown,
+        }
+    }
+}
+
+/// Whether the answer to a change of a clax's access says its site
+/// confirmed the change (`confirmed`); a change that takes no access away
+/// is always confirmed.
+fn confirmed(r: &Answer) -> bool {
+    r.as_ref().is_ok_and(|r| r.json["confirmed"].as_bool() == Some(true))
+}
+
+/// Both answers a change that takes access away has (rule 4 of the
+/// access design): confirmed by its site, and kept before the site
+/// confirmed it.
+fn removal_answered(id: &str, r: &Answer) {
+    let c = confirmed(r);
+    assert_sometimes!(c, "a change that takes access away is answered confirmed by its site", &json!({ "artifact": id }));
+    assert_sometimes!(!c, "a change that takes access away is answered before its site confirmed it", &json!({ "artifact": id, "response": shown(r) }));
+}
+
+/// The value of `"<key>":"…"` in `text`.
+fn json_string(text: &str, key: &str) -> Option<String> {
+    let at = text.find(&format!("\"{key}\":\""))? + key.len() + 4;
+    let end = text[at..].find('"')?;
+    Some(text[at..at + end].to_string()).filter(|v| !v.is_empty())
 }
 
 /// A person the owner invited, signed in with a session of their own.
@@ -252,18 +303,34 @@ impl World {
         self.send(&self.site_host(id), As::With(&headers), "GET", path, None, TIMEOUT)
     }
 
-    /// Signs a link viewer in to a clax's site: the app host makes its
-    /// code, the site host redeems it for the site cookie.
+    /// Signs a link viewer in to a clax's site as a tab of its own does:
+    /// the site sets its state cookie and sends the tab to the app host's
+    /// `/site-signin` with the state's hash, which has the clax's shell
+    /// object hold a link pass for a code and sends the tab back to the
+    /// site's `/_clax/session` with it; the site redeems the code beside
+    /// the state cookie and sets the pass as the site cookie.
     fn sign_in(&self, id: &str) -> Result<String, String> {
-        let state = format!("state{:012}", self.next());
-        let host = self.site_host(id).replace(':', "%3A");
-        let r = self.app(As::With(&[]), "GET", &format!("/site-signin?host={host}&next=%2F&state={state}"), None, TIMEOUT)?;
-        let Some(at) = r.location.find("/_clax/session") else {
-            return Err(format!("/site-signin: {} {}", r.status, r.text.chars().take(200).collect::<String>()));
+        let r = self.send(&self.site_host(id), As::With(&[]), "GET", "/_clax/session?next=%2F", None, TIMEOUT)?;
+        let (Some(secret), Some(at)) = (r.cookie("clax_site_state"), r.location.find("/site-signin")) else {
+            return Err(format!("start: {} {} {}", r.status, r.location, r.text.chars().take(200).collect::<String>()));
         };
-        let headers = [("Cookie", format!("clax_site_state={state}"))];
-        let r = self.send(&self.site_host(id), As::With(&headers), "GET", &r.location[at..], None, TIMEOUT)?;
-        r.cookie("clax_site").ok_or_else(|| format!("redeem: {} {}", r.status, r.text.chars().take(200).collect::<String>()))
+        let r = self.app(As::With(&[]), "GET", &r.location[at..], None, TIMEOUT)?;
+        let Some(at) = r.location.find("/_clax/session") else {
+            return Err(format!("/site-signin: {} {} {}", r.status, r.location, r.text.chars().take(200).collect::<String>()));
+        };
+        self.redeem(id, &r.location[at..], &secret, false)
+    }
+
+    /// Redeems a hand-off's `path` (`/_clax/session?code=&state=&next=`) on
+    /// a clax's site beside the state cookie holding `secret`, as a frame
+    /// when `framed`: the site cookie it sets.
+    fn redeem(&self, id: &str, path: &str, secret: &str, framed: bool) -> Result<String, String> {
+        let mut headers = vec![("Cookie", format!("clax_site_state={secret}"))];
+        if framed {
+            headers.push(("Sec-Fetch-Dest", "iframe".to_string()));
+        }
+        let r = self.send(&self.site_host(id), As::With(&headers), "GET", path, None, TIMEOUT)?;
+        r.cookie("clax_site").ok_or_else(|| format!("redeem: {} {} {}", r.status, r.location, r.text.chars().take(200).collect::<String>()))
     }
 
     /// Publishes a new clax and adds it to the model.
@@ -352,19 +419,22 @@ impl World {
         (!live.is_empty()).then(|| live[which % live.len()])
     }
 
-    /// The frame handshake for a person's session: the site host starts it,
-    /// the shell mints the person's code, the site host redeems it for the
-    /// site cookie.
+    /// The frame handshake for a person's session: the site's
+    /// `/_clax/session/start` sets its state cookie and hands out the
+    /// state's hash; the shell asks the app host for a code for the
+    /// person's pass bound to that hash (`POST /api/artifacts/<id>/pass`);
+    /// the frame redeems the code on the site beside the state cookie for
+    /// the site cookie.
     fn site_cookie_as(&self, id: &str, session: &str) -> Result<String, String> {
         let r = self.send(&self.site_host(id), As::With(&[]), "GET", "/_clax/session/start?next=%2F", None, TIMEOUT)?;
-        let Some(state) = r.cookie("clax_site_state") else { return Err(format!("start: {} {}", r.status, r.text.chars().take(200).collect::<String>())) };
-        let body = json!({ "next": "/", "partitioned": true, "state": state });
-        let r = self.app(As::With(&self.as_browser(session)), "POST", &format!("/api/artifacts/{id}/site-code"), Some(body), TIMEOUT)?;
-        let src = r.json["src"].as_str().unwrap_or("");
-        let Some(at) = src.find("/_clax/session") else { return Err(format!("site-code: {} {}", r.status, r.text.chars().take(200).collect::<String>())) };
-        let headers = [("Cookie", format!("clax_site_state={state}"))];
-        let r = self.send(&self.site_host(id), As::With(&headers), "GET", &src[at..], None, TIMEOUT)?;
-        r.cookie("clax_site").ok_or_else(|| format!("redeem: {} {}", r.status, r.text.chars().take(200).collect::<String>()))
+        let (Some(secret), Some(state)) = (r.cookie("clax_site_state"), json_string(&r.text, "state")) else {
+            return Err(format!("start: {} {}", r.status, r.text.chars().take(200).collect::<String>()));
+        };
+        let r = self.app(As::With(&self.as_browser(session)), "POST", &format!("/api/artifacts/{id}/pass"), Some(json!({ "state": state })), TIMEOUT)?;
+        let Some(code) = r.json["code"].as_str().filter(|c| !c.is_empty()) else {
+            return Err(format!("pass: {} {}", r.status, r.text.chars().take(200).collect::<String>()));
+        };
+        self.redeem(id, &format!("/_clax/session?code={code}&state={state}&next=%2F"), &secret, true)
     }
 
     /// What the model held of a person's access to a clax when a request
@@ -429,7 +499,7 @@ impl World {
         let d = json!({ "artifact": a.id, "at": at, "status": r.status, "response": r.text.chars().take(300).collect::<String>(),
                         "link_before": format!("{:?}", before.link), "link_after": format!("{:?}", a.link),
                         "acked_before": before.max_acked, "site_floor_before": before.site_floor, "viewer": viewer_epoch.is_some() });
-        let steady = before.link_epoch == a.link_epoch && before.link_epoch % 2 == 0;
+        let steady = before.link_epoch == a.link_epoch && before.link_epoch.is_multiple_of(2);
         assert_always!(!(before.deleted && r.ok()), "a deleted clax's site is not served", &d);
         if viewer_epoch.is_none() {
             let closed = before.world == Link::Off && before.world_epoch.is_multiple_of(2) && a.world_epoch == before.world_epoch;
@@ -562,7 +632,7 @@ impl World {
                 let began = Instant::now();
                 let mut last = self.site(&id, "/", Some(viewer));
                 let agrees = |r: &Answer| match (gone, link) {
-                    (true, _) | (false, Link::Off) => r.as_ref().is_ok_and(|r| !r.ok()),
+                    (true, _) | (false, Link::Off | Link::Closing) => r.as_ref().is_ok_and(|r| !r.ok()),
                     (false, Link::On) => r.as_ref().is_ok_and(|r| r.ok() && find_token(&r.text) == want),
                     (false, Link::Unknown) => true,
                 };
@@ -574,7 +644,7 @@ impl World {
                                 "site": shown(&last), "waited_ms": began.elapsed().as_millis() as u64 });
                 match (gone, link) {
                     (true, _) => assert_always!(agrees(&last), "once faults stop, a deleted clax's site refuses its viewers", &d),
-                    (false, Link::Off) => assert_always!(agrees(&last), "once faults stop, a site whose link is off refuses the link's viewers", &d),
+                    (false, Link::Off | Link::Closing) => assert_always!(agrees(&last), "once faults stop, a site whose link is off refuses the link's viewers", &d),
                     (false, Link::On) => assert_always!(agrees(&last), "once faults stop, a clax's site comes to serve its instance's current version", &d),
                     (false, Link::Unknown) => {}
                 }
@@ -596,12 +666,23 @@ impl World {
                 }
                 (false, Link::Unknown) => {}
                 _ => {
-                    let anon = self.site(&id, "/", None);
-                    assert_always!(anon.as_ref().is_ok_and(|r| !r.ok()), "once faults stop, a private clax's site refuses a visitor nobody admitted", &json!({ "artifact": id, "site": shown(&anon) }));
+                    // A closing its site had not confirmed is sent again
+                    // until the site takes it.
+                    let began = Instant::now();
+                    let mut anon = self.site(&id, "/", None);
+                    while world == Link::Closing && !anon.as_ref().is_ok_and(|r| !r.ok()) && began.elapsed() < AGREE_DEADLINE {
+                        std::thread::sleep(Duration::from_millis(500));
+                        anon = self.site(&id, "/", None);
+                    }
+                    assert_always!(
+                        anon.as_ref().is_ok_and(|r| !r.ok()),
+                        "once faults stop, a private clax's site refuses a visitor nobody admitted",
+                        &json!({ "artifact": id, "world": format!("{world:?}"), "site": shown(&anon), "waited_ms": began.elapsed().as_millis() as u64 })
+                    );
                 }
             }
             if lock(&self.arts)[art].people_only {
-                if !gone && world == Link::Off {
+                if !gone && world.off() {
                     self.people_after_faults(art, &id, want.as_deref());
                 }
                 continue;
@@ -633,6 +714,9 @@ impl World {
             );
             let off = self.app(As::Shell, "PUT", &format!("/api/hosted/artifacts/{id}/link"), Some(json!({ "access": null })), TIMEOUT * 3);
             if off.as_ref().is_ok_and(|r| r.ok()) {
+                assert_always!(confirmed(&off), "once faults stop, turning a clax's link off is answered confirmed by its site", &json!({ "artifact": id, "response": shown(&off) }));
+            }
+            if off.as_ref().is_ok_and(|r| r.ok()) && confirmed(&off) {
                 let after = self.site(&id, "/", Some(&viewer));
                 assert_always!(
                     after.as_ref().is_ok_and(|r| r.status == 401),
@@ -669,7 +753,7 @@ impl World {
             // whose answer was lost, may go either way.
             let expect = match (signed_out, signout_sent, share) {
                 (true, _, _) => Some(false),
-                (false, false, Link::Off) => Some(false),
+                (false, false, Link::Off | Link::Closing) => Some(false),
                 (false, false, Link::On) if made == epoch => Some(true),
                 _ => None,
             };
@@ -964,20 +1048,17 @@ impl World {
         let access = if on { json!("viewer") } else { Value::Null };
         let r = self.app(As::Shell, "PUT", &format!("/api/hosted/artifacts/{id}/link"), Some(json!({ "access": access })), TIMEOUT);
         let acked = r.as_ref().is_ok_and(|r| r.ok());
-        let refused = r.as_ref().is_ok_and(|r| (400..500).contains(&r.status));
         let epoch = {
             let mut arts = lock(&self.arts);
             let a = &mut arts[art];
             a.link_epoch += 1;
-            a.link = match (acked, refused, on) {
-                (true, _, true) => Link::On,
-                (true, _, false) => Link::Off,
-                (false, true, _) => a.link,
-                _ => Link::Unknown,
-            };
+            a.link = Link::after(a.link, on, &r);
             a.link_epoch
         };
         assert_sometimes!(acked && !on, "the owner turns a clax's link off", &json!({ "artifact": id }));
+        if acked && !on {
+            removal_answered(&id, &r);
+        }
         if !(acked && on) {
             return;
         }
@@ -1030,11 +1111,10 @@ impl World {
             let mut arts = lock(&self.arts);
             let s = arts[art].shares.entry(person).or_default();
             s.epoch += 1;
-            s.access = match (acked, refused, on) {
-                (true, _, true) => Some(Link::On),
-                (true, _, false) => Some(Link::Off),
-                (false, true, _) => s.access,
-                _ => Some(Link::Unknown),
+            s.access = match (refused, s.access) {
+                // Refused with no answer before: nothing was shared.
+                (true, None) => None,
+                (_, was) => Some(Link::after(was.unwrap_or(Link::Off), on, &r)),
             };
             if acked {
                 s.id = if on { r.as_ref().ok().and_then(|r| r.json["share"]["id"].as_str().map(String::from)) } else { None };
@@ -1043,6 +1123,9 @@ impl World {
         };
         assert_sometimes!(acked && on, "the owner shares a clax with a person", &json!({ "artifact": id }));
         assert_sometimes!(acked && !on, "the owner removes a person's share of a clax", &json!({ "artifact": id }));
+        if acked && !on {
+            removal_answered(&id, &r);
+        }
         if acked && on {
             let cookie = self.site_cookie_as(&id, &session);
             assert_sometimes!(cookie.is_ok(), "a person a clax is shared with signs in to its site", &json!({ "artifact": id, "error": cookie.as_ref().err() }));
@@ -1106,20 +1189,17 @@ impl World {
         let access = if open { "world" } else { "private" };
         let r = self.app(As::Owner, "PATCH", &format!("/api/artifacts/{id}"), Some(json!({ "site_access": access })), TIMEOUT);
         let acked = r.as_ref().is_ok_and(|r| r.ok());
-        let refused = r.as_ref().is_ok_and(|r| (400..500).contains(&r.status));
         {
             let mut arts = lock(&self.arts);
             let a = &mut arts[art];
             a.world_epoch += 1;
-            a.world = match (acked, refused, open) {
-                (true, _, true) => Link::On,
-                (true, _, false) => Link::Off,
-                (false, true, _) => a.world,
-                _ => Link::Unknown,
-            };
+            a.world = Link::after(a.world, open, &r);
         }
         assert_sometimes!(acked && open, "the owner opens a clax's site to the world", &json!({ "artifact": id }));
         assert_sometimes!(acked && !open, "the owner closes a clax's site to the world", &json!({ "artifact": id, "response": shown(&r) }));
+        if acked && !open {
+            removal_answered(&id, &r);
+        }
         if acked {
             let before = self.before(art);
             let r = self.site(&id, "/", None);
