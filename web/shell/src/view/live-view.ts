@@ -16,6 +16,7 @@ import { type BridgeToShell, type FramePeer, LIVE_CURSOR_MS, type LivePoint, typ
 import { after, wall } from "../clock";
 import type { ViewState } from "./artifact-controller";
 import { type Tickets, pageTickets, withTicket } from "../ticket";
+import { SESSION_CHANGED } from "../threads";
 import { PeerTags } from "./peer-tags";
 import { type LayerState, DraftSender, FrameKeys, LiveSocket, type PeerTag, type SocketLike, anyTyping, applyBatch, emptyLayer, framePeers, liveUrl, peerTags } from "./live-layers";
 
@@ -71,16 +72,25 @@ export class LiveView {
 
   private readonly host: Host;
 
+  /** Whether the socket's address was given no ticket. */
+  private ticketless = false;
+  /** Ends the subscription to the page's session changes. */
+  private readonly unsubscribe: () => void;
+
   /** The live socket carries a ticket from `tickets` (ticket.ts), which a
    * hosted Worker needs to send it to the clax's shell object; asked for
-   * first only when none is known yet, and left off when none can be had. */
+   * first only when none is known yet, and left off when none can be had.
+   * A socket opened without one opens again once the page's session
+   * changed (`SESSION_CHANGED`) and a ticket may be had, so every live
+   * socket of a clax meets in one place. */
   constructor(ctl: LiveHost, state: () => ViewState, toFrame: (m: ShellToBridge) => void, make?: (url: string) => SocketLike, tickets: Tickets = pageTickets) {
     const host: Host = this.host = { id: ctl.id, shown: s => ctl.shown(s), set: f => ctl.set(f), state, toFrame };
     this.socket = new LiveSocket(() => {
       const url = liveUrl(host.id);
       if (url === null) return null;
+      const at = (x: string | null) => { this.ticketless = !x; return withTicket(url, x); };
       const t = tickets.known();
-      return t === undefined ? tickets.get().then(x => withTicket(url, x)) : withTicket(url, t);
+      return t === undefined ? tickets.get().then(at) : at(t);
     }, {
       welcome: w => host.set(s => ({ live: { ...ui(s), color: w.color } })),
       batch: b => {
@@ -100,6 +110,13 @@ export class LiveView {
       closed: () => this.clear(),
     }, make);
     this.drafts = new DraftSender(m => this.socket.send(m));
+    const changed = () => {
+      if (!this.ticketless) return;
+      tickets.forget();
+      if (tickets.known() !== null) this.socket.reopen();
+    };
+    globalThis.addEventListener?.(SESSION_CHANGED, changed);
+    this.unsubscribe = () => globalThis.removeEventListener?.(SESSION_CHANGED, changed);
     // The stage the frame is in (artifact.html's `.stage`), where the name tags go over it.
     this.tagBox = new PeerTags(() => document.querySelector<HTMLElement>(".stage"));
   }
@@ -127,6 +144,7 @@ export class LiveView {
 
 
   dispose(): void {
+    this.unsubscribe();
     this.drafts.stop();
     this.socket.stop();
     this.tick?.();

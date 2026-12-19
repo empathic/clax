@@ -4,6 +4,7 @@ import type { ViewState } from "./artifact-controller";
 import { RECONNECT_MS, type SocketLike } from "./live-layers";
 import { LiveView, emptyLive } from "./live-view";
 import type { Tickets } from "../ticket";
+import { SESSION_CHANGED } from "../threads";
 
 /** Tickets as a local daemon has them: none, known at once. */
 const noTickets: Tickets = { get: async () => null, cached: () => null, known: () => null, forget() {} };
@@ -49,6 +50,32 @@ describe("LiveView", () => {
     expect(asked).toBe(1);
     expect(new URL(urls[0]).pathname).toBe("/api/artifacts/7q3k9mzx2b4t/live");
     expect(new URL(urls[0]).searchParams.get("ticket")).toBe("tk 1");
+    view.dispose();
+  });
+
+  it("opens a socket that had no ticket again once the page's session changed and a ticket may be had", async () => {
+    const urls: string[] = [];
+    const closed: string[] = [];
+    const state = { live: emptyLive() } as unknown as ViewState;
+    let held: string | null | undefined = null;
+    const tickets: Tickets = { get: async () => { held = "tk guest"; return held; }, cached: () => held ?? null, known: () => held, forget() { held = undefined; } };
+    const view = new LiveView({ id: "7q3k9mzx2b4t", shown: () => 2, set: () => {} }, () => state, () => {}, u => {
+      urls.push(u);
+      return { readyState: 0, onopen: null, onmessage: null, onclose: null, send() {}, close(_c, r) { closed.push(r ?? ""); } };
+    }, tickets);
+    view.start();
+    // A visitor with no session: the socket opens without a ticket.
+    expect(urls).toHaveLength(1);
+    expect(new URL(urls[0]).searchParams.get("ticket")).toBeNull();
+    // Their first name makes them a guest: the socket opens again with one.
+    globalThis.dispatchEvent(new Event(SESSION_CHANGED));
+    await vi.waitFor(() => expect(urls).toHaveLength(2));
+    expect(closed).toEqual(["reopening"]);
+    expect(new URL(urls[1]).searchParams.get("ticket")).toBe("tk guest");
+    // With its ticket it stays as it is.
+    globalThis.dispatchEvent(new Event(SESSION_CHANGED));
+    await Promise.resolve();
+    expect(urls).toHaveLength(2);
     view.dispose();
   });
 

@@ -28,7 +28,8 @@ test("a viewer beyond the live seats is a read-only spectator until a seat frees
   const bob = await (await browser.newContext()).newPage();
   const sockets: { closed: boolean }[] = [];
   bob.on("websocket", ws => {
-    if (!ws.url().endsWith(`/api/artifacts/${artifact.id}/live`)) return;
+    // Its address carries a ticket once Bob, named, is a guest.
+    if (new URL(ws.url()).pathname !== `/api/artifacts/${artifact.id}/live`) return;
     const s = { closed: false };
     sockets.push(s);
     ws.on("close", () => { s.closed = true; });

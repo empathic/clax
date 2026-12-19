@@ -392,6 +392,18 @@ export class LiveSocket {
     this.start();
   }
 
+  /** Closes the open socket and opens it again at once (its address asked
+   * anew), unless paused or stopped; `opened` follows as on any reopen. */
+  reopen(): void {
+    if (this.stopped || this.paused) return;
+    const s = this.ws;
+    this.ws = null;
+    this.open = false;
+    s?.close(1000, "reopening");
+    this.attempt = 0;
+    this.start();
+  }
+
   stop(): void {
     this.stopped = true;
     this.ws?.close(1000, "left");
