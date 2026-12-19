@@ -340,6 +340,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         )
         .route("/api/stream/{id}", post(stream::update))
         .route(
+            "/api/artifacts/{aid}/stream/{id}",
+            post(stream::update_clax),
+        )
+        .route(
             "/api/viewers/me/seen",
             get(viewers::seen).put(viewers::set_seen),
         )
@@ -478,7 +482,10 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             delete(permissions::withdraw),
         )
         .route("/api/artifacts/{aid}/working", get(working::for_artifact))
-        .route("/api/artifacts/{aid}/presence", get(artifacts::presence))
+        .route(
+            "/api/artifacts/{aid}/presence",
+            get(artifacts::presence).put(viewers::set_artifact_presence),
+        )
         .route("/api/artifacts/{aid}/snapshot", get(snapshot::snapshot))
         .route("/api/admin/perf/calibrate", post(perf::calibrate))
         .route("/api/admin/perf/verify", get(perf::verify_times))
@@ -932,6 +939,7 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         r.route("/api/toolpath/export", get(toolpath::export))
             .route("/api/events", get(events::events))
             .route("/api/stream", get(stream::open))
+            .route("/api/artifacts/{aid}/stream", get(stream::open_clax))
             .route("/api/artifacts/{aid}/room", get(room::room))
             .route("/api/artifacts/{aid}/live", get(live_layers::live))
             .merge(mcp)
@@ -941,6 +949,7 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
     #[cfg(target_arch = "wasm32")]
     let r = r
         .route("/api/stream", get(stream::open_socket))
+        .route("/api/artifacts/{aid}/stream", get(stream::open_clax_socket))
         .route("/api/artifacts/{aid}/room", get(room::room_socket))
         .route("/api/artifacts/{aid}/live", get(live_layers::live_socket));
     // The tool set's JSON-RPC adapter: `/mcp` on a Durable Object, beside
@@ -1119,6 +1128,8 @@ pub mod held_open {
     pub const EVENTS: &str = "/api/events";
     /// The stream hub's connection (SSE; `POST /api/stream/{id}` is not one).
     pub const STREAM: &str = "/api/stream";
+    /// A clax's own stream (SSE; its `POST …/stream/{id}` is not one).
+    pub const CLAX_STREAM: &str = "/api/artifacts/{aid}/stream";
     /// A page's room.
     pub const ROOM: &str = "/api/artifacts/{aid}/room";
     /// A page's live layers.
@@ -1126,7 +1137,7 @@ pub mod held_open {
     /// rmcp's streamable HTTP endpoint.
     pub const MCP: &str = "/mcp";
     /// Every one of them.
-    pub const ALL: [&str; 5] = [EVENTS, STREAM, ROOM, LIVE, MCP];
+    pub const ALL: [&str; 6] = [EVENTS, STREAM, CLAX_STREAM, ROOM, LIVE, MCP];
 
     /// Whether `path` (without its query) is one of [`ALL`], a `{…}`
     /// segment standing for any one segment.

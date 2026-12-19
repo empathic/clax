@@ -33,18 +33,56 @@ pub const MAX_PER_SESSION: usize = 32;
 /// address.
 pub const MAX_PER_ADDRESS: usize = 128;
 
+/// The most connections one browser session holds at once on one clax's
+/// own objects (its shell object: the clax's own stream and live layers'
+/// socket; its artifact object: the page's room sockets): four tabs of
+/// the clax, each with its stream, its live socket and two rooms. The
+/// instance's [`MAX_PER_SESSION`] counts a session's connections to every
+/// clax at once; each clax's objects count their own, so their cap is what
+/// one browser needs on one clax.
+pub const MAX_PER_SESSION_ON_A_CLAX: usize = 16;
+/// The most connections one address holds at once on one clax's own
+/// objects: four browsers' worth of [`MAX_PER_SESSION_ON_A_CLAX`], for a
+/// household or an office on one page.
+pub const MAX_PER_ADDRESS_ON_A_CLAX: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Address(IpAddr),
     Session(String),
 }
 
-impl Key {
-    fn limit(&self) -> usize {
-        match self {
-            Key::Address(_) => MAX_PER_ADDRESS,
-            Key::Session(_) => MAX_PER_SESSION,
+/// The caps one [`SocketCaps`] holds its clients to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub per_session: usize,
+    pub per_address: usize,
+}
+
+impl Limits {
+    /// A daemon's or the instance's: [`MAX_PER_SESSION`], [`MAX_PER_ADDRESS`].
+    pub const INSTANCE: Limits = Limits {
+        per_session: MAX_PER_SESSION,
+        per_address: MAX_PER_ADDRESS,
+    };
+    /// A clax's own object's: [`MAX_PER_SESSION_ON_A_CLAX`],
+    /// [`MAX_PER_ADDRESS_ON_A_CLAX`].
+    pub const ONE_CLAX: Limits = Limits {
+        per_session: MAX_PER_SESSION_ON_A_CLAX,
+        per_address: MAX_PER_ADDRESS_ON_A_CLAX,
+    };
+
+    fn of(&self, k: &Key) -> usize {
+        match k {
+            Key::Address(_) => self.per_address,
+            Key::Session(_) => self.per_session,
         }
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits::INSTANCE
     }
 }
 
@@ -101,10 +139,11 @@ impl SocketClient {
     }
 }
 
-/// Every client's connections held now.
+/// Every client's connections held now, under its [`Limits`].
 #[derive(Default)]
 pub struct SocketCaps {
     held: Mutex<HashMap<Key, usize>>,
+    limits: Limits,
 }
 
 /// One admitted connection: counted until it drops.
@@ -136,6 +175,14 @@ impl Drop for SocketSlot {
 }
 
 impl SocketCaps {
+    /// Caps of `limits`, none held yet.
+    pub fn with_limits(limits: Limits) -> SocketCaps {
+        SocketCaps {
+            held: Mutex::default(),
+            limits,
+        }
+    }
+
     /// Counts a connection of `client`, unless it holds its cap already
     /// (per address or per session).
     ///
@@ -146,7 +193,7 @@ impl SocketCaps {
         if let Some(k) = client
             .keys
             .iter()
-            .find(|k| held.get(*k).copied().unwrap_or(0) >= k.limit())
+            .find(|k| held.get(*k).copied().unwrap_or(0) >= self.limits.of(k))
         {
             let whose = match k {
                 Key::Address(_) => "this address",
@@ -157,7 +204,7 @@ impl SocketCaps {
                 "too_many_streams",
                 format!(
                     "{whose} holds {} live connections to Clax already, the most it may: close a tab, or try again once one closes",
-                    k.limit()
+                    self.limits.of(k)
                 ),
             ));
         }
@@ -237,6 +284,14 @@ mod tests {
         drop((again, more, slots));
         assert_eq!(caps.held(&tab), 0);
         assert!(caps.held.lock().unwrap().is_empty(), "nothing left behind");
+        // A clax's own object caps one browser at what it needs there.
+        let one = Arc::new(SocketCaps::with_limits(Limits::ONE_CLAX));
+        let held: Vec<SocketSlot> = (0..MAX_PER_SESSION_ON_A_CLAX)
+            .map(|_| one.admit(&tab).unwrap())
+            .collect();
+        let e = one.admit(&tab).unwrap_err();
+        assert!(e.message.contains("this browser holds 16"), "{}", e.message);
+        drop(held);
         // A local daemon's client is counted against nothing.
         let local = SocketClient::default();
         let _all: Vec<SocketSlot> = (0..MAX_PER_ADDRESS * 2)

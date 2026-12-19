@@ -1304,8 +1304,9 @@ enum MemberNeed {
     Read(String),
     /// A viewer mark naming its artifact in the body's `artifact_id`.
     MarkBody,
-    /// A stream's subscriptions, in the body.
-    StreamBody,
+    /// A stream's subscriptions, in the body; a clax's own stream's, after
+    /// reading that clax.
+    StreamBody(Option<String>),
     /// The daemon-wide event stream (`/api/events`): no one's here.
     Refused,
 }
@@ -1326,6 +1327,14 @@ fn member_need(method: &Method, path: &str, query: Option<&str>) -> MemberNeed {
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match segs.as_slice() {
         ["a", aid, ..] => read(aid),
+        // A clax's own stream's subscriptions: reading the clax, then
+        // checked as the stream's are.
+        ["api", "artifacts", aid, "stream", _] if method == Method::POST => {
+            match clax_core::ArtifactId::parse(aid) {
+                Ok(a) => StreamBody(Some(a.as_str().to_string())),
+                Err(_) => Pass,
+            }
+        }
         ["api", "artifacts", aid, ..] => read(aid),
         ["api", "viewers", "me", "attention" | "seen"] if method == Method::GET => {
             match query_artifact() {
@@ -1336,7 +1345,7 @@ fn member_need(method: &Method, path: &str, query: Option<&str>) -> MemberNeed {
         ["api", "viewers", "me", "seen" | "looked" | "presence"] if method == Method::PUT => {
             MarkBody
         }
-        ["api", "stream", _] if method == Method::POST => StreamBody,
+        ["api", "stream", _] if method == Method::POST => StreamBody(None),
         ["api", "events"] => Refused,
         _ => Pass,
     }
@@ -1385,7 +1394,12 @@ async fn member_gate(s: &AppState, m: &MemberRights, req: Request, next: Next) -
                 None => next.run(req).await,
             }
         }
-        MemberNeed::StreamBody => {
+        MemberNeed::StreamBody(clax) => {
+            if let Some(aid) = clax
+                && let Err(r) = check(&aid, read).await
+            {
+                return r;
+            }
             let (req, body) = match peek(req).await {
                 Ok(p) => p,
                 Err(r) => return r,
@@ -1484,8 +1498,9 @@ pub enum GuestNeed {
     },
     /// A viewer mark naming its artifact in the body's `artifact_id`.
     MarkBody,
-    /// A stream's subscriptions, in the body.
-    StreamBody,
+    /// A stream's subscriptions, in the body; a clax's own stream's, after
+    /// reading that clax.
+    StreamBody(Option<String>),
     /// `GET` or `PUT /api/viewers/me`.
     ViewerMe,
     /// A gallery page: the sign-in page instead.
@@ -1577,6 +1592,19 @@ pub fn guest_need(method: &Method, path: &str, query: Option<&str>) -> GuestNeed
         ["api", "artifacts", aid, "live" | "drafts"] if get => {
             at(aid, RightType::Artifacts, "read", true)
         }
+        // The page's presence report, as `PUT /api/viewers/me/presence`
+        // takes it: a guest's viewer reports.
+        ["api", "artifacts", aid, "presence"] if method == Method::PUT => {
+            at(aid, RightType::Artifacts, "read", true)
+        }
+        // A clax's own stream: reading the clax opens it, as subscribing
+        // to its topics on `/api/stream` needs; the subscriptions check
+        // their topics too.
+        ["api", "artifacts", aid, "stream"] if get => at(aid, RightType::Artifacts, "read", false),
+        ["api", "artifacts", aid, "stream", _] if post => match clax_core::ArtifactId::parse(aid) {
+            Ok(a) => StreamBody(Some(a.as_str().to_string())),
+            Err(_) => Refused,
+        },
         ["api", "artifacts", aid, "threads"] if get => at(aid, RightType::Comments, "read", false),
         ["api", "artifacts", aid, "threads"] if post => at(aid, RightType::Comments, "write", true),
         ["api", "artifacts", aid, "threads:send"] if post => {
@@ -1607,7 +1635,7 @@ pub fn guest_need(method: &Method, path: &str, query: Option<&str>) -> GuestNeed
             MarkBody
         }
         ["api", "stream"] if get => Open,
-        ["api", "stream", _] if post => StreamBody,
+        ["api", "stream", _] if post => StreamBody(None),
         _ => Refused,
     }
 }
@@ -2087,7 +2115,7 @@ pub async fn gate(State(s): State<AppState>, mut req: Request, next: Next) -> Re
                 Err(r) => r,
             }
         }
-        GuestNeed::StreamBody => {
+        GuestNeed::StreamBody(clax) => {
             let (req, body) = match peek(req).await {
                 Ok(p) => p,
                 Err(r) => return r,
@@ -2095,7 +2123,7 @@ pub async fn gate(State(s): State<AppState>, mut req: Request, next: Next) -> Re
             let Some(aids) = stream_artifacts(&body) else {
                 return not_permitted();
             };
-            for aid in aids {
+            for aid in clax.into_iter().chain(aids) {
                 if let Err(r) =
                     guest_may(&s, guest, &aid, RightType::Artifacts, "read", false).await
                 {
@@ -2705,7 +2733,31 @@ mod tests {
             ),
             (Method::PUT, "/api/viewers/me/seen", None, MarkBody),
             (Method::GET, "/api/stream", None, Open),
-            (Method::POST, "/api/stream/abc", None, StreamBody),
+            (Method::POST, "/api/stream/abc", None, StreamBody(None)),
+            (
+                Method::PUT,
+                "/api/artifacts/7q3k9mzx2b4t/presence",
+                None,
+                at(RightType::Artifacts, "read", true),
+            ),
+            (
+                Method::GET,
+                "/api/artifacts/7q3k9mzx2b4t/stream",
+                None,
+                at(RightType::Artifacts, "read", false),
+            ),
+            (
+                Method::POST,
+                "/api/artifacts/7q3k9mzx2b4t/stream/abc",
+                None,
+                StreamBody(Some("7q3k9mzx2b4t".into())),
+            ),
+            (
+                Method::GET,
+                "/api/artifacts/7q3k9mzx2b4t/stream/abc",
+                None,
+                Refused,
+            ),
             (Method::GET, "/api/events", None, Refused),
             (Method::GET, "/api/people/me", None, Refused),
             (Method::GET, "/api/inbox", None, Refused),
@@ -2718,6 +2770,27 @@ mod tests {
         for (m, p, q, want) in cases {
             assert_eq!(&guest_need(m, p, *q), want, "{m} {p} {q:?}");
         }
+    }
+
+    #[test]
+    fn a_persons_scoped_stream_subscription_is_checked_as_the_streams_is() {
+        let a = "7q3k9mzx2b4t";
+        assert_eq!(
+            member_need(
+                &Method::POST,
+                &format!("/api/artifacts/{a}/stream/abc"),
+                None
+            ),
+            MemberNeed::StreamBody(Some(a.into()))
+        );
+        assert_eq!(
+            member_need(&Method::GET, &format!("/api/artifacts/{a}/stream"), None),
+            MemberNeed::Read(a.into())
+        );
+        assert_eq!(
+            member_need(&Method::PUT, &format!("/api/artifacts/{a}/presence"), None),
+            MemberNeed::Read(a.into())
+        );
     }
 
     #[test]
