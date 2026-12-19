@@ -149,8 +149,15 @@ impl ThreadHost for FakeThreads {
 
 /// A store with an artifact and a thread on it: `(dir, store, artifact)`.
 fn instance() -> (tempfile::TempDir, Arc<Store>, ArtifactId) {
+    instance_with(Store::open)
+}
+
+/// [`instance`] of the store `open` opens.
+fn instance_with(
+    open: impl FnOnce(&clax_core::Home) -> Result<Store>,
+) -> (tempfile::TempDir, Arc<Store>, ArtifactId) {
     let dir = tempfile::tempdir().unwrap();
-    let st = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+    let st = Arc::new(open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
     let req = serde_json::from_value(json!({"contract": "clax@1.0", "title": "T",
         "files": {"index.html": {"content": "<main><h2>Hi</h2></main>", "encoding": "utf8"}}
     }))
@@ -667,4 +674,42 @@ async fn the_pass_finishes_a_stopped_move_and_moves_none_while_moves_are_closed(
     assert_eq!(st.threads_move_state(&aid).unwrap(), Some(MoveState::Moved));
     assert_eq!(thread_count(&own, &aid), 1);
     assert_eq!(pass_over(&host, &st, 10).await, None);
+}
+
+/// Whatever an earlier pass found, the next is wanted at once while the
+/// store lists something owed: a moved artifact's operations queued after
+/// a pass that found nothing are handed by the next, with no request for
+/// the artifact; after a pass in which every one failed, the next is
+/// wanted [`PASS_RETRY`] later.
+#[tokio::test]
+async fn the_pass_is_wanted_again_for_operations_queued_after_one_found_nothing() {
+    let clock = Arc::new(clax_core::working::ManualClock::at("2026-12-19T10:00:00Z"));
+    let c = clock.clone();
+    let (_d, st, aid) = instance_with(move |home| Store::open_with_clock(home, c));
+    let tid = the_thread(&st, &aid);
+    let (_o, own) = own_store(&st, &aid);
+    let fake = FakeThreads::default();
+    fake.serve(&aid, own.clone());
+    let host = MovingThreads::new(fake, st.clone());
+    begun(&st, &aid);
+    assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
+    assert_eq!(next_pass_over(&host, &st).await, None, "nothing owed");
+    assert_eq!(pass_over(&host, &st, 10).await, None);
+    // A publish queues a link for the moved artifact's store.
+    publish_addressing(&st, &aid, &tid);
+    let now = st.now_utc();
+    assert_eq!(next_pass_over(&host, &st).await, Some(now));
+    assert_eq!(pass_over(&host, &st, 10).await, Some(1));
+    assert_eq!(own.addressed_in(&tid).unwrap(), [2]);
+    assert_eq!(next_pass_over(&host, &st).await, None);
+    // The store unreachable: the pass fails, and is wanted a while later.
+    *host.host().fail_hands.lock().unwrap() = 1;
+    publish_addressing(&st, &aid, &tid);
+    assert_eq!(pass_over(&host, &st, 10).await, Some(0));
+    assert_eq!(next_pass_over(&host, &st).await, Some(now + PASS_RETRY));
+    clock.advance(PASS_RETRY.num_seconds());
+    assert!(next_pass_over(&host, &st).await <= Some(st.now_utc()));
+    assert_eq!(pass_over(&host, &st, 10).await, Some(1));
+    assert_eq!(own.addressed_in(&tid).unwrap(), [2, 3]);
+    assert_eq!(next_pass_over(&host, &st).await, None);
 }

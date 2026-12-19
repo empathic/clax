@@ -23,7 +23,8 @@
 //!
 //! A move begins at an artifact's first thread request at the instance
 //! (lazily, in [`MovingThreads::hold`]) and from the host's timer, a batch
-//! of artifacts at a time ([`pass`]), as each clax's access record moves
+//! of artifacts at a time ([`pass`], wanted whenever [`next_pass`] finds
+//! something owed), as each clax's access record moves
 //! (`crate::access_host`). Neither begins one while
 //! [`clax_store::thread_rows::UNMOVED`] lists anything: the store refuses
 //! every move until the outbox carries every write effect of a thread, so
@@ -431,6 +432,10 @@ pub type Threads = MovingThreads<Arc<dyn ThreadHost>>;
 /// Most operations one call hands or takes.
 pub const OPS_PER_CALL: usize = 100;
 
+/// How long after a [`pass`] in which every artifact it tried failed the
+/// next is wanted ([`next_pass`]).
+pub const PASS_RETRY: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
+
 /// This server's own store holds every artifact's threads.
 pub struct LocalThreads;
 
@@ -520,6 +525,8 @@ pub struct MovingThreads<H: ThreadHost> {
     /// The last artifact a [`pass`] moved or tried, which the next starts
     /// after.
     after: Mutex<Option<String>>,
+    /// When the last [`pass`] ran, if every artifact it tried failed.
+    failed_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
 }
 
 impl<H: ThreadHost> MovingThreads<H> {
@@ -531,6 +538,7 @@ impl<H: ThreadHost> MovingThreads<H> {
             locks: Mutex::new(HashMap::new()),
             marks: Mutex::new(HashMap::new()),
             after: Mutex::new(None),
+            failed_at: Mutex::new(None),
         }
     }
 
@@ -827,8 +835,8 @@ impl<H: ThreadHost> MovingThreads<H> {
 /// artifacts whose threads have not moved, in ID order after the last
 /// one it tried; each that fails or is refused is logged and left for a
 /// later pass. `None` when nothing was owed, else how many it moved or
-/// handed: 0 when every one failed, which a caller does not repeat at
-/// once.
+/// handed: 0 when every one failed, which [`next_pass`] does not want
+/// again until [`PASS_RETRY`] after.
 pub async fn pass(s: &crate::state::AppState, limit: usize) -> Option<usize> {
     pass_over(&s.threads, &s.store, limit).await
 }
@@ -860,6 +868,7 @@ pub async fn pass_over<H: ThreadHost>(
     };
     if due.is_empty() {
         *threads.after.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *threads.failed_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return None;
     }
     let mut done = 0;
@@ -888,7 +897,61 @@ pub async fn pass_over<H: ThreadHost>(
             }
         }
     }
+    *threads.failed_at.lock().unwrap_or_else(|e| e.into_inner()) =
+        (done == 0).then(|| store.now_utc());
     Some(done)
+}
+
+/// When the host's timer runs [`pass`] next, by the store's clock: at
+/// once while [`clax_store::Store::threads_due`] lists anything (a stopped
+/// move, a moved artifact's queued operations, an artifact to move), each
+/// time it is asked, whatever an earlier pass found; [`PASS_RETRY`] after
+/// a pass in which every one it tried failed; `None` while nothing is
+/// owed, and on a side or host that moves nothing. A store that cannot be
+/// read is asked again at once.
+pub async fn next_pass(s: &crate::state::AppState) -> Option<chrono::DateTime<chrono::Utc>> {
+    next_pass_over(&s.threads, &s.store).await
+}
+
+/// [`next_pass`] of `threads`, the instance's side over its store `store`.
+pub async fn next_pass_over<H: ThreadHost>(
+    threads: &MovingThreads<H>,
+    store: &Arc<Store>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    if threads.inner.held_here() || threads.side == Side::Clax {
+        return None;
+    }
+    let after = threads
+        .after
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let open = clax_store::thread_rows::moves_open();
+    // Nothing after the pass's place: the next starts from the first
+    // artifact again, as `pass_over` does once it finds nothing.
+    let owed = store
+        .call(move |st| {
+            let due = st.threads_due(after.as_deref(), open, 1)?;
+            match (due.is_empty(), after) {
+                (true, Some(_)) => Ok((!st.threads_due(None, open, 1)?.is_empty(), true)),
+                (empty, _) => Ok((!empty, false)),
+            }
+        })
+        .await;
+    let now = store.now_utc();
+    match owed {
+        Ok((owed, wrapped)) => {
+            if wrapped {
+                *threads.after.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            let failed_at = *threads.failed_at.lock().unwrap_or_else(|e| e.into_inner());
+            owed.then(|| failed_at.map_or(now, |at| at + PASS_RETRY))
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "the artifacts whose threads are to move were not read");
+            Some(now)
+        }
+    }
 }
 
 #[cfg(test)]

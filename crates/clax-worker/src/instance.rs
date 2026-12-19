@@ -166,10 +166,15 @@
 //! Each clax's threads move to its shell object too (`crate::shell`'s The
 //! clax's threads): the server's `AppState::threads` is `MovingThreads`
 //! over `crate::shell::WorkerThreads`, which moves a clax's threads at its
-//! first thread request, and each alarm moves the next [`PASS_BATCH`]
-//! (`clax_http::thread_host::pass`), until a pass finds none owed; while
-//! `clax_store::thread_rows::UNMOVED` lists anything, no clax's threads
-//! move and the pass finds none. `POST /_internal/clax-shell/threads-move`
+//! first thread request, and an alarm runs the pass
+//! (`clax_http::thread_host::pass`) whenever the store lists something it
+//! owes (`clax_http::thread_host::next_pass`): it finishes the next
+//! [`PASS_BATCH`] moves that stopped, hands the next [`PASS_BATCH`] moved
+//! claxen the operations the instance queued for them, and moves the next
+//! [`PASS_BATCH`]; the alarm is set again at once while anything is owed,
+//! or `clax_http::thread_host::PASS_RETRY` after a pass in which every
+//! one failed. While `clax_store::thread_rows::UNMOVED` lists anything,
+//! the pass moves no clax's threads. `POST /_internal/clax-shell/threads-move`
 //! moves one clax's threads at its shell object's ask.
 //!
 //! # Pushes
@@ -458,11 +463,6 @@ pub(crate) struct Instance {
     /// it, or stalled on a failure since this server was built: the alarm
     /// runs it no more until the next.
     docs_passed: Cell<bool>,
-    /// The pass moving each clax's threads to its shell object
-    /// (`clax_http::thread_host::pass`) found nothing owed, or every one it
-    /// tried failed, since this server was built: the alarm runs it no
-    /// more until the next.
-    threads_passed: Cell<bool>,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
     web: Option<Arc<dyn clax_bot::WebSource>>,
@@ -1548,7 +1548,6 @@ impl Instance {
                         kv_peek(state, crate::app_docs::DOCS_PASS_KEY)?.as_deref(),
                     ) == crate::app_docs::PassAt::Done,
             ),
-            threads_passed: Cell::new(role.of_a_clax()),
             web,
             test_web,
             _shutdown: shutdown_tx,
@@ -2459,13 +2458,17 @@ impl Host {
         let access = (!inst.access_passed.get()).then_some(now);
         // The pass moving each clax's documents into its object, likewise.
         let docs = (!inst.docs_passed.get()).then_some(now);
+        // The pass over each clax's threads, while the store lists any owed.
+        let threads = clax_http::thread_host::next_pass(&inst.app)
+            .await
+            .map(|t| t.timestamp_millis() as f64);
         // The next notice owed to a clax's shell object.
         let notices = match inst.app.store.call(|st| st.access_notice_next_try()).await {
             Ok(t) => t.map(|t| t.timestamp_millis() as f64),
             Err(_) => Some(now),
         };
         [
-            sweep, grants, leases, optimize, unseen, pass, access, docs, notices,
+            sweep, grants, leases, optimize, unseen, pass, access, docs, threads, notices,
         ]
         .into_iter()
         .flatten()
@@ -3660,10 +3663,13 @@ impl Host {
         if !inst.docs_passed.get() {
             self.docs_pass(&inst).await;
         }
-        if !inst.threads_passed.get()
-            && clax_http::thread_host::pass(&inst.app, pass_batch(&self.env)).await <= Some(0)
+        // The pass over each clax's threads, whenever the store lists
+        // something owed (`clax_http::thread_host::next_pass`).
+        if clax_http::thread_host::next_pass(&inst.app)
+            .await
+            .is_some_and(|at| at <= inst.app.store.now_utc())
         {
-            inst.threads_passed.set(true);
+            clax_http::thread_host::pass(&inst.app, pass_batch(&self.env)).await;
         }
         // The notices owed to the claxen's shell objects, a batch an alarm
         // (`clax_http::access_notices`).
