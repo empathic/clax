@@ -44,6 +44,11 @@ pub struct NewComment {
     /// The authoring viewer's public ID (viewer comments only).
     pub author_public_id: Option<String>,
     pub via_session_id: Option<String>,
+    /// For an agent comment no session writes (ClaxBot's), the person it
+    /// acts for, stored as `comments.agent_person`. An agent comment names
+    /// a session or this (docs/contract.md "Attribution"): one with
+    /// neither is refused `author_required`.
+    pub agent_for: Option<clax_core::attribution::Attribution>,
     pub body: String,
     /// The page wrote it through the `comments` capability (viewer comments only).
     pub via_page: bool,
@@ -618,7 +623,9 @@ pub(crate) fn add_page_authors(
 const COMMENT_SELECT: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, s.harness AS via_harness, c.via_page, c.body, c.created_at,
         CASE WHEN c.via_page THEN (SELECT json_group_array(pa.author) FROM page_authors pa
                                    WHERE pa.kind = 'comment' AND pa.id = c.id) END AS page_authors,
-        s.person AS agent_person, s.name AS agent_name,
+        CASE WHEN s.id IS NOT NULL THEN s.person
+             WHEN c.agent_person = '*owner' THEN NULL ELSE c.agent_person END AS agent_person,
+        s.name AS agent_name,
         CASE WHEN s.id IS NULL THEN NULL WHEN s.person IS NULL THEN (SELECT display_name FROM viewers WHERE owner = 1)
              ELSE (SELECT display_name FROM viewers WHERE public_id = s.person) END AS agent_person_name,
         (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
@@ -637,7 +644,9 @@ fn load_comments(c: &Connection, thread_id: &str) -> Result<Vec<Comment>> {
 pub(crate) const COMMENTS_OF_MANY: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, s.harness AS via_harness, c.via_page, c.body, c.created_at,
         CASE WHEN c.via_page THEN (SELECT json_group_array(pa.author) FROM page_authors pa
                                    WHERE pa.kind = 'comment' AND pa.id = c.id) END AS page_authors,
-        s.person AS agent_person, s.name AS agent_name,
+        CASE WHEN s.id IS NOT NULL THEN s.person
+             WHEN c.agent_person = '*owner' THEN NULL ELSE c.agent_person END AS agent_person,
+        s.name AS agent_name,
         CASE WHEN s.id IS NULL THEN NULL WHEN s.person IS NULL THEN (SELECT display_name FROM viewers WHERE owner = 1)
              ELSE (SELECT display_name FROM viewers WHERE public_id = s.person) END AS agent_person_name,
         (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
@@ -1493,6 +1502,17 @@ impl Store {
             ));
         }
         check_body(&c.body)?;
+        if c.author_kind == AUTHOR_AGENT && c.via_session_id.is_none() && c.agent_for.is_none() {
+            return Err(CoreError::invalid(
+                "author_required",
+                "an agent comment names its session or the person it acts for",
+            ));
+        }
+        let agent_for = c
+            .agent_for
+            .as_ref()
+            .filter(|_| c.author_kind == AUTHOR_AGENT && c.via_session_id.is_none())
+            .map(|a| a.token().to_string());
         let mut comment = Comment {
             id: new_ulid(),
             thread_id: thread_id.to_string(),
@@ -1525,10 +1545,12 @@ impl Store {
                 )?;
             }
             tx.execute(
-                "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![comment.id, comment.thread_id, comment.author_kind, comment.author_name, comment.author_public_id, c.via_session_id, comment.via_page, comment.body, comment.created_at],
+                "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at, agent_person)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![comment.id, comment.thread_id, comment.author_kind, comment.author_name, comment.author_public_id, c.via_session_id, comment.via_page, comment.body, comment.created_at, agent_for],
             )?;
+            comment.agent_person =
+                clax_core::attribution::rights_person(agent_for.as_deref()).map(str::to_string);
             // A page's comment also carries every author of the page, fixed now (M11).
             if comment.via_page {
                 comment.page_authors = super::artifacts::page_authors_in(tx, &t.artifact_id)?;
@@ -2267,6 +2289,7 @@ mod tests {
             author_name: "Sam".into(),
             author_public_id: None,
             via_session_id: None,
+            agent_for: None,
             body: body.into(),
             via_page: false,
         };
@@ -2403,7 +2426,9 @@ mod tests {
         st.publish_version(
             DAEMON,
             &aid,
-            clax_core::publish::validate(req).unwrap(),
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
             None,
         )
         .unwrap();
@@ -2569,6 +2594,7 @@ mod tests {
                 author_kind: AUTHOR_AGENT,
                 author_name: "claude".into(),
                 via_session_id: None,
+                agent_for: Some(clax_core::attribution::Attribution::Owner),
                 body: "done".into(),
                 via_page: false,
             },
@@ -2587,6 +2613,7 @@ mod tests {
                 author_kind: AUTHOR_VIEWER,
                 author_name: "Alex".into(),
                 via_session_id: None,
+                agent_for: None,
                 body: "not quite".into(),
                 via_page: false,
             },
@@ -2596,6 +2623,61 @@ mod tests {
         assert_eq!(reopened.status, "open");
         assert_eq!(reopened.resolved_at, None);
         assert_eq!(reopened.comments.len(), 3);
+    }
+
+    /// docs/contract.md "Attribution": an agent comment no session writes
+    /// (ClaxBot's) names the person it acts for, and one naming neither a
+    /// session nor a person is refused.
+    #[test]
+    fn a_sessionless_agent_comment_names_its_person_or_is_refused() {
+        use clax_core::attribution::Attribution;
+        let (_d, st) = store();
+        let aid = artifact(&st, None);
+        let t = st
+            .create_thread(DAEMON, &aid, new_thread("x", None))
+            .unwrap();
+        let bot = |agent_for: Option<Attribution>| NewComment {
+            author_public_id: None,
+            author_kind: AUTHOR_AGENT,
+            author_name: "ClaxBot (for Sam)".into(),
+            via_session_id: None,
+            agent_for,
+            body: "done".into(),
+            via_page: false,
+        };
+        assert!(matches!(
+            st.add_comment(DAEMON, &t.id, bot(None)),
+            Err(clax_core::CoreError::Invalid {
+                code: "author_required",
+                ..
+            })
+        ));
+        let c = st
+            .add_comment(
+                DAEMON,
+                &t.id,
+                bot(Some(Attribution::Person("u_sam".into()))),
+            )
+            .unwrap();
+        assert_eq!(c.agent_person.as_deref(), Some("u_sam"));
+        let read = st.get_thread(&t.id).unwrap().unwrap();
+        let back = read.comments.iter().find(|x| x.id == c.id).unwrap();
+        assert_eq!(back.agent_person.as_deref(), Some("u_sam"));
+        assert_eq!(back.author_name, "ClaxBot (for Sam)");
+        // For the owner's run, `*owner` is stored.
+        let o = st
+            .add_comment(DAEMON, &t.id, bot(Some(Attribution::Owner)))
+            .unwrap();
+        let stored: Option<String> = st
+            .with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT agent_person FROM comments WHERE id = ?1",
+                    [&o.id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("*owner"));
     }
 
     #[test]
@@ -2616,6 +2698,7 @@ mod tests {
                     author_kind: AUTHOR_AGENT,
                     author_name: "codex".into(),
                     via_session_id: Some(sid.clone()),
+                    agent_for: None,
                     body: "done".into(),
                     via_page: false,
                 },
@@ -2877,6 +2960,7 @@ mod tests {
                     author_kind: "robot",
                     author_name: "r".into(),
                     via_session_id: None,
+                    agent_for: None,
                     body: "hi".into(),
                     via_page: false,
                 },
@@ -2975,6 +3059,7 @@ mod tests {
                     author_kind: AUTHOR_VIEWER,
                     author_name: "Alex".into(),
                     via_session_id: None,
+                    agent_for: None,
                     body: "typed by hand".into(),
                     via_page: false,
                 },
@@ -2990,6 +3075,7 @@ mod tests {
                     author_kind: AUTHOR_AGENT,
                     author_name: "claude".into(),
                     via_session_id: None,
+                    agent_for: Some(clax_core::attribution::Attribution::Owner),
                     body: "on it".into(),
                     via_page: true,
                 },

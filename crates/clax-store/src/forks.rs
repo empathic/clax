@@ -80,8 +80,7 @@ fn stored_authors(
 impl Store {
     /// Forks version `n` (`None`: the current version) of artifact `from`
     /// into a new artifact (see the [module docs](self)) published as
-    /// `person` (a public ID; `None`: `session_id`'s person, else the
-    /// owner) from `session_id`.
+    /// `author` (always explicit: the owner or a person) from `session_id`.
     ///
     /// # Errors
     /// `NotFound` when `from` is not a live artifact; `invalid_argument`
@@ -92,10 +91,10 @@ impl Store {
         ctx: &AuditCtx,
         from: &ArtifactId,
         n: Option<u32>,
-        person: Option<&str>,
+        author: &clax_core::attribution::Attribution,
         session_id: Option<&str>,
     ) -> Result<(Artifact, Version)> {
-        self.block_on(self.fork_artifact_async(ctx, from, n, person, session_id))
+        self.block_on(self.fork_artifact_async(ctx, from, n, author, session_id))
     }
 
     /// [`Store::fork_artifact`], awaiting its content store.
@@ -104,17 +103,10 @@ impl Store {
         ctx: &AuditCtx,
         from: &ArtifactId,
         n: Option<u32>,
-        person: Option<&str>,
+        author: &clax_core::attribution::Attribution,
         session_id: Option<&str>,
     ) -> Result<(Artifact, Version)> {
-        let creator = match person {
-            Some(person) => Some(person.to_string()),
-            None => match session_id {
-                Some(sid) => self.get_session(sid)?.and_then(|s| s.person),
-                None => None,
-            },
-        };
-        self.check_quota(creator.as_deref())?;
+        self.check_quota(author.person())?;
         let id = ArtifactId::generate();
         // The source's lock keeps its version from going while it is
         // copied (a delete takes it too).
@@ -157,7 +149,7 @@ impl Store {
         // for a version that names none.
         let contract = clax_core::contract::stamp(self.version_root(from, n).await?);
         let note = fork_note(from.as_str(), n);
-        let meta = self.publisher_meta(person, session_id, None)?;
+        let meta = self.publisher_meta(Some(author.token()), session_id, None)?;
         let paths: Vec<&str> = files.keys().map(String::as_str).collect();
         let named = self.fork_assets(from, n, &paths).await?;
         self.content.fork(from, n, &paths, &id, &meta).await?;
@@ -177,19 +169,8 @@ impl Store {
         #[cfg(test)]
         self.point("artifact.fork.insert");
         let result = self.with_tx(|tx| {
-            let creator: Option<String> = match person {
-                Some(p) => Some(p.to_string()),
-                None => tx
-                    .query_row(
-                        "SELECT person FROM sessions WHERE id = ?1",
-                        params![session_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .flatten(),
-            }
-            .filter(|p| p != OWNER);
-            self.check_quota_in(tx, creator.as_deref())?;
+            let creator = Some(author.token().to_string());
+            self.check_quota_in(tx, author.person())?;
             // Each file keeps the authors it had in the source version;
             // each text field the source's authors of it.
             let file_map: BTreeMap<String, Vec<Option<String>>> = files
@@ -460,14 +441,18 @@ mod tests {
             None => {
                 req["title"] = "Quarterly Review".into();
                 req["description"] = "The numbers".into();
-                let p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
+                let p = clax_core::publish::validate(serde_json::from_value(req).unwrap())
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner);
                 let (a, _) = st.create_artifact(DAEMON, p, None).unwrap();
                 ArtifactId::parse(&a.id).unwrap()
             }
             Some(id) => {
                 let cur = st.get_artifact(id).unwrap().unwrap().current_version;
                 req["if_version"] = cur.into();
-                let p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
+                let p = clax_core::publish::validate(serde_json::from_value(req).unwrap())
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner);
                 st.publish_version(DAEMON, id, p, None).unwrap();
                 id.clone()
             }
@@ -478,7 +463,15 @@ mod tests {
     fn a_fork_keeps_its_sources_reserved_paths() {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>one")]);
-        let (a, _) = st.fork_artifact(DAEMON, &src, None, None, None).unwrap();
+        let (a, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         assert!(!a.legacy_paths);
         st.with_tx(|tx| {
             tx.execute(
@@ -488,7 +481,15 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let (a, _) = st.fork_artifact(DAEMON, &src, None, None, None).unwrap();
+        let (a, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         assert!(a.legacy_paths, "a legacy artifact's fork keeps /_blob/");
         // A new artifact owns `_blob/`; once its site reserves it, no fork
         // copies a file there.
@@ -502,7 +503,13 @@ mod tests {
         })
         .unwrap();
         let e = st
-            .fork_artifact(DAEMON, &new, None, None, None)
+            .fork_artifact(
+                DAEMON,
+                &new,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
             .unwrap_err();
         assert!(e.to_string().contains("reserved"), "{e}");
     }
@@ -512,7 +519,15 @@ mod tests {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>one"), ("app.js", "a")]);
         publish(&st, Some(&src), &[("index.html", "<p>two")]);
-        let (a, v) = st.fork_artifact(DAEMON, &src, Some(1), None, None).unwrap();
+        let (a, v) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                Some(1),
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         let fork = ArtifactId::parse(&a.id).unwrap();
         assert_ne!(fork, src);
         assert_eq!(a.title, "Quarterly Review");
@@ -570,7 +585,15 @@ mod tests {
             },
         )
         .unwrap();
-        let (a, _) = st.fork_artifact(DAEMON, &src, None, None, None).unwrap();
+        let (a, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         let fork = ArtifactId::parse(&a.id).unwrap();
         assert_eq!(a.forked_from.unwrap().version, 2);
         assert_eq!(
@@ -587,7 +610,13 @@ mod tests {
         let src = publish(&st, None, &[("index.html", "<p>one")]);
         let mia = MIA.to_string();
         let (a, v) = st
-            .fork_artifact(DAEMON, &src, None, Some(&mia), None)
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::of_token(&mia),
+                None,
+            )
             .unwrap();
         assert_eq!(a.authors.creator.as_deref(), Some(mia.as_str()));
         assert!(st.artifact_created_by(&a.id, Some(&mia)).unwrap());
@@ -608,11 +637,23 @@ mod tests {
         let src = publish(&st, None, &[("index.html", "<p>one")]);
         let before = st.list_artifacts().unwrap().len();
         assert!(matches!(
-            st.fork_artifact(DAEMON, &ArtifactId::generate(), None, None, None),
+            st.fork_artifact(
+                DAEMON,
+                &ArtifactId::generate(),
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None
+            ),
             Err(clax_core::CoreError::NotFound)
         ));
         let e = st
-            .fork_artifact(DAEMON, &src, Some(7), None, None)
+            .fork_artifact(
+                DAEMON,
+                &src,
+                Some(7),
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
             .unwrap_err();
         assert!(
             matches!(
@@ -633,9 +674,25 @@ mod tests {
         let src = publish(&st, None, &[("index.html", "<p>one")]);
         publish(&st, Some(&src), &[("index.html", "<p>two")]);
         st.make_legacy_for_test(&src, 1);
-        let (fork, _) = st.fork_artifact(DAEMON, &src, Some(1), None, None).unwrap();
+        let (fork, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                Some(1),
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         assert_eq!(fork.contract_version, clax_core::model::LEGACY_CONTRACT);
-        let (fork, _) = st.fork_artifact(DAEMON, &src, Some(2), None, None).unwrap();
+        let (fork, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                Some(2),
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         assert_eq!(fork.contract_version, "clax@1.0");
     }
 
@@ -643,7 +700,15 @@ mod tests {
     fn a_fork_is_recorded_as_a_creation_and_a_publish_naming_its_source() {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>one")]);
-        let (a, _) = st.fork_artifact(DAEMON, &src, None, None, None).unwrap();
+        let (a, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         let rows = audit_of(&st, &a.id);
         let kinds: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(kinds, ["artifact.create", "version.publish"]);
@@ -661,7 +726,9 @@ mod tests {
         let src = publish(&st, None, &[("index.html", "<p>one")]);
         publish(&st, Some(&src), &[("index.html", "<p>two")]);
         let req = serde_json::json!({"contract": "clax@1.0", "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}});
-        let p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
+        let p = clax_core::publish::validate(serde_json::from_value(req).unwrap())
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner);
         let (a, _) = st
             .block_on(st.create_artifact_forked_from_async(DAEMON, p, None, true, Some(&src)))
             .unwrap();
@@ -693,7 +760,16 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| {
                         (0..3)
-                            .map(|_| st.fork_artifact(DAEMON, &src, None, None, None).unwrap())
+                            .map(|_| {
+                                st.fork_artifact(
+                                    DAEMON,
+                                    &src,
+                                    None,
+                                    &clax_core::attribution::Attribution::Owner,
+                                    None,
+                                )
+                                .unwrap()
+                            })
                             .collect::<Vec<_>>()
                     })
                 })
@@ -731,20 +807,36 @@ mod tests {
         let as_person = |id: &ArtifactId, person: &str, body: &str| {
             let cur = st.get_artifact(id).unwrap().unwrap().current_version;
             let req = serde_json::json!({"contract": "clax@1.0", "if_version": cur, "files": {"index.html": {"content": body, "encoding": "utf8"}}});
-            let mut p = clax_core::publish::validate(serde_json::from_value(req).unwrap()).unwrap();
-            p.person = Some(person.to_string());
+            let mut p = clax_core::publish::validate(serde_json::from_value(req).unwrap())
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner);
+            p.author = Some(clax_core::attribution::Attribution::of_token(person));
             st.publish_version(DAEMON, id, p, None).unwrap();
         };
         let src = publish(&st, None, &[("index.html", "<p>one")]);
         as_person(&src, "p_rae0000000000", "<p>two");
         let mia = MIA.to_string();
         let (a, _) = st
-            .fork_artifact(DAEMON, &src, Some(2), Some(&mia), None)
+            .fork_artifact(
+                DAEMON,
+                &src,
+                Some(2),
+                &clax_core::attribution::Attribution::of_token(&mia),
+                None,
+            )
             .unwrap();
         let fork = ArtifactId::parse(&a.id).unwrap();
         // After the forked version: not in the fork's history.
         as_person(&src, "p_sam0000000000", "<p>three");
-        let (b, _) = st.fork_artifact(DAEMON, &fork, None, None, None).unwrap();
+        let (b, _) = st
+            .fork_artifact(
+                DAEMON,
+                &fork,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         let again = ArtifactId::parse(&b.id).unwrap();
         as_person(&again, "p_kai0000000000", "<p>mine");
         let seen = |st: &Store| -> Vec<(String, u32, Option<String>)> {
@@ -757,10 +849,10 @@ mod tests {
                 .collect()
         };
         let want = vec![
-            (src.to_string(), 1, None),
+            (src.to_string(), 1, Some("*owner".to_string())),
             (src.to_string(), 2, Some("p_rae0000000000".to_string())),
             (fork.to_string(), 1, Some(mia.clone())),
-            (again.to_string(), 1, None),
+            (again.to_string(), 1, Some("*owner".to_string())),
             (again.to_string(), 2, Some("p_kai0000000000".to_string())),
         ];
         assert_eq!(seen(&st), want);
@@ -817,7 +909,13 @@ mod tests {
         let src = publish(&st, None, &[("index.html", "<p>one")]);
         st.delete_artifact(DAEMON, &src).unwrap();
         assert!(matches!(
-            st.fork_artifact(DAEMON, &src, None, None, None),
+            st.fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None
+            ),
             Err(clax_core::CoreError::NotFound)
         ));
     }
@@ -830,10 +928,33 @@ mod tests {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>")]);
         let named = st
-            .add_asset_by(DAEMON, &src, "image/png", b"png!", Some(MIA), false)
+            .add_asset_by(
+                DAEMON,
+                &src,
+                "image/png",
+                b"png!",
+                &clax_core::attribution::Attribution::of_token(MIA),
+                false,
+            )
             .unwrap();
-        let in_js = st.add_asset(DAEMON, &src, "text/csv", b"a,b").unwrap();
-        let unnamed = st.add_asset(DAEMON, &src, "image/png", b"no").unwrap();
+        let in_js = st
+            .add_asset(
+                DAEMON,
+                &src,
+                "text/csv",
+                b"a,b",
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
+        let unnamed = st
+            .add_asset(
+                DAEMON,
+                &src,
+                "image/png",
+                b"no",
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         // A longer word holding an ID is not a reference to it.
         let html = format!(
             "<img src=\"_clax/blob/{}\"><p>x{}y</p>",
@@ -841,7 +962,15 @@ mod tests {
         );
         let js = format!("fetch('/_clax/blob/' + '{}')", in_js.id);
         publish(&st, Some(&src), &[("index.html", &html), ("app.js", &js)]);
-        let (a, v) = st.fork_artifact(DAEMON, &src, None, None, None).unwrap();
+        let (a, v) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         let fork = ArtifactId::parse(&a.id).unwrap();
         let src_v = st.get_version(&src, 2).unwrap().unwrap();
         assert_eq!(v.content_sha256, src_v.content_sha256, "files unrewritten");
@@ -901,7 +1030,17 @@ mod tests {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>")]);
         let ids: Vec<String> = (0..=MAX_FORK_ASSETS)
-            .map(|_| st.add_asset(DAEMON, &src, "image/png", b"x").unwrap().id)
+            .map(|_| {
+                st.add_asset(
+                    DAEMON,
+                    &src,
+                    "image/png",
+                    b"x",
+                    &clax_core::attribution::Attribution::Owner,
+                )
+                .unwrap()
+                .id
+            })
             .collect();
         let made = |st: &Store| {
             st.with_read(|c| {
@@ -916,7 +1055,13 @@ mod tests {
         let refused = |st: &Store, html: &str| {
             publish(st, Some(&src), &[("index.html", html)]);
             let before = made(st);
-            match st.fork_artifact(DAEMON, &src, None, None, None) {
+            match st.fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            ) {
                 Err(clax_core::CoreError::Invalid { code, message }) => {
                     assert_eq!(code, "too_many_assets", "{message}");
                 }
@@ -927,7 +1072,15 @@ mod tests {
         refused(&st, &ids.join(" "));
         // At the count, the fork copies them all.
         publish(&st, Some(&src), &[("index.html", &ids[1..].join(" "))]);
-        let (a, _) = st.fork_artifact(DAEMON, &src, None, None, None).unwrap();
+        let (a, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         let fork = ArtifactId::parse(&a.id).unwrap();
         assert_eq!(st.list_assets(&fork).unwrap().len(), MAX_FORK_ASSETS);
         // Two assets whose bytes together pass the cap.
@@ -952,8 +1105,23 @@ mod tests {
     fn a_fork_naming_no_asset_copies_none() {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>")]);
-        st.add_asset(DAEMON, &src, "image/png", b"x").unwrap();
-        let (a, _) = st.fork_artifact(DAEMON, &src, None, None, None).unwrap();
+        st.add_asset(
+            DAEMON,
+            &src,
+            "image/png",
+            b"x",
+            &clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
+        let (a, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         let fork = ArtifactId::parse(&a.id).unwrap();
         assert!(st.list_assets(&fork).unwrap().is_empty());
     }
@@ -962,7 +1130,15 @@ mod tests {
     fn a_fork_through_the_default_content_store_copies_the_files() {
         let (_d, st) = store();
         let src = publish(&st, None, &[("index.html", "<p>one"), ("a/b.css", "b")]);
-        let (a, _) = st.fork_artifact(DAEMON, &src, None, None, None).unwrap();
+        let (a, _) = st
+            .fork_artifact(
+                DAEMON,
+                &src,
+                None,
+                &clax_core::attribution::Attribution::Owner,
+                None,
+            )
+            .unwrap();
         let fork = ArtifactId::parse(&a.id).unwrap();
         let bytes = clax_core::content::wait(st.content().read_file(&fork, 1, "a/b.css")).unwrap();
         assert_eq!(bytes.as_deref(), Some(&b"b"[..]));

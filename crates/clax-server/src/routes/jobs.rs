@@ -685,10 +685,14 @@ fn parse_step(b: StepBody) -> Result<Step, ApiError> {
                     "forked_from is set by POST /api/artifacts alone",
                 ));
             }
+            let mut request = validate(p.request)?;
+            // Jobs are the daemon token's alone (`RequireToken`): their
+            // publishes are the owner's.
+            request.author = Some(clax_core::attribution::Attribution::Owner);
             Ok(Step::Publish(Box::new(PublishStep {
                 artifact_id: p.artifact_id,
                 base: p.base,
-                request: validate(p.request)?,
+                request,
                 docs,
                 draft: p.draft.map(|d| DraftRef {
                     id: d.id,
@@ -1155,7 +1159,9 @@ mod tests {
             "files": {"index.html": {"content": html}},
         }))
         .unwrap();
-        validate(req).unwrap()
+        validate(req)
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner)
     }
 
     /// A publish step committed on a store of its own: what it made.

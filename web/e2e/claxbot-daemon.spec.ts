@@ -4,13 +4,18 @@
 // instance key in `[bot] api_key_env`'s variable. A thread sent to ClaxBot
 // from the Send menu runs on the daemon and its run panel follows the run's
 // events to its end; the admin pages read and change the daemon's people,
-// provider and pricing; the audit view lists the run's events.
+// provider and pricing; the audit view lists the run's events. A run a
+// connected person starts publishes and replies as ClaxBot for them
+// (docs/contract.md "Attribution"), never as the owner.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, openArtifact, postThread, publish, startDaemon, test } from "./fixtures";
+import { api, expect, openArtifact, postThread, publish, startDaemon, test } from "./fixtures";
 import { fakeMessages, finishTurn, scriptTurn } from "./fake-messages";
 import { showThreads } from "./threads-helpers";
+import { threadIn } from "./hosted-helpers";
+import { type Person, connect, invite, leave } from "./people-helpers";
+import { walkthroughShot } from "./walkthrough";
 
 /** A daemon of the test's own, on `fake`. */
 const botDaemon = (fake: { base: string }) => startDaemon({
@@ -151,5 +156,64 @@ test("an admin turns web on and a run searches, fetches a fixture page and lists
     await d.stop();
     await fake.stop();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a connected person's ClaxBot run publishes and replies for them, never for the owner", async ({ page, browser }) => {
+  const fake = await fakeMessages();
+  const d = await startDaemon({
+    bind: "0.0.0.0",
+    config: `[sample]\napi_key_env = "CLAX_E2E_UNSET_KEY"\n[bot]\nbase_url = "${fake.base}"\napi_key_env = "CLAX_E2E_BOT_KEY"\n`,
+    env: { CLAX_E2E_BOT_KEY: "sk-ant-e2e-not-a-real-key-0000" },
+  });
+  let sam: Person | undefined;
+  try {
+    const inv = await invite(d, "Sam");
+    test.skip("skip" in inv, "skip" in inv ? inv.skip : "");
+    sam = await connect(browser, (inv as { command: string }).command, "Sam");
+    const { artifact } = await publish(d.base, d.token, "Greeting", { "index.html": "<main><h2>hi</h2></main>" });
+    const aid = artifact.id as string;
+    // The owner lets Sam edit the page and send its threads, and turns ClaxBot on for him.
+    const samId = (await api(d.base, d.token, "/api/people")).people.find((p: { display_name: string }) => p.display_name === "Sam").public_id as string;
+    await page.goto(`${d.base}/`);
+    const set = await page.evaluate(async ([id, a]) => {
+      const put = (path: string, body: unknown) => fetch(path, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const r = await put(`/api/people/${id}/rights`, { rights: [
+        { type: "clax-artifacts", actions: ["read", "update"], locations: [a] },
+        { type: "clax-comments", actions: ["read", "write", "reply", "send"], locations: [a] },
+      ] });
+      const f = await put(`/api/admin/people/${encodeURIComponent(id)}/flags`, { claxbot: true });
+      return [r.status, f.status, r.ok ? "" : await r.text(), f.ok ? "" : await f.text()];
+    }, [samId, aid] as const);
+    expect(set, set.join(" ")).toEqual([200, 200, "", ""]);
+
+    // Sam asks for a change and sends it to ClaxBot, which publishes v2 and replies.
+    const tid = await threadIn(sam.page, aid, "Say hello instead.");
+    fake.push(scriptTurn("tu_1", "Say hello", `await clax.files.replace('index.html', 'hi', 'hello');\nconst p = await clax.draft.publish({note: 'Says hello', addresses: ['${tid}']});\nawait clax.threads.reply('${tid}', 'Changed it to say hello.');\nreturn p.version;`, "Changing the greeting."));
+    fake.push(finishTurn("Changed the greeting."));
+    const run = await sam.page.evaluate(async ([t, a]) => {
+      const r = await fetch("/api/bot/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ thread_ids: [t], artifact_id: a }) });
+      return { status: r.status, body: await r.text() };
+    }, [tid, aid] as const);
+    expect(run.status, run.body).toBe(201);
+    await expect.poll(async () => (await api(d.base, d.token, `/api/artifacts/${aid}/head`)).version).toBe(2);
+    await expect.poll(() => fake.left()).toBe(0);
+
+    // The version is Sam's: its publisher is Sam, not the owner.
+    const head = await api(d.base, d.token, `/api/artifacts/${aid}/head`) as { published_by: { name: string; known?: boolean }; owner: { name: string; known?: boolean } };
+    console.log(`head: ${JSON.stringify({ version: 2, published_by: head.published_by, owner: head.owner })}`);
+    expect(head.published_by).toMatchObject({ name: "Sam", public_id: samId, known: true });
+
+    // In the owner's sidebar the reply reads as ClaxBot's for Sam, not as the owner's agent.
+    await openArtifact(page, d.base, aid, 2);
+    if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
+    const card = page.locator(`.thread-card[data-thread="${tid}"]`);
+    await expect(card).toContainText("Changed it to say hello.");
+    await expect(card.locator(".msg.agent .author")).toHaveText(/^ClaxBot \(for Sam\)/);
+    await walkthroughShot(page, "claxbot-reply", { clip: card });
+  } finally {
+    await leave(sam);
+    await d.stop();
+    await fake.stop();
   }
 });

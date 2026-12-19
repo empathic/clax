@@ -2248,6 +2248,7 @@ fn reply_step_tx(
             author_name: sess.harness.clone(),
             author_public_id: None,
             via_session_id: Some(sess.id.clone()),
+            agent_for: None,
             body: s.body.clone(),
             via_page: false,
         };
@@ -2446,6 +2447,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+        .by(clax_core::attribution::Attribution::Owner)
     }
 
     /// [`request`] of a new artifact declaring `caps`.
@@ -2459,6 +2461,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+        .by(clax_core::attribution::Attribution::Owner)
     }
 
     /// A step's document write: `notes/n1` set to `{"t": t}`, unpinned.
@@ -4538,7 +4541,13 @@ mod tests {
         }))
         .unwrap();
         let draft = st
-            .create_draft(DAEMON, None, clax_core::publish::validate(req).unwrap())
+            .create_draft(
+                DAEMON,
+                None,
+                clax_core::publish::validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
+            )
             .unwrap();
         let did = clax_core::ArtifactId::parse(&draft.artifact.id).unwrap();
         let app = artifact(&st, None);

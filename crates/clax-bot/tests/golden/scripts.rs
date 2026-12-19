@@ -423,7 +423,9 @@ pub fn someone_publishes(env: &Env, if_version: u32) {
         .publish_version(
             &AuditCtx::DAEMON,
             &clax_core::ArtifactId::parse(&env.aid).unwrap(),
-            clax_core::publish::validate(req).unwrap(),
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
             None,
         )
         .unwrap();

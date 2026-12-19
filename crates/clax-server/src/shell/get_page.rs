@@ -40,7 +40,6 @@ use clax_http::state::AppState;
 use clax_store::app_bundles::PersonCard;
 use serde_json::json;
 
-use crate::routes::app_bundles::person_of;
 use crate::routes::artifacts::path;
 
 /// `s` with `&`, `<`, `>` and `"` escaped, for HTML text and quoted
@@ -442,8 +441,8 @@ pub async fn page(
                 icon: art.icon,
                 version: b.version,
                 bundle_version: b.bundle_version,
-                published_by: st.person_card(person_of(b.person.as_deref()))?,
-                owner: st.person_card(person_of(art.authors.creator.as_deref()))?,
+                published_by: st.author_card(b.person.as_deref())?,
+                owner: st.author_card(art.authors.creator.as_deref())?,
             })))
         })
         .await?;
@@ -679,6 +678,7 @@ mod tests {
             name: name.into(),
             login: login.map(str::to_string),
             public_id: None,
+            known: true,
         };
         let mut a = App {
             title: "T".into(),
@@ -693,6 +693,9 @@ mod tests {
         assert_eq!(byline(&a), "v8 by @junp · by @akesling");
         a.published_by = card("Kim", None);
         assert_eq!(byline(&a), "v8 by Kim · by @akesling");
+        // An author never recorded is unknown, never the owner.
+        a.published_by = PersonCard::unknown();
+        assert_eq!(byline(&a), "v8 by Unknown · by @akesling");
     }
 
     /// The value of custom property `name` in `css` after the first `after`.

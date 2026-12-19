@@ -53,7 +53,9 @@ pub struct ForkedFrom {
 /// Who wrote an artifact's own text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ArtifactAuthors {
-    /// `artifacts.person`: the creator's person; `None`: the owner.
+    /// `artifacts.person`: the creator, as stored: `*owner` or a public ID
+    /// ([`crate::attribution`]); `None` on an artifact made before authors
+    /// were required, shown as unknown ([`crate::attribution::Shown`]).
     pub creator: Option<String>,
     /// `artifacts.text_authors_json`: the authors of each of `title`,
     /// `description`, `icon` and `capabilities`, set by the publish or
@@ -63,7 +65,9 @@ pub struct ArtifactAuthors {
 }
 
 /// Who wrote a version (spec 2026-10-08-multi-agent-multi-person §5.1,
-/// §8.2). Person values are public IDs, `*owner`, or `None` for the owner.
+/// §8.2). Person values are public IDs or `*owner`; a `person` of `None`
+/// is a version from before authors were required, shown as unknown
+/// ([`crate::attribution::Shown`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VersionAuthors {
     /// `versions.person`: the publisher's person.
@@ -74,6 +78,15 @@ pub struct VersionAuthors {
     /// `versions.file_authors_json`: each file's authors, fixed at
     /// publish; `None` (and a file it does not list): the publisher's.
     pub files: Option<BTreeMap<String, Vec<Option<String>>>>,
+}
+
+impl ArtifactAuthors {
+    /// The creator as the rights checks' person value: `None` for the
+    /// owner ([`crate::attribution::rights_person`]), else a public ID.
+    #[must_use]
+    pub fn maker(&self) -> Option<&str> {
+        crate::attribution::rights_person(self.creator.as_deref())
+    }
 }
 
 fn html_kind() -> String {

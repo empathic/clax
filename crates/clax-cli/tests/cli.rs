@@ -572,7 +572,8 @@ fn doctor_names_corrupt_rows_and_still_checks_good_artifacts() {
             }))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         store
             .create_artifact(&AuditCtx::DAEMON, p, None)
             .unwrap()
@@ -623,7 +624,8 @@ fn make_artifact(store: &clax_store::Store, title: &str) -> clax_core::ArtifactI
         }))
         .unwrap(),
     )
-    .unwrap();
+    .unwrap()
+    .by(clax_core::attribution::Attribution::Owner);
     clax_core::ArtifactId::parse(
         &store
             .create_artifact(&AuditCtx::DAEMON, p, None)
@@ -699,16 +701,40 @@ fn doctor_fix_clears_asset_problems() {
     let live = make_artifact(&store, "live");
     let gone = make_artifact(&store, "gone");
     let missing = store
-        .add_asset(&AuditCtx::DAEMON, &live, "image/png", &[1, 2, 3])
+        .add_asset(
+            &AuditCtx::DAEMON,
+            &live,
+            "image/png",
+            &[1, 2, 3],
+            &clax_core::attribution::Attribution::Owner,
+        )
         .unwrap();
     let wrong = store
-        .add_asset(&AuditCtx::DAEMON, &live, "image/png", &[1, 2, 3])
+        .add_asset(
+            &AuditCtx::DAEMON,
+            &live,
+            "image/png",
+            &[1, 2, 3],
+            &clax_core::attribution::Attribution::Owner,
+        )
         .unwrap();
     let fine = store
-        .add_asset(&AuditCtx::DAEMON, &live, "image/png", &[1])
+        .add_asset(
+            &AuditCtx::DAEMON,
+            &live,
+            "image/png",
+            &[1],
+            &clax_core::attribution::Attribution::Owner,
+        )
         .unwrap();
     store
-        .add_asset(&AuditCtx::DAEMON, &gone, "image/png", &[9])
+        .add_asset(
+            &AuditCtx::DAEMON,
+            &gone,
+            "image/png",
+            &[9],
+            &clax_core::attribution::Attribution::Owner,
+        )
         .unwrap();
     store.delete_artifact(&AuditCtx::DAEMON, &gone).unwrap();
     let path_of = |a: &clax_core::model::Asset| {
