@@ -258,6 +258,17 @@ pub struct SocketHold {
     n: u64,
 }
 
+impl SocketHold {
+    /// The pass the socket lives by now: the one it was registered with,
+    /// or the renewal of it answered (rules 11 and 12). `None` for a
+    /// visitor's socket, or once its server is gone.
+    pub fn pass(&self) -> Option<String> {
+        let sites = self.sites.upgrade()?;
+        let all = sites.sockets.lock().unwrap_or_else(|e| e.into_inner());
+        all.get(&self.aid)?.get(&self.n)?.pass.clone()
+    }
+}
+
 impl Drop for SocketHold {
     fn drop(&mut self) {
         if let Some(sites) = self.sites.upgrade() {

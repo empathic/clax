@@ -38,12 +38,15 @@
 //! A site socket is registered with its server's app objects while it is
 //! open (`clax_http::app_access::AppSites::hold_socket`), so their alarm
 //! checks it again when its session expires or its pass passes the hard
-//! limit, with no other event.
+//! limit, with no other event. The registration holds the pass the socket
+//! lives by, which every check reads ([`follow`]): once the renewal of its
+//! pass is answered (rules 11 and 12), it lives by the renewed one and is
+//! checked by it from then on.
 
 #[cfg(not(target_arch = "wasm32"))]
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use clax_core::db::{Caller, Level};
 use clax_core::room::{
     MAX_JOINED, Topics, check_json, check_presence, peer_label_ok, room_name_ok, topic_ok,
@@ -482,12 +485,12 @@ async fn session(
         claim: seat,
     };
     let mut events = s.events.subscribe();
-    let check = RoomCheck {
+    let mut check = RoomCheck {
         aid: aid.clone(),
         site,
         session,
     };
-    let _site = site_hold(&s, &check);
+    let hold = site_hold(&s, &check);
     let mut shutdown = s.shutdown.clone();
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     // Rule 10: while its pass's renewal is unanswered the socket is held:
@@ -529,6 +532,7 @@ async fn session(
                 return;
             }
             ev = events.recv() => {
+                follow(&mut check, hold.as_ref());
                 let found = match ev {
                     Ok(stamped) => check.ended_by(&s, &stamped.event).await,
                     // Whatever was missed may have ended it.
@@ -549,6 +553,7 @@ async fn session(
                 }
             }
             _ = held_tick.tick(), if held.is_some() => {
+                follow(&mut check, hold.as_ref());
                 let found = Some(check.standing(&s).await);
                 if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
                     drop(conn);
@@ -580,6 +585,7 @@ async fn session(
                 // The events published before this message are acted on
                 // first: a right lost is lost for the very next message,
                 // and a socket held waits with it.
+                follow(&mut check, hold.as_ref());
                 let found = check.ended_by_pending(&s, &mut events).await;
                 if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
                     drop(conn);
@@ -846,6 +852,37 @@ enum SiteStay {
     Refused,
 }
 
+/// `check`'s site credentials follow the pass its registration `hold`
+/// lives by now ([`clax_http::app_access::SocketHold::pass`]: the renewal
+/// of it answered, rules 11 and 12): whether they changed.
+fn follow(check: &mut RoomCheck, hold: Option<&clax_http::app_access::SocketHold>) -> bool {
+    let (Some(SiteCredentials::Pass(held)), Some(now)) =
+        (check.site.as_mut(), hold.and_then(|h| h.pass()))
+    else {
+        return false;
+    };
+    if *held == now {
+        return false;
+    }
+    *held = now;
+    true
+}
+
+impl RoomCheck {
+    /// Its site credentials follow the pass `hold` lives by now
+    /// ([`clax_http::app_access::SocketHold::pass`]): whether they changed.
+    pub fn follow(&mut self, hold: Option<&clax_http::app_access::SocketHold>) -> bool {
+        follow(self, hold)
+    }
+
+    /// The registration of a site socket checked by this with `s`'s app
+    /// objects, for a host that holds the socket itself (see the module
+    /// docs); none for a socket on the public host.
+    pub fn hold(&self, s: &AppState) -> Option<clax_http::app_access::SocketHold> {
+        site_hold(s, self)
+    }
+}
+
 /// A site socket's registration with its server's app objects, for their
 /// alarm (see the module docs); none for a socket on the public host.
 fn site_hold(s: &AppState, check: &RoomCheck) -> Option<clax_http::app_access::SocketHold> {
@@ -900,8 +937,9 @@ pub struct RoomSocket {
     /// Its place in its client's cap ([`clax_http::socket_caps`]).
     _slot: Option<clax_http::socket_caps::SocketSlot>,
     /// On a site host, its place among its site's sockets, which the app
-    /// object's alarm checks again (see the module docs).
-    _site: Option<clax_http::app_access::SocketHold>,
+    /// object's alarm checks again (see the module docs), and which holds
+    /// the pass it lives by now ([`follow`]).
+    hold: Option<clax_http::app_access::SocketHold>,
 }
 
 /// What a room socket is opened with: the artifact, the peer label, the
@@ -979,7 +1017,7 @@ impl RoomSocket {
                 receivers,
                 claim,
                 events: s.events.subscribe(),
-                _site: site_hold(s, &check),
+                hold: site_hold(s, &check),
                 check,
                 _slot: None,
             },
@@ -1000,9 +1038,18 @@ impl RoomSocket {
     }
 
     /// What its site host's access let its caller in by, for a socket
-    /// opened there: what its host keeps to reopen it ([`reopen`]).
+    /// opened there: what its host keeps to reopen it ([`reopen`]). The
+    /// pass in it is the one it lives by as of its last
+    /// [`RoomSocket::follow_pass`].
     pub fn site(&self) -> Option<&SiteCredentials> {
         self.check.site.as_ref()
+    }
+
+    /// Follows the pass the socket lives by now (the renewal of its pass
+    /// answered, rules 11 and 12): its site credentials when they changed,
+    /// for its host to keep in their place.
+    pub fn follow_pass(&mut self) -> Option<SiteCredentials> {
+        follow(&mut self.check, self.hold.as_ref()).then(|| self.check.site.clone())?
     }
 
     /// Since when (the server's clock) the socket is held for its pass's
@@ -1012,9 +1059,12 @@ impl RoomSocket {
     }
 
     /// What the socket is checked again by: for its host to check a held
-    /// socket again at its alarm.
+    /// socket again at its alarm. It carries the pass the socket lives by
+    /// now.
     pub fn check(&self) -> RoomCheck {
-        self.check.clone()
+        let mut check = self.check.clone();
+        follow(&mut check, self.hold.as_ref());
+        check
     }
 
     /// What check `found`, at `now` (the server's clock), does to the
@@ -1069,7 +1119,7 @@ impl RoomSocket {
         }
         if self.held.is_some() {
             if recheck {
-                out.push(RoomStep::Recheck(self.check.clone()));
+                out.push(RoomStep::Recheck(self.check()));
             }
             return out;
         }
@@ -1093,7 +1143,7 @@ impl RoomSocket {
             }
         }
         if recheck {
-            out.push(RoomStep::Recheck(self.check.clone()));
+            out.push(RoomStep::Recheck(self.check()));
         }
         out
     }
@@ -1265,7 +1315,6 @@ pub async fn room_socket(
     extensions: axum::http::Extensions,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
-    use axum::response::IntoResponse;
     d.refuse_agents()?;
     let upgrade = headers
         .get(axum::http::header::UPGRADE)

@@ -89,7 +89,8 @@
 //! never a token or a cookie) and what reopens it (the stream's ID; the
 //! artifact; a room socket's peer label and named rooms, and for one opened
 //! on a site host its `SiteCredentials`: the pass it lives by, or the
-//! visitor's ID). An object rebuilt
+//! visitor's ID; written again at the drain after that pass changes, its
+//! renewal answered, `RoomSocket::follow_pass`). An object rebuilt
 //! after hibernation or eviction has empty hubs: at its first event it
 //! reopens each socket as the same caller, checked against the store again
 //! (a hosted session must still be live and still read the page; a site
@@ -361,10 +362,13 @@ enum Carried {
 }
 
 /// A site room socket held for its pass's renewal across a wake
-/// ([`Carried::Held`]): what it is checked by, and since when it is held.
+/// ([`Carried::Held`]): what it is checked by, since when it is held, and
+/// its registration with the clax's app object, which holds the pass it
+/// lives by once its renewal is answered.
 struct HeldRoom {
     check: RoomCheck,
     since: Option<i64>,
+    hold: Option<clax_http::app_access::SocketHold>,
 }
 
 /// The storage key of what the page of held socket `sock` sent while it
@@ -1389,11 +1393,14 @@ impl Instance {
     pub(crate) async fn recheck_held(&self) {
         let held: Vec<(String, RoomCheck)> = self
             .sockets
-            .borrow()
-            .iter()
-            .filter_map(|(k, s)| match &s.carried {
+            .borrow_mut()
+            .iter_mut()
+            .filter_map(|(k, s)| match &mut s.carried {
                 Carried::Room(r) if r.held_since().is_some() => Some((k.clone(), r.check())),
-                Carried::Held(h) => Some((k.clone(), h.check.clone())),
+                Carried::Held(h) => {
+                    h.check.follow(h.hold.as_ref());
+                    Some((k.clone(), h.check.clone()))
+                }
                 _ => None,
             })
             .collect();
@@ -1426,7 +1433,7 @@ impl Instance {
     /// first.
     async fn judge(&self, key: &str, found: Standing) {
         let now = self.app.apps.now();
-        let (ws, was, verdict, reopen) = {
+        let (ws, was, verdict, reopen, renewed) = {
             let mut sockets = self.sockets.borrow_mut();
             let Some(s) = sockets.get_mut(key) else {
                 return;
@@ -1440,13 +1447,24 @@ impl Instance {
                         was,
                         verdict.map(|c| (c, room.held_since())),
                         false,
+                        None,
                     )
                 }
                 Carried::Held(h) => {
                     let was = h.since;
                     let verdict = room::held_after(now, Some(found), &mut h.since);
                     let stays = verdict.is_none() && h.since.is_none();
-                    (s.ws.clone(), was, verdict.map(|c| (c, h.since)), stays)
+                    // Reopened by the pass it lives by now: the renewal its
+                    // check was answered with.
+                    h.check.follow(h.hold.as_ref());
+                    let site = h.check.site.clone();
+                    (
+                        s.ws.clone(),
+                        was,
+                        verdict.map(|c| (c, h.since)),
+                        stays,
+                        site,
+                    )
                 }
                 _ => return,
             }
@@ -1473,6 +1491,9 @@ impl Instance {
         }
         // It stays: opened again first if it was held across a wake.
         if reopen {
+            if renewed.is_some() {
+                att.site = renewed;
+            }
             let opened = room::reopen(
                 &self.app,
                 &att.aid,
@@ -1627,6 +1648,14 @@ impl Instance {
                 }
             }
             Carried::Room(room) => {
+                // The pass it lives by changed (its renewal answered):
+                // kept for a wake.
+                if let Some(site) = room.follow_pass()
+                    && let Ok(Some(mut att)) = s.ws.deserialize_attachment::<Attachment>()
+                {
+                    att.site = Some(site);
+                    let _ = s.ws.serialize_attachment(&att);
+                }
                 for step in room.drain() {
                     match step {
                         RoomStep::Send(t) => {
@@ -2015,13 +2044,16 @@ impl Host {
             // stays held, and is opened again once a check finds it stays
             // (`Instance::judge`); the alarm checks it meanwhile.
             Kind::Room if att.held.is_some() && att.site.is_some() => {
+                let check = RoomCheck {
+                    aid: att.aid.clone(),
+                    site: att.site.clone(),
+                    session: None,
+                };
+                let hold = check.hold(&inst.app);
                 Carried::Held(Box::new(HeldRoom {
-                    check: RoomCheck {
-                        aid: att.aid.clone(),
-                        site: att.site.clone(),
-                        session: None,
-                    },
+                    check,
                     since: att.held,
+                    hold,
                 }))
             }
             // An app host's room socket on a clax's object: its caller is
