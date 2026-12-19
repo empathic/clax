@@ -6,7 +6,7 @@ import type { Boot } from "./view/boot";
 import { FrameHost } from "./view/frame-host";
 import { setBy } from "./view/publisher";
 import { type Skeleton, skeleton } from "./view/skeleton";
-import { setTitle } from "./view/tab-title";
+import { setTabTitle } from "./view/tab-title";
 import { fitTitleTags, reachesGallery, setTitleTags, tagsOf } from "./view/title-tags";
 
 export { MOVE_TO_CLICK, MOVE_TO_PICK, pageWait } from "./view/artifact-controller";
@@ -36,7 +36,7 @@ function pageFollows(sk: Skeleton, s: ViewState, status: HTMLElement, shown: boo
   const known = !s.error && !!s.data && shown;
   setText(sk.title, known ? s.data!.artifact.title : s.error ? "Clax" : "");
   const title = !s.error && s.data ? s.data.artifact.title : "";
-  setTitle(sk.page.ownerDocument, title ? `${title} · Clax` : "Clax");
+  setTabTitle(sk.page.ownerDocument, title);
   setBy(sk.by, known ? s.data!.artifact : null);
   sk.title.parentElement!.classList.toggle("pending", !s.error && !known);
   if (sk.topbar.classList.contains("commenting") !== s.commenting) sk.topbar.classList.toggle("commenting", s.commenting);
