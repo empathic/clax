@@ -80,6 +80,7 @@ const ALLOWED = [
     key: /frame handshake$/,
     part: "code",
     field: "body",
+    when: (x, y) => typeof x?.body?.src === "string" && same(y?.body, { code: "<code>" }),
     why: "the shell's code is asked at POST /api/artifacts/<ID>/pass, which answers {code}, where /site-code answered {src}",
     where: "docs/contract.md, the frame's handshake (`POST /api/artifacts/<id>/pass`)",
   },
@@ -725,6 +726,9 @@ function normJson(v, key = "") {
   }
   if (TIME_KEY.test(key) && (typeof v === "number" || typeof v === "string")) return "<time>";
   if (key === "key" && typeof v === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(v)) return "<key>";
+  // A hand-off's single-use code (`POST /api/artifacts/<ID>/pass`), minted
+  // anew by each request; an error's `code` is a short name.
+  if (key === "code" && typeof v === "string" && /^[A-Za-z0-9_-]{32,}$/.test(v)) return "<code>";
   if (typeof v === "string") return normText(v);
   return v;
 }
