@@ -519,7 +519,11 @@ async fn session(
         }
     }
     loop {
+        // In the order written: what was published (a change to who may
+        // read, a peer label taken, the session ended) is acted on before
+        // a frame or message ready with it goes through.
         let out: Vec<Value> = tokio::select! {
+            biased;
             () = claim.replaced.notified() => {
                 drop(conn);
                 let _ = socket.send(close(4409, "replaced")).await;

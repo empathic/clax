@@ -2486,6 +2486,57 @@ async fn closes_on_its_next_message(ws: &mut Ws) {
     }
 }
 
+/// A site room socket acts on what was published before a room frame
+/// ahead of the frame: a change published and a frame sent at once close
+/// the socket with the frame unsent. Each round makes both ready before
+/// the socket's loop looks again; a loop that picked among them at random
+/// would send the frame in about half the rounds.
+#[tokio::test]
+async fn a_site_room_socket_acts_on_a_change_before_a_frame_ready_with_it() {
+    use clax_realtime::room::Who;
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let cookie = site.site_cookie(&owner, &aid).await;
+    let s = &site.ts.state;
+    let (member, _rx) = s.rooms.enter(
+        &aid,
+        None,
+        Who {
+            peer: "000000000000000z".into(),
+            by: None,
+            viewer: None,
+        },
+    );
+    for round in 0..32u32 {
+        let peer = format!("{round:016x}");
+        let mut ws = site.holder_room(&aid, &cookie, &peer).await;
+        stays_open(&mut ws).await;
+        s.events.publish(clax_core::Event::ArtifactDeleted {
+            artifact_id: aid.clone(),
+        });
+        member.emit("after".into(), None);
+        use tokio_tungstenite::tungstenite::Message;
+        loop {
+            match ws.next().await.expect("a frame").expect("readable") {
+                Message::Text(t) => {
+                    let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                    assert!(
+                        !(v["t"] == "msg" && v["msg"]["topic"] == "after"),
+                        "round {round}: the frame went out before the change closed it"
+                    );
+                }
+                Message::Close(c) => {
+                    let c = c.expect("a close frame");
+                    assert_eq!((u16::from(c.code), c.reason.as_str()), REVOKED);
+                    break;
+                }
+                _ => continue,
+            }
+        }
+    }
+}
+
 /// A framed page whose pass the shell makes again in the background
 /// (every 50 minutes, by the frame's own handshake in a hidden frame) is
 /// still served past the hour after a generation raise, which the pass it
