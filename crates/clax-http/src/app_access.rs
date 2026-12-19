@@ -578,7 +578,10 @@ impl AppSites {
     }
 
     /// Runs `f` on clax `aid`'s app object, keeping its facts when `f`
-    /// changed them.
+    /// changed them. The object in memory takes `f`'s changes only once
+    /// they are kept (rule 3): when keeping fails, it is as it was before
+    /// `f`, so what `f` took is taken again, and kept, at its next
+    /// delivery, and nothing is acknowledged as kept that storage lacks.
     ///
     /// # Errors
     /// The storage's.
@@ -590,14 +593,15 @@ impl AppSites {
             let obj = objects
                 .entry(aid.as_str().to_string())
                 .or_insert_with(|| AppObject::wake(aid.as_str(), self.facts.load(aid), nonce()));
-            let before = obj.facts().clone();
-            let out = f(obj, (self.now)());
-            let open = if *obj.facts() == before {
+            let mut next = obj.clone();
+            let out = f(&mut next, (self.now)());
+            let open = if next.facts() == obj.facts() {
                 None
             } else {
-                self.facts.keep(aid, obj.facts())?;
-                Some(obj.facts().current.as_ref().is_some_and(|g| g.open))
+                self.facts.keep(aid, next.facts())?;
+                Some(next.facts().current.as_ref().is_some_and(|g| g.open))
             };
+            *obj = next;
             (out, open)
         };
         if let Some(open) = open {
@@ -1328,6 +1332,74 @@ mod tests {
                 "open: {open}"
             );
         }
+    }
+
+    /// Facts in memory whose writes fail while `failing` is set.
+    #[derive(Default)]
+    struct Flaky {
+        facts: MemoryFacts,
+        failing: std::sync::atomic::AtomicBool,
+    }
+
+    impl FactsStore for Flaky {
+        fn load(&self, aid: &ArtifactId) -> StoredFacts {
+            self.facts.load(aid)
+        }
+
+        fn keep(&self, aid: &ArtifactId, facts: &StoredFacts) -> Result<()> {
+            if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(clax_core::CoreError::TaskFailed);
+            }
+            self.facts.keep(aid, facts)
+        }
+
+        fn erase(&self, aid: &ArtifactId) -> Result<()> {
+            self.facts.erase(aid)
+        }
+    }
+
+    /// Rule 3: a generation whose write failed is not held in memory
+    /// either, so nothing answers it as kept, and its next delivery takes
+    /// it and keeps it.
+    #[tokio::test]
+    async fn a_generation_whose_write_failed_is_taken_again_at_its_next_delivery() {
+        use clax_core::access::SigningKey;
+        use clax_core::access::messages::Generation;
+        use std::sync::atomic::Ordering;
+        let key = SigningKey::from_seed(&[2; 32]);
+        let aid = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
+        let generation = |n| Generation {
+            generation: n,
+            open: false,
+            shell_key: key.verifying_key().into(),
+        };
+        let store = Arc::new(Flaky::default());
+        let held = StoredFacts {
+            current: Some(generation(4)),
+            ended: Default::default(),
+        };
+        store.keep(&aid, &held).unwrap();
+        let sites = AppSites::new(store.clone(), Arc::new(|| 1_800_000_000));
+        let stored = || store.load(&aid).current.map(|g| g.generation);
+        store.failing.store(true, Ordering::SeqCst);
+        let out = sites
+            .deliver(&aid, vec![ToApp::Generation(generation(5))])
+            .await;
+        assert!(out.is_err(), "a failed write answers nothing: {out:?}");
+        assert_eq!(stored(), Some(4));
+        let in_memory = sites
+            .with(&aid, |o, _| {
+                o.facts().current.as_ref().map(|g| g.generation)
+            })
+            .unwrap();
+        assert_eq!(in_memory, Some(4), "memory holds only what was kept");
+        store.failing.store(false, Ordering::SeqCst);
+        let back = sites
+            .deliver(&aid, vec![ToApp::Generation(generation(5))])
+            .await
+            .unwrap();
+        assert_eq!(back, [ToShell::GenerationKept { generation: 5 }]);
+        assert_eq!(stored(), Some(5), "acknowledged only once kept");
     }
 
     #[test]
