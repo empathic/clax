@@ -766,7 +766,17 @@ impl AppSites {
                     self.renewed_sockets(aid.as_str(), &r.pass, &p);
                     att.pass = Some(p);
                 }
-                None => return Ok((SocketState::Close(Refusal::RenewalRefused), att)),
+                // A refusal asked at an older generation than the one held
+                // now closes nothing: the socket asks again at that one
+                // (rule 10).
+                None => {
+                    let held =
+                        self.with(aid, |o, _| o.facts().current.as_ref().map(|g| g.generation))?;
+                    if held.is_some_and(|g| r.generation < g) {
+                        continue;
+                    }
+                    return Ok((SocketState::Close(Refusal::RenewalRefused), att));
+                }
             }
         }
         Ok((SocketState::Held, att))
@@ -924,6 +934,97 @@ mod tests {
         gate.release.notify_one();
         let (state, _) = first.await.unwrap().unwrap();
         assert!(matches!(state, SocketState::Live(_)), "{state:?}");
+    }
+
+    /// A shell object that refuses the renewal asked at generation 2, after
+    /// its app object took generation 3 (a change came in meanwhile), and
+    /// renews the one asked at 3.
+    struct LateRefusal {
+        key: clax_core::access::SigningKey,
+        sites: OnceLock<Weak<AppSites>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AccessHost for LateRefusal {
+        async fn call(
+            &self,
+            aid: &ArtifactId,
+            op: AccessOp,
+        ) -> Result<crate::access_host::AccessReply> {
+            use clax_core::access::messages::Generation;
+            let AccessOp::App { messages } = op else {
+                return Ok(Default::default());
+            };
+            let mut to_app = Vec::new();
+            for m in messages {
+                let ToShell::Renew { pass, generation } = m else {
+                    continue;
+                };
+                let renewed = if generation == 2 {
+                    let sites = self.sites.get().and_then(Weak::upgrade).expect("the sites");
+                    let raise = ToApp::Generation(Generation {
+                        generation: 3,
+                        open: false,
+                        shell_key: self.key.verifying_key().into(),
+                    });
+                    let _raised =
+                        sites.with(aid, |o, now| take_all::<()>(o, vec![raise], &[], now))?;
+                    None
+                } else {
+                    let mut claims = clax_core::access::verify_pass(
+                        &pass,
+                        &[self.key.verifying_key()],
+                        aid.as_str(),
+                        1_800_000_000,
+                    )
+                    .expect("its own pass")
+                    .claims()
+                    .clone();
+                    claims.generation = generation;
+                    Some(
+                        self.key
+                            .sign_pass(&claims)
+                            .expect("signed")
+                            .expose()
+                            .to_owned(),
+                    )
+                };
+                to_app.push(ToApp::Renewed(Renewed {
+                    pass,
+                    generation,
+                    renewed,
+                }));
+            }
+            Ok(crate::access_host::AccessReply {
+                to_app,
+                ..Default::default()
+            })
+        }
+
+        async fn erase(&self, _: &ArtifactId) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Rule 10: a socket whose renewal asked at generation 2 is refused
+    /// after its app object took generation 3 is not closed by that late
+    /// refusal: it asks again at 3, and lives by the answer.
+    #[tokio::test]
+    async fn a_refusal_asked_at_an_older_generation_closes_no_socket() {
+        use clax_core::access::app::{SocketAttachment, SocketState};
+        let (sites, aid, key, stale) = stale_pass(false);
+        let shell = LateRefusal {
+            key,
+            sites: OnceLock::new(),
+        };
+        assert!(shell.sites.set(Arc::downgrade(&sites)).is_ok());
+        let att = SocketAttachment {
+            pass: Some(stale),
+            needs: Level::View,
+        };
+        let (state, now) = sites.socket(&shell, &aid, &att).await.unwrap();
+        assert!(matches!(state, SocketState::Live(_)), "{state:?}");
+        assert_ne!(now.pass, att.pass, "it lives by the pass renewed at 3");
     }
 
     /// Sites whose clax `aid` holds generation 2 (open to the world when
