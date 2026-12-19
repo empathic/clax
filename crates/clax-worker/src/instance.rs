@@ -353,6 +353,12 @@ struct Attachment {
     /// waits in the object's storage ([`stash_key`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held: Option<i64>,
+    /// On a clax's shell object, the pass its session was let in by
+    /// (`clax_http::shell_gate`, at most 394 characters), which the
+    /// server keeps again when the socket is reopened, so a later access
+    /// change renews it rather than ending the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pass: Option<String>,
     #[serde(flatten)]
     creds: SocketCredentials,
 }
@@ -1521,6 +1527,11 @@ impl Instance {
         inst.app
             .live_layers
             .on_queue(Arc::new(move || tell.notify_one()));
+        // A session ended: its streams and live sockets close at once.
+        let tell = wake.clone();
+        inst.app
+            .session_ends
+            .on_end(Arc::new(move || tell.notify_one()));
         let weak: Weak<Instance> = Rc::downgrade(&inst);
         wasm_bindgen_futures::spawn_local(async move {
             loop {
@@ -1805,16 +1816,22 @@ impl Instance {
         let mut end: Option<(u16, &'static str)> = None;
         let mut recheck = None;
         match &mut s.carried {
-            Carried::Stream(conn) => match conn.drain() {
-                Some(frames) => {
-                    for f in frames {
-                        if s.ws.send_with_str(String::from_utf8_lossy(&f)).is_err() {
-                            break;
+            Carried::Stream(conn) => {
+                let session_ended = conn.session_ended();
+                match conn.drain() {
+                    Some(frames) => {
+                        for f in frames {
+                            if s.ws.send_with_str(String::from_utf8_lossy(&f)).is_err() {
+                                break;
+                            }
                         }
                     }
+                    // Its session stopped reading the clax
+                    // (`clax_realtime::session_ends`).
+                    None if session_ended => end = Some((1008, "the session ended")),
+                    None => end = Some((1000, "the stream ended")),
                 }
-                None => end = Some((1000, "the stream ended")),
-            },
+            }
             Carried::Live(live) => {
                 for step in live.drain() {
                     match step {
@@ -2222,7 +2239,15 @@ impl Host {
                         // Admitted once already: counted again, not refused.
                         let client =
                             clax_http::socket_caps::SocketClient::of_credentials(&att.creds);
-                        let conn = conn.holding(Some(inst.app.sockets.hold(&client)));
+                        let mut conn = conn.holding(Some(inst.app.sockets.hold(&client)));
+                        if let Some(h) = &att.creds.session {
+                            conn = conn.for_session(inst.app.session_ends.watch(h));
+                            // The pass the ticket gate let it in by, again
+                            // (`clax_http::shell_gate::HeldPasses`).
+                            if let Some(p) = &att.pass {
+                                inst.app.held_passes.put(h, p);
+                            }
+                        }
                         att.stream = conn.stream_id().to_string();
                         Carried::Stream(Box::new(conn))
                     }
@@ -2510,6 +2535,13 @@ impl Host {
         if let Carried::Stream(conn) = &carried {
             att.stream = conn.stream_id().to_string();
         }
+        if inst.app.ticket_gate {
+            att.pass = att
+                .creds
+                .session
+                .as_deref()
+                .and_then(|h| inst.app.held_passes.get(h));
+        }
         if let Err(e) = pair.server.serialize_attachment(&att) {
             let _ = pair.server.close(Some(1011), Some("no attachment"));
             return Err(e);
@@ -2561,6 +2593,7 @@ impl Host {
             rooms: Vec::new(),
             site: None,
             held: None,
+            pass: None,
             creds,
         };
         let out = self.accept(inst, opened, att);
@@ -2588,6 +2621,7 @@ impl Host {
             rooms: Vec::new(),
             site: None,
             held: None,
+            pass: None,
             creds,
         };
         let ext = res.extensions_mut();
@@ -4068,6 +4102,7 @@ mod tests {
             rooms: vec!["chat".into()],
             site: None,
             held: None,
+            pass: None,
             creds: SocketCredentials {
                 session: Some("f".repeat(64)),
                 ..SocketCredentials::default()
@@ -4084,6 +4119,31 @@ mod tests {
     }
 
     #[test]
+    fn a_ticketed_stream_keeps_its_pass_across_a_wake_within_the_platforms_bound() {
+        let att = Attachment {
+            kind: Kind::Stream,
+            sock: "a".repeat(32),
+            stream: "01HZY0000000000000000000000".into(),
+            aid: String::new(),
+            peer: String::new(),
+            rooms: Vec::new(),
+            site: None,
+            held: None,
+            // The longest pass (`clax_core::access::MAX_ENCODED_LEN`'s docs).
+            pass: Some("p".repeat(394)),
+            creds: SocketCredentials {
+                session: Some("c".repeat(64)),
+                address: Some("2001:db8::1".into()),
+                ..SocketCredentials::default()
+            },
+        };
+        let json = serde_json::to_string(&att).unwrap();
+        assert!(json.len() < 2048, "{} bytes: {json}", json.len());
+        let back: Attachment = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.pass, att.pass);
+    }
+
+    #[test]
     fn a_site_room_socket_keeps_its_site_credentials_across_a_wake() {
         let base = || Attachment {
             kind: Kind::Room,
@@ -4094,6 +4154,7 @@ mod tests {
             rooms: (0..8).map(|i| format!("room-{i:0>40}")).collect(),
             site: None,
             held: None,
+            pass: None,
             creds: SocketCredentials {
                 viewer: Some("01J00000000000000000000000".into()),
                 token: Some("0".repeat(16)),
