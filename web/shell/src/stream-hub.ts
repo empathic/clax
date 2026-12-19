@@ -408,6 +408,10 @@ export class Hub {
   protected refusal(_status: number): Error | null { return null; }
   /** Why a WebSocket stream closed before it opened, when it can be asked. */
   protected unopened(): Promise<Error> | null { return null; }
+  /** What to wait for before a stream request or a subscription (a clax's ticket). */
+  protected fresh(): Promise<void> | null { return null; }
+  /** The WebSocket address `url` as this hub opens it. */
+  protected socketAt(url: string): string { return url; }
 
   /** What this hub's stream is to carry: [`wanted`] less each clax's own topics. */
   private mine(): Set<string> {
@@ -517,6 +521,8 @@ export class Hub {
   private async run(ac: AbortController): Promise<void> {
     // The events cookie is the browser's owner browser session, which
     // outlives a daemon restart and a new token: nothing renews it.
+    const waits = this.fresh();
+    if (waits) { await waits; if (this.conn !== ac) return; }
     if (this.socketMode) return this.runSocket(ac);
     const headers: Record<string, string> = this.proven();
     if (this.streamId) headers["Last-Event-ID"] = `${this.streamId}:${this.seq}`;
@@ -567,7 +573,7 @@ export class Hub {
       const q = this.streamId ? `?last_event_id=${encodeURIComponent(`${this.streamId}:${this.seq}`)}` : "";
       const origin = this.env.base ?? (globalThis as { location?: { origin: string } }).location?.origin ?? "";
       const raw = socketUrl(origin, `${this.streamPath()}${q}`, !!this.env.host);
-      const url = raw === null ? null : withProof(raw, this.proof);
+      const url = raw === null ? null : this.socketAt(withProof(raw, this.proof));
       if (url === null) return reject(new Error("no WebSocket here"));
       const ws = (this.env.socket ?? (u => new WebSocket(u)))(url);
       const ping = setInterval(() => { try { ws.send("ping"); } catch { /* closing */ } }, SOCKET_PING_MS);
@@ -855,6 +861,8 @@ export class Hub {
   private async subscribe(ac: AbortController, id: string, add: string[], remove: string[]): Promise<boolean> {
     const req = new AbortController();
     const stuck = this.env.host ? undefined : setTimeout(() => req.abort(), STUCK_MS);
+    const waits = this.fresh();
+    if (waits) { await waits; if (this.conn !== ac || this.streamId !== id) { clearTimeout(stuck); return false; } }
     const abort = () => req.abort();
     ac.signal.addEventListener("abort", abort);
     for (const t of remove) this.removing.add(t);

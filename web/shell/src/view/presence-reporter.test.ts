@@ -3,6 +3,13 @@ import { visibility } from "../stream";
 import type { ViewState } from "./artifact-controller";
 import { PresenceReporter } from "./presence-reporter";
 
+// The page's tickets (ticket.ts): none, as on a local daemon, unless a test holds one.
+const tickets = vi.hoisted(() => ({ held: null as string | null }));
+vi.mock("../ticket", async real => ({
+  ...await real<typeof import("../ticket")>(),
+  pageTickets: { get: async () => tickets.held, cached: () => tickets.held, known: () => tickets.held, forget() {} },
+}));
+
 const AID = "7q3k9mzx2b4t";
 let bodies: Record<string, unknown>[] = [];
 let urls: string[] = [];
@@ -27,7 +34,7 @@ const reporter = () => {
   return r;
 };
 
-afterEach(() => { for (const r of made.splice(0)) r.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { tickets.held = null; for (const r of made.splice(0)) r.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("PresenceReporter", () => {
   it("reports focus and idle time, never a timestamp", async () => {
@@ -41,6 +48,8 @@ describe("PresenceReporter", () => {
     expect(bodies[0]).toMatchObject({ state: "here", focused: true });
     expect(typeof bodies[0].idle_ms).toBe("number");
     expect(Object.keys(bodies[0]).sort()).toEqual(["focused", "idle_ms", "state", "tab"]);
+    // No ticket to be had: the report carries none.
+    expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).has("x-clax-ticket")).toBe(false);
     r.dispose();
   });
 
@@ -187,6 +196,18 @@ describe("PresenceReporter", () => {
     await vi.waitFor(() => expect(bodies.length).toBe(2));
     expect(bodies[1].idle_ms).toBeGreaterThanOrEqual(2000);
     expect(bodies[1].idle_ms).toBeLessThan(3000);
+    r.dispose();
+  });
+
+  it("carries the page's ticket, so a hosted Worker sends the report to the clax's shell object; leaving the page carries the one held", async () => {
+    stub(true);
+    tickets.held = "tk 1";
+    const r = reporter();
+    r.report(true);
+    dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(bodies.length).toBe(2));
+    const sent = vi.mocked(fetch).mock.calls.map(([, i]) => new Headers(i?.headers).get("x-clax-ticket"));
+    expect(sent).toEqual(["tk 1", "tk 1"]);
     r.dispose();
   });
 

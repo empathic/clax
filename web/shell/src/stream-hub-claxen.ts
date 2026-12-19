@@ -12,7 +12,15 @@
 // server whose `ready` names none (the local daemon) carries every topic on
 // `/api/stream`, and the clax's hubs are emptied. The extension's worker,
 // whose streams no server names one for, uses `Hub` alone.
+//
+// Each clax's own stream carries a ticket (ticket.ts), which a hosted
+// Worker needs to send it to the clax's shell object: its stream request
+// and each subscription wait for one that lives a while yet, so a reopen
+// after a ticket expired carries a new one; with none to be had (a local
+// daemon, no session) they go without. A tab's `reconnect` (the caller
+// changed) drops the ticket held.
 import { Hub, type HubEnv, type HubStats, type TabMsg } from "./stream-hub";
+import { type Tickets, ticketSource, ticketed, withTicket } from "./ticket";
 import type { Trouble } from "./trouble";
 
 /** A clax's own topics, which its own stream carries where the server says so. */
@@ -43,10 +51,23 @@ class Gone extends Error {
  * (its object closes it to say the clax is gone); and once it closed for
  * want of topics, its parent lets it go (`idle`). */
 class ClaxHub extends Hub {
-  constructor(env: HubEnv, private readonly path: string, socket: boolean, private readonly idle: () => void) {
+  /** The ticket the stream's requests carry, as `fresh` last got it. */
+  private ticket: string | null = null;
+
+  constructor(env: HubEnv, private readonly path: string, socket: boolean, private readonly idle: () => void, private readonly tickets: Tickets) {
     super(env);
     this.socketMode = socket;
   }
+
+  protected override fresh(): Promise<void> {
+    return this.tickets.get().then(t => { this.ticket = t; });
+  }
+
+  protected override proven(h: Record<string, string> = {}): Record<string, string> {
+    return ticketed(super.proven(h), this.ticket);
+  }
+
+  protected override socketAt(url: string): string { return withTicket(url, this.ticket); }
 
   protected override streamPath(): string { return this.path; }
 
@@ -115,6 +136,8 @@ export class ClaxenHub extends Hub {
   private readonly claxHubs = new Map<string, ClaxHub>();
   /** Each clax's own hub whose stream is down, with why when it could tell. */
   private readonly claxDown = new Map<string, Trouble | null>();
+  /** The tickets every clax's own hub's requests carry. */
+  private readonly tickets = ticketSource(this.fetch, this.env.base);
 
   override stats(): HubStats {
     const st = super.stats();
@@ -127,6 +150,7 @@ export class ClaxenHub extends Hub {
 
   /** What each clax's own hub must hear of the tab too. */
   protected override heard(id: string, msg: TabMsg): void {
+    if (msg.t === "reconnect") this.tickets.forget();
     if (msg.t === "reconnect" || msg.t === "wake" || msg.t === "retry" || (msg.t === "hello" && msg.proof)) {
       const tell: TabMsg = msg.t === "hello" ? { t: "hello", proof: msg.proof } : msg;
       for (const h of this.claxHubs.values()) h.receive(id, tell);
@@ -183,7 +207,7 @@ export class ClaxenHub extends Hub {
           if (msg.up) this.claxDown.delete(aid); else this.claxDown.set(aid, msg.why ?? null);
           this.tellStatus();
         },
-      }, this.claxAt.replace("{id}", aid), this.socketMode, () => this.letGo(aid, h));
+      }, this.claxAt.replace("{id}", aid), this.socketMode, () => this.letGo(aid, h), this.tickets);
       if (this.proof) for (const id of this.clients.keys()) h.receive(id, { t: "hello", proof: this.proof });
       this.claxHubs.set(aid, h);
     }

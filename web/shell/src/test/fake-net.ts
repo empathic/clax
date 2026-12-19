@@ -26,9 +26,19 @@ export class Net {
   inboxGets: string[] = [];
   /** Answers `GET /api/inbox` with this status instead (403: not the owner). */
   inboxStatus = 200;
+  /** What `POST /api/hosted/ticket` answers: 404 (a local daemon) unless a
+   * test issues tickets (`{ticket, expires}` with 200), or 401. */
+  ticket: { status: number; ticket?: string; expires?: number } = { status: 404 };
+  /** How many times a ticket was asked for. */
+  ticketAsks = 0;
   fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
     if (url === "/api/token") return new Response("{}");
+    if (url === "/api/hosted/ticket") {
+      this.ticketAsks++;
+      const { status, ...body } = this.ticket;
+      return new Response(JSON.stringify(status === 200 ? body : { error: { code: status === 401 ? "sign_in_required" : "not_found" } }), { status });
+    }
     if (url.startsWith("/api/inbox")) {
       this.inboxGets.push(url);
       if (this.inboxStatus !== 200) return new Response(JSON.stringify({ error: { code: "forbidden" } }), { status: this.inboxStatus });

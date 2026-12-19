@@ -26,6 +26,8 @@ async function started(seed: Seed = {}) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const own = seed.routes?.(url, init);
     if (own !== undefined) return own instanceof Response ? own : new Response(JSON.stringify(own));
+    // A local daemon: no tickets (ticket.ts).
+    if (url === "/api/hosted/ticket") return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
     if (seed.tokenless && url === "/api/token") return new Response(JSON.stringify({ error: { code: "not_owner", message: "only the owner's browser holds the token" } }), { status: 403 });
     return new Response(JSON.stringify(
       url.includes("/threads") ? { threads: seed.threads ?? [], next_cursor: null }
@@ -1694,7 +1696,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const t9 = thread("t9");
     const { ctl, frame } = await started({ routes: (url, init) => (init?.method === "POST" && url === `/api/artifacts/${ID}/threads` ? { thread: t9 } : undefined) });
     const anchor = t9.anchor;
-    const posts = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([, i]) => (i as RequestInit | undefined)?.method === "POST").map(([u]) => String(u));
+    const posts = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([u, i]) => (i as RequestInit | undefined)?.method === "POST" && String(u) !== "/api/hosted/ticket").map(([u]) => String(u));
     // A browser's view: Post posts, and nothing is sent.
     await ctl.submitDraft("first", { pickId: "p1", anchor, version: 2, clip: null, capturing: false, clipToken: "p1" });
     expect(posts()).toEqual([`/api/artifacts/${ID}/threads`]);

@@ -15,6 +15,7 @@
 import { type BridgeToShell, type FramePeer, LIVE_CURSOR_MS, type LivePoint, type LiveSelection, type ShellToBridge } from "../../../bridge/src/protocol";
 import { after, wall } from "../clock";
 import type { ViewState } from "./artifact-controller";
+import { type Tickets, pageTickets, withTicket } from "../ticket";
 import { PeerTags } from "./peer-tags";
 import { type LayerState, DraftSender, FrameKeys, LiveSocket, type PeerTag, type SocketLike, anyTyping, applyBatch, emptyLayer, framePeers, liveUrl, peerTags } from "./live-layers";
 
@@ -70,9 +71,17 @@ export class LiveView {
 
   private readonly host: Host;
 
-  constructor(ctl: LiveHost, state: () => ViewState, toFrame: (m: ShellToBridge) => void, make?: (url: string) => SocketLike) {
+  /** The live socket carries a ticket from `tickets` (ticket.ts), which a
+   * hosted Worker needs to send it to the clax's shell object; asked for
+   * first only when none is known yet, and left off when none can be had. */
+  constructor(ctl: LiveHost, state: () => ViewState, toFrame: (m: ShellToBridge) => void, make?: (url: string) => SocketLike, tickets: Tickets = pageTickets) {
     const host: Host = this.host = { id: ctl.id, shown: s => ctl.shown(s), set: f => ctl.set(f), state, toFrame };
-    this.socket = new LiveSocket(() => liveUrl(host.id), {
+    this.socket = new LiveSocket(() => {
+      const url = liveUrl(host.id);
+      if (url === null) return null;
+      const t = tickets.known();
+      return t === undefined ? tickets.get().then(x => withTicket(url, x)) : withTicket(url, t);
+    }, {
       welcome: w => host.set(s => ({ live: { ...ui(s), color: w.color } })),
       batch: b => {
         host.set(s => ({ live: { ...ui(s), layer: applyBatch(ui(s).layer, b, wall()), now: wall() } }));

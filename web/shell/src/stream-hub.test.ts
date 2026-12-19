@@ -714,6 +714,8 @@ describe("each clax's own stream", () => {
     const a = open(`/api/artifacts/${A}/stream`);
     const b = open(`/api/artifacts/${B}/stream`);
     expect([a.length, b.length]).toEqual([1, 1]);
+    // No ticket to be had (the fake answers 404, as a local daemon): none is sent.
+    expect(a[0].headers["x-clax-ticket"]).toBeUndefined();
     net.ready(a[0], S2);
     await tick();
     const toA = net.posts.filter(p => p.url === `/api/artifacts/${A}/stream/${S2}`);
@@ -879,6 +881,67 @@ describe("each clax's own stream", () => {
       await vi.advanceTimersByTimeAsync(LINGER_MS);
       expect(open(`/api/artifacts/${B}/stream`)).toEqual([]);
       expect(h.stats().claxen[B]).toBeUndefined();
+    } finally {
+      h.close();
+    }
+  });
+
+  it("carries a ticket on a clax's own stream and its subscriptions where the instance issues one, and a fresh one once it nears its end", async () => {
+    net.ticket = { status: 200, ticket: "tk1", expires: Math.floor(Date.now() / 1000) + 300 };
+    hub.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`, `presence:${A}`] });
+    await tick();
+    net.ready(net.conns[0], S1, false, [], undefined, { clax_stream: AT });
+    await tick();
+    // The instance's own stream and subscriptions carry none.
+    expect(net.conns[0].headers["x-clax-ticket"]).toBeUndefined();
+    expect(net.posts.find(p => p.url === `/api/stream/${S1}`)!.headers["x-clax-ticket"]).toBeUndefined();
+    const a = open(`/api/artifacts/${A}/stream`)[0];
+    expect(a.headers["x-clax-ticket"]).toBe("tk1");
+    net.ready(a, S2);
+    await tick();
+    expect(net.posts.filter(p => p.url === `/api/artifacts/${A}/stream/${S2}`).map(p => p.headers["x-clax-ticket"])).toEqual(["tk1"]);
+    expect(net.ticketAsks).toBe(1);
+    // Four and a half minutes on, the ticket is within a minute of its end:
+    // the reopen after a drop carries a new one.
+    vi.setSystemTime(Date.now() + 270_000);
+    net.ticket = { status: 200, ticket: "tk2", expires: Math.floor(Date.now() / 1000) + 300 };
+    a.end();
+    await tick();
+    const again = open(`/api/artifacts/${A}/stream`).at(-1)!;
+    expect(again.headers["x-clax-ticket"]).toBe("tk2");
+    expect(net.ticketAsks).toBe(2);
+    // So does a subscription made with it.
+    net.ready(again, S2, true, [`artifact:${A}`, `presence:${A}`]);
+    hub.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`] });
+    await tick();
+    expect(net.posts.filter(p => p.url === `/api/artifacts/${A}/stream/${S2}`).at(-1)!.headers["x-clax-ticket"]).toBe("tk2");
+  });
+
+  it("carries the ticket in a clax's own WebSocket's address, where no header can ride", async () => {
+    net.ticket = { status: 200, ticket: "tk1", expires: Math.floor(Date.now() / 1000) + 300 };
+    type Sock = { url: string; onmessage: ((m: MessageEvent) => void) | null; onclose: (() => void) | null; onerror: (() => void) | null; onopen: (() => void) | null; send(): void; close(): void };
+    const socks: Sock[] = [];
+    const h = new Hub({
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => (String(input) === "/api/stream"
+        ? new Response(JSON.stringify({ error: { code: "websocket_required" } }), { status: 426 })
+        : net.fetch(input, init))) as typeof fetch,
+      send: () => {},
+      socket: url => {
+        const s: Sock = { url, onmessage: null, onclose: null, onerror: null, onopen: null, send() {}, close() {} };
+        socks.push(s);
+        return s as unknown as WebSocket;
+      },
+    });
+    try {
+      h.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`] });
+      await tick();
+      expect(socks).toHaveLength(1);
+      socks[0].onmessage?.({ data: `event: ready\ndata: ${JSON.stringify({ stream: S1, seq: 0, resumed: false, topics: [], clax_stream: AT })}\n\n` } as MessageEvent);
+      await tick();
+      expect(socks).toHaveLength(2);
+      expect(new URL(socks[0].url, "http://x").searchParams.has("ticket")).toBe(false);
+      expect(new URL(socks[1].url, "http://x").pathname).toBe(`/api/artifacts/${A}/stream`);
+      expect(new URL(socks[1].url, "http://x").searchParams.get("ticket")).toBe("tk1");
     } finally {
       h.close();
     }
