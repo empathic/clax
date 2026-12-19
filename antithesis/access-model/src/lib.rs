@@ -8,7 +8,12 @@
 //! The Worker routes and verifies signatures; it holds no state, so the
 //! model folds it into the objects it routes to: a pass or ticket exists
 //! only if the shell object or the instance made it, and a browser can
-//! present any pass it was ever handed.
+//! present any pass it was ever handed. A browser is handed a pass by the
+//! hand-off: a code its shell object holds the pass under, bound to the
+//! state secret in the browser's cookie at the site, which the browser
+//! redeems as soon as the code reaches it (a site request, so one step);
+//! [`World::leaks`] lets every browser read every code's address. A site
+//! that renews a pass in place sets it on its answer.
 //!
 //! [`World::apply`] takes one [`Action`] and returns the first
 //! [`Violation`] of the spec's five invariants, or of checks 6 and 7, that
@@ -36,6 +41,17 @@ pub const HARD: Time = 24 * 60;
 pub const SESSION_LIFE: Time = 30 * 24 * 60;
 /// How much [`Action::Extend`] lengthens a session.
 pub const EXTENSION: Time = 120;
+/// A hand-off code's life (60 seconds).
+pub const CODE_LIFE: Time = 1;
+/// A hand-off state secret's life.
+pub const STATE_LIFE: Time = 10;
+/// A framed page's background hand-off.
+pub const BACKGROUND: Time = 50;
+/// The least time between two hand-offs a framed page starts for a lost
+/// cookie.
+pub const REPORT_GAP: Time = 10;
+/// Give-up limit: a socket held this long closes 1013 (60 seconds).
+pub const GIVE_UP: Time = 1;
 /// The person and session a link pass names: none.
 pub const LINK: u8 = u8::MAX;
 
@@ -82,6 +98,8 @@ pub struct Pass {
     /// the generation the rules under test maintain.
     pub issued: Time,
     pub seq: u32,
+    /// Model only: the browser whose hand-off it was issued for (check 19).
+    pub to: u8,
 }
 
 /// A clax's access as the instance's replica holds it: the record, the
@@ -114,26 +132,45 @@ pub enum Msg {
         b: u8,
         ticket: Ticket,
     },
+    /// A pass asked for browser `b`, with the SHA-256 of its state at
+    /// clax `c`'s site (the hand-off): the shell holds the pass under a
+    /// code bound to it.
     PassReq {
         b: u8,
         c: u8,
         ticket: Option<Ticket>,
         old: Option<Pass>,
+        state: u32,
     },
+    /// A renewed pass set as the site's cookie on the response to the
+    /// request that waited for it (rule 11).
     PassResp {
         b: u8,
         pass: Pass,
+    },
+    /// The hand-off: the code a shell holds a pass under, and the state it
+    /// is bound to, as the address browser `b` is sent to carries them. The
+    /// browser follows it at once: it redeems the code at the site.
+    Code {
+        b: u8,
+        c: u8,
+        /// The code; the model names it by the pass it holds, which the
+        /// browser cannot read.
+        code: Pass,
+        state: u32,
     },
     /// Rule 6: the shell asks the instance to record a first pass.
     Record {
         c: u8,
         b: u8,
         ticket: Ticket,
+        state: u32,
     },
     Recorded {
         c: u8,
         b: u8,
         ticket: Ticket,
+        state: u32,
         ok: bool,
         person: Option<(u32, Rights)>,
     },
@@ -247,6 +284,7 @@ pub enum Msg {
     LinkPassReq {
         b: u8,
         c: u8,
+        state: u32,
     },
 }
 
@@ -255,7 +293,9 @@ impl Msg {
         match *self {
             Msg::TicketReq { .. } | Msg::Record { .. } | Msg::NoticeAck { .. } => To::Instance,
             Msg::Summary { .. } | Msg::LiveCheck { .. } => To::Instance,
-            Msg::TicketResp { b, .. } | Msg::PassResp { b, .. } => To::Browser(b),
+            Msg::TicketResp { b, .. } | Msg::PassResp { b, .. } | Msg::Code { b, .. } => {
+                To::Browser(b)
+            }
             Msg::LinkPassReq { c, .. } | Msg::AppRenew { c, .. } => To::Shell(c),
             Msg::Maker { c, .. } | Msg::AnswerAck { c, .. } => To::Shell(c),
             Msg::Answer { .. } => To::Instance,
@@ -383,13 +423,32 @@ pub struct Rules {
     /// Breaks rule 11's "asks again only after a short wait": a refused
     /// renewal is kept, and that pass is never renewed again.
     pub break_app_caches_refusal: bool,
-    /// Proposed for rule 10: a refusal of a renewal asked at a smaller
-    /// generation than the app object now holds does not close the socket;
-    /// the app object asks again at its current one.
-    pub propose_late_refusal_asks_again: bool,
+    /// Undoes rule 10's late refusal, as an earlier wording had it: a
+    /// refusal of a renewal asked at a smaller generation than the app
+    /// object now holds closes the socket, instead of asking again at its
+    /// current one.
+    pub break_late_refusal_closes: bool,
     /// Breaks rule 10: the app object knows which sockets wait for a
     /// renewal only in memory, so after hibernation it never asks for them.
     pub break_socket_wait_in_memory: bool,
+
+    /// Breaks the hand-off: the site sets a code's pass without checking
+    /// the browser's state cookie.
+    pub break_site_ignores_state: bool,
+    /// Breaks the hand-off: a code is not spent when it is read.
+    pub break_code_reusable: bool,
+    /// Breaks the hand-off: a code is redeemed after its life.
+    pub break_code_outlives_life: bool,
+    /// Breaks rule 10: a held socket is never given up.
+    pub break_held_never_gives_up: bool,
+    /// Rule 10 as built: a socket is judged by the time (its session's
+    /// expiry, the hard limit) only when its object's alarm rings, so a
+    /// late alarm lets it carry messages past either.
+    pub break_socket_time_only_at_alarm: bool,
+    /// Rule 10 as built: a framed page's room script whose one reconnect
+    /// after 4401 is refused ends the room for good, even once its shell's
+    /// next hand-off gives the browser a pass that would be served.
+    pub break_room_ends_after_one_reconnect: bool,
 }
 
 impl Rules {
@@ -441,6 +500,16 @@ impl Rules {
 /// 18. rule 10's: no socket of a holder the record admits is closed on a
 ///     refusal answering an ask made at a smaller generation than the app
 ///     object holds.
+/// 19. the hand-off's: a code's pass is set only in the browser whose
+///     hand-off it was, even when everyone reads every code's address;
+/// 20. the hand-off's: a site sets no code's pass that was read before or
+///     is past its life;
+/// 21. rule 10's give-up: once an app object's alarm rings, no socket is
+///     held for the give-up limit or longer;
+/// 22. rule 10's and rule 11's aim, once faults stop: a framed page whose
+///     holder is admitted and whose socket closed to connect again (1013,
+///     4401 `reproof`) has a socket that lives by a pass again after its
+///     shell's next background hand-off.
 ///
 /// Rule 2's visitor is credited to no one, so invariants 1 and 7 judge
 /// only what is served by a pass.
@@ -520,8 +589,14 @@ pub struct Shell {
     pub last_open_seq: u32,
     pub summary_ver: u32,
     pub summary_acked: u32,
+    /// The hand-off: passes held under a code (the code's SHA-256 stands
+    /// as the code), each with the state it is bound to and when it
+    /// expires.
+    /// A code is named by its pass, which no two codes share; `true` once
+    /// a site read it (kept only under [`Rules::break_code_reusable`]).
+    pub codes: BTreeMap<Pass, (u32, Time, bool)>,
     // Memory.
-    pub pending_first: BTreeSet<(u8, Ticket)>,
+    pub pending_first: BTreeSet<(u8, Ticket, u32)>,
     /// Changes awaiting their answer: (generation, seq, closes the site).
     pub pending_answers: BTreeSet<(u32, u32, bool)>,
 }
@@ -564,6 +639,8 @@ pub struct App {
     /// Passes whose renewal was refused, kept only under
     /// [`Rules::break_app_caches_refusal`].
     pub refused: BTreeSet<Pass>,
+    /// Rule 10: since when each held socket is held, kept on the socket.
+    pub held_at: BTreeMap<(u8, Pass), Time>,
 }
 
 /// A browser: a session cookie (or none) and what it was handed.
@@ -577,6 +654,23 @@ pub struct Browser {
     /// Passes kept, oldest issued first: at most the oldest and the two
     /// newest, so a browser presents the newest it holds, or its oldest.
     pub passes: Vec<Pass>,
+    /// The hand-off: its state secret at each clax's site, and when the
+    /// site issued it. Handshakes share it while more than half its life
+    /// is left.
+    pub state: BTreeMap<u8, (u32, Time)>,
+    /// Rule 11, a framed page: when its shell last ran the hand-off in the
+    /// background, and when it last did so for a lost cookie.
+    pub background_at: Time,
+    pub reported_at: Option<Time>,
+    /// Rule 11, a framed page: claxen whose background hand-off waits for
+    /// the ticket asked for it.
+    pub reproving: BTreeSet<u8>,
+    /// Rule 10: claxen whose socket closed for the page to connect again,
+    /// `true` for 4401 `reproof`, after which the room script connects
+    /// once more.
+    pub reconnect: BTreeMap<u8, bool>,
+    /// Claxen whose room the room script ended.
+    pub room_ended: BTreeSet<u8>,
 }
 
 /// What the checks observed, kept across crashes.
@@ -640,6 +734,32 @@ pub enum Action {
     /// A browser asks for a link pass (rule 11's redirect for a link
     /// visitor, or a first visit by the link).
     AskLinkPass {
+        b: u8,
+        c: u8,
+    },
+    /// The hand-off: browser `b` presents at clax `c`'s site the newest
+    /// code it read that was not handed to it, with the state's SHA-256 the
+    /// address carried and its own state cookie.
+    RedeemLeaked {
+        b: u8,
+        c: u8,
+    },
+    /// Rule 11: a framed page's shell runs the hand-off in a hidden frame,
+    /// when its 50 minutes are up, or (`lost`) once the frame reported it
+    /// lost its cookie, at most once per [`REPORT_GAP`].
+    Background {
+        b: u8,
+        c: u8,
+        lost: bool,
+    },
+    /// A framed page's browser loses its cookie at clax `c`'s site.
+    LoseCookie {
+        b: u8,
+        c: u8,
+    },
+    /// Rule 10: a page whose socket closed connects again (once only after
+    /// 4401 `reproof`).
+    Reconnect {
         b: u8,
         c: u8,
     },
@@ -772,6 +892,12 @@ pub struct World {
     /// Model only: whether shells send the answers the replica is written
     /// from, and check 14 runs. Off, a search spends no states on them.
     pub replica: bool,
+    /// Model only: whether every code's address is read by everyone as
+    /// soon as the code exists, with the state's SHA-256 beside it, so
+    /// [`Action::RedeemLeaked`] may present it.
+    pub leaks: bool,
+    /// The codes read so far: clax, code, state.
+    pub leaked: Vec<(u8, Pass, u32)>,
 }
 
 impl World {
@@ -829,6 +955,7 @@ impl World {
                     last_open_seq: 0,
                     summary_ver: 0,
                     summary_acked: 0,
+                    codes: BTreeMap::new(),
                     pending_first: BTreeSet::new(),
                     pending_answers: BTreeSet::new(),
                 })
@@ -844,6 +971,7 @@ impl World {
                     waiting: BTreeSet::new(),
                     visitor_sockets: BTreeSet::new(),
                     refused: BTreeSet::new(),
+                    held_at: BTreeMap::new(),
                 })
                 .collect(),
             browsers: browsers
@@ -853,6 +981,12 @@ impl World {
                     framed: false,
                     ticket: None,
                     passes: Vec::new(),
+                    state: BTreeMap::new(),
+                    background_at: 0,
+                    reported_at: None,
+                    reproving: BTreeSet::new(),
+                    reconnect: BTreeMap::new(),
+                    room_ended: BTreeSet::new(),
                 })
                 .collect(),
             net: Vec::new(),
@@ -869,6 +1003,8 @@ impl World {
             },
             next_nonce: 0,
             replica: false,
+            leaks: false,
+            leaked: Vec::new(),
         }
     }
 
@@ -1037,7 +1173,8 @@ impl World {
             }
             Action::AskLinkPass { b, c } => {
                 if self.browsers[b as usize].sid.is_none() {
-                    out.push(Msg::LinkPassReq { b, c });
+                    let state = self.state_for(b, c);
+                    out.push(Msg::LinkPassReq { b, c, state });
                 }
                 Ok(())
             }
@@ -1047,6 +1184,48 @@ impl World {
                 Ok(())
             }
             Action::SocketRenew { b, from, pick } => self.socket_renew(b, from, pick),
+            Action::RedeemLeaked { b, c } => {
+                let mine = self.browsers[b as usize].state.get(&c).map(|s| s.0);
+                let Some(&(_, code, state)) = self
+                    .leaked
+                    .iter()
+                    .rev()
+                    .find(|(lc, _, st)| *lc == c && Some(*st) != mine)
+                else {
+                    return Ok(());
+                };
+                self.redeem(b, c, code, state)
+            }
+            Action::Background { b, c, lost } => {
+                let now = self.now;
+                let br = &mut self.browsers[b as usize];
+                if !br.framed || br.sid.is_none() {
+                    return Ok(());
+                }
+                if lost {
+                    let recent = br.reported_at.is_some_and(|t| now - t < REPORT_GAP);
+                    if recent || br.passes.iter().any(|p| p.cid == c) {
+                        return Ok(());
+                    }
+                    br.reported_at = Some(now);
+                } else {
+                    if now - br.background_at < BACKGROUND {
+                        return Ok(());
+                    }
+                    br.background_at = now;
+                }
+                br.reproving.insert(c);
+                out.push(Msg::TicketReq { b });
+                Ok(())
+            }
+            Action::LoseCookie { b, c } => {
+                let br = &mut self.browsers[b as usize];
+                if br.framed {
+                    br.passes.retain(|p| p.cid != c);
+                }
+                Ok(())
+            }
+            Action::Reconnect { b, c } => self.reconnect(b, c, out),
             Action::LowerPerson { p } => {
                 let lower = match self.instance.persons[p as usize].rights {
                     Some(Level::Edit) => Some(Level::View),
@@ -1078,7 +1257,14 @@ impl World {
                     None
                 };
                 if ticket.is_some() || old.is_some() {
-                    out.push(Msg::PassReq { b, c, ticket, old });
+                    let state = self.state_for(b, c);
+                    out.push(Msg::PassReq {
+                        b,
+                        c,
+                        ticket,
+                        old,
+                        state,
+                    });
                 }
                 Ok(())
             }
@@ -1103,6 +1289,9 @@ impl World {
                 Ok(())
             }
             Action::SocketSend { b, c } => {
+                if !self.rules.break_socket_time_only_at_alarm {
+                    self.close_lapsed(c);
+                }
                 let socks: Vec<Pass> = self.apps[c as usize]
                     .sockets
                     .iter()
@@ -1174,6 +1363,7 @@ impl World {
                 app.waiting.clear();
                 app.visitor_sockets.clear();
                 app.refused.clear();
+                app.held_at.clear();
                 if !self.rules.break_app_reads_lost_generation_as_zero {
                     self.pull(c, out);
                 }
@@ -1222,6 +1412,9 @@ impl World {
                 Ok(())
             }
             Action::AppAlarm { c } if !self.rules.break_asks_once => {
+                self.close_lapsed(c);
+                self.give_up(c);
+                self.check_given_up(c)?;
                 self.apps[c as usize].asked.clear();
                 self.reask_sockets(c, out);
                 if !self.rules.break_app_reads_lost_generation_as_zero
@@ -1232,6 +1425,8 @@ impl World {
                 Ok(())
             }
             Action::AppAlarm { c } => {
+                self.close_lapsed(c);
+                self.give_up(c);
                 if !self.rules.break_app_reads_lost_generation_as_zero
                     && self.apps[c as usize].generation.is_none()
                 {
@@ -1243,22 +1438,21 @@ impl World {
                 self.now += minutes;
                 let now = self.now;
                 let rules = self.rules;
-                for app in &mut self.apps {
-                    let lapsed: Vec<(u8, Pass)> = app
-                        .sockets
-                        .iter()
-                        .filter(|(_, p)| {
-                            (!rules.break_app_ignores_hard_limit && now - p.proved > HARD)
-                                || (!rules.break_socket_outlives_expiry && now >= p.expires)
-                        })
-                        .copied()
-                        .collect();
-                    for s in lapsed {
-                        app.sockets.remove(&s);
-                        if app.open && !rules.break_refused_pass_not_visitor {
-                            app.visitor_sockets.insert(s.0);
-                        }
+                // Codes past their life redeem nothing: forgotten, so that
+                // states differ only in what matters.
+                if !rules.break_code_outlives_life {
+                    for sh in &mut self.shells {
+                        sh.codes.retain(|_, (_, exp, _)| *exp > now);
                     }
+                    let live: BTreeSet<(u8, Pass)> = self
+                        .shells
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(c, sh)| sh.codes.keys().map(move |k| (c as u8, *k)))
+                        .collect();
+                    self.leaked.retain(|(c, k, _)| live.contains(&(*c, *k)));
+                }
+                for app in &mut self.apps {
                     app.ended.retain(|_, at| rules.app_keeps_ended(now, *at));
                 }
                 Ok(())
@@ -1323,6 +1517,7 @@ impl World {
                 self.apps[c as usize].asked.clear();
                 self.apps[c as usize].waiting.clear();
                 self.apps[c as usize].visitor_sockets.clear();
+                self.apps[c as usize].held_at.clear();
             }
         }
     }
@@ -1668,8 +1863,122 @@ impl World {
                 || !self.ask_renewal(c, b, p, false, out)
             {
                 self.close_socket(c, b, p)?;
-            } else if self.rules.break_socket_wait_in_memory {
-                self.apps[c as usize].waiting.insert((b, p));
+            } else {
+                let now = self.now;
+                let app = &mut self.apps[c as usize];
+                app.held_at.entry((b, p)).or_insert(now);
+                if self.rules.break_socket_wait_in_memory {
+                    app.waiting.insert((b, p));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Rule 10 at the app object's alarm (and, unless
+    /// [`Rules::break_socket_time_only_at_alarm`], at each message): a
+    /// socket whose session expired closes; one past the hard limit closes
+    /// 4401 `reproof`.
+    fn close_lapsed(&mut self, c: u8) {
+        let now = self.now;
+        let rules = self.rules;
+        let lapsed: Vec<(u8, Pass)> = self.apps[c as usize]
+            .sockets
+            .iter()
+            .filter(|(_, p)| {
+                (!rules.break_app_ignores_hard_limit && now - p.proved > HARD)
+                    || (!p.link && !rules.break_socket_outlives_expiry && now >= p.expires)
+            })
+            .copied()
+            .collect();
+        for (b, p) in lapsed {
+            let app = &mut self.apps[c as usize];
+            app.sockets.remove(&(b, p));
+            app.held_at.remove(&(b, p));
+            app.waiting.remove(&(b, p));
+            if now - p.proved > HARD {
+                self.browsers[b as usize].reconnect.insert(c, true);
+            } else if app.open && !rules.break_refused_pass_not_visitor {
+                app.visitor_sockets.insert(b);
+            }
+        }
+    }
+
+    /// Rule 10 at the app object's alarm: a socket held for the give-up
+    /// limit closes 1013, for the page to connect again.
+    fn give_up(&mut self, c: u8) {
+        if self.rules.break_held_never_gives_up {
+            return;
+        }
+        let now = self.now;
+        let app = &mut self.apps[c as usize];
+        let Some(g) = app.generation else {
+            return;
+        };
+        let over: Vec<(u8, Pass)> = app
+            .sockets
+            .iter()
+            .filter(|(_, p)| p.generation < g)
+            .filter(|s| app.held_at.get(s).is_some_and(|t| now - t >= GIVE_UP))
+            .copied()
+            .collect();
+        for s in over {
+            app.sockets.remove(&s);
+            app.held_at.remove(&s);
+            app.waiting.remove(&s);
+            self.browsers[s.0 as usize]
+                .reconnect
+                .entry(c)
+                .or_insert(false);
+        }
+    }
+
+    /// Check 21: once the app object's alarm has rung, no socket is held
+    /// for the give-up limit or longer.
+    fn check_given_up(&self, c: u8) -> Result<(), Violation> {
+        let app = &self.apps[c as usize];
+        let Some(g) = app.generation else {
+            return Ok(());
+        };
+        for s in app.sockets.iter().filter(|(_, p)| p.generation < g) {
+            if app.held_at.get(s).is_some_and(|t| self.now - t >= GIVE_UP) {
+                return Err(v(
+                    21,
+                    format!(
+                        "browser {}'s socket at clax {c} is still held at {}, past the give-up limit, after its object's alarm rang",
+                        s.0, self.now
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Rule 10 at a page: a socket that closed 1013 or 4401 `reproof`
+    /// connects again with the pass its browser holds now; after 4401, a
+    /// refusal ends the room (until, in a framed page, its shell's next
+    /// hand-off lands).
+    fn reconnect(&mut self, b: u8, c: u8, out: &mut Vec<Msg>) -> Result<(), Violation> {
+        let Some(reproof) = self.browsers[b as usize].reconnect.remove(&c) else {
+            return Ok(());
+        };
+        let pass = self.pick(b, c, Pick::Latest);
+        match self.serve_credit(c, b, pass, false, out)? {
+            Credit::Pass => {
+                self.apps[c as usize].sockets.insert((b, pass.unwrap()));
+            }
+            Credit::Visitor => {
+                self.apps[c as usize].visitor_sockets.insert(b);
+            }
+            // The connection waits for the renewal; the page tries again.
+            Credit::Waiting => {
+                self.browsers[b as usize].reconnect.insert(c, reproof);
+            }
+            Credit::Refused if reproof => {
+                self.browsers[b as usize].room_ended.insert(c);
+            }
+            Credit::Refused => {
+                self.browsers[b as usize].reconnect.insert(c, false);
             }
         }
         Ok(())
@@ -1699,7 +2008,7 @@ impl World {
             app.waiting.remove(&(b, old));
             let Some(n) = new else {
                 if late
-                    && self.rules.propose_late_refusal_asks_again
+                    && !self.rules.break_late_refusal_closes
                     && self.ask_renewal(c, b, old, false, out)
                 {
                     continue;
@@ -1718,10 +2027,14 @@ impl World {
             if self.decide(c, Some(&n), false) == Some(true) {
                 let app = &mut self.apps[c as usize];
                 app.sockets.remove(&(b, old));
+                app.held_at.remove(&(b, old));
                 app.sockets.insert((b, n));
             } else if self.stale_only(c, &n, false) {
+                let now = self.now;
                 let app = &mut self.apps[c as usize];
                 app.sockets.remove(&(b, old));
+                let since = app.held_at.remove(&(b, old)).unwrap_or(now);
+                app.held_at.insert((b, n), since);
                 app.sockets.insert((b, n));
                 if self.rules.break_socket_wait_in_memory {
                     self.apps[c as usize].waiting.insert((b, n));
@@ -1761,11 +2074,16 @@ impl World {
     /// expiry.
     fn close_socket(&mut self, c: u8, b: u8, p: Pass) -> Result<(), Violation> {
         let rules = self.rules;
+        let reproof = self.now - p.proved > REPROOF;
         let app = &mut self.apps[c as usize];
         app.sockets.remove(&(b, p));
         app.waiting.remove(&(b, p));
-        // Rule 2: on an open site it goes on as a visitor's.
-        if app.open && !rules.break_refused_pass_not_visitor {
+        app.held_at.remove(&(b, p));
+        if reproof {
+            // 4401 `reproof`: the page connects once more.
+            self.browsers[b as usize].reconnect.insert(c, true);
+        } else if app.open && !rules.break_refused_pass_not_visitor {
+            // Rule 2: on an open site it goes on as a visitor's.
             app.visitor_sockets.insert(b);
         }
         if self.still_admitted(c, &p) && !self.log.took_from.contains(&(c, p.pid)) {
@@ -2058,22 +2376,40 @@ impl World {
                 Ok(())
             }
             Msg::TicketResp { b, ticket } => {
-                self.browsers[b as usize].ticket = Some(ticket);
-                Ok(())
-            }
-            Msg::PassReq { b, c, ticket, old } => self.shell_pass(c, b, ticket, old, out),
-            Msg::PassResp { b, pass } => {
-                let ps = &mut self.browsers[b as usize].passes;
-                if !ps.contains(&pass) {
-                    ps.push(pass);
-                    ps.sort_by_key(|p| (p.issued, p.seq, p.generation, p.level));
-                    if ps.len() > 3 {
-                        ps.remove(1);
-                    }
+                let br = &mut self.browsers[b as usize];
+                br.ticket = Some(ticket);
+                // Rule 11: a framed page's background hand-off goes on.
+                let claxen = std::mem::take(&mut br.reproving);
+                for c in claxen {
+                    let state = self.state_for(b, c);
+                    out.push(Msg::PassReq {
+                        b,
+                        c,
+                        ticket: Some(ticket),
+                        old: None,
+                        state,
+                    });
                 }
                 Ok(())
             }
-            Msg::Record { c, b, ticket } => {
+            Msg::PassReq {
+                b,
+                c,
+                ticket,
+                old,
+                state,
+            } => self.shell_pass(c, b, ticket, old, state, out),
+            Msg::PassResp { b, pass } => {
+                self.keep_pass(b, pass);
+                Ok(())
+            }
+            Msg::Code { b, c, code, state } => self.redeem(b, c, code, state),
+            Msg::Record {
+                c,
+                b,
+                ticket,
+                state,
+            } => {
                 let s = &self.instance.sessions[ticket.sid as usize];
                 let person = &self.instance.persons[s.pid as usize];
                 let ok = s.ended_at.is_none() && person.rights.is_some();
@@ -2086,6 +2422,7 @@ impl World {
                     c,
                     b,
                     ticket,
+                    state,
                     ok,
                     person: info,
                 });
@@ -2095,11 +2432,12 @@ impl World {
                 c,
                 b,
                 ticket,
+                state,
                 ok,
                 person,
             } => {
                 let sh = &mut self.shells[c as usize];
-                if !sh.pending_first.remove(&(b, ticket)) || !ok {
+                if !sh.pending_first.remove(&(b, ticket, state)) || !ok {
                     return Ok(());
                 }
                 sh.recorded.insert(ticket.sid);
@@ -2124,6 +2462,7 @@ impl World {
                     ticket.pid,
                     level,
                     (ticket.issued, ticket.expires),
+                    state,
                     out,
                 )
             }
@@ -2442,8 +2781,8 @@ impl World {
                 sh.answered = sh.answered.max(version);
                 Ok(())
             }
-            Msg::LinkPassReq { b, c } => {
-                self.issue_link(c, b, out);
+            Msg::LinkPassReq { b, c, state } => {
+                self.issue_link(c, b, state, out);
                 Ok(())
             }
             Msg::LiveCheck { sid } => Err(v(
@@ -2534,6 +2873,7 @@ impl World {
         b: u8,
         ticket: Option<Ticket>,
         old: Option<Pass>,
+        state: u32,
         out: &mut Vec<Msg>,
     ) -> Result<(), Violation> {
         let now = self.now;
@@ -2572,11 +2912,16 @@ impl World {
         };
         if !self.shells[c as usize].recorded.contains(&sid) {
             let Some(t) = ticket else { return Ok(()) };
-            self.shells[c as usize].pending_first.insert((b, t));
-            out.push(Msg::Record { c, b, ticket: t });
+            self.shells[c as usize].pending_first.insert((b, t, state));
+            out.push(Msg::Record {
+                c,
+                b,
+                ticket: t,
+                state,
+            });
             return Ok(());
         }
-        self.issue(c, b, sid, pid, level, proved, out)
+        self.issue(c, b, sid, pid, level, proved, state, out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2588,6 +2933,7 @@ impl World {
         pid: u8,
         level: Level,
         (proved, expires): (Time, Time),
+        state: u32,
         out: &mut Vec<Msg>,
     ) -> Result<(), Violation> {
         if self.session_ended(sid).is_some() && self.now - proved > REPROOF {
@@ -2611,9 +2957,108 @@ impl World {
             link: false,
             issued: self.now,
             seq: sh.seq,
+            to: b,
         };
-        out.push(Msg::PassResp { b, pass });
+        self.hold(c, b, pass, state, out);
         Ok(())
+    }
+
+    /// The hand-off at a shell: holds `pass` under a fresh code bound to
+    /// `state` for [`CODE_LIFE`], and sends browser `b` the code.
+    fn hold(&mut self, c: u8, b: u8, pass: Pass, state: u32, out: &mut Vec<Msg>) {
+        let expires = self.now + CODE_LIFE;
+        self.shells[c as usize]
+            .codes
+            .insert(pass, (state, expires, false));
+        if self.leaks {
+            self.leaked.push((c, pass, state));
+        }
+        out.push(Msg::Code {
+            b,
+            c,
+            code: pass,
+            state,
+        });
+    }
+
+    /// The hand-off at a browser: its state secret at clax `c`'s site, the
+    /// one it holds while more than half its life is left, else a new one
+    /// the site issues (and sets in place of the old).
+    fn state_for(&mut self, b: u8, c: u8) -> u32 {
+        let now = self.now;
+        if let Some(&(s, at)) = self.browsers[b as usize].state.get(&c)
+            && now - at < STATE_LIFE / 2
+        {
+            return s;
+        }
+        // A secret is random; the model names it by its browser and time.
+        let s = ((b as u32) << 24) | now;
+        self.browsers[b as usize].state.insert(c, (s, now));
+        s
+    }
+
+    /// The hand-off at clax `c`'s site: browser `b` presents `code` with
+    /// the state's SHA-256 its address carried. The site spends the code
+    /// whatever follows, and sets its pass as the browser's cookie only
+    /// beside a state cookie it issued within [`STATE_LIFE`] whose hash is
+    /// `state`.
+    fn redeem(&mut self, b: u8, c: u8, code: Pass, state: u32) -> Result<(), Violation> {
+        let now = self.now;
+        let rules = self.rules;
+        let sh = &mut self.shells[c as usize];
+        let Some(&(bound, expires, set)) = sh.codes.get(&code) else {
+            return Ok(());
+        };
+        let pass = code;
+        if rules.break_code_reusable {
+            sh.codes.insert(code, (bound, expires, true));
+        } else {
+            sh.codes.remove(&code);
+        }
+        if (now >= expires && !rules.break_code_outlives_life) || bound != state {
+            return Ok(());
+        }
+        let held = self.browsers[b as usize].state.get(&c).copied();
+        let ok = rules.break_site_ignores_state
+            || held.is_some_and(|(s, at)| s == state && now - at <= STATE_LIFE);
+        if !ok {
+            return Ok(());
+        }
+        if set || now >= expires {
+            return Err(v(
+                20,
+                format!(
+                    "clax {c}'s site set the pass of a code it had read before, or past its life, at {now}: {pass:?}"
+                ),
+            ));
+        }
+        if pass.to != b {
+            return Err(v(
+                19,
+                format!(
+                    "browser {b} was set {pass:?}, handed off to browser {}",
+                    pass.to
+                ),
+            ));
+        }
+        self.keep_pass(b, pass);
+        let br = &mut self.browsers[b as usize];
+        if br.framed && !rules.break_room_ends_after_one_reconnect && br.room_ended.remove(&c) {
+            br.reconnect.insert(c, true);
+        }
+        Ok(())
+    }
+
+    /// Browser `b` keeps `pass` as its site cookie.
+    fn keep_pass(&mut self, b: u8, pass: Pass) {
+        let ps = &mut self.browsers[b as usize].passes;
+        if !ps.contains(&pass) {
+            ps.push(pass);
+            ps.sort_by_key(|p| (p.issued, p.seq, p.generation, p.level));
+            if ps.len() > 3 {
+                ps.remove(1);
+            }
+        }
     }
 
     /// Rule 11 at a shell: renews `o` in place by rule 5, with no ticket;
@@ -2625,11 +3070,16 @@ impl World {
             return Ok(None);
         }
         if o.link {
-            let mut out = Vec::new();
-            self.issue_link(c, 0, &mut out);
-            return Ok(out.into_iter().find_map(|m| match m {
-                Msg::PassResp { pass, .. } => Some(pass),
-                _ => None,
+            let sh = &self.shells[c as usize];
+            if !sh.link || sh.down {
+                return Ok(None);
+            }
+            return Ok(Some(Pass {
+                generation: sh.generation,
+                proved: now,
+                issued: now,
+                seq: sh.seq,
+                ..o
             }));
         }
         let sh = &self.shells[c as usize];
@@ -2671,7 +3121,7 @@ impl World {
     }
 
     /// The link pass's rule at a shell: issued on the link alone.
-    fn issue_link(&mut self, c: u8, b: u8, out: &mut Vec<Msg>) {
+    fn issue_link(&mut self, c: u8, b: u8, state: u32, out: &mut Vec<Msg>) {
         let sh = &self.shells[c as usize];
         if !sh.link || sh.down {
             return;
@@ -2687,8 +3137,9 @@ impl World {
             link: true,
             issued: self.now,
             seq: sh.seq,
+            to: b,
         };
-        out.push(Msg::PassResp { b, pass });
+        self.hold(c, b, pass, state, out);
     }
 
     /// Delivers everything in flight, oldest kind first, and fires every
@@ -2744,10 +3195,7 @@ impl World {
             return Ok(());
         }
         if br.framed {
-            let latest = self.pick(b, c, Pick::Latest);
-            if latest.is_none_or(|p| self.now - p.proved >= REPROOF) {
-                self.reprove(b, c)?;
-            }
+            self.background_after_faults(b, c)?;
         }
         let mut reproved = false;
         let mut waited = false;
@@ -2792,6 +3240,55 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Rule 11, once faults stop: a framed page's shell runs its next
+    /// background hand-off (its 50 minutes come at the latest then).
+    fn background_after_faults(&mut self, b: u8, c: u8) -> Result<(), Violation> {
+        let br = &mut self.browsers[b as usize];
+        if !br.framed || br.sid.is_none() {
+            return Ok(());
+        }
+        br.background_at = self.now.saturating_sub(BACKGROUND);
+        self.apply(&Action::Background { b, c, lost: false })?;
+        self.settle()
+    }
+
+    /// Check 22, once faults stop: a framed page admitted to clax `c` whose
+    /// socket there closed to connect again (1013, 4401 `reproof`), or
+    /// whose room its script ended, has a socket that lives by a pass after
+    /// its shell's next hand-off.
+    fn room_after_faults(&mut self, b: u8, c: u8) -> Result<(), Violation> {
+        let br = &self.browsers[b as usize];
+        let closed = br.reconnect.contains_key(&c) || br.room_ended.contains(&c);
+        let admitted = br
+            .sid
+            .is_some_and(|sid| self.truly_admitted(c, sid).is_some());
+        if !br.framed || !closed || !admitted {
+            return Ok(());
+        }
+        self.background_after_faults(b, c)?;
+        for _ in 0..3 {
+            if !self.browsers[b as usize].reconnect.contains_key(&c) {
+                break;
+            }
+            self.apply(&Action::Reconnect { b, c })?;
+            self.settle()?;
+        }
+        if !self.apps[c as usize].sockets.iter().any(|(sb, _)| *sb == b) {
+            return Err(v(
+                22,
+                format!(
+                    "browser {b} (framed), admitted to clax {c}, has no socket once faults stop{}",
+                    if self.browsers[b as usize].room_ended.contains(&c) {
+                        ": its room script ended the room"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Check 12, once faults stop: a browser the record admits whose
@@ -2942,6 +3439,7 @@ impl World {
         }
         for b in 0..self.browsers.len() as u8 {
             for c in 0..self.shells.len() as u8 {
+                self.room_after_faults(b, c)?;
                 self.request_after_faults(b, c)?;
                 self.page_load_after_faults(b, c)?;
                 if self.browsers[b as usize].sid.is_none()

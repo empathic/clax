@@ -41,7 +41,7 @@ fn a_duplicated_sign_out_notice_raises_the_generation_twice() {
             Rules {
                 break_sign_out_raises_generation: true,
                 break_sign_out_raises_each_time: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         )),
@@ -61,7 +61,7 @@ fn a_sign_out_that_raises_the_generation_cuts_off_the_other_session() {
         first_draft(),
         Rules {
             break_sign_out_raises_generation: true,
-            ..proposed()
+            ..Rules::default()
         },
     ] {
         let f = shortest(sign_out(rules, DEPTH));
@@ -90,7 +90,7 @@ fn an_erased_app_object_serves_a_pass_a_confirmed_change_revoked() {
         app_erased(
             Rules {
                 break_app_reads_lost_generation_as_zero: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -139,7 +139,7 @@ fn a_person_s_rights_never_reach_a_shell_object() {
         person_lowered(
             Rules {
                 break_person_rights_by_gallery_only: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -160,7 +160,7 @@ fn a_first_pass_is_handed_out_after_the_re_proof_limit() {
         first_pass_race(
             Rules {
                 break_first_pass_after_ticket_expires: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -179,7 +179,7 @@ fn an_ended_session_told_once_and_lost_is_served() {
     let f = shortest(sign_out(
         Rules {
             break_app_told_once: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -201,7 +201,7 @@ fn an_erased_app_object_that_ignores_an_ended_session_serves_it() {
     let f = shortest(erased_after_sign_out(
         Rules {
             break_erased_app_ignores_ended: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH + 1,
     ));
@@ -228,7 +228,7 @@ fn rule_11_asks_once_and_a_lost_ask_is_never_made_again() {
     let f = shortest(renewal(
         Rules {
             break_asks_once: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -246,7 +246,7 @@ fn rule_11_asks_once_and_a_lost_ask_is_never_made_again() {
         renewal(
             Rules {
                 break_asks_once: true,
-                ..proposed()
+                ..Rules::default()
             },
             DEPTH,
         ),
@@ -262,7 +262,7 @@ fn a_change_to_one_person_closed_everyone_s_socket() {
     let f = shortest(sockets_renewed(
         Rules {
             break_sockets_close_on_generation: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -280,7 +280,7 @@ fn rule_13_leaves_an_open_site_closed_after_its_maker_is_reinstated() {
     let f = shortest(maker(
         Rules {
             break_reinstate_without_raise: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -304,7 +304,7 @@ fn rule_13_read_with_one_revision_per_person_never_takes_the_clax_down() {
     let f = shortest(maker(
         Rules {
             break_maker_shares_revision_slot: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -321,7 +321,7 @@ fn the_replica_takes_an_older_answer_of_the_same_generation() {
     let f = shortest(replica(
         Rules {
             break_replica_by_generation: true,
-            ..proposed()
+            ..Rules::default()
         },
         DEPTH,
     ));
@@ -348,7 +348,7 @@ fn the_replica_takes_an_older_answer_of_the_same_generation() {
 fn the_replica_misses_a_lost_answer() {
     let rules = Rules {
         break_replica_not_resent: true,
-        ..proposed()
+        ..Rules::default()
     };
     let f = shortest(replica(rules, DEPTH));
     assert_eq!(f.violation.invariant, 14);
@@ -365,13 +365,19 @@ fn the_replica_misses_a_lost_answer() {
     );
 }
 
-/// Rule 10 as written closes a socket whose renewal is refused, even when
-/// the refusal answers an ask made at an older generation and the holder
-/// has been let back in since (check 18). With `proposed()` the app object
+/// An earlier wording of rule 10 closed a socket whose renewal is refused,
+/// even when the refusal answers an ask made at an older generation and the
+/// holder has been let back in since (check 18). As written, the app object
 /// asks again at its current generation instead.
 #[test]
 fn a_late_refusal_closes_a_re_admitted_person_s_socket() {
-    let f = shortest(sockets_renewed(Rules::default(), DEPTH));
+    let f = shortest(sockets_renewed(
+        Rules {
+            break_late_refusal_closes: true,
+            ..Rules::default()
+        },
+        DEPTH,
+    ));
     assert_eq!(f.violation.invariant, 18, "{f}");
     assert_eq!(
         f.schedule,
@@ -388,7 +394,46 @@ fn a_late_refusal_closes_a_re_admitted_person_s_socket() {
         ]
     );
     assert!(
-        sockets_renewed(proposed(), DEPTH).run().found.is_none(),
-        "the proposed wording still breaks"
+        sockets_renewed(Rules::default(), DEPTH)
+            .run()
+            .found
+            .is_none(),
+        "rule 10 as written still breaks"
     );
+}
+
+/// As built, a socket is judged by the time only when its object's alarm
+/// rings: an alarm that rings late lets a socket carry a message after its
+/// session expired (check 10). As written, each message is judged by the
+/// time too.
+#[test]
+fn a_late_alarm_lets_a_socket_outlive_its_session() {
+    let f = shortest(expiry(
+        Rules {
+            break_socket_time_only_at_alarm: true,
+            ..Rules::default()
+        },
+        DEPTH,
+    ));
+    assert_eq!(f.violation.invariant, 10, "{f}");
+    eprintln!("{f}");
+}
+
+/// As built, a framed page's room script whose one reconnect after 4401
+/// `reproof` is refused ends the room for good. When the background
+/// hand-off that would have given the browser a newer pass was lost, the
+/// page keeps no socket once faults stop, though its holder is admitted
+/// (check 22). As written, the room script connects once more after its
+/// shell's next hand-off lands.
+#[test]
+fn a_framed_page_s_room_ends_after_one_refused_reconnect() {
+    let f = shortest(room(
+        Rules {
+            break_room_ends_after_one_reconnect: true,
+            ..Rules::default()
+        },
+        DEPTH,
+    ));
+    assert_eq!(f.violation.invariant, 22, "{f}");
+    eprintln!("{f}");
 }

@@ -31,15 +31,6 @@ pub fn first_draft() -> Rules {
     }
 }
 
-/// The rules as written, with the proposed rule 10 wording: a refusal
-/// answering an ask made at an older generation is asked again, not closed.
-pub fn proposed() -> Rules {
-    Rules {
-        propose_late_refusal_asks_again: true,
-        ..Rules::default()
-    }
-}
-
 /// Ann's browser 0 is a page framed by the shell; the others are tabs of
 /// their own.
 pub fn world(rules: Rules) -> World {
@@ -807,6 +798,7 @@ pub fn everything(rules: Rules) -> (World, Vec<Action>) {
     let mut w = world(rules);
     w.instance.sessions[1].expires = 90;
     w.replica = true;
+    w.leaks = true;
     let mut a = vec![
         Action::Extend { s: 1 },
         Action::LinkOn { c: C },
@@ -836,6 +828,18 @@ pub fn everything(rules: Rules) -> (World, Vec<Action>) {
         Action::Crash { to: To::Shell(C) },
         Action::Crash { to: To::App(C) },
         Action::Hibernate { c: C },
+        Action::Background {
+            b: ANN_0,
+            c: C,
+            lost: false,
+        },
+        Action::Background {
+            b: ANN_0,
+            c: C,
+            lost: true,
+        },
+        Action::LoseCookie { b: ANN_0, c: C },
+        Action::Advance { minutes: 50 },
     ];
     for p in [ANN, BO] {
         a.push(Action::Unshare { c: C, p });
@@ -873,6 +877,8 @@ pub fn everything(rules: Rules) -> (World, Vec<Action>) {
         a.push(Action::OpenSocket { b, c: C });
         a.push(Action::SocketSend { b, c: C });
         a.push(Action::Load { b, c: C });
+        a.push(Action::Reconnect { b, c: C });
+        a.push(Action::RedeemLeaked { b, c: C });
         for from in [ANN_0, ANN_1, BO_2, NOBODY] {
             for pick in [Pick::Oldest, Pick::Latest] {
                 a.push(Action::SocketRenew { b, from, pick });
@@ -929,6 +935,109 @@ pub fn visitor(rules: Rules, depth: usize) -> Scenario {
             Action::InstanceAlarm,
             Action::ShellAlarm { c: C },
             Action::AppAlarm { c: C },
+        ],
+        budget: faults(),
+        depth,
+    }
+}
+
+/// The hand-off: Ann's framed page and her tab of its own get passes by
+/// codes, whose addresses (with the state's SHA-256 beside each) everyone
+/// reads at once; Bo and the browser with no cookie present every code
+/// they read with their own state cookies. Codes outlive their minute,
+/// states their ten, handshakes overlap past half a state's life.
+pub fn handoff(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    w.leaks = true;
+    for p in [ANN, BO] {
+        ok(
+            &mut w,
+            Action::Share {
+                c: C,
+                p,
+                level: Level::Edit,
+            },
+        );
+    }
+    ok(&mut w, Action::LinkOn { c: C });
+    settle(&mut w);
+    load(&mut w, BO_2);
+    ok(&mut w, Action::GetTicket { b: ANN_0 });
+    ok(&mut w, Action::GetTicket { b: ANN_1 });
+    settle(&mut w);
+    Scenario {
+        name: "the hand-off, its codes read by everyone",
+        start: w,
+        alphabet: vec![
+            Action::AskPass {
+                b: ANN_0,
+                c: C,
+                ticket: true,
+                old: false,
+            },
+            Action::AskPass {
+                b: ANN_1,
+                c: C,
+                ticket: true,
+                old: false,
+            },
+            Action::AskLinkPass { b: NOBODY, c: C },
+            Action::RedeemLeaked { b: BO_2, c: C },
+            Action::RedeemLeaked { b: NOBODY, c: C },
+            Action::RedeemLeaked { b: ANN_1, c: C },
+            Action::SignOut { s: 0 },
+            Action::Unshare { c: C, p: ANN },
+            Action::Advance { minutes: 1 },
+            Action::Advance { minutes: 5 },
+        ],
+        budget: faults(),
+        depth,
+    }
+}
+
+/// Rule 10's held sockets and rule 11's background re-proof: Ann's framed
+/// page holds a socket whose pass nears the re-proof limit while Bo's
+/// share is removed; her shell re-proves every 50 minutes and when she
+/// loses her cookie; held sockets give up, 4401 `reproof` closes are
+/// connected again.
+pub fn room(rules: Rules, depth: usize) -> Scenario {
+    let mut w = world(rules);
+    for p in [ANN, BO] {
+        ok(
+            &mut w,
+            Action::Share {
+                c: C,
+                p,
+                level: Level::Edit,
+            },
+        );
+    }
+    settle(&mut w);
+    load(&mut w, ANN_0);
+    ok(&mut w, Action::OpenSocket { b: ANN_0, c: C });
+    ok(&mut w, Action::Advance { minutes: 50 });
+    Scenario {
+        name: "held sockets, 4401 and the background re-proof",
+        start: w,
+        alphabet: vec![
+            Action::Unshare { c: C, p: BO },
+            Action::Background {
+                b: ANN_0,
+                c: C,
+                lost: false,
+            },
+            Action::Background {
+                b: ANN_0,
+                c: C,
+                lost: true,
+            },
+            Action::LoseCookie { b: ANN_0, c: C },
+            Action::Reconnect { b: ANN_0, c: C },
+            Action::SocketSend { b: ANN_0, c: C },
+            Action::AppAlarm { c: C },
+            Action::ShellAlarm { c: C },
+            Action::Advance { minutes: 1 },
+            Action::Advance { minutes: 11 },
         ],
         budget: faults(),
         depth,
