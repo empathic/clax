@@ -40,8 +40,9 @@ changes), then
   the instance's history, a page view counted in the instance's totals, a
   page's asset upload and deletion kept by the instance and listed on the
   site at once, an agent's draft served on the site, and of those only the
-  asset writes, the draft's file and the page's read of its artifact
-  reaching the instance as requests; an app host's room socket and a
+  asset writes, the draft's file and a holder's page's read of its
+  artifact reaching the instance as requests (a world visitor's read of
+  it is its object's alone); an app host's room socket and a
   site's sharing one hub; and an object with no copy asking the instance
   once, and none once every artifact has its copy;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`

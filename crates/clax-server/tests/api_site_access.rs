@@ -5513,6 +5513,89 @@ async fn a_pages_artifact_read_on_a_site_served_elsewhere_is_the_instances_once(
     assert_eq!(csp.lines().count(), 1, "one policy: {csp}");
 }
 
+/// A world visitor's read of the artifact on a site served elsewhere is
+/// the clax's own (`{artifact: {id, title, current_version,
+/// capabilities}}`, read from its copy) and nothing is handed over; it
+/// answers byte for byte as the instance's own site host answers the same
+/// visitor, before and after its title changes. A holder's read is still
+/// the instance's.
+#[tokio::test]
+async fn a_world_visitors_artifact_read_on_a_site_served_elsewhere_is_the_clax_s_as_the_instance_answers_it()
+ {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let (aid, cookie) = owners_db_site(&site, &owner, &clax, "Guestbook").await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    site.ts.store.set_site_open_to_world(&id, true).unwrap();
+    site.ts.state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
+    sync.flush(&site.ts.state).await;
+    let instance = clax_server::router::build_router(site.ts.state.clone());
+    let (set, _) = visitor_whoami(&site, &instance, &aid, None).await;
+    let visitor = format!("clax_visitor={}", set.expect("a visitor cookie"));
+    let same = |when: &'static str| {
+        let (site, instance, clax, aid, visitor) = (&site, &instance, &clax, &aid, &visitor);
+        async move {
+            let there = answer_of(site, instance, aid, "/_clax/api/artifact", visitor).await;
+            let here = answer_of(site, clax, aid, "/_clax/api/artifact", visitor).await;
+            assert_eq!(
+                there.0,
+                200,
+                "{when}: {}",
+                String::from_utf8_lossy(&there.2)
+            );
+            assert_eq!((here.0, &here.1), (there.0, &there.1), "{when}");
+            assert!(
+                here.2 == there.2,
+                "{when}: {} != {}",
+                String::from_utf8_lossy(&here.2),
+                String::from_utf8_lossy(&there.2)
+            );
+            let v: Value = serde_json::from_slice(&here.2).unwrap();
+            assert_eq!(v["artifact"]["id"], aid.as_str(), "{when}: {v}");
+        }
+    };
+    same("declared").await;
+    // A new title reaches the copy, and its answer follows.
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .patch(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .json(&json!({"title": "Guestbook, renamed"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+    sync.flush(&site.ts.state).await;
+    same("renamed").await;
+    let handing = sites.handing.get().unwrap();
+    assert!(
+        handing.handed.lock().unwrap().is_empty(),
+        "a visitor's read is handed over: {:?}",
+        handing.handed.lock().unwrap()
+    );
+    // The owner's own read on the same site is still the instance's.
+    let (s, _) = on_clax(
+        &site,
+        &clax,
+        &aid,
+        "GET",
+        "/_clax/api/artifact",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(
+        handing.handed.lock().unwrap().as_slice(),
+        ["GET /_clax/api/artifact"]
+    );
+}
+
 /// An agent's draft revision, which only the instance holds, is served on
 /// a site served elsewhere through the instance.
 #[tokio::test]
@@ -5581,4 +5664,57 @@ async fn a_draft_on_a_site_served_elsewhere_is_served_by_the_instance() {
         *sites.handing.get().unwrap().handed.lock().unwrap(),
         [format!("GET {url}")]
     );
+}
+
+/// A visitor's read of the artifact that a clax on the previous release
+/// hands over is answered by the instance as the clax now answers it.
+#[tokio::test]
+async fn the_instance_answers_a_visitor_s_artifact_read_handed_by_the_previous_release() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let _owner = site.owner().await;
+    let aid = site.artifact("Open plan").await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    site.ts.store.set_site_open_to_world(&id, true).unwrap();
+    site.ts.state.events.publish(clax_core::Event::SiteRows {
+        artifact_id: aid.clone(),
+    });
+    sync.flush(&site.ts.state).await;
+    let handing = sites.handing.get().unwrap();
+    let visitor = clax_http::site_access::SiteCaller::Visitor("v_0123456789abcdef012345".into());
+    let req = axum::http::Request::get("/_clax/api/artifact")
+        .header("host", site.site_host(&aid))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let there =
+        clax_server::routes::site::serve_handed(&handing.router, &site.ts.state, &id, visitor, req)
+            .await;
+    assert_eq!(there.status(), 200);
+    let there: Value = serde_json::from_slice(
+        &axum::body::to_bytes(there.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    use tower::ServiceExt as _;
+    let host = site.site_host(&aid);
+    let here = clax
+        .clone()
+        .oneshot(
+            axum::http::Request::get("/_clax/api/artifact")
+                .header("host", &host)
+                .header("origin", format!("http://{host}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(here.status(), 200);
+    let here: Value = serde_json::from_slice(
+        &axum::body::to_bytes(here.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(there["artifact"]["id"], here["artifact"]["id"]);
+    assert_eq!(there["artifact"]["title"], here["artifact"]["title"]);
 }

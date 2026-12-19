@@ -33,11 +33,10 @@
 //!
 //! On a clax's own server, which serves the site from a copy of its rows
 //! (`clax_http::site_host`), an asset uploaded or deleted, a draft's file
-//! and the page runtime's read of its artifact are the instance's to
-//! answer: once the access check let the
-//! caller in, they are handed to the instance with that caller
-//! (`clax_http::clax_link`), which serves them as this module does
-//! ([`serve_handed`]).
+//! and a holder's read of its artifact through the page runtime are the
+//! instance's to answer: once the access check let the caller in, they are
+//! handed to the instance with that caller (`clax_http::clax_link`), which
+//! serves them as this module does ([`serve_handed`]).
 
 use super::{assets, content, drafts, health};
 use axum::Router;
@@ -213,22 +212,19 @@ struct StartQuery {
 
 /// On a clax's own server (`AppState::instance_link`), a site request it
 /// cannot answer from its copy (`clax_http::clax_link::handed`: an asset
-/// uploaded or deleted, a draft's file, the page runtime's read of its
-/// artifact) is handed to the instance with the caller the site's access
-/// check found, and the instance's answer is its answer, its
-/// `Content-Security-Policy` the one the instance's site layer gave it. Every other request, and every request on any other server,
-/// goes on.
+/// uploaded or deleted, a draft's file, a holder's read of its artifact)
+/// is handed to the instance with the caller the site's access check
+/// found, and the instance's answer is its answer, its
+/// `Content-Security-Policy` the one the instance's site layer gave it.
+/// Every other request, and every request on any other server, goes on.
 async fn hand_to_instance(
     State(s): State<AppState>,
     site: Extension<SiteRequest>,
     req: Request,
     next: Next,
 ) -> Response {
-    let link = match &s.instance_link {
-        Some(l) if clax_http::clax_link::handed(req.method().as_str(), req.uri().path()) => {
-            l.clone()
-        }
-        _ => return next.run(req).await,
+    let Some(link) = s.instance_link.clone() else {
+        return next.run(req).await;
     };
     let Some(caller) = req
         .extensions()
@@ -237,6 +233,9 @@ async fn hand_to_instance(
     else {
         return next.run(req).await;
     };
+    if !clax_http::clax_link::handed(req.method().as_str(), req.uri().path(), &caller) {
+        return next.run(req).await;
+    }
     let aid = site.artifact.clone();
     match clax_rt::spawn(async move { link.hand(&aid, &caller, req).await }).await {
         // The instance's site layer set its policy: this one adds none.
@@ -512,7 +511,8 @@ async fn scoped_blob(
 /// site host serves it, for `caller`, whom the site's access check takes
 /// in place of the request's cookies once they still read the artifact
 /// (`clax_http::clax_link::HandedCaller`; else 403 `not_admitted`). Only a
-/// request a clax hands over (`clax_http::clax_link::handed`) is served,
+/// request a clax hands over, now or on the previous release
+/// (`clax_http::clax_link::served_handed`), is served,
 /// any other is 404, and only on artifact `aid`'s own site host: a `Host`
 /// that is any other is 403 `another_artifact`.
 pub async fn serve_handed(
@@ -523,7 +523,7 @@ pub async fn serve_handed(
     mut req: Request,
 ) -> Response {
     use tower::ServiceExt as _;
-    if !clax_http::clax_link::handed(req.method().as_str(), req.uri().path()) {
+    if !clax_http::clax_link::served_handed(req.method().as_str(), req.uri().path(), &caller) {
         return ApiError::not_found().into_response();
     }
     let host = req
