@@ -917,16 +917,17 @@ impl AppSites {
             let r = match self.ask(shell, aid, send).await {
                 Some(r) => r,
                 // A renewal of this pass already in flight (another socket
-                // or request on it): this socket asks too, as a request
-                // does, and the shell object answers each.
+                // or request on it): this socket waits for that ask's
+                // answer, as a request does, and asks only when none is in
+                // flight (rule 11: one ask at a time).
                 None => {
                     let generation =
                         self.with(aid, |o, _| o.facts().current.as_ref().map(|g| g.generation))?;
                     let (Some(generation), Some(pass)) = (generation, att.pass.clone()) else {
                         continue;
                     };
-                    let again = vec![ToShell::Renew { pass, generation }];
-                    match self.ask(shell, aid, again).await {
+                    let key = clax_core::access::app::RenewalKey { pass, generation };
+                    match self.join_or_ask(shell, aid, &key).await {
                         Some(r) => r,
                         None => continue,
                     }
@@ -1081,10 +1082,11 @@ mod tests {
         }
     }
 
-    /// Rule 10: a socket whose pass another socket is renewing asks for
-    /// the renewal too and lives, rather than being held past its rounds.
+    /// Rules 10 and 11: a socket whose pass another socket is renewing
+    /// waits for that ask's answer rather than asking again, and both live
+    /// by the renewed pass rather than being held past their rounds.
     #[tokio::test]
-    async fn a_socket_whose_pass_another_is_renewing_lives_by_its_own_ask() {
+    async fn sockets_on_one_pass_share_one_ask() {
         use clax_core::access::app::{SocketAttachment, SocketState};
         let (sites, aid, key, stale) = stale_pass(false);
         let gate = Arc::new(Gate {
@@ -1097,17 +1099,37 @@ mod tests {
             pass: Some(stale),
             needs: Level::View,
         };
-        let first = {
-            let (sites, gate, aid, att) = (sites.clone(), gate.clone(), aid.clone(), att.clone());
+        let socket = |sites: Arc<AppSites>, gate: Arc<Gate>| {
+            let (aid, att) = (aid.clone(), att.clone());
             tokio::spawn(async move { sites.socket(&*gate, &aid, &att).await })
         };
+        let first = socket(sites.clone(), gate.clone());
         gate.entered.notified().await;
-        let (state, renewed) = sites.socket(&*gate, &aid, &att).await.unwrap();
-        assert!(matches!(state, SocketState::Live(_)), "{state:?}");
-        assert_ne!(renewed.pass, att.pass, "it lives by the renewed pass");
+        let second = socket(sites.clone(), gate.clone());
+        let waiting = || {
+            sites
+                .asking
+                .lock()
+                .unwrap()
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+        };
+        // Until the second socket has joined the first's ask, or ended.
+        while waiting() == 0 && !second.is_finished() {
+            tokio::task::yield_now().await;
+        }
         gate.release.notify_one();
-        let (state, _) = first.await.unwrap().unwrap();
-        assert!(matches!(state, SocketState::Live(_)), "{state:?}");
+        for socket in [first, second] {
+            let (state, renewed) = socket.await.unwrap().unwrap();
+            assert!(matches!(state, SocketState::Live(_)), "{state:?}");
+            assert_ne!(renewed.pass, att.pass, "it lives by the renewed pass");
+        }
+        assert_eq!(
+            gate.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one ask for the two sockets"
+        );
     }
 
     /// A shell object that refuses the renewal asked at generation 2, after
@@ -1254,6 +1276,76 @@ mod tests {
                 "{served:?}"
             );
         }
+        assert!(
+            sites.asking.lock().unwrap().is_empty(),
+            "nothing left in flight"
+        );
+    }
+
+    /// Rules 10 and 11: a held socket whose pass a request is renewing
+    /// waits for that ask's answer rather than asking again, and lives by
+    /// the pass it renews.
+    #[tokio::test]
+    async fn a_socket_and_a_request_on_one_pass_share_one_ask() {
+        use clax_core::access::app::{SocketAttachment, SocketState};
+        let (sites, aid, key, stale) = stale_pass(false);
+        let gate = Arc::new(Gate {
+            key,
+            calls: 0.into(),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let request = {
+            let (sites, gate, aid, pass) =
+                (sites.clone(), gate.clone(), aid.clone(), stale.clone());
+            tokio::spawn(async move {
+                let req = Request {
+                    pass: Some(&pass),
+                    needs: Level::Public,
+                    page_load: false,
+                };
+                sites.decide(&*gate, &aid, &req).await
+            })
+        };
+        gate.entered.notified().await;
+        let socket = {
+            let (sites, gate, aid) = (sites.clone(), gate.clone(), aid.clone());
+            let att = SocketAttachment {
+                pass: Some(stale.clone()),
+                needs: Level::View,
+            };
+            tokio::spawn(async move { sites.socket(&*gate, &aid, &att).await })
+        };
+        let waiting = || {
+            sites
+                .asking
+                .lock()
+                .unwrap()
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+        };
+        // Until the socket has joined the request's ask, or ended.
+        while waiting() == 0 && !socket.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        gate.release.notify_one();
+        let served = request.await.unwrap().unwrap();
+        let (state, now) = socket.await.unwrap().unwrap();
+        assert_eq!(
+            gate.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one ask for the request and the socket"
+        );
+        assert!(
+            matches!(&served, Served::Serve { pass: Some(p), .. } if *p != stale),
+            "{served:?}"
+        );
+        assert!(matches!(state, SocketState::Live(_)), "{state:?}");
+        assert!(
+            now.pass.is_some_and(|p| p != stale),
+            "it lives by the renewed pass"
+        );
         assert!(
             sites.asking.lock().unwrap().is_empty(),
             "nothing left in flight"
