@@ -186,6 +186,37 @@ impl Store {
         self.with_read(|c| crate::artifacts::page_authors_in(c, aid.as_str()))
     }
 
+    /// Up to `limit` live artifacts after `after`, in ID order, whose
+    /// documents a store keeps (their rows moved) or whose rows the
+    /// instance still holds (documents, authors or leases): every artifact
+    /// that has app data anywhere.
+    pub fn app_data_kept_after(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ArtifactId>> {
+        self.with_read(|c| {
+            let ids: Vec<String> = c
+                .prepare(
+                    "SELECT k.id FROM (
+                         SELECT artifact_id AS id FROM app_data_moved WHERE artifact_id > ?1
+                         UNION SELECT artifact_id FROM docs WHERE artifact_id > ?1
+                         UNION SELECT artifact_id FROM doc_authors WHERE artifact_id > ?1
+                         UNION SELECT artifact_id FROM leases WHERE artifact_id > ?1
+                       ) k
+                      WHERE EXISTS (SELECT 1 FROM artifacts a
+                                     WHERE a.id = k.id AND a.deleted_at IS NULL)
+                      ORDER BY k.id LIMIT ?2",
+                )?
+                .query_map(params![after.unwrap_or(""), limit as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(ids
+                .iter()
+                .filter_map(|id| ArtifactId::parse(id).ok())
+                .collect())
+        })
+    }
+
     /// The live artifacts whose rows the instance still holds (documents,
     /// authors or leases) and has not moved to their stores, in ID order.
     pub fn app_data_pending(&self) -> Result<Vec<ArtifactId>> {
