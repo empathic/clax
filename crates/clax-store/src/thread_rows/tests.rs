@@ -260,22 +260,23 @@ fn a_move_refuses_while_a_write_changes_what_the_outbox_does_not_carry() {
     assert_eq!(a.threads_move_state(&aid).unwrap(), None, "nothing fenced");
 }
 
+/// A thread with a ClaxBot follow-up queued does not move: ClaxBot's
+/// runs read and write threads at the instance.
 #[test]
-fn a_move_refuses_threads_the_instance_keeps_rows_for() {
+fn a_move_refuses_threads_with_a_queued_claxbot_follow_up() {
     let (_d, a, _b, aid, tid) = setup();
     a.with_tx(|tx| {
         tx.execute(
-            "INSERT INTO linked_threads (thread_id, remote_id, artifact_id, remote_artifact_id, origin,
-                remote_name, remote_origin, created_at)
-             VALUES (?1, 'r1', ?2, 'x', 'local', 'R', 'https://r.example', '2026-01-01T00:00:00Z')",
-            params![tid, aid.as_str()],
+            "INSERT INTO bot_follow_ups (thread_id, person, queued_at)
+             VALUES (?1, '*owner', '2026-01-01T00:00:00Z')",
+            params![tid],
         )?;
         Ok(())
     })
     .unwrap();
     let e = a.fence_threads(&aid).unwrap_err();
     assert!(
-        matches!(&e, CoreError::Invalid { code: "threads_not_movable", message } if message.contains("remote")),
+        matches!(&e, CoreError::Invalid { code: "threads_not_movable", message } if message.contains("ClaxBot")),
         "{e:?}"
     );
     assert_eq!(a.threads_move_state(&aid).unwrap(), None);
@@ -1010,4 +1011,63 @@ fn a_quickstart_whose_threads_moved_is_touched_as_in_one_store() {
         crate::quickstart::Rule::Stopped
     ));
     assert!(a.quickstart_of(None).unwrap().unwrap().stopped_at.is_some());
+}
+
+/// A thread a job answers moves with its clax: the job keeps naming it,
+/// may name it again by its facts, and lets it go when the thread is
+/// deleted at its own store.
+#[test]
+fn a_jobs_threads_move_and_the_job_follows_them_by_their_facts() {
+    let (_d, a, b, aid, tid) = setup();
+    a.create_job(crate::jobs::NewJob {
+        id: "j1".into(),
+        client: "cli".into(),
+        kind: "change".into(),
+        artifact_id: Some(aid.as_str().into()),
+        title: None,
+        input: serde_json::json!({}),
+        plan: None,
+    })
+    .unwrap();
+    let cid = a.get_thread(&tid).unwrap().unwrap().comments[0].id.clone();
+    a.set_job_thread("j1", &tid, &cid, false).unwrap();
+    run_until(&a, &b, &aid, Step::Forget);
+    assert_eq!(a.threads_move_state(&aid).unwrap(), Some(MoveState::Moved));
+    a.set_job_thread("j1", &tid, &cid, true).unwrap();
+    let jobs = |st: &Store| -> i64 {
+        st.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT count(*) FROM job_threads WHERE thread_id = ?1",
+                [&tid],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+    };
+    assert_eq!(jobs(&a), 1);
+    b.delete_thread(DAEMON, &tid).unwrap();
+    let ops = b.clax_outbox(&aid, 100).unwrap();
+    a.apply_clax_ops(&aid, &ops).unwrap();
+    assert_eq!(jobs(&a), 0);
+}
+
+/// An external artifact is a deployer's record, not a clax: its threads
+/// (a queue's reports) are the instance's, and never move.
+#[test]
+fn an_external_artifacts_threads_stay_at_the_instance() {
+    let (_d, a, _b, aid, _tid) = setup();
+    a.with_tx(|tx| {
+        tx.execute(
+            "INSERT INTO external_artifacts (artifact_id, namespace, external_id, url)
+             VALUES (?1, 'app', 'x1', 'https://app.example/x1')",
+            params![aid.as_str()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let e = a.fence_threads(&aid).unwrap_err();
+    assert!(
+        matches!(&e, CoreError::Invalid { code: "threads_not_movable", message } if message.contains("external artifact")),
+        "{e:?}"
+    );
 }

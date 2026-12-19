@@ -759,7 +759,7 @@ impl Store {
         self.job_tx(|tx| {
             open_row(tx, id)?;
             let there: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
+                "SELECT EXISTS (SELECT 1 FROM thread_facts WHERE id = ?1)",
                 params![thread],
                 |r| r.get(0),
             )?;
@@ -1097,7 +1097,7 @@ impl Store {
     ) -> clax_core::Result<()> {
         self.threads_going(
             tx,
-            "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+            "thread_id IN (SELECT id FROM thread_facts WHERE artifact_id = ?1)",
             aid,
         )
     }

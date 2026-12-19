@@ -3992,6 +3992,13 @@ pub(super) fn rust_step_of(
             THREADS_MOVED_MIGRATION,
             "migration 13",
         )?;
+        relax_table(
+            tx,
+            "job_threads",
+            &JOB_THREADS_RELAXED,
+            THREADS_MOVED_MIGRATION,
+            "the jobs migration",
+        )?;
     }
     Ok(())
 }
@@ -3999,6 +4006,14 @@ pub(super) fn rust_step_of(
 /// The edit the threads-moved migration makes to the text of
 /// `batch_threads`: it removes the foreign key to `threads`, so a batch
 /// may name a thread that moved to its clax's own store.
+/// The edit the threads-moved migration makes to the text of
+/// `job_threads`: it removes the foreign key to `threads`, so a job may
+/// name a thread that moved to its clax's own store.
+const JOB_THREADS_RELAXED: [(&str, &str); 1] = [(
+    "thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,",
+    "thread_id TEXT NOT NULL,",
+)];
+
 const BATCH_THREADS_RELAXED: [(&str, &str); 1] = [(
     "thread_id TEXT NOT NULL REFERENCES threads(id),",
     "thread_id TEXT NOT NULL,",

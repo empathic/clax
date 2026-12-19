@@ -182,7 +182,9 @@ pub const STAYS: &[(&str, &str)] = &[
     ),
     (
         "job_threads",
-        "the instance's jobs: a move refuses threads a job answers",
+        "the instance's jobs, beside them: a job names a moved thread by its ID, \
+         checked against the thread's facts (thread_facts), and a thread deleted at its \
+         own store leaves its jobs (deleted_here)",
     ),
     (
         "bot_follow_ups",
@@ -190,15 +192,17 @@ pub const STAYS: &[(&str, &str)] = &[
     ),
     (
         "linked_threads",
-        "a local daemon's remote links: a move refuses linked threads",
+        "a local daemon's remote links: a hosted instance has no remotes \
+         (routes/remotes.rs), and a daemon holds every clax's threads itself \
+         (thread_host::LocalThreads), so no linked thread moves",
     ),
     (
         "linked_comments",
-        "a local daemon's remote links: a move refuses linked threads",
+        "a local daemon's remote links, beside linked_threads",
     ),
     (
         "linked_outbox",
-        "a local daemon's remote links: a move refuses linked threads",
+        "a local daemon's remote links, beside linked_threads",
     ),
     (
         "queue_claims",
@@ -1049,6 +1053,7 @@ pub(crate) fn deleted_here(
         "DELETE FROM batch_threads WHERE thread_id = ?1",
         params![tid],
     )?;
+    st.thread_going_tx(tx, tid)?;
     tx.execute(
         "DELETE FROM bot_follow_ups WHERE thread_id = ?1",
         params![tid],
@@ -1067,17 +1072,13 @@ fn not_movable(msg: String) -> CoreError {
 /// cascade, or that only the instance can serve (`None`: none).
 pub(crate) fn move_refusal(c: &Connection, aid: &str) -> Result<Option<String>> {
     let checks: &[(&str, &str)] = &[
+        // Not a clax: a deployer's record, whose content Clax never
+        // stores, where a queue's reports are filed (crate::external,
+        // crate::queues); its threads are the instance's.
         (
-            "a queue's reports",
-            "SELECT EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND queue_id IS NOT NULL)",
-        ),
-        (
-            "jobs that answer its threads",
-            "SELECT EXISTS (SELECT 1 FROM job_threads WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
-        ),
-        (
-            "threads linked to a remote",
-            "SELECT EXISTS (SELECT 1 FROM linked_threads WHERE artifact_id = ?1)",
+            "an external artifact's (its threads are a queue's reports, the instance's)",
+            "SELECT EXISTS (SELECT 1 FROM external_artifacts WHERE artifact_id = ?1)
+                 OR EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND queue_id IS NOT NULL)",
         ),
         (
             "ClaxBot follow-ups",
