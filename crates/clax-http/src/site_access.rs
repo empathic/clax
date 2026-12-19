@@ -604,10 +604,14 @@ pub fn held_state(s: &AppState, aid: &ArtifactId, headers: &HeaderMap) -> Option
 /// The handshake state for a request with `headers` on clax `aid`'s
 /// site: the browser's own, when its state cookie holds one the site
 /// issued with more than half its life left, else a new one. A browser's
-/// handshakes share their state, so two of its tabs signing in at once
-/// never overwrite each other's (the one cookie per host and partition
-/// holds one); a state is the browser's alone either way, and each code
-/// bound to it redeems once.
+/// handshakes share their state while more than half its life is left, so
+/// two of its tabs signing in then do not overwrite each other's (the one
+/// cookie per host and partition holds one). A handshake that starts once
+/// less than half is left sets a new state, and another handshake of that
+/// browser still on its way to `/_clax/session`, bound to the old one,
+/// fails there and signs in again (a known limit of the access design).
+/// A state is the browser's alone either way, and each code bound to it
+/// redeems once.
 pub fn state_for(s: &AppState, aid: &ArtifactId, headers: &HeaderMap) -> StateSecret {
     let now = s.apps.now();
     match held_state(s, aid, headers) {
