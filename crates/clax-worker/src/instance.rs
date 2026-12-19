@@ -235,7 +235,7 @@ use clax_http::state::AppState;
 use clax_realtime::stream::Conn;
 use clax_server::routes::live_layers::{LiveOpened, LiveSocket, LiveStep};
 use clax_server::routes::room::{self, RoomCheck, RoomOpened, RoomSocket, RoomStep, Standing};
-use clax_server::routes::stream::{SocketStream, open_stream};
+use clax_server::routes::stream::{CLAX_STREAM_KEY, SocketStream, open_stream_with};
 use clax_store::Store;
 use serde::{Deserialize, Serialize};
 use tower_service::Service;
@@ -359,6 +359,13 @@ struct Attachment {
     /// change renews it rather than ending the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pass: Option<String>,
+    /// Whether a stream's `ready` named each clax's own stream
+    /// (`clax_server::routes::stream::open_stream_with`'s `announce`: a
+    /// browser session's `/api/stream` on the instance), which its
+    /// reopening after a wake names again: a `ready` without it would send
+    /// the clax's topics, its live seats among them, back to the instance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    announce: bool,
     #[serde(flatten)]
     creds: SocketCredentials,
 }
@@ -2234,7 +2241,17 @@ impl Host {
                         return;
                     }
                 };
-                match open_stream(&inst.app, who, false, None, None, att.creds.guest).await {
+                let opened = open_stream_with(
+                    &inst.app,
+                    who,
+                    false,
+                    None,
+                    None,
+                    att.creds.guest,
+                    att.announce,
+                )
+                .await;
+                match opened {
                     Ok(conn) => {
                         // Admitted once already: counted again, not refused.
                         let client =
@@ -2534,6 +2551,7 @@ impl Host {
         att.sock = key.clone();
         if let Carried::Stream(conn) = &carried {
             att.stream = conn.stream_id().to_string();
+            att.announce = conn.ready_names(CLAX_STREAM_KEY);
         }
         if inst.app.ticket_gate {
             att.pass = att
@@ -2594,6 +2612,7 @@ impl Host {
             site: None,
             held: None,
             pass: None,
+            announce: false,
             creds,
         };
         let out = self.accept(inst, opened, att);
@@ -2622,6 +2641,7 @@ impl Host {
             site: None,
             held: None,
             pass: None,
+            announce: false,
             creds,
         };
         let ext = res.extensions_mut();
@@ -4115,6 +4135,7 @@ mod tests {
             site: None,
             held: None,
             pass: None,
+            announce: false,
             creds: SocketCredentials {
                 session: Some("f".repeat(64)),
                 ..SocketCredentials::default()
@@ -4143,6 +4164,7 @@ mod tests {
             held: None,
             // The longest pass (`clax_core::access::MAX_ENCODED_LEN`'s docs).
             pass: Some("p".repeat(394)),
+            announce: true,
             creds: SocketCredentials {
                 session: Some("c".repeat(64)),
                 address: Some("2001:db8::1".into()),
@@ -4153,6 +4175,17 @@ mod tests {
         assert!(json.len() < 2048, "{} bytes: {json}", json.len());
         let back: Attachment = serde_json::from_str(&json).unwrap();
         assert_eq!(back.pass, att.pass);
+        assert!(back.announce);
+    }
+
+    #[test]
+    fn a_stream_that_named_no_claxs_own_stream_reopens_naming_none() {
+        // An attachment written before `announce` existed, or of a clax's
+        // own stream, reads as one that names none.
+        let back: Attachment =
+            serde_json::from_str(r#"{"sock":"a","stream":"s","session":"c"}"#).unwrap();
+        assert!(!back.announce);
+        assert!(!serde_json::to_string(&back).unwrap().contains("announce"));
     }
 
     #[test]
@@ -4167,6 +4200,7 @@ mod tests {
             site: None,
             held: None,
             pass: None,
+            announce: false,
             creds: SocketCredentials {
                 viewer: Some("01J00000000000000000000000".into()),
                 token: Some("0".repeat(16)),

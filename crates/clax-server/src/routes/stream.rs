@@ -174,6 +174,10 @@ pub async fn open_stream(
     open_stream_with(s, who, local, credential, resume, guest, false).await
 }
 
+/// The key in a stream's `ready` that names the address of each clax's
+/// own stream ([`open_stream_with`]'s `announce`).
+pub const CLAX_STREAM_KEY: &str = "clax_stream";
+
 /// [`open_stream`]; `announce`: whether its `ready` names the address of
 /// each clax's own stream, when the server has one
 /// (`AppState::clax_stream`): a browser session's `/api/stream`
@@ -212,7 +216,7 @@ pub async fn open_stream_with(
         conn = conn.checking(move || clax_http::extension::is_live(&creds, &hash, &id));
     }
     if announce && let Some(at) = s.clax_stream {
-        conn = conn.ready_with("clax_stream", json!(at));
+        conn = conn.ready_with(CLAX_STREAM_KEY, json!(at));
     }
     Ok(conn)
 }

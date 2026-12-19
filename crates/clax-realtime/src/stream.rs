@@ -2147,6 +2147,11 @@ impl Conn {
         self
     }
 
+    /// Whether this connection's `ready` names `key` ([`Conn::ready_with`]).
+    pub fn ready_names(&self, key: &str) -> bool {
+        self.ready.get(key).is_some()
+    }
+
     /// This connection, ending once `end` resolves (the owner browser
     /// session the stream was opened with ended), before anything more is
     /// delivered.
@@ -3299,6 +3304,8 @@ mod tests {
             tokio::sync::watch::channel(false).1,
         )
         .ready_with("clax_stream", json!("/api/artifacts/{id}/stream"));
+        assert!(conn.ready_names("clax_stream"));
+        assert!(!conn.ready_names("resumed_as"));
         let first = String::from_utf8(conn.drain().unwrap()[0].to_vec()).unwrap();
         assert!(first.starts_with("event: ready\n"), "{first}");
         assert!(

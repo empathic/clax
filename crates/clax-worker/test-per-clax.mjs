@@ -101,6 +101,11 @@
 //     a ticket beside an `Authorization` goes to the instance; removing
 //     the share closes that session's own stream of the clax and refuses
 //     its next ticketed read, and no one else's stream closes.
+// 17. a browser session's `/api/stream` names each clax's own stream in
+//     its `ready`, and still does once the instance's server is rebuilt
+//     (`POST /_worker/hibernate`) and the stream it kept is reopened: a
+//     reopened stream that named none would send the clax's topics, its
+//     live seat among them, back to the instance's seats.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -538,6 +543,9 @@ async function run() {
     // 16. A clax's live side and reads, by a ticket: its shell object.
     await shellObject({ mode, port, host, origin, owner, shell, ada, publish });
 
+    // 17. A browser session's stream, reopened after the instance's wake.
+    await streamAfterWake({ mode, host, origin, owner, ada });
+
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
 
@@ -551,8 +559,8 @@ async function run() {
 /** A WebSocket on the app host at `path`, as the shell opens it with a
  * ticket in its address: each SSE block's `{name, data}` (`events`), how
  * it ended (`ended()`), and `close`. */
-async function socketOn(host, origin, path) {
-  const ws = new WebSocket(`ws://${host}${path}`, { headers: { origin } });
+async function socketOn(host, origin, path, headers = {}) {
+  const ws = new WebSocket(`ws://${host}${path}`, { headers: { origin, ...headers } });
   const events = [];
   let ended = null;
   let open = false;
@@ -570,6 +578,27 @@ async function socketOn(host, origin, path) {
     return open;
   });
   return { events, ended: () => ended, close: () => ws.close() };
+}
+
+/** Check 17 (see the top): the `ready` of a browser session's `/api/stream`
+ * names each clax's own stream again once the instance woke. */
+async function streamAfterWake({ mode, host, origin, owner, ada }) {
+  const st = await socketOn(host, origin, "/api/stream", { cookie: `clax_session=${ada}` });
+  const readies = () => st.events.filter((e) => e.name === "ready");
+  await until("the session's stream says ready", async () => readies().length > 0);
+  check(typeof readies()[0].data.clax_stream === "string", `${mode}: a session's stream names each clax's own stream`, readies()[0].data);
+  const hib = await owner("POST", "/_worker/hibernate");
+  check(hib.status === 200, `${mode}: the instance is rebuilt on the same storage`, hib.status);
+  // Its next request (not a test route, answered before any) reopens the
+  // stream it kept, with a new `ready`.
+  await owner("GET", "/api/artifacts");
+  await until("the reopened stream says ready", async () => {
+    if (st.ended()) throw new Error(`the stream ended: ${JSON.stringify(st.ended())}`);
+    return readies().length > 1;
+  });
+  const again = readies().at(-1).data;
+  check(again.clax_stream === readies()[0].data.clax_stream, `${mode}: after the wake its reopened stream names each clax's own stream again`, again);
+  st.close();
 }
 
 /** Check 16 (see the top): a clax's live side and reads, by a ticket. */
