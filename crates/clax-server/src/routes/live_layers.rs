@@ -30,8 +30,10 @@
 //!
 //! Close codes: 4429 when no live seat is free (reason `no_live_seat`) or
 //! the seat was released for want of input (reason `seat_idle`), 1008
-//! after a sustained overrun, 4410 when the artifact is deleted, 1001 when
-//! the daemon shuts down.
+//! after a sustained overrun, 1008 `the session ended` when the hosted
+//! browser session it was opened with stops reading the artifact of the
+//! clax's server that holds it ([`clax_realtime::session_ends`]), 4410
+//! when the artifact is deleted, 1001 when the daemon shuts down.
 
 #[cfg(not(target_arch = "wasm32"))]
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -54,6 +56,9 @@ pub const CLOSE_NO_SEAT: u16 = 4429;
 pub const CLOSE_OVERRUN: u16 = 1008;
 /// The close code of every socket of a deleted artifact.
 pub const CLOSE_DELETED: u16 = 4410;
+/// The close of a socket whose hosted session stopped reading its
+/// artifact, as a host closes one whose session ended while it slept.
+pub const CLOSE_SESSION_ENDED: (u16, &str) = (1008, "the session ended");
 
 /// `GET /api/artifacts/{aid}/live`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -85,6 +90,7 @@ pub async fn live(
     let a = aid.clone();
     let member = member_of(&extensions);
     let ended = crate::routes::events::owner_session_ended(&s, &extensions);
+    let watch = crate::routes::stream::session_watch(&s, &extensions);
     let (viewer, claim, text) = s
         .store_call(move |st| {
             st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
@@ -99,7 +105,16 @@ pub async fn live(
         .max_message_size(MAX_LIVE_MESSAGE_BYTES)
         .max_frame_size(MAX_LIVE_MESSAGE_BYTES)
         .on_upgrade(move |socket| {
-            session(s, aid, viewer.public_id, claim, text, slot, ended, socket)
+            session(
+                s,
+                aid,
+                viewer.public_id,
+                claim,
+                text,
+                slot,
+                (ended, watch),
+                socket,
+            )
         }))
 }
 
@@ -140,7 +155,10 @@ async fn session(
     claim: Option<clax_core::seats::Claim>,
     text: bool,
     _slot: clax_http::socket_caps::SocketSlot,
-    mut ended: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    (mut ended, watch): (
+        std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+        Option<clax_realtime::session_ends::SessionWatch>,
+    ),
     mut socket: WebSocket,
 ) {
     let hub: std::sync::Arc<LiveLayers> = s.live_layers.clone();
@@ -229,6 +247,10 @@ async fn session(
                 }
                 // The owner browser session it was opened with ended.
                 () = &mut ended => break 'run Some(close(4403, "revoked")),
+                // The hosted session it was opened with stopped reading.
+                () = async { if let Some(w) = watch.as_ref() { w.wait().await } }, if watch.is_some() => {
+                    break 'run Some(close(CLOSE_SESSION_ENDED.0, CLOSE_SESSION_ENDED.1));
+                }
             }
         }
     };
@@ -267,6 +289,8 @@ pub struct LiveSocket {
     _seat: Option<Seat>,
     /// Its place in its client's cap ([`clax_http::socket_caps`]).
     _slot: Option<clax_http::socket_caps::SocketSlot>,
+    /// The hosted session it was opened with ([`LiveSocket::for_session`]).
+    session: Option<clax_realtime::session_ends::SessionWatch>,
 }
 
 impl Drop for LiveSocket {
@@ -328,6 +352,7 @@ impl LiveSocket {
                 released,
                 _seat: seat,
                 _slot: None,
+                session: None,
             },
             welcome.to_string(),
         ))
@@ -359,9 +384,27 @@ impl LiveSocket {
         None
     }
 
+    /// This socket, held for the hosted browser session `watch` is of:
+    /// once that session is ended, its next [`LiveSocket::drain`] closes
+    /// it ([`CLOSE_SESSION_ENDED`]) before anything more is sent.
+    pub fn for_session(
+        mut self,
+        watch: Option<clax_realtime::session_ends::SessionWatch>,
+    ) -> LiveSocket {
+        self.session = watch;
+        self
+    }
+
     /// The batches queued for the socket, then the close when its seat was
-    /// released for want of input or its artifact was deleted.
+    /// released for want of input or its artifact was deleted; only the
+    /// close once the session it was held for ended.
     pub fn drain(&mut self) -> Vec<LiveStep> {
+        if self.session.as_ref().is_some_and(|w| w.ended()) {
+            return vec![LiveStep::Close(
+                CLOSE_SESSION_ENDED.0,
+                CLOSE_SESSION_ENDED.1,
+            )];
+        }
         let mut out = Vec::new();
         while let Ok(b) = self.rx.try_recv() {
             out.push(LiveStep::Send(b));
@@ -471,8 +514,9 @@ pub async fn live_socket(
     let (person, claim, text) = s
         .store_call(move |st| admit(st, &who, &caller, member.as_ref(), &a))
         .await?;
-    let opened =
-        LiveSocket::open(&s, &aid, &person, claim, text).map(|(l, w)| (l.holding(slot), w));
+    let watch = crate::routes::stream::session_watch(&s, &extensions);
+    let opened = LiveSocket::open(&s, &aid, &person, claim, text)
+        .map(|(l, w)| (l.holding(slot).for_session(watch), w));
     let mut res = axum::http::StatusCode::OK.into_response();
     res.extensions_mut()
         .insert(LiveOpened(std::sync::Arc::new(std::sync::Mutex::new(
@@ -495,6 +539,7 @@ pub async fn reopen(
     creds: &clax_http::identity::SocketCredentials,
 ) -> Option<Result<(LiveSocket, String), LiveStep>> {
     let client = clax_http::socket_caps::SocketClient::of_credentials(creds);
+    let client_session = creds.session.clone();
     let (creds, a, token) = (creds.clone(), aid.to_string(), s.token.clone());
     let hosted = s.hosted.is_some();
     let (person, claim, text) = s
@@ -531,5 +576,9 @@ pub async fn reopen(
         .await
         .ok()?;
     let slot = s.sockets.hold(&client);
-    Some(LiveSocket::open(s, aid, &person, claim, text).map(|(l, w)| (l.holding(slot), w)))
+    let watch = client_session.map(|h| s.session_ends.watch(&h));
+    Some(
+        LiveSocket::open(s, aid, &person, claim, text)
+            .map(|(l, w)| (l.holding(slot).for_session(watch), w)),
+    )
 }

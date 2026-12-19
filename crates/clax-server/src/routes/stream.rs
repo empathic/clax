@@ -53,7 +53,11 @@ use std::convert::Infallible;
 /// connected person's browser), whose `questions` and `inbox` topics alone
 /// it may hold; a person's stream, and a hosted daemon's guest's, carries
 /// agents' drafts on its `working` topics; a person's stream ends once the
-/// person is revoked. A stream
+/// person is revoked. A stream opened with a hosted browser session on a
+/// clax's own server ends, delivering nothing more, once the instance's
+/// send of its holder's rows tells that server the session no longer reads
+/// the clax (a sign-out, a removed share, a change of rights, a
+/// revocation: `clax_http::site_host::take_in`). A stream
 /// opened through the extension gateway is live-only
 /// ([`clax_realtime::stream::live_only_admits`]); only requests with the credential
 /// it was opened with change or resume it, and it ends, delivering nothing
@@ -126,10 +130,13 @@ async fn open_sse(
     let announce = clax.is_none() && browser_session(&who, &extensions);
     let client = clax_http::socket_caps::SocketClient::of_request(&s, &headers, &extensions);
     let slot = slot_for(&s, &client, resume)?;
-    let conn = open_stream_with(&s, who, local, credential, resume, guest, announce)
+    let mut conn = open_stream_with(&s, who, local, credential, resume, guest, announce)
         .await?
         .holding(Some(slot))
         .ending_on(crate::routes::events::owner_session_ended(&s, &extensions));
+    if let Some(w) = session_watch(&s, &extensions) {
+        conn = conn.for_session(w);
+    }
     let chunks = futures::stream::unfold(conn, |mut c| async move {
         c.next().await.map(|b| (Ok::<_, Infallible>(b), c))
     });
@@ -208,6 +215,20 @@ pub async fn open_stream_with(
         conn = conn.ready_with("clax_stream", json!(at));
     }
     Ok(conn)
+}
+
+/// A watch of the hosted browser session a request was made with (its row
+/// key), which ends the stream or socket it opens once that session stops
+/// reading the artifact of the clax's server that holds it
+/// ([`clax_realtime::session_ends`]); `None` without one.
+pub fn session_watch(
+    s: &AppState,
+    extensions: &axum::http::Extensions,
+) -> Option<clax_realtime::session_ends::SessionWatch> {
+    extensions
+        .get::<clax_http::hosted::HostedRequest>()
+        .and_then(|h| h.cookie_sha256.as_deref())
+        .map(|hash| s.session_ends.watch(hash))
 }
 
 /// Whether a stream request speaks for a hosted browser session alone (its
@@ -329,9 +350,12 @@ async fn open_ws(
     let slot = slot_for(&s, &client, resume)?;
     let mut creds = clax_http::identity::SocketCredentials::of_request(&who, &s.token, &extensions);
     creds.address = client.address();
-    let conn = open_stream_with(&s, who, local, credential, resume, guest, announce)
+    let mut conn = open_stream_with(&s, who, local, credential, resume, guest, announce)
         .await?
         .holding(Some(slot));
+    if let Some(w) = session_watch(&s, &extensions) {
+        conn = conn.for_session(w);
+    }
     let mut res = StatusCode::OK.into_response();
     res.extensions_mut()
         .insert(SocketStream(std::sync::Arc::new(std::sync::Mutex::new(
