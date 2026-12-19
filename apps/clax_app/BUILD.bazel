@@ -642,6 +642,7 @@ apple_bundle_version(
     name = "macos_version",
     build_version = VERSION_CODE,
     short_version_string = VERSION_NAME,
+    target_compatible_with = ["@platforms//os:macos"],
 )
 
 # The Runner's Info.plist with the copyright of
