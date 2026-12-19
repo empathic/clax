@@ -559,6 +559,7 @@ async fn report_presence(
             if s.presence.leave(aid, &v.public_id) {
                 clax_realtime::presence::announce(&s.events, &s.presence, aid);
             }
+            note_engagement(&s, aid);
             return Ok(presence_answer(&s));
         }
         // A page in use keeps its viewer's live seat (spec §16.1).
@@ -591,5 +592,15 @@ async fn report_presence(
     if changed {
         clax_realtime::presence::announce(&s.events, &s.presence, aid);
     }
+    note_engagement(&s, aid);
     Ok(presence_answer(&s))
+}
+
+/// On a clax's own server, notes what a report changed of its people's
+/// engagement there, which the instance is told
+/// ([`clax_http::engagement::Told`]); nothing elsewhere.
+fn note_engagement(s: &AppState, aid: &str) {
+    if s.instance_link.is_some() {
+        s.engagement_told.note(&s.presence, aid, s.store.now_utc());
+    }
 }

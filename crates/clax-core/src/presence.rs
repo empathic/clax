@@ -452,6 +452,23 @@ impl Presence {
         out
     }
 
+    /// Whether a tab of `public_id`'s on `aid` whose report has not lapsed
+    /// was focused at its report, and the latest input on any such tab;
+    /// `None` with no such tab. What [`Presence::engaged_at`] answers from.
+    pub fn engagement(&self, aid: &str, public_id: &str) -> Option<(bool, Option<DateTime<Utc>>)> {
+        let now = self.clock.now();
+        let map = self.entries.lock().unwrap();
+        let e = map.get(&(aid.to_string(), public_id.to_string()))?;
+        let live: Vec<&Tab> = e.tabs.values().filter(|t| !lapsed(t, now)).collect();
+        if live.is_empty() {
+            return None;
+        }
+        Some((
+            live.iter().any(|t| t.focused),
+            live.iter().filter_map(|t| t.input_at).max(),
+        ))
+    }
+
     /// When `public_id` last engaged with `aid`, on a tab whose report has
     /// not lapsed: the newest of its tabs' last input and, for a tab focused
     /// at its last report, that report. `None` with no such tab. A hidden

@@ -392,6 +392,16 @@ pub struct AppState {
     /// were opened with, which end when the session stops reading
     /// (`clax_realtime::session_ends`).
     pub session_ends: Arc<clax_realtime::session_ends::SessionEnds>,
+    /// On a clax's own server, what it told the instance of each person's
+    /// engagement on its page, and the changes waiting to be told
+    /// ([`crate::engagement::Told`]), which its host takes
+    /// ([`crate::engagement::Told::take`]) and sends the instance, putting
+    /// back what does not arrive. Empty elsewhere.
+    pub engagement_told: Arc<crate::engagement::Told>,
+    /// On the instance, each person's engagement on each clax as the
+    /// clax's server told it ([`crate::engagement::engaged`]), which the
+    /// suggestion of where to ask reads. Empty elsewhere.
+    pub engagement_heard: Arc<crate::engagement::Heard>,
     pub instance_link: Option<Arc<dyn crate::clax_link::InstanceLink>>,
     /// On a clax's own server on the Worker, the key its site's handshake
     /// states are signed with ([`crate::site_access::new_state_secret`]):
@@ -691,6 +701,8 @@ impl AppState {
             ticket_gate: false,
             held_passes: Arc::default(),
             session_ends: Arc::default(),
+            engagement_told: Arc::default(),
+            engagement_heard: Arc::default(),
             instance_link: None,
             site_state_key: None,
             draft_pulls: Arc::default(),
@@ -744,6 +756,10 @@ impl AppState {
         }
         clax_realtime::working::sweep_and_announce(&self.store, &self.working, &self.events).await;
         clax_realtime::presence::sweep_and_announce(&self.presence, &self.events);
+        if self.instance_link.is_some() {
+            self.engagement_told
+                .note_told(&self.presence, self.store.now_utc());
+        }
         clax_realtime::drafts::sweep_and_announce(&self.drafts, &self.events);
         self.stream.sweep();
         self.seats.sweep();
