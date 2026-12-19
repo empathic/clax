@@ -1430,9 +1430,14 @@ fn copy_taken_to_keep(seq: u64, kept: u64) -> Option<u64> {
 /// - its realtime: `GET` and `PUT /api/artifacts/<ID>/presence`, `GET
 ///   /api/artifacts/<ID>/live` (the live layers' socket), `GET
 ///   /api/artifacts/<ID>/stream` (its own stream's socket) and `POST
-///   /api/artifacts/<ID>/stream/<stream ID>`.
+///   /api/artifacts/<ID>/stream/<stream ID>`;
+/// - the reads of its threads ([`thread_read`]), which the Worker sends
+///   it only while [`threads_at_shell`] says so.
 pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
     use worker::Method::{Get, Post, Put};
+    if let Some(aid) = thread_read(method, path) {
+        return Some(aid);
+    }
     let segs: Vec<&str> = path.split('/').collect();
     let aid = match (method, segs.as_slice()) {
         (Get, ["", "api", "artifacts", aid, "versions" | "files" | "assets"]) => *aid,
@@ -1447,6 +1452,33 @@ pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<
         _ => return None,
     };
     ArtifactId::parse(aid).is_ok().then_some(aid)
+}
+
+/// The clax a read of its threads is of, the ID well formed: `GET
+/// /api/artifacts/<ID>/threads` and `/threads/<thread ID>`. Its shell
+/// object answers them from the thread store it holds
+/// (`crate::shell`'s The clax's threads).
+pub(crate) fn thread_read<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
+    let segs: Vec<&str> = path.split('/').collect();
+    let aid = match (method, segs.as_slice()) {
+        (worker::Method::Get, ["", "api", "artifacts", aid, "threads"]) => *aid,
+        (worker::Method::Get, ["", "api", "artifacts", aid, "threads", tid]) if !tid.is_empty() => {
+            *aid
+        }
+        _ => return None,
+    };
+    ArtifactId::parse(aid).is_ok().then_some(aid)
+}
+
+/// Whether the Worker sends a ticketed read of a clax's threads
+/// ([`thread_read`]) to its shell object: once claxen's threads move
+/// (`clax_store::thread_rows::UNMOVED` lists nothing), or with the test
+/// routes on, where a test moves one clax's threads (`POST
+/// /_worker/threads`, `crate::instance`). Otherwise the instance answers
+/// it, as every thread request.
+pub(crate) fn threads_at_shell(env: &Env) -> bool {
+    clax_store::thread_rows::UNMOVED.is_empty()
+        || crate::instance::var(env, "CLAX_TEST_ROUTES") == "1"
 }
 
 /// 404 `not_found` as JSON, as the instance answers an artifact that is

@@ -106,6 +106,16 @@
 //     (`POST /_worker/hibernate`) and the stream it kept is reopened: a
 //     reopened stream that named none would send the clax's topics, its
 //     live seat among them, back to the instance's seats.
+// 18. a clax's threads held by its shell object (src/shell.rs, The clax's
+//     threads): while no clax's threads move, the instance keeps them (`GET
+//     /_worker/threads` says none moved) and a ticketed read of them at
+//     the shell object is 503 `threads_elsewhere`; moved by the test route
+//     (`POST /_worker/threads`, which a pass does once every write effect
+//     crosses the outbox), a ticketed list and one thread are answered by
+//     the shell object from its thread store, and the same reads with no
+//     ticket by the instance from there, each as the instance answered
+//     before the move; a write through the instance is 503
+//     `threads_elsewhere`.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -546,6 +556,9 @@ async function run() {
     // 17. A browser session's stream, reopened after the instance's wake.
     await streamAfterWake({ mode, host, origin, owner, ada });
 
+    // 18. A clax's threads, held by its shell object.
+    await shellThreads({ mode, port, host, origin, owner, shell, ada, publish });
+
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
 
@@ -675,6 +688,48 @@ async function shellObject({ mode, port, host, origin, owner, shell, ada, publis
   const after = await ticketed(sam, await ticketOf(sam), "GET", `/api/artifacts/${c}/versions`);
   check(after.status === 404 && after.headers["x-clax-served-by"] === "shell", `${mode}: Kai's next ticketed read of ${c} is refused there`, { status: after.status, by: after.headers["x-clax-served-by"], text: after.text.slice(0, 200) });
   adaStream.close();
+}
+
+/** Check 17 (see the top): a clax's threads, held by its shell object. */
+async function shellThreads({ mode, port, host, origin, owner, shell, ada, publish }) {
+  const c = await publish("Shell threads");
+  const boundary = "clax-" + Math.random().toString(36).slice(2);
+  const part = (name, value) => `--${boundary}\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+  const anchor = { kind: "element", selector: "main", quote: null, prefix: null, suffix: null, html_hash: null, rect: null, custom_name: null, file: "index.html" };
+  const form = (fields) => Object.entries(fields).map(([k, v]) => part(k, v)).join("") + `--${boundary}--\r\n`;
+  const multipart = (method, path, fields) =>
+    send(port, method, path, { host, authorization: `Bearer ${TOKEN}`, "content-type": `multipart/form-data; boundary=${boundary}` }, form(fields));
+  const made = await multipart("POST", `/api/artifacts/${c}/threads`, { anchor: JSON.stringify(anchor), body: "Held by the shell", version: "1" });
+  const tid = made.json?.thread?.id ?? made.json?.id;
+  check(made.status === 201 && tid, `${mode}: the owner opens a thread on ${c}`, { status: made.status, text: made.text.slice(0, 300) });
+  const ticket = (await shell(ada, "POST", "/api/hosted/ticket", {})).json?.ticket;
+  check(Boolean(ticket), `${mode}: the instance issues the owner a ticket`, ticket);
+  const ticketed = (path) => send(port, "GET", path, { host, origin, "sec-fetch-site": "same-origin", cookie: `clax_session=${ada}`, "x-clax-ticket": ticket });
+  const reads = [`/api/artifacts/${c}/threads`, `/api/artifacts/${c}/threads/${tid}`];
+  const before = {};
+  for (const path of reads) {
+    const r = await shell(ada, "GET", path);
+    check(r.status === 200 && r.headers["x-clax-served-by"] === "instance" && r.text.includes("Held by the shell"), `${mode}: ${path} is the instance's before a move`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+    before[path] = r.text;
+  }
+  const unmoved = await owner("GET", `/_worker/threads?artifact=${c}`);
+  check(unmoved.status === 200 && unmoved.json?.state === null, `${mode}: no clax's threads move while the outbox does not carry every write effect`, unmoved.text);
+  const kept = await ticketed(reads[0]);
+  check(kept.status === 503 && kept.headers["x-clax-served-by"] === "shell" && kept.json?.error?.code === "threads_elsewhere", `${mode}: a ticketed read of threads the instance keeps is 503 threads_elsewhere at the shell object`, { status: kept.status, by: kept.headers["x-clax-served-by"], text: kept.text.slice(0, 200) });
+
+  const moved = await owner("POST", `/_worker/threads?artifact=${c}`);
+  check(moved.status === 200, `${mode}: the test route moves ${c}'s threads to its shell object`, { status: moved.status, text: moved.text.slice(0, 300) });
+  const state = await owner("GET", `/_worker/threads?artifact=${c}`);
+  check(state.json?.state === "moved", `${mode}: the instance marks ${c}'s threads moved`, state.text);
+  for (const path of reads) {
+    const r = await ticketed(path);
+    check(r.status === 200 && r.headers["x-clax-served-by"] === "shell", `${mode}: ${path} with a ticket is answered by the clax's shell object`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+    check(r.text === before[path], `${mode}: and as the instance answered it before the move`, { shell: r.text.slice(0, 400), before: before[path].slice(0, 400) });
+    const plain = await shell(ada, "GET", path);
+    check(plain.status === 200 && plain.headers["x-clax-served-by"] === "instance" && plain.text === before[path], `${mode}: ${path} without a ticket is the instance's, read from the shell object, as before`, { status: plain.status, by: plain.headers["x-clax-served-by"], text: plain.text.slice(0, 400) });
+  }
+  const write = await owner("POST", `/api/artifacts/${c}/threads/${tid}/comments`, { body: "A reply" });
+  check(write.status === 503 && write.json?.error?.code === "threads_elsewhere", `${mode}: a write of moved threads through the instance is 503 threads_elsewhere`, { status: write.status, text: write.text.slice(0, 200) });
 }
 
 /** Check 6, last (it leaves the claxen' objects work of their own): an
