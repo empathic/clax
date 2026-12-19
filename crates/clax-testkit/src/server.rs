@@ -278,9 +278,6 @@ impl clax_core::content::ContentStore for Deferred {
     }
 }
 
-/// The handshake state [`TestServer::site_cookie`] binds its codes to.
-pub const SITE_STATE: &str = "testkit-site-state";
-
 /// A browser login's two halves: the owner cookie it set (`name=value`) and
 /// the proof its page wrote into the origin's storage, which a browser of
 /// the owner's sends beside the cookie
@@ -374,6 +371,13 @@ pub struct TestServer {
     /// The IPv6 loopback twin of an IPv4 daemon's port ([`listen`]).
     _v6_twin: Option<tokio::net::TcpSocket>,
     _dir: Arc<tempfile::TempDir>,
+}
+
+/// The claxen's access stores of a hosted daemon, as `clax_http::state`
+/// makes them for one started hosted: the owner asks there as a hosted
+/// owner (`clax_store::access::Asker::Owner`), within their own reach.
+fn hosted_access(s: &mut AppState) {
+    s.access = clax_http::access_host::default_host(&s.store, &s.home, true, &s.apps);
 }
 
 impl TestServer {
@@ -521,6 +525,7 @@ impl TestServer {
             let origin = format!("http://localhost:{}", s.port);
             s.hosted = clax_http::hosted::Hosted::new(&origin, secret.as_deref())
                 .map(|h| Arc::new(h.with_clock(limits_clock)));
+            hosted_access(s);
             f(s);
         };
         Self::start(
@@ -557,6 +562,7 @@ impl TestServer {
                         .with_retired_content_origin(&retired)
                 })
                 .map(Arc::new);
+            hosted_access(s);
         };
         Self::start(
             dir,
@@ -1027,27 +1033,29 @@ impl TestServer {
             .unwrap()
     }
 
-    /// The `Cookie` header of a new site session of the owner's on
-    /// artifact `id`'s site host (`clax_site=<ID>`), made as the shell
-    /// makes one: a code from `POST /api/artifacts/<id>/site-code` with the
-    /// token, redeemed at the site's `/_clax/session`.
+    /// The `Cookie` header of a new pass of the owner's on artifact `id`'s
+    /// site host (`clax_site=t.<pass>`), got as a tab gets one: a code for
+    /// a pass from `POST /api/artifacts/<id>/pass` with the token (the
+    /// daemon's own session), redeemed at the site's `/_clax/session`
+    /// beside the state.
     ///
     /// # Panics
-    /// When the daemon mints no code or sets no cookie.
+    /// When the daemon issues no pass or sets no cookie.
     pub async fn site_cookie(&self, id: &str) -> String {
         self.try_site_cookie(id)
             .await
-            .unwrap_or_else(|| panic!("no site code for {id}"))
+            .unwrap_or_else(|| panic!("no pass for {id}"))
     }
 
-    /// [`TestServer::site_cookie`], `None` when the daemon mints no code.
+    /// [`TestServer::site_cookie`], `None` when the daemon issues no pass.
     pub async fn try_site_cookie(&self, id: &str) -> Option<String> {
+        let state = self.site_state(id);
         let res = self
             .authed(
                 self.client
-                    .post(format!("{}/api/artifacts/{id}/site-code", self.base)),
+                    .post(format!("{}/api/artifacts/{id}/pass", self.base)),
             )
-            .json(&serde_json::json!({"next": "/", "state": SITE_STATE}))
+            .json(&serde_json::json!({"state": state.hash()}))
             .send()
             .await
             .unwrap();
@@ -1055,19 +1063,46 @@ impl TestServer {
             return None;
         }
         let v: serde_json::Value = res.json().await.unwrap();
-        Some(
-            self.redeem_site_code(v["src"].as_str().unwrap(), SITE_STATE)
-                .await,
+        let src = self.code_src(id, v["code"].as_str().unwrap(), &state.hash(), "/");
+        Some(self.redeem_site_code(&src, &state.secret).await)
+    }
+
+    /// A handshake state for artifact `id`'s site as the site issues one
+    /// (`clax_http::site_access::new_state_secret`, under this daemon's
+    /// key): its secret goes in the state cookie
+    /// ([`TestServer::redeem_site_code`]), its hash in the address and
+    /// the pass request.
+    pub fn site_state(&self, id: &str) -> clax_http::site_access::StateSecret {
+        let aid = clax_core::ArtifactId::parse(id).unwrap();
+        clax_http::site_access::new_state_secret(
+            &self.state.visitor_keys().state_key(),
+            &aid,
+            self.state.apps.now(),
         )
     }
 
-    /// Follows `src` (a site code's `/_clax/session` address, on the site
-    /// host it names) to this daemon with the state cookie of `state` (the
-    /// code's): the `Cookie` header of the session it sets.
+    /// The site's `/_clax/session` address that redeems `code` beside
+    /// `state` and goes on to `next`.
+    pub fn code_src(&self, id: &str, code: &str, state: &str, next: &str) -> String {
+        let aid = clax_core::ArtifactId::parse(id).unwrap();
+        let public = format!("localhost:{}", self.addr.port());
+        let origin = clax_http::site_access::site_origin(&self.state, &aid, &public);
+        let mut u = reqwest::Url::parse(&format!("{origin}/_clax/session")).unwrap();
+        u.query_pairs_mut()
+            .append_pair("code", code)
+            .append_pair("state", state)
+            .append_pair("next", next);
+        u.to_string()
+    }
+
+    /// Follows `src` (a pass's `/_clax/session` address, on the site host
+    /// it names) to this daemon with the state cookie holding `secret`
+    /// (the state whose hash the code is bound to): the `Cookie` header of
+    /// the site cookie it sets.
     ///
     /// # Panics
     /// When it sets no site cookie.
-    pub async fn redeem_site_code(&self, src: &str, state: &str) -> String {
+    pub async fn redeem_site_code(&self, src: &str, secret: &str) -> String {
         let rest = src.split_once("://").map_or(src, |(_, r)| r);
         let at = rest.find('/').unwrap_or(rest.len());
         let (host, path) = rest.split_at(at);
@@ -1090,7 +1125,7 @@ impl TestServer {
             .header(reqwest::header::HOST, host)
             .header(
                 reqwest::header::COOKIE,
-                format!("{}={state}", clax_http::site_access::STATE_COOKIE),
+                format!("{}={secret}", clax_http::site_access::STATE_COOKIE),
             )
             .send()
             .await
@@ -1102,6 +1137,27 @@ impl TestServer {
             .to_str()
             .unwrap();
         set.split(';').next().unwrap().to_string()
+    }
+
+    /// Opens artifact `aid`'s site to the world (`world`) or closes it, as
+    /// its setting does: its clax's shell object decides first, and the
+    /// instance's rows and its app object follow.
+    ///
+    /// # Panics
+    /// When the change fails.
+    pub async fn set_world(&self, aid: &str, world: bool) {
+        let id = clax_core::ArtifactId::parse(aid).unwrap();
+        let op = clax_http::access_host::AccessOp::World { open: world };
+        let at = id.clone();
+        clax_http::access_host::change_access(&self.state, &id, op, move |st, replica| {
+            st.set_site_open_to_world_answered(&at, world, replica)
+        })
+        .await
+        .unwrap();
+        self.state.events.publish(clax_core::Event::SiteAccess {
+            artifact_id: aid.to_string(),
+            world,
+        });
     }
 
     /// A GET carrying the bearer token.

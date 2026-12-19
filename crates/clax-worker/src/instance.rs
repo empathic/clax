@@ -88,16 +88,28 @@
 //! the token when it was presented, a hosted session by its cookie's hash,
 //! never a token or a cookie) and what reopens it (the stream's ID; the
 //! artifact; a room socket's peer label and named rooms, and for one opened
-//! on a site host its `SiteCredentials`: the site session's hash, or the
+//! on a site host its `SiteCredentials`: the pass it lives by, or the
 //! visitor's ID). An object rebuilt
 //! after hibernation or eviction has empty hubs: at its first event it
 //! reopens each socket as the same caller, checked against the store again
 //! (a hosted session must still be live and still read the page; a site
-//! holder's site session too, a site visitor's site still open to the
-//! world): a
+//! holder's pass is decided by the clax's app object, a site visitor's
+//! site still open to the world): a
 //! stream gets a new stream and its `ready`, and the shell subscribes its
 //! topics again; a live or room socket joins again and is sent its welcome
 //! (and its rooms' peers).
+//!
+//! A site room socket whose pass's renewal goes unanswered is held (rule
+//! 10, `clax_server::routes::room::held_after`, as the daemon's room loop
+//! holds one): its rooms' frames wait in its receivers, what its page
+//! sends waits in the object's storage (`room_held:<key>`, at most
+//! [`MAX_STASH`] bytes), and its attachment says since when. It is
+//! checked again at each event that asks (a change to its site's access)
+//! and by the object's alarm, set every `ASK_AGAIN_S` while one is held:
+//! it resumes, what waited handed over in order; or closes, what waited
+//! forgotten; and held past `GIVE_UP_S` it closes 1013 `try again`. One
+//! held when the object woke is not opened again until a check finds it
+//! stays ([`Carried::Held`]).
 //!
 //! # Seats and presence across a wake
 //!
@@ -211,7 +223,7 @@ use clax_http::site_access::SiteCredentials;
 use clax_http::state::AppState;
 use clax_realtime::stream::Conn;
 use clax_server::routes::live_layers::{LiveOpened, LiveSocket, LiveStep};
-use clax_server::routes::room::{RoomCheck, RoomOpened, RoomSocket, RoomStep};
+use clax_server::routes::room::{self, RoomCheck, RoomOpened, RoomSocket, RoomStep, Standing};
 use clax_server::routes::stream::{SocketStream, open_stream};
 use clax_store::Store;
 use serde::{Deserialize, Serialize};
@@ -286,6 +298,10 @@ fn pass_batch(env: &Env) -> usize {
 /// [`Host::test_route`]), itself not counted.
 pub(crate) const REQUESTS_PATH: &str = "/_worker/requests";
 
+/// How many of its latest requests the object names at
+/// [`REQUESTS_PATH`] (`seen`).
+const SEEN_KEPT: usize = 64;
+
 /// What a socket carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -321,6 +337,11 @@ struct Attachment {
     /// ([`RoomSocket::site`]), which its caller is found again by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     site: Option<SiteCredentials>,
+    /// Since when (the server's clock, Unix seconds) a site room socket is
+    /// held for its pass's renewal (rule 10): what the page sent meanwhile
+    /// waits in the object's storage ([`stash_key`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<i64>,
     #[serde(flatten)]
     creds: SocketCredentials,
 }
@@ -334,7 +355,28 @@ enum Carried {
     Stream(Box<Conn>),
     Live(Box<LiveSocket>),
     Room(Box<RoomSocket>),
+    /// A site room socket found held (its attachment's `held`) when the
+    /// object woke: not opened again until a check finds it stays.
+    Held(Box<HeldRoom>),
 }
+
+/// A site room socket held for its pass's renewal across a wake
+/// ([`Carried::Held`]): what it is checked by, and since when it is held.
+struct HeldRoom {
+    check: RoomCheck,
+    since: Option<i64>,
+}
+
+/// The storage key of what the page of held socket `sock` sent while it
+/// was held, in order (JSON, a list of text messages).
+fn stash_key(sock: &str) -> String {
+    format!("room_held:{sock}")
+}
+
+/// The most a held socket's page may send while it is held (bytes, all
+/// messages together): past it the socket closes [`room::GIVE_UP`], as
+/// one held too long does, and its page connects again.
+const MAX_STASH: usize = 1024 * 1024;
 
 /// A socket and what it carries.
 struct Socket {
@@ -347,6 +389,9 @@ pub(crate) struct Instance {
     pub(crate) app: AppState,
     pub(crate) router: axum::Router,
     sockets: RefCell<HashMap<String, Socket>>,
+    /// The object's storage, where held sockets' messages wait
+    /// ([`stash_key`]).
+    sql: worker::SqlStorage,
     /// The seats and presence last written to storage, as written.
     kept: RefCell<String>,
     /// Whether the open hook questions' graces were started.
@@ -439,12 +484,15 @@ pub(crate) struct Host {
     /// The requests this object took since it was made, the test route's
     /// own aside (`GET /_worker/requests`).
     served: Cell<u64>,
+    /// With the test routes on, what each of those requests was (`<method>
+    /// <host><path>`), the latest [`SEEN_KEPT`]: the test route's aside.
+    seen: RefCell<std::collections::VecDeque<String>>,
     /// In the instance role, the calls the claxen's own servers made of
     /// it since it was made, by kind (`crate::clax`): site requests handed
     /// over, document changes told, view batches handed over, copies
     /// asked for, app host room callers decided (and decided again), and
     /// hosted sessions checked again.
-    pub(crate) from_claxen: Cell<[u64; 6]>,
+    pub(crate) from_claxen: Cell<[u64; 7]>,
     /// In the instance role, the times the Worker asked where the claxen's
     /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
@@ -466,8 +514,8 @@ pub(crate) struct Host {
     /// yet (`crate::clax`), read from its storage at its first use.
     pub(crate) outbox: clax_http::clax_link::Outbox,
     /// In the artifact role, its app object (`crate::clax`), woken from its
-    /// storage at its first use.
-    pub(crate) app: RefCell<Option<clax_core::access::app::AppObject>>,
+    /// storage at its first use: the one its server decides its site by.
+    pub(crate) apps: Arc<clax_http::app_access::AppSites>,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -546,9 +594,26 @@ fn rust_err(e: impl std::fmt::Display) -> worker::Error {
     worker::Error::RustError(e.to_string())
 }
 
+/// What reaches an object's SQL storage: its `State`, or the storage.
+pub(crate) trait Stored {
+    fn stored_sql(&self) -> worker::SqlStorage;
+}
+
+impl Stored for State {
+    fn stored_sql(&self) -> worker::SqlStorage {
+        self.storage().sql()
+    }
+}
+
+impl Stored for worker::SqlStorage {
+    fn stored_sql(&self) -> worker::SqlStorage {
+        self.clone()
+    }
+}
+
 /// The object's own key-value rows (`_clax_instance`).
-fn kv_table(state: &State) -> Result<worker::SqlStorage> {
-    let sql = state.storage().sql();
+fn kv_table(state: &impl Stored) -> Result<worker::SqlStorage> {
+    let sql = state.stored_sql();
     run(
         &sql,
         "CREATE TABLE IF NOT EXISTS _clax_instance (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -557,7 +622,7 @@ fn kv_table(state: &State) -> Result<worker::SqlStorage> {
     Ok(sql)
 }
 
-pub(crate) fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
+pub(crate) fn kv_get(state: &impl Stored, key: &str) -> Result<Option<String>> {
     let sql = kv_table(state)?;
     let row = sql
         .exec_raw(
@@ -575,8 +640,8 @@ pub(crate) fn kv_get(state: &State, key: &str) -> Result<Option<String>> {
 
 /// [`kv_get`] that writes nothing: `None` while the table does not exist
 /// (a clax's object that never took a copy holds none).
-pub(crate) fn kv_peek(state: &State, key: &str) -> Result<Option<String>> {
-    let sql = state.storage().sql();
+pub(crate) fn kv_peek(state: &impl Stored, key: &str) -> Result<Option<String>> {
+    let sql = state.stored_sql();
     let held = sql
         .exec_raw(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_clax_instance'",
@@ -592,7 +657,7 @@ pub(crate) fn kv_peek(state: &State, key: &str) -> Result<Option<String>> {
     kv_get(state, key)
 }
 
-pub(crate) fn kv_delete(state: &State, key: &str) -> Result<()> {
+pub(crate) fn kv_delete(state: &impl Stored, key: &str) -> Result<()> {
     let sql = kv_table(state)?;
     run(
         &sql,
@@ -601,7 +666,7 @@ pub(crate) fn kv_delete(state: &State, key: &str) -> Result<()> {
     )
 }
 
-pub(crate) fn kv_put(state: &State, key: &str, value: &str) -> Result<()> {
+pub(crate) fn kv_put(state: &impl Stored, key: &str, value: &str) -> Result<()> {
     let sql = kv_table(state)?;
     run(
         &sql,
@@ -1038,8 +1103,9 @@ impl Instance {
         state: &State,
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
+        apps: &Arc<clax_http::app_access::AppSites>,
     ) -> Result<Rc<Instance>> {
-        Self::build_on(role, state, env, content, false)
+        Self::build_on(role, state, env, content, apps, false)
     }
 
     /// The artifact role's server over an empty database in memory, with a
@@ -1051,8 +1117,9 @@ impl Instance {
         state: &State,
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
+        apps: &Arc<clax_http::app_access::AppSites>,
     ) -> Result<Rc<Instance>> {
-        Self::build_on(Role::Artifact, state, env, content, true)
+        Self::build_on(Role::Artifact, state, env, content, apps, true)
     }
 
     /// [`Instance::build`], over a database in memory when `absent`
@@ -1062,6 +1129,7 @@ impl Instance {
         state: &State,
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
+        apps: &Arc<clax_http::app_access::AppSites>,
         absent: bool,
     ) -> Result<Rc<Instance>> {
         let content = content.clone().map_err(worker::Error::RustError)?;
@@ -1147,14 +1215,24 @@ impl Instance {
         // Each clax's access record is its shell object's (`crate::shell`),
         // moved there from the instance's rows; a clax's own server keeps
         // none.
+        // A clax's own server reaches its shell object directly, and
+        // decides its site by the app object its host keeps.
         app.access = match role {
             Role::Instance => Arc::new(clax_http::access_host::MovingAccess::new(
                 crate::shell::WorkerAccess::new(env.clone()),
                 app.store.clone(),
                 app.hosted.is_some(),
             )),
-            Role::Artifact => Arc::new(clax_http::access_host::NoAccess),
+            // One that holds no copy has no record to have moved.
+            Role::Artifact if absent => Arc::new(crate::shell::WorkerAccess::new(env.clone())),
+            Role::Artifact => Arc::new(crate::shell::ClaxAccess::new(env.clone())),
         };
+        if role == Role::Artifact {
+            app.apps = apps.clone();
+            // The server built last is the one told.
+            apps.clear_on_change();
+            app.watch_apps();
+        }
         // A clax's visitors are the instance's: known by its keys, which
         // its copies carry.
         if role == Role::Artifact && !absent {
@@ -1253,6 +1331,7 @@ impl Instance {
             app,
             router,
             sockets: RefCell::default(),
+            sql: state.storage().sql(),
             kept: RefCell::new(kept_json),
             graced: Cell::new(false),
             analytics_read: Cell::new(false),
@@ -1295,15 +1374,198 @@ impl Instance {
 
     /// Sends every socket what it has; closes those that ended; checks
     /// again the room sockets that asked ([`RoomStep::Recheck`]: a new
-    /// version, or for a site holder's a change to who may read), closing
-    /// each that no longer [`RoomCheck::stays`].
+    /// version, or for a site holder's a change to who may read), and
+    /// judges each by what the check finds ([`Instance::judge`]).
     pub(crate) async fn settle(&self) {
         let recheck = self.drain_all();
         for (key, check) in recheck {
-            if !check.stays(&self.app).await {
-                self.close(&key, 4403, "revoked");
+            let found = check.standing(&self.app).await;
+            self.judge(&key, found).await;
+        }
+    }
+
+    /// Checks again every room socket held for its pass's renewal (rule
+    /// 10), as the alarm does: each resumes, stays held, or closes.
+    pub(crate) async fn recheck_held(&self) {
+        let held: Vec<(String, RoomCheck)> = self
+            .sockets
+            .borrow()
+            .iter()
+            .filter_map(|(k, s)| match &s.carried {
+                Carried::Room(r) if r.held_since().is_some() => Some((k.clone(), r.check())),
+                Carried::Held(h) => Some((k.clone(), h.check.clone())),
+                _ => None,
+            })
+            .collect();
+        for (key, check) in held {
+            let found = check.standing(&self.app).await;
+            self.judge(&key, found).await;
+        }
+        self.settle().await;
+    }
+
+    /// How many room sockets are held for their pass's renewal: the alarm
+    /// checks them again every `ASK_AGAIN_S` meanwhile.
+    pub(crate) fn held_count(&self) -> usize {
+        self.sockets
+            .borrow()
+            .values()
+            .filter(|s| match &s.carried {
+                Carried::Room(r) => r.held_since().is_some(),
+                Carried::Held(_) => true,
+                _ => false,
+            })
+            .count()
+    }
+
+    /// What check `found` does to room socket `key` (rule 10,
+    /// [`room::held_after`]): it closes; it is held, which its attachment
+    /// keeps; or it stays, and what its page sent while it was held is
+    /// handed to it in order and what its rooms kept for it is sent. A
+    /// socket held across a wake ([`Carried::Held`]) is opened again
+    /// first.
+    async fn judge(&self, key: &str, found: Standing) {
+        let now = self.app.apps.now();
+        let (ws, was, verdict, reopen) = {
+            let mut sockets = self.sockets.borrow_mut();
+            let Some(s) = sockets.get_mut(key) else {
+                return;
+            };
+            match &mut s.carried {
+                Carried::Room(room) => {
+                    let was = room.held_since();
+                    let verdict = room.judge(now, found);
+                    (
+                        s.ws.clone(),
+                        was,
+                        verdict.map(|c| (c, room.held_since())),
+                        false,
+                    )
+                }
+                Carried::Held(h) => {
+                    let was = h.since;
+                    let verdict = room::held_after(now, Some(found), &mut h.since);
+                    let stays = verdict.is_none() && h.since.is_none();
+                    (s.ws.clone(), was, verdict.map(|c| (c, h.since)), stays)
+                }
+                _ => return,
+            }
+        };
+        if let Some(((code, why), _)) = verdict {
+            self.close(key, code, why);
+            return;
+        }
+        // Neither held nor freed: nothing changes.
+        if was.is_none() && !reopen && self.held_now(key).is_none() {
+            return;
+        }
+        let Ok(Some(mut att)) = ws.deserialize_attachment::<Attachment>() else {
+            return;
+        };
+        let since = self.held_now(key);
+        if since.is_some() {
+            // Held now, or still: its attachment says so across a wake.
+            if was.is_none() || att.held.is_none() {
+                att.held = since;
+                let _ = ws.serialize_attachment(&att);
+            }
+            return;
+        }
+        // It stays: opened again first if it was held across a wake.
+        if reopen {
+            let opened = room::reopen(
+                &self.app,
+                &att.aid,
+                &att.peer,
+                &att.rooms,
+                &att.creds,
+                att.site.as_ref(),
+            )
+            .await;
+            match opened {
+                Some(Ok((r, first))) => {
+                    for f in first {
+                        let _ = ws.send_with_str(f);
+                    }
+                    att.rooms = r.joined();
+                    if let Some(s) = self.sockets.borrow_mut().get_mut(key) {
+                        s.carried = Carried::Room(Box::new(r));
+                    }
+                }
+                Some(Err(RoomStep::Close(c, r))) => {
+                    self.close(key, c, r);
+                    return;
+                }
+                _ => {
+                    self.close(key, 1008, "the room could not be reopened");
+                    return;
+                }
             }
         }
+        att.held = None;
+        // What its page sent while it was held, in order.
+        let stashed = self.take_stash(key);
+        if let Some(s) = self.sockets.borrow_mut().get_mut(key)
+            && let Carried::Room(room) = &mut s.carried
+        {
+            for t in stashed {
+                for f in room.message(&t) {
+                    let _ = ws.send_with_str(f);
+                }
+            }
+            att.rooms = room.joined();
+        }
+        let _ = ws.serialize_attachment(&att);
+        self.drain(key);
+    }
+
+    /// Since when socket `key` is held, if it is a held room socket.
+    fn held_now(&self, key: &str) -> Option<i64> {
+        match self.sockets.borrow().get(key).map(|s| &s.carried) {
+            Some(Carried::Room(r)) => r.held_since(),
+            Some(Carried::Held(h)) => h.since,
+            _ => None,
+        }
+    }
+
+    /// Keeps text `t` that the page of held socket `key` sent, after what
+    /// it sent before; `false` when that passes [`MAX_STASH`].
+    fn stash(&self, key: &str, t: &str) -> bool {
+        let k = stash_key(key);
+        let mut kept: Vec<String> = kv_get(&self.sql, &k)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        kept.push(t.to_string());
+        if kept.iter().map(String::len).sum::<usize>() > MAX_STASH {
+            return false;
+        }
+        match serde_json::to_string(&kept) {
+            Ok(j) => kv_put(&self.sql, &k, &j).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// What the page of socket `key` sent while it was held, forgotten
+    /// here.
+    fn take_stash(&self, key: &str) -> Vec<String> {
+        let k = stash_key(key);
+        let kept = kv_peek(&self.sql, &k)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        let _ = self.forget_stash(key);
+        kept
+    }
+
+    /// Forgets what the page of socket `key` sent while it was held.
+    fn forget_stash(&self, key: &str) -> Result<()> {
+        if kv_peek(&self.sql, &stash_key(key))?.is_some() {
+            kv_delete(&self.sql, &stash_key(key))?;
+        }
+        Ok(())
     }
 
     /// [`Instance::drain`] for every socket with something pending: the
@@ -1316,6 +1578,7 @@ impl Instance {
             .filter(|(_, s)| match &s.carried {
                 Carried::Stream(c) => c.pending(),
                 Carried::Live(_) | Carried::Room(_) => true,
+                Carried::Held(_) => false,
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -1325,7 +1588,11 @@ impl Instance {
     }
 
     fn close(&self, key: &str, code: u16, reason: &str) {
-        if let Some(s) = self.sockets.borrow_mut().remove(key) {
+        let removed = self.sockets.borrow_mut().remove(key);
+        if let Some(s) = removed {
+            if matches!(s.carried, Carried::Room(_) | Carried::Held(_)) {
+                let _ = self.forget_stash(key);
+            }
             let _ = s.ws.close(Some(code), Some(reason));
         }
     }
@@ -1370,10 +1637,13 @@ impl Instance {
                     }
                 }
             }
+            // Opened again only once a check finds it stays.
+            Carried::Held(_) => {}
         }
         if let Some((code, reason)) = end {
             let _ = s.ws.close(Some(code), Some(reason));
             sockets.remove(key);
+            let _ = self.forget_stash(key);
             return None;
         }
         recheck
@@ -1639,7 +1909,7 @@ impl Host {
         if self.role == Role::Artifact && (self.artifact.borrow().is_none() || self.erased.get()) {
             return built;
         }
-        let again = Instance::build(self.role, &self.state, &self.env, &self.content)
+        let again = Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps)
             .map_err(|e| e.to_string());
         if again.is_ok() {
             self.revived.set(false);
@@ -1740,6 +2010,19 @@ impl Host {
                         return;
                     }
                 }
+            }
+            // A site room socket held for its pass's renewal (rule 10)
+            // stays held, and is opened again once a check finds it stays
+            // (`Instance::judge`); the alarm checks it meanwhile.
+            Kind::Room if att.held.is_some() && att.site.is_some() => {
+                Carried::Held(Box::new(HeldRoom {
+                    check: RoomCheck {
+                        aid: att.aid.clone(),
+                        site: att.site.clone(),
+                        session: None,
+                    },
+                    since: att.held,
+                }))
             }
             // An app host's room socket on a clax's object: its caller is
             // decided again by the instance, which decided it first.
@@ -1885,10 +2168,14 @@ impl Host {
                 let retry = self.outbox.retry_in().map_or(0.0, |d| d.as_millis() as f64);
                 let waiting = (self.outbox_waiting() || inst.app.analytics.handed_waiting())
                     .then_some(now + retry);
-                match (sweep, waiting) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                }
+                // A held room socket is checked again every `ASK_AGAIN_S`
+                // (rule 10), until it stays or closes.
+                let held = (inst.held_count() > 0)
+                    .then_some(now + (clax_core::access::app::ASK_AGAIN_S * 1000) as f64);
+                [sweep, waiting, held]
+                    .into_iter()
+                    .flatten()
+                    .reduce(f64::min)
             }
         };
         // A copy a clax's server did not take yet is sent again soon.
@@ -2005,6 +2292,7 @@ impl Host {
             peer,
             rooms: Vec::new(),
             site: None,
+            held: None,
             creds,
         };
         let out = self.accept(inst, opened, att);
@@ -2031,6 +2319,7 @@ impl Host {
             peer,
             rooms: Vec::new(),
             site: None,
+            held: None,
             creds,
         };
         let ext = res.extensions_mut();
@@ -2102,12 +2391,15 @@ impl Host {
     /// - `GET /_worker/access?artifact=<ID>`: where the clax's access record
     ///   stands: `{instance: {moved, version, shares, link, listed, world},
     ///   shell}`, the instance's rows and the record its shell object holds
-    ///   (`null` with none), read from the object directly;
-    /// - `GET /_worker/requests`: `{requests, site_copies,
+    ///   (`null` with none), read from the object directly; `POST` there
+    ///   erases the shell object's record and forgets the move, as for a
+    ///   clax whose copy went to its server before its record moved;
+    /// - `GET /_worker/requests`: `{requests, seen, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
-    ///   sessions}}`, the
+    ///   sessions, moves}}`, the
     ///   requests the object took since it was made (this route's aside; the
-    ///   claxen's calls and the Worker's among them), where the claxen's
+    ///   claxen's calls and the Worker's among them) and what the latest
+    ///   were (`<method> <host><path>`), where the claxen's
     ///   copies stand ([`Host::site_copies`]), how often the Worker asked
     ///   that, and the calls the claxen's own servers made of it by kind
     ///   (`crate::clax`);
@@ -2150,6 +2442,9 @@ impl Host {
                     .await,
             );
         }
+        if path == "/_worker/access" && req.method() == axum::http::Method::POST {
+            return Some(self.unmove(inst, req.uri().query().unwrap_or("")).await);
+        }
         if path == "/_worker/access" {
             return Some(
                 self.access_probe(inst, req.uri().query().unwrap_or(""))
@@ -2161,12 +2456,13 @@ impl Host {
                 Ok(v) => v,
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
-            let [handed, docs, views, pulls, rooms, sessions] = self.from_claxen.get();
+            let [handed, docs, views, pulls, rooms, sessions, moves] = self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
+                "seen": self.seen.borrow().iter().collect::<Vec<_>>(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
-                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions},
+                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2220,10 +2516,11 @@ impl Host {
         if let Ok(old) = old {
             old.sockets.borrow_mut().clear();
         }
-        let fresh = match Instance::build(self.role, &self.state, &self.env, &self.content) {
-            Ok(i) => i,
-            Err(e) => return Some(Response::error(e.to_string(), 500)),
-        };
+        let fresh =
+            match Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps) {
+                Ok(i) => i,
+                Err(e) => return Some(Response::error(e.to_string(), 500)),
+            };
         let _ = self.inner.replace(Ok(fresh));
         self.revived.set(false);
         Some(Response::ok("rebuilt"))
@@ -2328,6 +2625,23 @@ impl Host {
             Err(clax_core::CoreError::Invalid { message, .. }) => Response::error(message, 400),
             Err(clax_core::CoreError::NotFound) => Response::error("not found", 404),
             Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
+    /// `POST /_worker/access?artifact=<ID>` (see [`InstanceDo::test_route`]).
+    async fn unmove(&self, inst: &Rc<Instance>, query: &str) -> Result<Response> {
+        let url = worker::Url::parse(&format!("http://probe/?{query}")).map_err(rust_err)?;
+        let arg = url
+            .query_pairs()
+            .find(|(k, _)| k == "artifact")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+        let Ok(aid) = clax_core::ArtifactId::parse(&arg) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        match inst.app.access.erase(&aid).await {
+            Ok(()) => Response::ok("unmoved"),
+            Err(e) => Response::error(format!("{e}"), 500),
         }
     }
 
@@ -2481,10 +2795,11 @@ impl Host {
                 .ok()
                 .flatten()
                 .is_some();
+        let apps = crate::clax::object_apps(&state);
         let inner = if role == Role::Artifact && artifact.is_none() {
             Err(crate::clax::NO_COPY.to_string())
         } else {
-            Instance::build(role, &state, &env, &content).map_err(|e| e.to_string())
+            Instance::build(role, &state, &env, &content, &apps).map_err(|e| e.to_string())
         };
         Host {
             role,
@@ -2502,14 +2817,15 @@ impl Host {
             artifact: RefCell::new(artifact),
             erased: Cell::new(erased),
             served: Cell::new(0),
-            from_claxen: Cell::new([0; 6]),
+            seen: RefCell::default(),
+            from_claxen: Cell::new([0; 7]),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
             refused: Cell::new(false),
             sync_complete: Cell::new(false),
             absent: RefCell::new(None),
             outbox: clax_http::clax_link::Outbox::default(),
-            app: RefCell::new(None),
+            apps,
         }
     }
 
@@ -2519,6 +2835,19 @@ impl Host {
     pub(crate) async fn fetch(&self, req: Request) -> Result<Response> {
         if req.path() != REQUESTS_PATH {
             self.served.set(self.served.get() + 1);
+            if var(&self.env, "CLAX_TEST_ROUTES") == "1" {
+                let url = req.url()?;
+                let mut seen = self.seen.borrow_mut();
+                if seen.len() == SEEN_KEPT {
+                    seen.pop_front();
+                }
+                seen.push_back(format!(
+                    "{} {}{}",
+                    req.method(),
+                    url.host_str().unwrap_or(""),
+                    url.path()
+                ));
+            }
         }
         let mut res = match self.role {
             Role::Instance => self.serve(req).await?,
@@ -2694,10 +3023,8 @@ impl Host {
         // (the input gate opens while a request awaits a fetch) closes the
         // socket, and on_text then drops the message.
         inst.settle().await;
-        if let (Some(t), Some(mut att)) = (text, att)
-            && let Some(check) = self.on_text(&inst, &ws, &mut att, t)
-        {
-            check.renew(&inst.app).await;
+        if let (Some(t), Some(mut att)) = (text, att) {
+            self.on_text(&inst, &ws, &mut att, t);
         }
         inst.settle().await;
         self.flush(&inst).await;
@@ -2734,7 +3061,7 @@ impl Host {
             // what waits for the instance (its views' sums among them).
             inst.app.sweep().await;
             self.tell_instance(&inst, true).await;
-            inst.settle().await;
+            inst.recheck_held().await;
             self.schedule(&inst).await;
             return Response::ok("");
         }
@@ -3006,21 +3333,16 @@ impl Host {
     /// A text message on socket `ws`: a stream's `ping` (the runtime
     /// answers it unless it arrives with other text) is answered `pong`;
     /// a live or room socket's goes to what it carries, and a room
-    /// socket's named rooms are kept in its attachment. A message on a
-    /// socket the object no longer holds (closed) is dropped. What it
-    /// answers is the site session to renew, when the message is a room
-    /// socket's that is due ([`RoomSocket::renewal`]).
-    fn on_text(
-        &self,
-        inst: &Instance,
-        ws: &WebSocket,
-        att: &mut Attachment,
-        t: &str,
-    ) -> Option<RoomCheck> {
+    /// socket's named rooms are kept in its attachment. A held room
+    /// socket's (rule 10) waits in the object's storage until a check
+    /// finds it stays ([`Instance::judge`]). A message on a socket the
+    /// object no longer holds (closed) is dropped.
+    fn on_text(&self, inst: &Instance, ws: &WebSocket, att: &mut Attachment, t: &str) {
         let mut sockets = inst.sockets.borrow_mut();
-        let s = sockets.get_mut(&att.sock)?;
+        let Some(s) = sockets.get_mut(&att.sock) else {
+            return;
+        };
         let mut close: Option<(u16, &'static str)> = None;
-        let mut renew = None;
         match &mut s.carried {
             Carried::Stream(_) => {
                 if t == "ping" {
@@ -3034,27 +3356,35 @@ impl Host {
                 Some(LiveStep::Close(c, r)) => close = Some((c, r)),
                 None => {}
             },
+            Carried::Room(_) | Carried::Held(_) if t.len() > MAX_ROOM_MESSAGE => {
+                close = Some((1009, "message too big"));
+            }
+            Carried::Held(_) => {
+                if !inst.stash(&att.sock, t) {
+                    close = Some(room::GIVE_UP);
+                }
+            }
+            Carried::Room(room) if room.held_since().is_some() => {
+                if !inst.stash(&att.sock, t) {
+                    close = Some(room::GIVE_UP);
+                }
+            }
             Carried::Room(room) => {
-                if t.len() > MAX_ROOM_MESSAGE {
-                    close = Some((1009, "message too big"));
-                } else {
-                    renew = room.renewal(inst.app.store.now_utc());
-                    for f in room.message(t) {
-                        let _ = ws.send_with_str(f);
-                    }
-                    let joined = room.joined();
-                    if joined != att.rooms {
-                        att.rooms = joined;
-                        let _ = ws.serialize_attachment(&*att);
-                    }
+                for f in room.message(t) {
+                    let _ = ws.send_with_str(f);
+                }
+                let joined = room.joined();
+                if joined != att.rooms {
+                    att.rooms = joined;
+                    let _ = ws.serialize_attachment(&*att);
                 }
             }
         }
         if let Some((c, r)) = close {
             let _ = ws.close(Some(c), Some(r));
             sockets.remove(&att.sock);
+            let _ = inst.forget_stash(&att.sock);
         }
-        renew
     }
 
     /// Drops what a closed socket carried: a stream detaches and is dropped
@@ -3064,6 +3394,9 @@ impl Host {
         let Ok(inst) = self.instance() else { return };
         if let Ok(Some(att)) = ws.deserialize_attachment::<Attachment>() {
             inst.sockets.borrow_mut().remove(&att.sock);
+            if att.held.is_some() {
+                let _ = inst.forget_stash(&att.sock);
+            }
         }
         self.schedule(&inst).await;
     }
@@ -3352,6 +3685,7 @@ mod tests {
             peer: "0123456789abcdef".into(),
             rooms: vec!["chat".into()],
             site: None,
+            held: None,
             creds: SocketCredentials {
                 session: Some("f".repeat(64)),
                 ..SocketCredentials::default()
@@ -3377,6 +3711,7 @@ mod tests {
             peer: "0123456789abcdef".into(),
             rooms: (0..8).map(|i| format!("room-{i:0>40}")).collect(),
             site: None,
+            held: None,
             creds: SocketCredentials {
                 viewer: Some("01J00000000000000000000000".into()),
                 token: Some("0".repeat(16)),
@@ -3385,7 +3720,7 @@ mod tests {
             },
         };
         for site in [
-            SiteCredentials::Session("e".repeat(64)),
+            SiteCredentials::Pass("e".repeat(64)),
             SiteCredentials::Visitor(format!("v_{}", "0".repeat(22))),
         ] {
             let att = Attachment {

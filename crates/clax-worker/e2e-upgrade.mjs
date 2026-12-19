@@ -62,11 +62,19 @@ const MODES = ["per_clax"];
 
 /** Differences the branch intends, each documented where `where` says.
  * An entry matches a difference by its mode (or "*"), its request key (a
- * RegExp over `<actor> <method> <path>`) and its field ("status",
- * "header:<name>" or "body"). Empty: no difference is documented as
- * intended for this rehearsal's requests. */
+ * RegExp over `<actor> <method> <path>`), its part when it names one (of
+ * a request with several answers) and its field ("status",
+ * "header:<name>" or "body"). */
 const ALLOWED = [
   // { mode: "*", key: /^anonymous GET example\b/, field: "header:x-example", why: "…", where: "docs/contract.md:123" },
+  {
+    mode: "*",
+    key: /frame handshake$/,
+    part: "code",
+    field: "body",
+    why: "the shell's code is asked at POST /api/artifacts/<ID>/pass, which answers {code}, where /site-code answered {src}",
+    where: "docs/contract.md, the frame's handshake (`POST /api/artifacts/<id>/pass`)",
+  },
 ];
 
 /** The response headers compared. Left out: `date`, `content-length` (the
@@ -206,16 +214,29 @@ class World {
     return send(this.port, method, path, headers, body);
   }
   /** The frame handshake for `actor` on `aid`'s site: the three requests'
-   * answers, and the site cookie it ends with ("" when it did not). */
+   * answers, and the site cookie it ends with ("" when it did not). The
+   * shell asks its code at `POST /api/artifacts/<ID>/pass` (`{code}`); a
+   * Worker before passes has no such route (404) and is asked at its
+   * `/site-code` (`{src}`). */
   async handshake(actor, aid) {
     const started = await send(this.port, "GET", "/_clax/session/start?next=%2F", { host: this.siteHost(aid) });
-    const state = setCookie(started, "clax_site_state");
-    const minted = await this.app(actor, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
+    // The cookie holds the state's secret; the page hands out what the
+    // code is bound to (its hash; the secret itself on a build before).
+    const secret = setCookie(started, "clax_site_state");
+    const state = /"state":"([A-Za-z0-9_-]+)"/.exec(started.text ?? "")?.[1] ?? secret;
+    let minted = await this.app(actor, "POST", `/api/artifacts/${aid}/pass`, { state });
+    let path = null;
+    if (minted.status === 404) {
+      minted = await this.app(actor, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
+      const src = minted.json?.src;
+      if (typeof src === "string" && src.includes("/_clax/session")) path = src.slice(src.indexOf("/_clax/session"));
+    } else if (typeof minted.json?.code === "string") {
+      path = `/_clax/session?${new URLSearchParams({ code: minted.json.code, state, next: "/" })}`;
+    }
     let redeemed = null;
     let cookie = "";
-    const src = minted.json?.src;
-    if (typeof src === "string" && src.includes("/_clax/session")) {
-      redeemed = await send(this.port, "GET", src.slice(src.indexOf("/_clax/session")), { host: this.siteHost(aid), cookie: `clax_site_state=${state}` });
+    if (path) {
+      redeemed = await send(this.port, "GET", path, { host: this.siteHost(aid), "sec-fetch-dest": "iframe", cookie: `clax_site_state=${secret}` });
       cookie = setCookie(redeemed, "clax_site");
     }
     return { started, minted, redeemed, cookie };
@@ -519,7 +540,7 @@ function requests(w) {
       const hs = await w.handshake(actor, aid);
       const page = hs.cookie ? await w.site(aid, "GET", "/_clax/v/2/", hs.cookie) : null;
       const whoami = hs.cookie ? await w.site(aid, "GET", "/_clax/api/whoami", hs.cookie) : null;
-      return { multi: { start: hs.started, "site-code": hs.minted, redeem: hs.redeemed, "v/2 with its cookie": page, "whoami with its cookie": whoami } };
+      return { multi: { start: hs.started, code: hs.minted, redeem: hs.redeemed, "v/2 with its cookie": page, "whoami with its cookie": whoami } };
     });
   }
   // The site open to the world, and every site signed out.
@@ -728,7 +749,7 @@ function differences(mode, pass, list, was, now, control) {
         if ([401, 403, 404].includes(y?.status) && x?.status !== y?.status) marks.push(`new ${y.status}`);
         const pick = (r) => (r?.status === undefined ? r : field === "status" ? { status: r.status, body: r.body } : field === "body" ? r.body : r.headers?.[field.slice(7)]);
         const restart = c !== undefined && same(pick(c), pick(y));
-        const allowed = ALLOWED.find((e) => (e.mode === "*" || e.mode === mode) && e.key.test(key) && e.field === field);
+        const allowed = ALLOWED.find((e) => (e.mode === "*" || e.mode === mode) && e.key.test(key) && (e.part === undefined || e.part === part) && e.field === field);
         found.push({ mode, pass, request: where, actor, field, marks, old: pick(x), new: pick(y), restart, allowed: allowed ? `${allowed.why} (${allowed.where})` : null });
       }
     }

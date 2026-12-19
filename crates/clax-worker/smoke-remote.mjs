@@ -39,7 +39,7 @@
 // without a session (a navigation redirected to /site-signin, an API call
 // 401), /site-signin's code redeemed at /_clax/session beside the state
 // the site set, for a `SameSite=Lax` cookie, the shell's code (`POST
-// /api/artifacts/<ID>/site-code` with the state /_clax/session/start set;
+// /api/artifacts/<ID>/pass` with the state /_clax/session/start set;
 // none without one, and no session without the state cookie) for a
 // Partitioned one that works once, the site opened to the world and served
 // signed out, then private again and refused, and two db artifacts whose
@@ -76,6 +76,7 @@
 // the record's), which an agent token's smoke, without them, goes by.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SMOKE_CANNOT, smokeCannot, smokeCredential } from "./deploy-lib.mjs";
@@ -276,12 +277,15 @@ function siteCookie(res) {
 }
 
 /** The handshake's state cookie `res` sets (`clax_site_state`, on https
- * `__Host-clax_site_state`): its `name=value` pair and its value. */
+ * `__Host-clax_site_state`): its `name=value` pair, its value (the state's
+ * secret) and the secret's hash, which addresses and messages carry
+ * (SHA-256, base64url). */
 function stateCookie(res) {
   const raw = (res.headers.getSetCookie?.() ?? []).find((s) => /^(__Host-)?clax_site_state=[^;]/.test(s));
   if (!raw) return null;
   const pair = raw.split(";")[0];
-  return { pair, value: pair.slice(pair.indexOf("=") + 1), raw };
+  const value = pair.slice(pair.indexOf("=") + 1);
+  return { pair, value, hash: createHash("sha256").update(value).digest("base64url"), raw };
 }
 
 /** An artifact's site origin: the public origin's scheme and port on
@@ -593,7 +597,7 @@ async function smoke(c, o) {
     if (nav.status !== 302 || !state || !to.startsWith(`${c.base}/site-signin?`)) {
       throw new Error(`${siteOf(id)}/ signed out answered ${nav.status} ${to || short(nav.text, 160)} ${state ? "" : "without a state cookie"}`);
     }
-    if (new URL(to).searchParams.get("state") !== state.value) throw new Error("/site-signin is not asked for the state the site set");
+    if (new URL(to).searchParams.get("state") !== state.hash) throw new Error("/site-signin is not asked for the state the site set");
     const signin = await at(to, { headers: { ...html, cookie: c.cookie } });
     const loc = new URL(signin.res.headers.get("location") ?? "/", c.base).href;
     if (signin.status !== 302 || !loc.startsWith(`${siteOf(id)}/_clax/session?`)) {
@@ -642,25 +646,30 @@ async function smoke(c, o) {
     // The frame's first page sets the state and hands it to the shell.
     const start = await at(`${siteOf(aid)}/_clax/session/start?next=%2F`, { headers: { ...html, "sec-fetch-dest": "iframe" } });
     const state = stateCookie(start.res);
-    if (start.status !== 200 || !state || !start.text.includes(`"state":"${state.value}"`)) {
+    if (start.status !== 200 || !state || !start.text.includes(`"state":"${state.hash}"`)) {
       throw new Error(`/_clax/session/start answered ${start.status} ${short(start.text, 160)} ${state ? "" : "without a state cookie"}`);
     }
     // Not c.owner: a refusal (400) is one of the answers this step expects.
-    const code = async (body) =>
-      c.raw(`/api/artifacts/${aid}/site-code`, { method: "POST", headers: { origin: c.base, "content-type": "application/json", ...c.credential() }, body: JSON.stringify(body) });
-    const none = await code({ next: "/", partitioned: true });
-    if (none.status !== 400) throw new Error(`site-code without a state answered ${none.status}, not 400`);
+    const pass = async (body) =>
+      c.raw(`/api/artifacts/${aid}/pass`, { method: "POST", headers: { origin: c.base, "content-type": "application/json", ...c.credential() }, body: JSON.stringify(body) });
+    /** Where the frame is sent with the code `/pass` answered. */
+    const redeemAt = (r) => {
+      const code = r.json?.code;
+      if (r.status !== 200 || typeof code !== "string" || !code) throw new Error(`/pass answered ${r.status} ${short(r.text, 200)}`);
+      return `${siteOf(aid)}/_clax/session?${new URLSearchParams({ code, state: state.hash, next: "/" })}`;
+    };
+    const none = await pass({});
+    if (none.status !== 400) throw new Error(`/pass without a state answered ${none.status}, not 400`);
     // A code redeemed without its state signs no browser in.
-    const stolen = (await code({ next: "/", partitioned: true, state: state.value })).json?.src ?? "";
-    if (siteCookie((await at(stolen, { headers: html })).res)) throw new Error("a code was redeemed without its state cookie");
-    const r = await code({ next: "/", partitioned: true, state: state.value });
-    const src = r.json?.src ?? "";
-    if (!src.startsWith(`${siteOf(aid)}/_clax/session?`)) throw new Error(`site-code answered src ${short(src || r.text, 200)}`);
-    const first = await at(src, { headers: { ...html, cookie: state.pair } });
+    const framed = { ...html, "sec-fetch-dest": "iframe" };
+    const stolen = redeemAt(await pass({ state: state.hash }));
+    if (siteCookie((await at(stolen, { headers: framed })).res)) throw new Error("a code was redeemed without its state cookie");
+    const src = redeemAt(await pass({ state: state.hash }));
+    const first = await at(src, { headers: { ...framed, cookie: state.pair } });
     const cookie = siteCookie(first.res);
     if (!cookie) throw new Error(`redeeming the code answered ${first.status} without a site cookie`);
     if (!/Partitioned/i.test(cookie.raw) || !/SameSite=None/i.test(cookie.raw)) throw new Error(`the framed site cookie is ${cookie.raw.split(";").slice(1).join(";")}: expected SameSite=None; Partitioned`);
-    const again = await at(src, { headers: { ...html, cookie: state.pair } });
+    const again = await at(src, { headers: { ...framed, cookie: state.pair } });
     if (siteCookie(again.res)) throw new Error("the code was redeemed a second time");
     const page = await at(`${siteOf(aid)}/`, { headers: { ...html, cookie: cookie.pair } });
     if (page.status !== 200) throw new Error(`with the partitioned cookie, / answered ${page.status}`);

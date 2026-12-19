@@ -27,19 +27,25 @@ function siteGet(url: URL, headers: Record<string, string>): Promise<{ cookie: s
 }
 
 /** The body of a GET of `url` on its artifact's site host as `d`'s owner,
- * with a site session made as the shell's frame makes one: the site's
- * `/_clax/session/start` sets the handshake's state cookie, the token
- * mints a code bound to that state, and the code is redeemed beside it. */
+ * with a pass made as the shell's frame makes one: the site's
+ * `/_clax/session/start` sets the handshake's state cookie and posts the
+ * state's hash, the token asks a code bound to that hash (`POST
+ * /api/artifacts/<id>/pass`), and the code is redeemed at the site's
+ * `/_clax/session` beside the state cookie. */
 async function siteBytes(url: URL, d: TestDaemon): Promise<Buffer> {
   const id = url.hostname.split(".")[0];
   const start = await siteGet(new URL("/_clax/session/start?next=%2F", url.origin), {});
-  const state = start.cookie.slice(start.cookie.indexOf("=") + 1);
-  const code = await fetch(`${d.base}/api/artifacts/${id}/site-code`, {
+  const state = /"state":"([A-Za-z0-9_-]+)"/.exec(start.body.toString("utf8"))?.[1];
+  if (!start.cookie || !state) throw new Error(`/_clax/session/start set no state: ${start.body.toString("utf8").slice(0, 200)}`);
+  const res = await fetch(`${d.base}/api/artifacts/${id}/pass`, {
     method: "POST",
     headers: { authorization: `Bearer ${d.token}`, "content-type": "application/json" },
     body: JSON.stringify({ state }),
   });
-  const { cookie } = await siteGet(new URL((await code.json()).src), { cookie: start.cookie });
+  const { code } = await res.json() as { code?: string };
+  if (!res.ok || typeof code !== "string") throw new Error(`/api/artifacts/${id}/pass answered ${res.status} without a code`);
+  const q = new URLSearchParams({ code, state, next: "/" });
+  const { cookie } = await siteGet(new URL(`/_clax/session?${q}`, url.origin), { cookie: start.cookie });
   return (await siteGet(url, { cookie })).body;
 }
 import { api, claxBin, ownerBrowser, startDaemon, type TestDaemon, viewerCookie } from "./daemon-fixture.ts";

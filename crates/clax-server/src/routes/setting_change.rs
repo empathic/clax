@@ -294,12 +294,15 @@ pub async fn admit(
 /// Makes the change `admitted` names. A Content Security Policy or
 /// analytics change is recorded as `ctx`'s and publishes `Event::SiteRows`;
 /// a site's opening or closing publishes `Event::SiteAccess`, on which its
-/// room sockets of visitors close when it closes.
+/// room sockets of visitors close when it closes. Whether the artifact's
+/// site confirmed the change: false for a closing it has not kept yet
+/// (rule 4; it is sent again until it is), true for anything else.
 ///
 /// # Errors
 /// The store's.
-pub async fn apply(s: &AppState, ctx: AuditCtx, admitted: Admitted) -> Result<(), ApiError> {
+pub async fn apply(s: &AppState, ctx: AuditCtx, admitted: Admitted) -> Result<bool, ApiError> {
     let Admitted { change, artifact } = admitted;
+    let mut confirmed = true;
     match change {
         SettingChange::SiteAccess(access) => {
             let world = access == SiteAccess::World;
@@ -307,10 +310,12 @@ pub async fn apply(s: &AppState, ctx: AuditCtx, admitted: Admitted) -> Result<()
             // follow its answer (`clax_http::access_host`).
             let id = artifact.clone();
             let op = clax_http::access_host::AccessOp::World { open: world };
-            clax_http::access_host::change_access(s, &artifact, op, move |st, replica| {
-                st.set_site_open_to_world_answered(&id, world, replica)
-            })
-            .await?;
+            let changed =
+                clax_http::access_host::change_access(s, &artifact, op, move |st, replica| {
+                    st.set_site_open_to_world_answered(&id, world, replica)
+                })
+                .await?;
+            confirmed = changed.confirmed;
             s.events.publish(clax_core::Event::SiteAccess {
                 artifact_id: artifact.as_str().to_string(),
                 world,
@@ -339,7 +344,7 @@ pub async fn apply(s: &AppState, ctx: AuditCtx, admitted: Admitted) -> Result<()
             .await?;
         }
     }
-    Ok(())
+    Ok(confirmed)
 }
 
 /// Asks session `sid`'s person whether to make `change` of `aid` (one

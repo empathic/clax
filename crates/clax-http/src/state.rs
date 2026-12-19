@@ -343,6 +343,11 @@ pub struct AppState {
     /// [`AppState::assemble`] sets the host's default (each clax's file in
     /// the home natively), which a host with its own stores replaces.
     pub access: Arc<dyn crate::access_host::AccessHost>,
+    /// The app objects of the claxen whose sites this server serves
+    /// ([`crate::app_access::AppSites`]): on a local daemon each clax's, its
+    /// facts in the home; a clax's own server on the Worker replaces it
+    /// with its object's.
+    pub apps: Arc<crate::app_access::AppSites>,
     /// Each clax's lock over a change of its access, from the call to its
     /// shell object to the instance's write of the answer
     /// ([`crate::access_host::change_access`]).
@@ -526,7 +531,8 @@ impl AppState {
         let grant_auth = Arc::new(crate::grant_auth::GrantAuth::load(&p.store)?);
         let vis_gen = VisGen::install(&p.store);
         let app_data = crate::app_data_host::default_host(&p.store, &p.home);
-        let access = crate::access_host::default_host(&p.store, &p.home, p.hosted.is_some());
+        let apps = crate::app_access::default_sites(&p.store);
+        let access = crate::access_host::default_host(&p.store, &p.home, p.hosted.is_some(), &apps);
         let settings = Arc::new(crate::settings::Settings::at_start(
             &p.home,
             p.hosted.is_some(),
@@ -537,7 +543,7 @@ impl AppState {
             p.store
                 .set_base_url_policy(clax_store::bot_settings::BaseUrlPolicy::Hosted);
         }
-        Ok(AppState {
+        let s = AppState {
             settings,
             bot: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -625,6 +631,7 @@ impl AppState {
             test_daemon: false,
             app_data,
             access,
+            apps,
             access_changes: Arc::default(),
             site_host: Arc::new(crate::site_host::LocalSites),
             site_sends: Arc::default(),
@@ -641,7 +648,21 @@ impl AppState {
             ))),
             jobs_owners: Arc::default(),
             store: p.store,
-        })
+        };
+        s.watch_apps();
+        Ok(s)
+    }
+
+    /// Tells this server's room sockets, by `Event::SiteAccess`, when an app
+    /// object it holds keeps new facts (rule 10): they are checked again.
+    pub fn watch_apps(&self) {
+        let events = self.events.clone();
+        self.apps.on_change(Arc::new(move |aid, world| {
+            events.publish(clax_core::Event::SiteAccess {
+                artifact_id: aid.as_str().to_string(),
+                world,
+            })
+        }));
     }
 
     /// The in-memory sweeps, due every [`clax_realtime::working::SWEEP_INTERVAL`]:
@@ -672,6 +693,9 @@ impl AppState {
         crate::views::question::withdraw_due(self).await;
         crate::git_remotes::settle(self).await;
         self.announce_lapsed_leases().await;
+        // The app objects' alarms: sockets past their session or the hard
+        // limit, ended sessions forgotten.
+        self.apps.ring(&*self.access).await;
     }
 
     /// Publishes a `report` event on its queue's topic for each report
@@ -779,6 +803,7 @@ impl AppState {
             self.hosted
                 .as_ref()
                 .and_then(|_| self.analytics.next_due_in(now)),
+            self.apps.next_alarm_in(),
         ]
         .into_iter()
         .flatten()

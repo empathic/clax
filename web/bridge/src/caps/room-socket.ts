@@ -51,6 +51,11 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
   let wanted = false;
   let terminal = false;
   let attempt = 0;
+  // The server closed the socket 4401 `reproof` (its site pass too old to
+  // renew without a ticket): the next socket carries the pass the browser
+  // holds now, which the shell makes again in the background. One that
+  // closes before it opens ends the room, as a refusal does.
+  let reproofing = false;
   let seq = 0;
   const presence = new Map<string | null, unknown>();
   const joined = new Set<string>();
@@ -126,6 +131,7 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
       retired = null;
       isOpen = true;
       attempt = 0;
+      reproofing = false;
       push("connection", { connected: true });
       for (const [room, state] of presence) send({ t: "presence", room, state });
       for (const room of joined) rejoin(room);
@@ -147,7 +153,12 @@ export function originRoom(client: Pick<OriginClient, "socket" | "call">, shell:
       if (was) push("connection", { connected: false });
       // Another viewer's socket holds the label: take a fresh one.
       if (e.code === 4403 && e.reason === "peer_taken") label = peerLabel();
-      else if (e.code === 4403 || e.code === 4409) {
+      else if (e.code === 4401 && e.reason === "reproof" && !reproofing) reproofing = true;
+      else if (reproofing && !was) {
+        terminal = true;
+        push("error", { room: null, code: "revoked", message: "this view's access to the room was withdrawn" });
+        return;
+      } else if (e.code === 4403 || e.code === 4409) {
         terminal = true;
         if (e.code === 4403) {
           const code = e.reason === "revoked" ? "revoked" : "not_granted";

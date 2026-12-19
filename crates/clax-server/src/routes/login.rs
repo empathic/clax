@@ -104,7 +104,8 @@ pub async fn state(
 /// ([`clax_http::local_trust::OwnerSessions::end_all`]), so no browser's
 /// owner or events cookie stands for the owner from then on, and every
 /// event stream, room socket and live socket opened with one ends; `ended`
-/// is how many live ones there were. Each browser of the owner's then needs a
+/// is how many live ones there were; a site pass any was given is refused
+/// from the answer on. Each browser of the owner's then needs a
 /// new login code (`clax open`, `clax login`). What `clax logout` calls.
 /// It narrows who acts as the owner, so it asks for no confirmation. 404
 /// on a hosted daemon.
@@ -125,6 +126,8 @@ pub async fn end_all(
             sessions.end_all(st, &ctx)
         })
         .await?;
+    // Their passes' app objects hear of the ends before this answers.
+    crate::hosted::notices_now(&s).await;
     tracing::info!(ended, "ended every owner browser session");
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -196,6 +199,7 @@ pub async fn retire(
         })
         .await?;
     if ended > 0 {
+        crate::hosted::notices_now(&s).await;
         tracing::info!(
             ended,
             "retired the owner browser sessions a login superseded"

@@ -1441,6 +1441,7 @@ pub async fn patch(
         manifest_owned(&s, &id, caps).await?;
     }
     admin_change(&s, &a.caller, &id, b.pinned, b.capabilities.clone(), None).await?;
+    let mut confirmed = true;
     if let Some(change) = change {
         match super::setting_change::admit(&s, &a.caller, deferred, &id, change, qid).await? {
             // Waiting on the person: nothing of the patch is applied.
@@ -1448,7 +1449,7 @@ pub async fn patch(
                 return Ok((StatusCode::ACCEPTED, Json(body)).into_response());
             }
             Admission::Admitted(admitted) => {
-                super::setting_change::apply(&s, audit.clone(), admitted).await?;
+                confirmed = super::setting_change::apply(&s, audit.clone(), admitted).await?;
             }
         }
     }
@@ -1510,7 +1511,7 @@ pub async fn patch(
             Ok(view)
         })
         .await?;
-    let mut v = json!({"artifact": artifact, "site_url": site_url});
+    let mut v = json!({"artifact": artifact, "site_url": site_url, "confirmed": confirmed});
     if !a.holds_token() {
         strip_sessions(&mut v);
     }
@@ -1541,6 +1542,7 @@ pub async fn delete(
     let working = s.working.clone();
     let live_ids = s.live_ids.clone();
     let drafts = s.drafts.clone();
+    let gone = id.clone();
     s.store_call_async(move |st| async move {
         let st = &*st;
         st.delete_artifact_async(&audit, &id).await?;
@@ -1558,6 +1560,17 @@ pub async fn delete(
         Ok(())
     })
     .await?;
+    // Its shell object and app object are erased now, so its site refuses
+    // the very next request; one that fails is erased by the pass over
+    // every clax (`clax_http::access_host::pass`). On a task of its own:
+    // the hosts' calls are not `Send` on wasm32.
+    let st = s.clone();
+    let _ = clax_rt::spawn(async move {
+        if let Err(e) = st.access.erase(&gone).await {
+            tracing::warn!(artifact = gone.as_str(), error = %e, "a deleted clax's shell was not erased at once");
+        }
+    })
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

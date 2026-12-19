@@ -394,7 +394,7 @@ pub async fn assemble(
         .find(|v| u64::from(v.n) == n)
         .is_some_and(|v| file == "index.html" || v.files.contains_key(&file));
     // The frame opens on its site's handshake, which the shell completes
-    // with a code (`POST /api/artifacts/<id>/site-code`).
+    // with a pass (`POST /api/artifacts/<id>/pass`).
     let site = site_of(s, headers);
     let frame = holds.then(|| {
         let origin = site_origin(&site, id.as_str());

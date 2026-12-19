@@ -19,7 +19,7 @@ import { nav } from "../nav";
 import { type SiteHosts, artifactOrigin, pageSrc, startSrc } from "../origin";
 import { appQuery, inspectQuery, parseShellPath, shellPath } from "../route";
 import { type Thread, type Viewer, addComment, createThread, currentViewer, fetchThread, getViewer, listThreads, onViewer, reopenThread, resolveThread, seedViewer, sendBatch, sendToAgent, upsert } from "../threads";
-import { after } from "../clock";
+import { after, now as clockNow } from "../clock";
 import { afterPaint, nextFrame } from "./after-paint";
 import { EMPTY_SELECTION, type Selection, prune, toggle, unsent } from "./batch-model";
 import { AnchorHandles } from "./anchor-handles";
@@ -47,6 +47,7 @@ import type { AgentView, Working } from "./working-model";
 import type { DraftChanged, DraftView } from "./draft-model";
 import type { Drafts } from "./drafts";
 import { decideInbox, decided as known, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
+import type { SiteRefresh } from "./site-refresh";
 
 /** `file` is the page the frame opens on, from the shell URL (`index.html` when it names none). */
 /** How long a reopen asked of an unnamed viewer waits for its name. */
@@ -257,6 +258,11 @@ const threadIds = (ts: Thread[]) => ts.map(t => t.id).join(",");
 /** How long a thread the address names waits for its card to render. */
 const REVEAL_MS = 5000;
 
+/** How long a content frame goes without reporting it lost its cookie
+ * before its handshake's tries start over, and the least time between two
+ * background handshakes a report asks for. */
+export const QUIET_MS = 10 * 60 * 1000;
+
 export class ArtifactController {
   readonly state: Store<ViewState>;
   readonly id: string;
@@ -436,9 +442,20 @@ export class ArtifactController {
    * `clax:no-cookie` (the site's document for a framed navigation without
    * one, or the bridge on a 401 `whoami`): the shell asks that document for
    * storage access (`storage`, until it answers), then starts the
-   * handshake once more; a second report offers the page in a tab. `page`
-   * is false for a draft, which never greets. */
-  private hs: { el: HTMLIFrameElement; phase: "start" | "asking" | "code" | "done"; tries: number; page: boolean; storage?: boolean } | null = null;
+   * handshake once more; a second report offers the page in a tab. The
+   * tries start over only after `QUIET_MS` without a report (`reportAt`,
+   * the last one's time), never at a greeting, which the page's own
+   * script can send. `page` is false for a draft, which never greets. */
+  private hs: { el: HTMLIFrameElement; phase: "start" | "asking" | "code" | "done"; tries: number; page: boolean; storage?: boolean; reportAt?: number } | null = null;
+  /** When a report after the page greeted last had its pass made again in
+   * the background (`refresh`): at most once per `QUIET_MS`, besides the
+   * timer's. */
+  private refreshedAt = -Infinity;
+  /** The content frame's pass made again in the background every
+   * `REFRESH_MS` from the page's greeting, so it never needs its holder
+   * proved again while the page stays (`site-refresh.ts`, loaded once a
+   * page's handshake lands: a view without a site frame never loads it). */
+  private refresh: SiteRefresh | null = null;
 
   /** `init.boot`: the daemon's first-load data for this artifact, read in
    * place of the first requests (the artifact, its threads, the viewer). */
@@ -836,23 +853,21 @@ export class ArtifactController {
   }
 
   /** The frame's site handed over its state: the shell asks its own API
-   * for a code bound to it (`POST /api/artifacts/<id>/site-code`) and sends
-   * the frame to it; a code Clax refused offers the page in a tab. When
-   * Clax was not reached (no answer, an answer that is not Clax's), the
-   * frame stays as it is and the connection notice says why, and the
-   * handshake starts again at Clax's next answer (`reach.ts` `onBack`). */
+   * for a code for this browser's pass, bound to that state (`POST
+   * /api/artifacts/<id>/pass`, a ticket and the clax's shell object behind
+   * it, which holds the pass: it never reaches the shell or the frame) and
+   * sends the frame to its site's `/_clax/session` with the code and the
+   * state, which redeems it only beside the state and goes on to its page;
+   * a pass Clax refused offers the page in a tab. When Clax was
+   * not reached (no answer, an answer that is not Clax's), the frame stays
+   * as it is and the connection notice says why, and the handshake starts
+   * again at Clax's next answer (`reach.ts` `onBack`). */
   private async redeem(hs: NonNullable<ArtifactController["hs"]>, st: { state: string; next: string }): Promise<void> {
     hs.phase = "asking";
-    let src: unknown = null;
+    let code: unknown = null;
     let away = false;
     try {
-      const token = await getToken();
-      const r = await fetch(`/api/artifacts/${encodeURIComponent(this.id)}/site-code`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ next: st.next, partitioned: true, state: st.state }),
-      });
-      src = (await readJson<{ src?: unknown }>(r)).src;
+      code = await this.codeFor(st.state);
     } catch (e) { away = unreached(e); }
     if (this.disposed || this.hs !== hs || this.frame?.el !== hs.el) return;
     if (away) {
@@ -867,20 +882,50 @@ export class ArtifactController {
       this.life.defer(off);
       return;
     }
-    if (typeof src !== "string" || !src.startsWith(`${this.s.origin}/`)) { this.offerInTab(); return; }
+    if (typeof code !== "string" || !code || !this.s.origin) { this.offerInTab(); return; }
     hs.phase = "code";
-    this.frame.go(src);
+    const q = new URLSearchParams({ code, state: st.state, next: st.next });
+    this.frame.go(`${this.s.origin}/_clax/session?${q}`);
+  }
+
+  /** A single-use code for this browser's pass at the artifact's site,
+   * bound to the site's `state` (`POST /api/artifacts/<id>/pass`). Throws
+   * what `fetch` and `readJson` throw. */
+  private async codeFor(state: string): Promise<unknown> {
+    const token = await getToken();
+    const r = await fetch(`/api/artifacts/${encodeURIComponent(this.id)}/pass`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ state }),
+    });
+    return (await readJson<{ code?: unknown }>(r)).code;
   }
 
   /** The frame's document reported `clax:no-cookie` (the site has no
    * session from it: the browser kept the frame's cookie, or its session
-   * ended): the shell asks it for storage access, once per report. The
-   * page's own script can post the report too, which costs it only a fresh
-   * handshake or the frame. */
+   * ended): the shell asks it for storage access, once per report, and only
+   * once it has sent the frame its pass (a report before that is no
+   * frame's answer). The page's own script can post the report too, which
+   * costs it only a fresh handshake or the frame. */
   private noCookie(): void {
     const hs = this.hs;
     if (!hs || hs.el !== this.frame?.el || hs.storage) return;
+    if (hs.phase !== "code" && hs.phase !== "done") return;
     hs.storage = true;
+    // A report after a quiet spell starts the tries over.
+    const t = clockNow();
+    if (hs.reportAt !== undefined && t - hs.reportAt >= QUIET_MS) hs.tries = 0;
+    hs.reportAt = t;
+    // The page had its pass: it is made again in the background first, at
+    // most once per quiet spell, then the report goes on as any other.
+    if (hs.phase === "done" && hs.page && this.refresh && t - this.refreshedAt >= QUIET_MS) {
+      this.refreshedAt = t;
+      void this.refresh.now().finally(() => {
+        if (this.disposed || this.hs !== hs || hs.el !== this.frame?.el) return;
+        this.send({ type: "clax:storage-access" });
+      });
+      return;
+    }
     this.send({ type: "clax:storage-access" });
   }
 
@@ -900,6 +945,8 @@ export class ArtifactController {
   /** The frame's handshake did not land: the stage offers the page in a tab. */
   private offerInTab(): void {
     this.hs = null;
+    this.refresh?.stop();
+    this.refresh = null;
     this.set({ openInTab: this.rawHref() });
     this.frame?.remove();
   }
@@ -1190,6 +1237,8 @@ export class ArtifactController {
     this.pickWait?.();
     this.pickWait = null;
     this.live = false;
+    this.refresh?.stop();
+    this.refresh = null;
     this.life.dispose();
     this.cancelFlush();
     this.stopSpectating();
@@ -1417,7 +1466,24 @@ export class ArtifactController {
         // agent's script may greet as one: it gets no capability).
         const greeted = typeof m.file === "string" && m.file ? m.file : INDEX_FILE;
         this.gate.hello(this.s.showDraft === null && helloMatches(m, this.id, this.shown()) && this.holds(greeted));
-        if (this.hs?.phase === "code") { this.hs.phase = "done"; if (this.hs.el === this.frame?.el) this.frame.reveal(); }
+        // The handshake landed. Its tries go on: a greeting is the page's
+        // own to send, and starts nothing over.
+        if (this.hs?.phase === "code") {
+          this.hs.phase = "done";
+          if (this.hs.el === this.frame?.el) this.frame.reveal();
+          if (this.hs.page && this.s.origin) {
+            const landed = this.hs;
+            const site = this.s.origin;
+            // A module that does not load leaves the page its timer-less
+            // pass, which the site's own report (`clax:no-cookie`) still
+            // brings back.
+            void import("./site-refresh").then(mod => {
+              if (this.disposed || this.hs !== landed) return;
+              this.refresh ??= new mod.SiteRefresh({ origin: site, codeFor: state => this.codeFor(state) });
+              this.refresh.made();
+            }, () => {});
+          }
+        }
         this.pendingPick = null;
         this.failedParts.clear();
         // Another document's reports go with it; the same document greeting

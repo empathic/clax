@@ -7227,6 +7227,7 @@ router), and a test fails when it differs:
 | `GET /api/artifacts/{aid}/net-grants` | Denied | no |
 | `PUT /api/artifacts/{aid}/net-grants` | Denied | no |
 | `POST /api/artifacts/{aid}/net:fetch` | Denied | no |
+| `POST /api/artifacts/{aid}/pass` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/artifacts/{aid}/permissions` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/artifacts/{aid}/push` | Denied | no |
 | `GET /api/artifacts/{aid}/remotes` | Denied | no |
@@ -7241,7 +7242,6 @@ router), and a test fails when it differs:
 | `GET /api/artifacts/{aid}/sample-grant` | Denied | no |
 | `PUT /api/artifacts/{aid}/sample-grant` | Denied | no |
 | `POST /api/artifacts/{aid}/sample/{call}/tool_result` | Denied | no |
-| `POST /api/artifacts/{aid}/site-code` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/artifacts/{aid}/snapshot` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/artifacts/{aid}/unsent:drop` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/artifacts/{aid}/versions:restore` | Denied | no |
@@ -9103,7 +9103,17 @@ holder no longer reads the artifact: their share removed, its link turned
 off, the person removed or their browser signed out; and likewise for a
 socket opened on the public host with a hosted browser session, once that
 session ends or no longer reads the artifact) or `peer_taken` (a socket of another
-viewer holds this label: a new socket gets it at once); 4409 `replaced` (a
+viewer holds this label: a new socket gets it at once); 4401 `reproof` (on an
+artifact's site, the pass the socket lives by was proved too long ago to be
+renewed without a ticket, or passed the 24-hour limit, also with no other
+event: the page connects once more, with the pass its browser holds now,
+which the shell makes again in the background every 50 minutes and when
+the page wakes with it older than that; a socket
+that then does not open ends the room as `revoked`); 1013 `try again` (on
+an artifact's site, the renewal of the socket's pass went unanswered for a
+minute; while a renewal is unanswered the socket neither delivers what
+the page sends nor sends the page anything, and the page connects again
+as after any drop); 4409 `replaced` (a
 newer socket of the same viewer took this label); 1001 on shutdown.
 
 **Budget and bounds.** Emits and presence share 40 a second, burst 80; an
@@ -12581,13 +12591,15 @@ was made; and a run's end, sent until it is acknowledged.
   UI's files is decided by its artifact's access on every request. A site
   open to the world is read by anyone. Any other needs the site cookie
   (`clax_site`, on `https` `__Host-clax_site`; host-only, `HttpOnly`,
-  `Path=/`, for the browser's session), naming a site session of that
-  artifact whose holder may read it now: removing a share or the person,
-  turning a link off, deleting the artifact or signing out refuses the
-  very next request. On a hosted Clax the owner, the owner's browser and
-  the daemon token included, holds a session only of an artifact in their
-  reach (one the owner made, or one shared with them or open by its
-  link): another person's site is not there for them (404 for a code,
+  `Path=/`, for the browser's session), holding a pass the artifact's
+  clax issued its holder, which it serves while they may read it:
+  removing a share or the person, turning a link off, deleting the
+  artifact or signing out refuses the very next request, and a pass only
+  older than a change that keeps their reading is renewed in place (the
+  answer sets the new one). On a hosted Clax the owner, the owner's
+  browser and the daemon token included, gets a pass only of an artifact
+  in their reach (one the owner made, or one shared with them or open by
+  its link): another person's site is not there for them (404 for a pass,
   `/site-signin` sends them to the page, which is 404), and on one shared
   with them their `db` level and `can_edit` are the share's, never
   `admin`. A revoked person's sites, a world site among them, are down
@@ -12600,25 +12612,54 @@ was made; and a run's end, sent until it is acknowledged.
   no-cache` (the current version), `private, max-age=31536000, immutable`
   (`/_clax/v/<n>/…` and assets; on an `unrestricted` site its content is
   `private, no-cache`, below), and never `Access-Control-Allow-Origin`.
-- A site session is made from a one-use code good for 60 s, bound to a
-  **state** the browser holds in the site host's state cookie
-  (`clax_site_state`, on `https` `__Host-clax_site_state`, so no sibling
-  site can set it; host-only, `Path=/`, `HttpOnly`, ten minutes):
-  `/_clax/session?code=<code>&next=<path>` redeems the code
-  only beside that cookie, so a code minted for one browser signs no other
-  in; a top-level redemption clears the state, a frame's keeps it, and a
-  handshake reuses the state the browser holds (a fresh one when it holds
-  none), so two tabs signing in at once share it. Top-level, the site's redirect to
-  `/site-signin` sets the state (`SameSite=Lax`) and names it; framed, the
+- A pass never travels in an address or a message: the clax's shell
+  object holds it for a single-use code (a minute long, bound to the
+  site's state), and the browser is given the code, which the site
+  redeems. A pass is set as the site cookie only beside a **state** the
+  browser holds in the site host's state cookie (`clax_site_state`, on `https`
+  `__Host-clax_site_state`, so no sibling site can set it; host-only,
+  `Path=/`, `HttpOnly`): a secret the site issued for its clax, signed
+  with a key only the site's server holds and good for ten minutes by its
+  clock. The secret is in no address, body or message: they carry its
+  SHA-256 (base64url, the `state` below), a code is bound to that, and
+  the site sets the pass only when the cookie's secret, as it issued it
+  and not expired, hashes to the `state` its address names. So a pass
+  got for one browser is planted in no other, and whoever reads a code
+  and its state cannot redeem it off the browser. A value the site did
+  not sign (one a page set itself), one made for another clax, or one
+  past its ten minutes counts as no state. A top-level hand-back clears
+  the state, a frame's keeps it, and a handshake reuses the state the
+  browser holds while more than half its life is left (a fresh one
+  otherwise), so two tabs signing in at once share it.
+  Top-level, the site's redirect to `/site-signin` sets the state
+  (`SameSite=Lax`) and names its hash, and `/site-signin` sends the browser on
+  to `/_clax/session?code=<code>&state=<state>&next=<path>`; framed, the
   site's `/_clax/session/start?next=<path>` sets it partitioned and posts
-  `{"type": "clax:site-state", "state", "next"}` to the shell's origins
+  `{"type": "clax:site-state", "state", "next"}` (`state` the hash) to the shell's origins
   alone (the public origin, or a local daemon's loopback names at its
-  port; its page runs only its own script and only the shell may frame
-  it), and the shell asks `POST /api/artifacts/<id>/site-code` (`{"next":
-  "<path>", "partitioned": true, "state": "<state>"}`, the owner's
-  credential on a local daemon, the browser's session on a hosted Clax; 400
-  without a state, 404 for who may not read it) for `{"src": "<site
-  origin>/_clax/session?code=<code>&next=<path>"}`. `/site-signin` (400
+  port; its page runs only its own script, and only the shell may frame
+  it), the shell asks `POST /api/artifacts/<id>/pass` (`{"state":
+  "<state>"}`, the owner's credential on a local daemon, the browser's
+  session on a hosted Clax, none for a link viewer; 404 for who may not
+  read it) for `{"code": "<code>"}` and sends the frame to its site's
+  `/_clax/session?code=<code>&state=<state>&next=<path>`, which redeems
+  the code once and sets the cookie partitioned beside that state and
+  goes on to `<path>`; a code spent, past its minute, made for another
+  state or unknown sets nothing. A code is spent by its first visit,
+  whatever that visit's state, and an address holding a code is never
+  answered with a document: a visit that sets nothing is sent to
+  `/_clax/session?next=<path>`, which sends the browser to sign in (a
+  frame without the site's cookies is told so there). While the page stays, the shell makes the
+  frame's pass again every 50 minutes; once when the page is back after
+  being asleep or offline (its document visible again, or the browser
+  online again) with its pass last made more than 50 minutes ago by the
+  wall clock, as timers do not run while the computer sleeps, the 50
+  minutes then counting from that one; and once when the frame reports it
+  lost its cookie after it had one: one runs at a time, and a hidden frame of the same site runs
+  the same handshake (`/_clax/session/start?next=/_clax/healthz`, a code,
+  `/_clax/session?code=`), whose cookie lands in the frame's partitioned
+  jar, so the page's next request and its room socket's next connection
+  carry a pass proved within the hour, and the page is left alone. `/site-signin` (400
   without a state) signs the browser in when it must (a hosted Clax sends a
   signed-out one to `/signin?next=<this /site-signin address>`; the
   sign-in pages, and `/auth/github?next=`, which keeps it through GitHub's
@@ -12629,11 +12670,12 @@ was made; and a run's end, sent until it is acknowledged.
   to the person's own quickstart, `/a/<ID>`, while it is a live artifact of
   theirs, and else to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
-  sent there gets a partitioned session, a hosted Clax's fallback only (a
+  sent there gets a partitioned cookie, a hosted Clax's fallback only (a
   local daemon's owner cookie is not sent there). The cookie is
   `SameSite=None; Secure; Partitioned` for a frame, else `SameSite=Lax`;
   `next` is a path on that host of at most 2048 bytes (anything else is
-  `/`). A session lasts an hour from its last use.
+  `/`). A pass lasts as long as its session; past an hour from its proof
+  a page load is sent to `/site-signin` again.
 - A site is private until whoever administers its artifact (the page's
   maker, and on a local Clax the owner, by hand or in their browser) sends `PATCH
   /api/artifacts/<id> {"site_access": "world"}` (`"private"` closes it;
@@ -12943,7 +12985,12 @@ was made; and a run's end, sent until it is acknowledged.
   `document.requestStorageAccess()`'s outcome) and, once it answers,
   starts the handshake once more; a second report, or a code refused,
   shows "Open in a tab" with the page's address on its site in place of
-  the frame. The
+  the frame. The tries start over only after ten minutes without a
+  report (a greeting, which the page's own script can send, starts
+  nothing over), and a report makes the pass again in the background at
+  most once in ten minutes, so a page that reports and greets over and
+  over costs at most one handshake more and one in the background before
+  the tab is offered. The
   bridge takes orders only from the origin its tag's `data-origin` names
   (the daemon's public origin, always written; for a local daemon's
   loopback names, each of them at its port).

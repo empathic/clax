@@ -1,54 +1,70 @@
 //! Who may read an artifact's site, decided on every request to its site
-//! host ([`site_access_layer`]).
+//! host ([`site_access_layer`]) by the artifact's app object
+//! ([`crate::app_access::AppSites`], the access design of 2026-12-17), from
+//! the facts it keeps: no request asks the instance.
 //!
-//! - A site open to the world (`artifacts.site_access`) is read by anyone,
-//!   as a [`SiteCaller::Visitor`], unless a site session names its holder.
-//!   A visitor is known by the visitor cookie ([`VISITOR_COOKIE`], on
-//!   `https` [`SECURE_VISITOR_COOKIE`]: host-only, `HttpOnly`, `Path=/`,
-//!   `SameSite=Lax`, a year), which the first navigation or `/_clax/api/`
-//!   response without one sets: it holds a secret this daemon minted
-//!   (anything else is replaced), from which [`visitor_id`] derives their
-//!   ID.
+//! - The site cookie ([`SITE_COOKIE`], on `https` [`SECURE_SITE_COOKIE`])
+//!   holds a pass ([`pass_in`]). A pass the app object serves lets its
+//!   holder in, mapped to the caller the routes below read
+//!   ([`caller_of`]); one only older than the site's generation is renewed
+//!   by its shell object first (rule 11) and the browser's cookie set to
+//!   the new one; a share removed, a link turned off, a clax closed or a
+//!   browser signed out refuses the very next request once the shell
+//!   object delivered it. A socket opened on it keeps [`SiteCredentials`]
+//!   (the pass, on the socket) and is checked again by them
+//!   ([`SiteCredentials::check`]) whenever its app object keeps new facts
+//!   (`Event::SiteAccess`) and when its host reopens it.
+//! - A site open to the world is read without a pass, as a
+//!   [`SiteCaller::Visitor`], known by the visitor cookie
+//!   ([`VISITOR_COOKIE`], on `https` [`SECURE_VISITOR_COOKIE`]: host-only,
+//!   `HttpOnly`, `Path=/`, `SameSite=Lax`, a year), which the first
+//!   navigation or `/_clax/api/` response without one sets: it holds a
+//!   secret this daemon minted (anything else is replaced), from which
+//!   [`visitor_id`] derives their ID.
 //! - Every response the access decides carries no
 //!   `Access-Control-Allow-Origin`, one that sets a cookie is `private,
 //!   no-store`, a world visitor's revalidates on every request, and anyone
 //!   else's is private to their browser; every site response carries
 //!   the site's isolation headers ([`site_response_headers`]).
-//! - Any other site needs the site cookie ([`SITE_COOKIE`], on `https`
-//!   [`SECURE_SITE_COOKIE`]), naming a site session
-//!   ([`clax_store::site_sessions`]) of this artifact whose holder may read
-//!   it now ([`holder_reads`]): a share removed, a link turned off or a
-//!   browser signed out refuses the very next request. A socket opened on
-//!   it keeps [`SiteCredentials`] (the session ID's SHA-256, never the
-//!   cookie) and is checked again by them ([`SiteCredentials::check`])
-//!   whenever who may read changes (`clax_core::Event::Access`,
-//!   `Event::SiteAccess`) and when its host reopens it; its messages renew
-//!   the session as requests do (at most once every
-//!   `clax_store::site_sessions::SITE_SESSION_RENEW_SECS`).
-//! - Without one, a navigation (top-level, or of a frame) is sent to the
-//!   public host's `/site-signin?host=<host>&next=<path>&state=<state>`, which makes a
-//!   session when the browser may read the artifact (partitioned for a
-//!   frame), except a frame that sends none of the site's cookies, which
-//!   gets [`no_cookie_page`] (the browser keeps them from it, so that
-//!   sign-in could not land); anything else answers 401
+//! - Without a pass served, a navigation (top-level, or of a frame) is sent
+//!   to the public host's
+//!   `/site-signin?host=<host>&next=<path>&state=<state>`, which gets the
+//!   browser a pass when it may read the artifact, except a frame that
+//!   sends none of the site's cookies, which gets [`no_cookie_page`] (the
+//!   browser keeps them from it); anything else answers 401
 //!   `site_session_required`.
 //!
 //! The cookie is host-only, `HttpOnly` and `Path=/`, and lasts as long as
-//! the browser's session; its session row lasts an hour from its last use.
-//! Made for the shell's frame (a third-party context on a site domain of
-//! its own) it is `SameSite=None; Secure; Partitioned`, keyed to the
-//! shell's site; made for a top-level visit, `SameSite=Lax`.
+//! the browser's session; the pass in it as long as its session. Set for
+//! the shell's frame (a third-party context on a site domain of its own)
+//! it is `SameSite=None; Secure; Partitioned`, keyed to the shell's site;
+//! for a top-level visit, `SameSite=Lax`.
 //!
-//! Every code is bound to a **state** the redeeming browser holds in a
-//! cookie of the site host ([`STATE_COOKIE`], on `https`
-//! [`SECURE_STATE_COOKIE`]: host-only, `Path=/`, ten minutes, shared by
-//! the browser's handshakes, [`state_for`]): `/_clax/session` redeems a code
-//! only beside it, so a code minted for one browser signs no other in. A
-//! top-level handshake's state is set by the site's redirect to
-//! `/site-signin`, which names it (`&state=`); a frame's by
-//! `/_clax/session/start`, which hands it to the shell (`postMessage`) for
-//! `POST /api/artifacts/<id>/site-code`.
+//! A pass never travels in an address or a message: the instance has the
+//! clax's shell object hold it for a single-use code, a minute long and
+//! bound to the site's **state**, and hands out the code
+//! (`crate::access_notices::hold_for_code`).
+//!
+//! A state is a secret the browser holds in a cookie of the site host
+//! ([`STATE_COOKIE`], on `https` [`SECURE_STATE_COOKIE`]: host-only,
+//! `HttpOnly`, `Path=/`, shared by the browser's handshakes,
+//! [`state_for`]), which the site issued and signed for its clax
+//! ([`new_state_secret`]: a MAC under a key only the site's server holds,
+//! ten minutes long by the server's clock). The secret is in no address,
+//! body or message: they carry its SHA-256 ([`state_hash`]), and a code is
+//! bound to that. The site spends a code whatever happens, and sets its
+//! pass only beside a state cookie it issued whose hash the address
+//! names, so a code got for one browser is redeemed in no other, nor off
+//! any browser by whoever read the code and the hash. A top-level
+//! handshake's state is set by the site's redirect to `/site-signin`,
+//! which names its hash (`&state=`) and comes back to
+//! `/_clax/session?code=&state=`; a frame's by `/_clax/session/start`,
+//! which hands the hash to the shell (`postMessage`); the shell gets a
+//! code (`POST /api/artifacts/<id>/pass` with the hash) and sends the
+//! frame to `/_clax/session?code=&state=` with both. An address with a
+//! code is never answered with a document.
 
+use crate::app_access::Served;
 use crate::error::ApiError;
 use crate::host::SiteRequest;
 use crate::hosted::cookie_value;
@@ -59,6 +75,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use clax_core::ArtifactId;
+use clax_core::access::app::Authority;
 use clax_store::site_sessions::Holder;
 use serde::{Deserialize, Serialize};
 
@@ -100,32 +117,31 @@ pub enum SiteCaller {
     Visitor(String),
 }
 
-/// The site session a request's [`SiteCaller::Holder`] was found by: its
-/// ID's SHA-256 (lowercase hex). [`site_access_layer`] inserts it beside
-/// the caller.
+/// The pass a request's [`SiteCaller::Holder`] was served on.
+/// [`site_access_layer`] inserts it beside the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SiteSessionHash(pub String);
+pub struct SitePass(pub String);
 
-/// What a socket opened on a site host keeps to check its caller again
-/// (after a change to who may read, or when its host reopens it): a
-/// holder's site session by its ID's SHA-256, never the cookie; a world
+/// What a socket opened on a site host keeps, on the socket itself, to
+/// check its caller again (after its app object kept new facts, or when
+/// its host reopens it; rule 10): the pass it lives by, or a world
 /// visitor's visitor ID.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SiteCredentials {
-    Session(String),
+    Pass(String),
     Visitor(String),
 }
 
 impl SiteCredentials {
     /// The credentials of a site request whose caller is `caller`, from
-    /// its `extensions` ([`SiteSessionHash`]); `None` for a holder found by
-    /// no site session.
+    /// its `extensions` ([`SitePass`]); `None` for a holder served on no
+    /// pass.
     pub fn of(caller: &SiteCaller, extensions: &axum::http::Extensions) -> Option<SiteCredentials> {
         match caller {
             SiteCaller::Holder(_) => extensions
-                .get::<SiteSessionHash>()
-                .map(|h| SiteCredentials::Session(h.0.clone())),
+                .get::<SitePass>()
+                .map(|p| SiteCredentials::Pass(p.0.clone())),
             SiteCaller::Visitor(v) => Some(SiteCredentials::Visitor(v.clone())),
         }
     }
@@ -135,30 +151,125 @@ impl SiteCredentials {
         matches!(self, SiteCredentials::Visitor(_))
     }
 
-    /// Who these let in on artifact `aid`'s site now, as
-    /// [`site_access_layer`] would decide a request: a site session that is
-    /// live (renewed by this check) and whose holder reads `aid`
-    /// ([`holder_reads`]); a visitor while the site is open to the world.
-    /// `None` when they no longer let anyone in.
-    ///
-    /// # Errors
-    /// The store's.
-    pub fn check(
-        &self,
-        st: &clax_store::Store,
-        hosted: bool,
-        aid: &ArtifactId,
-    ) -> clax_core::Result<Option<SiteCaller>> {
-        match self {
-            SiteCredentials::Session(hash) => Ok(match st.site_session_of_hash(hash, aid)? {
-                Some(h) if holder_reads(st, hosted, &h, aid)? => Some(SiteCaller::Holder(h)),
-                _ => None,
-            }),
-            SiteCredentials::Visitor(v) => Ok(st
-                .site_open_to_world(aid)?
-                .then(|| SiteCaller::Visitor(v.clone()))),
+    /// What a socket living by these is judged by (rule 10).
+    pub fn attachment(&self) -> clax_core::access::app::SocketAttachment {
+        clax_core::access::app::SocketAttachment {
+            pass: match self {
+                SiteCredentials::Pass(p) => Some(p.clone()),
+                SiteCredentials::Visitor(_) => None,
+            },
+            needs: clax_core::db::Level::Public,
         }
     }
+
+    /// Who these let in on artifact `aid`'s site now, as its app object
+    /// decides a socket (rule 10): a pass it serves, renewed in place when
+    /// it is only older than the site's generation (the check waits for
+    /// the renewal meanwhile); a visitor while the site is open to the
+    /// world. `None` when they no longer let anyone in.
+    ///
+    /// # Errors
+    /// `WouldBlock` while the socket is held (rule 10: its renewal not
+    /// answered yet), which closes nothing; the stores'.
+    pub async fn check(
+        &self,
+        s: &AppState,
+        aid: &ArtifactId,
+    ) -> clax_core::Result<Option<SiteCaller>> {
+        Ok(self.verdict(s, aid).await?.ok())
+    }
+
+    /// [`SiteCredentials::check`], with why they no longer let anyone in.
+    ///
+    /// # Errors
+    /// As [`SiteCredentials::check`]'s.
+    pub async fn verdict(
+        &self,
+        s: &AppState,
+        aid: &ArtifactId,
+    ) -> clax_core::Result<std::result::Result<SiteCaller, clax_core::access::app::Refusal>> {
+        use clax_core::access::app::SocketState;
+        let att = self.attachment();
+        let (st, id) = (s.clone(), aid.clone());
+        // The hosts' calls are not `Send` on wasm32: on a task of its own.
+        let (state, _) =
+            clax_rt::spawn(async move { st.apps.socket(&*st.access, &id, &att).await })
+                .await
+                .map_err(|_| clax_core::CoreError::TaskFailed)??;
+        let authority = match state {
+            SocketState::Live(a) => a,
+            SocketState::Held => {
+                return Err(clax_core::CoreError::WouldBlock {
+                    what: "a socket's renewal",
+                });
+            }
+            SocketState::Close(why) => return Ok(Err(why)),
+        };
+        let visitor = match self {
+            SiteCredentials::Visitor(v) => v.clone(),
+            SiteCredentials::Pass(_) => {
+                return caller_of(s, &authority, String::new).await.map(Ok);
+            }
+        };
+        Ok(Ok(SiteCaller::Visitor(visitor)))
+    }
+}
+
+/// What artifact `aid`'s app object decides of a request with `pass` (a
+/// navigation when `page_load`), on a task of its own: the hosts' calls
+/// are not `Send` on wasm32.
+async fn decide(
+    s: &AppState,
+    aid: &ArtifactId,
+    pass: Option<String>,
+    page_load: bool,
+) -> clax_core::Result<Served> {
+    let (s, aid) = (s.clone(), aid.clone());
+    clax_rt::spawn(async move {
+        let ask = clax_core::access::app::Request {
+            pass: pass.as_deref(),
+            needs: clax_core::db::Level::Public,
+            page_load,
+        };
+        s.apps.decide(&*s.access, &aid, &ask).await
+    })
+    .await
+    .map_err(|_| clax_core::CoreError::TaskFailed)?
+}
+
+/// The caller a site request served on `authority` reads as, so the routes
+/// below the access layer decide as they did: a pass's holder (the owner,
+/// a person, a guest at `public`, or the link), or a visitor by the ID
+/// `visitor` gives.
+///
+/// # Errors
+/// The store's.
+pub async fn caller_of(
+    s: &AppState,
+    authority: &clax_core::access::app::Authority,
+    visitor: impl FnOnce() -> String,
+) -> clax_core::Result<SiteCaller> {
+    use clax_core::access::Holder as PassHolder;
+    use clax_core::access::app::Authority;
+    let claims = match authority {
+        Authority::Visitor => return Ok(SiteCaller::Visitor(visitor())),
+        Authority::Pass(c) => c.clone(),
+    };
+    let PassHolder::Session(h) = &claims.holder else {
+        return Ok(SiteCaller::Holder(Holder::Link));
+    };
+    let pid = h.person.clone();
+    let owner = s
+        .store
+        .call(move |st| Ok(st.owner_viewer(false)?.public_id == pid))
+        .await?;
+    Ok(SiteCaller::Holder(if owner {
+        Holder::Owner
+    } else if claims.level == clax_core::db::Level::Public {
+        Holder::Guest(h.person.clone())
+    } else {
+        Holder::Person(h.person.clone())
+    }))
 }
 
 /// The visitor cookie's name: [`SECURE_VISITOR_COOKIE`] when `secure`, else
@@ -254,6 +365,14 @@ impl std::fmt::Debug for VisitorKeys {
 }
 
 impl VisitorKeys {
+    /// The key a site's handshake state secrets are signed with
+    /// ([`new_state_secret`]): made from the secret key for this use
+    /// alone, so only a server holding these keys (the instance, or the
+    /// clax's own server) makes or takes one.
+    pub fn state_key(&self) -> [u8; 32] {
+        clax_core::secret::hmac_sha256(&self.secret, b"clax-site-state-key")
+    }
+
     /// The keys the daemon token `token` makes.
     pub fn of_token(token: &str) -> VisitorKeys {
         VisitorKeys {
@@ -372,11 +491,11 @@ pub fn site_cookie_name(secure: bool) -> &'static str {
     }
 }
 
-/// `Set-Cookie` for site session `value`: host-only, `Path=/`, `HttpOnly`,
+/// `Set-Cookie` for site cookie `value`: host-only, `Path=/`, `HttpOnly`,
 /// lasting the browser's session; `SameSite=None; Secure; Partitioned`
 /// when `partitioned` (the shell's frame), else `SameSite=Lax`, `Secure`
-/// when `secure`.
-pub fn site_cookie(secure: bool, partitioned: bool, value: &str) -> HeaderValue {
+/// when `secure`. `None` for a value no header may carry.
+pub fn site_cookie(secure: bool, partitioned: bool, value: &str) -> Option<HeaderValue> {
     let name = site_cookie_name(secure);
     let tail = if partitioned {
         "; Secure; SameSite=None; Partitioned"
@@ -385,8 +504,7 @@ pub fn site_cookie(secure: bool, partitioned: bool, value: &str) -> HeaderValue 
     } else {
         "; SameSite=Lax"
     };
-    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly{tail}"))
-        .expect("site session IDs are header-safe")
+    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly{tail}")).ok()
 }
 
 /// The state cookie's name: [`SECURE_STATE_COOKIE`] when `secure`, else
@@ -399,25 +517,103 @@ pub fn state_cookie_name(secure: bool) -> &'static str {
     }
 }
 
-/// A new handshake state: 32 random bytes, base64url.
+/// A new random value: 32 random bytes, base64url (a script's nonce).
 pub fn new_state() -> String {
     clax_core::secret::token("").expose().to_string()
 }
 
-/// The handshake state for a request with `headers`: the browser's own,
-/// when its state cookie holds one ([`new_state`]'s form, 43 base64url
-/// characters), else a new one. A browser's handshakes share their state,
-/// so two of its tabs signing in at once never overwrite each other's (the
-/// one cookie per host and partition holds one); a state is the browser's
-/// alone either way, and each code it is bound to redeems once.
-pub fn state_for(headers: &HeaderMap, secure: bool) -> String {
-    state_in(headers, secure)
-        .filter(|v| {
-            v.len() == 43
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .unwrap_or_else(new_state)
+/// A handshake's state as the browser holds it: the secret its state
+/// cookie carries, never an address, a body or a message, and when it
+/// expires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateSecret {
+    pub secret: String,
+    pub expires: i64,
+}
+
+impl StateSecret {
+    /// What an address, a body or a message carries for this state: the
+    /// secret's SHA-256, base64url ([`state_hash`]).
+    pub fn hash(&self) -> String {
+        state_hash(&self.secret)
+    }
+}
+
+/// What stands for state secret `secret` outside its cookie: its SHA-256,
+/// base64url (43 characters). Codes are bound to it, and a redemption
+/// matches it against the cookie's secret.
+pub fn state_hash(secret: &str) -> String {
+    clax_core::secret::base64url(&clax_core::secret::sha256(secret))
+}
+
+/// What a state secret's MAC covers: clax `aid`, the nonce and the expiry.
+fn state_signed(aid: &ArtifactId, nonce: &str, expires: i64) -> Vec<u8> {
+    format!("clax-site-state\n{aid}\n{nonce}\n{expires}").into_bytes()
+}
+
+/// A new state secret for clax `aid`'s site, lasting [`STATE_TTL_SECS`]
+/// from `now`: `<nonce>.<expires>.<mac>`, the MAC under `key`, which only
+/// the site's server holds ([`VisitorKeys::state_key`]).
+pub fn new_state_secret(key: &[u8; 32], aid: &ArtifactId, now: i64) -> StateSecret {
+    use clax_core::secret::{base64url, hmac_sha256, random_bytes};
+    let nonce = base64url(&random_bytes::<16>());
+    let expires = now + STATE_TTL_SECS;
+    let mac = base64url(&hmac_sha256(key, &state_signed(aid, &nonce, expires)));
+    StateSecret {
+        secret: format!("{nonce}.{expires}.{mac}"),
+        expires,
+    }
+}
+
+/// `secret`, when `key` signed it for clax `aid` ([`new_state_secret`])
+/// and it has not expired at `now`; anything else (a value planted with
+/// `document.cookie`, one made for another clax, one past its life) is
+/// `None`.
+pub fn verify_state_secret(
+    key: &[u8; 32],
+    aid: &ArtifactId,
+    secret: &str,
+    now: i64,
+) -> Option<StateSecret> {
+    use clax_core::secret::{base64url, constant_time_eq, hmac_sha256};
+    let mut parts = secret.split('.');
+    let (nonce, expires, mac) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || nonce.len() != 22 {
+        return None;
+    }
+    let expires: i64 = expires.parse().ok()?;
+    if now >= expires || expires > now + STATE_TTL_SECS {
+        return None;
+    }
+    let want = base64url(&hmac_sha256(key, &state_signed(aid, nonce, expires)));
+    constant_time_eq(want.as_bytes(), mac.as_bytes()).then(|| StateSecret {
+        secret: secret.to_string(),
+        expires,
+    })
+}
+
+/// The browser's state secret for clax `aid`'s site, from `headers`'
+/// state cookie, when the site issued it and it is still good
+/// ([`verify_state_secret`]).
+pub fn held_state(s: &AppState, aid: &ArtifactId, headers: &HeaderMap) -> Option<StateSecret> {
+    let secret = state_in(headers, secure(s))?;
+    let key = s.visitor_keys().state_key();
+    verify_state_secret(&key, aid, &secret, s.apps.now())
+}
+
+/// The handshake state for a request with `headers` on clax `aid`'s
+/// site: the browser's own, when its state cookie holds one the site
+/// issued with more than half its life left, else a new one. A browser's
+/// handshakes share their state, so two of its tabs signing in at once
+/// never overwrite each other's (the one cookie per host and partition
+/// holds one); a state is the browser's alone either way, and each code
+/// bound to it redeems once.
+pub fn state_for(s: &AppState, aid: &ArtifactId, headers: &HeaderMap) -> StateSecret {
+    let now = s.apps.now();
+    match held_state(s, aid, headers) {
+        Some(held) if held.expires - now > STATE_TTL_SECS / 2 => held,
+        _ => new_state_secret(&s.visitor_keys().state_key(), aid, now),
+    }
 }
 
 /// `Set-Cookie` for handshake state `value` (empty with `max_age` 0 clears
@@ -441,6 +637,12 @@ fn state_cookie_with(secure: bool, partitioned: bool, value: &str, max_age: i64)
 /// `Set-Cookie` for handshake state `value`, good for [`STATE_TTL_SECS`].
 pub fn state_cookie(secure: bool, partitioned: bool, value: &str) -> HeaderValue {
     state_cookie_with(secure, partitioned, value, STATE_TTL_SECS)
+}
+
+/// `Set-Cookie` for state secret `state`, good until it expires.
+pub fn state_secret_cookie(s: &AppState, partitioned: bool, state: &StateSecret) -> HeaderValue {
+    let left = (state.expires - s.apps.now()).clamp(0, STATE_TTL_SECS);
+    state_cookie_with(secure(s), partitioned, &state.secret, left)
 }
 
 /// The state cookie of `headers` ([`state_cookie_name`]): one cookie of
@@ -744,21 +946,27 @@ pub fn signin_url(s: &AppState, host: &str, next: &str, state: &str) -> String {
 }
 
 /// A site's 302 to the public host's `/site-signin` for `next`: the
-/// handshake's state ([`state_for`]), set in the state cookie (partitioned for a frame,
-/// `headers` being a framed navigation's) and named in the address.
-pub fn signin_redirect(s: &AppState, headers: &HeaderMap, next: &str) -> Response {
+/// handshake's state ([`state_for`]), its secret set in the state cookie
+/// (partitioned for a frame, `headers` being a framed navigation's) and
+/// its hash named in the address.
+pub fn signin_redirect(
+    s: &AppState,
+    aid: &ArtifactId,
+    headers: &HeaderMap,
+    next: &str,
+) -> Response {
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let state = state_for(headers, secure(s));
-    let to = signin_url(s, host, next, &state);
+    let state = state_for(s, aid, headers);
+    let to = signin_url(s, host, next, &state.hash());
     let mut res = (StatusCode::FOUND, [(header::LOCATION, to)]).into_response();
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::SET_COOKIE,
-        state_cookie(secure(s), framed(headers), &state),
+        state_secret_cookie(s, framed(headers), &state),
     );
     res
 }
@@ -780,11 +988,11 @@ pub fn cookieless_frame(s: &AppState, headers: &HeaderMap) -> bool {
 /// `next`: [`signin_redirect`], or for a frame without the site's cookies
 /// ([`cookieless_frame`]), where that sign-in could not land,
 /// [`no_cookie_page`].
-pub fn signin(s: &AppState, headers: &HeaderMap, next: &str) -> Response {
+pub fn signin(s: &AppState, aid: &ArtifactId, headers: &HeaderMap, next: &str) -> Response {
     if cookieless_frame(s, headers) {
         no_cookie_page(s, headers)
     } else {
-        signin_redirect(s, headers, next)
+        signin_redirect(s, aid, headers, next)
     }
 }
 
@@ -826,63 +1034,40 @@ for(const o of S)parent.postMessage({{type:\"clax:no-cookie\"}},o);</script>"
     res
 }
 
-/// Who a request on the public host would read an artifact's site as, and
-/// the browser session (its cookie's SHA-256) a site session made for them
-/// ends with: on a hosted daemon, the browser's session (the owner, a
-/// person, a guest), the daemon token's owner, or with neither a link
-/// viewer; on a local daemon, the owner alone. `None` for anyone else.
-pub fn request_holder(
-    s: &AppState,
-    headers: &HeaderMap,
-    extensions: &axum::http::Extensions,
-) -> Option<(Holder, Option<String>)> {
-    let token = crate::auth::has_token(headers, &s.token);
-    if s.hosted.is_none() {
-        let who = crate::identity::Identity::from_parts(headers, extensions, &s.token);
-        return who.is_owner().then_some((Holder::Owner, None));
-    }
-    let h = extensions.get::<crate::hosted::HostedRequest>()?;
-    match &h.session {
-        Some(who) => {
-            let holder = if who.owner {
-                Holder::Owner
-            } else if who.member() {
-                Holder::Person(who.viewer.public_id.clone())
-            } else if who.guest {
-                Holder::Guest(who.viewer.public_id.clone())
-            } else {
-                return None;
-            };
-            Some((holder, h.cookie_sha256.clone()))
-        }
-        None if token => Some((Holder::Owner, None)),
-        None if headers.contains_key(header::AUTHORIZATION) => None,
-        None => Some((Holder::Link, None)),
+/// The pass the site cookie of `headers` holds, and whether it was set for
+/// the shell's frame (partitioned): the cookie holds `f.` or `t.` and the
+/// pass, so a renewal sets it again as it was.
+pub fn pass_in(headers: &HeaderMap, secure: bool) -> Option<(String, bool)> {
+    let v = cookie_value(headers, site_cookie_name(secure))?;
+    match v.split_once('.') {
+        Some(("f", p)) if !p.is_empty() => Some((p.to_string(), true)),
+        Some(("t", p)) if !p.is_empty() => Some((p.to_string(), false)),
+        _ => None,
     }
 }
 
-/// The holder the site cookie of `headers` names on artifact `aid`, when
-/// they may read it now, and the session's [`SiteSessionHash`].
-///
-/// # Errors
-/// The store's.
-pub async fn caller_holder(
-    s: &AppState,
-    headers: &HeaderMap,
-    aid: &ArtifactId,
-) -> Result<Option<(Holder, SiteSessionHash)>, ApiError> {
-    let Some(id) = cookie_value(headers, site_cookie_name(secure(s))) else {
-        return Ok(None);
-    };
-    let hash = clax_core::secret::sha256_hex(&id);
-    let (aid, hosted) = (aid.clone(), s.hosted.is_some());
-    s.store_call(move |st| {
-        Ok(match st.site_session_of_hash(&hash, &aid)? {
-            Some(h) if holder_reads(st, hosted, &h, &aid)? => Some((h, SiteSessionHash(hash))),
-            _ => None,
-        })
-    })
-    .await
+/// `Set-Cookie` for pass `pass` ([`site_cookie`], its value marked for
+/// [`pass_in`]); `None` for anything not shaped as a pass ([`pass_shaped`]).
+pub fn pass_cookie(secure: bool, partitioned: bool, pass: &str) -> Option<HeaderValue> {
+    let mark = if partitioned { "f" } else { "t" };
+    pass_shaped(pass)
+        .then(|| site_cookie(secure, partitioned, &format!("{mark}.{pass}")))
+        .flatten()
+}
+
+/// The longest pass a site takes, in bytes: well past any the shell
+/// object issues.
+pub const MAX_PASS_LEN: usize = 4096;
+
+/// Whether `pass` is shaped as a pass: base64url, not empty and at most
+/// [`MAX_PASS_LEN`] bytes. Anything else, a browser's choosing, is set
+/// as no cookie.
+pub fn pass_shaped(pass: &str) -> bool {
+    !pass.is_empty()
+        && pass.len() <= MAX_PASS_LEN
+        && pass
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The access check of a site request (see the module docs): inserts
@@ -936,74 +1121,100 @@ pub async fn site_access_layer(
         });
         return res;
     }
-    let holder = match caller_holder(&s, req.headers(), &site.artifact).await {
-        Ok(h) => h,
-        Err(e) => return e.into_response(),
-    };
-    let aid = site.artifact.clone();
-    let world = match s.store_call(move |st| st.site_open_to_world(&aid)).await {
-        Ok(w) => w,
-        Err(e) => return e.into_response(),
-    };
-    let caller = match holder {
-        Some((h, hash)) => {
-            req.extensions_mut().insert(hash);
-            SiteCaller::Holder(h)
+    let secure = secure(&s);
+    let held = pass_in(req.headers(), secure);
+    let page_load = navigation(req.method(), req.headers());
+    let decided = decide(
+        &s,
+        &site.artifact,
+        held.as_ref().map(|(p, _)| p.clone()),
+        page_load,
+    )
+    .await;
+    // A clax that is missing or deleted is answered as one whose pass
+    // is refused; so is one whose app object got no generation (rule 3),
+    // whose navigation is sent to sign in as a private site's is.
+    let decided = match decided {
+        Err(clax_core::CoreError::NotFound) if page_load => Ok(Served::Redirect),
+        Ok(Served::Refuse(clax_core::access::app::Refusal::NoGeneration)) if page_load => {
+            Ok(Served::Redirect)
         }
-        None if world => {
-            let path = req.uri().path().to_string();
-            let secure = secure(&s);
-            let keys = s.visitor_keys();
-            let held = cookie_value(req.headers(), visitor_cookie_name(secure))
-                .filter(|v| visitor_secret_ok(&keys, v));
-            // Only a navigation and the runtime's own calls set the cookie: a
-            // file or an asset a shared cache may keep never does. Two first
-            // requests at once each set one; the browser keeps the last set.
-            let mints = held.is_none()
-                && (navigation(req.method(), req.headers())
-                    || req.uri().path().starts_with("/_clax/api/"));
-            let secret = held.unwrap_or_else(|| mint_visitor_secret(&keys));
-            req.extensions_mut().insert(SiteCaller::Visitor(visitor_id(
-                &keys,
-                &site.artifact,
-                &secret,
-            )));
-            let mut res = next.run(req).await;
-            if mints {
-                res.headers_mut()
-                    .append(header::SET_COOKIE, visitor_cookie(secure, &secret));
-            }
-            // The runtime's answers are the caller's own (its documents,
-            // its whoami): never a shared cache's.
-            res.extensions_mut().insert(SiteAnswer {
-                world: true,
-                public: !path.starts_with("/_clax/api/"),
-            });
-            return res;
+        Err(clax_core::CoreError::NotFound) => {
+            Ok(Served::Refuse(clax_core::access::app::Refusal::NotOpen))
         }
-        None if navigation(req.method(), req.headers()) => {
+        other => other,
+    };
+    let (authority, renewed) = match decided {
+        Ok(Served::Serve { authority, pass }) => (authority, pass),
+        Ok(Served::Redirect) => {
             let next = req
                 .uri()
                 .path_and_query()
                 .map_or("/", |p| p.as_str())
                 .to_string();
-            let mut res = signin(&s, req.headers(), &safe_next(&next));
+            let mut res = signin(&s, &site.artifact, req.headers(), &safe_next(&next));
             res.extensions_mut().insert(SiteAnswer::default());
             return res;
         }
-        None => {
+        Ok(Served::Refuse(_)) => {
             let mut res = ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "site_session_required",
-                "this artifact's site needs a site session: open it from Clax",
+                "this artifact's site needs a pass: open it from Clax",
             )
             .into_response();
             res.extensions_mut().insert(SiteAnswer::default());
             return res;
         }
+        Err(e) => return ApiError::from(e).into_response(),
     };
+    let aid = site.artifact.clone();
+    let world = s.apps.open(&aid).unwrap_or(false);
+    if authority == Authority::Visitor {
+        let path = req.uri().path().to_string();
+        let keys = s.visitor_keys();
+        let held = cookie_value(req.headers(), visitor_cookie_name(secure))
+            .filter(|v| visitor_secret_ok(&keys, v));
+        // Only a navigation and the runtime's own calls set the cookie: a
+        // file or an asset a shared cache may keep never does. Two first
+        // requests at once each set one; the browser keeps the last set.
+        let mints = held.is_none() && (page_load || path.starts_with("/_clax/api/"));
+        let secret = held.unwrap_or_else(|| mint_visitor_secret(&keys));
+        req.extensions_mut().insert(SiteCaller::Visitor(visitor_id(
+            &keys,
+            &site.artifact,
+            &secret,
+        )));
+        let mut res = next.run(req).await;
+        if mints {
+            res.headers_mut()
+                .append(header::SET_COOKIE, visitor_cookie(secure, &secret));
+        }
+        // The runtime's answers are the caller's own (its documents,
+        // its whoami): never a shared cache's.
+        res.extensions_mut().insert(SiteAnswer {
+            world: true,
+            public: !path.starts_with("/_clax/api/"),
+        });
+        return res;
+    }
+    let caller = match caller_of(&s, &authority, String::new).await {
+        Ok(c) => c,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    let pass = renewed.clone().or(held.as_ref().map(|(p, _)| p.clone()));
+    if let Some(p) = pass {
+        req.extensions_mut().insert(SitePass(p));
+    }
     req.extensions_mut().insert(caller);
     let mut res = next.run(req).await;
+    // Rule 11: the browser keeps the renewed pass, as its cookie was set.
+    if let Some(p) = renewed {
+        let partitioned = held.is_some_and(|(_, f)| f);
+        if let Some(c) = pass_cookie(secure, partitioned, &p) {
+            res.headers_mut().append(header::SET_COOKIE, c);
+        }
+    }
     res.extensions_mut().insert(SiteAnswer {
         world,
         public: false,
@@ -1017,18 +1228,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_pass_shaped_value_is_set_as_a_cookie() {
+        assert!(pass_cookie(true, true, "AQKE48FGN_x-y").is_some());
+        for bad in ["", "a\nb", "a b", "a;b", "a.b", "a=b", "\u{7f}"] {
+            assert!(pass_cookie(true, false, bad).is_none(), "{bad:?}");
+        }
+        assert!(pass_cookie(false, false, &"a".repeat(MAX_PASS_LEN + 1)).is_none());
+        assert!(site_cookie(false, false, "a\rb").is_none());
+    }
+
+    #[test]
     fn the_cookie_is_host_only_and_http_only_and_partitioned_in_a_frame() {
-        let framed = site_cookie(true, true, "v").to_str().unwrap().to_string();
+        let framed = site_cookie(true, true, "v")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             framed,
             "__Host-clax_site=v; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
         );
-        let top = site_cookie(true, false, "v").to_str().unwrap().to_string();
+        let top = site_cookie(true, false, "v")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             top,
             "__Host-clax_site=v; Path=/; HttpOnly; Secure; SameSite=Lax"
         );
-        let local = site_cookie(false, false, "v").to_str().unwrap().to_string();
+        let local = site_cookie(false, false, "v")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(local, "clax_site=v; Path=/; HttpOnly; SameSite=Lax");
         assert!(!local.contains("Domain") && !local.contains("Max-Age"));
     }
@@ -1072,6 +1305,46 @@ mod tests {
             HeaderValue::from_static("__Host-clax_site_state=mine"),
         );
         assert_eq!(state_in(&h, true).as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_state_secret_is_taken_only_as_signed_for_its_clax_within_its_life() {
+        let (key, other_key) = ([7u8; 32], [8u8; 32]);
+        let aid = ArtifactId::parse("abcdefghjkmn").unwrap();
+        let other = ArtifactId::parse("abcdefghjkmp").unwrap();
+        let st = new_state_secret(&key, &aid, 1000);
+        assert_eq!(st.expires, 1000 + STATE_TTL_SECS);
+        assert_eq!(
+            verify_state_secret(&key, &aid, &st.secret, 1000),
+            Some(st.clone())
+        );
+        assert_eq!(
+            verify_state_secret(&key, &aid, &st.secret, 1000 + STATE_TTL_SECS - 1),
+            Some(st.clone())
+        );
+        assert_eq!(
+            verify_state_secret(&key, &aid, &st.secret, 1000 + STATE_TTL_SECS),
+            None
+        );
+        assert_eq!(
+            verify_state_secret(&other_key, &aid, &st.secret, 1000),
+            None
+        );
+        assert_eq!(verify_state_secret(&key, &other, &st.secret, 1000), None);
+        // A longer life written into it breaks its MAC.
+        let (nonce, rest) = st.secret.split_once('.').unwrap();
+        let mac = rest.split_once('.').unwrap().1;
+        let longer = format!("{nonce}.{}.{mac}", st.expires + 1);
+        assert_eq!(verify_state_secret(&key, &aid, &longer, 1000), None);
+        for planted in ["", "x", "a.b.c", "a.b.c.d", &st.hash()] {
+            assert_eq!(
+                verify_state_secret(&key, &aid, planted, 1000),
+                None,
+                "{planted}"
+            );
+        }
+        assert_eq!(st.hash().len(), 43);
+        assert_ne!(st.hash(), st.secret);
     }
 
     #[test]

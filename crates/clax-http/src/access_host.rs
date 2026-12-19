@@ -258,6 +258,65 @@ pub enum AccessOp {
     /// What the clax's app object says to its shell object: answered in
     /// [`AccessReply::to_app`], never by a call back.
     App { messages: Vec<ToShell> },
+    /// Rules 5 and 6: a pass for the session of `ticket`, answered in
+    /// [`AccessReply::issue`].
+    PassForTicket { ticket: String },
+    /// Rule 6's second half: the instance's answer to the record a
+    /// [`WireIssue::AskInstance`] asked for, and the ticket it was for.
+    FirstPassRecorded {
+        ticket: String,
+        answer: crate::access_notices::WireRecorded,
+    },
+    /// A link pass, while the clax is shared by link.
+    LinkPass,
+    /// Holds `pass` for a browser to fetch once with the code whose
+    /// SHA-256 (hex) is `hash`, beside site state `state`
+    /// (`ShellAccess::hold_pass`): the instance hands out only the code.
+    HoldPass {
+        hash: String,
+        pass: String,
+        state: String,
+    },
+    /// The pass held for `code` beside `state`, answered in
+    /// [`AccessReply::issue`] (a refusal for a code spent, expired,
+    /// unknown or bound to another state); the code is spent.
+    RedeemCode { code: String, state: String },
+}
+
+/// What a request for a pass gets ([`clax_store::shell_access::Issue`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "issue", rename_all = "snake_case")]
+pub enum WireIssue {
+    Pass {
+        pass: String,
+    },
+    /// Rule 6: the instance records a first pass of `session` first.
+    AskInstance {
+        session: String,
+        person: String,
+    },
+    /// No pass, and why (`NoPass` as `Debug` writes it).
+    Refused {
+        why: String,
+    },
+}
+
+impl From<&clax_store::shell_access::Issue> for WireIssue {
+    fn from(i: &clax_store::shell_access::Issue) -> WireIssue {
+        use clax_store::shell_access::Issue;
+        match i {
+            Issue::Pass(p) => WireIssue::Pass {
+                pass: p.expose().to_string(),
+            },
+            Issue::AskInstance { session, person } => WireIssue::AskInstance {
+                session: session.clone(),
+                person: person.clone(),
+            },
+            Issue::Refused(why) => WireIssue::Refused {
+                why: format!("{why:?}"),
+            },
+        }
+    }
 }
 
 /// What an operation answers.
@@ -278,6 +337,9 @@ pub struct AccessReply {
     /// The shell object's answers to [`AccessOp::App`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to_app: Vec<ToApp>,
+    /// The answer to a request for a pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<WireIssue>,
 }
 
 /// An operation run on a store, before what it owes its app object is
@@ -387,6 +449,34 @@ pub fn apply(
             at,
             instance_key,
         } => shell.session_ended(&session, at, &key_of(&instance_key)?)?,
+        AccessOp::PassForTicket { ticket } => {
+            return issued(shell, shell.pass_for_ticket(&ticket, now)?);
+        }
+        AccessOp::FirstPassRecorded { ticket, answer } => {
+            let (recorded, key) = answer.parse()?;
+            return issued(
+                shell,
+                shell.first_pass_recorded(&ticket, &recorded, &key, now)?,
+            );
+        }
+        AccessOp::LinkPass => return issued(shell, shell.link_pass(now)?),
+        AccessOp::HoldPass { hash, pass, state } => {
+            shell.hold_pass(&hash, &pass, &state, now)?;
+            return Ok(Applied::reply(AccessReply::default()));
+        }
+        AccessOp::RedeemCode { code, state } => {
+            let issue =
+                match shell.redeem_code(&clax_core::secret::sha256_hex(&code), &state, now)? {
+                    Some(pass) => WireIssue::Pass { pass },
+                    None => WireIssue::Refused {
+                        why: "Code".to_string(),
+                    },
+                };
+            return Ok(Applied::reply(AccessReply {
+                issue: Some(issue),
+                ..AccessReply::default()
+            }));
+        }
     };
     // Every operation sends again what an earlier one left owed.
     let owed = match (&sends.instance, sends.to_app().is_empty()) {
@@ -415,6 +505,32 @@ pub fn apply(
         clax,
         app,
         confirm: sends.confirm,
+    })
+}
+
+/// A request for a pass's answer: the issue, with what it owes the
+/// instance and the app object (a ticket that lowered its person's rights
+/// raised the generation).
+fn issued(shell: &ShellAccess, i: clax_store::shell_access::Issued) -> Result<Applied> {
+    let app = i.sends.to_app();
+    let replica = match i.sends.instance {
+        Some(r) => Some(r),
+        None => shell.owed()?.instance,
+    };
+    let clax = match &replica {
+        Some(r) => r.clax.clone(),
+        None if app.is_empty() => String::new(),
+        None => shell.replica()?.clax,
+    };
+    Ok(Applied {
+        reply: AccessReply {
+            replica: replica.as_ref().map(WireReplica::from),
+            issue: Some(WireIssue::from(&i.answer)),
+            ..AccessReply::default()
+        },
+        clax,
+        app,
+        confirm: None,
     })
 }
 
@@ -471,13 +587,24 @@ where
 pub trait AccessHost: Send + Sync {
     async fn call(&self, aid: &ArtifactId, op: AccessOp) -> Result<AccessReply>;
 
+    /// Moves clax `aid`'s record to its store now, if it has not moved
+    /// (see the module docs' The move): before a copy of the clax goes to
+    /// its own server, whose app object asks that store. A host that moves
+    /// nothing has nothing to do.
+    ///
+    /// # Errors
+    /// `NotFound` for a clax that is missing or deleted; the stores'.
+    async fn ensure_moved(&self, _aid: &ArtifactId) -> Result<()> {
+        Ok(())
+    }
+
     /// Removes clax `aid`'s store, when it has one.
     async fn erase(&self, aid: &ArtifactId) -> Result<()>;
 }
 
 /// Each clax's store as a SQLite file in the home
 /// ([`clax_core::Home::access_path`]), opened for each call on a blocking
-/// thread, and its app object in process ([`crate::app_access::LocalApps`]).
+/// thread, and its app object in process ([`crate::app_access::AppSites`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub struct LocalAccess {
     home: clax_core::Home,
@@ -496,9 +623,7 @@ impl LocalAccess {
     /// The stores in `store`'s home, with app objects of their own, on
     /// `store`'s clock.
     pub fn of(store: &Arc<Store>) -> LocalAccess {
-        let now = now_of(store);
-        let apps = crate::app_access::LocalApps::new(store.home().clone(), now.clone());
-        LocalAccess::new(store.home().clone(), Arc::new(Arc::new(apps)), now)
+        LocalAccess::new(store.home().clone(), local_apps(store), now_of(store))
     }
 
     /// Runs `f` on `path`'s store on a blocking thread.
@@ -510,6 +635,19 @@ impl LocalAccess {
             .await
             .map_err(|_| CoreError::TaskFailed)?
     }
+}
+
+/// The app objects of a local daemon over `store`: their facts in files in
+/// its home, on its clock.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local_apps(store: &Arc<Store>) -> Arc<crate::app_access::AppSites> {
+    let facts = crate::app_access::FileFacts {
+        home: store.home().clone(),
+    };
+    Arc::new(crate::app_access::AppSites::new(
+        Arc::new(facts),
+        now_of(store),
+    ))
 }
 
 /// The time on `store`'s clock, Unix seconds.
@@ -628,10 +766,10 @@ impl<H: AccessHost> MovingAccess<H> {
         };
         let reply = self.inner.call(aid, op).await?;
         // The record the import made holds the very rows the instance sent:
-        // the rows take its version as they are, with no audit (a move
-        // changes no one's access), and the store is told they hold it, so
-        // it owes the instance nothing for the move. One not confirmed now
-        // is sent again by the store, and taken as any record it sends.
+        // the rows take its version as they are, and the store is told they
+        // hold it, so it owes the instance nothing for the move (a shell
+        // object would send the record from its alarm otherwise). One not
+        // confirmed now is sent again by the next operation, or the alarm.
         let version = reply.replica.as_ref().map_or(0, |r| r.version);
         let id = aid.clone();
         self.store
@@ -657,10 +795,15 @@ impl<H: AccessHost> AccessHost for MovingAccess<H> {
     /// `NotFound` for a clax that is missing or deleted, before its store
     /// is reached.
     async fn call(&self, aid: &ArtifactId, op: AccessOp) -> Result<AccessReply> {
-        if !self.moved(aid).await? {
-            self.move_record(aid).await?;
-        }
+        self.ensure_moved(aid).await?;
         self.inner.call(aid, op).await
+    }
+
+    async fn ensure_moved(&self, aid: &ArtifactId) -> Result<()> {
+        if self.moved(aid).await? {
+            return Ok(());
+        }
+        self.move_record(aid).await
     }
 
     /// Erases `aid`'s store, then forgets its move.
@@ -677,20 +820,19 @@ pub fn default_host(
     store: &Arc<Store>,
     home: &clax_core::Home,
     hosted: bool,
+    apps: &Arc<crate::app_access::AppSites>,
 ) -> Arc<dyn AccessHost> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let now = now_of(store);
-        let apps = Arc::new(crate::app_access::LocalApps::new(home.clone(), now.clone()));
         Arc::new(MovingAccess::new(
-            LocalAccess::new(home.clone(), Arc::new(apps), now),
+            LocalAccess::new(home.clone(), apps.clone(), now_of(store)),
             store.clone(),
             hosted,
         ))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = home;
+        let _ = (home, apps);
         Arc::new(MovingAccess::new(NoAccess, store.clone(), hosted))
     }
 }
@@ -786,6 +928,9 @@ pub async fn pass(s: &AppState, limit: usize) -> Option<usize> {
 /// that came between) is written by its version, as `Store::answered`
 /// says.
 ///
+/// Rule 4: the answer says whether the clax's site confirmed the change
+/// ([`Changed::confirmed`]).
+///
 /// # Errors
 /// The host's (`NotFound` for a missing or deleted clax) and `write`'s.
 pub async fn change_access<T, F>(
@@ -793,7 +938,7 @@ pub async fn change_access<T, F>(
     aid: &ArtifactId,
     op: AccessOp,
     write: F,
-) -> std::result::Result<T, ApiError>
+) -> std::result::Result<Changed<T>, ApiError>
 where
     T: Send + 'static,
     F: FnOnce(&Store, Option<&Replica>) -> Result<T> + Send + 'static,
@@ -805,12 +950,22 @@ where
         .map_err(ApiError::from)
 }
 
-async fn changed<T, F>(s: &AppState, aid: &ArtifactId, op: AccessOp, write: F) -> Result<T>
+/// What [`change_access`] answers: `write`'s value, and whether the
+/// clax's site confirmed the change. `confirmed` is false for a change
+/// that took access away whose new generation the app object has not
+/// kept yet (rule 4): the change is kept, and sent again until it is.
+#[derive(Debug)]
+pub struct Changed<T> {
+    pub value: T,
+    pub confirmed: bool,
+}
+
+async fn changed<T, F>(s: &AppState, aid: &ArtifactId, op: AccessOp, write: F) -> Result<Changed<T>>
 where
     T: Send + 'static,
     F: FnOnce(&Store, Option<&Replica>) -> Result<T> + Send + 'static,
 {
-    changed_in(&s.access_changes, &*s.access, &s.store, aid, op, write).await
+    changed_confirmed(&s.access_changes, &*s.access, &s.store, aid, op, write).await
 }
 
 pub(crate) async fn changed_in<T, F>(
@@ -825,8 +980,26 @@ where
     T: Send + 'static,
     F: FnOnce(&Store, Option<&Replica>) -> Result<T> + Send + 'static,
 {
+    Ok(changed_confirmed(locks, host, store, aid, op, write)
+        .await?
+        .value)
+}
+
+pub(crate) async fn changed_confirmed<T, F>(
+    locks: &ArtifactLocks,
+    host: &dyn AccessHost,
+    store: &Arc<Store>,
+    aid: &ArtifactId,
+    op: AccessOp,
+    write: F,
+) -> Result<Changed<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(&Store, Option<&Replica>) -> Result<T> + Send + 'static,
+{
     let _held = locks.lock(aid).await;
     let reply = host.call(aid, op).await?;
+    let confirmed = reply.unconfirmed.is_none();
     let replica = reply.replica.as_ref().map(Replica::try_from).transpose()?;
     let version = replica.as_ref().map(|r| r.version);
     let out = store.call(move |st| write(st, replica.as_ref())).await?;
@@ -835,7 +1008,10 @@ where
     {
         tracing::warn!(artifact = aid.as_str(), error = %e, "a clax's record was not confirmed to its shell");
     }
-    Ok(out)
+    Ok(Changed {
+        value: out,
+        confirmed,
+    })
 }
 
 /// Adds at their shell objects up to `limit` shares a GitHub login waited
@@ -1236,8 +1412,7 @@ mod tests {
     /// taken and confirmed by the move), and a host over it.
     async fn moved(st: &Arc<Store>, aid: &ArtifactId) -> MovingAccess<LocalAccess> {
         let host = MovingAccess::new(LocalAccess::of(st), st.clone(), true);
-        let owed = host.call(aid, AccessOp::Owed).await.unwrap();
-        assert_eq!(owed.replica, None, "the move took the import's record");
+        host.ensure_moved(aid).await.unwrap();
         host
     }
 
@@ -1530,34 +1705,34 @@ mod tests {
         assert_eq!(due(&st), (0, 0));
     }
 
-    /// A move copies the instance's rows into the clax's store and changes
-    /// no one's access: it records nothing in the instance's audit, and
-    /// leaves the store owing the instance nothing, so a pass over the
-    /// moved claxen (as each daemon start runs) records nothing either.
+    /// A move takes the record its import made and confirms it: the store
+    /// owes the instance nothing after it, and the instance's rows hold its
+    /// version.
     #[tokio::test]
-    async fn a_move_records_nothing_and_leaves_its_store_owing_the_instance_nothing() {
+    async fn a_move_leaves_its_store_owing_the_instance_nothing() {
         let (_d, st, aid, _) = store();
         let host = MovingAccess::new(LocalAccess::of(&st), st.clone(), true);
-        let events = || st.events_after(0, 1000).unwrap().len();
-        let before = events();
-        let owed = host.call(&aid, AccessOp::Owed).await.unwrap();
-        assert_eq!(owed.replica, None, "nothing owed after the move");
-        assert_eq!(held(&host, &aid).await.unwrap().version, 1);
+        host.ensure_moved(&aid).await.unwrap();
+        let held = held(&host, &aid).await.unwrap();
+        assert_eq!(held.version, 1);
         assert_eq!(
             st.access_state(&aid).unwrap().version,
             1,
             "the instance's rows hold the import's version"
         );
-        assert_eq!(events(), before, "the move records no audit event");
-        let again = host.call(&aid, AccessOp::Owed).await.unwrap();
-        assert_eq!(again.replica, None);
-        assert_eq!(events(), before);
+        let path = st.home().access_path(&aid);
+        let shell = ShellAccess::open(&path).unwrap();
+        assert_eq!(
+            shell.owed().unwrap().instance,
+            None,
+            "nothing for a shell object's alarm to send the instance"
+        );
     }
 
-    /// [`crate::app_access::LocalApps`], whose deliveries fail while
+    /// [`crate::app_access::AppSites`], whose deliveries fail while
     /// `down` is set (a lost message), and which counts them.
     struct Flaky {
-        apps: Arc<crate::app_access::LocalApps>,
+        apps: Arc<crate::app_access::AppSites>,
         down: std::sync::atomic::AtomicBool,
         delivered: std::sync::atomic::AtomicUsize,
     }
@@ -1574,16 +1749,13 @@ mod tests {
         }
 
         async fn erase(&self, aid: &ArtifactId) -> Result<()> {
-            self.apps.erase(aid).await
+            self.apps.erase(aid)
         }
     }
 
     fn flaky(st: &Arc<Store>) -> (Arc<Flaky>, MovingAccess<LocalAccess>) {
         let now = now_of(st);
-        let apps = Arc::new(crate::app_access::LocalApps::new(
-            st.home().clone(),
-            now.clone(),
-        ));
+        let apps = local_apps(st);
         let link = Arc::new(Flaky {
             apps,
             down: false.into(),
@@ -1634,10 +1806,22 @@ mod tests {
             .unwrap();
         assert_eq!(world.unconfirmed, None, "opening takes nothing away");
         assert_eq!(close.unconfirmed, Some(first + 3));
+        // A route's change says so too.
+        let locks = ArtifactLocks::default();
+        let on = AccessOp::World { open: true };
+        let changed = changed_confirmed(&locks, &host, &st, &aid, on, |_, _| Ok(()))
+            .await
+            .unwrap();
+        assert!(changed.confirmed, "opening takes nothing away");
+        let off = AccessOp::World { open: false };
+        let changed = changed_confirmed(&locks, &host, &st, &aid, off, |_, _| Ok(()))
+            .await
+            .unwrap();
+        assert!(!changed.confirmed, "kept, not confirmed by the site");
         assert_eq!(app_generation(&link, &aid), Some(first + 1));
         link.down.store(false, Ordering::SeqCst);
         host.call(&aid, AccessOp::Owed).await.unwrap();
-        assert_eq!(app_generation(&link, &aid), Some(first + 3));
+        assert_eq!(app_generation(&link, &aid), Some(first + 5));
         let before = link.delivered.load(Ordering::SeqCst);
         host.call(&aid, AccessOp::Owed).await.unwrap();
         assert_eq!(
@@ -1664,7 +1848,7 @@ mod tests {
             instance_key: key,
         };
         host.call(&aid, ended).await.unwrap();
-        let path = link.apps.facts_path(&aid);
+        let path = st.home().artifact_dir(&aid).join("app-access.json");
         let kept = std::fs::read(&path).unwrap();
         // Erased: its file and its memory.
         std::fs::remove_file(&path).unwrap();

@@ -10,8 +10,10 @@
 //! - `/_clax/blob/<asset ID>`: an asset of this artifact, and no other's.
 //! - `/_clax/healthz`: health, on any well-formed site host, whether or not
 //!   its artifact exists: it says nothing of the artifact.
-//! - `/_clax/session?code=&next=`: redeems a site code for a site session
-//!   beside the browser's state cookie ([`clax_http::site_access`]);
+//! - `/_clax/session?code=&state=&next=` (a tab, or the shell's frame):
+//!   redeems a single-use code for a pass at the clax's shell object and
+//!   sets the pass as the site's cookie, beside the state cookie whose
+//!   secret `state` hashes ([`clax_http::site_access`]);
 //!   `/_clax/session/start?next=` begins a frame's handshake with a state.
 //! - `/_clax/api/…`: the page runtime's backend, on this artifact alone
 //!   ([`super::site_api`]).
@@ -107,43 +109,92 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
         .layer(clax_http::http_cache::compression())
 }
 
-/// `/_clax/session?code=<code>&next=<path>`: redeems a site code made for
-/// this artifact (`POST /api/artifacts/<id>/site-code`, or the public
-/// host's `/site-signin`) beside the state cookie it was minted for, sets
-/// the site cookie (partitioned as the code says) and redirects to `next`,
-/// a path on this host ([`clax_http::site_access::safe_next`]). A top-level
-/// redemption clears the state; a frame's keeps it, as another tab's frame
-/// may be signing in with it ([`clax_http::site_access::state_for`]). A
-/// code that does not redeem sets no session and sends the browser to
-/// `/site-signin` for `next` ([`clax_http::site_access::signin`]: a frame
-/// that sent none of the site's cookies gets the no-cookie page instead).
+/// `/_clax/session?code=<code>&state=<hash>&next=<path>`: a tab's code,
+/// from the public host's `/site-signin`, which the site sent there with
+/// its state's hash, or a frame's, which the shell sends it to with the
+/// hash its handshake page handed over (`/_clax/session/start`).
+///
+/// The code is spent first, whatever comes next
+/// ([`clax_http::access_notices::redeem_code`]: once, within a minute, for
+/// that hash). Its pass is set as the site cookie only beside a state
+/// cookie holding a secret the site issued for this clax, not expired,
+/// whose hash is `state` ([`clax_http::site_access::held_state`]), so a
+/// code is redeemed in no browser but the one whose handshake it was
+/// made for, and the secret appears in no address, body or message. The
+/// cookie is partitioned for a frame (`Sec-Fetch-Dest: iframe`); a tab's
+/// clears the state, a frame's keeps it, as another tab's frame may be at
+/// its handshake with it. Then redirects to `next`, a path on this host
+/// ([`clax_http::site_access::safe_next`]).
+///
+/// An address that carries a code or a state is never answered with a
+/// document: anything else redirects to `/_clax/session?next=`, which
+/// sends the browser to sign in for `next`
+/// ([`clax_http::site_access::signin`]) without them.
 async fn session(
     State(s): State<AppState>,
-    site: Extension<SiteRequest>,
+    site: Option<Extension<SiteRequest>>,
     headers: HeaderMap,
     q: Query<SessionQuery>,
 ) -> Result<Response, ApiError> {
     use axum::http::{HeaderValue, StatusCode, header};
     use clax_http::site_access as sa;
     let next = sa::safe_next(q.next.as_deref().unwrap_or("/"));
-    let code = q.code.clone().unwrap_or_default();
     let secure = sa::secure(&s);
-    let state = sa::state_in(&headers, secure);
-    let aid = site.artifact.clone();
-    let redeemed = s
-        .store_call(move |st| st.site_code_redeem(&code, &aid, state.as_deref()))
-        .await?;
-    let Some((id, _, partitioned)) = redeemed else {
-        return Ok(sa::signin(&s, &headers, &next));
+    let Some(site) = site else {
+        return Err(ApiError::not_found());
+    };
+    if q.code.is_none() && q.state.is_none() {
+        return Ok(sa::signin(&s, &site.artifact, &headers, &next));
+    }
+    let bare = || {
+        let to = format!(
+            "/_clax/session?{}",
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("next", &next)
+                .finish()
+        );
+        let mut res = (StatusCode::FOUND, [(header::LOCATION, to)]).into_response();
+        let h = res.headers_mut();
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+        res
+    };
+    let (Some(code), Some(state)) = (q.code.clone(), q.state.clone()) else {
+        return Ok(bare());
+    };
+    let held = sa::held_state(&s, &site.artifact, &headers).is_some_and(|held| {
+        clax_core::secret::constant_time_eq(held.hash().as_bytes(), state.as_bytes())
+    });
+    let (st, aid) = (s.clone(), site.artifact.clone());
+    // The hosts' calls are not `Send` on wasm32: on a task of its own.
+    let pass = clax_rt::spawn(async move {
+        clax_http::access_notices::redeem_code(&st, &aid, &code, &state).await
+    })
+    .await
+    .map_err(|_| clax_core::CoreError::TaskFailed)?;
+    let framed = headers
+        .get("sec-fetch-dest")
+        .is_some_and(|v| v.as_bytes() == b"iframe");
+    let cookie = match pass {
+        Ok(Some(p)) if held => sa::pass_cookie(secure, framed, &p),
+        Ok(_) | Err(clax_core::CoreError::NotFound) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let Some(cookie) = cookie else {
+        return Ok(bare());
     };
     let mut res = (StatusCode::FOUND, [(header::LOCATION, next)]).into_response();
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
-        header::SET_COOKIE,
-        sa::site_cookie(secure, partitioned, &id),
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
     );
-    if !partitioned {
+    h.insert(header::SET_COOKIE, cookie);
+    if !framed {
         h.append(header::SET_COOKIE, sa::clear_state_cookie(secure, false));
     }
     Ok(res)
@@ -153,27 +204,36 @@ async fn session(
 #[derive(serde::Deserialize)]
 struct SessionQuery {
     code: Option<String>,
+    state: Option<String>,
     next: Option<String>,
 }
 
 /// `/_clax/session/start?next=<path>`: the framed handshake's first step.
-/// Sets the browser's state ([`clax_http::site_access::state_for`]) in the
-/// partitioned state cookie and answers a page that
-/// hands the state to the shell framing it (`postMessage` of `{type:
-/// "clax:site-state", state, next}` to the shell's origins alone,
+/// Sets the browser's state secret
+/// ([`clax_http::site_access::state_for`]) in the partitioned state cookie
+/// and answers a page that hands its hash to the shell framing it
+/// (`postMessage` of `{type: "clax:site-state", state, next}`, `state` the
+/// hash, to the shell's origins alone,
 /// [`clax_http::site_access::shell_origins`]: the public origin, or a local
-/// daemon's loopback names), which asks `POST
-/// /api/artifacts/<id>/site-code` for a code bound to it. The page runs
-/// only its own script (a nonce) and only the shell may frame it.
+/// daemon's loopback names), which gets a code for a pass from the public
+/// origin (`POST /api/artifacts/<id>/pass`) and sends the frame to
+/// [`session`] with it, the state and `next`: a navigation, as the app's
+/// content scheme answers `GET` alone and carries no body. The page runs only its
+/// own script (a nonce) and only the shell may frame it.
 async fn session_start(
     State(s): State<AppState>,
+    site: Option<Extension<SiteRequest>>,
     headers: HeaderMap,
     q: Query<StartQuery>,
 ) -> Response {
     use axum::http::{HeaderValue, header};
     use clax_http::site_access as sa;
+    let Some(site) = site else {
+        return ApiError::not_found().into_response();
+    };
     let next = sa::safe_next(q.next.as_deref().unwrap_or("/"));
-    let state = sa::state_for(&headers, sa::secure(&s));
+    let secret = sa::state_for(&s, &site.artifact, &headers);
+    let state = secret.hash();
     let nonce = sa::new_state();
     let host = headers
         .get(header::HOST)
@@ -200,7 +260,7 @@ async fn session_start(
     }
     h.insert(
         header::SET_COOKIE,
-        sa::state_cookie(sa::secure(&s), true, &state),
+        sa::state_secret_cookie(&s, true, &secret),
     );
     res
 }

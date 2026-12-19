@@ -129,11 +129,11 @@ fn content(method: &str, path: &str, id: &str) -> RequestHead {
 
 /// The handshake the shell runs for a content frame of artifact `id`, as
 /// the web shell does (`web/shell/src/view/artifact-controller.ts`): the
-/// frame loads `/_clax/session/start`, whose state the shell passes to
-/// `POST /api/artifacts/<id>/site-code` (as the owner's browser), and then
-/// the code's `src`; the core keeps the site's cookies for the frame.
-/// Returns the `src` the shell was given.
-async fn handshake(embed: &Embed, id: &str) -> String {
+/// frame loads `/_clax/session/start`, the shell gets a pass
+/// (`POST /api/artifacts/<id>/pass`, as the owner's browser) and sends the
+/// frame to `/_clax/session` with it and the state, which sets it beside
+/// that state; the core keeps the site's cookies for the frame.
+async fn handshake(embed: &Embed, id: &str) {
     let (res, body) = call(
         embed,
         content("GET", "/_clax/session/start?next=%2F", id),
@@ -152,24 +152,20 @@ async fn handshake(embed: &Embed, id: &str) -> String {
         embed,
         head(
             "POST",
-            &format!("/api/artifacts/{id}/site-code"),
+            &format!("/api/artifacts/{id}/pass"),
             As::OwnerBrowser,
         ),
-        Some(json!({"next": "/", "partitioned": true, "state": state})),
+        Some(json!({"state": state})),
     )
     .await;
     assert_eq!(status, 200, "{v}");
-    let src = v["src"].as_str().unwrap().to_string();
-    let path = src
-        .strip_prefix(&format!("clax://{id}.c"))
-        .unwrap_or_else(|| panic!("the code is for the app's content origin: {src}"))
-        .to_string();
+    let code = v["code"].as_str().expect("a code").to_string();
+    let path = format!("/_clax/session?code={code}&state={state}&next=%2F");
     let (res, _) = call(embed, content("GET", &path, id), b"").await;
-    assert_eq!(res.status, 302, "the code redeems");
+    assert_eq!(res.status, 302, "the code's pass is set");
     assert_eq!(header(&res, "location"), Some("/"));
-    // The site's session is the core's to keep: its cookie reaches no WebView.
+    // The site's pass is the core's to keep: its cookie reaches no WebView.
     assert_eq!(header(&res, "set-cookie"), None, "{:?}", res.headers);
-    src
 }
 
 #[tokio::test]
@@ -368,7 +364,7 @@ async fn a_scheme_request_never_writes_and_a_site_call_reaches_only_its_sites_ap
         ("POST", "/api/artifacts"),
         ("GET", "/"),
         ("GET", "/_clax/api/room"),
-        ("POST", "/_clax/session?code=c&next=%2F"),
+        ("POST", "/_clax/session?code=c&state=s&next=%2F"),
         ("PUT", "/_clax/api/../api/artifacts/x"),
     ] {
         let (status, v) = call_json(&embed, site(m, p, &id), None).await;

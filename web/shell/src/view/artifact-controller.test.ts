@@ -1362,19 +1362,22 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
   });
 
   describe("the frame's handshake with its site", () => {
-    const CODE = `${SITE}/_clax/session?code=c1&next=%2F_clax%2Fv%2F2%2F`;
+    const CODE = `${SITE}/_clax/session?code=c1&state=s1&next=%2F_clax%2Fv%2F2%2F`;
     const STATE = { type: "clax:site-state", state: "s1", next: "/_clax/v/2/" };
-    /** Answers `POST /api/artifacts/<id>/site-code` with `answer`, keeping each call. */
+    /** Answers `POST /api/artifacts/<id>/pass` with `answer`, keeping each call. */
     function codes(answer: () => Response) {
       const base = fetch;
       const calls: [string, RequestInit | undefined][] = [];
       vi.stubGlobal("fetch", vi.fn(async (u: string, i?: RequestInit) => {
-        if (String(u).endsWith("/site-code")) { calls.push([String(u), i]); return answer(); }
+        if (String(u).endsWith("/pass")) { calls.push([String(u), i]); return answer(); }
         return base(u, i);
       }));
       return calls;
     }
-    const sent = () => new Response(JSON.stringify({ src: CODE }));
+    const sent = () => new Response(JSON.stringify({ code: "c1" }));
+    /** Until the page's background refresh is loaded and its timer runs
+     * (`site-refresh.ts`, loaded once the handshake lands). */
+    const refreshing = () => vi.waitFor(() => expect((globalThis as unknown as { claxTestClock: { dueIn(l: string): number | null } }).claxTestClock.dueIn("site pass refresh")).not.toBeNull());
     /** Where the frame was sent (`FrameHost.go`, which navigates it in
      * place: jsdom does not follow that navigation). */
     async function goes() {
@@ -1385,7 +1388,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       return went;
     }
 
-    it("asks a code for the state the frame's site posts, with the token, and sends the frame to it", async () => {
+    it("asks a pass when the frame's site posts its state, with the token, and sends the frame to set it beside that state", async () => {
       const { ctl, frame } = await started();
       const calls = codes(sent);
       const went = await goes();
@@ -1400,10 +1403,12 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       fromFrame(win, STATE);
       await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
       expect(calls).toHaveLength(1);
-      expect(calls[0][0]).toBe(`/api/artifacts/${ID}/site-code`);
+      expect(calls[0][0]).toBe(`/api/artifacts/${ID}/pass`);
       expect(calls[0][1]?.method).toBe("POST");
       expect((calls[0][1]!.headers as Record<string, string>).authorization).toBe("Bearer tk");
-      expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ next: "/_clax/v/2/", partitioned: true, state: "s1" });
+      expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ state: "s1" });
+      // The frame is sent the code alone: no pass is in its address.
+      expect(went.at(-1)).not.toMatch(/pass/);
       // Past its start, the frame's states ask nothing more. A request would
       // follow the token's answer, which has resolved: awaiting it here
       // resumes after any such request is made.
@@ -1425,8 +1430,8 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     });
 
     for (const [what, answer] of [
-      ["a code off the site's origin", () => new Response(JSON.stringify({ src: "http://evil.example/_clax/session?code=c1" }))],
-      ["a refused code", () => new Response(JSON.stringify({ error: { code: "not_found", message: "no" } }), { status: 404 })],
+      ["an answer without a pass", () => new Response(JSON.stringify({}))],
+      ["a refused pass", () => new Response(JSON.stringify({ error: { code: "not_found", message: "no" } }), { status: 404 })],
     ] as const) {
       it(`offers the page in a tab, and removes the frame, for ${what}`, async () => {
         const { ctl, frame } = await started();
@@ -1457,7 +1462,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       });
     }
 
-    it("starts the handshake again at Clax's next answer after a code request that found no Clax", async () => {
+    it("starts the handshake again at Clax's next answer after a pass request that found no Clax", async () => {
       const { ctl, frame } = await started();
       let down = true;
       const calls = codes(() => (down ? new Response("error code: 1016", { status: 530, headers: { "content-type": "text/plain" } }) : sent()));
@@ -1470,7 +1475,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       // Any answer of Clax's (here the probe's, as reach.ts hears it) starts the frame's site over.
       (await import("../reach")).heard(null);
       await vi.waitFor(() => expect(went.at(-1)).toBe(START));
-      // The site posts its state again, and this time the code comes.
+      // The site posts its state again, and this time the pass comes.
       fromFrame(frame.contentWindow!, STATE);
       await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
       expect(ctl.state.get().openInTab).toBeNull();
@@ -1502,7 +1507,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       expect(ctl.state.get().openInTab).toBeNull();
       fromFrame(win, { ...STATE, state: "s2" });
       await vi.waitFor(() => expect(calls).toHaveLength(2));
-      await vi.waitFor(() => expect(went).toEqual([CODE, START, CODE]));
+      await vi.waitFor(() => expect(went).toEqual([CODE, START, CODE.replace("state=s1", "state=s2")]));
       // An answer nobody asked for does nothing.
       fromFrame(win, { type: "clax:storage-access", granted: false });
       expect(ctl.state.get().openInTab).toBeNull();
@@ -1526,11 +1531,145 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       fromFrame(win, { type: "clax:storage-access", granted: true });
       expect(went).toEqual([CODE, START]);
       expect(ctl.state.get().openInTab).toBeNull();
+      const again = CODE.replace("state=s1", "state=s2");
+      fromFrame(win, { ...STATE, state: "s2" });
+      await vi.waitFor(() => expect(went.at(-1)).toBe(again));
       fromFrame(win, { type: "clax:no-cookie" });
       fromFrame(win, { type: "clax:storage-access", granted: true });
-      expect(went).toEqual([CODE, START]);
+      expect(went).toEqual([CODE, START, again]);
       expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
       ctl.dispose();
+    });
+
+    it("takes a report without its cookie only once the frame was sent its pass, and its tries start over after ten quiet minutes", async () => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      try {
+        const { ctl, frame } = await started();
+        codes(sent);
+        const went = await goes();
+        const win = frame.contentWindow!;
+        const posted: unknown[] = [];
+        win.postMessage = ((m: unknown) => { posted.push(m); }) as Window["postMessage"];
+        const asks = () => posted.filter(m => (m as { type?: string }).type === "clax:storage-access").length;
+        // Before its pass, a report is no frame's answer.
+        fromFrame(win, { type: "clax:no-cookie" });
+        expect(asks()).toBe(0);
+        fromFrame(win, STATE);
+        await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+        fromFrame(win, { type: "clax:no-cookie" });
+        expect(asks()).toBe(1);
+        fromFrame(win, { type: "clax:storage-access", granted: false });
+        expect(went).toEqual([CODE, START]);
+        fromFrame(win, { ...STATE, state: "s2" });
+        await vi.waitFor(() => expect(went.at(-1)).toBe(CODE.replace("state=s1", "state=s2")));
+        hello(win);
+        await refreshing();
+        // Its session ended later, after ten quiet minutes: its pass is
+        // made again in the background first, then a fresh start, not the
+        // tab.
+        const { QUIET_MS } = await import("./artifact-controller");
+        vi.advanceTimersByTime(QUIET_MS);
+        fromFrame(win, { type: "clax:no-cookie" });
+        const hidden = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>("iframe.site-refresh")!);
+        fromFrame(hidden.contentWindow!, { ...STATE, state: "s3" });
+        await vi.waitFor(() => expect(hidden.src).toContain("/_clax/session?code=c1&state=s3"));
+        hidden.dispatchEvent(new Event("load"));
+        await vi.waitFor(() => expect(asks()).toBe(2));
+        fromFrame(win, { type: "clax:storage-access", granted: false });
+        expect(went.at(-1)).toBe(START);
+        expect(ctl.state.get().openInTab).toBeNull();
+        ctl.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("gives a page that reports a lost cookie and greets over and over at most one more handshake and one background one in ten minutes", async () => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      try {
+        const { ctl, frame } = await started();
+        const calls = codes(sent);
+        const went = await goes();
+        const win = frame.contentWindow!;
+        win.postMessage = (() => {}) as Window["postMessage"];
+        fromFrame(win, STATE);
+        await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+        hello(win);
+        await refreshing();
+        const hiddenFrames = () => [...document.querySelectorAll<HTMLIFrameElement>("iframe.site-refresh")];
+        // The page's own script: a report, the answer to the shell's ask,
+        // a greeting once the frame is back; and again.
+        let cycles = 0;
+        for (let i = 0; i < 6 && ctl.state.get().openInTab === null; i++) {
+          vi.advanceTimersByTime(60 * 1000);
+          fromFrame(win, { type: "clax:no-cookie" });
+          const [hidden] = hiddenFrames();
+          if (hidden) {
+            fromFrame(hidden.contentWindow!, { ...STATE, state: `h${i}` });
+            await vi.waitFor(() => expect(hidden.src).toContain("/_clax/session?code="));
+            hidden.dispatchEvent(new Event("load"));
+          }
+          await vi.waitFor(() => expect(hiddenFrames()).toHaveLength(0));
+          fromFrame(win, { type: "clax:storage-access", granted: true });
+          if (ctl.state.get().openInTab !== null) break;
+          cycles++;
+          fromFrame(win, { ...STATE, state: `s${i + 2}` });
+          await vi.waitFor(() => expect(went.at(-1)).toContain(`state=s${i + 2}`));
+          hello(win);
+        }
+        // The first handshake, one more for the page, and one in the
+        // background; then the tab.
+        expect(cycles).toBe(1);
+        expect(calls).toHaveLength(3);
+        expect(ctl.state.get().openInTab).toBe(`${SITE}/_clax/v/2/`);
+        ctl.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("makes the page's pass again in a hidden frame every 50 minutes, leaving the page alone", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { ctl, frame } = await started();
+        const calls = codes(sent);
+        const went = await goes();
+        const win = frame.contentWindow!;
+        win.postMessage = (() => {}) as Window["postMessage"];
+        fromFrame(win, STATE);
+        await vi.waitFor(() => expect(went.at(-1)).toBe(CODE));
+        hello(win);
+        await refreshing();
+        const { REFRESH_MS } = await import("./site-refresh");
+        const hiddenFrames = () => [...document.querySelectorAll<HTMLIFrameElement>("iframe.site-refresh")];
+        await vi.advanceTimersByTimeAsync(REFRESH_MS - 1000);
+        expect(hiddenFrames()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1000);
+        const [hidden] = hiddenFrames();
+        expect(hidden.hidden).toBe(true);
+        expect(hidden.src).toBe(`${SITE}/_clax/session/start?next=%2F_clax%2Fhealthz`);
+        // Its site's state, not the page's: the content frame stays put.
+        fromFrame(hidden.contentWindow!, { ...STATE, state: "s9", next: "/_clax/healthz" });
+        await vi.waitFor(() => expect(calls).toHaveLength(2));
+        expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ state: "s9" });
+        await vi.waitFor(() => expect(hidden.src).toBe(`${SITE}/_clax/session?code=c1&state=s9&next=%2F_clax%2Fhealthz`));
+        expect(hidden.src).not.toMatch(/pass/);
+        hidden.dispatchEvent(new Event("load"));
+        expect(hiddenFrames()).toHaveLength(0);
+        expect(went).toEqual([CODE]);
+        expect(frame.isConnected).toBe(true);
+        // And again 50 minutes later; a handshake that never lands is given up.
+        await vi.advanceTimersByTimeAsync(REFRESH_MS);
+        expect(hiddenFrames()).toHaveLength(1);
+        const { REFRESH_GIVE_UP_MS } = await import("./site-refresh");
+        await vi.advanceTimersByTimeAsync(REFRESH_GIVE_UP_MS);
+        expect(hiddenFrames()).toHaveLength(0);
+        ctl.dispose();
+        await vi.advanceTimersByTimeAsync(REFRESH_MS * 2);
+        expect(hiddenFrames()).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("is done once the page greets before its load", async () => {

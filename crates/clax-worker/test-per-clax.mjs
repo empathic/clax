@@ -4,20 +4,24 @@
 // It checks that
 //
 // 1. a signed-in person's frame handshake (`/_clax/session/start` on the
-//    site host, the shell's `POST /api/artifacts/<id>/site-code`, the
-//    code's redemption) signs them in, and the page and its version files
-//    are served;
+//    site host, the shell's `POST /api/artifacts/<id>/pass` for a code,
+//    the frame sent to `/_clax/session` with that code beside its state,
+//    which the site redeems at the clax's shell object) signs them in,
+//    and the page and its version files are served, with no request of
+//    the instance's;
 // 2. those site requests are answered by the artifact's own object and not
 //    the instance's (the test mode's `x-clax-served-by`), a second
 //    artifact's by an object of its own (`x-clax-object`);
 // 3. removing the share refuses the next site request, and leaves the
 //    person's site of another artifact served;
 // 4. turning the link off refuses a link viewer's next site request (a
-//    code `/site-signin` made at the top level);
-// 5. wrangler restarts on the same state, and signing out refuses the next
-//    site request: the instance kept who it admitted;
+//    link pass `/site-signin` got at the top level);
+// 5. wrangler restarts on the same state, the site still serves Sam with
+//    no request of the instance's (its app object kept its facts), and
+//    signing out refuses the next site request;
 // 6. a site opened to the world answers a visitor no one admitted, from
-//    its own object;
+//    its own object, also when its record had not moved to its shell
+//    object (its server has the instance move it);
 //    The owner's token there is answered as the instance answered it
 //    (a site session still needed, a world site served), another token
 //    is the gate's 401;
@@ -58,13 +62,22 @@
 //     off, both reach its object: the new version is served there, a link
 //     viewer is refused, the socket stays open, and a third request for
 //     the artifact is answered;
+// 14. a member who reads by their rights alone, shared nothing, is served
+//     by the clax's own object once their first pass admitted them there,
+//     and refused at the next request once their rights are narrowed;
 // 13. a share and a link change land in the clax's shell object (src/shell.rs)
 //     and in the instance's rows, which agree on the record's version, and
 //     both hold them across a restart (`GET /_worker/access`);
 // 12. a publish and the link turned off sent at once for one artifact,
 //     round after round: once the link-off is answered, whatever the
 //     publish's own request is doing, the link viewer's next site request
-//     is refused.
+//     is refused;
+// 15. a site room socket whose pass's renewal goes unanswered (the test
+//     routes' gate, `POST /_worker/clax-renewals`) is held (rule 10): what
+//     its page sends waits in its object's storage and reaches no one,
+//     and it is sent nothing of its rooms; once the renewal is answered,
+//     its object's alarm finds it stays, and what each side sent arrives;
+//     refused, it closes 4403 and what it sent reaches no one.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -164,11 +177,31 @@ async function run() {
      * and `extra` headers. */
     const onSite = (aid, path, site, extra = {}) => send(port, "GET", path, { host: siteHost(aid), ...extra, ...(site ? { cookie: `clax_site=${site}` } : {}) });
     const counted = () => owner("GET", "/_worker/requests").then((r) => r.json);
-    /** Redeems `src` on `aid`'s site host beside state `state`: the site cookie, or "". */
-    const redeem = async (aid, src, state) => {
+    /** Redeems `src` on `aid`'s site host beside a state cookie holding
+     * `secret`: the site cookie, or "". */
+    const redeem = async (aid, src, secret) => {
       const path = src.slice(src.indexOf("/_clax/session"));
-      const r = await send(port, "GET", path, { host: siteHost(aid), cookie: `clax_site_state=${state}` });
+      const r = await send(port, "GET", path, { host: siteHost(aid), cookie: `clax_site_state=${secret}` });
       return { r, site: setCookie(r, "clax_site") };
+    };
+    /** A state `aid`'s site issues (`/_clax/session/start`): the secret
+     * its cookie holds, and the hash its page hands out, which addresses
+     * and pass requests carry. */
+    const issued = async (aid) => {
+      const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
+      return { started, secret: setCookie(started, "clax_site_state"), state: /"state":"([A-Za-z0-9_-]+)"/.exec(started.text)?.[1] ?? "" };
+    };
+    /** The frame's handshake on `aid`'s site for the shell of session
+     * `cookie`: the state from `/_clax/session/start`, a pass from the
+     * shell's `POST /api/artifacts/<id>/pass` with it for a code, and the
+     * frame sent to `/_clax/session` with both, beside the state; the site
+     * cookie, or "". */
+    const framed = async (cookie, aid) => {
+      const { started, secret, state } = await issued(aid);
+      const minted = await shell(cookie, "POST", `/api/artifacts/${aid}/pass`, { state });
+      const q = new URLSearchParams({ code: minted.json?.code ?? "", state, next: "/" });
+      const r = await send(port, "GET", `/_clax/session?${q}`, { host: siteHost(aid), "sec-fetch-dest": "iframe", cookie: `clax_site_state=${secret}` });
+      return { started, state, minted, r, site: setCookie(r, "clax_site") };
     };
 
     // The owner, two artifacts, and Sam with each shared.
@@ -200,14 +233,11 @@ async function run() {
 
     // 1, 2. The frame handshake, and the page and its version files.
     const frame = async (aid) => {
-      const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
-      const state = setCookie(started, "clax_site_state");
+      const { started, state, minted, r, site } = await framed(sam, aid);
       check(started.status === 200 && state, `${mode}: ${aid}'s frame starts its handshake on the site host`, { status: started.status, text: started.text.slice(0, 200) });
       check(started.headers["x-clax-served-by"] === want, `${mode}: the handshake's start is answered by the ${want}`, started.headers["x-clax-served-by"]);
-      const minted = await shell(sam, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
-      check(minted.status === 200 && minted.json?.src, `${mode}: the shell mints Sam's code for ${aid}`, { status: minted.status, text: minted.text.slice(0, 300) });
-      const { r, site } = await redeem(aid, minted.json.src, state);
-      check(r.status === 302 && site, `${mode}: the code redeems on ${aid}'s site host`, { status: r.status, cookies: r.headers["set-cookie"] });
+      check(minted.status === 200 && minted.json?.code && !minted.json?.pass, `${mode}: the shell gets Sam a code for a pass for ${aid}`, { status: minted.status, text: minted.text.slice(0, 300) });
+      check(r.status === 302 && site?.startsWith("f."), `${mode}: the frame sets the pass on ${aid}'s site host`, { status: r.status, cookies: r.headers["set-cookie"] });
       check(r.headers["x-clax-served-by"] === want, `${mode}: and by the ${want}`, r.headers["x-clax-served-by"]);
       return site;
     };
@@ -223,7 +253,10 @@ async function run() {
       return [...objects][0];
     };
     const samA = await frame(a);
+    let before = await counted();
     const objA = await served(a, samA, "Harbour log");
+    let after = await counted();
+    check(after.requests === before.requests, `${mode}: Sam's site requests reach the instance not once`, { before, after });
     const samB = await frame(b);
     const objB = await served(b, samB, "Tide tables");
     const app = await owner("GET", "/api/artifacts");
@@ -233,24 +266,38 @@ async function run() {
     // 3. Removing the share refuses the next request; the other site stays.
     const removed = await shell(ada, "DELETE", `/api/hosted/artifacts/${a}/shares/${shareA}`);
     check(removed.status === 200, `${mode}: the owner removes Sam's share of ${a}`, removed.text.slice(0, 300));
-    const after = await onSite(a, "/", samA);
-    check(after.status === 401, `${mode}: the next site request after the share's removal is refused`, { status: after.status, text: after.text.slice(0, 200) });
+    const unshared = await onSite(a, "/", samA);
+    check(unshared.status === 401, `${mode}: the next site request after the share's removal is refused`, { status: unshared.status, text: unshared.text.slice(0, 200) });
     const other = await onSite(b, "/", samB);
     check(other.status === 200, `${mode}: Sam's site of the other artifact is still served`, { status: other.status, text: other.text.slice(0, 200) });
 
     // 4. A link viewer's code from the top level; the link turned off.
     const link = await shell(ada, "PUT", `/api/hosted/artifacts/${a}/link`, { access: "viewer" });
     check(link.status === 200, `${mode}: the owner shares ${a} by link`, link.text.slice(0, 300));
-    const state = "per-clax-link-state";
+    const { secret, state } = await issued(a);
     const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(a))}&next=%2F&state=${state}`, { host });
-    check(signin.status === 302 && signin.headers.location?.includes("/_clax/session?"), `${mode}: /site-signin makes a link viewer's code`, { status: signin.status, location: signin.headers.location });
-    const viewer = (await redeem(a, signin.headers.location, state)).site;
+    check(signin.status === 302 && signin.headers.location?.includes("/_clax/session?code="), `${mode}: /site-signin gets a link viewer a code for a link pass`, { status: signin.status, location: signin.headers.location });
+    const viewer = (await redeem(a, signin.headers.location, secret)).site;
     const read = await onSite(a, "/", viewer);
     check(read.status === 200 && read.headers["x-clax-served-by"] === want, `${mode}: the link viewer reads ${a}'s site from the ${want}`, { status: read.status, by: read.headers["x-clax-served-by"] });
     const off = await shell(ada, "PUT", `/api/hosted/artifacts/${a}/link`, { access: null });
     check(off.status === 200, `${mode}: the owner turns the link off`, off.text.slice(0, 300));
     const gone = await onSite(a, "/", viewer);
     check(gone.status === 401, `${mode}: the next site request after the link is off is refused`, { status: gone.status, text: gone.text.slice(0, 200) });
+
+    // 14. A member who reads by their rights alone, shared nothing: their
+    // first pass admits them at the clax's own object, which serves them;
+    // their rights narrowed reach it, and the next request is refused.
+    const c = await publish("Survey notes");
+    const rights = (r) => shell(ada, "PUT", `/api/people/${samPid}/rights`, { rights: r });
+    const widened = await rights([{ type: "clax-artifacts", actions: ["read"], locations: ["*"] }]);
+    check(widened.status === 200, `${mode}: the owner lets Sam read every artifact`, widened.text.slice(0, 300));
+    const samC = await frame(c);
+    await served(c, samC, "Survey notes");
+    const narrowed = await rights([]);
+    check(narrowed.status === 200, `${mode}: the owner takes Sam's rights back`, narrowed.text.slice(0, 300));
+    const byRights = await onSite(c, "/", samC);
+    check(byRights.status === 401, `${mode}: the next site request after Sam's rights narrowed is refused`, { status: byRights.status, text: byRights.text.slice(0, 200) });
 
     // 13. The share and the link changes are in the shell object and the
     // instance's rows alike.
@@ -283,8 +330,15 @@ async function run() {
     // 5. A restart, then signing out.
     await w.stop();
     w = await start(dir, config, 2, port);
+    before = await counted();
     const still = await onSite(b, "/", samB);
     check(still.status === 200, `${mode}: after a restart Sam's site of ${b} is served`, { status: still.status, text: still.text.slice(0, 200) });
+    after = await counted();
+    // The new Worker isolate asks once where the copies stand
+    // (`site_copies_asked`); the site request itself asks the instance
+    // nothing.
+    const asked = after.site_copies_asked - before.site_copies_asked;
+    check(after.requests - before.requests === asked && Object.keys(after.from_claxen).every((k) => after.from_claxen[k] === before.from_claxen[k]), `${mode}: after a restart Sam's site request reaches the instance not once`, { before, after });
     const afterB = agree(await accessOf(b), `${b} after a restart`);
     check(JSON.stringify(afterB) === JSON.stringify(atB), `${mode}: ${b}'s record is as it was before the restart`, { before: atB, after: afterB });
     const afterA = agree(await accessOf(a), `${a} after a restart`);
@@ -317,7 +371,7 @@ async function run() {
     check(otherToken.status === 401 && otherToken.json?.error?.code === "unauthorized", `${mode}: another token on a site host is the gate's 401`, { status: otherToken.status, text: otherToken.text.slice(0, 200) });
 
     // 7. The site host is complete.
-    await complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem, counted });
+    await complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem, framed, counted });
 
     {
       // 9. Every artifact was sent its copy: missing artifacts' sites cost
@@ -365,7 +419,7 @@ async function run() {
         check(refusedAsMissing(again), `per clax: ${id} again, a header of the caller's own aside`, again.status);
       }
       after = await counted();
-      check(after.requests === before.requests && after.site_copies_asked === 1, "per clax: after every artifact has its copy, missing sites cost the instance no call", { before, after });
+      check(after.requests === before.requests && after.site_copies_asked === 1, "per clax: after every artifact has its copy, missing sites cost the instance no call", { taken: after.requests > before.requests ? after.seen.slice(before.requests - after.requests) : [], before, after });
       for (const id of [...ids, ...fresh]) {
         const kept = (await onSite(id, "/_worker/clax-storage", null)).json;
         check(kept && kept.built === false && kept.tables.length === 0, `per clax: ${id}'s object built no server over its storage and keeps no table`, kept);
@@ -381,18 +435,53 @@ async function run() {
       }
     }
 
+    // 15. A site room socket held for its pass's renewal.
+    await heldRoom({ mode, port, shell, owner, ada, samPid, siteHost, framed, onSite });
+
     // 11. Two changes at once to an artifact a hosted session's room
     // socket is open on.
-    await racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, onSite });
+    await racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, issued, framed, onSite });
 
     // 12. A publish and the link turned off at once, many times.
-    await linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, onSite });
+    await linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, issued, framed, onSite });
 
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
+
+    // 6, last: an open clax whose record had not moved.
+    await unmovedOpen({ mode, port, owner, onSite, counted, publish, siteHost });
   } finally {
     await w.stop();
   }
+}
+
+/** Check 6, last (it leaves the claxen' objects work of their own): an
+ * open clax whose copy reached its server before its record moved to its
+ * shell object. The server's app object, asking that shell object and
+ * finding no record, has the instance move it, and serves the visitor. */
+async function unmovedOpen({ mode, port, owner, onSite, counted, publish, siteHost }) {
+  const open = await publish("Unmoved log");
+  const opened = await owner("PATCH", `/api/artifacts/${open}`, { site_access: "world" });
+  check(opened.status === 200, `${mode}: the owner opens ${open}'s site to the world`, opened.text.slice(0, 300));
+  const first = await onSite(open, "/", null);
+  check(first.status === 200, `${mode}: a visitor reads ${open}'s site`, { status: first.status, text: first.text.slice(0, 200) });
+  // The instance's alarm first: its pass over the claxen' records
+  // found nothing owed, so it moves none of them again by itself.
+  const alarmed = await owner("POST", "/_worker/alarm");
+  check(alarmed.status === 200, `${mode}: the instance runs its alarm`, alarmed.text);
+  const unmoved = await owner("POST", `/_worker/access?artifact=${open}`);
+  check(unmoved.status === 200, `${mode}: ${open}'s record is put back in the instance's rows alone`, unmoved.text);
+  const bare = await owner("GET", `/_worker/access?artifact=${open}`).then((r) => r.json);
+  check(bare?.instance?.moved === false && bare?.shell === null, `${mode}: ${open}'s shell object holds no record, and the instance has not moved it`, bare);
+  const forgot = await send(port, "POST", "/_worker/clax-forget-access", { host: siteHost(open) });
+  check(forgot.status === 200, `${mode}: ${open}'s object forgets what its shell object told it`, forgot.text);
+  const before = await counted();
+  const anon = await onSite(open, "/?unmoved", null, { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+  check(anon.status === 200 && anon.text.includes("Unmoved log"), `${mode}: an anonymous page load of ${open}, whose record had not moved, is served`, { status: anon.status, text: anon.text.slice(0, 200) });
+  const after = await counted();
+  check(after.from_claxen.moves - before.from_claxen.moves === 1, `${mode}: ${open}'s server had the instance move its record`, { before: before.from_claxen, after: after.from_claxen, by: anon.headers["x-clax-served-by"] });
+  const moved = await owner("GET", `/_worker/access?artifact=${open}`).then((r) => r.json);
+  check(moved?.instance?.moved && moved?.shell?.record?.world === true, `${mode}: ${open}'s record is in its shell object, open to the world`, moved);
 }
 
 /** `n` well-formed artifact IDs that no artifact has. */
@@ -517,16 +606,79 @@ function roomSocket(url, headers) {
   return { frames, closed: () => closed, close: () => ws.close(), send: (v) => ws.send(JSON.stringify(v)) };
 }
 
+/** Check 15 (see the top): a site room socket held for its pass's
+ * renewal, answered at last, then (a second board) refused. */
+async function heldRoom({ mode, port, shell, owner, ada, samPid, siteHost, framed, onSite }) {
+  for (const refused of [false, true]) {
+    const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Slack water", capabilities: { room: {} }, files: { "index.html": { content: "<h1>Slack water</h1>", encoding: "utf8" } } });
+    check(made.status === 201, `${mode}: the owner publishes a page declaring room, to hold a socket on`, made.text.slice(0, 300));
+    const aid = made.json.artifact.id;
+    const shared = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/shares`, { person: samPid, access: "viewer" });
+    check(shared.status === 200, `${mode}: the owner shares ${aid} with Sam`, shared.text.slice(0, 300));
+    const gate = (body) => send(port, body ? "POST" : "GET", "/_worker/clax-renewals", { host: siteHost(aid) }, body);
+    const open = async (peer) => {
+      const { site } = await framed(ada, aid);
+      check(site, `${mode}: the owner's pass is set on ${aid}'s site`);
+      const ws = roomSocket(`ws://${siteHost(aid)}/_clax/api/room?peer=${peer}`, { origin: `http://${siteHost(aid)}`, cookie: `clax_site=${site}` });
+      await until(`${peer} is welcomed`, async () => {
+        if (ws.closed()) throw new Error(`closed: ${JSON.stringify(ws.closed())}`);
+        return ws.frames.find((f) => f.t === "welcome");
+      });
+      return ws;
+    };
+    const msg = (ws, topic) => ws.frames.some((f) => f.t === "msg" && f.msg?.topic === topic);
+    const acked = (ws, id) => ws.frames.some((f) => f.t === "ack" && f.id === id);
+    const stashed = async (needle) => (await onSite(aid, `/_worker/clax-storage?needle=${needle}`, null)).json?.holds === true;
+    const held = await open("000000000000000h");
+    // Renewals go unanswered; removing Sam's share raises the generation,
+    // past which the socket's pass asks to be renewed.
+    check((await gate("unanswered")).status === 200, `${mode}: ${aid}'s renewals are held back`);
+    const removed = await shell(ada, "DELETE", `/api/hosted/artifacts/${aid}/shares/${shared.json.share.id}`);
+    check(removed.status === 200, `${mode}: the owner removes Sam's share of ${aid}`, removed.text.slice(0, 300));
+    const seen = await until("the owner's socket is held", async () => {
+      const g = (await gate()).json;
+      return g?.held_sockets === 1 && g;
+    });
+    check(seen.held > 0, `${mode}: the socket's check asked for a renewal, and holds it unanswered`, seen);
+    // A socket on a pass of the new generation is not held.
+    const other = await open("000000000000000o");
+    held.send({ t: "emit", room: null, topic: "from-held", data: {}, id: 1 });
+    await until("what the held socket's page sent waits in its object's storage", () => stashed("from-held"));
+    other.send({ t: "emit", room: null, topic: "from-other", data: {}, id: 2 });
+    await until("the other socket's emit is acked", async () => acked(other, 2));
+    check(!msg(other, "from-held") && !acked(held, 1) && !msg(held, "from-other"), `${mode}: a held socket's page sent reaches no one, and it is sent nothing`, { held: held.frames, other: other.frames });
+    check(!held.closed(), `${mode}: the held socket stays open`, held.closed());
+    // The renewal is answered (or refused) at the socket's next check:
+    // its object's alarm.
+    check((await gate(refused ? "refused" : "answered")).status === 200, `${mode}: ${aid}'s renewals are ${refused ? "refused" : "answered"}`);
+    const alarmed = await send(port, "POST", "/_worker/clax-alarm", { host: siteHost(aid) });
+    check(alarmed.status === 200, `${mode}: ${aid}'s object runs its alarm`, alarmed.status);
+    if (refused) {
+      const closed = await until("the refused socket closes", async () => held.closed());
+      check(closed.code === 4403, `${mode}: a held socket whose renewal is refused closes 4403`, closed);
+      other.send({ t: "emit", room: null, topic: "probe", data: {}, id: 3 });
+      await until("the other socket's probe is acked", async () => acked(other, 3));
+      check(!msg(other, "from-held"), `${mode}: what a refused socket's page sent reaches no one`, other.frames);
+    } else {
+      await until("the held socket's emit is acked once it stays", async () => acked(held, 1) && msg(held, "from-other"));
+      await until("the other socket hears what the held one sent", async () => msg(other, "from-held"));
+      check(true, `${mode}: once its renewal is answered a held socket takes what waited for it, and what it sent arrives`);
+    }
+    check(!(await stashed("from-held")), `${mode}: nothing its page sent is kept once it ${refused ? "closed" : "stays"}`);
+    check((await gate()).json?.held_sockets === 0, `${mode}: no socket of ${aid} is held`);
+    await gate("answered");
+    held.close();
+    other.close();
+  }
+}
+
 /** Part of check 7: the app host's room and the site's are one hub. */
-async function oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, counted }) {
+async function oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, framed, counted }) {
   const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Tide board", capabilities: { room: {} }, files: { "index.html": { content: "<h1>Tide board</h1>", encoding: "utf8" } } });
   check(made.status === 201, `${mode}: the owner publishes a page declaring room`, made.text.slice(0, 300));
   const aid = made.json.artifact.id;
-  const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
-  const state = setCookie(started, "clax_site_state");
-  const minted = await shell(ada, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
-  const mine = (await redeem(aid, minted.json.src, state)).site;
-  check(mine, `${mode}: the owner's code redeems on the board's site`, minted.text.slice(0, 200));
+  const { minted, site: mine } = await framed(ada, aid);
+  check(mine, `${mode}: the owner's pass is set on the board's site`, minted.text.slice(0, 200));
   const before = await counted();
   const app = roomSocket(`ws://${host}/api/artifacts/${aid}/room?peer=00000000000000ap`, { origin, cookie: `clax_session=${ada}` });
   const welcomed = await until("the app host's room socket is welcomed", async () => {
@@ -567,21 +719,18 @@ async function answered(what, p) {
  * object takes in checks that socket's session again with the instance
  * (`POST /_internal/clax/session-reads`), while the instance's send of
  * that copy awaits the object's answer. */
-async function racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, onSite }) {
+async function racingChanges({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, issued, framed, onSite }) {
   const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Tide race", capabilities: { room: {} }, files: { "index.html": { content: "<h1>Tide race</h1>", encoding: "utf8" } } });
   check(made.status === 201, `${mode}: the owner publishes a page declaring room, to change twice at once`, made.text.slice(0, 300));
   const aid = made.json.artifact.id;
   const link = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/link`, { access: "viewer" });
   check(link.status === 200, `${mode}: the owner shares ${aid} by link`, link.text.slice(0, 300));
-  const state = "per-clax-race-state";
+  const { secret, state } = await issued(aid);
   const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(aid))}&next=%2F&state=${state}`, { host });
-  const viewer = (await redeem(aid, signin.headers.location ?? "", state)).site;
+  const viewer = (await redeem(aid, signin.headers.location ?? "", secret)).site;
   check(viewer && (await onSite(aid, "/", viewer)).status === 200, `${mode}: a link viewer reads ${aid}'s site`, { status: signin.status });
-  const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
-  const ownState = setCookie(started, "clax_site_state");
-  const minted = await shell(ada, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state: ownState });
-  const mine = (await redeem(aid, minted.json?.src ?? "", ownState)).site;
-  check(mine, `${mode}: the owner's code redeems on ${aid}'s site`, minted.text.slice(0, 200));
+  const { minted, site: mine } = await framed(ada, aid);
+  check(mine, `${mode}: the owner's pass is set on ${aid}'s site`, minted.text.slice(0, 200));
   const socket = roomSocket(`ws://${host}/api/artifacts/${aid}/room?peer=00000000000000rc`, { origin, cookie: `clax_session=${ada}` });
   await until("the racing page's app host room socket is welcomed", async () => {
     if (socket.closed()) throw new Error(`closed: ${JSON.stringify(socket.closed())}`);
@@ -610,7 +759,7 @@ async function racingChanges({ mode, port, host, origin, owner, shell, ada, site
  * alone and the viewer's next request sent at once, so another request's
  * flush (the publish's) may have taken the link-off off the instance's due
  * list and still be sending it. */
-async function linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, onSite }) {
+async function linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, issued, framed, onSite }) {
   const ROUNDS = 12;
   const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Neap", files: { "index.html": { content: "<h1>Neap 1</h1>", encoding: "utf8" } } });
   check(made.status === 201, `${mode}: the owner publishes a page to turn its link off while publishing`, made.text.slice(0, 300));
@@ -619,9 +768,9 @@ async function linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost,
   const seen = [];
   for (let n = 1; n <= ROUNDS; n++) {
     const on = await shell(ada, "PUT", `/api/hosted/artifacts/${aid}/link`, { access: "viewer" });
-    const state = `per-clax-neap-${n}`;
+    const { secret, state } = await issued(aid);
     const signin = await send(port, "GET", `/site-signin?host=${encodeURIComponent(siteHost(aid))}&next=%2F&state=${state}`, { host: `localhost:${port}` });
-    const viewer = (await redeem(aid, signin.headers.location ?? "", state)).site;
+    const viewer = (await redeem(aid, signin.headers.location ?? "", secret)).site;
     const read = viewer ? await onSite(aid, "/", viewer) : { status: 0 };
     if (on.status !== 200 || read.status !== 200) {
       check(false, `${mode}: round ${n}: the link is on and its viewer reads ${aid}'s site`, { on: on.status, signin: signin.status, read: read.status });
@@ -656,17 +805,14 @@ async function unmintedRoom({ mode, port, host, origin, owner, shell, ada }) {
   check(ended.code === 4403 && ended.reason === "revoked", `${mode}: the app host room socket of a session that minted no site code closes when it signs out, revoked`, ended);
 }
 
-async function complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem, counted }) {
+async function complete({ mode, want, port, host, origin, owner, shell, ada, siteHost, redeem, framed, counted }) {
   const made = await owner("POST", "/api/artifacts", { contract: "clax@1.0", title: "Ledger", capabilities: { db: {} }, files: { "index.html": { content: "<h1>Ledger</h1>", encoding: "utf8" } } });
   check(made.status === 201, `${mode}: the owner publishes a page declaring db`, made.text.slice(0, 300));
   const aid = made.json.artifact.id;
   const site = `http://${siteHost(aid)}`;
-  const started = await send(port, "GET", "/_clax/session/start?next=%2F", { host: siteHost(aid) });
-  const state = setCookie(started, "clax_site_state");
-  const minted = await shell(ada, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
-  check(minted.status === 200 && minted.json?.src, `${mode}: the owner's shell mints a code for the Ledger`, minted.text.slice(0, 300));
-  const mine = (await redeem(aid, minted.json.src, state)).site;
-  check(mine, `${mode}: the owner's code redeems on the Ledger's site`, mine);
+  const { minted, site: mine } = await framed(ada, aid);
+  check(minted.status === 200 && minted.json?.code, `${mode}: the owner's shell gets a code for a pass for the Ledger`, minted.text.slice(0, 300));
+  check(mine, `${mode}: the owner's pass is set on the Ledger's site`, mine);
   // A page's own calls on its site, from its origin.
   const page = (method, path, body, type = "application/json") =>
     send(port, method, path, { host: siteHost(aid), origin: site, cookie: `clax_site=${mine}`, ...(body === undefined ? {} : { "content-type": type }), "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:127.0) Gecko/20100101 Firefox/127.0" }, body);
@@ -744,7 +890,7 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
       { requests, before, mid },
     );
     check(delta(after, "views") === 1, "per clax: the view reached the instance in one batch from the clax's alarm, and the next alarm sent none", { before, after });
-    await oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, counted });
+    await oneRoom({ mode, port, host, origin, owner, shell, ada, siteHost, redeem, framed, counted });
   }
 }
 

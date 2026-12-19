@@ -159,10 +159,7 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             get(artifacts::get_version),
         )
         .route("/api/artifacts/{aid}/files", get(artifacts::files))
-        .route(
-            "/api/artifacts/{aid}/site-code",
-            post(site_signin::site_code),
-        )
+        .route("/api/artifacts/{aid}/pass", post(site_signin::pass))
         .route("/api/artifacts/{aid}/head", get(app_bundles::head))
         .route(
             "/api/artifacts/{aid}/versions/{n}/bundle",

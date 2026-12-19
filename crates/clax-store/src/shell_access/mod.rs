@@ -193,6 +193,9 @@ pub struct Issued {
     pub sends: Sends,
 }
 
+/// How long, in seconds, a pass waits for its code ([`ShellAccess::hold_pass`]).
+pub const CODE_LIFE_S: i64 = 60;
+
 /// One clax's access store, on one connection.
 pub struct ShellAccess {
     conn: Connection,
@@ -581,6 +584,44 @@ impl ShellAccess {
             let out = f(tx, &mut st)?;
             st.save(tx)?;
             Ok(out)
+        })
+    }
+
+    /// Holds `pass` for a browser to fetch once with the code whose SHA-256
+    /// (hex) is `hash`, beside site state `state`, until [`CODE_LIFE_S`]
+    /// past `now`. Codes past their expiry are deleted with it.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn hold_pass(&self, hash: &str, pass: &str, state: &str, now: i64) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM pass_codes WHERE expires <= ?1", params![now])?;
+            tx.execute(
+                "INSERT INTO pass_codes (hash, pass, state, expires) VALUES (?1, ?2, ?3, ?4)",
+                params![hash, pass, state, now + CODE_LIFE_S],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The pass held under the code whose SHA-256 (hex) is `hash`, when it
+    /// was bound to `state` and has not expired at `now`; the code is
+    /// spent by the read, whatever it answers, and codes past their expiry
+    /// are deleted with it.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn redeem_code(&self, hash: &str, state: &str, now: i64) -> Result<Option<String>> {
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM pass_codes WHERE expires <= ?1", params![now])?;
+            let held: Option<(String, String)> = tx
+                .query_row(
+                    "DELETE FROM pass_codes WHERE hash = ?1 RETURNING pass, state",
+                    params![hash],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            Ok(held.and_then(|(pass, s)| (s == state).then_some(pass)))
         })
     }
 

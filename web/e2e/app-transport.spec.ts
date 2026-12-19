@@ -47,7 +47,7 @@ async function appFrame(page: Page, id: string, n: number): Promise<Frame> {
 /** Publishes `html` and opens it in the app through the app's host: the
  * app's view (`?app=1`), or with `app: false` the shell document as a
  * browser shows it; with `frame: false` it does not wait for the content
- * frame (which loads only once the shell's site-code call is answered). */
+ * frame (which loads only once the shell's pass call is answered). */
 async function openInApp(page: Page, title: string, opts: { html?: string; app?: boolean; host?: AppHostOptions; frame?: boolean } = {}) {
   const { artifact } = await publish(d.base, d.token, title, { "index.html": opts.html ?? PAGE });
   const h = await hostChannel(page, { relay: d, ...opts.host });
@@ -386,7 +386,7 @@ test("a shell that posts nothing before its load is pinned by its clax-nonce met
 
 test("before the nonce an aborted call or stream rejects and posts nothing; after it, an abort posts callAbort or unsubscribe and its answer is dropped", async ({ page }) => {
   // A document without the nonce meta, as the app over loopback serves it.
-  // Its content frame waits for the site code, a call that goes out only
+  // Its content frame waits for the pass, a call that goes out only
   // after the nonce.
   const { id, host: h } = await openInApp(page, "Transport aborts", { host: { nonceMeta: false, autoInit: false }, frame: false });
   expect(await h.evalNow<boolean>(`document.querySelector('meta[name="clax-nonce"]') === null`)).toBe(true);

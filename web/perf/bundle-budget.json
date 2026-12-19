@@ -1,7 +1,7 @@
 {
   "bridgeBaseline": 32861,
   "gallery": 53793,
-  "artifact": 80363,
+  "artifact": 80603,
   "host": 9088,
   "questions": 18900,
   "bridge": 10176,
@@ -9,7 +9,7 @@
   "partComment": 15104,
   "partClip": 21888,
   "partCaps": 9472,
-  "partOrigin": 11392,
+  "partOrigin": 11412,
   "partRoom": 3657,
   "partSample": 3674,
   "extOverlay": 32768,

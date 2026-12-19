@@ -99,8 +99,8 @@ test("a world-open site opened top-level writes and reads its db", async ({ brow
   await other.context().close();
 });
 
-// The shell frames each site through a site code (POST
-// /api/artifacts/<id>/site-code, /_clax/session/start).
+// The shell frames each site through a pass (POST
+// /api/artifacts/<id>/pass, /_clax/session/start).
 test("a private site framed in the shell reads its db through its own origin", async ({ page }) => {
   const { artifact } = await publishWith(d.base, d.token, "Private guestbook", GUESTBOOK, { db: {}, user: {} }, CONTRACT);
   await api(d.base, d.token, `/api/artifacts/${artifact.id}/docs/data/guestbook/entries/grace`, { method: "PUT", body: JSON.stringify({ data: { text: "grace", n: 1 } }) });

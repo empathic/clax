@@ -27,6 +27,21 @@ test("the frame loads the site origin unsandboxed and its localStorage is the ar
   expect(await again.evaluate(() => localStorage.getItem("x"))).toBe("one");
 });
 
+test("the frame is sent a single-use code for its pass, never the pass", async ({ page }) => {
+  const { artifact } = await publish(d.base, d.token, "Coded", { "index.html": `<p id="hi">hi</p>` });
+  const sessions: string[] = [];
+  page.on("request", r => { if (new URL(r.url()).pathname === "/_clax/session") sessions.push(r.url()); });
+  const minted = page.waitForResponse(r => new URL(r.url()).pathname === `/api/artifacts/${artifact.id}/pass`);
+  const f = await openArtifact(page, d.base, artifact.id, 1);
+  await expect(f.locator("#hi")).toHaveText("hi");
+  const body = await (await minted).json() as Record<string, unknown>;
+  expect(Object.keys(body)).toEqual(["code"]);
+  expect(sessions).toHaveLength(1);
+  const q = new URL(sessions[0]).searchParams;
+  expect([...q.keys()].sort()).toEqual(["code", "next", "state"]);
+  expect(q.get("code")).toBe(body.code);
+});
+
 test("no other origin can frame a site page", async ({ page }) => {
   const { artifact } = await publish(d.base, d.token, "Not yours", { "index.html": `<p id="hi">hi</p>` });
   const site = `http://${artifact.id}.localhost:${new URL(d.base).port}`;
@@ -56,9 +71,9 @@ test("no other origin can frame a site page", async ({ page }) => {
   } finally { other.close(); }
 });
 
-test("a frame whose code is refused offers the page in a tab", async ({ page }) => {
+test("a frame whose pass is refused offers the page in a tab", async ({ page }) => {
   const { artifact } = await publish(d.base, d.token, "Refused", { "index.html": `<p id="hi">hi</p>` });
-  await page.route(`**/api/artifacts/${artifact.id}/site-code`, r => r.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: { code: "not_found", message: "not found" } }) }));
+  await page.route(`**/api/artifacts/${artifact.id}/pass`, r => r.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: { code: "not_found", message: "not found" } }) }));
   await page.goto(`${d.base}/a/${artifact.id}`);
   const link = page.getByRole("link", { name: "Open in a tab" });
   await expect(link).toHaveAttribute("href", `http://${artifact.id}.localhost:${new URL(d.base).port}/_clax/v/1/`);

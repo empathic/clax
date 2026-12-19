@@ -13,7 +13,11 @@
 //! # Before a copy
 //!
 //! An object that never took a copy builds no server over its storage and
-//! writes nothing there. At its first outside request (its site's health
+//! writes nothing there but its app object's facts (`access_facts`, the
+//! access design of 2026-12-17): its shell object delivers them whether or
+//! not a copy came, since rule 3 (the app object answers by the facts it
+//! keeps) and rule 7 (an ended session stays refused) need them kept from
+//! the first delivery. At its first outside request (its site's health
 //! aside, which says nothing of the artifact) it asks the instance once
 //! for its copy ([`Host::pull_copy`], `POST /_internal/clax/pull`, below);
 //! every request that comes meanwhile awaits that one call. The instance
@@ -61,7 +65,8 @@
 //! the instance admits that session's holder to the artifact's site as it
 //! decides the socket (`clax_http::site_host::admit_room`), so a sign-out,
 //! a change of the person's rights or their revocation is sent to the
-//! object as for a site code's holder;
+//! object with that holder's rows. This socket is no socket of the clax's
+//! own site and stays the instance's: it carries no pass;
 //! one the object finds after it lost its server is decided again by the
 //! credentials it was opened with (`POST /_internal/clax/room-again`).
 //!
@@ -174,7 +179,14 @@
 //! (`COPY_TAKEN_KEY`) and the one its built server's store recorded (each
 //! `null` when there is none); `POST /_worker/clax-forget` there makes the object forget its
 //! copy, its storage deleted, as an object made before any copy was sent
-//! holds none; and `POST /_worker/clax-alarm` there runs its alarm now.
+//! holds none; `POST /_worker/clax-forget-access` there makes its app
+//! object forget its facts, as one that never asked its shell object;
+//! `POST /_worker/clax-alarm` there runs its alarm now; and `POST
+//! /_worker/clax-renewals` there, its body `answered`, `unanswered` or
+//! `refused`, sets how its server's renewals reach its shell object (as
+//! that object answers them, not at all, or each refused), and `GET` there
+//! answers `{held, held_sockets}`, how many it held back or refused and
+//! how many of its room sockets are held for a renewal.
 //!
 //! In its artifact role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep and no
@@ -207,6 +219,52 @@ pub(crate) struct AccessCall {
     pub(crate) artifact: String,
     pub(crate) messages: Vec<clax_core::access::messages::ToApp>,
 }
+
+/// A clax's object's app object facts, kept in its own key-value rows
+/// ([`ACCESS_FACTS_KEY`]): read without writing while it keeps none.
+struct KvFacts(worker::send::SendWrapper<worker::SqlStorage>);
+
+impl clax_http::app_access::FactsStore for KvFacts {
+    fn load(&self, _aid: &clax_core::ArtifactId) -> clax_core::access::app::StoredFacts {
+        crate::instance::kv_peek(&self.0.0, ACCESS_FACTS_KEY)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
+    }
+
+    fn keep(
+        &self,
+        _aid: &clax_core::ArtifactId,
+        facts: &clax_core::access::app::StoredFacts,
+    ) -> clax_core::Result<()> {
+        let json = serde_json::to_string(facts)
+            .map_err(|e| clax_core::CoreError::invalid("facts", e.to_string()))?;
+        crate::instance::kv_put(&self.0.0, ACCESS_FACTS_KEY, &json)
+            .map_err(|e| clax_core::CoreError::invalid("storage", e.to_string()))
+    }
+
+    fn erase(&self, _aid: &clax_core::ArtifactId) -> clax_core::Result<()> {
+        // The object's own erase deletes all its storage; this, its app
+        // object's facts alone.
+        crate::instance::kv_delete(&self.0.0, ACCESS_FACTS_KEY)
+            .map_err(|e| clax_core::CoreError::invalid("storage", e.to_string()))
+    }
+}
+
+/// The app object of the clax whose object is on `state`
+/// ([`clax_http::app_access::AppSites`] over [`KvFacts`]).
+pub(crate) fn object_apps(
+    state: &worker::State,
+) -> std::sync::Arc<clax_http::app_access::AppSites> {
+    let facts = KvFacts(worker::send::SendWrapper(state.storage().sql()));
+    let now: clax_http::app_access::Now =
+        std::sync::Arc::new(|| (worker::Date::now().as_millis() / 1000) as i64);
+    std::sync::Arc::new(clax_http::app_access::AppSites::new(
+        std::sync::Arc::new(facts),
+        now,
+    ))
+}
 /// The object's storage key of its app object's facts
 /// (`clax_core::access::app::StoredFacts`, as JSON).
 pub(crate) const ACCESS_FACTS_KEY: &str = "access_facts";
@@ -233,6 +291,11 @@ const HEALTH_PATH: &str = "/_clax/healthz";
 const FORGET_PATH: &str = "/_worker/clax-forget";
 /// The test route that runs the object's alarm now (see the module docs).
 const ALARM_PATH: &str = "/_worker/clax-alarm";
+/// The test route that gates the object's renewals (see the module docs).
+const RENEWALS_PATH: &str = "/_worker/clax-renewals";
+/// The test route that makes the object's app object forget its facts
+/// (see the module docs).
+const FORGET_ACCESS_PATH: &str = "/_worker/clax-forget-access";
 /// The header the Worker sets, in place of the `Authorization` that
 /// carried it, on a site request that presented the instance owner's token
 /// (`crate::SyncComplete`): the object never sees that token.
@@ -480,7 +543,9 @@ impl Host {
                 }
                 ERASE_PATH => self.erase().await,
                 ACCESS_PATH => {
-                    let call: AccessCall = match req.json().await {
+                    // By serde_json: a u64 past 2^53 keeps every digit.
+                    let text = req.text().await?;
+                    let call: AccessCall = match serde_json::from_str(&text) {
                         Ok(m) => m,
                         Err(e) => return Response::error(format!("{e}"), 400),
                     };
@@ -498,6 +563,36 @@ impl Host {
         }
         if test_routes && url.path() == ALARM_PATH && req.method() == worker::Method::Post {
             return self.alarm().await;
+        }
+        if test_routes && url.path() == RENEWALS_PATH {
+            let held = self.artifact.borrow().clone();
+            let Some(aid) = held else {
+                return Response::error("no artifact held", 404);
+            };
+            if req.method() == worker::Method::Post {
+                let mode = match req.text().await?.trim() {
+                    "answered" => crate::shell::Renewals::Answered,
+                    "unanswered" => crate::shell::Renewals::Unanswered,
+                    "refused" => crate::shell::Renewals::Refused,
+                    other => return Response::error(format!("no such gate: {other}"), 400),
+                };
+                crate::shell::set_renewals(&aid, mode);
+            }
+            let sockets = self.instance().map_or(0, |i| i.held_count());
+            return Response::from_json(&serde_json::json!({
+                "held": crate::shell::renewals_held(&aid),
+                "held_sockets": sockets,
+            }));
+        }
+        if test_routes && url.path() == FORGET_ACCESS_PATH && req.method() == worker::Method::Post {
+            let held = self.artifact.borrow().clone();
+            let Some(aid) = held.and_then(|a| clax_core::ArtifactId::parse(&a).ok()) else {
+                return Response::error("no artifact held", 404);
+            };
+            return match self.apps.erase(&aid) {
+                Ok(()) => Response::ok("forgotten"),
+                Err(e) => Response::error(format!("{e}"), 500),
+            };
         }
         // The Worker alone sets it (`crate::SyncComplete`).
         if req.headers().get(SYNC_COMPLETE_HEADER)?.as_deref() == Some("1") {
@@ -633,7 +728,7 @@ impl Host {
         match made {
             Some(i) => Ok(i),
             None => {
-                let i = Instance::build_absent(&self.state, &self.env, &self.content)?;
+                let i = Instance::build_absent(&self.state, &self.env, &self.content, &self.apps)?;
                 *self.absent.borrow_mut() = Some(i.clone());
                 Ok(i)
             }
@@ -845,7 +940,7 @@ impl Host {
         if let Ok(old) = old {
             old.let_go_of_sockets();
         }
-        let fresh = Instance::build(self.role, &self.state, &self.env, &self.content)
+        let fresh = Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps)
             .map_err(|e| e.to_string())?;
         let _ = self.inner.replace(Ok(fresh));
         self.revived.set(false);
@@ -923,34 +1018,24 @@ impl Host {
     /// The app object takes the shell object's `msgs` (see the module
     /// docs), its facts kept before it answers what it says back.
     fn take_access(&self, call: AccessCall) -> Result<Response> {
-        use clax_core::access::app::{AppObject, StoredFacts};
         let held = self.artifact.borrow().clone();
         if held.is_some_and(|a| a != call.artifact) {
             return Response::error("another artifact's", 409);
         }
-        let mut slot = self.app.borrow_mut();
-        let obj = match slot.as_mut() {
-            Some(o) => o,
-            None => {
-                let facts: StoredFacts = crate::instance::kv_peek(&self.state, ACCESS_FACTS_KEY)?
-                    .and_then(|j| serde_json::from_str(&j).ok())
-                    .unwrap_or_default();
-                let nonce = clax_http::app_access::nonce();
-                slot.insert(AppObject::wake(call.artifact.clone(), facts, nonce))
-            }
-        };
-        let now = (worker::Date::now().as_millis() / 1000) as i64;
-        let step = clax_http::app_access::take_all::<()>(obj, call.messages, &[], now);
-        if !step.writes.is_empty() {
-            let json = serde_json::to_string(obj.facts()).map_err(|e| e.to_string())?;
-            crate::instance::kv_put(&self.state, ACCESS_FACTS_KEY, &json)?;
-        }
-        Response::from_json(&step.send)
+        let aid = clax_core::ArtifactId::parse(&call.artifact)
+            .map_err(|_| worker::Error::RustError("not an artifact ID".into()))?;
+        let send = self
+            .apps
+            .with(&aid, |obj, now| {
+                clax_http::app_access::take_all::<()>(obj, call.messages, &[], now).send
+            })
+            .map_err(|e| worker::Error::RustError(e.to_string()))?;
+        Response::from_json(&send)
     }
 
     async fn erase(&self) -> Result<Response> {
         self.erased.set(true);
-        self.app.borrow_mut().take();
+        self.apps.forget_memory();
         // The server and its connection go before the storage does.
         let _ = self.inner.replace(Err("erased".into()));
         self.state.storage().delete_all().await?;
@@ -1088,6 +1173,10 @@ const ROOM_AGAIN_PATH: &str = "/_internal/clax/room-again";
 /// The instance's call for whether a hosted browser session still reads
 /// an artifact.
 const SESSION_READS_PATH: &str = "/_internal/clax/session-reads";
+/// The instance's call to move a clax's access record to its shell
+/// object now (`AccessHost::ensure_moved`), from a clax's server whose
+/// shell object holds none yet (`crate::shell::ClaxAccess`).
+pub(crate) const MOVE_PATH: &str = "/_internal/clax/move";
 /// The header naming the path and query an app host's room request came
 /// to.
 const HANDED_PATH: &str = "x-clax-handed-path";
@@ -1386,6 +1475,24 @@ impl Host {
                 }
                 None => Response::error("Not found", 404),
             }
+        } else if path == MOVE_PATH && req.method() == worker::Method::Post {
+            count(6);
+            #[derive(serde::Deserialize)]
+            struct Move {
+                artifact: String,
+            }
+            let asked: Move = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let Ok(aid) = ArtifactId::parse(&asked.artifact) else {
+                return Response::error("Not found", 404);
+            };
+            match inst.app.access.ensure_moved(&aid).await {
+                Ok(()) => Response::ok("moved"),
+                Err(clax_core::CoreError::NotFound) => Response::error("Not found", 404),
+                Err(e) => Response::error(format!("{e}"), 503),
+            }
         } else if path == SESSION_READS_PATH && req.method() == worker::Method::Post {
             count(5);
             #[derive(serde::Deserialize)]
@@ -1451,7 +1558,8 @@ impl Host {
     /// it gives, and an admission is answered with its decision once a
     /// hosted session's holder was admitted to the artifact's own site
     /// (`clax_http::site_host::admit_room`; 404 when that session stopped
-    /// reading it meanwhile).
+    /// reading it meanwhile). The socket stays the instance's to decide:
+    /// it is no socket of the clax's own site, and carries no pass.
     async fn decide_room_here(&self, inst: &Rc<Instance>, req: Request) -> Result<Response> {
         let header = |n: &str| req.headers().get(n).ok().flatten().unwrap_or_default();
         let (host, pq) = (header(HANDED_HOST), header(HANDED_PATH));

@@ -18,8 +18,11 @@
 //! stays open across new versions that keep declaring `room`.
 //!
 //! A socket opened on an artifact's site host (`/_clax/api/room`) keeps its
-//! caller's [`SiteCredentials`] and is checked again by them: a holder's
-//! whenever who may read changes (`Event::Access`, `Event::SiteAccess`),
+//! caller's [`SiteCredentials`] (its pass, or a visitor's ID) on the
+//! socket and is checked again by them, by the artifact's app object
+//! (rule 10 of the access design of 2026-12-17): a holder's whenever its
+//! app object keeps new facts (`Event::SiteAccess`) or who may read
+//! changes (`Event::Access`),
 //! before the next message it sends after such a change, and when a host
 //! reopens it ([`reopen`]); a visitor's when the site is closed to the
 //! world.
@@ -27,14 +30,20 @@
 //! Close codes: 4403 `not_granted` (the artifact is missing or does not declare
 //! `room`), 4403 `revoked` (the artifact was deleted while the socket was
 //! open, a new version stopped declaring `room`, or its site caller no
-//! longer reads it), 4409 `replaced` (a newer socket took this peer label), 1001 when the
-//! daemon shuts down.
+//! longer reads it), 4401 `reproof` (its site pass was proved too long ago
+//! to be renewed without a ticket, or passed the hard limit: the page
+//! connects again, with the pass its browser holds now), 4409 `replaced`
+//! (a newer socket took this peer label), 1001 when the daemon shuts down.
+//!
+//! A site socket is registered with its server's app objects while it is
+//! open (`clax_http::app_access::AppSites::hold_socket`), so their alarm
+//! checks it again when its session expires or its pass passes the hard
+//! limit, with no other event.
 
 #[cfg(not(target_arch = "wasm32"))]
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use chrono::{DateTime, Utc};
 use clax_core::db::{Caller, Level};
 use clax_core::room::{
     MAX_JOINED, Topics, check_json, check_presence, peer_label_ok, room_name_ok, topic_ok,
@@ -48,7 +57,6 @@ use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use clax_realtime::room::{Frame, Membership, Rooms, Sender, Who};
 use clax_rt::time::Instant;
-use clax_store::site_sessions::SITE_SESSION_RENEW_SECS;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -479,9 +487,21 @@ async fn session(
         site,
         session,
     };
-    let mut renewed = s.store.now_utc();
+    let _site = site_hold(&s, &check);
     let mut shutdown = s.shutdown.clone();
     let mut tick = tokio::time::interval(Duration::from_millis(25));
+    // Rule 10: while its pass's renewal is unanswered the socket is held:
+    // it takes no frame from its page (its reads pause, what the page sends
+    // waits in the connection) and sends none (what its rooms carry waits
+    // in their streams), and is checked again every `ASK_AGAIN_S` and at
+    // each event until it stays or closes; held past `GIVE_UP_S` it closes
+    // to connect again. `held`: since when, by the server's clock;
+    // `stashed`: a message read as the check that held it ran.
+    let mut held: Option<i64> = None;
+    let mut stashed: Option<Option<Result<Message, axum::Error>>> = None;
+    let mut held_tick = tokio::time::interval(Duration::from_secs(
+        clax_core::access::app::ASK_AGAIN_S.unsigned_abs(),
+    ));
     let hello = [
         json!({"t": "welcome", "peer": who.peer}),
         peers_frame(&None, &conn.lobby, &who),
@@ -509,18 +529,39 @@ async fn session(
                 return;
             }
             ev = events.recv() => {
-                let gone = match ev {
+                let found = match ev {
                     Ok(stamped) => check.ended_by(&s, &stamped.event).await,
                     // Whatever was missed may have ended it.
-                    Err(RecvError::Lagged(_)) => !check.stays(&s).await,
+                    Err(RecvError::Lagged(_)) => Some(check.standing(&s).await),
                     Err(RecvError::Closed) => return,
                 };
-                if gone {
+                if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
                     drop(conn);
-                    let _ = socket.send(close(4403, "revoked")).await;
+                    let _ = socket.send(close(code, why)).await;
                     return;
                 }
-                continue;
+                match stashed.take_if(|_| held.is_none()) {
+                    Some(msg) => match took(&mut conn, msg, &mut streams) {
+                        Some(out) => out,
+                        None => return,
+                    },
+                    None => continue,
+                }
+            }
+            _ = held_tick.tick(), if held.is_some() => {
+                let found = Some(check.standing(&s).await);
+                if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
+                    drop(conn);
+                    let _ = socket.send(close(code, why)).await;
+                    return;
+                }
+                match stashed.take_if(|_| held.is_none()) {
+                    Some(msg) => match took(&mut conn, msg, &mut streams) {
+                        Some(out) => out,
+                        None => return,
+                    },
+                    None => continue,
+                }
             }
             Ok(()) = shutdown.changed() => {
                 if *shutdown.borrow() {
@@ -529,32 +570,32 @@ async fn session(
                 }
                 continue;
             }
-            Some((room, item)) = streams.next() => match item {
+            Some((room, item)) = streams.next(), if held.is_none() => match item {
                 Ok(frame) => vec![render(&room, &frame, &who)],
                 Err(BroadcastStreamRecvError::Lagged(_)) => {
                     conn.member(&room).map(|m| vec![peers_frame(&room, m, &who)]).unwrap_or_default()
                 }
             },
-            msg = socket.recv() => {
+            msg = socket.recv(), if held.is_none() => {
                 // The events published before this message are acted on
-                // first: a right lost is lost for the very next message.
-                if check.ended_by_pending(&s, &mut events).await {
+                // first: a right lost is lost for the very next message,
+                // and a socket held waits with it.
+                let found = check.ended_by_pending(&s, &mut events).await;
+                if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
                     drop(conn);
-                    let _ = socket.send(close(4403, "revoked")).await;
+                    let _ = socket.send(close(code, why)).await;
                     return;
                 }
-                match msg {
-                    Some(Ok(Message::Text(t))) => {
-                        if check.renewal_due(&mut renewed, s.store.now_utc()) {
-                            check.renew(&s).await;
-                        }
-                        conn.handle(t.as_str(), &mut streams)
-                    }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
-                    Some(Ok(_)) => continue,
+                if held.is_some() {
+                    stashed = Some(msg);
+                    continue;
+                }
+                match took(&mut conn, msg, &mut streams) {
+                    Some(out) => out,
+                    None => return,
                 }
             }
-            _ = tick.tick() => {
+            _ = tick.tick(), if held.is_none() => {
                 conn.flush();
                 continue;
             }
@@ -569,6 +610,60 @@ async fn session(
             }
         }
     }
+}
+
+/// What a page's message `msg` makes its socket send: `None` when it ends
+/// the socket.
+#[cfg(not(target_arch = "wasm32"))]
+fn took(
+    conn: &mut Conn,
+    msg: Option<Result<Message, axum::Error>>,
+    streams: &mut Streams,
+) -> Option<Vec<Value>> {
+    match msg {
+        Some(Ok(Message::Text(t))) => Some(conn.handle(t.as_str(), streams)),
+        Some(Ok(Message::Close(_)) | Err(_)) | None => None,
+        Some(Ok(_)) => Some(Vec::new()),
+    }
+}
+
+/// What check `found` (none: nothing asked) does, at `now` (the server's
+/// clock, Unix seconds), to a socket held since `held`: it stays (no
+/// longer held), it is held (from now, if it was not), or it closes, and
+/// held past `GIVE_UP_S` it closes [`GIVE_UP`], to connect again. The
+/// daemon's room loop and a host that holds the socket itself
+/// ([`RoomSocket::judge`]) both hold by it.
+pub fn held_after(
+    now: i64,
+    found: Option<Standing>,
+    held: &mut Option<i64>,
+) -> Option<(u16, &'static str)> {
+    match found? {
+        Standing::Stays => {
+            *held = None;
+            None
+        }
+        Standing::Close(code, why) => Some((code, why)),
+        Standing::Held => {
+            let since = *held.get_or_insert(now);
+            (now.saturating_sub(since) >= clax_core::access::app::GIVE_UP_S).then_some(GIVE_UP)
+        }
+    }
+}
+
+/// The close of a socket held past `GIVE_UP_S`: 1013 `try again`.
+pub const GIVE_UP: (u16, &str) = (1013, "try again");
+
+/// What a check finds of a room socket ([`RoomCheck::standing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// It may stay.
+    Stays,
+    /// Its site pass's renewal is unanswered (rule 10): it neither sends
+    /// nor takes until a check finds it stays or closes.
+    Held,
+    /// It closes with this code and reason.
+    Close(u16, &'static str),
 }
 
 /// What a room socket is checked again by ([`RoomStep::Recheck`]): its
@@ -589,9 +684,36 @@ impl RoomCheck {
     /// session, that session is still live and still reads the artifact
     /// ([`clax_http::hosted::session_reads`]).
     pub async fn stays(&self, s: &AppState) -> bool {
-        still_declared(s, &self.aid).await
-            && self.site_stays(s).await
-            && self.session_stays(s).await
+        self.closing(s).await.is_none()
+    }
+
+    /// How the socket closes when it may no longer stay
+    /// ([`RoomCheck::stays`]): 4401 `reproof` when its site pass is only
+    /// too old to renew without a ticket
+    /// ([`clax_http::app_access::AppSites::reproof`]), else 4403 `revoked`.
+    pub async fn closing(&self, s: &AppState) -> Option<(u16, &'static str)> {
+        match self.standing(s).await {
+            Standing::Close(code, why) => Some((code, why)),
+            Standing::Stays | Standing::Held => None,
+        }
+    }
+
+    /// What a check finds of the socket: it stays, it is held for its site
+    /// pass's renewal (rule 10), or it closes ([`RoomCheck::closing`]).
+    pub async fn standing(&self, s: &AppState) -> Standing {
+        if !still_declared(s, &self.aid).await {
+            return Standing::Close(REVOKED.0, REVOKED.1);
+        }
+        match self.site_stays(s).await {
+            SiteStay::Stays => {}
+            SiteStay::Held => return Standing::Held,
+            SiteStay::Reproof => return Standing::Close(4401, "reproof"),
+            SiteStay::Refused => return Standing::Close(REVOKED.0, REVOKED.1),
+        }
+        if !self.session_stays(s).await {
+            return Standing::Close(REVOKED.0, REVOKED.1);
+        }
+        Standing::Stays
     }
 
     /// Whether the hosted session the socket was opened with still reads
@@ -618,49 +740,25 @@ impl RoomCheck {
 
     /// Whether the socket's site credentials still let its caller in (a
     /// socket opened on the public host has none and always does).
-    async fn site_stays(&self, s: &AppState) -> bool {
+    async fn site_stays(&self, s: &AppState) -> SiteStay {
         let Some(site) = self.site.clone() else {
-            return true;
+            return SiteStay::Stays;
         };
         let Ok(id) = parse_id(&self.aid) else {
-            return false;
+            return SiteStay::Refused;
         };
-        let hosted = s.hosted.is_some();
-        matches!(
-            s.store_call(move |st| site.check(st, hosted, &id)).await,
-            Ok(Some(_))
-        )
-    }
-
-    /// Whether a message at `now` renews the socket's site session (a
-    /// holder's: a visitor's has none): its last renewal, `last` (the
-    /// socket's opening, before any), is [`SITE_SESSION_RENEW_SECS`] old or
-    /// older. When it is, `last` moves to `now`.
-    pub fn renewal_due(&self, last: &mut DateTime<Utc>, now: DateTime<Utc>) -> bool {
-        if !matches!(self.site, Some(SiteCredentials::Session(_))) {
-            return false;
+        match site.verdict(s, &id).await {
+            Ok(Ok(_)) => SiteStay::Stays,
+            Err(CoreError::WouldBlock { .. }) => SiteStay::Held,
+            Ok(Err(why))
+                if s.apps
+                    .reproof(&id, &site.attachment(), &why)
+                    .unwrap_or(false) =>
+            {
+                SiteStay::Reproof
+            }
+            _ => SiteStay::Refused,
         }
-        if now - *last < chrono::Duration::seconds(SITE_SESSION_RENEW_SECS) {
-            return false;
-        }
-        *last = now;
-        true
-    }
-
-    /// Renews the socket's site session ([`clax_store::Store::site_session_renew`]):
-    /// a message on a holder's socket is a use of it, as a request on the
-    /// site is, so a socket in use outlives the session's TTL counted from
-    /// its opening. One that has expired is not renewed.
-    pub async fn renew(&self, s: &AppState) {
-        let Some(SiteCredentials::Session(hash)) = self.site.clone() else {
-            return;
-        };
-        let Ok(id) = parse_id(&self.aid) else {
-            return;
-        };
-        let _ = s
-            .store_call(move |st| st.site_session_renew(&hash, &id))
-            .await;
     }
 
     /// What event `e` asks of the socket: [`Ask::Close`] when the artifact
@@ -680,6 +778,9 @@ impl RoomCheck {
                 match &self.site {
                     Some(c) if c.visitor() && !world => Ask::Close,
                     Some(_) if holder => Ask::Recheck,
+                    // The app object's new facts may be who reads: a
+                    // hosted session's socket asks the instance again.
+                    None if self.session.is_some() => Ask::Recheck,
                     _ => Ask::Nothing,
                 }
             }
@@ -692,31 +793,31 @@ impl RoomCheck {
         }
     }
 
-    /// Whether event `e` ends the socket ([`RoomCheck::ask`], a recheck
-    /// answered by [`RoomCheck::stays`]).
+    /// What event `e` finds of the socket ([`RoomCheck::ask`], a recheck
+    /// answered by [`RoomCheck::standing`]); `None` when it asks nothing.
     #[cfg(not(target_arch = "wasm32"))]
-    async fn ended_by(&self, s: &AppState, e: &Event) -> bool {
+    async fn ended_by(&self, s: &AppState, e: &Event) -> Option<Standing> {
         match self.ask(e) {
-            Ask::Close => true,
-            Ask::Recheck => !self.stays(s).await,
-            Ask::Nothing => false,
+            Ask::Close => Some(Standing::Close(REVOKED.0, REVOKED.1)),
+            Ask::Recheck => Some(self.standing(s).await),
+            Ask::Nothing => None,
         }
     }
 
-    /// Whether an event already waiting in `events` ends the socket; each
-    /// one read is consumed.
+    /// What the events already waiting in `events` find of the socket, if
+    /// one asks anything; each one read is consumed.
     #[cfg(not(target_arch = "wasm32"))]
     async fn ended_by_pending(
         &self,
         s: &AppState,
         events: &mut tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
-    ) -> bool {
+    ) -> Option<Standing> {
         use tokio::sync::broadcast::error::TryRecvError;
         let mut recheck = false;
         loop {
             match events.try_recv() {
                 Ok(stamped) => match self.ask(&stamped.event) {
-                    Ask::Close => return true,
+                    Ask::Close => return Some(Standing::Close(REVOKED.0, REVOKED.1)),
                     Ask::Recheck => recheck = true,
                     Ask::Nothing => {}
                 },
@@ -724,8 +825,33 @@ impl RoomCheck {
                 Err(_) => break,
             }
         }
-        recheck && !self.stays(s).await
+        if recheck {
+            Some(self.standing(s).await)
+        } else {
+            None
+        }
     }
+}
+
+/// The close of a socket whose caller no longer reads its artifact.
+const REVOKED: (u16, &str) = (4403, "revoked");
+
+/// What a site socket's credentials say on a check ([`RoomCheck::closing`]).
+enum SiteStay {
+    Stays,
+    /// Its pass's renewal is unanswered (rule 10).
+    Held,
+    /// Refused only for a pass too old to renew without a ticket.
+    Reproof,
+    Refused,
+}
+
+/// A site socket's registration with its server's app objects, for their
+/// alarm (see the module docs); none for a socket on the public host.
+fn site_hold(s: &AppState, check: &RoomCheck) -> Option<clax_http::app_access::SocketHold> {
+    let site = check.site.as_ref()?;
+    let id = parse_id(&check.aid).ok()?;
+    Some(s.apps.hold_socket(&id, site.attachment()))
 }
 
 /// What an event asks of a room socket ([`RoomCheck::ask`]).
@@ -756,17 +882,26 @@ pub enum RoomStep {
 /// request, message and alarm sends what [`RoomSocket::drain`] gives. The
 /// rules are [`session`]'s; presence held back by the send budget goes out
 /// at the next drain, not on a 25 ms tick. Dropping it leaves its rooms.
+///
+/// The host answers each [`RoomStep::Recheck`] with
+/// [`RoomSocket::judge`]: a socket held for its pass's renewal (rule 10)
+/// sends nothing from its rooms (they wait in its receivers) until a check
+/// finds it stays, and the host keeps what its page sends meanwhile and
+/// hands it over ([`RoomSocket::message`]) only once it does.
 pub struct RoomSocket {
     conn: Conn,
+    /// Held for its pass's renewal since then (the server's clock).
+    held: Option<i64>,
     receivers: Receivers,
     claim: clax_realtime::room::Claim,
     events: tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
     /// What it is checked again by.
     check: RoomCheck,
-    /// When its site session was last renewed ([`RoomCheck::renewal_due`]).
-    renewed: DateTime<Utc>,
     /// Its place in its client's cap ([`clax_http::socket_caps`]).
     _slot: Option<clax_http::socket_caps::SocketSlot>,
+    /// On a site host, its place among its site's sockets, which the app
+    /// object's alarm checks again (see the module docs).
+    _site: Option<clax_http::app_access::SocketHold>,
 }
 
 /// What a room socket is opened with: the artifact, the peer label, the
@@ -840,11 +975,12 @@ impl RoomSocket {
         Ok((
             RoomSocket {
                 conn,
+                held: None,
                 receivers,
                 claim,
                 events: s.events.subscribe(),
+                _site: site_hold(s, &check),
                 check,
-                renewed: s.store.now_utc(),
                 _slot: None,
             },
             first,
@@ -869,18 +1005,28 @@ impl RoomSocket {
         self.check.site.as_ref()
     }
 
+    /// Since when (the server's clock) the socket is held for its pass's
+    /// renewal (rule 10), if it is.
+    pub fn held_since(&self) -> Option<i64> {
+        self.held
+    }
+
+    /// What the socket is checked again by: for its host to check a held
+    /// socket again at its alarm.
+    pub fn check(&self) -> RoomCheck {
+        self.check.clone()
+    }
+
+    /// What check `found`, at `now` (the server's clock), does to the
+    /// socket ([`held_after`]): the close to send, or `None` while it
+    /// stays or is held.
+    pub fn judge(&mut self, now: i64, found: Standing) -> Option<(u16, &'static str)> {
+        held_after(now, Some(found), &mut self.held)
+    }
+
     /// The named rooms the socket is in, for its host to keep.
     pub fn joined(&self) -> Vec<String> {
         self.conn.named.keys().cloned().collect()
-    }
-
-    /// What the socket's message at `now` asks its host to renew, when its
-    /// site session is due ([`RoomCheck::renewal_due`]): the host answers
-    /// it with [`RoomCheck::renew`].
-    pub fn renewal(&mut self, now: DateTime<Utc>) -> Option<RoomCheck> {
-        self.check
-            .renewal_due(&mut self.renewed, now)
-            .then(|| self.check.clone())
     }
 
     /// The socket's text message `t`: the frames that answer it.
@@ -897,7 +1043,8 @@ impl RoomSocket {
     /// visitor's) its site closed to the world, or [`RoomStep::Recheck`]
     /// after a new version and (a site holder's) after a change to who may
     /// read the artifact ([`RoomCheck::ask`]); the host answers it with
-    /// [`RoomCheck::stays`].
+    /// [`RoomCheck::standing`] and [`RoomSocket::judge`]. A held socket
+    /// takes none of its rooms' frames and sends no presence: they wait.
     pub fn drain(&mut self) -> Vec<RoomStep> {
         use futures::FutureExt;
         let mut out = Vec::new();
@@ -919,6 +1066,12 @@ impl RoomSocket {
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => recheck = true,
                 Err(_) => break,
             }
+        }
+        if self.held.is_some() {
+            if recheck {
+                out.push(RoomStep::Recheck(self.check.clone()));
+            }
+            return out;
         }
         self.conn.flush();
         let who = self.conn.who.clone();
@@ -1176,8 +1329,8 @@ pub async fn room_socket(
 /// host that lost its server (a Durable Object woken from hibernation):
 /// admitted again as [`room`] admits it, as whoever the credentials are
 /// now, a hosted session still reading the page. On a site host its caller
-/// is found again from `site` ([`SiteCredentials::check`]: a holder's site
-/// session still live and still reading the artifact, a visitor's site
+/// is found again from `site` by the artifact's app object
+/// ([`SiteCredentials::check`]: a pass it still serves, a visitor's site
 /// still open to the world) and its identity rebuilt as the site API
 /// builds it. `None` when it may no longer open: the host closes it. On a
 /// hosted daemon that is also a socket opened on the public host with
@@ -1216,11 +1369,17 @@ pub async fn readmit(
         site.cloned(),
     );
     let hosted = s.hosted.is_some();
+    // A site socket's caller is its app object's to find again (rule 10).
+    let found = match &site {
+        Some(sc) => {
+            let id = clax_core::ArtifactId::parse(&a).ok()?;
+            Some(sc.check(s, &id).await.ok().flatten()?)
+        }
+        None => None,
+    };
     s.store_call(move |st| {
         let (who, session) = creds.reopen(st, &token)?;
-        if let Some(sc) = site {
-            let id = clax_core::ArtifactId::parse(&a).map_err(|_| CoreError::NotFound)?;
-            let found = sc.check(st, hosted, &id)?.ok_or(CoreError::NotFound)?;
+        if let (Some(sc), Some(found)) = (site, found) {
             let who = super::site_api::site_hosted_request(st, hosted, &found)?.identity(who);
             let caller = who.caller(st, None).ok();
             if caller
@@ -1279,6 +1438,35 @@ pub async fn readmit(
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    /// A socket is held from the first check that holds it, stays held
+    /// through later ones until `GIVE_UP_S` from then, closes 1013 past it,
+    /// and is free again at the first check that finds it stays.
+    #[test]
+    fn a_held_socket_stays_held_until_it_stays_or_gives_up() {
+        use clax_core::access::app::GIVE_UP_S;
+        let mut held = None;
+        assert_eq!(held_after(100, None, &mut held), None);
+        assert_eq!(held, None, "nothing asked holds nothing");
+        assert_eq!(held_after(100, Some(Standing::Held), &mut held), None);
+        assert_eq!(held, Some(100));
+        assert_eq!(
+            held_after(100 + GIVE_UP_S - 1, Some(Standing::Held), &mut held),
+            None
+        );
+        assert_eq!(held, Some(100), "held since its first check");
+        assert_eq!(held_after(130, Some(Standing::Stays), &mut held), None);
+        assert_eq!(held, None);
+        assert_eq!(held_after(200, Some(Standing::Held), &mut held), None);
+        assert_eq!(
+            held_after(200 + GIVE_UP_S, Some(Standing::Held), &mut held),
+            Some(GIVE_UP)
+        );
+        assert_eq!(
+            held_after(201, Some(Standing::Close(4403, "revoked")), &mut held),
+            Some((4403, "revoked"))
+        );
+    }
 
     #[expect(
         clippy::disallowed_methods,

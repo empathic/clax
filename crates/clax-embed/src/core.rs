@@ -1762,7 +1762,7 @@ mod tests {
             ("GET", "/_clax/v/1/", As::Content, id, true),
             (
                 "GET",
-                "/_clax/session?code=c&next=%2F",
+                "/_clax/session?code=c&state=s&next=%2F",
                 As::Content,
                 id,
                 true,

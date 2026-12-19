@@ -591,7 +591,7 @@ export function siteGet(base: string, id: string, path: string): Promise<{ statu
 }
 
 /** The content frame showing version `n` of artifact `id` on its site
- * origin, once its handshake (`/_clax/session/start`, then the site code)
+ * origin, once its handshake (`/_clax/session/start`, then the pass)
  * has landed on the page and its document has been parsed (a test that
  * reads or scrolls the page at once would otherwise race the parser). */
 export async function contentFrame(page: Page, id: string, n: number): Promise<Frame> {
