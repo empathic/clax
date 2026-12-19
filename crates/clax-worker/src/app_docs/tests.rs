@@ -300,11 +300,14 @@ fn documents_move_byte_for_byte_and_the_old_object_is_never_called_after() {
     });
 }
 
+/// What makes one step of a move fail once.
+type Breaks = Box<dyn Fn(&Old, &MemMark)>;
+
 /// A crash at each step of the move (a failure, then a restart): the next
 /// call finishes it, nothing lost and nothing twice.
 #[test]
 fn a_move_cut_short_at_any_step_is_finished_by_the_next_call() {
-    let cases: Vec<(&str, Box<dyn Fn(&Old, &MemMark)>)> = vec![
+    let cases: Vec<(&str, Breaks)> = vec![
         (
             "the first hand-over",
             Box::new(|o, _| o.fail.borrow_mut().push(Fail::HandOver(0))),
