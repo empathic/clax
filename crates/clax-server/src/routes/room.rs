@@ -899,6 +899,19 @@ enum Ask {
     Recheck,
 }
 
+/// What a host that holds a room socket itself does with a message its page
+/// sent ([`RoomSocket::offer`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Taken: send these frames.
+    Taken(Vec<String>),
+    /// Not taken yet: keep it, in order, until a check finds the socket
+    /// stays.
+    Held,
+    /// Close the socket with this code and reason.
+    Close(u16, &'static str),
+}
+
 /// What a host that holds a room socket itself (a Durable Object) does next.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RoomStep {
@@ -929,6 +942,13 @@ pub struct RoomSocket {
     conn: Conn,
     /// Held for its pass's renewal since then (the server's clock).
     held: Option<i64>,
+    /// A site socket's check asked and not yet judged
+    /// ([`RoomSocket::judge`]): it is held meanwhile, from the moment the
+    /// change that asks it is heard (rule 10).
+    checking: bool,
+    /// A check asked by an event [`RoomSocket::offer`] heard, for the next
+    /// drain to give its host.
+    recheck_due: bool,
     receivers: Receivers,
     claim: clax_realtime::room::Claim,
     events: tokio::sync::broadcast::Receiver<clax_core::events::Stamped>,
@@ -1014,6 +1034,8 @@ impl RoomSocket {
             RoomSocket {
                 conn,
                 held: None,
+                checking: false,
+                recheck_due: false,
                 receivers,
                 claim,
                 events: s.events.subscribe(),
@@ -1071,7 +1093,60 @@ impl RoomSocket {
     /// socket ([`held_after`]): the close to send, or `None` while it
     /// stays or is held.
     pub fn judge(&mut self, now: i64, found: Standing) -> Option<(u16, &'static str)> {
+        self.checking = false;
         held_after(now, Some(found), &mut self.held)
+    }
+
+    /// Whether the socket neither takes what its page sends nor sends what
+    /// its rooms carry: held for its pass's renewal, or a site socket
+    /// whose check is asked and not judged yet (rule 10).
+    pub fn holds(&self) -> bool {
+        self.held.is_some() || self.checking
+    }
+
+    /// What the events published since the last look ask of the socket:
+    /// its close, or whether it is to be checked again.
+    fn heard(&mut self) -> Result<bool, RoomStep> {
+        let mut recheck = false;
+        loop {
+            match self.events.try_recv() {
+                Ok(stamped) => match self.check.ask(&stamped.event) {
+                    Ask::Close => return Err(RoomStep::Close(REVOKED.0, REVOKED.1)),
+                    Ask::Recheck => recheck = true,
+                    Ask::Nothing => {}
+                },
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => recheck = true,
+                Err(_) => return Ok(recheck),
+            }
+        }
+    }
+
+    /// A check asked: a site socket is held until it is judged.
+    fn asked(&mut self) {
+        if self.check.site.is_some() {
+            self.checking = true;
+        }
+    }
+
+    /// The page's text message `t`, as it arrives: what was published
+    /// before it is acted on first, as the daemon's room loop does. Its
+    /// answering frames ([`Offer::Taken`]); [`Offer::Held`] while the
+    /// socket [`RoomSocket::holds`], a check asked by what was published
+    /// included, for its host to keep and hand over once the socket stays
+    /// ([`RoomSocket::message`]); or the close to send.
+    pub fn offer(&mut self, t: &str) -> Offer {
+        match self.heard() {
+            Err(RoomStep::Close(code, why)) => return Offer::Close(code, why),
+            Ok(true) => {
+                self.recheck_due = true;
+                self.asked();
+            }
+            _ => {}
+        }
+        if self.holds() {
+            return Offer::Held;
+        }
+        Offer::Taken(self.message(t))
     }
 
     /// The named rooms the socket is in, for its host to keep.
@@ -1094,7 +1169,9 @@ impl RoomSocket {
     /// after a new version and (a site holder's) after a change to who may
     /// read the artifact ([`RoomCheck::ask`]); the host answers it with
     /// [`RoomCheck::standing`] and [`RoomSocket::judge`]. A held socket
-    /// takes none of its rooms' frames and sends no presence: they wait.
+    /// takes none of its rooms' frames and sends no presence: they wait; so
+    /// does a site socket from the drain that asks its check until the
+    /// check is judged.
     pub fn drain(&mut self) -> Vec<RoomStep> {
         use futures::FutureExt;
         let mut out = Vec::new();
@@ -1102,22 +1179,17 @@ impl RoomSocket {
             out.push(RoomStep::Close(4409, "replaced"));
             return out;
         }
-        let mut recheck = false;
-        loop {
-            match self.events.try_recv() {
-                Ok(stamped) => match self.check.ask(&stamped.event) {
-                    Ask::Close => {
-                        out.push(RoomStep::Close(4403, "revoked"));
-                        return out;
-                    }
-                    Ask::Recheck => recheck = true,
-                    Ask::Nothing => {}
-                },
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => recheck = true,
-                Err(_) => break,
+        let recheck = match self.heard() {
+            Err(close) => {
+                out.push(close);
+                return out;
             }
+            Ok(heard) => heard || std::mem::take(&mut self.recheck_due),
+        };
+        if recheck {
+            self.asked();
         }
-        if self.held.is_some() {
+        if self.holds() {
             if recheck {
                 out.push(RoomStep::Recheck(self.check()));
             }

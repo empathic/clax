@@ -1440,7 +1440,9 @@ impl Instance {
             };
             match &mut s.carried {
                 Carried::Room(room) => {
-                    let was = room.held_since();
+                    // Held while its check ran, too: what its page sent
+                    // meanwhile waits to be handed over.
+                    let was = room.held_since().or(room.holds().then_some(now));
                     let verdict = room.judge(now, found);
                     (
                         s.ws.clone(),
@@ -3051,10 +3053,11 @@ impl Host {
         };
         let att = ws.deserialize_attachment::<Attachment>().ok().flatten();
         // What was published before this message is acted on first, as the
-        // daemon's socket does: a right lost while the message was queued
-        // (the input gate opens while a request awaits a fetch) closes the
-        // socket, and on_text then drops the message.
-        inst.settle().await;
+        // daemon's socket does (`RoomSocket::offer`): a right lost while the
+        // message was queued closes the socket, and a change that asks a
+        // check holds it from then on, this message kept in order with any
+        // that arrive while the check awaits the shell object (the input
+        // gate opens meanwhile); the settle after checks it.
         if let (Some(t), Some(mut att)) = (text, att) {
             self.on_text(&inst, &ws, &mut att, t);
         }
@@ -3396,21 +3399,26 @@ impl Host {
                     close = Some(room::GIVE_UP);
                 }
             }
-            Carried::Room(room) if room.held_since().is_some() => {
-                if !inst.stash(&att.sock, t) {
-                    close = Some(room::GIVE_UP);
+            Carried::Room(room) => match room.offer(t) {
+                // Held, or checked again from what was published before
+                // it: kept until a check finds the socket stays.
+                room::Offer::Held => {
+                    if !inst.stash(&att.sock, t) {
+                        close = Some(room::GIVE_UP);
+                    }
                 }
-            }
-            Carried::Room(room) => {
-                for f in room.message(t) {
-                    let _ = ws.send_with_str(f);
+                room::Offer::Close(c, r) => close = Some((c, r)),
+                room::Offer::Taken(frames) => {
+                    for f in frames {
+                        let _ = ws.send_with_str(f);
+                    }
+                    let joined = room.joined();
+                    if joined != att.rooms {
+                        att.rooms = joined;
+                        let _ = ws.serialize_attachment(&*att);
+                    }
                 }
-                let joined = room.joined();
-                if joined != att.rooms {
-                    att.rooms = joined;
-                    let _ = ws.serialize_attachment(&*att);
-                }
-            }
+            },
         }
         if let Some((c, r)) = close {
             let _ = ws.close(Some(c), Some(r));

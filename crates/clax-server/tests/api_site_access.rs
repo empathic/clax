@@ -2509,6 +2509,72 @@ async fn a_kept_site_room_socket_follows_its_renewed_pass() {
     assert_eq!(socket.check().site, Some(renewed));
 }
 
+/// A site's room socket as a Durable Object holds it is held from the
+/// moment a change to its site's access is heard, before its check is
+/// asked of the shell object (rule 10): what its page sends meanwhile is
+/// not taken, and nothing of its rooms is sent, until the check is judged;
+/// then it goes on, or closes with neither.
+#[tokio::test]
+async fn a_kept_site_room_socket_is_held_from_the_change_until_its_check_is_judged() {
+    use clax_http::identity::SocketCredentials;
+    use clax_http::site_access::SiteCredentials;
+    use clax_server::routes::room::{self, Offer, RoomStep, Standing};
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let sams_share = site.share(&owner, &aid, &sam_pid).await;
+    let kept = |cookie: &str| {
+        let value = cookie.split_once('=').unwrap().1;
+        SiteCredentials::Pass(value.split_once('.').unwrap().1.to_string())
+    };
+    let sams = kept(&site.site_cookie(&sam, &aid).await);
+    let owners = kept(&site.site_cookie(&owner, &aid).await);
+    let s = &site.ts.state;
+    let none = SocketCredentials::default();
+    let Some(Ok((mut sam_room, _))) =
+        room::reopen(s, &aid, "000000000000000s", &[], &none, Some(&sams)).await
+    else {
+        panic!("Sam's socket reopens");
+    };
+    let Some(Ok((mut owner_room, _))) =
+        room::reopen(s, &aid, "000000000000000o", &[], &none, Some(&owners)).await
+    else {
+        panic!("the owner's socket reopens");
+    };
+    let join = |id: u64| json!({"t": "join", "id": id, "room": "probe"}).to_string();
+    assert!(matches!(owner_room.offer(&join(1)), Offer::Taken(_)));
+    let (st, _) = site
+        .send(
+            &owner,
+            reqwest::Method::DELETE,
+            &format!("/api/hosted/artifacts/{aid}/shares/{sams_share}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(st, 200);
+    // Both hear the change at their page's next message, before any check.
+    for room in [&mut sam_room, &mut owner_room] {
+        assert_eq!(room.offer(&join(2)), Offer::Held);
+        assert!(room.holds());
+        let steps = room.drain();
+        assert!(
+            steps.iter().all(|s| !matches!(s, RoomStep::Send(_))),
+            "nothing of its rooms is sent while its check runs: {steps:?}"
+        );
+        assert!(steps.iter().any(|s| matches!(s, RoomStep::Recheck(_))));
+        assert_eq!(room.offer(&join(3)), Offer::Held, "still held");
+    }
+    let now = s.apps.now();
+    let found = sam_room.check().standing(s).await;
+    assert_eq!(sam_room.judge(now, found), Some((4403, "revoked")));
+    let found = owner_room.check().standing(s).await;
+    assert_eq!(found, Standing::Stays);
+    assert_eq!(owner_room.judge(now, found), None);
+    assert!(!owner_room.holds());
+    assert!(matches!(owner_room.offer(&join(4)), Offer::Taken(_)));
+}
+
 /// A site room socket lives by the pass it opened with, on the socket
 /// (rule 10): an unrelated access change leaves it open, used or not; the
 /// holder losing the right closes it.
