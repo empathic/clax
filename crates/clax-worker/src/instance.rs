@@ -21,9 +21,10 @@
 //! artifact role the server runs no ClaxBot driver, no price catalog
 //! refresh, no quickstart seeding, no session reaper or grant sweep, no planner refresh and prune, no git remotes and
 //! none of the listeners beyond the stream hub's and the seats'
-//! (`AppState::start_listeners`); its app data host refuses an import
-//! (`clax_http::app_data_host::NoImport`), so only the instance moves an
-//! artifact's documents, and keeps no audit copy of their changes
+//! (`AppState::start_listeners`); its app data host is its object's own
+//! documents (`crate::app_docs::ObjectHost`), in process, and refuses an
+//! import (`clax_http::app_data_host::NoImport`), so only the instance
+//! moves rows it holds, and keeps no audit copy of their changes
 //! (`MovingAppData::without_audit`): it tells the instance of them, which
 //! makes the copies; it reads its page views' open day as it is built and
 //! hands their sums to the instance (`Analytics::handing_off`); it hands
@@ -125,12 +126,17 @@
 //!
 //! # App data
 //!
-//! Each artifact's app data is in its own object (`crate::app_data`): the
+//! Each clax's documents are in its own object (`crate::app_docs`): the
 //! server's `AppState::app_data` is `MovingAppData` over
-//! `crate::app_data::WorkerAppData`, as the daemon's is over its files, so
-//! an artifact's rows still in the instance's database move to its object
-//! at its first call. When an artifact is deleted (`Event::ArtifactDeleted`)
-//! its object's storage is erased ([`erase_deleted`]).
+//! `crate::app_docs::AppDocs`, as the daemon's is over its files, so an
+//! artifact's rows still in the instance's database move to its object at
+//! its first call, and each call is carried to the object. Each alarm asks
+//! the next [`PASS_BATCH`] claxen that have documents anywhere, which moves
+//! those still in their old objects (`crate::app_data`) into their own,
+//! until the pass reaches the last (`crate::app_docs::pass`, its place
+//! kept in the object's storage). When an artifact is deleted
+//! (`Event::ArtifactDeleted`) its object's storage is erased, its old
+//! object's with it while its documents had not moved ([`erase_deleted`]).
 //!
 //! # Access
 //!
@@ -418,6 +424,11 @@ pub(crate) struct Instance {
     /// it tried failed, since this server was built: the alarm runs it no
     /// more until the next.
     access_passed: Cell<bool>,
+    /// The pass moving each clax's documents into its object
+    /// (`crate::app_docs::pass`) is done, as the instance's storage keeps
+    /// it, or stalled on a failure since this server was built: the alarm
+    /// runs it no more until the next.
+    docs_passed: Cell<bool>,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
     web: Option<Arc<dyn clax_bot::WebSource>>,
@@ -524,6 +535,9 @@ pub(crate) struct Host {
     /// In the artifact role, its app object (`crate::clax`), woken from its
     /// storage at its first use: the one its server decides its site by.
     pub(crate) apps: Arc<clax_http::app_access::AppSites>,
+    /// In the artifact role, its clax's documents (`crate::app_docs`),
+    /// which its server and the instance's calls both reach.
+    pub(crate) docs: Option<Rc<crate::app_docs::ObjectDocs>>,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -1148,8 +1162,9 @@ impl Instance {
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
         apps: &Arc<clax_http::app_access::AppSites>,
+        docs: Option<&Rc<crate::app_docs::ObjectDocs>>,
     ) -> Result<Rc<Instance>> {
-        Self::build_on(role, state, env, content, apps, false)
+        Self::build_on(role, state, env, content, apps, docs, false)
     }
 
     /// The artifact role's server over an empty database in memory, with a
@@ -1162,8 +1177,9 @@ impl Instance {
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
         apps: &Arc<clax_http::app_access::AppSites>,
+        docs: Option<&Rc<crate::app_docs::ObjectDocs>>,
     ) -> Result<Rc<Instance>> {
-        Self::build_on(Role::Artifact, state, env, content, apps, true)
+        Self::build_on(Role::Artifact, state, env, content, apps, docs, true)
     }
 
     /// [`Instance::build`], over a database in memory when `absent`
@@ -1174,6 +1190,7 @@ impl Instance {
         env: &Env,
         content: &std::result::Result<Arc<dyn ContentStore>, String>,
         apps: &Arc<clax_http::app_access::AppSites>,
+        docs: Option<&Rc<crate::app_docs::ObjectDocs>>,
         absent: bool,
     ) -> Result<Rc<Instance>> {
         let content = content.clone().map_err(worker::Error::RustError)?;
@@ -1197,21 +1214,26 @@ impl Instance {
         let clock: Arc<dyn clax_core::working::Clock> = Arc::new(clax_core::working::SystemClock);
         let store =
             Arc::new(Store::open_on(&home, conn, clock.clone(), content).map_err(rust_err)?);
-        let app_data: Arc<dyn clax_http::app_data_host::AppDataHost> = match role {
-            Role::Instance => Arc::new(clax_http::app_data_host::MovingAppData::new(
-                crate::app_data::WorkerAppData::new(env.clone()),
+        // Each clax's documents are in its own object (`crate::app_docs`):
+        // the instance reaches them there, the object's server in process.
+        let app_data: Arc<dyn clax_http::app_data_host::AppDataHost> = match (role, docs) {
+            (Role::Instance, _) => Arc::new(clax_http::app_data_host::MovingAppData::new(
+                crate::app_docs::AppDocs::new(env.clone()),
                 store.clone(),
             )),
             // The instance moved the artifact's rows before it handed the
             // copy over; this store has none to move, and never imports.
             // Its changes' audit records are the instance's to copy, when
             // it is told of them (`crate::clax`).
-            Role::Artifact => Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
-                clax_http::app_data_host::NoImport(crate::app_data::WorkerAppData::new(
-                    env.clone(),
-                )),
-                store.clone(),
-            )),
+            (Role::Artifact, Some(docs)) => {
+                Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
+                    clax_http::app_data_host::NoImport(crate::app_docs::ObjectHost(
+                        worker::send::SendWrapper(docs.clone()),
+                    )),
+                    store.clone(),
+                ))
+            }
+            (Role::Artifact, None) => Arc::new(clax_http::app_data_host::NoAppData),
         };
         let token = match role {
             Role::Instance => owner_token(state, env)?,
@@ -1401,6 +1423,12 @@ impl Instance {
             heard,
             sync,
             access_passed: Cell::new(role == Role::Artifact),
+            docs_passed: Cell::new(
+                role == Role::Artifact
+                    || crate::app_docs::PassAt::of(
+                        kv_peek(state, crate::app_docs::DOCS_PASS_KEY)?.as_deref(),
+                    ) == crate::app_docs::PassAt::Done,
+            ),
             web,
             test_web,
             _shutdown: shutdown_tx,
@@ -1771,8 +1799,9 @@ impl Instance {
     }
 }
 
-/// Erases each deleted artifact's store (`AppDataHost::erase`: its object's
-/// storage) and its shell object (`AccessHost::erase`) as the instance
+/// Erases each deleted artifact's documents (`AppDataHost::erase`: its
+/// object's storage, and its old documents object's while they had not
+/// moved) and its shell object (`AccessHost::erase`) as the instance
 /// publishes its deletion, from a task of its own.
 fn erase_deleted(app: &AppState) {
     use tokio::sync::broadcast::error::RecvError;
@@ -2012,8 +2041,15 @@ impl Host {
         if self.role == Role::Artifact && (self.artifact.borrow().is_none() || self.erased.get()) {
             return built;
         }
-        let again = Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps)
-            .map_err(|e| e.to_string());
+        let again = Instance::build(
+            self.role,
+            &self.state,
+            &self.env,
+            &self.content,
+            &self.apps,
+            self.docs.as_ref(),
+        )
+        .map_err(|e| e.to_string());
         if again.is_ok() {
             self.revived.set(false);
         }
@@ -2248,13 +2284,15 @@ impl Host {
         };
         // The pass moving each clax's access record, while it owes any.
         let access = (!inst.access_passed.get()).then_some(now);
+        // The pass moving each clax's documents into its object, likewise.
+        let docs = (!inst.docs_passed.get()).then_some(now);
         // The next notice owed to a clax's shell object.
         let notices = match inst.app.store.call(|st| st.access_notice_next_try()).await {
             Ok(t) => t.map(|t| t.timestamp_millis() as f64),
             Err(_) => Some(now),
         };
         [
-            sweep, grants, leases, optimize, unseen, pass, access, notices,
+            sweep, grants, leases, optimize, unseen, pass, access, docs, notices,
         ]
         .into_iter()
         .flatten()
@@ -2509,10 +2547,15 @@ impl Host {
     ///   conformance cases against the Worker Loader sandbox, run on this
     ///   object (`crate::sandbox::checks`);
     /// - `GET /_worker/app-data?artifact=<ID>&path=<doc path>`: where the
-    ///   artifact's documents are: `{instance_docs, object_store,
-    ///   object_doc}`, the documents the instance's database still holds
-    ///   for it, whether its object holds a store, and the document at
-    ///   `path` there, read from the object directly (not through the move);
+    ///   artifact's documents are: `{instance_docs, moved, object_store,
+    ///   object_doc, old_sealed, old_store, pass_done}`, the documents the
+    ///   instance's database still holds for it, where the move into its
+    ///   object stands (`owed`, `imported` or `moved`,
+    ///   `crate::app_docs::Move`), whether its object holds a store, the
+    ///   document at `path` there (read from the object directly, not
+    ///   through the move), whether its old object (`crate::app_data`) was
+    ///   handed over and still holds a store, and whether the pass over
+    ///   every clax's documents is done (`crate::app_docs::pass`);
     /// - `GET /_worker/access?artifact=<ID>`: where the clax's access record
     ///   stands: `{instance: {moved, version, shares, link, listed, world},
     ///   shell}`, the instance's rows and the record its shell object holds
@@ -2642,11 +2685,17 @@ impl Host {
         if let Ok(old) = old {
             old.sockets.borrow_mut().clear();
         }
-        let fresh =
-            match Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps) {
-                Ok(i) => i,
-                Err(e) => return Some(Response::error(e.to_string(), 500)),
-            };
+        let fresh = match Instance::build(
+            self.role,
+            &self.state,
+            &self.env,
+            &self.content,
+            &self.apps,
+            self.docs.as_ref(),
+        ) {
+            Ok(i) => i,
+            Err(e) => return Some(Response::error(e.to_string(), 500)),
+        };
         let _ = self.inner.replace(Ok(fresh));
         self.revived.set(false);
         Some(Response::ok("rebuilt"))
@@ -2806,8 +2855,6 @@ impl Host {
 
     /// `GET /_worker/app-data` (see [`InstanceDo::test_route`]).
     async fn app_data_probe(&self, inst: &Rc<Instance>, query: &str) -> Result<Response> {
-        use clax_http::app_data_host::AppDataHost;
-        use clax_store::app_data::{AppDataOp, WireCaller};
         let url = worker::Url::parse(&format!("http://probe/?{query}")).map_err(rust_err)?;
         let arg = |name: &str| {
             url.query_pairs()
@@ -2823,22 +2870,46 @@ impl Host {
             Ok(rows) => rows.docs.len(),
             Err(e) => return Response::error(format!("{e}"), 500),
         };
-        let owner = clax_core::db::Caller::new(clax_core::db::Level::Owner, None);
-        let get = AppDataOp::Get {
-            caps: serde_json::json!({"db": {}}),
-            path: arg("path"),
-            caller: WireCaller::from(&owner),
+        let body = serde_json::json!({ "path": arg("path") }).to_string();
+        let mut init = worker::RequestInit::new();
+        init.with_method(worker::Method::Post)
+            .with_body(Some(JsValue::from_str(&body)));
+        let call = Request::new_with_init(
+            &format!(
+                "http://{}{}",
+                crate::clax::CLAX_INTERNAL,
+                crate::clax::DOCS_PROBE_PATH
+            ),
+            &init,
+        )?;
+        let stub = self
+            .env
+            .durable_object(crate::clax::CLAX_BINDING)?
+            .get_by_name(aid.as_str())?;
+        let mut res = stub.fetch_with_request(call).await?;
+        // An erased object (its artifact deleted) holds nothing.
+        let here: serde_json::Value = match res.status_code() {
+            200 => res.json().await?,
+            404 => serde_json::json!({ "moved": null, "store": false, "doc": null }),
+            _ => {
+                let text = res.text().await.unwrap_or_default();
+                return Response::error(format!("the clax's object answered: {text}"), 500);
+            }
         };
-        let direct = crate::app_data::WorkerAppData::new(self.env.clone());
-        let (store, doc) = match direct.call(&aid, get).await.and_then(|r| r.into_doc()) {
-            Ok(d) => (true, d.map(|(doc, _)| doc)),
-            Err(clax_core::CoreError::NotFound) => (false, None),
-            Err(e) => return Response::error(format!("{e}"), 500),
-        };
+        let old = crate::app_data::WorkerOldDocs::new(self.env.clone())
+            .probe(&aid)
+            .await?;
+        let pass_done = crate::app_docs::PassAt::of(
+            kv_peek(&self.state, crate::app_docs::DOCS_PASS_KEY)?.as_deref(),
+        ) == crate::app_docs::PassAt::Done;
         Response::from_json(&serde_json::json!({
             "instance_docs": instance_docs,
-            "object_store": store,
-            "object_doc": doc,
+            "moved": here["moved"],
+            "object_store": here["store"],
+            "object_doc": here["doc"],
+            "old_sealed": old["sealed"],
+            "old_store": old["store"],
+            "pass_done": pass_done,
         }))
     }
 }
@@ -2903,10 +2974,13 @@ impl Host {
                 .flatten()
                 .is_some();
         let apps = crate::clax::object_apps(&state);
+        let docs =
+            (role == Role::Artifact).then(|| Rc::new(crate::clax::object_docs(&state, &env)));
         let inner = if role == Role::Artifact && artifact.is_none() {
             Err(crate::clax::NO_COPY.to_string())
         } else {
-            Instance::build(role, &state, &env, &content, &apps).map_err(|e| e.to_string())
+            Instance::build(role, &state, &env, &content, &apps, docs.as_ref())
+                .map_err(|e| e.to_string())
         };
         Host {
             role,
@@ -2933,6 +3007,7 @@ impl Host {
             absent: RefCell::new(None),
             outbox: Rc::default(),
             apps,
+            docs,
         }
     }
 
@@ -3162,6 +3237,43 @@ impl Host {
         Ok(())
     }
 
+    /// One step of the pass moving each clax's documents into its object
+    /// (`crate::app_docs::pass`), its place kept in the instance's storage
+    /// ([`crate::app_docs::DOCS_PASS_KEY`]).
+    async fn docs_pass(&self, inst: &Rc<Instance>) {
+        let at = match kv_get(&self.state, crate::app_docs::DOCS_PASS_KEY) {
+            Ok(v) => crate::app_docs::PassAt::of(v.as_deref()),
+            Err(e) => {
+                worker::console_warn!("where the documents' pass stands was not read: {e}");
+                inst.docs_passed.set(true);
+                return;
+            }
+        };
+        let (keep, _) = crate::app_docs::pass(
+            &inst.app.store,
+            &*inst.app.app_data,
+            &at,
+            pass_batch(&self.env),
+        )
+        .await;
+        match keep {
+            // Stalled: asked again by the next server.
+            None => inst.docs_passed.set(true),
+            Some(next) => {
+                let value = match &next {
+                    crate::app_docs::PassAt::Done => crate::app_docs::PASS_DONE.to_string(),
+                    crate::app_docs::PassAt::After(a) => a.clone().unwrap_or_default(),
+                };
+                if let Err(e) = kv_put(&self.state, crate::app_docs::DOCS_PASS_KEY, &value) {
+                    worker::console_warn!("where the documents' pass stands was not kept: {e}");
+                }
+                if next == crate::app_docs::PassAt::Done {
+                    inst.docs_passed.set(true);
+                }
+            }
+        }
+    }
+
     pub(crate) async fn alarm(&self) -> Result<Response> {
         // The alarm that woke us is spent.
         self.alarm.set(Some(None));
@@ -3189,6 +3301,9 @@ impl Host {
             && clax_http::access_host::pass(&inst.app, pass_batch(&self.env)).await <= Some(0)
         {
             inst.access_passed.set(true);
+        }
+        if !inst.docs_passed.get() {
+            self.docs_pass(&inst).await;
         }
         // The notices owed to the claxen's shell objects, a batch an alarm
         // (`clax_http::access_notices`).

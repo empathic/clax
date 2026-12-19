@@ -33,7 +33,10 @@
 //    is the gate's 401;
 // 7. the site host is complete: a page's document write on its site
 //    reaches the owner's stream on the app host (a `doc` event on
-//    `docs:<ID>`) and the instance's audit history; a page view reported
+//    `docs:<ID>`) and the instance's audit history, and the document is
+//    kept in the artifact's own object alone (`GET /_worker/app-data`),
+//    where the instance's API writes it, pinned to the version the site
+//    read, and the site reads that write; a page view reported
 //    on the site is counted in the instance's totals; an asset a page
 //    uploads is the instance's and listed on the site at once, and its
 //    deletion likewise; an agent's draft is served on the site by its
@@ -961,6 +964,22 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   const again = await owner("GET", `/api/artifacts/${aid}/analytics`);
   check(again.json?.totals?.views === 1 && again.json?.totals?.visitors === 1, `${mode}: after another alarm the totals did not grow`, again.json?.totals);
   const after = await counted();
+
+  // The page's document is in the Ledger's own object, which served the
+  // write: not in the instance's database, nor in a documents object of
+  // its own. The instance's API writes there too, and the site reads it.
+  const where = await owner("GET", `/_worker/app-data?artifact=${aid}&path=notes/n1`);
+  check(
+    where.status === 200 && where.json?.moved === "moved" && where.json?.object_store === true && where.json?.object_doc?.data?.t === 1 && where.json?.instance_docs === 0 && where.json?.old_store === false,
+    `${mode}: the page's document is in the Ledger's own object, and nowhere else`,
+    where.json ?? where.text.slice(0, 300),
+  );
+  const pinned = await owner("PUT", `/api/artifacts/${aid}/docs/notes/n1`, { data: { t: 2 }, if_version: read.json.doc.version });
+  check(pinned.status === 200 && pinned.json?.doc?.version > read.json.doc.version, `${mode}: the instance's API writes the document there, pinned to the version the site read`, pinned.text.slice(0, 300));
+  const stale = await owner("PUT", `/api/artifacts/${aid}/docs/notes/n1`, { data: { t: 3 }, if_version: read.json.doc.version });
+  check(stale.status === 409, `${mode}: a write pinned to the old version is refused`, { status: stale.status, text: stale.text.slice(0, 200) });
+  const reread = await page("GET", "/_clax/api/docs/notes/n1");
+  check(reread.status === 200 && reread.json?.doc?.data?.t === 2, `${mode}: the site reads the instance's write`, reread.text.slice(0, 200));
 
   const audit = await shell(ada, "GET", `/api/audit?artifact=${aid}&limit=100`);
   const records = audit.json?.events ?? [];

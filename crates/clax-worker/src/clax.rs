@@ -14,10 +14,11 @@
 //!
 //! An object that never took a copy builds no server over its storage and
 //! writes nothing there but its app object's facts (`access_facts`, the
-//! access design of 2026-12-17): its shell object delivers them whether or
+//! access design of 2026-12-17) and its clax's documents
+//! (`crate::app_docs`): its shell object delivers the facts whether or
 //! not a copy came, since rule 3 (the app object answers by the facts it
 //! keeps) and rule 7 (an ended session stays refused) need them kept from
-//! the first delivery. At its first outside request (its site's health
+//! the first delivery, and the instance's document calls need no copy. At its first outside request (its site's health
 //! aside, which says nothing of the artifact) it asks the instance once
 //! for its copy ([`Host::pull_copy`], `POST /_internal/clax/pull`, below);
 //! every request that comes meanwhile awaits that one call. The instance
@@ -110,6 +111,16 @@
 //!   facts are the object's own, and its erase erases them, so the app
 //!   object asks for the generation again (rule 3). 409 when the object
 //!   holds a copy of another artifact.
+//! - `POST /_internal/clax/app-data`: the body is `{artifact, op}`, an
+//!   operation on the clax's documents (`clax_store::app_data::AppDataOp`,
+//!   `crate::app_docs::DocsCall`), answered 200 with its
+//!   `AppDataReply` (a failure is the reply's `Error`) once the documents
+//!   moved here (`crate::app_docs`'s The move). It calls nothing but the
+//!   documents' old object, during their move, and needs no copy. 409 when
+//!   the object holds a copy of another artifact.
+//! - `POST /_internal/clax/app-data-probe` `{path}`: where the documents
+//!   are, read without a move (`crate::app_docs::ObjectDocs::probe`), for
+//!   the instance's test route.
 //! - `POST /_internal/clax/drafts`: the body is a `DraftsCopy` as
 //!   `DraftsCopy::encode` makes it (`clax_http::site_host::push_drafts`):
 //!   its artifact's live drafts whole, or what changed of them (an agent's
@@ -125,9 +136,11 @@
 //!   removes it), goes idle (`clax_core::drafts::DRAFT_IDLE_SECS` after
 //!   its revision, by the object's own clock), or the server is built
 //!   again or the object evicted.
-//! - `POST /_internal/clax/erase`: deletes everything the object keeps
-//!   (`deleteAll`), for an artifact that was deleted, but that it was
-//!   erased, so it stays erased after an eviction. From then on it answers
+//! - `POST /_internal/clax/erase` `{artifact}`: deletes everything the
+//!   object keeps (`deleteAll`), for an artifact that was deleted, but that
+//!   it was erased, so it stays erased after an eviction; its documents'
+//!   old object is erased first while they had not moved, and a failure
+//!   there answers 500 with nothing deleted. From then on it answers
 //!   an erase 200, a copy 410 (which the instance takes as sent: the
 //!   artifact is gone), and any other internal call 404.
 //!
@@ -207,7 +220,7 @@
 //! (each `null` when there is none), and whether its alarm is set;
 //! `POST /_worker/clax-forget` there makes the object forget its
 //! copy, its storage deleted, as an object made before any copy was sent
-//! holds none; `POST /_worker/clax-forget-access` there makes its app
+//! holds none (its documents and their move's mark are kept); `POST /_worker/clax-forget-access` there makes its app
 //! object forget its facts, as one that never asked its shell object;
 //! `POST /_worker/clax-alarm` there runs its alarm now; and `POST
 //! /_worker/clax-renewals` there, its body `answered`, `unanswered` or
@@ -238,7 +251,14 @@ pub const CLAX_INTERNAL: &str = "clax.internal";
 /// The path of a copy.
 const COPY_PATH: &str = "/_internal/clax/copy";
 /// The path of an erase.
-const ERASE_PATH: &str = "/_internal/clax/erase";
+pub(crate) const ERASE_PATH: &str = "/_internal/clax/erase";
+/// The path of an operation on the clax's documents
+/// (`crate::app_docs::AppDocs`).
+pub(crate) const DOCS_CALL_PATH: &str = "/_internal/clax/app-data";
+/// The path of the test route's read of where the clax's documents are.
+pub(crate) const DOCS_PROBE_PATH: &str = "/_internal/clax/app-data-probe";
+/// The object's storage key of where its documents' move stands.
+const DOCS_MOVED_KEY: &str = crate::app_docs::DOCS_MOVED_KEY;
 /// The path of the shell object's messages to the app object.
 pub(crate) const ACCESS_PATH: &str = "/_internal/clax/access";
 /// A shell object's messages to its app object (see the module docs).
@@ -298,6 +318,18 @@ pub(crate) fn object_apps(
 pub(crate) const ACCESS_FACTS_KEY: &str = "access_facts";
 /// The path of an artifact's live drafts sent to its object.
 const DRAFTS_PATH: &str = "/_internal/clax/drafts";
+/// The clax's documents in the object on `state` (`crate::app_docs`): the
+/// file `docs-<object ID>.db` in its storage, moved there from its old
+/// object (`crate::app_data`).
+pub(crate) fn object_docs(state: &worker::State, env: &Env) -> crate::app_docs::ObjectDocs {
+    crate::app_docs::ObjectDocs::new(
+        format!("docs-{}.db", state.id()),
+        crate::app_data::do_pages(state),
+        crate::app_data::kv_mark(state, DOCS_MOVED_KEY),
+        Box::new(crate::app_data::WorkerOldDocs::new(env.clone())),
+    )
+}
+
 /// The object's storage key of the keys the instance's site visitors are
 /// known by (`clax_http::site_access::VisitorKeys`, as JSON).
 pub(crate) const VISITOR_KEYS_KEY: &str = "visitor_keys";
@@ -597,7 +629,28 @@ impl Host {
                     };
                     self.take_copy(copy).await
                 }
-                ERASE_PATH => self.erase().await,
+                ERASE_PATH => {
+                    let text = req.text().await.unwrap_or_default();
+                    let named = serde_json::from_str::<serde_json::Value>(&text)
+                        .ok()
+                        .and_then(|v| v["artifact"].as_str().map(str::to_string));
+                    self.erase(named).await
+                }
+                DOCS_CALL_PATH => {
+                    let text = req.text().await?;
+                    let call: crate::app_docs::DocsCall = match serde_json::from_str(&text) {
+                        Ok(c) => c,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    self.docs_call(call).await
+                }
+                DOCS_PROBE_PATH => {
+                    let v: serde_json::Value = match req.json().await {
+                        Ok(v) => v,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    self.docs_probe(&v)
+                }
                 ACCESS_PATH => {
                     // By serde_json: a u64 past 2^53 keeps every digit.
                     let text = req.text().await?;
@@ -791,7 +844,13 @@ impl Host {
         match made {
             Some(i) => Ok(i),
             None => {
-                let i = Instance::build_absent(&self.state, &self.env, &self.content, &self.apps)?;
+                let i = Instance::build_absent(
+                    &self.state,
+                    &self.env,
+                    &self.content,
+                    &self.apps,
+                    self.docs.as_ref(),
+                )?;
                 *self.absent.borrow_mut() = Some(i.clone());
                 Ok(i)
             }
@@ -833,7 +892,14 @@ impl Host {
         *self.artifact.borrow_mut() = None;
         self.outbox.forget();
         self.refused.set(false);
+        // Its documents are kept: they are no part of its copy.
+        let docs = self.docs.as_ref().map(|d| d.kept()).transpose();
+        let docs = docs.map_err(|e| worker::Error::RustError(e.to_string()))?;
         self.state.storage().delete_all().await?;
+        if let (Some(d), Some(kept)) = (self.docs.as_ref(), docs) {
+            d.restore(kept)
+                .map_err(|e| worker::Error::RustError(e.to_string()))?;
+        }
         Response::ok("forgotten")
     }
 
@@ -1024,8 +1090,15 @@ impl Host {
         if let Ok(old) = old {
             old.let_go_of_sockets();
         }
-        let fresh = Instance::build(self.role, &self.state, &self.env, &self.content, &self.apps)
-            .map_err(|e| e.to_string())?;
+        let fresh = Instance::build(
+            self.role,
+            &self.state,
+            &self.env,
+            &self.content,
+            &self.apps,
+            self.docs.as_ref(),
+        )
+        .map_err(|e| e.to_string())?;
         let _ = self.inner.replace(Ok(fresh));
         self.revived.set(false);
         Ok(())
@@ -1118,7 +1191,51 @@ impl Host {
         Response::from_json(&send)
     }
 
-    async fn erase(&self) -> Result<Response> {
+    /// An operation on the clax's documents, from the instance
+    /// (`crate::app_docs::AppDocs`): 409 for another artifact's than the
+    /// one the object holds, else 200 with the reply.
+    async fn docs_call(&self, call: crate::app_docs::DocsCall) -> Result<Response> {
+        let held = self.artifact.borrow().clone();
+        if held.is_some_and(|a| a != call.artifact) {
+            return Response::error("another artifact's", 409);
+        }
+        let Ok(aid) = ArtifactId::parse(&call.artifact) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        let Some(docs) = self.docs.clone() else {
+            return Response::error("Not found", 404);
+        };
+        Response::from_json(&docs.call(&aid, call.op).await)
+    }
+
+    /// Where the clax's documents are, read without a move or a write (the
+    /// instance's test route `GET /_worker/app-data`): `{moved, store,
+    /// doc}`, `moved` one of `owed`, `imported` and `moved`, and the
+    /// document at the body's `path` once they are here, read as the owner.
+    fn docs_probe(&self, v: &serde_json::Value) -> Result<Response> {
+        let Some(docs) = self.docs.clone() else {
+            return Response::error("Not found", 404);
+        };
+        let path = v["path"].as_str().unwrap_or_default().to_string();
+        let out = docs
+            .probe(&path)
+            .map_err(|e| worker::Error::RustError(e.to_string()))?;
+        Response::from_json(&out)
+    }
+
+    async fn erase(&self, named: Option<String>) -> Result<Response> {
+        // Its documents' old object first, while they have not moved: an
+        // erase that fails there is asked again, and nothing is gone yet.
+        let held = self.artifact.borrow().clone();
+        let aid = named.or(held).and_then(|a| ArtifactId::parse(&a).ok());
+        if let (Some(docs), Some(aid)) = (self.docs.as_ref(), aid.as_ref())
+            && let Err(e) = docs.before_erase(aid).await
+        {
+            return Response::error(
+                format!("its documents' old object was not erased: {e}"),
+                500,
+            );
+        }
         self.erased.set(true);
         self.apps.forget_memory();
         // The server and its connection go before the storage does.
@@ -1239,8 +1356,9 @@ impl SiteHost for WorkerSites {
     }
 
     async fn erase(&self, aid: &ArtifactId) -> clax_core::Result<()> {
+        let body = serde_json::json!({ "artifact": aid.as_str() }).to_string();
         worker::send::SendFuture::new(async move {
-            self.post(aid, ERASE_PATH, Ok(String::new()))
+            self.post(aid, ERASE_PATH, Ok(body))
                 .await
                 .map(drop)
                 .map_err(io)

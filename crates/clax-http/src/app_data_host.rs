@@ -2,7 +2,9 @@
 //! 2026-10-21-clax-run-site-origins "Each artifact's data in a store of its
 //! own"): an [`AppDataHost`] runs an [`AppDataOp`] on one artifact's store.
 //! The daemon's is [`LocalAppData`], a SQLite file per artifact in the
-//! home; the Worker's calls the artifact's Durable Object. Every
+//! home; the Worker's instance carries each call to the artifact's own
+//! object, which keeps the store and whose own server reaches it in
+//! process. Every
 //! deployment wraps its host in [`MovingAppData`], which moves an
 //! artifact's rows out of the instance before its store's first call,
 //! hands the store the viewer folds it has not applied, and copies the

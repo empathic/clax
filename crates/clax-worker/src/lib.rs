@@ -1,8 +1,10 @@
 //! A Cloudflare Worker that runs the Clax server: one Durable Object per
-//! Clax instance ([`instance::InstanceDo`]), one per artifact for its app
-//! data ([`app_data::AppDataDo`]), one per artifact serving its site
-//! ([`clax::ClaxArtifactDo`]), one per artifact keeping its access record
-//! ([`shell::ClaxShellDo`]), the web UI from Workers Static Assets,
+//! Clax instance ([`instance::InstanceDo`]), one per artifact serving its
+//! site and keeping its documents ([`clax::ClaxArtifactDo`],
+//! [`app_docs`]), one per artifact keeping its access record
+//! ([`shell::ClaxShellDo`]), one per artifact where its documents were kept
+//! before ([`app_data::AppDataDo`], bound until every clax's moved), the
+//! web UI from Workers Static Assets,
 //! and, beside them, the SQLite-on-Durable-Object spike ([`ClaxDb`]) the
 //! VFS was proved with.
 //!
@@ -123,6 +125,7 @@
 //! and `npm run e2e` (`e2e.mjs`) the Clax instance in two browsers.
 
 mod app_data;
+mod app_docs;
 pub mod bot;
 mod clax;
 pub mod diag;

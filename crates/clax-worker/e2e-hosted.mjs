@@ -23,8 +23,9 @@
 //   path-first route of the Worker (`/git/`, `/_diag/`, `/_dev/repos/`,
 //   `/do/`, `/mcp`, the test routes) is reached;
 // - a db document written through the API lives in its artifact's own
-//   object and not in the instance's database (`GET /_worker/app-data`),
-//   and goes when the artifact is deleted;
+//   object (the one that serves its site), not in the instance's database
+//   nor in a documents object of its own (`GET /_worker/app-data`), and
+//   goes when the artifact is deleted;
 // - two artifacts' sites keep their localStorage apart in one browser;
 // - `/site-signin` is served; a private site is refused signed out (302
 //   to `/site-signin` for a page, 401 for a subresource) and served to the
@@ -591,8 +592,8 @@ async function main() {
     const probe = (aid) => api(origin, `/_worker/app-data?artifact=${aid}&path=tasks/t1`);
     const where = await probe(notes.id);
     check(
-      where.instance_docs === 0 && where.object_store === true && where.object_doc?.data?.title === "Ship",
-      "the document lives in the artifact's object and not in the instance's database",
+      where.instance_docs === 0 && where.object_store === true && where.object_doc?.data?.title === "Ship" && where.moved === "moved" && where.old_store === false,
+      "the document lives in the artifact's object, not in the instance's database nor in an object of its own",
       where,
     );
     const back = await api(origin, `/api/artifacts/${notes.id}/docs/tasks/t1`);
