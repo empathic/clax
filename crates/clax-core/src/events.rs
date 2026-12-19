@@ -16,6 +16,10 @@ pub enum AccessOf {
     /// A browser session's (its cookie's SHA-256): it ended, and the site
     /// sessions made from it with it.
     Browser(String),
+    /// A person's, a guest's or the owner's (their public ID) name changed:
+    /// who may read is the same, and the claxen where they were admitted
+    /// are sent their rows again, so a clax's presence shows the new name.
+    Named(String),
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]

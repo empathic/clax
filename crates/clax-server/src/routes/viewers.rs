@@ -120,6 +120,13 @@ async fn respond(s: AppState, who: Identity, name: Option<String>) -> Result<Res
         for aid in s.presence.rename(&v.public_id, v.display_name.as_deref()) {
             clax_realtime::presence::announce(&s.events, &s.presence, &aid);
         }
+        // The claxen whose own servers list them hear of it too.
+        if !s.site_host.served_here() {
+            s.events.publish(clax_core::Event::Access {
+                artifact_id: None,
+                of: vec![clax_core::events::AccessOf::Named(v.public_id.clone())],
+            });
+        }
     }
     // `owner` marks the owner's browser (its agents are "Your agents", §10).
     let mut viewer = json!(viewer);

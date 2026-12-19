@@ -1927,6 +1927,7 @@ impl SiteSync {
                                 st.clax_admissions_of_person(pid)?
                             }
                             AccessOf::Browser(sha) => st.clax_admissions_of_browser(sha)?,
+                            AccessOf::Named(pid) => admissions_named(st, pid)?,
                         };
                         of.extend(list.into_iter().map(|a| a.artifact_id));
                     }
@@ -2248,6 +2249,20 @@ async fn erase_one(s: &crate::state::AppState, id: &ArtifactId, wait: Wait) -> R
     Ok(true)
 }
 
+/// The admissions of the person, guest or owner whose public ID is `pid`
+/// (renamed: `AccessOf::Named`), to send their rows again where they were
+/// admitted.
+fn admissions_named(st: &clax_store::Store, pid: &str) -> Result<Vec<Admission>> {
+    if st.owner_public_id()?.as_deref() == Some(pid) {
+        return Ok(st
+            .clax_admissions(None)?
+            .into_iter()
+            .filter(|a| a.holder == Holder::Owner)
+            .collect());
+    }
+    st.clax_admissions_of_person(pid)
+}
+
 /// Sends `due` (see [`SiteSync::flush`]), taking out of it what is done or
 /// left to the send that holds its artifact: what stays in it is still
 /// owed. Whether it sent or erased anything.
@@ -2325,6 +2340,8 @@ async fn send_due(s: &crate::state::AppState, due: &mut Due, wait: Wait) -> bool
                             st.clax_admissions_of_person(pid)?
                         }
                         AccessOf::Browser(sha) => st.clax_admissions_of_browser(sha)?,
+                        // A name changed: their rows alone, nothing whole.
+                        AccessOf::Named(pid) => admissions_named(st, pid)?,
                     };
                     for a in list {
                         by.entry(a.artifact_id.clone()).or_default().push(a);
@@ -2552,6 +2569,45 @@ pub fn relay_in(
     Ok(())
 }
 
+/// Shows on artifact `aid`'s presence, kept by its own server `s`, the
+/// name each person listed there has in the server's store as it now
+/// stands (a copy carried a holder renamed: `AccessOf::Named`), and
+/// announces each change as a rename on one server does.
+///
+/// # Errors
+/// The store's.
+async fn rename_present(s: &crate::state::AppState, aid: &ArtifactId) -> Result<()> {
+    let listed: Vec<(String, Option<String>)> = s
+        .presence
+        .for_artifact(aid.as_str())
+        .into_iter()
+        .map(|v| (v.public_id, v.display_name))
+        .collect();
+    if listed.is_empty() {
+        return Ok(());
+    }
+    let renamed = s
+        .store
+        .call(move |st| {
+            let mut out = Vec::new();
+            for (pid, shown) in listed {
+                if let Some(v) = st.viewer_by_public_id(&pid)?
+                    && v.display_name != shown
+                {
+                    out.push((pid, v.display_name));
+                }
+            }
+            Ok(out)
+        })
+        .await?;
+    for (pid, name) in renamed {
+        for a in s.presence.rename(&pid, name.as_deref()) {
+            clax_realtime::presence::announce(&s.events, &s.presence, &a);
+        }
+    }
+    Ok(())
+}
+
 /// Whether `copy` carries its artifact's own row (`artifacts`).
 pub fn carries_artifact(copy: &SiteCopy) -> bool {
     copy.rows.iter().any(|r| {
@@ -2562,8 +2618,9 @@ pub fn carries_artifact(copy: &SiteCopy) -> bool {
 }
 
 /// Takes `copy` in on an artifact's own server `s` (see the module docs):
-/// its rows imported in order, then the live page set brought in step and
-/// the server's own room sockets told to check again (`Access` naming the
+/// its rows imported in order, then the live page set brought in step,
+/// the names on its presence brought in step ([`rename_present`]), and the
+/// server's own room sockets told to check again (`Access` naming the
 /// artifact, and `SiteAccess` with whether its site is open to the world,
 /// which closes visitors' sockets of a site closed).
 ///
@@ -2616,6 +2673,7 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<Optio
         Some(origin) => s.live_ids.insert(aid.as_str(), &origin),
         None => s.live_ids.remove(aid.as_str()),
     }
+    rename_present(s, &aid).await?;
     s.events.publish(Event::Access {
         artifact_id: Some(aid.as_str().to_string()),
         of: Vec::new(),
