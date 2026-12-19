@@ -1331,6 +1331,11 @@ impl Store {
                 params![qid, person, OWNER_MEMBER],
             )?;
         }
+        // Membership is what grants on tokens rest on: whatever the
+        // person granted from it, and what it let their tokens hold, is
+        // read again and revisited.
+        self.visibility_changed();
+        self.revisit_queue_rights_in(tx, ctx)?;
         Ok(before.is_none() && role.is_some())
     }
 
@@ -1507,11 +1512,6 @@ impl Store {
                     .with("role", Option::<&str>::None);
                 self.record_audit(tx, ctx, rec)?;
             }
-            // Membership is what grants on tokens rest on: whatever the
-            // person granted from it, and what it let their tokens hold,
-            // is read again and revisited.
-            self.visibility_changed();
-            self.revisit_queue_rights_in(tx, ctx)?;
             Ok(())
         })
     }
