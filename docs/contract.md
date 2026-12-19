@@ -12863,7 +12863,11 @@ was made; and a run's end, sent until it is acknowledged.
   shows can be replayed as a cookie. Two first requests at once each set
   one, and the browser keeps the last. Both are keyed by the daemon token:
   rotating it re-identifies every world-site visitor, and their old
-  `data/users/<id>` subtrees are orphaned. A visitor's answers carry no
+  `data/users/<id>` subtrees are orphaned. On the hosted Worker, which
+  serves each site from an object of its own, each site's keys are its
+  own, made for that artifact alone: a visitor cookie
+  one site minted is no visitor's at another (it is replaced there), and
+  one minted before sites had keys of their own keeps its visitor ID. A visitor's answers carry no
   `Access-Control-Allow-Origin` and are `public, no-cache`, a version's
   files and assets included: a shared cache revalidates each one, so
   closing the site holds on the next request. A site cookie of a holder

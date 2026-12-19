@@ -1075,7 +1075,7 @@ impl TestServer {
     pub fn site_state(&self, id: &str) -> clax_http::site_access::StateSecret {
         let aid = clax_core::ArtifactId::parse(id).unwrap();
         clax_http::site_access::new_state_secret(
-            &self.state.visitor_keys().state_key(),
+            &self.state.state_key(),
             &aid,
             self.state.apps.now(),
         )

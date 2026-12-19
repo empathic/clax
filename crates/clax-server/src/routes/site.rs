@@ -34,11 +34,13 @@
 //! pages (`clax_http::live_access::sees_live_pages`), as a missing one does.
 //!
 //! On a clax's own server, which serves the site from a copy of its rows
-//! (`clax_http::site_host`), an asset uploaded or deleted, a draft's file
-//! and a holder's read of its artifact through the page runtime are the
-//! instance's to answer: once the access check let the caller in, they are
-//! handed to the instance with that caller (`clax_http::clax_link`), which
-//! serves them as this module does ([`serve_handed`]).
+//! (`clax_http::site_host`), an asset uploaded or deleted and a holder's
+//! read of its artifact through the page runtime are the instance's to
+//! answer: once the access check let the caller in, they are handed to the
+//! instance with that caller (`clax_http::clax_link`), which serves them as
+//! this module does ([`serve_handed`]). A draft's file is served from the
+//! live drafts the instance sent it, and handed over only when it holds
+//! none and its ask for them failed (`InstanceLink::drafts`).
 
 use super::{assets, content, drafts, health};
 use axum::Router;
@@ -297,6 +299,37 @@ async fn hand_to_instance(
         return next.run(req).await;
     }
     let aid = site.artifact.clone();
+    // A draft's file: from the drafts the instance sent this server. One
+    // it holds by its token alone (past what it holds of files) is the
+    // instance's; one it does not hold (its send not arrived yet, or made
+    // up) is the instance's to answer too, within the misses a minute
+    // (`clax_http::clax_link::DraftPulls::miss`), past which it is 404
+    // here.
+    // A token of no draft's form is 404 here: no ask, nothing handed.
+    if let Some((agent, token)) = draft_of(req.uri().path()) {
+        if !clax_core::drafts::is_token(&token) {
+            return next.run(req).await;
+        }
+        let (l, a) = (link.clone(), aid.clone());
+        let holds = s
+            .draft_pulls
+            .held(s.store.clock().now(), || async move {
+                clax_rt::spawn(async move { l.drafts(&a).await })
+                    .await
+                    .unwrap_or(false)
+            })
+            .await;
+        let here = holds.then(|| s.drafts.held(aid.as_str(), &agent, &token));
+        match here {
+            Some(Some(true)) => return next.run(req).await,
+            Some(Some(false)) => {}
+            _ => {
+                if !s.draft_pulls.miss(s.store.clock().now()) {
+                    return next.run(req).await;
+                }
+            }
+        }
+    }
     match clax_rt::spawn(async move { link.hand(&aid, &caller, req).await }).await {
         // The instance's site layer set its policy: this one adds none.
         Ok(mut res) => {
@@ -306,6 +339,13 @@ async fn hand_to_instance(
         }
         Err(_) => ApiError::from(CoreError::TaskFailed).into_response(),
     }
+}
+
+/// The agent and token a draft's path (`/_clax/draft/<agent>/<token>/…`)
+/// names.
+fn draft_of(path: &str) -> Option<(String, String)> {
+    let mut segs = path.strip_prefix("/_clax/draft/")?.splitn(3, '/');
+    Some((segs.next()?.to_string(), segs.next()?.to_string()))
 }
 
 /// A live page's site is 404 to a caller that may not see live pages.
@@ -571,7 +611,8 @@ async fn scoped_blob(
 /// site host serves it, for `caller`, whom the site's access check takes
 /// in place of the request's cookies once they still read the artifact
 /// (`clax_http::clax_link::HandedCaller`; else 403 `not_admitted`). Only a
-/// request a clax hands over (`clax_http::clax_link::handed`) is served,
+/// request a clax hands over, now or on the previous release
+/// (`clax_http::clax_link::served_handed`), is served,
 /// any other is 404, and only on artifact `aid`'s own site host: a `Host`
 /// that is any other is 403 `another_artifact`.
 pub async fn serve_handed(
@@ -582,7 +623,7 @@ pub async fn serve_handed(
     mut req: Request,
 ) -> Response {
     use tower::ServiceExt as _;
-    if !clax_http::clax_link::handed(req.method().as_str(), req.uri().path(), &caller) {
+    if !clax_http::clax_link::served_handed(req.method().as_str(), req.uri().path(), &caller) {
         return ApiError::not_found().into_response();
     }
     let host = req

@@ -30,6 +30,7 @@ pub mod bot_joins;
 pub mod bot_surfaces;
 pub mod caller;
 pub mod clax_link;
+pub mod clax_visitors;
 pub mod confirm;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod conn;

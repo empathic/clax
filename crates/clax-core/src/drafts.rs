@@ -116,6 +116,47 @@ pub enum Served {
     Base { n: u32 },
 }
 
+/// The most bytes of draft files an artifact's own server holds of its
+/// artifact's live drafts ([`Drafts::hold_copies`], [`Drafts::hold_copy`]):
+/// four drafts of [`MAX_DRAFT_BYTES`]. A draft past it is known there by
+/// its agent and token alone, its files not held: its requests are handed
+/// to the instance, which holds them.
+pub const MAX_HELD_COPY_BYTES: usize = 4 * MAX_DRAFT_BYTES;
+
+/// One live draft as an artifact's own server takes it from the instance
+/// ([`Drafts::copies`], [`Drafts::copy_of`]): what its URL serves and its
+/// listing shows, and never its session. `files` is `None` when its files
+/// are not carried ([`MAX_HELD_COPY_BYTES`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftCopy {
+    pub agent: String,
+    pub harness: String,
+    pub base_version: u32,
+    pub note: Option<String>,
+    pub token: String,
+    pub updated_at: DateTime<Utc>,
+    pub files: Option<BTreeMap<String, DraftFile>>,
+    pub withheld: BTreeSet<String>,
+}
+
+impl DraftCopy {
+    /// The bytes of its files it carries.
+    pub fn bytes(&self) -> usize {
+        self.files.as_ref().map_or(0, files_bytes)
+    }
+}
+
+/// The bytes of `files`.
+fn files_bytes(files: &BTreeMap<String, DraftFile>) -> usize {
+    files
+        .values()
+        .map(|f| match f {
+            DraftFile::Removed => 0,
+            DraftFile::Bytes { bytes, .. } => bytes.len(),
+        })
+        .sum()
+}
+
 /// Why a draft was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -137,6 +178,10 @@ struct Draft {
     updated_at: DateTime<Utc>,
     files: BTreeMap<String, DraftFile>,
     withheld: BTreeSet<String>,
+    /// Whether its files are held: always on the instance; on an
+    /// artifact's own server, unless past [`MAX_HELD_COPY_BYTES`] (then
+    /// `files` is empty, and its requests are the instance's).
+    held: bool,
 }
 
 impl Draft {
@@ -287,6 +332,7 @@ impl Drafts {
             updated_at: now,
             files: d.files,
             withheld: d.withheld,
+            held: true,
         };
         let view = draft.view();
         g.drafts.insert(key, draft);
@@ -369,6 +415,158 @@ impl Drafts {
             .map(Draft::view)
     }
 
+    /// The live drafts on `aid` as an artifact's own server takes them
+    /// ([`DraftCopy`]), oldest revision first: the newest carry their files
+    /// while they come to at most `cap` bytes together, the rest none. The
+    /// files' bytes are shared, not copied.
+    pub fn copies(&self, aid: &str, cap: usize) -> Vec<DraftCopy> {
+        let now = self.clock.now();
+        let g = self.lock();
+        let mut list: Vec<&Draft> = g
+            .drafts
+            .iter()
+            .filter(|((a, _), d)| a == aid && Self::live(d, now))
+            .map(|(_, d)| d)
+            .collect();
+        list.sort_by(|a, b| {
+            a.updated_at
+                .cmp(&b.updated_at)
+                .then_with(|| a.agent.cmp(&b.agent))
+        });
+        let mut left = cap;
+        let mut out: Vec<DraftCopy> = list
+            .into_iter()
+            .rev()
+            .map(|d| {
+                let size = files_bytes(&d.files);
+                let carried = d.held && size <= left;
+                if carried {
+                    left -= size;
+                }
+                Self::copy(d, carried)
+            })
+            .collect();
+        out.reverse();
+        out
+    }
+
+    /// Agent `agent`'s live draft on `aid` as an artifact's own server
+    /// takes it ([`DraftCopy`]), its files carried.
+    pub fn copy_of(&self, aid: &str, agent: &str) -> Option<DraftCopy> {
+        let now = self.clock.now();
+        let g = self.lock();
+        g.drafts
+            .iter()
+            .find(|((a, _), d)| a == aid && d.agent == agent && Self::live(d, now))
+            .map(|(_, d)| Self::copy(d, d.held))
+    }
+
+    /// The live drafts on `aid`: each agent's handle and its revision's
+    /// token.
+    pub fn live_tokens(&self, aid: &str) -> BTreeMap<String, String> {
+        let now = self.clock.now();
+        let g = self.lock();
+        g.drafts
+            .iter()
+            .filter(|((a, _), d)| a == aid && Self::live(d, now))
+            .map(|(_, d)| (d.agent.clone(), d.token.clone()))
+            .collect()
+    }
+
+    fn copy(d: &Draft, carried: bool) -> DraftCopy {
+        DraftCopy {
+            agent: d.agent.clone(),
+            harness: d.harness.clone(),
+            base_version: d.base_version,
+            note: d.note.clone(),
+            token: d.token.clone(),
+            updated_at: d.updated_at,
+            files: carried.then(|| d.files.clone()),
+            withheld: d.withheld.clone(),
+        }
+    }
+
+    /// Makes `copies` the drafts on `aid`, in place of every one held
+    /// before (none when empty): an artifact's own server takes the
+    /// instance's live drafts so ([`Drafts::copies`]), each under its
+    /// agent's handle, with its token and revision time, so it serves and
+    /// ends them as the instance does. The newest hold their files while
+    /// those come to at most [`MAX_HELD_COPY_BYTES`]; the rest are known by
+    /// their agent and token alone ([`Drafts::held`]). No other limit
+    /// applies: the instance's did.
+    pub fn hold_copies(&self, aid: &str, mut copies: Vec<DraftCopy>) {
+        let mut g = self.lock();
+        g.drafts.retain(|(a, _), _| a != aid);
+        copies.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        for c in copies {
+            Self::hold_in(&mut g, aid, c);
+        }
+    }
+
+    /// Holds `copy` as its agent's draft on `aid`, in place of the one held
+    /// before: its files held while every draft held on `aid` comes to at
+    /// most [`MAX_HELD_COPY_BYTES`], else known by its agent and token alone.
+    pub fn hold_copy(&self, aid: &str, copy: DraftCopy) {
+        let mut g = self.lock();
+        g.drafts
+            .remove(&(aid.to_string(), format!("copy:{}", copy.agent)));
+        Self::hold_in(&mut g, aid, copy);
+    }
+
+    /// Ends agent `agent`'s draft held on `aid`.
+    pub fn end_copy(&self, aid: &str, agent: &str) {
+        self.lock()
+            .drafts
+            .remove(&(aid.to_string(), format!("copy:{agent}")));
+    }
+
+    fn hold_in(g: &mut Inner, aid: &str, c: DraftCopy) {
+        let held_bytes: usize = g
+            .drafts
+            .iter()
+            .filter(|((a, _), _)| a == aid)
+            .map(|(_, d)| files_bytes(&d.files))
+            .sum();
+        let size = c.bytes();
+        let held = c.files.is_some() && held_bytes + size <= MAX_HELD_COPY_BYTES;
+        let files = if held {
+            c.files.unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        let key = (aid.to_string(), format!("copy:{}", c.agent));
+        g.drafts.insert(
+            key,
+            Draft {
+                agent: c.agent,
+                harness: c.harness,
+                base_version: c.base_version,
+                note: c.note,
+                token: c.token,
+                updated_at: c.updated_at,
+                files,
+                withheld: c.withheld,
+                held,
+            },
+        );
+    }
+
+    /// Whether agent `agent`'s live revision `token` on `aid` is here:
+    /// `Some(true)` with its files, `Some(false)` known by its agent and
+    /// token alone ([`MAX_HELD_COPY_BYTES`]), `None` for an unknown,
+    /// revised or ended one. The token is compared in constant time.
+    pub fn held(&self, aid: &str, agent: &str, token: &str) -> Option<bool> {
+        let now = self.clock.now();
+        let g = self.lock();
+        let d = g
+            .drafts
+            .iter()
+            .find(|((a, _), d)| a == aid && d.agent == agent)
+            .map(|(_, d)| d)
+            .filter(|d| Self::live(d, now))?;
+        constant_time_eq(d.token.as_bytes(), token.as_bytes()).then_some(d.held)
+    }
+
     /// What the draft URL of agent `agent`'s revision `token` on `aid`
     /// answers at `path`: the draft's bytes for a path it writes, the base
     /// version for one it does not, and `None` for a path it removes, a base
@@ -383,7 +581,7 @@ impl Drafts {
             .find(|((a, _), d)| a == aid && d.agent == agent)
             .map(|(_, d)| d)
             .filter(|d| Self::live(d, now))?;
-        if !constant_time_eq(d.token.as_bytes(), token.as_bytes()) {
+        if !constant_time_eq(d.token.as_bytes(), token.as_bytes()) || !d.held {
             return None;
         }
         match d.files.get(path) {
@@ -476,6 +674,128 @@ mod tests {
     fn registry() -> (Arc<ManualClock>, Drafts) {
         let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
         (clock.clone(), Drafts::new(clock))
+    }
+
+    /// A copy of the live drafts taken by another registry serves each one
+    /// as the original does (its token, its files, its base, a removed or
+    /// withheld path), lists it alike, ends it at the same idle time, and
+    /// an empty copy ends every one held of that artifact alone; one agent's
+    /// draft is taken and ended alone.
+    #[test]
+    fn a_copy_of_the_live_drafts_serves_and_ends_them_as_the_original() {
+        let (clock, d) = registry();
+        let (v, _) = d
+            .put(
+                &who("s1"),
+                "art",
+                draft(&[
+                    ("index.html", page("<p>a</p>")),
+                    ("gone.css", DraftFile::Removed),
+                ]),
+            )
+            .unwrap();
+        d.put(
+            &who("s2"),
+            "other",
+            draft(&[("index.html", page("<p>o</p>"))]),
+        )
+        .unwrap();
+        let there = Drafts::new(clock.clone());
+        there.put(&who("s9"), "art", draft(&[])).unwrap();
+        there.hold_copies("art", d.copies("art", MAX_HELD_COPY_BYTES));
+        assert_eq!(there.for_artifact("art"), d.for_artifact("art"));
+        for path in ["index.html", "gone.css", "secret.css", "style.css"] {
+            assert_eq!(
+                there.file("art", "a_s1", &v.token, path),
+                d.file("art", "a_s1", &v.token, path),
+                "{path}"
+            );
+        }
+        assert_eq!(there.held("art", "a_s1", &v.token), Some(true));
+        assert_eq!(
+            there.file("art", "a_s1", "AAAAAAAAAAAAAAAAAAAAAA", "index.html"),
+            None
+        );
+        assert_eq!(there.held("art", "a_s1", "AAAAAAAAAAAAAAAAAAAAAA"), None);
+        // One agent's revision, then its end, alone.
+        let (v2, _) = d
+            .put(
+                &who("s1"),
+                "art",
+                draft(&[("index.html", page("<p>b</p>"))]),
+            )
+            .unwrap();
+        there.hold_copy("art", d.copy_of("art", "a_s1").unwrap());
+        assert_eq!(there.held("art", "a_s1", &v.token), None, "revised");
+        assert_eq!(there.held("art", "a_s1", &v2.token), Some(true));
+        assert_eq!(
+            d.live_tokens("art"),
+            [("a_s1".to_string(), v2.token.clone())].into()
+        );
+        there.end_copy("art", "a_s1");
+        assert_eq!(there.held("art", "a_s1", &v2.token), None, "ended");
+        there.hold_copy("art", d.copy_of("art", "a_s1").unwrap());
+        clock.advance(DRAFT_IDLE_SECS);
+        assert_eq!(
+            there.file("art", "a_s1", &v2.token, "index.html"),
+            None,
+            "idle"
+        );
+        assert!(there.copies("art", MAX_HELD_COPY_BYTES).is_empty());
+        there.hold_copies("art", d.copies("art", MAX_HELD_COPY_BYTES));
+        there.hold_copies("other", Vec::new());
+        assert!(there.for_artifact("art").is_empty());
+    }
+
+    /// Past [`MAX_HELD_COPY_BYTES`] a copy's newest drafts carry their files
+    /// and the rest are known by agent and token alone, never served from
+    /// a base they do not hold; a server holds no more than the cap.
+    #[test]
+    fn a_copy_holds_at_most_the_cap_of_files() {
+        let (clock, d) = registry();
+        let big = |c: char| DraftFile::Bytes {
+            bytes: c.to_string().repeat(MAX_DRAFT_BYTES).into_bytes().into(),
+            content_type: "text/plain".into(),
+        };
+        let mut tokens = Vec::new();
+        for i in 0..6 {
+            let (v, _) = d
+                .put(&who(&format!("s{i}")), "art", draft(&[("a.txt", big('a'))]))
+                .unwrap();
+            tokens.push(v.token);
+            clock.advance(1);
+        }
+        let copies = d.copies("art", MAX_HELD_COPY_BYTES);
+        assert_eq!(copies.len(), 6);
+        let carried: Vec<bool> = copies.iter().map(|c| c.files.is_some()).collect();
+        assert_eq!(
+            carried,
+            [false, false, true, true, true, true],
+            "the newest"
+        );
+        let there = Drafts::new(clock.clone());
+        there.hold_copies("art", copies);
+        assert_eq!(there.held("art", "a_s0", &tokens[0]), Some(false));
+        assert_eq!(
+            there.file("art", "a_s0", &tokens[0], "style.css"),
+            None,
+            "no base"
+        );
+        assert_eq!(there.held("art", "a_s5", &tokens[5]), Some(true));
+        // An upsert past the cap is known alone.
+        let (v, _) = d
+            .put(&who("s0"), "art", draft(&[("a.txt", big('b'))]))
+            .unwrap();
+        there.hold_copy("art", d.copy_of("art", "a_s0").unwrap());
+        assert_eq!(there.held("art", "a_s0", &v.token), Some(false));
+        there.end_copy("art", "a_s5");
+        there.end_copy("art", "a_s0");
+        there.hold_copy("art", d.copy_of("art", "a_s0").unwrap());
+        assert_eq!(
+            there.held("art", "a_s0", &v.token),
+            Some(true),
+            "room again"
+        );
     }
 
     #[test]

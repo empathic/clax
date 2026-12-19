@@ -22,7 +22,12 @@
 // 6. a site opened to the world answers a visitor no one admitted, from
 //    its own object, also when its record had not moved to its shell
 //    object (its server has the instance move it), its page's read of its
-//    artifact included, with no call to the instance once it moved;
+//    artifact included, with no call to the instance once it moved; a
+//    visitor cookie is its site's alone, a cookie the instance's own keys
+//    minted keeps the visitor ID the instance gave it, cookies made up to
+//    look minted are each a new visitor, and a client's own
+//    `x-clax-earlier-visitor` is ignored: none of it asks the instance
+//    anything;
 //    The owner's token there is answered as the instance answered it
 //    (a site session still needed, a world site served), another token
 //    is the gate's 401;
@@ -31,16 +36,17 @@
 //    `docs:<ID>`) and the instance's audit history; a page view reported
 //    on the site is counted in the instance's totals; an asset a page
 //    uploads is the instance's and listed on the site at once, and its
-//    deletion likewise; an agent's draft is served on the site; the app
+//    deletion likewise; an agent's draft is served on the site by its
+//    object, from what the instance sent it; the app
 //    host's room and the site's are one hub in the artifact's object (an
 //    app host socket hears a site socket's peer, and the reverse), the app
 //    host's caller decided by the instance once per socket, a foreign
 //    origin refused as the instance refused it; and of all those site
-//    requests only the asset writes, the draft's file and the owner's
-//    page's read of its artifact (answered as the instance answers it) reach the
+//    requests only the asset writes and the owner's page's read of its
+//    artifact (answered as the instance answers it) reach the
 //    instance as requests (`from_claxen` of
 //    `GET /_worker/requests`), the document write as one call telling it
-//    the change, the view as one batch from the clax's alarm, and nothing
+//    the change after the write's answer left, the view as one batch from the clax's alarm, and nothing
 //    else;
 //    each object keeps the number of the last copy it took in its own
 //    storage, as its store recorded it (checked under 9);
@@ -85,6 +91,7 @@
 // and a JSON summary; exits non-zero on the first failure.
 // `node test-per-clax.mjs --no-build` skips the build.
 
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -135,6 +142,23 @@ function setCookie(res, name) {
     if (pair.slice(0, at) === name) return pair.slice(at + 1);
   }
   return "";
+}
+
+/** A visitor cookie's secret the instance's own keys mint
+ * (`clax_http::site_access::mint_visitor_secret` under
+ * `VisitorKeys::of_token(token)`), as before each clax had keys of its own. */
+function earlierCookie(token) {
+  const key = createHash("sha256").update(`clax site visitor cookie\n${token}`).digest();
+  const nonce = randomBytes(16).toString("base64url").slice(0, 22);
+  const mac = createHmac("sha256", key).update(nonce).digest().subarray(0, 16).toString("hex");
+  return `${nonce}.${mac}`;
+}
+
+/** The visitor ID the instance computes for visitor secret `secret` on
+ * artifact `aid`'s site (`clax_http::site_access::visitor_id`). */
+function earlierVisitorId(token, secret, aid) {
+  const key = createHash("sha256").update(`clax site visitor ID\n${token}`).digest();
+  return "v_" + createHmac("sha256", key).update(`${secret} ${aid}`).digest("hex").slice(0, 22);
 }
 
 /** One run, on fresh state. */
@@ -363,6 +387,47 @@ async function run() {
       check(read.status === 200 && read.json?.artifact?.id === open && read.json?.artifact?.title === "Open log" && read.headers["x-clax-served-by"] === want, `${mode}: a visitor's page reads its artifact from its object`, { status: read.status, text: read.text.slice(0, 300) });
       const after = await counted();
       check(after.requests === before.requests, `${mode}: a visitor's read of the artifact reaches the instance not at all`, { before, after });
+      // Its visitor cookie is its site's alone: another site open to the
+      // world replaces it, and asks the instance nothing.
+      const minted = setCookie(read, "clax_visitor");
+      const whoami = (aid, cookie, extra = {}) => send(port, "GET", "/_clax/api/whoami", { host: siteHost(aid), origin: `http://${siteHost(aid)}`, ...extra, ...(cookie ? { cookie: `clax_visitor=${cookie}` } : {}) });
+      const here = await whoami(open, minted);
+      check(minted && here.status === 200 && here.json?.kind === "visitor" && !setCookie(here, "clax_visitor"), `${mode}: ${open}'s visitor cookie is taken there`, { minted, status: here.status, json: here.json });
+      const other = await publish("Open chart");
+      const openedToo = await owner("PATCH", `/api/artifacts/${other}`, { site_access: "world" });
+      check(openedToo.status === 200, `${mode}: the owner opens ${other}'s site to the world`, openedToo.text.slice(0, 300));
+      await whoami(other, null);
+      const c0 = await counted();
+      const there = await whoami(other, minted);
+      const replaced = setCookie(there, "clax_visitor");
+      check(there.status === 200 && replaced && replaced !== minted && there.json?.id !== here.json?.id, `${mode}: ${open}'s visitor cookie is no visitor's at ${other}: replaced, a new visitor`, { status: there.status, json: there.json });
+      const again = await whoami(other, minted);
+      check(setCookie(again, "clax_visitor"), `${mode}: and again`, again.headers);
+      // A cookie the instance's own keys minted before each clax had its
+      // own: the visitor ID it stood for, as the instance computes it, the
+      // cookie kept, by what the Worker tells the object.
+      const earlier = earlierCookie(TOKEN);
+      const earlierId = earlierVisitorId(TOKEN, earlier, open);
+      for (let i = 0; i < 3; i++) {
+        const r = await whoami(open, earlier);
+        check(r.status === 200 && r.json?.id === earlierId && !setCookie(r, "clax_visitor"), `${mode}: an earlier visitor keeps their ID on ${open} (${i})`, { status: r.status, json: r.json, want: earlierId, cookies: r.headers["set-cookie"] });
+      }
+      // Cookies made up to look minted: each a new visitor.
+      for (let i = 0; i < 200; i++) {
+        const fake = `${String(i).padStart(22, "0")}.${i.toString(16).padStart(32, "0")}`;
+        const r = await whoami(open, fake);
+        if (!(r.status === 200 && setCookie(r, "clax_visitor") && r.json?.id !== earlierId)) {
+          check(false, `${mode}: a made-up cookie is a new visitor's (${i})`, { status: r.status, json: r.json });
+        }
+      }
+      check(true, `${mode}: 200 made-up cookies are each a new visitor`);
+      // The Worker's header, sent by a client, is no one's word.
+      const spoofed = await whoami(open, null, { "x-clax-earlier-visitor": earlierId });
+      check(spoofed.status === 200 && spoofed.json?.id !== earlierId && setCookie(spoofed, "clax_visitor"), `${mode}: a client's own x-clax-earlier-visitor is ignored`, { status: spoofed.status, json: spoofed.json });
+      const spoofedToo = await whoami(open, "someone-elses.id", { "x-clax-earlier-visitor": earlierId });
+      check(spoofedToo.status === 200 && spoofedToo.json?.id !== earlierId, `${mode}: and so beside a cookie no one minted`, { status: spoofedToo.status, json: spoofedToo.json });
+      const c1 = await counted();
+      check(c1.requests === c0.requests && c1.site_copies_asked === c0.site_copies_asked, `${mode}: none of those visitor cookies asked the instance anything`, { c0, c1 });
     }
 
     // The owner's token on a site host is answered as the instance's site
@@ -825,6 +890,18 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   // A page's own calls on its site, from its origin.
   const page = (method, path, body, type = "application/json") =>
     send(port, method, path, { host: siteHost(aid), origin: site, cookie: `clax_site=${mine}`, ...(body === undefined ? {} : { "content-type": type }), "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:127.0) Gecko/20100101 Firefox/127.0" }, body);
+  // A document write whose notice reached the instance leaves the clax's
+  // alarm unset (before any draft, which the alarm ends when idle).
+  {
+    const probe = async () => (await send(port, "GET", "/_worker/clax-storage", { host: siteHost(aid) })).json;
+    const base = await counted();
+    const alarmBefore = await probe();
+    const w0 = await page("PUT", "/_clax/api/docs/notes/n0", JSON.stringify({ data: { t: 0 } }));
+    check(w0.status === 200, `${mode}: the page writes a first document`, { status: w0.status, text: w0.text.slice(0, 200) });
+    await until("the instance is told of the first document write", async () => (await counted()).from_claxen.docs - base.from_claxen.docs >= 1);
+    const alarmAfter = await probe();
+    check(alarmBefore?.alarm === false && alarmAfter?.alarm === false, `${mode}: a document write whose notice was delivered leaves the clax's alarm unset`, { alarmBefore, alarmAfter });
+  }
   // An agent's draft of it, made on the app host.
   const session = await owner("POST", "/api/sessions", { harness: "claude", cwd: "/w" });
   const sid = session.json?.id ?? session.json?.session?.id;
@@ -857,13 +934,15 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   const relisted = await page("GET", "/_clax/api/assets");
   check(relisted.status === 200 && !relisted.json?.assets?.some((x) => x.id === asset), `${mode}: the site lists it no more`, relisted.text.slice(0, 300));
   const draftFile = await page("GET", `/_clax/draft/${d.agent}/${d.token}/`);
-  check(draftFile.status === 200 && draftFile.text.includes("Ledger, drafted"), `${mode}: the draft is served on the site`, { status: draftFile.status, text: draftFile.text.slice(0, 200) });
+  check(draftFile.status === 200 && draftFile.text.includes("Ledger, drafted") && draftFile.headers["x-clax-served-by"] === want, `${mode}: the draft is served on the site by the ${want}`, { status: draftFile.status, by: draftFile.headers["x-clax-served-by"], text: draftFile.text.slice(0, 200) });
   // With the owner's token beside the site session, as main served it.
   const ownersDraft = await send(port, "GET", `/_clax/draft/${d.agent}/${d.token}/`, { host: siteHost(aid), cookie: `clax_site=${mine}`, authorization: `Bearer ${TOKEN}` });
   check(ownersDraft.status === 200 && ownersDraft.text.includes("Ledger, drafted"), `${mode}: the draft is served on the site to the owner's token`, { status: ownersDraft.status, text: ownersDraft.text.slice(0, 200) });
   const artifact = await page("GET", "/_clax/api/artifact");
   check(artifact.status === 200 && artifact.json?.artifact?.id === aid, `${mode}: the page reads its artifact on its site, from the instance`, { status: artifact.status, text: artifact.text.slice(0, 300) });
-  // The site requests are done: what reached the instance meanwhile.
+  // The site requests are done: what reached the instance meanwhile, once
+  // the document write's tell, sent after its answer left, has arrived.
+  await until("the instance is told of the page's document write", async () => (await counted()).from_claxen.docs - before.from_claxen.docs >= 1);
   const mid = await counted();
 
   const heard = await until("the owner's stream hears the page's document write", async () =>
@@ -891,11 +970,12 @@ async function complete({ mode, want, port, host, origin, owner, shell, ada, sit
   {
     const delta = (to, k) => (to.from_claxen?.[k] ?? 0) - (before.from_claxen?.[k] ?? 0);
     const requests = mid.requests - before.requests;
-    check(delta(mid, "handed") === 5, "per clax: the asset upload, its deletion, the draft's file (twice) and the artifact's read are the site requests handed to the instance", { before, mid });
+    check(delta(mid, "handed") === 3, "per clax: the asset upload, its deletion and the owner's page's read of its artifact are the site requests handed to the instance", { before, mid });
+    check(delta(mid, "drafts") === 0, "per clax: the draft's file (twice) is the object's own, from the draft the instance sent it, which it never asked for", { before, mid });
     check(delta(mid, "docs") === 1, "per clax: the document write tells the instance once", { before, mid });
     check(
-      requests === delta(mid, "handed") + delta(mid, "docs") + delta(mid, "views"),
-      "per clax: no other site request reached the instance (thirteen site requests, six calls)",
+      requests === delta(mid, "handed") + delta(mid, "docs") + delta(mid, "views") + delta(mid, "drafts"),
+      "per clax: no other site request reached the instance (thirteen site requests, four calls)",
       { requests, before, mid },
     );
     check(delta(after, "views") === 1, "per clax: the view reached the instance in one batch from the clax's alarm, and the next alarm sent none", { before, after });

@@ -171,6 +171,8 @@ use crate::store::DoPageStore;
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response> {
     crate::log::init();
+    // No client sets the Worker's own headers, on any route.
+    let req = scrubbed(req)?;
     let path = req.path();
     let url_host = req.url()?.host_str().map(str::to_owned);
     let host = req.headers().get("host")?.unwrap_or_default();
@@ -217,7 +219,8 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
         Route::Site => {
             // The artifact's own object serves its site
             // (`clax::ClaxArtifactDo`), never the instance's.
-            let site = site_object(&env, &sites, &host)?;
+            let (site, aid) = site_object(&env, &sites, &host)?;
+            let aid = Some(&aid);
             // A service worker's script, of any path, is the server's
             // answer: Clax's own, which unregisters itself, or on a site
             // whose `content_security_policy` is `unrestricted` its own file
@@ -228,11 +231,11 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 .is_some_and(|v| v.eq_ignore_ascii_case("script"));
             match site_first(&path, worker_script) {
                 SiteFirst::PageView => {
-                    let req = SyncComplete::told(&env, with_country(req)?, true).await?;
+                    let req = SyncComplete::told(&env, with_country(req)?, aid).await?;
                     return SyncComplete::heard(to_object(&env, Some(site), req).await?);
                 }
                 SiteFirst::Object => {
-                    let req = SyncComplete::told(&env, req, true).await?;
+                    let req = SyncComplete::told(&env, req, aid).await?;
                     return SyncComplete::heard(to_object(&env, Some(site), req).await?);
                 }
                 SiteFirst::Files => {}
@@ -247,7 +250,7 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
                 site_static_headers(res.headers_mut(), public.as_deref(), &host);
                 return Response::try_from(res);
             }
-            let req = SyncComplete::told(&env, req, true).await?;
+            let req = SyncComplete::told(&env, req, aid).await?;
             return SyncComplete::heard(to_object(&env, Some(site), req).await?);
         }
         Route::App => {}
@@ -258,7 +261,7 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
         let stub = env
             .durable_object(clax::CLAX_BINDING)?
             .get_by_name(aid.as_str())?;
-        let req = SyncComplete::told(&env, req, false).await?;
+        let req = SyncComplete::told(&env, req, None).await?;
         return SyncComplete::heard(to_object(&env, Some(stub), req).await?);
     }
     // A hosted instance's gate decides who gets the gallery pages (a
@@ -331,72 +334,156 @@ fn reheaded(req: Request, change: impl FnOnce(&worker::Headers) -> Result<()>) -
     Ok(Request::from(made))
 }
 
+/// The headers the Worker, and the objects among themselves, set for one
+/// another alone: no request a client sends carries any of them past the
+/// Worker ([`scrubbed`]), on any route, to any object or the instance.
+pub(crate) const PRIVATE_HEADERS: &[&str] = &[
+    clax::OWNER_HEADER,
+    clax::SYNC_COMPLETE_HEADER,
+    clax_http::clax_visitors::TOLD_HEADER,
+    clax::HANDED_PATH,
+    clax::HANDED_ARTIFACT,
+    clax::HANDED_HOST,
+    clax::HANDED_CALLER,
+];
+
+/// Whether header `name` is one of [`PRIVATE_HEADERS`] (any letter case).
+fn private_header(name: &str) -> bool {
+    PRIVATE_HEADERS.iter().any(|h| h.eq_ignore_ascii_case(name))
+}
+
+/// `req` without any of [`PRIVATE_HEADERS`]: as it came when it carries
+/// none, else made anew over the same body.
+fn scrubbed(req: Request) -> Result<Request> {
+    let carries = req.headers().keys().any(|k| private_header(&k));
+    if !carries {
+        return Ok(req);
+    }
+    reheaded(req, |h| {
+        for name in PRIVATE_HEADERS {
+            h.delete(name)?;
+        }
+        Ok(())
+    })
+}
+
 /// Whether every artifact has its copy, as this isolate knows it: what
 /// the Worker tells each clax's object it sends a request
 /// (`clax::SYNC_COMPLETE_HEADER`), so an object that holds no copy then
 /// answers as for an artifact that does not exist without asking the
 /// instance (`clax`'s Before a copy). The Worker keeps no state but this
-/// isolate's memory: it asks the instance at most once per isolate
-/// (`GET /_internal/worker-facts`, at its first request to a clax's object),
-/// and learns it besides from any object's answer that carries the header,
-/// which it removes. Once known it stays known: the instance records when a
-/// pass first sent every artifact and keeps it.
+/// isolate's memory: it asks the instance once per isolate
+/// (`GET /_internal/worker-facts`, at its first request to a clax's object;
+/// again at a later request, [`FACTS_RETRY_MS`] or more after, when the
+/// question failed; one question in flight at a time, which every request
+/// meanwhile awaits), and learns it besides from any object's answer that
+/// carries the header. Once known it stays known: the instance records when
+/// a pass first sent every artifact and keeps it.
 ///
 /// The same question gives the SHA-256 of the instance owner's token: a
 /// request to a clax's object that presents that token (`Authorization:
 /// Bearer`) goes with `clax::OWNER_HEADER` in its place, and the object
 /// serves it as its own owner's, as the instance's site host served the
 /// owner's token; the object never sees the token.
+///
+/// And, transitional (`clax_http::clax_visitors`), the instance's visitor
+/// keys and the visitor cookie's name, kept in this isolate's memory alone
+/// and never logged: a site request whose visitor cookie the instance's
+/// keys minted goes with the visitor ID it stood for there in
+/// `clax_http::clax_visitors::TOLD_HEADER`, and one the Worker could not
+/// check, before it knows the keys, with that it could not.
 struct SyncComplete;
 
 /// The SHA-256 of the instance owner's token, as the instance answered
 /// [`SyncComplete`]'s question.
 static OWNER_TOKEN_SHA256: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// [`SyncComplete`]'s state: not yet asked, asked and not complete, or
-/// complete.
+/// The instance's visitor keys and the visitor cookie's name, as it
+/// answered [`SyncComplete`]'s question: once known, the question is not
+/// asked again.
+static VISITOR_FACTS: std::sync::OnceLock<(clax_http::site_access::VisitorKeys, String)> =
+    std::sync::OnceLock::new();
+
+/// When [`SyncComplete`]'s question last failed, in milliseconds since the
+/// epoch; 0 when it never did.
+static FACTS_FAILED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long after a failed question the next request asks again.
+const FACTS_RETRY_MS: u64 = 5_000;
+
+/// Whether the question is to be asked at `now`, after one that failed at
+/// `failed_at` (0: none failed), both in milliseconds since the epoch.
+fn facts_due(failed_at: u64, now: u64) -> bool {
+    failed_at == 0 || now >= failed_at.saturating_add(FACTS_RETRY_MS)
+}
+
+/// [`SyncComplete`]'s question in flight.
+type Asking = futures_util::future::Shared<futures_util::future::LocalBoxFuture<'static, ()>>;
+
+thread_local! {
+    static ASKING: std::cell::RefCell<Option<Asking>> = const { std::cell::RefCell::new(None) };
+}
+
+/// [`SyncComplete`]'s state: not yet known complete, or complete.
 static SYNC_COMPLETE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-const SYNC_UNASKED: u8 = 0;
-const SYNC_ASKED: u8 = 1;
 const SYNC_DONE: u8 = 2;
 
 impl SyncComplete {
-    /// Whether every artifact has its copy, asking the instance the first
-    /// time in this isolate.
+    /// Whether every artifact has its copy, asking the instance when this
+    /// isolate has not learned its facts and no failed question is recent.
     async fn known(env: &Env) -> bool {
-        match SYNC_COMPLETE.compare_exchange(
-            SYNC_UNASKED,
-            SYNC_ASKED,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Err(SYNC_DONE) => true,
-            Err(_) => false,
-            Ok(_) => {
-                let done = worker_facts(env).await.unwrap_or_else(|e| {
-                    worker::console_warn!("where the copies stand was not read: {e}");
-                    false
-                });
-                if done {
-                    SYNC_COMPLETE.store(SYNC_DONE, Ordering::Relaxed);
-                }
-                done
-            }
+        let done = || SYNC_COMPLETE.load(Ordering::Relaxed) == SYNC_DONE;
+        if VISITOR_FACTS.get().is_some() {
+            return done();
         }
+        let call = match ASKING.with(|a| a.borrow().clone()) {
+            Some(c) => c,
+            None => {
+                let now = js_sys::Date::now() as u64;
+                if !facts_due(FACTS_FAILED_AT.load(Ordering::Relaxed), now) {
+                    return done();
+                }
+                let env = env.clone();
+                let c: Asking = futures_util::FutureExt::shared(Box::pin(async move {
+                    if let Err(e) = worker_facts(&env).await {
+                        worker::console_warn!("the instance's facts were not read: {e}");
+                        FACTS_FAILED_AT.store(js_sys::Date::now() as u64, Ordering::Relaxed);
+                    }
+                })
+                    as futures_util::future::LocalBoxFuture<'static, ()>);
+                ASKING.with(|a| *a.borrow_mut() = Some(c.clone()));
+                c
+            }
+        };
+        call.clone().await;
+        ASKING.with(|a| {
+            let mut a = a.borrow_mut();
+            if a.as_ref().is_some_and(|c| c.ptr_eq(&call)) {
+                *a = None;
+            }
+        });
+        done()
     }
 
     /// `req`, for a clax's object, carrying the header when every artifact
-    /// has its copy and never the one it came with; on a site host
-    /// (`site`), the owner's token replaced by the owner's mark.
-    async fn told(env: &Env, req: Request, site: bool) -> Result<Request> {
+    /// has its copy; on artifact `site`'s site host, the owner's token
+    /// replaced by the owner's mark, and what the Worker found of its
+    /// visitor cookie ([`visitor_told`]). [`scrubbed`] removed whatever of
+    /// these the client sent.
+    async fn told(
+        env: &Env,
+        req: Request,
+        site: Option<&clax_core::ArtifactId>,
+    ) -> Result<Request> {
         let done = Self::known(env).await;
+        let visitor = match site {
+            Some(aid) => visitor_told(req.headers(), aid)?,
+            None => None,
+        };
         reheaded(req, |h| {
             if done {
                 h.set(clax::SYNC_COMPLETE_HEADER, "1")?;
-            } else {
-                h.delete(clax::SYNC_COMPLETE_HEADER)?;
             }
-            h.delete(clax::OWNER_HEADER)?;
             let presented = h
                 .get("authorization")?
                 .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string));
@@ -408,9 +495,12 @@ impl SyncComplete {
                     )
                 })
             });
-            if site && owner {
+            if site.is_some() && owner {
                 h.delete("authorization")?;
                 h.set(clax::OWNER_HEADER, "1")?;
+            }
+            if let Some(t) = &visitor {
+                h.set(clax_http::clax_visitors::TOLD_HEADER, t.header_value())?;
             }
             Ok(())
         })
@@ -439,20 +529,67 @@ impl SyncComplete {
     }
 }
 
-/// Whether the instance says a pass has sent every artifact its copy
-/// (`GET /_internal/worker-facts`), keeping the SHA-256 of the owner's
-/// token it names ([`OWNER_TOKEN_SHA256`]).
-async fn worker_facts(env: &Env) -> Result<bool> {
+/// What the Worker tells artifact `aid`'s object of a site request's
+/// visitor cookie, its `Cookie` header among `headers`
+/// (`clax_http::clax_visitors::worker_told`): by the instance's keys once
+/// known, the cookie of the name the instance gave; before, either name's.
+fn visitor_told(
+    headers: &worker::Headers,
+    aid: &clax_core::ArtifactId,
+) -> Result<Option<clax_http::clax_visitors::Told>> {
+    let Some(cookie) = headers.get("cookie")? else {
+        return Ok(None);
+    };
+    let Ok(value) = HeaderValue::from_str(&cookie) else {
+        return Ok(None);
+    };
+    let mut map = axum::http::HeaderMap::new();
+    map.insert(header::COOKIE, value);
+    let facts = VISITOR_FACTS.get();
+    let names: &[&str] = match facts {
+        Some((_, name)) => &[name.as_str()],
+        None => &[
+            clax_http::site_access::VISITOR_COOKIE,
+            clax_http::site_access::SECURE_VISITOR_COOKIE,
+        ],
+    };
+    Ok(names.iter().find_map(|name| {
+        let v = clax_http::hosted::cookie_value(&map, name)?;
+        clax_http::clax_visitors::worker_told(facts.map(|(k, _)| k), aid, Some(&v))
+    }))
+}
+
+/// Asks the instance its facts (`GET /_internal/worker-facts`): whether a
+/// pass has sent every artifact its copy, the SHA-256 of the owner's token
+/// ([`OWNER_TOKEN_SHA256`]) and its visitor keys ([`VISITOR_FACTS`]); an
+/// answer without the keys fails, so the question is asked again.
+async fn worker_facts(env: &Env) -> Result<()> {
     let req = Request::new(
         &format!("http://{INSTANCE_INTERNAL}{}", instance::WORKER_FACTS_PATH),
         worker::Method::Get,
     )?;
     let mut res = instance_stub(env)?.fetch_with_request(req).await?;
+    if res.status_code() != 200 {
+        return Err(worker::Error::RustError(format!(
+            "the instance answered {}",
+            res.status_code()
+        )));
+    }
     let v: Value = res.json().await?;
     if let Some(h) = v["owner_token_sha256"].as_str() {
         let _ = OWNER_TOKEN_SHA256.set(h.to_string());
     }
-    Ok(v["complete"].as_bool().unwrap_or(false))
+    if v["complete"].as_bool().unwrap_or(false) {
+        SYNC_COMPLETE.store(SYNC_DONE, Ordering::Relaxed);
+    }
+    let keys =
+        serde_json::from_value::<clax_http::site_access::VisitorKeys>(v["visitor_keys"].clone())
+            .map_err(|_| worker::Error::RustError("the instance named no visitor keys".into()))?;
+    let cookie = v["visitor_cookie"]
+        .as_str()
+        .ok_or_else(|| worker::Error::RustError("the instance named no visitor cookie".into()))?;
+    let _ = VISITOR_FACTS.set((keys, cookie.to_string()));
+    Ok(())
 }
 
 /// The `CF-IPCountry` the Worker forwards for a client Cloudflare places
@@ -479,13 +616,20 @@ pub(crate) fn app_room(path: &str) -> Option<clax_core::ArtifactId> {
 }
 
 /// The object a site host's request goes to: its artifact's own
-/// (`clax::ClaxArtifactDo`, `get_by_name(<artifact ID>)`).
-fn site_object(env: &Env, sites: &SiteHosts, host: &str) -> Result<worker::Stub> {
+/// (`clax::ClaxArtifactDo`, `get_by_name(<artifact ID>)`), and that
+/// artifact.
+fn site_object(
+    env: &Env,
+    sites: &SiteHosts,
+    host: &str,
+) -> Result<(worker::Stub, clax_core::ArtifactId)> {
     let Some(target) = sites.target(host) else {
         return Err(worker::Error::RustError(format!("{host} is no site host")));
     };
-    env.durable_object(clax::CLAX_BINDING)?
-        .get_by_name(target.artifact.as_str())
+    let stub = env
+        .durable_object(clax::CLAX_BINDING)?
+        .get_by_name(target.artifact.as_str())?;
+    Ok((stub, target.artifact))
 }
 
 /// `req` for `object` (the instance's with `None`), unless its declared
@@ -1228,6 +1372,54 @@ mod tests {
             retired: None,
         };
         super::route(path, url_host, host, &hosts, spike)
+    }
+
+    /// Every header the Worker or an object sets for another is private,
+    /// in any letter case: the earlier visitor's among them; a client's own
+    /// Clax headers, which the server reads from clients, are not.
+    #[test]
+    fn the_worker_s_own_headers_are_private_and_a_client_s_are_not() {
+        for name in [
+            "x-clax-owner",
+            "x-clax-sync-complete",
+            "x-clax-earlier-visitor",
+            "X-Clax-Earlier-Visitor",
+            "x-clax-handed-path",
+            "x-clax-handed-artifact",
+            "x-clax-handed-host",
+            "x-clax-handed-caller",
+        ] {
+            assert!(super::private_header(name), "{name}");
+        }
+        for name in [
+            "authorization",
+            "cookie",
+            "x-clax-session",
+            "x-clax-via",
+            "x-clax-channel",
+            "x-clax-call",
+            "x-clax-git",
+            "x-clax-reader",
+            "x-clax-owner-proof",
+            "x-clax-jobs-owner",
+        ] {
+            assert!(!super::private_header(name), "{name}");
+        }
+    }
+
+    /// The Worker asks the instance its facts at its first request, and,
+    /// after a question that failed, again no sooner than
+    /// [`super::FACTS_RETRY_MS`] later.
+    #[test]
+    fn a_failed_question_is_asked_again_a_while_later() {
+        assert!(super::facts_due(0, 1_000));
+        let failed = 1_700_000_000_000;
+        assert!(!super::facts_due(failed, failed));
+        assert!(!super::facts_due(
+            failed,
+            failed + super::FACTS_RETRY_MS - 1
+        ));
+        assert!(super::facts_due(failed, failed + super::FACTS_RETRY_MS));
     }
 
     #[test]

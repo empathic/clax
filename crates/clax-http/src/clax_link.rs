@@ -22,8 +22,7 @@
 //!   ([`crate::analytics::take_views`]).
 //! - **Site requests it cannot answer** ([`InstanceLink`]): an asset
 //!   uploaded or deleted by a page, whose quota and record are the
-//!   instance's, an agent's draft revision, which only the instance
-//!   holds in memory, and a holder's read of its artifact through the page
+//!   instance's, and a holder's read of its artifact through the page
 //!   runtime (`/_clax/api/artifact`), whose answer is the public host's
 //!   `GET /api/artifacts/<ID>` for that holder and reads what no copy
 //!   carries: the instance's memory (its agents' working list, whether
@@ -39,6 +38,14 @@
 //!   host would for that caller (`HandedCaller`, checked again there).
 //!   These are the only site requests that reach the instance per request;
 //!   the rest are the clax's alone.
+//! - **Drafts** ([`InstanceLink::drafts`]): an agent's draft revisions
+//!   live in the instance's memory; it sends each artifact's own server
+//!   that artifact's live drafts whenever they change
+//!   ([`crate::site_host::push_drafts`]), and the server holds them in
+//!   memory alone. A server asks for them once in its life, at its first
+//!   draft request, since a server built after the last change holds none;
+//!   then it serves `/_clax/draft/…` itself. Only when that ask fails is a
+//!   draft's file handed over ([`handed`]).
 //!
 //! What is sent and fails is kept ([`ClaxOutbox`]) and sent again from the
 //! clax's alarm; a failure never fails the page's own request.
@@ -156,6 +163,9 @@ struct OutboxInner {
     views: bool,
     /// Failed sends in a row.
     failures: u32,
+    /// Sends begun outside the host's alarm and not yet done
+    /// ([`Outbox::sending`]).
+    sending: u32,
 }
 
 /// The most view batches one call hands the instance; more wait for the
@@ -239,6 +249,30 @@ impl Outbox {
     pub fn waiting(&self) -> bool {
         let g = self.lock();
         g.views || g.docs.as_ref().is_some_and(|d| !d.is_empty())
+    }
+
+    /// Notes that a send of what waits begins outside the host's alarm, on
+    /// a task of its own; [`Outbox::sent`] when it is done.
+    pub fn sending(&self) {
+        let mut g = self.lock();
+        g.sending = g.sending.saturating_add(1);
+    }
+
+    /// Notes that a send [`Outbox::sending`] noted is done.
+    pub fn sent(&self) {
+        let mut g = self.lock();
+        g.sending = g.sending.saturating_sub(1);
+    }
+
+    /// Whether the host wants its alarm for what waits: view batches,
+    /// which its alarm alone sends, or document changes that a send failed
+    /// or that no send under way carries. A document change a send under
+    /// way delivers wants none.
+    pub fn due(&self) -> bool {
+        let g = self.lock();
+        g.views
+            || (g.docs.as_ref().is_some_and(|d| !d.is_empty())
+                && (g.failures > 0 || g.sending == 0))
     }
 
     /// How long the host waits before it tries again while something
@@ -451,7 +485,9 @@ impl WireSiteCaller {
 /// `GET` or `HEAD` of `/_clax/api/artifact` (a world visitor's is the
 /// clax's own), and `GET` or `HEAD` of a draft's file,
 /// `/_clax/draft/<agent>/<token>/…` (its root without the slash is a
-/// redirect the clax answers).
+/// redirect the clax answers), which the clax serves itself from the
+/// drafts the instance sent it and hands over only when it holds none and
+/// could not ask for them ([`InstanceLink::drafts`]).
 pub fn handed(method: &str, path: &str, caller: &SiteCaller) -> bool {
     match method {
         "POST" => path == "/_clax/api/assets",
@@ -468,6 +504,19 @@ pub fn handed(method: &str, path: &str, caller: &SiteCaller) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Whether the instance serves a site request of `method` for `path` by
+/// `caller` that a clax's server handed over: what [`handed`] names, and a
+/// visitor's `GET` or `HEAD` of `/_clax/api/artifact`, which a clax's
+/// server on the previous release handed over and this one answers itself.
+/// Remove the latter one release after this one, when no object runs the
+/// previous release's code.
+pub fn served_handed(method: &str, path: &str, caller: &SiteCaller) -> bool {
+    handed(method, path, caller)
+        || (matches!(method, "GET" | "HEAD")
+            && path == "/_clax/api/artifact"
+            && matches!(caller, SiteCaller::Visitor(_)))
 }
 
 /// A clax's server's way to the instance: it hands over the site requests
@@ -491,6 +540,115 @@ pub trait InstanceLink: Send + Sync {
     /// instance decided is checked again by on a clax's server, which holds
     /// no hosted session. `false` when the instance did not answer.
     async fn session_reads(&self, session: &str, aid: &str) -> bool;
+
+    /// Asks the instance for its live drafts of artifact `aid`, whole
+    /// ([`crate::site_host::push_drafts`]): `true` once it sent them.
+    /// `false` (the default) when the ask failed. [`DraftPulls::held`] makes
+    /// the asks.
+    async fn drafts(&self, _aid: &ArtifactId) -> bool {
+        false
+    }
+}
+
+/// The most draft requests a clax's own server hands the instance in a
+/// minute for a draft it does not hold ([`DraftPulls::miss`]).
+pub const DRAFT_MISSES_PER_MINUTE: usize = 30;
+
+/// How long after a failed ask for the live drafts a clax's own server
+/// asks again ([`DraftPulls::held`]).
+pub const DRAFT_PULL_RETRY_SECS: i64 = 5;
+
+/// A clax's own server's draft requests to the instance. A draft's file
+/// is served from the drafts the instance sent it: whole once it was sent
+/// them ([`DraftPulls::taken`]), else once it asked for them
+/// ([`DraftPulls::held`]: one ask in flight, which every request meanwhile
+/// awaits; after one failed, none for [`DRAFT_PULL_RETRY_SECS`]). A request
+/// for a revision it does not hold (one whose send has not arrived, a
+/// token made up) is handed to the instance, which answers it as it holds
+/// it (the draft, or 404), at most [`DRAFT_MISSES_PER_MINUTE`] a minute;
+/// past that it answers 404 itself, as for a draft that is not.
+#[derive(Default)]
+pub struct DraftPulls {
+    inner: Mutex<PullsInner>,
+    turn: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct PullsInner {
+    /// Whether the instance sent this server its live drafts whole.
+    held: bool,
+    /// When the last ask for them failed.
+    failed_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the recent misses were handed over, the oldest first.
+    misses: std::collections::VecDeque<chrono::DateTime<chrono::Utc>>,
+}
+
+impl PullsInner {
+    /// `Some` when the answer is known at `now` without an ask.
+    fn known(&self, now: chrono::DateTime<chrono::Utc>) -> Option<bool> {
+        if self.held {
+            return Some(true);
+        }
+        let retry = chrono::Duration::seconds(DRAFT_PULL_RETRY_SECS);
+        self.failed_at.filter(|t| now - *t < retry).map(|_| false)
+    }
+}
+
+impl DraftPulls {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PullsInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes that the instance sent this server its live drafts whole.
+    pub fn taken(&self) {
+        self.lock().held = true;
+    }
+
+    /// Whether this server holds the instance's live drafts at `now`,
+    /// asking for them by `pull` (`true` once the instance sent them) when
+    /// it does not: one ask at a time, whose answer the requests that
+    /// waited for it share, and none for [`DRAFT_PULL_RETRY_SECS`] after
+    /// one failed.
+    pub async fn held<F>(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        pull: impl FnOnce() -> F,
+    ) -> bool
+    where
+        F: std::future::Future<Output = bool>,
+    {
+        if let Some(known) = self.lock().known(now) {
+            return known;
+        }
+        let _turn = self.turn.lock().await;
+        // The ask another request made meanwhile answers this one.
+        if let Some(known) = self.lock().known(now) {
+            return known;
+        }
+        let ok = pull().await;
+        let mut g = self.lock();
+        if ok {
+            g.held = true;
+        } else {
+            g.failed_at = Some(now);
+        }
+        ok || g.held
+    }
+
+    /// Whether a request for a draft this server does not hold may be
+    /// handed over at `now`: counted when it may.
+    pub fn miss(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let minute = chrono::Duration::seconds(60);
+        let mut g = self.lock();
+        while g.misses.front().is_some_and(|t| now - *t >= minute) {
+            g.misses.pop_front();
+        }
+        if g.misses.len() >= DRAFT_MISSES_PER_MINUTE {
+            return false;
+        }
+        g.misses.push_back(now);
+        true
+    }
 }
 
 /// What the instance answers [`InstanceLink::session_reads`] from its own
@@ -523,7 +681,10 @@ mod tests {
     fn only_asset_writes_draft_files_and_a_holders_artifact_read_are_handed() {
         let holder = SiteCaller::Holder(Holder::Link);
         let visitor = SiteCaller::Visitor("v_0123456789abcdef012345".into());
-        for (m, p) in [("GET", "/_clax/api/artifact"), ("HEAD", "/_clax/api/artifact")] {
+        for (m, p) in [
+            ("GET", "/_clax/api/artifact"),
+            ("HEAD", "/_clax/api/artifact"),
+        ] {
             assert!(handed(m, p, &holder), "{m} {p}");
             assert!(!handed(m, p, &visitor), "a visitor's {m} {p}");
         }
@@ -554,6 +715,79 @@ mod tests {
         ] {
             assert!(!handed(m, p, &holder), "{m} {p}");
         }
+    }
+
+    /// Requests that come together make one ask and share its answer; a
+    /// failed ask is not made again for a while; once the drafts were sent
+    /// whole no ask is made at all.
+    #[tokio::test]
+    async fn draft_pulls_are_one_at_a_time_shared_and_backed_off() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let p = DraftPulls::default();
+        let asks = AtomicUsize::new(0);
+        let t0: chrono::DateTime<chrono::Utc> = "2026-12-16T10:00:00Z".parse().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let rx = std::sync::Mutex::new(Some(rx));
+        let ask = || async {
+            asks.fetch_add(1, Ordering::SeqCst);
+            let rx = rx.lock().unwrap().take();
+            match rx {
+                Some(rx) => rx.await.unwrap_or(false),
+                None => false,
+            }
+        };
+        let answer = async {
+            while asks.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            tx.send(false).unwrap();
+        };
+        let (a, b, c, ()) = tokio::join!(p.held(t0, ask), p.held(t0, ask), p.held(t0, ask), answer);
+        assert_eq!((a, b, c), (false, false, false));
+        assert_eq!(asks.load(Ordering::SeqCst), 1, "one ask, shared");
+        let later = t0 + chrono::Duration::seconds(DRAFT_PULL_RETRY_SECS - 1);
+        assert!(!p.held(later, ask).await);
+        assert_eq!(asks.load(Ordering::SeqCst), 1, "backed off");
+        let again = t0 + chrono::Duration::seconds(DRAFT_PULL_RETRY_SECS);
+        assert!(
+            p.held(again, || async {
+                asks.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+            .await
+        );
+        assert_eq!(asks.load(Ordering::SeqCst), 2);
+        assert!(p.held(again, ask).await);
+        assert_eq!(asks.load(Ordering::SeqCst), 2, "held: none asked");
+        let sent = DraftPulls::default();
+        sent.taken();
+        assert!(sent.held(t0, ask).await);
+        assert_eq!(asks.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn misses_are_handed_over_a_bounded_number_a_minute() {
+        let p = DraftPulls::default();
+        let t0: chrono::DateTime<chrono::Utc> = "2026-12-16T10:00:00Z".parse().unwrap();
+        for _ in 0..DRAFT_MISSES_PER_MINUTE {
+            assert!(p.miss(t0));
+        }
+        assert!(!p.miss(t0 + chrono::Duration::seconds(59)));
+        assert!(p.miss(t0 + chrono::Duration::seconds(60)), "a minute on");
+    }
+
+    /// The instance serves what a clax hands over now, and a visitor's
+    /// read of the artifact, which the previous release's clax handed.
+    #[test]
+    fn the_instance_serves_a_visitor_s_artifact_read_the_previous_release_handed() {
+        let visitor = SiteCaller::Visitor("v_0123456789abcdef012345".into());
+        for m in ["GET", "HEAD"] {
+            assert!(!handed(m, "/_clax/api/artifact", &visitor));
+            assert!(served_handed(m, "/_clax/api/artifact", &visitor), "{m}");
+        }
+        assert!(served_handed("POST", "/_clax/api/assets", &visitor));
+        assert!(!served_handed("POST", "/_clax/api/artifact", &visitor));
+        assert!(!served_handed("GET", "/_clax/api/whoami", &visitor));
     }
 
     #[test]
@@ -861,6 +1095,39 @@ mod tests {
         tokio::join!(outbox.tell(&link, &kept, Vec::new(), true));
         assert!(!outbox.waiting(), "a call that finds none left clears it");
         assert_eq!(link.calls().len(), 2, "no empty call");
+    }
+
+    /// A send under way on a task of its own wants no alarm for the
+    /// changes it carries; once it went through none is wanted, and once
+    /// it failed the alarm is, as it is for view batches.
+    #[tokio::test]
+    async fn a_send_under_way_wants_no_alarm_and_a_failed_one_does() {
+        let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
+        outbox.add_docs(&kept, vec![change("a")]);
+        assert!(outbox.due(), "kept, and no send under way");
+        outbox.sending();
+        assert!(!outbox.due(), "its send is under way");
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), false),
+            link.answer(1, true)
+        );
+        outbox.sent();
+        assert!(!outbox.waiting() && !outbox.due(), "delivered: no alarm");
+        outbox.add_docs(&kept, vec![change("b")]);
+        outbox.sending();
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), false),
+            link.answer(2, false)
+        );
+        outbox.sent();
+        assert!(outbox.due(), "a failed send wants the alarm");
+        tokio::join!(
+            outbox.tell(&link, &kept, Vec::new(), false),
+            link.answer(3, true)
+        );
+        assert!(!outbox.due());
+        outbox.views_added();
+        assert!(outbox.due(), "view batches go from the alarm");
     }
 
     /// Each failure in a row waits twice as long, up to the cap; a send

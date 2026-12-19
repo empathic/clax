@@ -87,13 +87,17 @@
 //!   (`clax_http::site_host::SiteCopy::seq`), answered before anything of
 //!   it is kept; 409 for
 //!   another artifact's than the one the object holds, 400 for a body that
-//!   is no copy, 500 for a copy that is not taken in. The copy carries the
-//!   keys the instance's site visitors are known by, never the owner's
-//!   token: the object keeps them ([`VISITOR_KEYS_KEY`]), so its visitor
-//!   secrets and IDs are the instance's, and serves with a token of its
+//!   is no copy, 500 for a copy that is not taken in. The copy carries its
+//!   artifact's own visitor keys
+//!   (`clax_http::site_access::VisitorKeys::of_clax`), never the owner's
+//!   token nor the instance's keys: the object keeps them
+//!   ([`VISITOR_KEYS_KEY`]), so a visitor cookie it mints is taken at its
+//!   site alone, and serves with a token of its
 //!   own ([`OWN_TOKEN_KEY`], made at its first copy, never sent anywhere),
 //!   which is what its site API acts as the owner with for an owner's
-//!   site session. A first copy, or one whose keys differ from those the
+//!   site session. Its site's handshake states are signed with a key the
+//!   object makes and keeps alone ([`STATE_KEY_KEY`]), never one made from
+//!   its visitor keys, which the instance makes too. A first copy, or one whose keys differ from those the
 //!   server was built with, builds the server again over the same
 //!   database.
 //! - `POST /_internal/clax/access`: the body is `{artifact, messages}`,
@@ -106,6 +110,21 @@
 //!   facts are the object's own, and its erase erases them, so the app
 //!   object asks for the generation again (rule 3). 409 when the object
 //!   holds a copy of another artifact.
+//! - `POST /_internal/clax/drafts`: the body is a `DraftsCopy` as
+//!   `DraftsCopy::encode` makes it (`clax_http::site_host::push_drafts`):
+//!   its artifact's live drafts whole, or what changed of them (an agent's
+//!   new revision, an agent's end): a server that is built holds them in
+//!   memory, a whole set in place of those it held (none when the list is
+//!   empty), at most `clax_core::drafts::MAX_HELD_COPY_BYTES` of files
+//!   (a draft past it is known by its token alone, and its requests are
+//!   handed to the instance), and serves its drafts' files from them; one
+//!   not built holds nothing (it asks for them at its first draft
+//!   request). 204; 409 for another artifact's; 400 for a body that is
+//!   none. A draft is never written to its storage: it lives
+//!   until it is revised or ends at the instance (a send replaces or
+//!   removes it), goes idle (`clax_core::drafts::DRAFT_IDLE_SECS` after
+//!   its revision, by the object's own clock), or the server is built
+//!   again or the object evicted.
 //! - `POST /_internal/clax/erase`: deletes everything the object keeps
 //!   (`deleteAll`), for an artifact that was deleted, but that it was
 //!   erased, so it stays erased after an eviction. From then on it answers
@@ -120,10 +139,13 @@
 //! module docs state what the instance trusts of them):
 //!
 //! - `POST /_internal/clax/docs` `{artifact, changes}`: after a site
-//!   request whose page changed its documents, before the answer leaves,
-//!   the changes its own bus carried (`clax_http::clax_link::DocsHeard`);
-//!   the instance publishes them and makes up its audit copies of them
-//!   (204).
+//!   request whose page changed its documents, the changes its own bus
+//!   carried (`clax_http::clax_link::DocsHeard`), kept in the outbox before
+//!   the answer leaves and sent once it has left, so the page's answer never
+//!   waits for the instance nor fails with it; one send runs at a time, and
+//!   the changes of the requests that come meanwhile go together in the
+//!   next. The instance publishes them and makes up its audit copies of
+//!   them (204).
 //! - `POST /_internal/clax/views` `{artifact, batches}`: from its alarm,
 //!   its page views' sums due, as named batches
 //!   (`clax_http::analytics::view_batches`), at most
@@ -143,6 +165,10 @@
 //!   copy again before it answers, so the page's next request sees what
 //!   it changed (unless a send of that clax's copy is in flight then: the
 //!   request that sends it sends this change too, before it answers).
+//! - `POST /_internal/clax/drafts-pull` `{artifact}`: once per server, at
+//!   its first draft request unless the instance sent its drafts before:
+//!   the instance sends them (`POST /_internal/clax/drafts`, above), then
+//!   answers 204.
 //! - `POST /_internal/clax/pull` `{artifact}`: from an object that holds
 //!   no copy (Before a copy, above): the instance sends the copy, then
 //!   answers `{found, complete}` (`clax_http::site_host::Pulled`).
@@ -163,8 +189,8 @@
 //!
 //! These handed requests and the pulls are the only site requests that
 //! reach the instance as requests; a document write tells it once, after the
-//! request, and page views reach it in batches from the alarm, never per
-//! view. What a call to the instance fails to deliver waits in the
+//! request's answer left (writes that come while a send runs go together),
+//! and page views reach it in batches from the alarm, never per view. What a call to the instance fails to deliver waits in the
 //! object's storage (`outbox`, `clax_http::clax_link::ClaxOutbox`) and is
 //! sent again by its next request's or its alarm's call (the alarm comes
 //! soon while anything waits, later after each failure in a row, up to
@@ -173,12 +199,13 @@
 //!
 //! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
 //! on its site host answers what the object keeps, read without a write
-//! or a server: `{tables, built, holds, copy_taken, copy_stored}`, its
-//! storage's tables, whether it built its server, whether its storage as
-//! a whole (every value of every table, one after another, as one string
-//! of bytes) holds `needle`, the last copy's number its storage keeps
-//! (`COPY_TAKEN_KEY`) and the one its built server's store recorded (each
-//! `null` when there is none); `POST /_worker/clax-forget` there makes the object forget its
+//! or a server: `{tables, built, holds, copy_taken, copy_stored, alarm}`,
+//! its storage's tables, whether it built its server, whether its storage
+//! as a whole (every value of every table, one after another, as one
+//! string of bytes) holds `needle`, the last copy's number its storage
+//! keeps (`COPY_TAKEN_KEY`) and the one its built server's store recorded
+//! (each `null` when there is none), and whether its alarm is set;
+//! `POST /_worker/clax-forget` there makes the object forget its
 //! copy, its storage deleted, as an object made before any copy was sent
 //! holds none; `POST /_worker/clax-forget-access` there makes its app
 //! object forget its facts, as one that never asked its shell object;
@@ -269,12 +296,22 @@ pub(crate) fn object_apps(
 /// The object's storage key of its app object's facts
 /// (`clax_core::access::app::StoredFacts`, as JSON).
 pub(crate) const ACCESS_FACTS_KEY: &str = "access_facts";
+/// The path of an artifact's live drafts sent to its object.
+const DRAFTS_PATH: &str = "/_internal/clax/drafts";
 /// The object's storage key of the keys the instance's site visitors are
 /// known by (`clax_http::site_access::VisitorKeys`, as JSON).
 pub(crate) const VISITOR_KEYS_KEY: &str = "visitor_keys";
 /// The object's storage key of the token its own server serves with: made
 /// by the object at its first copy, never the owner's, never sent.
 pub(crate) const OWN_TOKEN_KEY: &str = "own_token";
+/// The object's storage key of the key its site's handshake states are
+/// signed with (`clax_http::state::AppState::site_state_key`, 64 hex
+/// digits): made by the object when it first builds a server, kept in its
+/// storage alone and never sent, so no other server, the instance
+/// included, makes or takes its states. An erase removes it; the next
+/// server builds with a new one, and a state made before is refused (the
+/// browser signs in again).
+pub(crate) const STATE_KEY_KEY: &str = "state_key";
 /// The object's storage key of the sequence of the last copy it took
 /// (`Host::copy_taken`).
 pub(crate) const COPY_TAKEN_KEY: &str = "copy_taken";
@@ -311,6 +348,24 @@ pub(crate) fn as_owner(req: &mut axum::http::Request<axum::body::Body>, token: &
     let owner = h.remove(OWNER_HEADER).is_some_and(|v| v == "1");
     if owner && let Ok(v) = axum::http::HeaderValue::from_str(&format!("Bearer {token}")) {
         h.insert(axum::http::header::AUTHORIZATION, v);
+    }
+}
+
+/// `req`, a site request, with what the Worker told of its visitor cookie
+/// ([`clax_http::clax_visitors::TOLD_HEADER`], which the Worker alone sets)
+/// taken from its header into the request's extensions, where the site's
+/// access check reads it. The header goes either way.
+pub(crate) fn told_visitor(req: &mut axum::http::Request<axum::body::Body>) {
+    let told = req
+        .headers_mut()
+        .remove(clax_http::clax_visitors::TOLD_HEADER)
+        .and_then(|v| {
+            v.to_str()
+                .ok()
+                .and_then(clax_http::clax_visitors::Told::parse)
+        });
+    if let Some(t) = told {
+        req.extensions_mut().insert(t);
     }
 }
 
@@ -552,12 +607,19 @@ impl Host {
                     };
                     self.take_access(call)
                 }
+                DRAFTS_PATH => {
+                    let bytes = req.bytes().await?;
+                    match clax_http::site_host::DraftsCopy::decode(&bytes) {
+                        Ok(c) => self.take_drafts(c),
+                        Err(e) => Response::error(format!("{e}"), 400),
+                    }
+                }
                 _ => Response::error("Not found", 404),
             };
         }
         let test_routes = crate::instance::var(&self.env, "CLAX_TEST_ROUTES") == "1";
         if test_routes && url.path() == STORAGE_PATH {
-            return self.storage_probe(&url);
+            return self.storage_probe(&url).await;
         }
         if test_routes && url.path() == FORGET_PATH && req.method() == worker::Method::Post {
             return self.forget_copy().await;
@@ -789,6 +851,27 @@ impl Host {
         out
     }
 
+    /// Takes `copy`, its artifact's live drafts or what changed of them,
+    /// into the built server's memory (see the module docs); nothing when
+    /// no server is built.
+    fn take_drafts(&self, copy: clax_http::site_host::DraftsCopy) -> Result<Response> {
+        let held = self.artifact.borrow().clone();
+        if held.as_deref().is_some_and(|a| a != copy.artifact) {
+            return Response::error("another artifact's drafts", 409);
+        }
+        let built = self.inner.borrow().as_ref().ok().cloned();
+        if let Some(inst) = built
+            && held.is_some()
+        {
+            let whole = copy.whole;
+            copy.hold_in(&inst.app.drafts);
+            if whole {
+                inst.app.draft_pulls.taken();
+            }
+        }
+        Ok(Response::empty()?.with_status(204))
+    }
+
     /// Forgets a first copy that was not taken in: no server, no artifact,
     /// in memory or storage.
     fn hold_none(&self) {
@@ -930,7 +1013,7 @@ impl Host {
         }
         if let Some(h) = &old.heard {
             self.outbox
-                .add_docs(&KeptOutbox(&self.state, &old.app), h.take());
+                .add_docs(&KeptOutbox::new(&self.state, &old.app), h.take());
         }
     }
 
@@ -955,7 +1038,7 @@ impl Host {
     /// the storage as a whole holds the `needle` query parameter: every
     /// value of every table, in order, as one string of bytes, so a needle
     /// split across two of the database's pages is found too.
-    fn storage_probe(&self, url: &worker::Url) -> Result<Response> {
+    async fn storage_probe(&self, url: &worker::Url) -> Result<Response> {
         let needle = url
             .query_pairs()
             .find(|(k, _)| k == "needle")
@@ -1010,6 +1093,7 @@ impl Host {
             "holds": holds,
             "copy_taken": copy_taken,
             "copy_stored": copy_stored,
+            "alarm": self.state.storage().get_alarm().await?.is_some(),
         }))
     }
 
@@ -1068,17 +1152,17 @@ fn copy_taken_to_keep(seq: u64, kept: u64) -> Option<u64> {
 fn erased_status(path: &str) -> u16 {
     match path {
         ERASE_PATH => 200,
-        COPY_PATH => 410,
+        COPY_PATH | DRAFTS_PATH => 410,
         _ => 404,
     }
 }
 
 /// Whether a clax's object that answered `status` to a call at `path` is
-/// done with it: any 2xx, and for a copy an erased object's 410
+/// done with it: any 2xx, and for a copy or drafts an erased object's 410
 /// ([`erased_status`]): its artifact was deleted, and nothing is left to
 /// send it.
 fn taken(path: &str, status: u16) -> bool {
-    (200..300).contains(&status) || (path == COPY_PATH && status == 410)
+    (200..300).contains(&status) || (matches!(path, COPY_PATH | DRAFTS_PATH) && status == 410)
 }
 
 /// The Worker's claxen's own servers: each artifact's [`ClaxArtifactDo`],
@@ -1094,18 +1178,27 @@ impl WorkerSites {
         }
     }
 
-    /// POSTs `body` to `path` on `aid`'s object; `Ok` when it is done with
-    /// it ([`taken`]), with the copy it holds instead when it answers a
-    /// copy 200 `{"taken": n}` ([`refused_as_older`]).
-    async fn post(&self, aid: &ArtifactId, path: &str, body: String) -> Result<Option<u64>> {
+    /// POSTs `body` (text, or bytes as they are) to `path` on `aid`'s
+    /// object; `Ok` when it is done with it ([`taken`]), with the copy it
+    /// holds instead when it answers a copy 200 `{"taken": n}`
+    /// ([`refused_as_older`]).
+    async fn post(
+        &self,
+        aid: &ArtifactId,
+        path: &str,
+        body: std::result::Result<String, Vec<u8>>,
+    ) -> Result<Option<u64>> {
         let stub = self
             .env
             .0
             .durable_object(CLAX_BINDING)?
             .get_by_name(aid.as_str())?;
+        let body: wasm_bindgen::JsValue = match body {
+            Ok(text) => wasm_bindgen::JsValue::from_str(&text),
+            Err(bytes) => js_sys::Uint8Array::from(bytes.as_slice()).into(),
+        };
         let mut init = worker::RequestInit::new();
-        init.with_method(worker::Method::Post)
-            .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+        init.with_method(worker::Method::Post).with_body(Some(body));
         let req = Request::new_with_init(&format!("http://{CLAX_INTERNAL}{path}"), &init)?;
         let mut res = stub.fetch_with_request(req).await?;
         if !taken(path, res.status_code()) {
@@ -1139,15 +1232,30 @@ impl SiteHost for WorkerSites {
 
     async fn send(&self, aid: &ArtifactId, copy: SiteCopy) -> clax_core::Result<Option<u64>> {
         let body = serde_json::to_string(&copy).map_err(io)?;
-        worker::send::SendFuture::new(
-            async move { self.post(aid, COPY_PATH, body).await.map_err(io) },
-        )
+        worker::send::SendFuture::new(async move {
+            self.post(aid, COPY_PATH, Ok(body)).await.map_err(io)
+        })
         .await
     }
 
     async fn erase(&self, aid: &ArtifactId) -> clax_core::Result<()> {
         worker::send::SendFuture::new(async move {
-            self.post(aid, ERASE_PATH, String::new())
+            self.post(aid, ERASE_PATH, Ok(String::new()))
+                .await
+                .map(drop)
+                .map_err(io)
+        })
+        .await
+    }
+
+    async fn send_drafts(
+        &self,
+        aid: &ArtifactId,
+        drafts: clax_http::site_host::DraftsCopy,
+    ) -> clax_core::Result<()> {
+        let body = drafts.encode();
+        worker::send::SendFuture::new(async move {
+            self.post(aid, DRAFTS_PATH, Err(body))
                 .await
                 .map(drop)
                 .map_err(io)
@@ -1166,6 +1274,8 @@ const DOCS_PATH: &str = "/_internal/clax/docs";
 const VIEWS_PATH: &str = "/_internal/clax/views";
 /// The instance's call for a clax's copy, from an object that holds none.
 const PULL_PATH: &str = "/_internal/clax/pull";
+/// The instance's call for a clax's live drafts.
+const DRAFTS_PULL_PATH: &str = "/_internal/clax/drafts-pull";
 /// The instance's call to decide an app host's room caller.
 const ROOM_PATH: &str = "/_internal/clax/room";
 /// The instance's call to decide again a room socket's caller, by the
@@ -1180,17 +1290,17 @@ const SESSION_READS_PATH: &str = "/_internal/clax/session-reads";
 pub(crate) const MOVE_PATH: &str = "/_internal/clax/move";
 /// The header naming the path and query an app host's room request came
 /// to.
-const HANDED_PATH: &str = "x-clax-handed-path";
+pub(crate) const HANDED_PATH: &str = "x-clax-handed-path";
 /// The instance's prefix of a site request a clax handed over, before the
 /// request's own path.
 const SITE_PATH: &str = "/_internal/clax/site";
 /// The header naming the artifact a handed request is of.
-const HANDED_ARTIFACT: &str = "x-clax-handed-artifact";
+pub(crate) const HANDED_ARTIFACT: &str = "x-clax-handed-artifact";
 /// The header naming the site host a handed request came to.
-const HANDED_HOST: &str = "x-clax-handed-host";
+pub(crate) const HANDED_HOST: &str = "x-clax-handed-host";
 /// The header carrying a handed request's caller
 /// (`clax_http::clax_link::WireSiteCaller`, as JSON).
-const HANDED_CALLER: &str = "x-clax-handed-caller";
+pub(crate) const HANDED_CALLER: &str = "x-clax-handed-caller";
 /// The object's storage key of what waits for the instance.
 const OUTBOX_KEY: &str = "outbox";
 /// The most bytes of a handed request's body or of the instance's answer
@@ -1236,11 +1346,20 @@ async fn to_instance(env: &Env, path: &str, body: String) -> Result<Response> {
 /// The object's storage of what waits for the instance: its document
 /// changes at [`OUTBOX_KEY`], its view batches in its server's store
 /// (`clax_http::analytics::views_out`).
-struct KeptOutbox<'a>(&'a State, &'a clax_http::state::AppState);
+struct KeptOutbox(State, clax_http::state::AppState);
 
-impl KeptOutbox<'_> {
+impl KeptOutbox {
+    fn new(state: &State, app: &clax_http::state::AppState) -> KeptOutbox {
+        use wasm_bindgen::JsCast;
+        let raw: &wasm_bindgen::JsValue = state.as_raw().as_ref();
+        let raw = raw
+            .clone()
+            .unchecked_into::<worker::worker_sys::DurableObjectState>();
+        KeptOutbox(State::from(raw), app.clone())
+    }
+
     fn read(&self) -> ClaxOutbox {
-        crate::instance::kv_get(self.0, OUTBOX_KEY)
+        crate::instance::kv_get(&self.0, OUTBOX_KEY)
             .ok()
             .flatten()
             .and_then(|j| serde_json::from_str(&j).ok())
@@ -1249,13 +1368,13 @@ impl KeptOutbox<'_> {
 
     fn write(&self, o: &ClaxOutbox) {
         let json = serde_json::to_string(o).unwrap_or_default();
-        if let Err(e) = crate::instance::kv_put(self.0, OUTBOX_KEY, &json) {
+        if let Err(e) = crate::instance::kv_put(&self.0, OUTBOX_KEY, &json) {
             worker::console_warn!("what waits for the instance was not kept: {e}");
         }
     }
 }
 
-impl clax_http::clax_link::OutboxKeep for KeptOutbox<'_> {
+impl clax_http::clax_link::OutboxKeep for KeptOutbox {
     fn load_docs(&self) -> Vec<clax_store::docs::DocChange> {
         self.read().docs
     }
@@ -1295,12 +1414,12 @@ impl clax_http::clax_link::OutboxKeep for KeptOutbox<'_> {
 
 /// A clax's object's calls to the instance for its outbox, naming its
 /// artifact.
-struct ToInstance<'a> {
-    env: &'a Env,
-    aid: &'a str,
+struct ToInstance {
+    env: Env,
+    aid: String,
 }
 
-impl ToInstance<'_> {
+impl ToInstance {
     async fn post<T: serde::Serialize>(
         &self,
         path: &str,
@@ -1311,14 +1430,14 @@ impl ToInstance<'_> {
             body,
         };
         let body = serde_json::to_string(&call).map_err(|e| e.to_string())?;
-        to_instance(self.env, path, body)
+        to_instance(&self.env, path, body)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
     }
 }
 
-impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
+impl clax_http::clax_link::OutboxLink for ToInstance {
     async fn docs(
         &self,
         changes: &[clax_store::docs::DocChange],
@@ -1343,7 +1462,7 @@ impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
             },
         };
         let body = serde_json::to_string(&call).map_err(|e| e.to_string())?;
-        let mut res = to_instance(self.env, VIEWS_PATH, body)
+        let mut res = to_instance(&self.env, VIEWS_PATH, body)
             .await
             .map_err(|e| e.to_string())?;
         res.json().await.map_err(|e| e.to_string())
@@ -1351,9 +1470,11 @@ impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
 }
 
 impl Host {
-    /// Whether something waits for the instance (the alarm comes soon).
-    pub(crate) fn outbox_waiting(&self) -> bool {
-        self.outbox.waiting()
+    /// Whether something waits for the instance that the alarm is to send
+    /// (`clax_http::clax_link::Outbox::due`): not what a send under way
+    /// carries.
+    pub(crate) fn outbox_due(&self) -> bool {
+        self.outbox.due()
     }
 
     /// Tells the instance what a clax's server has for it (see the module
@@ -1366,16 +1487,56 @@ impl Host {
         let Some(aid) = self.artifact.borrow().clone() else {
             return;
         };
-        let keep = KeptOutbox(&self.state, &inst.app);
+        let keep = KeptOutbox::new(&self.state, &inst.app);
         let heard = inst.heard.as_ref().map(|h| h.take()).unwrap_or_default();
         if inst.app.analytics.take_handed_out() {
             self.outbox.views_added();
         }
         let link = ToInstance {
-            env: &self.env,
-            aid: &aid,
+            env: self.env.clone(),
+            aid,
         };
         self.outbox.tell(&link, &keep, heard, with_views).await;
+    }
+
+    /// After a site request: the document changes its server's bus carried
+    /// are kept in the outbox now, and, when any wait, sent to the instance
+    /// on a task of their own, so the request's answer neither waits for
+    /// the instance nor fails with it. One send runs at a time
+    /// (`clax_http::clax_link::Outbox`): the changes of requests that come
+    /// while one runs go together in the next. No alarm is set for what
+    /// that task sends: one that went through leaves none; what fails stays
+    /// kept, and the task sets the alarm for it, which sends it again.
+    pub(crate) fn tell_instance_soon(&self, inst: &Instance) {
+        let Some(aid) = self.artifact.borrow().clone() else {
+            return;
+        };
+        let keep = KeptOutbox::new(&self.state, &inst.app);
+        if inst.app.analytics.take_handed_out() {
+            self.outbox.views_added();
+        }
+        let heard = inst.heard.as_ref().map(|h| h.take()).unwrap_or_default();
+        if heard.is_empty() {
+            return;
+        }
+        self.outbox.add_docs(&keep, heard);
+        self.outbox.sending();
+        let outbox = self.outbox.clone();
+        let alarm = self.alarm_known();
+        let link = ToInstance {
+            env: self.env.clone(),
+            aid,
+        };
+        self.state.wait_until(async move {
+            outbox.tell(&link, &keep, Vec::new(), false).await;
+            outbox.sent();
+            if outbox.due() {
+                let wait = outbox
+                    .retry_in()
+                    .unwrap_or(clax_http::clax_link::RETRY_FIRST);
+                crate::instance::alarm_within(&keep.0, wait, &alarm).await;
+            }
+        });
     }
 
     /// A call of a clax's own server to the instance (see the module docs'
@@ -1444,6 +1605,23 @@ impl Host {
             };
             match clax_http::site_host::pull(&inst.app, &aid).await {
                 Ok(p) => Response::from_json(&p),
+                Err(e) => Response::error(format!("{e}"), 503),
+            }
+        } else if path == DRAFTS_PULL_PATH && req.method() == worker::Method::Post {
+            count(7);
+            #[derive(serde::Deserialize)]
+            struct Asked {
+                artifact: String,
+            }
+            let asked: Asked = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let Ok(aid) = ArtifactId::parse(&asked.artifact) else {
+                return Response::error("not an artifact ID", 400);
+            };
+            match clax_http::site_host::push_drafts(&inst.app, &aid, true).await {
+                Ok(()) => Response::empty().map(|r| r.with_status(204)),
                 Err(e) => Response::error(format!("{e}"), 503),
             }
         } else if path == ROOM_PATH && req.method() == worker::Method::Post {
@@ -1691,12 +1869,15 @@ fn handed_header(name: &str) -> bool {
 /// own headers and body.
 pub struct WorkerInstanceLink {
     env: worker::send::SendWrapper<Env>,
+    /// The artifact the server is of.
+    aid: String,
 }
 
 impl WorkerInstanceLink {
-    pub fn new(env: Env) -> WorkerInstanceLink {
+    pub fn new(env: Env, aid: String) -> WorkerInstanceLink {
         WorkerInstanceLink {
             env: worker::send::SendWrapper(env),
+            aid,
         }
     }
 
@@ -1763,6 +1944,25 @@ impl WorkerInstanceLink {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
+    async fn drafts(&self, aid: &ArtifactId) -> bool {
+        if aid.as_str() != self.aid {
+            return false;
+        }
+        let env = self.env.0.clone();
+        let body = serde_json::json!({ "artifact": aid.as_str() }).to_string();
+        let asked = worker::send::SendFuture::new(async move {
+            to_instance(&env, DRAFTS_PULL_PATH, body).await.map(drop)
+        })
+        .await;
+        match asked {
+            Ok(()) => true,
+            Err(e) => {
+                worker::console_warn!("{aid}'s live drafts were not asked for: {e}");
+                false
+            }
+        }
+    }
+
     async fn session_reads(&self, session: &str, aid: &str) -> bool {
         let body = serde_json::json!({"session": session, "artifact": aid}).to_string();
         let env = self.env.0.clone();
@@ -1823,7 +2023,9 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests {
-    use super::{COPY_PATH, ERASE_PATH, copy_taken_to_keep, erased_status, handed_header, taken};
+    use super::{
+        COPY_PATH, DRAFTS_PATH, ERASE_PATH, copy_taken_to_keep, erased_status, handed_header, taken,
+    };
 
     /// A handed request carries none of the object's own credentials and
     /// none of the Worker's headers: the instance knows its caller by the
@@ -1835,6 +2037,7 @@ mod tests {
             "Authorization",
             "x-clax-owner",
             "x-clax-sync-complete",
+            "x-clax-earlier-visitor",
             "X-Clax-Handed-Caller",
             "x-clax-served-by",
         ] {
@@ -1868,8 +2071,9 @@ mod tests {
     fn an_erased_object_takes_a_late_copy_as_done_and_an_erase_again() {
         assert_eq!(erased_status(ERASE_PATH), 200);
         assert_eq!(erased_status(COPY_PATH), 410);
+        assert_eq!(erased_status(DRAFTS_PATH), 410);
         assert_eq!(erased_status("/_internal/clax/other"), 404);
-        for path in [COPY_PATH, ERASE_PATH] {
+        for path in [COPY_PATH, DRAFTS_PATH, ERASE_PATH] {
             let answer = erased_status(path);
             assert!(taken(path, answer), "{path}: never sent again");
         }

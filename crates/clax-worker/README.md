@@ -36,13 +36,13 @@ changes), then
   over HTTP on a hosted instance: the frame handshake and
   version files answered by the artifact's own object, a share removed, a
   link turned off and a sign-out refusing the next site request, across a
-  restart; a page's document write heard on the owner's stream and kept in
-  the instance's history, a page view counted in the instance's totals, a
+  restart; a page's document write heard on the owner's stream (told after
+  its answer left) and kept in the instance's history, a page view counted in the instance's totals, a
   page's asset upload and deletion kept by the instance and listed on the
-  site at once, an agent's draft served on the site, and of those only the
-  asset writes, the draft's file and a holder's page's read of its
-  artifact reaching the instance as requests (a world visitor's read of
-  it is its object's alone); an app host's room socket and a
+  site at once, an agent's draft served on the site by its object from
+  what the instance sent it, and of those only the asset writes and a
+  holder's page's read of its artifact reaching the instance as requests
+  (a world visitor's read of it is its object's alone); an app host's room socket and a
   site's sharing one hub; and an object with no copy asking the instance
   once, and none once every artifact has its copy;
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
@@ -105,6 +105,78 @@ whose client ID, secret and owner are kept in
 `~/.config/clax/local/github.env` for every worktree. `--fresh` starts
 over and `--setup` leaves setup open to try it. `just hosted-demo` is the
 other local instance: seeded people and artifacts, and demo agents.
+
+### Each clax's site and the instance
+
+Each artifact's site host is served by an object of its own
+(`ClaxArtifactDo`, `src/clax.rs`) over a copy of the rows its site reads,
+which the instance sends it at each change; the instance stays the system
+of record. Of the requests a visitor or a page makes on a site, these
+reach the instance's object, each one call per request:
+
+- **A page's asset upload or deletion** (`POST /_clax/api/assets`,
+  `DELETE /_clax/api/assets/<asset ID>`), handed over: the instance's
+  store is the assets' record (the asset's row, its audit record, and the
+  page's authors it is recorded with, read from threads and sessions no
+  copy carries), and what an asset counts against its maker is the
+  instance's to decide; the object's copy takes the new row at once, sent
+  back before the answer.
+- **A holder's read of the artifact** (`GET /_clax/api/artifact` by the
+  owner, a person, a guest or a link viewer), handed over: its answer is
+  the public host's artifact view for that holder, which reads the
+  instance's memory (its agents' working list, whether each is woken by a
+  comment) and rows no copy carries (threads' participants, the reader's
+  attention, versions' agents, a fork's source). A world visitor's read
+  is the object's own.
+- **A page's document write**: after its answer left, one call telling
+  the instance of the change, so the shells watching the artifact hear it
+  at once; the writes that come while one is sent go together in the
+  next.
+
+- **A draft's file the object does not hold**: a revision whose send has
+  not arrived yet (or a token made up), at most 30 a minute per object
+  (past that, 404 there), and a draft past what the object holds of draft
+  files (4 MiB), known there by its token alone, handed over.
+
+Everything else is the object's: its pages, versions and assets, the
+documents, the room, whoami, a visitor's artifact read, and a draft's
+files, from the live drafts the instance sends it: what changed at each
+revision or end (that agent's draft, or its end), the whole set when the
+object asks for it (once per object life, one ask at a time, none for 5 s
+after one failed, none for a token of no draft's form or a caller the
+site's access check refused) or when the instance has sent it nothing
+since it started. A draft the instance revised or ended while its send
+fails is served by the object until the send goes through (left due, the
+instance's alarm sends it again 5 s on) or, at most, until it goes idle
+two minutes after its revision. Page views reach the instance in batches
+from the object's alarm, which a document write whose notice was
+delivered does not set; an object asks for its copy once when it holds
+none, and the instance decides an app host room socket's caller once per
+socket.
+
+Each object holds its own artifact's visitor keys alone
+(`VisitorKeys::of_clax`: the HMAC-SHA256, under each of two root keys the
+owner's token makes for this use alone, of a message labelled for that
+key and naming the artifact), never the root, the instance's visitor keys
+nor the owner's token: a visitor cookie it mints is taken at its own site
+alone, and one object's storage, read, lets visitor identities be made up
+on that one site and no other. The instance's visitor keys, which the
+Worker holds below, make no object's. Its site's handshake states (the
+pass hand-off's) are signed with a key the object makes and keeps alone
+(`STATE_KEY_KEY`), which neither the instance nor the Worker can make.
+Until every visitor
+cookie minted before objects had keys of their own has expired (a year
+after that deploy), the Worker tells the object who such a cookie stood
+for: it learns the instance's visitor keys once per isolate, in memory
+alone (`GET /_internal/worker-facts`, asked again 5 s or more after a
+failed question), computes the visitor ID the instance gave the cookie on
+that site and sends it in `x-clax-earlier-visitor`, a header it removes
+from every client's request with its other private headers. The object
+keeps that ID (by the cookie's SHA-256), so while the Worker cannot check
+a cookie, not knowing the keys yet, a kept one is still known and one
+never kept is answered 502, never a new identity. No visitor cookie asks
+the instance anything (`clax_http::clax_visitors`, which says what to
+remove then).
 
 ### Site analytics
 
