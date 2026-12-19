@@ -575,12 +575,22 @@ async fn session(
                 }
                 continue;
             }
-            Some((room, item)) = streams.next(), if held.is_none() => match item {
-                Ok(frame) => vec![render(&room, &frame, &who)],
-                Err(BroadcastStreamRecvError::Lagged(_)) => {
-                    conn.member(&room).map(|m| vec![peers_frame(&room, m, &who)]).unwrap_or_default()
+            Some((room, item)) = streams.next(), if held.is_none() => {
+                // Nothing goes out past its pass's hard limit or its
+                // session's expiry, however late its alarm rings.
+                follow(&mut check, hold.as_ref());
+                if let Some((code, why)) = check.lapsed(&s) {
+                    drop(conn);
+                    let _ = socket.send(close(code, why)).await;
+                    return;
                 }
-            },
+                match item {
+                    Ok(frame) => vec![render(&room, &frame, &who)],
+                    Err(BroadcastStreamRecvError::Lagged(_)) => {
+                        conn.member(&room).map(|m| vec![peers_frame(&room, m, &who)]).unwrap_or_default()
+                    }
+                }
+            }
             msg = socket.recv(), if held.is_none() => {
                 // The events published before this message are acted on
                 // first: a right lost is lost for the very next message,
@@ -588,6 +598,12 @@ async fn session(
                 follow(&mut check, hold.as_ref());
                 let found = check.ended_by_pending(&s, &mut events).await;
                 if let Some((code, why)) = held_after(s.apps.now(), found, &mut held) {
+                    drop(conn);
+                    let _ = socket.send(close(code, why)).await;
+                    return;
+                }
+                // Nor is anything taken past them.
+                if let Some((code, why)) = check.lapsed(&s) {
                     drop(conn);
                     let _ = socket.send(close(code, why)).await;
                     return;
@@ -701,6 +717,21 @@ impl RoomCheck {
         match self.standing(s).await {
             Standing::Close(code, why) => Some((code, why)),
             Standing::Stays | Standing::Held => None,
+        }
+    }
+
+    /// How a site socket closes before it carries another message, by the
+    /// time alone (rule 10): 4401 `reproof` once its pass passed the hard
+    /// limit, 4403 `revoked` once its session expired, whether or not its
+    /// alarm has rung yet ([`clax_http::app_access::AppSites::socket_lapsed`]).
+    pub fn lapsed(&self, s: &AppState) -> Option<(u16, &'static str)> {
+        use clax_core::access::{NotServed, app::Refusal};
+        let site = self.site.as_ref()?;
+        let id = parse_id(&self.aid).ok()?;
+        match s.apps.socket_lapsed(&id, &site.attachment()) {
+            Ok(Some(Refusal::NotServed(NotServed::ProvedTooLongAgo))) => Some((4401, "reproof")),
+            Ok(Some(_)) => Some(REVOKED),
+            Ok(None) | Err(_) => None,
         }
     }
 
@@ -956,6 +987,9 @@ pub struct RoomSocket {
     check: RoomCheck,
     /// Its place in its client's cap ([`clax_http::socket_caps`]).
     _slot: Option<clax_http::socket_caps::SocketSlot>,
+    /// Its server, whose app objects judge each message it carries
+    /// ([`RoomCheck::lapsed`]).
+    server: AppState,
     /// On a site host, its place among its site's sockets, which the app
     /// object's alarm checks again (see the module docs), and which holds
     /// the pass it lives by now ([`follow`]).
@@ -1042,6 +1076,7 @@ impl RoomSocket {
                 hold: site_hold(s, &check),
                 check,
                 _slot: None,
+                server: s.clone(),
             },
             first,
         ))
@@ -1121,6 +1156,13 @@ impl RoomSocket {
         }
     }
 
+    /// How it closes before it carries another message, by the time alone
+    /// ([`RoomCheck::lapsed`]).
+    fn lapses(&mut self) -> Option<(u16, &'static str)> {
+        follow(&mut self.check, self.hold.as_ref());
+        self.check.lapsed(&self.server)
+    }
+
     /// A check asked: a site socket is held until it is judged.
     fn asked(&mut self) {
         if self.check.site.is_some() {
@@ -1145,6 +1187,9 @@ impl RoomSocket {
         }
         if self.holds() {
             return Offer::Held;
+        }
+        if let Some((code, why)) = self.lapses() {
+            return Offer::Close(code, why);
         }
         Offer::Taken(self.message(t))
     }
@@ -1193,6 +1238,12 @@ impl RoomSocket {
             if recheck {
                 out.push(RoomStep::Recheck(self.check()));
             }
+            return out;
+        }
+        // Nothing goes out past its pass's hard limit or its session's
+        // expiry, however late its alarm rings.
+        if let Some((code, why)) = self.lapses() {
+            out.push(RoomStep::Close(code, why));
             return out;
         }
         self.conn.flush();

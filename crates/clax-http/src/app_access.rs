@@ -722,6 +722,21 @@ impl AppSites {
         })
     }
 
+    /// Rule 10: why a socket living by `att` on clax `aid`'s site may carry
+    /// no message now by the time alone (its pass's session expired, or
+    /// the pass passed the hard limit), whatever its alarm has done yet
+    /// ([`AppObject::socket_lapsed`]).
+    ///
+    /// # Errors
+    /// The storage's.
+    pub fn socket_lapsed(
+        &self,
+        aid: &ArtifactId,
+        att: &SocketAttachment,
+    ) -> Result<Option<Refusal>> {
+        self.with(aid, |o, now| o.socket_lapsed(att, now))
+    }
+
     /// Rule 10: whether a socket living by `att` goes on, renewing its pass
     /// in place when it is held (the socket waits meanwhile): its state, and
     /// the attachment it lives by from now on.

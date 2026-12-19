@@ -2376,6 +2376,72 @@ async fn a_site_room_socket_closes_at_its_pass_hard_limit_with_no_other_event() 
     stays_open(&mut again).await;
 }
 
+/// Each message a site room socket carries is judged against its pass's
+/// hard limit (rule 10): past it, with its alarm not rung yet, what its
+/// page sends is not taken and the socket closes to connect again (4401
+/// `reproof`), on the daemon's loop and on a socket its host holds.
+#[tokio::test]
+async fn a_site_room_socket_carries_nothing_past_its_hard_limit_before_its_alarm_rings() {
+    use clax_http::identity::SocketCredentials;
+    use clax_http::site_access::SiteCredentials;
+    use clax_server::routes::room::{self, Offer};
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let aid = site.room_artifact("Board").await;
+    let cookie = site.site_cookie(&owner, &aid).await;
+    let mut ws = site.holder_room(&aid, &cookie, "000000000000000a").await;
+    let value = cookie.split_once('=').unwrap().1;
+    let pass = SiteCredentials::Pass(value.split_once('.').unwrap().1.to_string());
+    let none = SocketCredentials::default();
+    let Some(Ok((mut kept, _))) = room::reopen(
+        &site.ts.state,
+        &aid,
+        "000000000000000k",
+        &[],
+        &none,
+        Some(&pass),
+    )
+    .await
+    else {
+        panic!("the owner's socket reopens");
+    };
+    let join = json!({"t": "join", "id": 1, "room": "probe"}).to_string();
+    site.clock.advance(clax_core::access::HARD_LIMIT_S);
+    assert!(matches!(kept.offer(&join), Offer::Taken(_)));
+    stays_open(&mut ws).await;
+    site.clock.advance(1);
+    assert_eq!(kept.offer(&join), Offer::Close(REPROOF.0, REPROOF.1));
+    closes_on_its_next_message(&mut ws).await;
+}
+
+/// That `ws` closes to connect again (4401 `reproof`) on the join it sends,
+/// with no ack before.
+async fn closes_on_its_next_message(ws: &mut Ws) {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    ws.send(Message::Text(
+        json!({"t": "join", "id": 8, "room": "probe"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("sent");
+    loop {
+        match ws.next().await.expect("a frame").expect("readable") {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                assert!(v["t"] != "ack", "nothing taken: {v}");
+            }
+            Message::Close(c) => {
+                let c = c.expect("a close frame");
+                assert_eq!((u16::from(c.code), c.reason.as_str()), REPROOF);
+                return;
+            }
+            _ => continue,
+        }
+    }
+}
+
 /// A framed page whose pass the shell makes again in the background
 /// (every 50 minutes, by the frame's own handshake in a hidden frame) is
 /// still served past the hour after a generation raise, which the pass it
