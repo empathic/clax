@@ -29,8 +29,9 @@ pub enum State {
     Gone,
 }
 
-/// One viewer's presence as anyone may read it: never the cookie.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// One viewer's presence as anyone may read it: never the cookie. It reads
+/// back from its own serialization (a clax's shell object's answer).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PresenceView {
     pub public_id: String,
     pub display_name: Option<String>,

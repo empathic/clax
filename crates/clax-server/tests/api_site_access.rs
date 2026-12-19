@@ -3749,6 +3749,49 @@ impl clax_http::site_host::SiteHost for ObjectSites {
         let order = order.entry(aid.as_str().to_string()).or_default();
         clax_http::site_host::relay_in(self.clax.get().unwrap(), order, aid.as_str(), batch)
     }
+
+    /// As a clax's shell object answers: from its own seats when it holds
+    /// them; none otherwise, so the instance's decide.
+    async fn may_write(
+        &self,
+        aid: &clax_core::ArtifactId,
+        claim: &clax_core::seats::Claim,
+    ) -> clax_core::Result<Option<bool>> {
+        use std::sync::atomic::Ordering;
+        if self.silent_seats.load(Ordering::SeqCst) {
+            return Err(clax_core::CoreError::Io(std::io::Error::other(
+                "the clax's object did not answer",
+            )));
+        }
+        if !self.own_realtime.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.clax
+                .get()
+                .unwrap()
+                .seats
+                .may_write(aid.as_str(), claim),
+        ))
+    }
+
+    /// As a clax's shell object answers: its own presence and seats when
+    /// it holds them; none otherwise, or while it does not answer.
+    async fn live_view(
+        &self,
+        aid: &clax_core::ArtifactId,
+        spectator: Option<String>,
+    ) -> Option<clax_http::site_host::LiveView> {
+        use std::sync::atomic::Ordering;
+        if self.silent_seats.load(Ordering::SeqCst) || !self.own_realtime.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(clax_http::site_host::live_view_here(
+            self.clax.get().unwrap(),
+            aid.as_str(),
+            spectator.as_deref(),
+        ))
+    }
 }
 
 /// What a clax's own server hands the instance in these tests, as the
@@ -7359,4 +7402,61 @@ async fn a_claxs_deletion_is_relayed_before_its_server_is_erased() {
         "{batch:?}"
     );
     assert!(!sync.behind(), "{:?}", sync.behind_by());
+}
+
+/// A write the instance takes (a comment) asks the clax's server, which
+/// holds the artifact's live seats, whether the writer may: while it does
+/// not answer the write is refused 503, never let through on the
+/// instance's seats, which hold none of the clax's.
+#[tokio::test]
+async fn a_write_is_refused_while_the_server_that_holds_the_seats_does_not_answer() {
+    let (site, sites, _clax, sync) = served_elsewhere_with(true).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": sam_pid, "access": "commenter"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    sync.flush(&site.ts.state).await;
+    let comment = |body: &'static str| {
+        let (site, sam, aid) = (&site, &sam, aid.clone());
+        async move {
+            let form = reqwest::multipart::Form::new()
+                .text("anchor", clax_testkit::element_anchor().to_string())
+                .text("body", body)
+                .text("version", "1");
+            let r = site
+                .public(
+                    sam,
+                    reqwest::Method::POST,
+                    &format!("/api/artifacts/{aid}/threads"),
+                )
+                .multipart(form)
+                .send()
+                .await
+                .unwrap();
+            let status = r.status().as_u16();
+            (status, r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    sites
+        .silent_seats
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (s, v) = comment("while it is silent").await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (503, Some("seats_unavailable")),
+        "{v}"
+    );
+    sites
+        .silent_seats
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let (s, v) = comment("once it answers").await;
+    assert_eq!(s, 201, "{v}");
 }

@@ -422,6 +422,57 @@ pub trait SiteHost: Send + Sync {
     async fn relay(&self, _aid: &ArtifactId, _batch: RelayBatch) -> Result<()> {
         Ok(())
     }
+
+    /// Whether `claim` may write on artifact `aid` now, as the server that
+    /// holds the artifact's live seats answers (its shell object, which
+    /// counts the write as input on that seat): `Ok(None)` where this
+    /// server's own seats decide (the default), as they do where that
+    /// server holds no copy of the artifact, and so no seat of it.
+    ///
+    /// # Errors
+    /// When that server did not answer: the write is then refused
+    /// (`crate::seats::require_seat`), never let through on seats that are
+    /// not the artifact's.
+    async fn may_write(
+        &self,
+        _aid: &ArtifactId,
+        _claim: &clax_core::seats::Claim,
+    ) -> Result<Option<bool>> {
+        Ok(None)
+    }
+
+    /// Artifact `aid`'s live view as the server that holds its live seats
+    /// and presence has it (its shell object): its presence and seat
+    /// counts, `spectator` (a seat key) first noted as viewing there when
+    /// it holds no seat ([`live_view_here`]). `None` where this server's
+    /// own seats and presence are the artifact's (the default), or that
+    /// server did not answer.
+    async fn live_view(&self, _aid: &ArtifactId, _spectator: Option<String>) -> Option<LiveView> {
+        None
+    }
+}
+
+/// An artifact's live view ([`SiteHost::live_view`]): what the spectator
+/// snapshot and the presence route show of its presence and seats.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveView {
+    pub presence: Vec<clax_core::presence::PresenceView>,
+    pub counts: clax_realtime::seats::Counts,
+}
+
+/// [`SiteHost::live_view`]'s answer on the server that holds `aid`'s live
+/// seats and presence: `spectator` noted as viewing unless seated, then
+/// the view.
+pub fn live_view_here(s: &crate::state::AppState, aid: &str, spectator: Option<&str>) -> LiveView {
+    if let Some(k) = spectator
+        && !s.seats.is_seated(aid, k)
+    {
+        s.seats.see_spectator(aid, k);
+    }
+    LiveView {
+        presence: s.presence.for_artifact(aid),
+        counts: s.seats.counts(aid),
+    }
 }
 
 /// This server's own store serves every site: nothing is handed off.

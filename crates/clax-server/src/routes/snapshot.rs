@@ -93,11 +93,18 @@ pub async fn snapshot(
             .filter(|t| tab_ok(t))
             .map(|t| format!("tab:{client}:{t}"))
     });
-    if let Some(k) = spectator
-        && !s.seats.is_seated(id.as_str(), &k)
-    {
-        s.seats.see_spectator(id.as_str(), &k);
-    }
+    // Where another server holds the artifact's seats and presence (a
+    // clax's shell object on the Worker), it notes the spectator and
+    // answers them; else this server's own, on a task of its own as the
+    // host's calls are not `Send` on wasm32.
+    let (host, ask, k) = (s.site_host.clone(), id.clone(), spectator.clone());
+    let remote = clax_rt::spawn(async move { host.live_view(&ask, k).await })
+        .await
+        .ok()
+        .flatten();
+    let live = remote.unwrap_or_else(|| {
+        clax_http::site_host::live_view_here(&s, id.as_str(), spectator.as_deref())
+    });
     if let Some(body) = s.seats.shared_snapshot(id.as_str(), head) {
         return Ok(respond(body, "hit", comments));
     }
@@ -108,7 +115,7 @@ pub async fn snapshot(
         return Ok(respond(body, "hit", comments));
     }
     let working = s.working.for_artifact(id.as_str());
-    let presence = s.presence.for_artifact(id.as_str());
+    let presence = live.presence.clone();
     let vf = VisFor::of(&clax_http::auth::Caller::Anonymous, &s);
     let codex = s.feedback_ctx().codex_push();
     let build = id.clone();
@@ -147,7 +154,7 @@ pub async fn snapshot(
         })
         .await?;
     strip_sessions(&mut v);
-    let counts = s.seats.counts(id.as_str());
+    let counts = live.counts;
     v["viewing"] = json!(counts.viewing);
     v["seats_free"] = json!(counts.seats_free);
     v["guest_seats_free"] = json!(counts.guest_seats_free);
