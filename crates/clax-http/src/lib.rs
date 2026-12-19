@@ -64,6 +64,7 @@ pub mod remote_drivers;
 pub mod reporter;
 pub mod seats;
 pub mod settings;
+pub mod shell_gate;
 pub mod site_access;
 pub mod site_host;
 pub mod socket_caps;

@@ -1988,8 +1988,22 @@ pub async fn gate(State(s): State<AppState>, mut req: Request, next: Next) -> Re
     if write && !authz && !origin_checked && !machine && !content_host && !anonymous {
         return forbidden_origin(&h);
     }
+    // On a clax's own server the session is the one its ticket proved
+    // (`crate::shell_gate`), by its row key: no cookie reaches it.
+    let ticketed = req
+        .extensions()
+        .get::<crate::shell_gate::TicketSession>()
+        .map(|t| t.sha256.clone());
     let session = if authz || anonymous {
         None
+    } else if let Some(sha) = ticketed.clone() {
+        match s
+            .store_call(move |st| st.browser_session_of_hash(&sha))
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return e.into_response(),
+        }
     } else {
         match lookup_session(&s, cookie.clone()).await {
             Ok(v) => v,
@@ -2017,14 +2031,18 @@ pub async fn gate(State(s): State<AppState>, mut req: Request, next: Next) -> Re
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
+    let cookie_sha256 = match ticketed {
+        Some(sha) => session.as_ref().map(|_| sha),
+        None => session
+            .as_ref()
+            .and(cookie.as_deref())
+            .map(clax_core::secret::sha256_hex),
+    };
     req.extensions_mut().insert(HostedRequest {
         session: session.clone(),
         origin_checked,
         member: member.clone(),
-        cookie_sha256: session
-            .as_ref()
-            .and(cookie.as_deref())
-            .map(clax_core::secret::sha256_hex),
+        cookie_sha256,
     });
     let own = own_route(&path, h.serves_legal());
     if let Some(m) = member.as_ref().filter(|_| !open && !own) {

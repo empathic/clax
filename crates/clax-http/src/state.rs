@@ -368,6 +368,17 @@ pub struct AppState {
     /// A clax's own server's way to the instance it serves its site for
     /// ([`crate::clax_link`]): the site requests it cannot answer from its
     /// copy go there. `None` on every other server.
+    /// Whether this server is a clax's shell object's, which takes a
+    /// browser's requests by the instance's ticket alone
+    /// ([`crate::shell_gate`]); `false` everywhere else.
+    pub ticket_gate: bool,
+    /// The passes of the sessions [`crate::shell_gate`] let in, which its
+    /// [`crate::shell_gate::recheck`] renews.
+    pub held_passes: Arc<crate::shell_gate::HeldPasses>,
+    /// The hosted browser sessions this server's open streams and sockets
+    /// were opened with, which end when the session stops reading
+    /// (`clax_realtime::session_ends`).
+    pub session_ends: Arc<clax_realtime::session_ends::SessionEnds>,
     pub instance_link: Option<Arc<dyn crate::clax_link::InstanceLink>>,
     /// On a clax's own server on the Worker, the key its site's handshake
     /// states are signed with ([`crate::site_access::new_state_secret`]):
@@ -662,6 +673,9 @@ impl AppState {
             site_host: Arc::new(crate::site_host::LocalSites),
             site_sends: Arc::default(),
             site_keys: None,
+            ticket_gate: false,
+            held_passes: Arc::default(),
+            session_ends: Arc::default(),
             instance_link: None,
             site_state_key: None,
             draft_pulls: Arc::default(),

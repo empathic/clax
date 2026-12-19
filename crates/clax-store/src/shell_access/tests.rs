@@ -1144,3 +1144,30 @@ fn a_held_pass_is_fetched_once_beside_its_state_before_it_expires() {
         .unwrap();
     assert_eq!(left, 1, "the expired code went with the next write");
 }
+
+#[test]
+fn pass_claims_reads_a_pass_of_this_clax_alone() {
+    let s = store();
+    let pass = first_pass(&s, "browser-ann", ANN, interact());
+    let c = s.pass_claims(&pass, NOW).unwrap().unwrap();
+    assert_eq!(c, claims(&s, &pass, NOW));
+    let Holder::Session(h) = &c.holder else {
+        panic!("a session's pass: {c:?}");
+    };
+    assert_eq!(
+        (h.session.as_str(), h.person.as_str()),
+        ("browser-ann", ANN)
+    );
+    let other = store_with(record());
+    other
+        .conn
+        .execute("UPDATE record SET seed = ?1", [vec![9u8; 32]])
+        .unwrap();
+    assert_eq!(other.pass_claims(&pass, NOW).unwrap(), None, "another key");
+    assert_eq!(s.pass_claims("not a pass", NOW).unwrap(), None);
+    let empty = ShellAccess::open_on(Connection::open_in_memory().unwrap()).unwrap();
+    assert!(matches!(
+        empty.pass_claims(&pass, NOW),
+        Err(CoreError::NotFound)
+    ));
+}

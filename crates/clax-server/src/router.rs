@@ -1322,6 +1322,12 @@ fn wrap(state: AppState, inner: axum::Router) -> axum::Router {
             state.clone(),
             clax_http::hosted::gate,
         ))
+        // Before the gate, on a clax's shell object's server alone: the
+        // ticket stands for the session (`shell_gate`).
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            clax_http::shell_gate::layer,
+        ))
         // Outside the gate: its refusals of a Get in Clax page, as a page.
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

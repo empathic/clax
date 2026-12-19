@@ -548,6 +548,22 @@ pub trait InstanceLink: Send + Sync {
     async fn drafts(&self, _aid: &ArtifactId) -> bool {
         false
     }
+
+    /// Rule 6 for a clax's shell object's server
+    /// (`crate::shell_gate`): asks the instance to record a session's first
+    /// pass at the clax, which admits the session's holder to the clax's
+    /// copies (`crate::access_notices::record_first_pass`): the instance's
+    /// answer. Unanswered by a link that does not reach the instance.
+    ///
+    /// # Errors
+    /// The instance's (`NotFound` for a missing clax or person), or the
+    /// call's.
+    async fn first_pass(
+        &self,
+        _call: crate::access_notices::FirstPass,
+    ) -> clax_core::Result<crate::access_notices::WireRecorded> {
+        Err(clax_core::CoreError::NotFound)
+    }
 }
 
 /// The most draft requests a clax's own server hands the instance in a

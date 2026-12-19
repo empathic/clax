@@ -253,23 +253,41 @@ impl WireRecorded {
 
 /// Rule 6: records that `call.session` has a pass at `call.artifact` for
 /// `call.person`, unless the session ended, expired or is a removed
-/// person's (see `Store::access_record_pass`).
+/// person's (see `Store::access_record_pass`). Where the clax's own
+/// servers serve it (a hosted instance whose site host hands off), the
+/// recorded session's holder is admitted there and their rows sent before
+/// it answers (`crate::site_host::admit_pass`): its requests find who they
+/// are in the clax's copy, and later changes to their rights reach it.
+/// Recording a session again answers as the first time, and admits again.
 ///
 /// # Errors
 /// `invalid_record` for no artifact ID; `NotFound` for a missing or
-/// deleted clax, or no such person; the store's.
+/// deleted clax, or no such person; the store's and the site host's.
 pub async fn record_first_pass(s: &AppState, call: FirstPass) -> Result<WireRecorded> {
     let aid = ArtifactId::parse(&call.artifact)
         .map_err(|_| CoreError::invalid("invalid_record", "not an artifact ID"))?;
-    s.store
+    let id = aid.clone();
+    let answer = s
+        .store
         .call(move |st| {
-            let r = st.access_record_pass(&aid, &call.session, &call.person)?;
+            let r = st.access_record_pass(&id, &call.session, &call.person)?;
             Ok(WireRecorded::new(
                 &r,
                 &st.access_ticket_key()?.verifying_key(),
             ))
         })
-        .await
+        .await?;
+    if answer.recorded && s.hosted.is_some() {
+        let session = answer.session.clone();
+        let sha = s
+            .store
+            .call(move |st| st.access_browser_session_sha(&session))
+            .await?;
+        if let Some(sha) = sha {
+            crate::site_host::admit_pass(s, &aid, &sha).await?;
+        }
+    }
+    Ok(answer)
 }
 
 /// A ticket for the browser of a request with `headers` and `extensions`
@@ -371,23 +389,10 @@ pub async fn pass_for_ticket(
     };
     let call = FirstPass {
         artifact: aid.as_str().to_string(),
-        session: session.clone(),
+        session,
         person,
     };
     let answer = record_first_pass(s, call).await?;
-    // Where the clax's own server serves its site, the holder is admitted
-    // there and their rows sent before the pass is issued: its requests
-    // find who they are in the clax's copy, and later changes to their
-    // rights reach it (`site_host::admit_pass`).
-    if s.hosted.is_some() {
-        let sha = s
-            .store
-            .call(move |st| st.access_browser_session_sha(&session))
-            .await?;
-        if let Some(sha) = sha {
-            crate::site_host::admit_pass(s, aid, &sha).await?;
-        }
-    }
     let op = AccessOp::FirstPassRecorded {
         ticket: ticket.to_string(),
         answer,

@@ -340,6 +340,42 @@ pub struct AccessReply {
     /// The answer to a request for a pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<WireIssue>,
+    /// With a session's pass issued, whom it is for: what a clax's own
+    /// server takes the pass's holder as (`crate::shell_gate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<WireHolder>,
+}
+
+/// The holder of a session's pass, as [`AccessReply::holder`] carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireHolder {
+    /// The session's audit ID.
+    pub session: String,
+    /// The person's public ID.
+    pub person: String,
+    /// The pass's level, as `Level::as_str` writes it.
+    pub level: String,
+    /// The clax's generation the pass was issued at.
+    pub generation: u64,
+    /// The issue time of the ticket the pass was last proved with, Unix
+    /// seconds.
+    pub proved: i64,
+}
+
+impl WireHolder {
+    /// The holder of `claims`, a session's pass; `None` for a link pass.
+    pub fn of(claims: &clax_core::access::PassClaims) -> Option<WireHolder> {
+        let clax_core::access::Holder::Session(h) = &claims.holder else {
+            return None;
+        };
+        Some(WireHolder {
+            session: h.session.clone(),
+            person: h.person.clone(),
+            level: claims.level.as_str().to_string(),
+            generation: claims.generation,
+            proved: claims.proved,
+        })
+    }
 }
 
 /// An operation run on a store, before what it owes its app object is
@@ -450,16 +486,17 @@ pub fn apply(
             instance_key,
         } => shell.session_ended(&session, at, &key_of(&instance_key)?)?,
         AccessOp::PassForTicket { ticket } => {
-            return issued(shell, shell.pass_for_ticket(&ticket, now)?);
+            return issued(shell, shell.pass_for_ticket(&ticket, now)?, now);
         }
         AccessOp::FirstPassRecorded { ticket, answer } => {
             let (recorded, key) = answer.parse()?;
             return issued(
                 shell,
                 shell.first_pass_recorded(&ticket, &recorded, &key, now)?,
+                now,
             );
         }
-        AccessOp::LinkPass => return issued(shell, shell.link_pass(now)?),
+        AccessOp::LinkPass => return issued(shell, shell.link_pass(now)?, now),
         AccessOp::HoldPass { hash, pass, state } => {
             shell.hold_pass(&hash, &pass, &state, now)?;
             return Ok(Applied::reply(AccessReply::default()));
@@ -510,8 +547,15 @@ pub fn apply(
 
 /// A request for a pass's answer: the issue, with what it owes the
 /// instance and the app object (a ticket that lowered its person's rights
-/// raised the generation).
-fn issued(shell: &ShellAccess, i: clax_store::shell_access::Issued) -> Result<Applied> {
+/// raised the generation), and a session's pass's holder at `now`.
+fn issued(shell: &ShellAccess, i: clax_store::shell_access::Issued, now: i64) -> Result<Applied> {
+    let holder = match &i.answer {
+        clax_store::shell_access::Issue::Pass(p) => shell
+            .pass_claims(p.expose(), now)?
+            .as_ref()
+            .and_then(WireHolder::of),
+        _ => None,
+    };
     let app = i.sends.to_app();
     let replica = match i.sends.instance {
         Some(r) => Some(r),
@@ -526,6 +570,7 @@ fn issued(shell: &ShellAccess, i: clax_store::shell_access::Issued) -> Result<Ap
         reply: AccessReply {
             replica: replica.as_ref().map(WireReplica::from),
             issue: Some(WireIssue::from(&i.answer)),
+            holder,
             ..AccessReply::default()
         },
         clax,

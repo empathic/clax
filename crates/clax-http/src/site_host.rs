@@ -61,8 +61,11 @@
 //!    a wait for a send's hold (at most [`HOLD_TIMEOUT`]) always ends.
 //! 3. A call from artifact X's own server waits, before it is answered,
 //!    for X's send alone, and only where its caller needs X's copy sent:
-//!    a pull ([`pull`]), a room admission ([`admit_room`]) and a handed
-//!    site request that changed X ([`SiteSync::flush_one`]), each bounded.
+//!    a pull ([`pull`]), a room admission ([`admit_room`]), a first
+//!    pass's admission of its holder
+//!    (`crate::access_notices::record_first_pass`, [`admit_pass`]) and a
+//!    handed site request that changed X ([`SiteSync::flush_one`]), each
+//!    bounded.
 //!    By rule 2 the send it waits for waits on nothing that waits on it.
 //!    Whatever else is due goes after the answer, in a flush that never
 //!    waits for a send's hold ([`SiteSync::flush_for_clax`]), so a server
