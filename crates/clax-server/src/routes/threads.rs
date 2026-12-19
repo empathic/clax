@@ -277,7 +277,9 @@ fn thread_checked(t: &Thread, id: &ArtifactId) -> clax_core::Result<()> {
 /// [`clax_http::thread_host::HeldThere`], and reads them from that store
 /// ([`held_threads`]); every other route is answered 503
 /// `threads_elsewhere`: no write is handed there yet, which is why
-/// `clax_store::thread_rows::UNMOVED` refuses every move until one is.
+/// `clax_store::thread_rows::UNMOVED` refuses every move until one is. A
+/// clax's own server (`MovingThreads::clax_side`) answers 503
+/// `threads_elsewhere` too for a clax whose threads the instance keeps.
 pub async fn hold_threads(
     State(s): State<AppState>,
     params: Result<Path<std::collections::HashMap<String, String>>, PathRejection>,
@@ -324,6 +326,13 @@ pub async fn hold_threads(
             "threads_elsewhere",
             "this artifact's threads are held by a store of their own, which this server \
              does not hand this request to yet",
+        )
+        .into_response(),
+        Err(CoreError::Invalid { code, .. }) if code == "threads_not_movable" => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "threads_elsewhere",
+            "this artifact's threads are held by the instance, which this server does not \
+             reach for them",
         )
         .into_response(),
         Err(e) => ApiError::from(e).into_response(),

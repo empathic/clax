@@ -728,12 +728,18 @@ fn the_instance_shows_attention_and_people_of_moved_threads_as_of_its_own() {
     .unwrap();
     a.mark_seen(&sam.id, &aid, 1).unwrap();
     let tids = vec![tid0.clone()];
-    let before = (shown(&a, &aid, &sam, &tids, &[&sam, &kim]), shown(&a, &aid, &kim, &tids, &[&sam, &kim]));
+    let before = (
+        shown(&a, &aid, &sam, &tids, &[&sam, &kim]),
+        shown(&a, &aid, &kim, &tids, &[&sam, &kim]),
+    );
     assert!(before.0.contains("\"addressed\":[\"t0\"]"), "{}", before.0);
     run_until(&a, &b, &aid, Step::Forget);
     assert_eq!(count(&a, &aid), 0);
     assert_eq!(
-        (shown(&a, &aid, &sam, &tids, &[&sam, &kim]), shown(&a, &aid, &kim, &tids, &[&sam, &kim])),
+        (
+            shown(&a, &aid, &sam, &tids, &[&sam, &kim]),
+            shown(&a, &aid, &kim, &tids, &[&sam, &kim])
+        ),
         before,
         "the instance shows what it showed before the move"
     );
@@ -748,8 +754,14 @@ fn the_instance_shows_attention_and_people_of_writes_at_the_clax_as_in_one_store
     deliver(&a, &b, &aid);
     let same = |ctids: &[String], tids: &[String], what: &str| {
         assert_eq!(
-            (shown(&a, &aid, &sam, tids, &[&sam, &kim]), shown(&a, &aid, &kim, tids, &[&sam, &kim])),
-            (shown(&c, &caid, &csam, ctids, &[&csam, &ckim]), shown(&c, &caid, &ckim, ctids, &[&csam, &ckim])),
+            (
+                shown(&a, &aid, &sam, tids, &[&sam, &kim]),
+                shown(&a, &aid, &kim, tids, &[&sam, &kim])
+            ),
+            (
+                shown(&c, &caid, &csam, ctids, &[&csam, &ckim]),
+                shown(&c, &caid, &ckim, ctids, &[&csam, &ckim])
+            ),
             "{what}"
         );
     };
@@ -758,7 +770,8 @@ fn the_instance_shows_attention_and_people_of_writes_at_the_clax_as_in_one_store
         author_public_id: Some(who.public_id.clone()),
         ..viewer_comment(body)
     };
-    c.add_comment(DAEMON, &ctids[0], by(&ckim, "me too")).unwrap();
+    c.add_comment(DAEMON, &ctids[0], by(&ckim, "me too"))
+        .unwrap();
     b.add_comment(DAEMON, &tids[0], by(&kim, "me too")).unwrap();
     deliver(&a, &b, &aid);
     same(&ctids, &tids, "Kim replied");
@@ -778,8 +791,10 @@ fn the_instance_shows_attention_and_people_of_writes_at_the_clax_as_in_one_store
     tids.push(kims(&b, &aid, &kim));
     deliver(&a, &b, &aid);
     same(&ctids, &tids, "Kim started a thread");
-    c.add_comment(DAEMON, &ctids[1], agent_reply("on it")).unwrap();
-    b.add_comment(DAEMON, &tids[1], agent_reply("on it")).unwrap();
+    c.add_comment(DAEMON, &ctids[1], agent_reply("on it"))
+        .unwrap();
+    b.add_comment(DAEMON, &tids[1], agent_reply("on it"))
+        .unwrap();
     deliver(&a, &b, &aid);
     same(&ctids, &tids, "an agent replied");
     c.resolve_thread(DAEMON, &ctids[0], &format!("viewer:{}", csam.public_id))
@@ -809,15 +824,19 @@ fn a_fold_at_the_instance_reaches_the_summaries_of_moved_threads() {
         "folded at the instance"
     );
     // A write at the clax before it heard of the fold, then the fold.
-    b.add_comment(DAEMON, &tids[0], agent_reply("stale")).unwrap();
-    c.add_comment(DAEMON, &ctids[0], agent_reply("stale")).unwrap();
+    b.add_comment(DAEMON, &tids[0], agent_reply("stale"))
+        .unwrap();
+    c.add_comment(DAEMON, &ctids[0], agent_reply("stale"))
+        .unwrap();
     deliver(&a, &b, &aid);
     assert_eq!(
         shown(&a, &aid, &kim, &tids, &[&sam, &kim]),
         shown(&c, &caid, &ckim, &ctids, &[&csam, &ckim]),
         "a summary written before the clax applied the fold"
     );
-    let folds = a.app_data_folds_after(b.thread_fold_mark(&aid).unwrap()).unwrap();
+    let folds = a
+        .app_data_folds_after(b.thread_fold_mark(&aid).unwrap())
+        .unwrap();
     b.fold_threads(&aid, &folds).unwrap();
     deliver(&a, &b, &aid);
     assert_eq!(
@@ -918,7 +937,10 @@ fn a_publish_addressing_moved_threads_reads_and_links_them_as_in_one_store() {
     assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), 0);
     a.threads_inbound_taken(&aid, ops[0].seq).unwrap();
     assert!(a.threads_inbound(&aid, 100).unwrap().is_empty());
-    assert_eq!(b.addressed_in(&tid).unwrap(), c.addressed_in(&ctid).unwrap());
+    assert_eq!(
+        b.addressed_in(&tid).unwrap(),
+        c.addressed_in(&ctid).unwrap()
+    );
     deliver(&a, &b, &aid);
     assert_eq!(
         addresses(&a, &aid, std::slice::from_ref(&tid)),
@@ -938,7 +960,10 @@ fn a_clax_takes_no_handed_operation_of_another_artifact_or_kind() {
     publish_addressing(&a, &aid, &sid, &[&tid]);
     let ops = a.threads_inbound(&aid, 100).unwrap();
     let other = artifact(&b, None);
-    assert!(b.apply_thread_ops(&other, &ops).is_err(), "another artifact's");
+    assert!(
+        b.apply_thread_ops(&other, &ops).is_err(),
+        "another artifact's"
+    );
     let mut unknown = ops.clone();
     unknown[0].kind = "nope".into();
     assert!(b.apply_thread_ops(&aid, &unknown).is_err());

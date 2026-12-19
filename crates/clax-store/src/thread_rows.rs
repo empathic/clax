@@ -321,10 +321,40 @@ pub const UNMOVED: &[Unmoved] = &[
 /// ([`Store::export_threads`]), with the newest viewer fold
 /// (`app_data_folds`) they reflect: the store that takes them applies
 /// the folds after it ([`Store::fold_threads`]).
+///
+/// It carries the artifact's own row too (as a site copy does,
+/// `crate::clax_rows::CLAX_TABLES`), which a store holding nothing else
+/// of the artifact (the Worker's thread store of a clax) needs for the
+/// threads' keys; a store that has the row takes it in place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThreadExport {
     pub rows: ClaxRows,
     pub fold_seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<crate::clax_rows::TableRows>,
+}
+
+/// What a pass over every artifact owes ([`Store::threads_due`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThreadsDue {
+    /// Artifacts whose move stopped part-way.
+    pub resumes: Vec<ArtifactId>,
+    /// Moved artifacts with operations queued for their own store.
+    pub inbound: Vec<ArtifactId>,
+    /// Artifacts whose threads have not moved.
+    pub moves: Vec<ArtifactId>,
+}
+
+impl ThreadsDue {
+    pub fn is_empty(&self) -> bool {
+        self.resumes.is_empty() && self.inbound.is_empty() && self.moves.is_empty()
+    }
+}
+
+/// Whether an artifact's threads may move ([`Store::begin_threads_move`]):
+/// once [`UNMOVED`] lists nothing.
+pub const fn moves_open() -> bool {
+    UNMOVED.is_empty()
 }
 
 /// Where an artifact's thread rows stand at the instance.
@@ -452,9 +482,8 @@ pub(crate) fn summary_in(c: &Connection, tid: &str) -> Result<Option<ThreadSumma
         "SELECT via_session_id, MAX(created_at) FROM comments
           WHERE thread_id = ?1 AND via_session_id IS NOT NULL GROUP BY 1 ORDER BY 1",
     )?;
-    let looks = pairs(
-        "SELECT viewer_id, looked_at FROM viewer_threads WHERE thread_id = ?1 ORDER BY 1",
-    )?;
+    let looks =
+        pairs("SELECT viewer_id, looked_at FROM viewer_threads WHERE thread_id = ?1 ORDER BY 1")?;
     let versions: Vec<(u32, String, i64)> = c
         .prepare_cached(
             "SELECT version_n, MAX(created_at), MAX(rowid) FROM version_threads WHERE thread_id = ?1
@@ -595,8 +624,10 @@ pub(crate) fn fold_summaries_in(
 /// store (`threads_moved`), read in `c`: what the instance writes of
 /// them then goes to their own store ([`Store::threads_inbound`]).
 pub(crate) fn moved_in(c: &Connection, aid: &str) -> Result<bool> {
-    Ok(c.prepare_cached("SELECT EXISTS (SELECT 1 FROM threads_moved WHERE artifact_id = ?1)")?
-        .query_row(params![aid], |r| r.get(0))?)
+    Ok(
+        c.prepare_cached("SELECT EXISTS (SELECT 1 FROM threads_moved WHERE artifact_id = ?1)")?
+            .query_row(params![aid], |r| r.get(0))?,
+    )
 }
 
 /// Whether `tid` is a thread of artifact `aid` here, held or summarised.
@@ -973,6 +1004,62 @@ impl Store {
         self.fence_threads(aid)
     }
 
+    /// [`Store::begin_threads_move`] whatever [`UNMOVED`] lists: for a test
+    /// that moves one artifact's threads before every write effect crosses
+    /// the outbox (the Worker's test routes). [`move_refusal`]'s reasons
+    /// still refuse.
+    ///
+    /// # Errors
+    /// As [`Store::begin_threads_move`], [`UNMOVED`] aside.
+    pub fn begin_threads_move_for_test(&self, aid: &ArtifactId) -> Result<MoveState> {
+        self.fence_threads(aid)
+    }
+
+    /// What a pass over every artifact owes, up to `limit` of each kind
+    /// ([`ThreadsDue`]): the moves that stopped, the moved artifacts with
+    /// queued operations, and, when `open`, the artifacts not deleted
+    /// whose threads have not moved, in ID order after `after`.
+    pub fn threads_due(&self, after: Option<&str>, open: bool, limit: usize) -> Result<ThreadsDue> {
+        self.with_read(|c| {
+            let ids = |sql: &str, binds: &[&dyn rusqlite::ToSql]| -> Result<Vec<ArtifactId>> {
+                let raw: Vec<String> = c
+                    .prepare(sql)?
+                    .query_map(binds, |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok(raw
+                    .iter()
+                    .filter_map(|a| ArtifactId::parse(a).ok())
+                    .collect())
+            };
+            let limit = limit as i64;
+            let resumes = ids(
+                "SELECT artifact_id FROM threads_moved WHERE state <> 'moved'
+                  ORDER BY artifact_id LIMIT ?1",
+                &[&limit],
+            )?;
+            let inbound = ids(
+                "SELECT DISTINCT artifact_id FROM threads_inbound ORDER BY artifact_id LIMIT ?1",
+                &[&limit],
+            )?;
+            let moves = if open {
+                ids(
+                    "SELECT id FROM artifacts
+                      WHERE deleted_at IS NULL AND id > ?1
+                        AND id NOT IN (SELECT artifact_id FROM threads_moved)
+                      ORDER BY id LIMIT ?2",
+                    &[&after.unwrap_or(""), &limit],
+                )?
+            } else {
+                Vec::new()
+            };
+            Ok(ThreadsDue {
+                resumes,
+                inbound,
+                moves,
+            })
+        })
+    }
+
     /// [`Store::begin_threads_move`] without [`UNMOVED`]'s refusal.
     pub(crate) fn fence_threads(&self, aid: &ArtifactId) -> Result<MoveState> {
         let now = self.now();
@@ -1035,9 +1122,12 @@ impl Store {
                 [],
                 |r| r.get(0),
             )?;
+            let spec = crate::clax_rows::spec_of("artifacts")
+                .ok_or_else(|| CoreError::invalid("clax_rows", "no spec of artifacts"))?;
             Ok(ThreadExport {
                 rows: select_threads(c, aid.as_str())?,
                 fold_seq,
+                artifact: Some(select(c, spec, Some(aid.as_str()), &[&aid.as_str()])?),
             })
         })
     }
@@ -1071,6 +1161,15 @@ impl Store {
                 ));
             }
             tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+            if let Some(row) = &export.artifact {
+                if row.table != "artifacts" || row.key.as_deref().is_some_and(|k| k != id) {
+                    return Err(CoreError::invalid(
+                        "clax_rows",
+                        "the row of another artifact",
+                    ));
+                }
+                crate::clax_rows::take_in(tx, row)?;
+            }
             for t in &export.rows.tables {
                 if t.key.as_deref().is_some_and(|k| k != id) {
                     return Err(CoreError::invalid(
@@ -1485,9 +1584,9 @@ impl Store {
                     .optional()?;
                 let ours = |a: &str| a == aid;
                 if theirs.as_deref().is_some_and(|a| !ours(a))
-                    || m.summary.as_ref().is_some_and(|s| {
-                        !ours(&s.artifact_id) || s.thread_id != m.thread_id
-                    })
+                    || m.summary
+                        .as_ref()
+                        .is_some_and(|s| !ours(&s.artifact_id) || s.thread_id != m.thread_id)
                 {
                     return Err(bad("a summary of another artifact's thread"));
                 }

@@ -286,7 +286,7 @@ pub(crate) fn select(
 
 /// The spec of table `name` in either list, the artifact's first (a table
 /// in both is taken in the same way: the lists' test checks it).
-fn spec_of(name: &str) -> Option<&'static ClaxTable> {
+pub(crate) fn spec_of(name: &str) -> Option<&'static ClaxTable> {
     CLAX_TABLES
         .iter()
         .chain(HOLDER_TABLES)
@@ -299,7 +299,7 @@ fn refused(msg: String) -> CoreError {
 }
 
 /// Takes `rows` of one table in on `tx` ([`Take`]).
-fn take_in(tx: &rusqlite::Transaction<'_>, rows: &TableRows) -> Result<()> {
+pub(crate) fn take_in(tx: &rusqlite::Transaction<'_>, rows: &TableRows) -> Result<()> {
     let spec = spec_of(&rows.table)
         .ok_or_else(|| refused(format!("'{}' is not a table an export carries", rows.table)))?;
     take_in_as(tx, rows, spec)

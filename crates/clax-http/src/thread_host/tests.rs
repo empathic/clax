@@ -439,3 +439,229 @@ async fn settling_a_moved_artifact_applies_its_stores_outbox_at_the_instance_onc
     host.settle(&aid).await.unwrap();
     assert_eq!(resolves(&st), 1);
 }
+
+/// Each artifact's thread store reached as a host in another process
+/// reaches it: every call a [`ThreadOp`] and its [`ThreadReply`] through
+/// JSON, answered by [`serve`]; a clax's ask to move its threads made of
+/// `instance`, when set.
+#[derive(Default)]
+struct WireThreads {
+    stores: Mutex<HashMap<String, Arc<Store>>>,
+    instance: Mutex<Option<Arc<MovingThreads<Arc<WireThreads>>>>>,
+    asked: Mutex<usize>,
+}
+
+impl WireThreads {
+    async fn op(&self, aid: &ArtifactId, op: ThreadOp) -> Result<ThreadReply> {
+        let st = self
+            .stores
+            .lock()
+            .unwrap()
+            .get(aid.as_str())
+            .cloned()
+            .ok_or(CoreError::NotFound)?;
+        let sent: ThreadOp = serde_json::from_str(&serde_json::to_string(&op).unwrap()).unwrap();
+        let id = aid.clone();
+        let reply = st.call(move |st| serve(st, &id, sent)).await?;
+        Ok(serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap())
+    }
+}
+
+#[async_trait::async_trait]
+impl ThreadHost for WireThreads {
+    fn held_here(&self) -> bool {
+        false
+    }
+
+    async fn import(&self, aid: &ArtifactId, rows: ThreadExport) -> Result<()> {
+        self.op(aid, ThreadOp::Import { rows }).await.map(drop)
+    }
+
+    async fn fold_mark(&self, aid: &ArtifactId) -> Result<i64> {
+        self.op(aid, ThreadOp::FoldMark).await?.mark()
+    }
+
+    async fn fold(&self, aid: &ArtifactId, folds: Vec<Fold>) -> Result<i64> {
+        self.op(aid, ThreadOp::Fold { folds }).await?.mark()
+    }
+
+    async fn hand(&self, aid: &ArtifactId, ops: Vec<ClaxOp>) -> Result<usize> {
+        self.op(aid, ThreadOp::Hand { ops }).await?.applied()
+    }
+
+    async fn outbox(&self, aid: &ArtifactId, limit: usize) -> Result<Vec<ClaxOp>> {
+        self.op(aid, ThreadOp::Outbox { limit }).await?.ops()
+    }
+
+    async fn outbox_taken(&self, aid: &ArtifactId, seq: i64) -> Result<()> {
+        self.op(aid, ThreadOp::OutboxTaken { seq }).await.map(drop)
+    }
+
+    async fn call(&self, aid: &ArtifactId, call: ThreadCall) -> Result<HeldThreads> {
+        self.op(aid, ThreadOp::Call { call }).await?.held()
+    }
+
+    async fn holds(&self, aid: &ArtifactId) -> Result<bool> {
+        self.op(aid, ThreadOp::Holds).await?.holds()
+    }
+
+    async fn ensure_moved(&self, aid: &ArtifactId) -> Result<()> {
+        *self.asked.lock().unwrap() += 1;
+        let instance = self.instance.lock().unwrap().clone();
+        match instance {
+            Some(i) => i.move_threads_for_test(aid).await,
+            None => Err(CoreError::NotFound),
+        }
+    }
+}
+
+/// An empty store of nothing but threads, as a clax's shell object holds.
+fn thread_store() -> (tempfile::TempDir, Arc<Store>) {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+    (dir, st)
+}
+
+#[tokio::test]
+async fn a_store_of_nothing_but_threads_takes_a_move_over_the_wire_and_answers_from_it() {
+    let (_d, st, aid) = instance();
+    let (_t, threads) = thread_store();
+    let wire = Arc::new(WireThreads::default());
+    wire.stores
+        .lock()
+        .unwrap()
+        .insert(aid.as_str().to_string(), threads.clone());
+    let host = MovingThreads::new(wire.clone(), st.clone());
+    // A crash after the import and before the forget: the next import
+    // takes the same rows again, and nothing is doubled.
+    let id = aid.clone();
+    st.call(move |st| st.begin_threads_move_for_test(&id))
+        .await
+        .unwrap();
+    let rows = st.export_threads(&aid).unwrap();
+    wire.import(&aid, rows).await.unwrap();
+    host.move_threads_for_test(&aid).await.unwrap();
+    assert_eq!(st.threads_move_state(&aid).unwrap(), Some(MoveState::Moved));
+    assert_eq!(thread_count(&st, &aid), 0);
+    assert_eq!(thread_count(&threads, &aid), 1);
+    assert!(wire.holds(&aid).await.unwrap());
+    let held = wire
+        .call(
+            &aid,
+            ThreadCall::List {
+                include_resolved: true,
+                cursor: None,
+                limit: 10,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(held.threads.len(), 1);
+    assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
+    // Moved again: nothing changes.
+    host.move_threads_for_test(&aid).await.unwrap();
+    assert_eq!(thread_count(&threads, &aid), 1);
+}
+
+#[tokio::test]
+async fn a_clax_side_reads_its_threads_there_and_has_the_instance_move_them_once() {
+    let (_d, st, aid) = instance();
+    let (_t, threads) = thread_store();
+    let (_c, copy) = own_store(&st, &aid);
+    let wire = Arc::new(WireThreads::default());
+    wire.stores
+        .lock()
+        .unwrap()
+        .insert(aid.as_str().to_string(), threads.clone());
+    *wire.instance.lock().unwrap() = Some(Arc::new(MovingThreads::new(wire.clone(), st.clone())));
+    let clax = MovingThreads::clax_side(wire.clone(), copy.clone());
+    assert_eq!(clax.hold(&aid).await.unwrap().0, Held::There);
+    assert_eq!(clax.hold(&aid).await.unwrap().0, Held::There);
+    assert_eq!(*wire.asked.lock().unwrap(), 1, "asked the instance once");
+    assert_eq!(thread_count(&threads, &aid), 1);
+    // The clax's side moves nothing itself, and its pass has nothing to do.
+    clax.move_threads(&aid).await.unwrap();
+    assert_eq!(pass_over(&clax, &copy, 10).await, None);
+}
+
+#[tokio::test]
+async fn a_clax_side_refuses_threads_the_instance_keeps() {
+    let (_d, st, aid) = instance();
+    let (_t, threads) = thread_store();
+    let wire = Arc::new(WireThreads::default());
+    wire.stores
+        .lock()
+        .unwrap()
+        .insert(aid.as_str().to_string(), threads.clone());
+    let instance = Arc::new(MovingThreads::new(wire.clone(), st.clone()));
+    let clax = MovingThreads::clax_side(Arc::new(KeepsThem(wire.clone(), instance)), threads);
+    let Err(e) = clax.hold(&aid).await else {
+        panic!("the clax's side held threads the instance keeps");
+    };
+    assert!(
+        matches!(
+            e,
+            CoreError::Invalid {
+                code: "threads_not_movable",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(thread_count(&st, &aid), 1, "the instance keeps them");
+}
+
+/// A clax's host whose ask to move is the instance's own move, which the
+/// store refuses while `thread_rows::UNMOVED` lists anything.
+struct KeepsThem(Arc<WireThreads>, Arc<MovingThreads<Arc<WireThreads>>>);
+
+#[async_trait::async_trait]
+impl ThreadHost for KeepsThem {
+    fn held_here(&self) -> bool {
+        false
+    }
+    async fn import(&self, aid: &ArtifactId, rows: ThreadExport) -> Result<()> {
+        self.0.import(aid, rows).await
+    }
+    async fn fold_mark(&self, aid: &ArtifactId) -> Result<i64> {
+        self.0.fold_mark(aid).await
+    }
+    async fn fold(&self, aid: &ArtifactId, folds: Vec<Fold>) -> Result<i64> {
+        self.0.fold(aid, folds).await
+    }
+    async fn hand(&self, aid: &ArtifactId, ops: Vec<ClaxOp>) -> Result<usize> {
+        self.0.hand(aid, ops).await
+    }
+    async fn outbox(&self, aid: &ArtifactId, limit: usize) -> Result<Vec<ClaxOp>> {
+        self.0.outbox(aid, limit).await
+    }
+    async fn outbox_taken(&self, aid: &ArtifactId, seq: i64) -> Result<()> {
+        self.0.outbox_taken(aid, seq).await
+    }
+    async fn call(&self, aid: &ArtifactId, call: ThreadCall) -> Result<HeldThreads> {
+        self.0.call(aid, call).await
+    }
+    async fn holds(&self, aid: &ArtifactId) -> Result<bool> {
+        self.0.holds(aid).await
+    }
+    async fn ensure_moved(&self, aid: &ArtifactId) -> Result<()> {
+        self.1.move_threads(aid).await
+    }
+}
+
+#[tokio::test]
+async fn the_pass_finishes_a_stopped_move_and_moves_none_while_moves_are_closed() {
+    let (_d, st, aid) = instance();
+    let (_o, own) = own_store(&st, &aid);
+    let fake = FakeThreads::default();
+    fake.serve(&aid, own.clone());
+    let host = MovingThreads::new(fake, st.clone());
+    assert!(!clax_store::thread_rows::moves_open());
+    assert_eq!(pass_over(&host, &st, 10).await, None, "nothing owed");
+    assert_eq!(st.threads_move_state(&aid).unwrap(), None);
+    begun(&st, &aid);
+    assert_eq!(pass_over(&host, &st, 10).await, Some(1));
+    assert_eq!(st.threads_move_state(&aid).unwrap(), Some(MoveState::Moved));
+    assert_eq!(thread_count(&own, &aid), 1);
+    assert_eq!(pass_over(&host, &st, 10).await, None);
+}
