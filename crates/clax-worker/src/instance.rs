@@ -497,9 +497,10 @@ pub(crate) struct Host {
     /// In the instance role, the calls the claxen's own servers made of
     /// it since it was made, by kind (`crate::clax`): site requests handed
     /// over, document changes told, view batches handed over, copies
-    /// asked for, app host room callers decided (and decided again), and
-    /// hosted sessions checked again.
-    pub(crate) from_claxen: Cell<[u64; 7]>,
+    /// asked for, app host room callers decided (and decided again),
+    /// hosted sessions checked again, records moved, and live drafts asked
+    /// for.
+    pub(crate) from_claxen: Cell<[u64; 8]>,
     /// In the instance role, the times the Worker asked where the claxen's
     /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
@@ -519,7 +520,7 @@ pub(crate) struct Host {
     pub(crate) absent: RefCell<Option<Rc<Instance>>>,
     /// In the artifact role, what is to be sent to the instance and is not
     /// yet (`crate::clax`), read from its storage at its first use.
-    pub(crate) outbox: clax_http::clax_link::Outbox,
+    pub(crate) outbox: Rc<clax_http::clax_link::Outbox>,
     /// In the artifact role, its app object (`crate::clax`), woken from its
     /// storage at its first use: the one its server decides its site by.
     pub(crate) apps: Arc<clax_http::app_access::AppSites>,
@@ -589,12 +590,48 @@ fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 
+/// Sets `state`'s alarm `wait` from now, at least [`MIN_ALARM_MS`], unless
+/// one is set sooner; `known` ([`Host::alarm_known`]) is then unknown, so
+/// the next [`Host::schedule`] reads it again.
+pub(crate) async fn alarm_within(
+    state: &State,
+    wait: std::time::Duration,
+    known: &Cell<Option<Option<f64>>>,
+) {
+    let storage = state.storage();
+    let wait = (wait.as_millis() as f64).max(MIN_ALARM_MS);
+    let at = now_ms() + wait;
+    let sooner = matches!(storage.get_alarm().await, Ok(Some(set)) if (set as f64) <= at);
+    if !sooner
+        && storage
+            .set_alarm(std::time::Duration::from_millis(wait as u64))
+            .await
+            .is_err()
+    {
+        worker::console_warn!("a clax's alarm was not set for what waits for the instance");
+    }
+    known.set(None);
+}
+
 /// `bytes` random bytes from the platform's cryptographic source
 /// (`crypto.getRandomValues`), in hex.
 pub(crate) fn random_hex(bytes: usize) -> Result<String> {
     let mut b = vec![0u8; bytes];
     getrandom::fill(&mut b).map_err(rust_err)?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// The key [`crate::clax::STATE_KEY_KEY`] keeps, from its 64 hex digits.
+fn state_key_of(hex: &str) -> Result<[u8; 32]> {
+    let bad = || rust_err("a clax's object keeps a state key of no key's form");
+    if hex.len() != 64 || !hex.is_ascii() {
+        return Err(bad());
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
+    }
+    Ok(out)
 }
 
 fn rust_err(e: impl std::fmt::Display) -> worker::Error {
@@ -1240,7 +1277,23 @@ impl Instance {
             apps.clear_on_change();
             app.watch_apps();
         }
-        // A clax's visitors are the instance's: known by its keys, which
+        // Its site's handshake states are signed with a key of the
+        // object's own, made once and kept in its storage alone; one that
+        // holds no copy neither reads nor writes its storage, and makes one
+        // for its life.
+        if role == Role::Artifact {
+            let kept = if absent {
+                random_hex(32)?
+            } else if let Some(k) = kv_get(state, crate::clax::STATE_KEY_KEY)? {
+                k
+            } else {
+                let made = random_hex(32)?;
+                kv_put(state, crate::clax::STATE_KEY_KEY, &made)?;
+                made
+            };
+            app.site_state_key = Some(state_key_of(&kept)?);
+        }
+        // A clax's visitors are known by its artifact's own keys, which
         // its copies carry.
         if role == Role::Artifact && !absent {
             let kept = kv_get(state, crate::clax::VISITOR_KEYS_KEY)?
@@ -1262,8 +1315,10 @@ impl Instance {
             Role::Artifact => {
                 let aid = kv_get(state, crate::clax::ARTIFACT_KEY)?
                     .ok_or_else(|| rust_err("a clax's object holds no artifact"))?;
-                app.instance_link =
-                    Some(Arc::new(crate::clax::WorkerInstanceLink::new(env.clone())));
+                app.instance_link = Some(Arc::new(crate::clax::WorkerInstanceLink::new(
+                    env.clone(),
+                    aid.clone(),
+                )));
                 Some(clax_http::clax_link::DocsHeard::new(&app.events, &aid))
             }
         };
@@ -2206,6 +2261,12 @@ impl Host {
         .reduce(f64::min)
     }
 
+    /// The alarm's time as this object knows it ([`Host::schedule`]), for a
+    /// task of its own that sets the alarm ([`alarm_within`]).
+    pub(crate) fn alarm_known(&self) -> Rc<Cell<Option<Option<f64>>>> {
+        self.alarm.clone()
+    }
+
     /// What every event ends with: the seats and presence kept, and the
     /// alarm set for the next due work, no sooner than [`MIN_ALARM_MS`]
     /// from now, unless one already set fires first; deleted when nothing
@@ -2230,7 +2291,7 @@ impl Host {
                 let sweep = inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64);
                 // Later after each failed send in a row.
                 let retry = self.outbox.retry_in().map_or(0.0, |d| d.as_millis() as f64);
-                let waiting = (self.outbox_waiting() || inst.app.analytics.handed_waiting())
+                let waiting = (self.outbox_due() || inst.app.analytics.handed_waiting())
                     .then_some(now + retry);
                 // A held room socket is checked again every `ASK_AGAIN_S`
                 // (rule 10), until it stays or closes.
@@ -2460,7 +2521,7 @@ impl Host {
     ///   clax whose copy went to its server before its record moved;
     /// - `GET /_worker/requests`: `{requests, seen, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
-    ///   sessions, moves}}`, the
+    ///   sessions, moves, drafts}}`, the
     ///   requests the object took since it was made (this route's aside; the
     ///   claxen's calls and the Worker's among them) and what the latest
     ///   were (`<method> <host><path>`), where the claxen's
@@ -2520,13 +2581,14 @@ impl Host {
                 Ok(v) => v,
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
-            let [handed, docs, views, pulls, rooms, sessions, moves] = self.from_claxen.get();
+            let [handed, docs, views, pulls, rooms, sessions, moves, drafts] =
+                self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "seen": self.seen.borrow().iter().collect::<Vec<_>>(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
-                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves},
+                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves, "drafts": drafts},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2863,13 +2925,13 @@ impl Host {
             erased: Cell::new(erased),
             served: Cell::new(0),
             seen: RefCell::default(),
-            from_claxen: Cell::new([0; 7]),
+            from_claxen: Cell::new([0; 8]),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
             refused: Cell::new(false),
             sync_complete: Cell::new(false),
             absent: RefCell::new(None),
-            outbox: clax_http::clax_link::Outbox::default(),
+            outbox: Rc::default(),
             apps,
         }
     }
@@ -2926,9 +2988,15 @@ impl Host {
                     Ok(v) => v,
                     Err(e) => return Response::error(format!("{e}"), 503),
                 };
+                // The instance's visitor keys, for the Worker's isolate's
+                // memory alone (`clax_http::clax_visitors`).
                 return Response::from_json(&serde_json::json!({
                     "complete": !copies["complete_at"].is_null(),
                     "owner_token_sha256": clax_core::secret::sha256_hex(&inst.app.token),
+                    "visitor_keys": inst.app.visitor_keys(),
+                    "visitor_cookie": clax_http::site_access::visitor_cookie_name(
+                        clax_http::site_access::secure(&inst.app),
+                    ),
                 }));
             }
             if url.path() == SITE_COPIES_PATH {
@@ -3022,11 +3090,13 @@ impl Host {
             Err(refused) => return Ok(refused),
         };
         crate::clax::as_owner(&mut req, &inst.app.token);
+        crate::clax::told_visitor(&mut req);
         self.revive(&inst).await;
         let mut res = inst.router.clone().call(req).await.map_err(rust_err)?;
-        // Before the answer leaves: the instance hears what the page's
-        // request changed of its documents (`crate::clax`).
-        self.tell_instance(&inst, false).await;
+        // The instance hears what the page's request changed of its
+        // documents (`crate::clax`), kept first, sent after the answer
+        // leaves: the answer never waits for it.
+        self.tell_instance_soon(&inst);
         let out = match Self::opened(&mut res) {
             Some((carried, att)) => self.accept(&inst, carried, att),
             None => {
@@ -3320,10 +3390,13 @@ struct PushedCall {
 /// ([`Host::site_copies`]).
 pub(crate) const SITE_COPIES_PATH: &str = "/_internal/site-copies";
 /// The instance's internal path of what the Worker asks once per isolate
-/// (`crate::SyncComplete`): `{complete, owner_token_sha256}`, whether a
-/// pass has sent every artifact its copy, and the SHA-256 of the owner's
-/// token, by which the Worker knows that token on a site host without
-/// holding it.
+/// (`crate::SyncComplete`): `{complete, owner_token_sha256, visitor_keys,
+/// visitor_cookie}`, whether a pass has sent every artifact its copy, the
+/// SHA-256 of the owner's token, by which the Worker knows that token on a
+/// site host without holding it, and, transitional
+/// (`clax_http::clax_visitors`), the instance's visitor keys and the
+/// visitor cookie's name, by which the Worker tells a clax's object who an
+/// earlier visitor cookie stood for.
 pub(crate) const WORKER_FACTS_PATH: &str = "/_internal/worker-facts";
 
 impl Host {
@@ -3454,6 +3527,23 @@ impl Host {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    /// A clax's object keeps its state key as 64 hex digits and reads back
+    /// the same 32 bytes; anything else it keeps is refused, never taken
+    /// as some other key.
+    #[test]
+    fn a_kept_state_key_reads_back_as_it_was_made() {
+        let hex = "00ff10".repeat(10) + "abcd";
+        let key = state_key_of(&hex).unwrap();
+        assert_eq!(key[0], 0x00);
+        assert_eq!(key[1], 0xff);
+        assert_eq!(key[31], 0xcd);
+        let back: String = key.iter().map(|x| format!("{x:02x}")).collect();
+        assert_eq!(back, hex);
+        for bad in ["", "ab", &"zz".repeat(32), &"a".repeat(63), &"é".repeat(32)] {
+            assert!(state_key_of(bad).is_err(), "{bad}");
+        }
+    }
 
     /// The planner refresh and the prune are due [`OPTIMIZE_MS`] after
     /// the last once something was written, and the prune at every alarm

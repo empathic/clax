@@ -461,6 +461,10 @@ async function seed(w) {
   need(link.status === 200, "the owner shares Tide tables by link, for comments", link);
   const world = await w.app("token", "PATCH", `/api/artifacts/${w.ids["Open log"]}`, { site_access: "world" });
   need(world.status === 200, "the owner opens Open log's site to the world", world);
+  // A visitor of it, their cookie minted by the Worker the seed runs on.
+  const visited = await w.site(w.ids["Open log"], "GET", "/_clax/api/whoami", null);
+  w.visitor = { cookie: setCookie(visited, "clax_visitor"), id: visited.json?.id ?? "" };
+  need(w.visitor.cookie && w.visitor.id, "a visitor of Open log holds a cookie", visited);
 
   // An asset, a tag, a deleted artifact.
   const file = multipart({ file: { filename: "tide.txt", type: "text/plain", content: "tide data" } });
@@ -648,6 +652,12 @@ function requests(w) {
   }
   add("anonymous", "GET", `site(Open log) /_clax/api/artifact`, () => w.site(w.ids["Open log"], "GET", "/_clax/api/artifact", null));
   add("anonymous", "GET", `site(Open log) /_clax/api/whoami`, () => w.site(w.ids["Open log"], "GET", "/_clax/api/whoami", null));
+  // The seed's visitor, by the cookie the older Worker minted: the same
+  // visitor, their cookie kept.
+  add("anonymous", "GET", `site(Open log) /_clax/api/whoami [old visitor cookie]`, async () => {
+    const r = await w.site(w.ids["Open log"], "GET", "/_clax/api/whoami", null, undefined, { cookie: `clax_visitor=${w.visitor.cookie}` });
+    return { status: r.status, kind: r.json?.kind ?? null, "the seed's visitor": r.json?.id === w.visitor.id, "a cookie set": Boolean(setCookie(r, "clax_visitor")) };
+  });
 
   // The site requests a clax's object hands the instance, for each kind
   // of actor that may make them: an asset uploaded, listed and deleted by

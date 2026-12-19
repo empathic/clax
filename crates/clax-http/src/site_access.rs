@@ -302,13 +302,22 @@ const VISITOR_SECRET_LABEL: &str = "clax site visitor cookie";
 /// What a visitor ID is keyed by.
 const VISITOR_ID_LABEL: &str = "clax site visitor ID";
 
+/// What the root of every artifact's own keys is keyed by
+/// ([`VisitorKeys::of_clax`]): labels of their own, so the instance's
+/// keys ([`VisitorKeys::of_token`]), which the Worker holds for the
+/// cookies minted before sites had keys of their own
+/// ([`crate::clax_visitors`]), make no artifact's.
+const CLAX_ROOT_SECRET_LABEL: &str = "clax per-artifact visitor cookie root";
+/// See [`CLAX_ROOT_SECRET_LABEL`].
+const CLAX_ROOT_ID_LABEL: &str = "clax per-artifact visitor ID root";
+
 /// The keys a site's visitor secrets and visitor IDs are made with: those
 /// [`crate::hosted::keyed_mac`] makes from the daemon token for
 /// [`VISITOR_SECRET_LABEL`] and [`VISITOR_ID_LABEL`]
-/// ([`crate::hosted::mac_key`]). A server that holds them and not the token
-/// (a clax's own, `AppState::site_keys`) mints, takes and names visitors
-/// byte for byte as the token's holder does; the token cannot be had back
-/// from them. They cross as hex; `Debug` shows neither.
+/// ([`crate::hosted::mac_key`]), or an artifact's own
+/// ([`VisitorKeys::of_clax`]), which a clax's own server holds in place of
+/// the token (`AppState::site_keys`); the token cannot be had back from
+/// either. They cross as hex; `Debug` shows neither.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "KeysWire", into = "KeysWire")]
 pub struct VisitorKeys {
@@ -366,9 +375,10 @@ impl std::fmt::Debug for VisitorKeys {
 
 impl VisitorKeys {
     /// The key a site's handshake state secrets are signed with
-    /// ([`new_state_secret`]): made from the secret key for this use
-    /// alone, so only a server holding these keys (the instance, or the
-    /// clax's own server) makes or takes one.
+    /// ([`new_state_secret`]) on a server that serves its sites itself
+    /// (the local daemon): made from the secret key for this use alone.
+    /// A clax's own server on the Worker signs them with a key its object
+    /// made and keeps alone (`AppState::site_state_key`).
     pub fn state_key(&self) -> [u8; 32] {
         clax_core::secret::hmac_sha256(&self.secret, b"clax-site-state-key")
     }
@@ -380,6 +390,70 @@ impl VisitorKeys {
             id: crate::hosted::mac_key(token, VISITOR_ID_LABEL),
         }
     }
+
+    /// Artifact `aid`'s own keys on the instance whose daemon token is
+    /// `token`: [`VisitorKeys::for_clax`] of the root the token makes for
+    /// [`CLAX_ROOT_SECRET_LABEL`] and [`CLAX_ROOT_ID_LABEL`], never of the
+    /// instance's own keys ([`VisitorKeys::of_token`]). A clax's own server
+    /// is sent its artifact's alone ([`crate::site_host::SiteCopy`]): a
+    /// visitor secret it mints is taken at that site alone, and neither
+    /// the root, the instance's keys nor another artifact's can be had
+    /// back from them.
+    pub fn of_clax(token: &str, aid: &ArtifactId) -> VisitorKeys {
+        VisitorKeys {
+            secret: crate::hosted::mac_key(token, CLAX_ROOT_SECRET_LABEL),
+            id: crate::hosted::mac_key(token, CLAX_ROOT_ID_LABEL),
+        }
+        .for_clax(aid)
+    }
+
+    /// Artifact `aid`'s keys made from these (a root): each the
+    /// HMAC-SHA256, under the key of its label, of [`clax_key_message`] for
+    /// that label and the artifact's ID.
+    fn for_clax(&self, aid: &ArtifactId) -> VisitorKeys {
+        VisitorKeys {
+            secret: clax_core::secret::hmac_sha256(
+                &self.secret,
+                &clax_key_message(VISITOR_SECRET_LABEL, aid),
+            ),
+            id: clax_core::secret::hmac_sha256(&self.id, &clax_key_message(VISITOR_ID_LABEL, aid)),
+        }
+    }
+}
+
+/// What an artifact's own key of `label` is the MAC of
+/// ([`VisitorKeys::for_clax`]): [`CLAX_KEY_PREFIX`], the label, a newline
+/// and the artifact's ID. Every other message these keys MAC is newline
+/// free (a minted secret's nonce, [`mint_visitor_secret`]; a secret and an
+/// artifact's ID, [`visitor_id`]) and none begins so: a MAC a cookie or a
+/// visitor ID shows is never an artifact's key.
+fn clax_key_message(label: &str, aid: &ArtifactId) -> Vec<u8> {
+    let mut m = CLAX_KEY_PREFIX.to_vec();
+    m.extend_from_slice(label.as_bytes());
+    m.push(b'\n');
+    m.extend_from_slice(aid.as_str().as_bytes());
+    m
+}
+
+/// The start of every message an artifact's own key is made of
+/// ([`clax_key_message`]).
+const CLAX_KEY_PREFIX: &[u8] = b"clax per-artifact visitor key\n";
+
+/// Whether `v` has a minted visitor secret's form
+/// ([`mint_visitor_secret`]: 22 base64url characters, a `.`, 32 lowercase
+/// hex digits), whatever key made it: one a clax's own keys refuse may be
+/// one the instance's keys made before that clax had its own
+/// ([`crate::clax_visitors`]).
+pub fn visitor_secret_form(v: &str) -> bool {
+    let Some((nonce, mac)) = v.split_once('.') else {
+        return false;
+    };
+    nonce.len() == 22
+        && nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && mac.len() == 32
+        && mac.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A new visitor secret: 22 base64url characters (16 random bytes), a
@@ -553,7 +627,7 @@ fn state_signed(aid: &ArtifactId, nonce: &str, expires: i64) -> Vec<u8> {
 
 /// A new state secret for clax `aid`'s site, lasting [`STATE_TTL_SECS`]
 /// from `now`: `<nonce>.<expires>.<mac>`, the MAC under `key`, which only
-/// the site's server holds ([`VisitorKeys::state_key`]).
+/// the site's server holds (`AppState::state_key`).
 pub fn new_state_secret(key: &[u8; 32], aid: &ArtifactId, now: i64) -> StateSecret {
     use clax_core::secret::{base64url, hmac_sha256, random_bytes};
     let nonce = base64url(&random_bytes::<16>());
@@ -597,8 +671,7 @@ pub fn verify_state_secret(
 /// ([`verify_state_secret`]).
 pub fn held_state(s: &AppState, aid: &ArtifactId, headers: &HeaderMap) -> Option<StateSecret> {
     let secret = state_in(headers, secure(s))?;
-    let key = s.visitor_keys().state_key();
-    verify_state_secret(&key, aid, &secret, s.apps.now())
+    verify_state_secret(&s.state_key(), aid, &secret, s.apps.now())
 }
 
 /// The handshake state for a request with `headers` on clax `aid`'s
@@ -616,7 +689,7 @@ pub fn state_for(s: &AppState, aid: &ArtifactId, headers: &HeaderMap) -> StateSe
     let now = s.apps.now();
     match held_state(s, aid, headers) {
         Some(held) if held.expires - now > STATE_TTL_SECS / 2 => held,
-        _ => new_state_secret(&s.visitor_keys().state_key(), aid, now),
+        _ => new_state_secret(&s.state_key(), aid, now),
     }
 }
 
@@ -1177,18 +1250,45 @@ pub async fn site_access_layer(
     if authority == Authority::Visitor {
         let path = req.uri().path().to_string();
         let keys = s.visitor_keys();
-        let held = cookie_value(req.headers(), visitor_cookie_name(secure))
-            .filter(|v| visitor_secret_ok(&keys, v));
+        let cookie = cookie_value(req.headers(), visitor_cookie_name(secure));
+        let held = cookie.clone().filter(|v| visitor_secret_ok(&keys, v));
+        // A cookie the instance's own keys minted before this clax had
+        // its own: the visitor it stood for, as the Worker told
+        // (`crate::clax_visitors`).
+        let told = req
+            .extensions()
+            .get::<crate::clax_visitors::Told>()
+            .cloned();
+        let earlier = match cookie.filter(|_| held.is_none()) {
+            Some(v) => match crate::clax_visitors::earlier(&s, &v, told.as_ref()).await {
+                crate::clax_visitors::Earlier::Known(id) => Some((v, id)),
+                crate::clax_visitors::Earlier::Unknown => None,
+                crate::clax_visitors::Earlier::Busy(e) => {
+                    let mut res = e.into_response();
+                    res.extensions_mut().insert(SiteAnswer::default());
+                    return res;
+                }
+            },
+            None => None,
+        };
         // Only a navigation and the runtime's own calls set the cookie: a
         // file or an asset a shared cache may keep never does. Two first
         // requests at once each set one; the browser keeps the last set.
-        let mints = held.is_none() && (page_load || path.starts_with("/_clax/api/"));
-        let secret = held.unwrap_or_else(|| mint_visitor_secret(&keys));
-        req.extensions_mut().insert(SiteCaller::Visitor(visitor_id(
-            &keys,
-            &site.artifact,
-            &secret,
-        )));
+        let mints =
+            held.is_none() && earlier.is_none() && (page_load || path.starts_with("/_clax/api/"));
+        let (secret, id) = match (held, earlier) {
+            (Some(secret), _) => {
+                let id = visitor_id(&keys, &site.artifact, &secret);
+                (secret, id)
+            }
+            (None, Some(known)) => known,
+            (None, None) => {
+                let secret = mint_visitor_secret(&keys);
+                let id = visitor_id(&keys, &site.artifact, &secret);
+                (secret, id)
+            }
+        };
+        req.extensions_mut().insert(SiteCaller::Visitor(id));
         let mut res = next.run(req).await;
         if mints {
             res.headers_mut()
@@ -1419,6 +1519,84 @@ mod tests {
         assert_eq!(id, visitor_id(&tok, &a, &secret));
         assert_ne!(id, visitor_id(&tok, &b, &secret));
         assert!(clax_core::db::doc_path(&format!("data/users/{id}/n")).is_ok());
+    }
+
+    /// Each artifact's own keys are its own: a secret minted under one
+    /// clax's keys is taken at no other's nor under the instance's keys,
+    /// and the same browser's IDs differ between them; every minted secret
+    /// has the form an earlier one is asked after by.
+    #[test]
+    fn each_clax_s_visitor_keys_are_its_own() {
+        let instance = VisitorKeys::of_token("tok");
+        let a = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
+        let b = ArtifactId::parse("8q3k9mzx2b4t").unwrap();
+        let (ka, kb) = (
+            VisitorKeys::of_clax("tok", &a),
+            VisitorKeys::of_clax("tok", &b),
+        );
+        assert!(ka != kb && ka != instance && kb != instance);
+        assert!(
+            ka == VisitorKeys::of_clax("tok", &a),
+            "the same for the same artifact"
+        );
+        assert!(
+            ka != VisitorKeys::of_clax("another token", &a),
+            "another instance's are its own"
+        );
+        // The instance's keys, which the Worker holds, make no artifact's.
+        assert!(ka != instance.for_clax(&a));
+        let at_a = mint_visitor_secret(&ka);
+        assert!(visitor_secret_ok(&ka, &at_a));
+        assert!(!visitor_secret_ok(&kb, &at_a), "not at another clax");
+        assert!(!visitor_secret_ok(&instance, &at_a), "nor at the instance");
+        let earlier = mint_visitor_secret(&instance);
+        assert!(!visitor_secret_ok(&ka, &earlier));
+        for s in [&at_a, &earlier] {
+            assert!(visitor_secret_form(s), "{s}");
+        }
+        for s in [
+            "",
+            "x",
+            "v_0123456789abcdef012345",
+            &format!("{}.ZZ", &at_a[..22]),
+        ] {
+            assert!(!visitor_secret_form(s), "{s}");
+        }
+        // The wire carries a clax's keys alone, never the instance's.
+        let wire = serde_json::to_string(&ka).unwrap();
+        assert!(!wire.contains(&serde_json::to_string(&instance).unwrap()[11..43]));
+    }
+
+    /// An artifact's own key is the MAC of a labelled message, which no
+    /// message the instance's keys MAC for a cookie or a visitor ID can be:
+    /// those are newline free and never start with the label's prefix.
+    #[test]
+    fn an_artifact_s_keys_are_made_of_a_message_no_cookie_or_id_is() {
+        let aid = ArtifactId::parse("7q3k9mzx2b4t").unwrap();
+        let instance = VisitorKeys::of_token("tok");
+        for label in [VISITOR_SECRET_LABEL, VISITOR_ID_LABEL] {
+            let m = clax_key_message(label, &aid);
+            assert!(m.starts_with(CLAX_KEY_PREFIX) && m.contains(&b'\n'));
+            assert!(m.ends_with(format!("{label}\n{}", aid.as_str()).as_bytes()));
+        }
+        assert!(CLAX_KEY_PREFIX.contains(&b'\n'));
+        for _ in 0..32 {
+            let s = mint_visitor_secret(&instance);
+            let (nonce, _) = s.split_once('.').unwrap();
+            assert!(!nonce.contains('\n') && !nonce.as_bytes().starts_with(CLAX_KEY_PREFIX));
+            let id_msg = format!("{s} {}", aid.as_str());
+            assert!(!id_msg.contains('\n'));
+        }
+        // Not the bare artifact ID's MAC.
+        let k = instance.for_clax(&aid);
+        assert_ne!(
+            k.secret,
+            clax_core::secret::hmac_sha256(&instance.secret, aid.as_str().as_bytes())
+        );
+        assert_ne!(
+            k.id,
+            clax_core::secret::hmac_sha256(&instance.id, aid.as_str().as_bytes())
+        );
     }
 
     #[test]

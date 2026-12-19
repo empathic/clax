@@ -369,6 +369,15 @@ pub struct AppState {
     /// ([`crate::clax_link`]): the site requests it cannot answer from its
     /// copy go there. `None` on every other server.
     pub instance_link: Option<Arc<dyn crate::clax_link::InstanceLink>>,
+    /// On a clax's own server on the Worker, the key its site's handshake
+    /// states are signed with ([`crate::site_access::new_state_secret`]):
+    /// random, made by its object and kept in its storage alone, so no
+    /// other server, the instance included, makes or takes one. `None`
+    /// elsewhere ([`AppState::state_key`]).
+    pub site_state_key: Option<[u8; 32]>,
+    /// On a clax's own server, how its draft requests reach the instance
+    /// ([`crate::clax_link::DraftPulls`]).
+    pub draft_pulls: Arc<crate::clax_link::DraftPulls>,
     /// The queue owner of each job client ([`crate::jobs_owner`]), in
     /// memory only: empty at every start.
     pub jobs_owners: Arc<crate::jobs_owner::JobsOwners>,
@@ -499,6 +508,23 @@ impl AppState {
         self.site_keys
             .clone()
             .unwrap_or_else(|| crate::site_access::VisitorKeys::of_token(&self.token))
+    }
+
+    /// Artifact `aid`'s own visitor keys, which the instance sends its own
+    /// server ([`crate::site_access::VisitorKeys::of_clax`]).
+    pub fn clax_visitor_keys(
+        &self,
+        aid: &clax_core::ArtifactId,
+    ) -> crate::site_access::VisitorKeys {
+        crate::site_access::VisitorKeys::of_clax(&self.token, aid)
+    }
+
+    /// The key this server's site handshake states are signed with: the
+    /// one its object keeps ([`AppState::site_state_key`]), else the one
+    /// its visitor keys make ([`crate::site_access::VisitorKeys::state_key`]).
+    pub fn state_key(&self) -> [u8; 32] {
+        self.site_state_key
+            .unwrap_or_else(|| self.visitor_keys().state_key())
     }
 
     /// The state for `p`: the daemon's deadlines and caches, empty
@@ -637,6 +663,8 @@ impl AppState {
             site_sends: Arc::default(),
             site_keys: None,
             instance_link: None,
+            site_state_key: None,
+            draft_pulls: Arc::default(),
             web: p.web,
             quickstart: None,
             embed: p.embed,

@@ -26,6 +26,13 @@
 //!   one: its copy is sent as [`SiteSync`] sends any, and the answer
 //!   ([`Pulled`]) says whether the instance holds the artifact and whether
 //!   a pass has sent every artifact its copy.
+//! - [`push_drafts`], whenever an artifact's live drafts change (a revision,
+//!   an end, an idle sweep: `Event::Drafts`, heard by [`SiteSync`]): what
+//!   changed since the last send that server took (each revised agent's
+//!   draft, each ended agent's end), or, when its own server asks for them
+//!   or the instance has sent it nothing since it started, the whole set
+//!   ([`DraftsCopy`]), which that server keeps in memory alone, so it
+//!   serves `/_clax/draft/…` itself and an ended draft is gone there too.
 //! - [`admit_room`], as the instance decides an app host room socket of a
 //!   hosted browser session that an artifact's own server holds: the
 //!   session's holder is admitted and its rows sent. That socket stays the
@@ -137,11 +144,11 @@ pub const FLUSH_ROUNDS: usize = 4;
 pub const HEARD_LOG: usize = 1024;
 
 /// One call to an artifact's own server: the rows it takes in, in order
-/// ([`clax_store::Store::import_clax`]), and the keys the instance's site
-/// visitors are known by ([`crate::site_access::VisitorKeys`]), so its
-/// visitor secrets and IDs are the instance's. It never carries the
-/// owner's token: the server acts as the owner, for an owner's pass, with
-/// a secret of its own.
+/// ([`clax_store::Store::import_clax`]), and the artifact's own visitor
+/// keys ([`crate::site_access::VisitorKeys::of_clax`]), so a visitor secret
+/// it mints is taken at its site alone. It never carries the owner's token
+/// nor the instance's keys: the server acts as the owner, for an owner's
+/// pass, with a secret of its own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SiteCopy {
     pub artifact: String,
@@ -156,6 +163,186 @@ pub struct SiteCopy {
     /// taken and changes nothing. 0 is a copy of no sequence, always taken.
     #[serde(default)]
     pub seq: u64,
+}
+
+/// An artifact's live drafts as its own server takes them
+/// ([`push_drafts`]): `whole`, every one (an empty list ends every one it
+/// held); else the drafts of the agents whose draft changed, each in place
+/// of the one it held of that agent, and the agents whose draft `ended`.
+/// It crosses as [`DraftsCopy::encode`] makes it: the files' bytes as they
+/// are, never base64.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftsCopy {
+    pub artifact: String,
+    pub whole: bool,
+    pub drafts: Vec<clax_core::drafts::DraftCopy>,
+    pub ended: Vec<String>,
+}
+
+/// [`DraftsCopy`]'s header on the wire.
+#[derive(Serialize, Deserialize)]
+struct WireDrafts {
+    artifact: String,
+    whole: bool,
+    drafts: Vec<WireDraft>,
+    ended: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireDraft {
+    agent: String,
+    harness: String,
+    base_version: u32,
+    note: Option<String>,
+    token: String,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    files: Option<BTreeMap<String, WireFile>>,
+    withheld: BTreeSet<String>,
+}
+
+/// A draft file on the wire: removed, or its type and how many of the
+/// bytes after the header are its own.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WireFile {
+    Removed,
+    Bytes { content_type: String, len: usize },
+}
+
+impl DraftsCopy {
+    /// The copy as it crosses: the header's length (4 bytes, big-endian),
+    /// the header as JSON (every field but the files' bytes), then every
+    /// file's bytes in the header's order.
+    pub fn encode(&self) -> Vec<u8> {
+        use clax_core::drafts::DraftFile;
+        let mut bytes: Vec<u8> = Vec::new();
+        let drafts = self
+            .drafts
+            .iter()
+            .map(|d| WireDraft {
+                agent: d.agent.clone(),
+                harness: d.harness.clone(),
+                base_version: d.base_version,
+                note: d.note.clone(),
+                token: d.token.clone(),
+                updated_at: d.updated_at,
+                files: d.files.as_ref().map(|files| {
+                    files
+                        .iter()
+                        .map(|(p, f)| {
+                            let w = match f {
+                                DraftFile::Removed => WireFile::Removed,
+                                DraftFile::Bytes {
+                                    bytes: b,
+                                    content_type,
+                                } => {
+                                    bytes.extend_from_slice(b);
+                                    WireFile::Bytes {
+                                        content_type: content_type.clone(),
+                                        len: b.len(),
+                                    }
+                                }
+                            };
+                            (p.clone(), w)
+                        })
+                        .collect()
+                }),
+                withheld: d.withheld.clone(),
+            })
+            .collect();
+        let header = serde_json::to_vec(&WireDrafts {
+            artifact: self.artifact.clone(),
+            whole: self.whole,
+            drafts,
+            ended: self.ended.clone(),
+        })
+        .unwrap_or_default();
+        let mut out = Vec::with_capacity(4 + header.len() + bytes.len());
+        out.extend_from_slice(&(header.len() as u32).to_be_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&bytes);
+        out
+    }
+
+    /// The copy [`DraftsCopy::encode`] made `b` of.
+    ///
+    /// # Errors
+    /// [`CoreError::Invalid`] for anything else.
+    pub fn decode(b: &[u8]) -> Result<DraftsCopy> {
+        use clax_core::drafts::DraftFile;
+        let bad = |why: &str| CoreError::Invalid {
+            code: "not_drafts_copy",
+            message: format!("not a drafts copy: {why}"),
+        };
+        let (len, rest) = b.split_first_chunk::<4>().ok_or_else(|| bad("too short"))?;
+        let len = u32::from_be_bytes(*len) as usize;
+        if rest.len() < len {
+            return Err(bad("its header is cut short"));
+        }
+        let (header, mut bytes) = rest.split_at(len);
+        let w: WireDrafts = serde_json::from_slice(header).map_err(|e| bad(&e.to_string()))?;
+        let mut drafts = Vec::with_capacity(w.drafts.len());
+        for d in w.drafts {
+            let files = match d.files {
+                None => None,
+                Some(files) => {
+                    let mut out = BTreeMap::new();
+                    for (p, f) in files {
+                        let f = match f {
+                            WireFile::Removed => DraftFile::Removed,
+                            WireFile::Bytes { content_type, len } => {
+                                if bytes.len() < len {
+                                    return Err(bad("its files are cut short"));
+                                }
+                                let (mine, after) = bytes.split_at(len);
+                                bytes = after;
+                                DraftFile::Bytes {
+                                    bytes: mine.into(),
+                                    content_type,
+                                }
+                            }
+                        };
+                        out.insert(p, f);
+                    }
+                    Some(out)
+                }
+            };
+            drafts.push(clax_core::drafts::DraftCopy {
+                agent: d.agent,
+                harness: d.harness,
+                base_version: d.base_version,
+                note: d.note,
+                token: d.token,
+                updated_at: d.updated_at,
+                files,
+                withheld: d.withheld,
+            });
+        }
+        if !bytes.is_empty() {
+            return Err(bad("bytes no file names"));
+        }
+        Ok(DraftsCopy {
+            artifact: w.artifact,
+            whole: w.whole,
+            drafts,
+            ended: w.ended,
+        })
+    }
+
+    /// Takes the copy into `drafts`, the registry of artifact
+    /// [`DraftsCopy::artifact`]'s own server.
+    pub fn hold_in(self, drafts: &clax_core::drafts::Drafts) {
+        if self.whole {
+            drafts.hold_copies(&self.artifact, self.drafts);
+            return;
+        }
+        for agent in &self.ended {
+            drafts.end_copy(&self.artifact, agent);
+        }
+        for d in self.drafts {
+            drafts.hold_copy(&self.artifact, d);
+        }
+    }
 }
 
 /// Where artifacts' sites are served (see the module docs).
@@ -174,6 +361,13 @@ pub trait SiteHost: Send + Sync {
     /// Erases everything artifact `aid`'s own server keeps (it was
     /// deleted).
     async fn erase(&self, aid: &ArtifactId) -> Result<()>;
+
+    /// Hands `drafts`, artifact `aid`'s live drafts or what changed of
+    /// them, to its own server, which has taken them when this returns
+    /// `Ok` ([`push_drafts`]). Nothing by default.
+    async fn send_drafts(&self, _aid: &ArtifactId, _drafts: DraftsCopy) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// This server's own store serves every site: nothing is handed off.
@@ -193,6 +387,106 @@ impl SiteHost for LocalSites {
     async fn erase(&self, _aid: &ArtifactId) -> Result<()> {
         Ok(())
     }
+}
+
+/// Sends artifact `aid`'s own server its live drafts ([`DraftsCopy`]), one
+/// at a time with its copies ([`Sends`]): with `whole`, or when nothing was
+/// sent it since this server started, every one, the newest with their
+/// files while they come to at most
+/// [`clax_core::drafts::MAX_HELD_COPY_BYTES`]; else what changed since the
+/// last send it took ([`Sends`] keeps each agent's token sent): each agent
+/// whose revision is new, with its files, and each whose draft ended;
+/// nothing when nothing did. Nothing where this server's own store serves
+/// every site.
+///
+/// It waits for another send of the artifact as a pull does, at most
+/// [`HOLD_TIMEOUT`], and for its own at most [`SEND_TIMEOUT`].
+///
+/// # Errors
+/// The site host's, or `Io` (timed out): the drafts are left due
+/// ([`SiteSync`] sends them again), and what was sent before stays what
+/// the next send is told against.
+pub async fn push_drafts(s: &crate::state::AppState, aid: &ArtifactId, whole: bool) -> Result<()> {
+    push_drafts_with(s, aid, whole, Wait::Bounded)
+        .await
+        .map(|_| ())
+}
+
+/// [`push_drafts`], waiting for another send of the artifact by `wait`:
+/// `Ok(false)` when another send holds it and `wait` is [`Wait::Never`]
+/// (the drafts are left due again for that send's request).
+async fn push_drafts_with(
+    s: &crate::state::AppState,
+    aid: &ArtifactId,
+    whole: bool,
+    wait: Wait,
+) -> Result<bool> {
+    if s.site_host.served_here() {
+        return Ok(true);
+    }
+    let Some(_one) = s
+        .site_sends
+        .hold_for(aid.as_str(), wait, Owe::Drafts)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let sent = s.site_sends.drafts_sent(aid.as_str());
+    let (copy, now) = match sent.filter(|_| !whole) {
+        None => {
+            let drafts = s
+                .drafts
+                .copies(aid.as_str(), clax_core::drafts::MAX_HELD_COPY_BYTES);
+            let now = drafts
+                .iter()
+                .map(|d| (d.agent.clone(), d.token.clone()))
+                .collect();
+            let copy = DraftsCopy {
+                artifact: aid.as_str().to_string(),
+                whole: true,
+                drafts,
+                ended: Vec::new(),
+            };
+            (copy, now)
+        }
+        Some(sent) => {
+            let live = s.drafts.live_tokens(aid.as_str());
+            let ended: Vec<String> = sent
+                .keys()
+                .filter(|a| !live.contains_key(*a))
+                .cloned()
+                .collect();
+            let mut now: BTreeMap<String, String> = sent.clone();
+            for a in &ended {
+                now.remove(a);
+            }
+            let mut drafts = Vec::new();
+            for (agent, token) in &live {
+                if sent.get(agent) == Some(token) {
+                    continue;
+                }
+                if let Some(d) = s.drafts.copy_of(aid.as_str(), agent) {
+                    now.insert(agent.clone(), d.token.clone());
+                    drafts.push(d);
+                }
+            }
+            if drafts.is_empty() && ended.is_empty() {
+                return Ok(true);
+            }
+            let copy = DraftsCopy {
+                artifact: aid.as_str().to_string(),
+                whole: false,
+                drafts,
+                ended,
+            };
+            (copy, now)
+        }
+    };
+    s.site_sends
+        .bounded(s.site_host.send_drafts(aid, copy))
+        .await?;
+    s.site_sends.drafts_were_sent(aid.as_str(), now);
+    Ok(true)
 }
 
 /// Admits the holder of the hosted browser session whose cookie's SHA-256
@@ -227,7 +521,7 @@ pub async fn admit_room(s: &crate::state::AppState, aid: &ArtifactId, session: &
         .await?;
     let copy = SiteCopy {
         artifact: aid.as_str().to_string(),
-        keys: s.visitor_keys(),
+        keys: s.clax_visitor_keys(aid),
         rows: vec![rows],
         seq,
     };
@@ -355,25 +649,32 @@ async fn move_app_data(s: &crate::state::AppState, aid: &ArtifactId) -> bool {
 
 /// What a [`SiteSync`] has to do: send these artifacts their copies (with
 /// `all`, every admitted artifact, and another pass over every artifact),
-/// send these holders' rows where they were admitted, and erase the
-/// artifacts deleted.
+/// send these holders' rows where they were admitted, send these
+/// artifacts their live drafts ([`push_drafts`]), and erase the artifacts
+/// deleted.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Due {
     pub all: bool,
     pub artifacts: BTreeSet<String>,
     pub holders: BTreeSet<AccessOf>,
+    pub drafts: BTreeSet<String>,
     pub deleted: BTreeSet<String>,
 }
 
 impl Due {
     fn is_empty(&self) -> bool {
-        !self.all && self.artifacts.is_empty() && self.holders.is_empty() && self.deleted.is_empty()
+        !self.all
+            && self.artifacts.is_empty()
+            && self.holders.is_empty()
+            && self.drafts.is_empty()
+            && self.deleted.is_empty()
     }
 
     fn merge(&mut self, other: Due) {
         self.all |= other.all;
         self.artifacts.extend(other.artifacts);
         self.holders.extend(other.holders);
+        self.drafts.extend(other.drafts);
         self.deleted.extend(other.deleted);
     }
 
@@ -392,6 +693,9 @@ impl Due {
                 .into_iter()
                 .filter(|h| made.holders.contains(h))
                 .collect(),
+            // Drafts are sent apart from copies, and no request's answer
+            // waits for them.
+            drafts: BTreeSet::new(),
             deleted: BTreeSet::new(),
         }
     }
@@ -466,6 +770,10 @@ pub struct Sends {
     /// This start's copy epoch (0 before the first copy) and the last
     /// number minted in it ([`Sends::mint`]).
     seq: Mutex<(u64, u64)>,
+    /// Of each artifact, the live drafts its own server last took
+    /// ([`push_drafts`]): each agent's handle and its revision's token. In
+    /// memory alone: after a restart the next send is whole.
+    drafts_sent: Mutex<HashMap<String, BTreeMap<String, String>>>,
 }
 
 impl Default for Sends {
@@ -528,6 +836,7 @@ enum Wait {
 enum Owe {
     Copy,
     Erase,
+    Drafts,
 }
 
 fn timed_out(what: &str) -> CoreError {
@@ -550,6 +859,7 @@ impl Sends {
             unmoved: Mutex::default(),
             timer,
             seq: Mutex::default(),
+            drafts_sent: Mutex::default(),
         }
     }
 
@@ -667,11 +977,32 @@ impl Sends {
         self.lock_again().artifacts.insert(aid.to_string());
     }
 
+    fn lock_drafts(&self) -> std::sync::MutexGuard<'_, HashMap<String, BTreeMap<String, String>>> {
+        self.drafts_sent.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The live drafts artifact `aid`'s own server last took, if any was
+    /// sent since this server started.
+    fn drafts_sent(&self, aid: &str) -> Option<BTreeMap<String, String>> {
+        self.lock_drafts().get(aid).cloned()
+    }
+
+    /// Notes that artifact `aid`'s own server took `now` as its live drafts.
+    fn drafts_were_sent(&self, aid: &str, now: BTreeMap<String, String>) {
+        self.lock_drafts().insert(aid.to_string(), now);
+    }
+
+    /// Forgets what artifact `aid`'s own server held (it was erased).
+    fn drafts_forget(&self, aid: &str) {
+        self.lock_drafts().remove(aid);
+    }
+
     fn owe(&self, aid: &str, owe: Owe) {
         let mut again = self.lock_again();
         match owe {
             Owe::Copy => again.artifacts.insert(aid.to_string()),
             Owe::Erase => again.deleted.insert(aid.to_string()),
+            Owe::Drafts => again.drafts.insert(aid.to_string()),
         };
     }
 
@@ -819,6 +1150,7 @@ impl Flying {
             all: self.all > 0,
             artifacts: self.artifacts.keys().cloned().collect(),
             holders: self.holders.keys().cloned().collect(),
+            drafts: BTreeSet::new(),
             deleted: BTreeSet::new(),
         }
     }
@@ -847,6 +1179,8 @@ impl SiteSync {
     /// to the rows its site reads (`SiteRows`: its metadata, its assets,
     /// an app bundle or install, a share added or changed, a live page
     /// re-keyed or merged away),
+    /// and, apart from its copy, its live drafts (`Drafts`: a revision, an
+    /// end, an idle sweep),
     /// however the write arrived (a request, a tool call on `/mcp`, a
     /// site request the instance was handed). These are what the site
     /// routes and the page runtime read of the copy, and what a site room
@@ -855,6 +1189,9 @@ impl SiteSync {
         match e {
             Event::ArtifactDeleted { artifact_id } => {
                 due.deleted.insert(artifact_id.clone());
+            }
+            Event::Drafts { artifact_id, .. } => {
+                due.drafts.insert(artifact_id.clone());
             }
             Event::Version { artifact_id, .. }
             | Event::SiteAccess { artifact_id, .. }
@@ -1393,6 +1730,8 @@ impl<'a> Owed<'a> {
                 .difference(&self.flying.holders)
                 .cloned()
                 .collect(),
+            // Drafts are not counted as held ([`Flying`]).
+            drafts: BTreeSet::new(),
             deleted: more
                 .deleted
                 .difference(&self.flying.deleted)
@@ -1480,6 +1819,7 @@ async fn erase_one(s: &crate::state::AppState, id: &ArtifactId, wait: Wait) -> R
     };
     s.site_sends.bounded(s.site_host.erase(id)).await?;
     one.land(u64::MAX);
+    s.site_sends.drafts_forget(id.as_str());
     let forget = id.as_str().to_string();
     s.store.call(move |st| st.clax_forget(&forget)).await?;
     Ok(true)
@@ -1506,6 +1846,25 @@ async fn send_due(s: &crate::state::AppState, due: &mut Due, wait: Wait) -> bool
             }
             Err(e) => {
                 tracing::warn!(artifact = aid.as_str(), error = %e, "a deleted artifact's own site was not erased");
+            }
+        }
+    }
+    for aid in due.drafts.clone() {
+        let Ok(id) = ArtifactId::parse(&aid) else {
+            due.drafts.remove(&aid);
+            continue;
+        };
+        if due.deleted.contains(&aid) {
+            due.drafts.remove(&aid);
+            continue;
+        }
+        match push_drafts_with(s, &id, false, wait).await {
+            // Sent, or left due again for the send that holds it.
+            Ok(_) => {
+                due.drafts.remove(&aid);
+            }
+            Err(e) => {
+                tracing::warn!(artifact = aid.as_str(), error = %e, "an artifact's own site was not sent its drafts");
             }
         }
     }
@@ -1718,7 +2077,7 @@ async fn send_rows(
     };
     let copy = SiteCopy {
         artifact: aid.to_string(),
-        keys: s.visitor_keys(),
+        keys: s.clax_visitor_keys(&id),
         rows,
         seq,
     };
@@ -1819,6 +2178,63 @@ pub async fn take_in(s: &crate::state::AppState, copy: SiteCopy) -> Result<Optio
 mod tests {
     use super::*;
 
+    /// A drafts copy crosses as it is: its files' bytes as they are (no
+    /// base64), a draft whose files are not carried and the ended agents
+    /// alike; anything cut short or with bytes no file names is refused.
+    #[test]
+    fn a_drafts_copy_crosses_with_its_bytes_as_they_are() {
+        use clax_core::drafts::{DraftCopy, DraftFile};
+        let file = |b: &[u8]| DraftFile::Bytes {
+            bytes: b.into(),
+            content_type: "text/html".into(),
+        };
+        let at: chrono::DateTime<chrono::Utc> = "2026-12-16T10:00:00Z".parse().unwrap();
+        let copy = DraftsCopy {
+            artifact: "7q3k9mzx2b4t".into(),
+            whole: false,
+            drafts: vec![
+                DraftCopy {
+                    agent: "a_1".into(),
+                    harness: "claude".into(),
+                    base_version: 2,
+                    note: Some("n".into()),
+                    token: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+                    updated_at: at,
+                    files: Some(
+                        [
+                            ("index.html".to_string(), file(b"<p>\x00\xff raw</p>")),
+                            ("gone.css".to_string(), DraftFile::Removed),
+                            ("b.txt".to_string(), file(b"bee")),
+                        ]
+                        .into(),
+                    ),
+                    withheld: ["secret.css".to_string()].into(),
+                },
+                DraftCopy {
+                    agent: "a_2".into(),
+                    harness: "codex".into(),
+                    base_version: 2,
+                    note: None,
+                    token: "BBBBBBBBBBBBBBBBBBBBBB".into(),
+                    updated_at: at,
+                    files: None,
+                    withheld: BTreeSet::new(),
+                },
+            ],
+            ended: vec!["a_3".into()],
+        };
+        let wire = copy.encode();
+        let raw: &[u8] = b"<p>\x00\xff raw</p>";
+        assert!(wire.windows(raw.len()).any(|w| w == raw), "raw bytes");
+        assert_eq!(DraftsCopy::decode(&wire).unwrap(), copy);
+        for cut in [0, 3, 10, wire.len() - 1] {
+            assert!(DraftsCopy::decode(&wire[..cut]).is_err(), "{cut}");
+        }
+        let mut more = wire.clone();
+        more.push(0);
+        assert!(DraftsCopy::decode(&more).is_err());
+    }
+
     fn due_of(events: &[Event]) -> Due {
         let mut due = Due::default();
         for e in events {
@@ -1861,6 +2277,10 @@ mod tests {
                 artifact_id: "ghjkmnpqrstv".into(),
             },
             Event::Agents { artifacts: vec![a] },
+            Event::Drafts {
+                artifact_id: "hjkmnpqrstvw".into(),
+                drafts: Vec::new(),
+            },
         ]);
         assert!(!due.all);
         assert_eq!(
@@ -1877,6 +2297,11 @@ mod tests {
         assert_eq!(
             due.deleted.into_iter().collect::<Vec<_>>(),
             ["ghjkmnpqrstv"]
+        );
+        assert_eq!(
+            due.drafts.into_iter().collect::<Vec<_>>(),
+            ["hjkmnpqrstvw"],
+            "a draft's change sends its drafts, not its copy"
         );
         // At no artifact: whose reading changed, never every artifact.
         let of = vec![
