@@ -13,9 +13,10 @@
 //!   The Worker's instance sends from its alarm, which it sets for the
 //!   next notice due after every request; the daemon from [`run`], woken
 //!   by every event and when the next is due.
-//! - **A first pass.** [`record_first_pass`] answers a shell object's
-//!   request to record that a session has a pass at its clax (rule 6),
-//!   as [`WireRecorded`].
+//! - **A first pass.** [`pass_for_ticket`], where a shell object answers
+//!   that a session's first pass at its clax waits for the instance,
+//!   records it there ([`record_first_pass`], rule 6) and hands the
+//!   shell object the answer ([`WireRecorded`]) before the pass is issued.
 
 use crate::access_host::{AccessHost, AccessOp, AccessReply, WireIssue, key_hex, key_of};
 use crate::state::AppState;
@@ -189,7 +190,8 @@ pub async fn run(s: AppState) {
 #[cfg(not(target_arch = "wasm32"))]
 pub const IDLE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// A shell object's request to record a first pass (rule 6).
+/// What a shell object asks the instance to record before a session's
+/// first pass at its clax (rule 6; [`pass_for_ticket`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FirstPass {
     pub artifact: String,
