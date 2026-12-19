@@ -5,10 +5,13 @@ import { PresenceReporter } from "./presence-reporter";
 
 const AID = "7q3k9mzx2b4t";
 let bodies: Record<string, unknown>[] = [];
+let urls: string[] = [];
 
 function stub(focused: boolean) {
   bodies = [];
-  vi.stubGlobal("fetch", vi.fn(async (_u: string, init?: RequestInit) => {
+  urls = [];
+  vi.stubGlobal("fetch", vi.fn(async (u: string, init?: RequestInit) => {
+    urls.push(u);
     if (init?.body) bodies.push(JSON.parse(String(init.body)));
     return new Response(JSON.stringify({ people: [], viewing: 1 }));
   }));
@@ -33,9 +36,11 @@ describe("PresenceReporter", () => {
     dispatchEvent(new Event("keydown"));
     r.report(true);
     await vi.waitFor(() => expect(bodies.length).toBe(1));
-    expect(bodies[0]).toMatchObject({ artifact_id: AID, state: "here", focused: true });
+    // The artifact's own route, which its clax's server answers where it holds the presence.
+    expect(urls[0]).toBe(`/api/artifacts/${AID}/presence`);
+    expect(bodies[0]).toMatchObject({ state: "here", focused: true });
     expect(typeof bodies[0].idle_ms).toBe("number");
-    expect(Object.keys(bodies[0]).sort()).toEqual(["artifact_id", "focused", "idle_ms", "state", "tab"]);
+    expect(Object.keys(bodies[0]).sort()).toEqual(["focused", "idle_ms", "state", "tab"]);
     r.dispose();
   });
 
@@ -191,7 +196,8 @@ describe("PresenceReporter", () => {
     dispatchEvent(new Event("keydown"));
     dispatchEvent(new Event("pagehide"));
     await vi.waitFor(() => expect(bodies.length).toBe(1));
-    expect(bodies[0]).toMatchObject({ artifact_id: AID, state: "away", focused: false });
+    expect(urls[0]).toBe(`/api/artifacts/${AID}/presence`);
+    expect(bodies[0]).toMatchObject({ state: "away", focused: false });
     expect(bodies[0].idle_ms).toBeGreaterThanOrEqual(0);
     expect(vi.mocked(fetch).mock.calls[0][1]?.keepalive).toBe(true);
     r.dispose();
@@ -227,7 +233,7 @@ describe("PresenceReporter visibility", () => {
     visibility.hidden = () => false;
     r = new PresenceReporter("a1", () => state, () => true, () => {});
     r.report(true);
-    expect(fetchSpy).toHaveBeenLastCalledWith("/api/viewers/me/presence", expect.objectContaining({ method: "PUT" }));
+    expect(fetchSpy).toHaveBeenLastCalledWith("/api/artifacts/a1/presence", expect.objectContaining({ method: "PUT" }));
     expect(lastState()).toBe("here");
   });
 

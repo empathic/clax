@@ -157,10 +157,11 @@ export class PresenceReporter {
 
 /** Reports this viewer here or away on `aid` from tab `tab`, with where they look and, when given,
  * whether the tab has focus and how long ago they last gave input in it (left out before any); answers the artifact's
- * presence, or null on failure (the next report writes again). */
+ * presence, or null on failure (the next report writes again). It goes to the artifact's own route, which the
+ * server holding the artifact's presence answers (on a hosted Worker, its clax's shell object). */
 export async function putPresence(aid: string, state: "here" | "away", where: string | null, tab: string, keepalive = false, engaged?: { focused: boolean; idle_ms?: number }): Promise<Presence | null> {
   try {
-    const r = await fetch("/api/viewers/me/presence", { method: "PUT", keepalive, headers: { "content-type": "application/json" }, body: JSON.stringify({ artifact_id: aid, state, tab, ...where && { where }, ...engaged }) });
+    const r = await fetch(`/api/artifacts/${aid}/presence`, { method: "PUT", keepalive, headers: { "content-type": "application/json" }, body: JSON.stringify({ state, tab, ...where && { where }, ...engaged }) });
     return r.ok ? presenceOf(await r.json()) : null;
   } catch { return null; }
 }
