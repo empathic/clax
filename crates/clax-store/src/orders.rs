@@ -429,8 +429,9 @@ impl Store {
     }
 
     /// Records the provider's warning `a` about a payment (a dispute or an
-    /// early fraud warning) for the owner, against the order it names when
-    /// that order is here: the order's person is kept with it. Returns
+    /// early fraud warning) for the owner, against the paid order that
+    /// kept its PaymentIntent, else the order it names when that one is
+    /// here and kept no other: the order's person is kept with it. Returns
     /// whether it was new; the same event again is skipped. Moves no
     /// credits.
     ///
@@ -439,27 +440,57 @@ impl Store {
     pub fn record_payment_alert(&self, a: &NewPaymentAlert<'_>) -> Result<bool> {
         let at = stamp(self.now_utc());
         self.with_tx(|tx| {
-            // An order the event names, else the paid order that kept its
-            // PaymentIntent ([`Store::keep_order_payment_intent`]). With no
-            // order kept, the row says why.
-            let (order, note) = match (a.order, a.payment_intent) {
-                (Some(id), _) => match order_in(tx, id)? {
+            // The paid order that kept the alert's PaymentIntent
+            // ([`Store::keep_order_payment_intent`]) comes first, since
+            // the provider set it; an order the event names in its
+            // metadata is used only when it agrees, and else when no
+            // order kept the PaymentIntent and the named one kept no
+            // other. When they disagree, or no order is here, the row is
+            // kept without one and says why.
+            let by_intent: Option<String> = match a.payment_intent {
+                Some(pi) => tx
+                    .prepare_cached("SELECT id FROM credit_orders WHERE payment_intent = ?1")?
+                    .query_row(params![pi], |r| r.get(0))
+                    .optional()?,
+                None => None,
+            };
+            let (order, note) = match (a.order, by_intent) {
+                (Some(named), Some(kept)) if named != kept => (
+                    None,
+                    Some(format!(
+                        "it names order {named}, but its PaymentIntent is order {kept}'s"
+                    )),
+                ),
+                (_, Some(kept)) => match order_in(tx, &kept)? {
                     Some(o) => (Some(o), None),
-                    None => (None, Some(format!("order {id} is not here"))),
+                    None => (None, Some(format!("order {kept} is not here"))),
                 },
-                (None, Some(pi)) => {
-                    let id: Option<String> = tx
-                        .prepare_cached("SELECT id FROM credit_orders WHERE payment_intent = ?1")?
-                        .query_row(params![pi], |r| r.get(0))
-                        .optional()?;
-                    match id.map(|id| order_in(tx, &id)).transpose()?.flatten() {
-                        Some(o) => (Some(o), None),
-                        None => (
+                (Some(named), None) => {
+                    let other: Option<String> = match a.payment_intent {
+                        Some(_) => tx
+                            .prepare_cached(
+                                "SELECT payment_intent FROM credit_orders WHERE id = ?1",
+                            )?
+                            .query_row(params![named], |r| r.get::<_, Option<String>>(0))
+                            .optional()?
+                            .flatten(),
+                        None => None,
+                    };
+                    match (order_in(tx, named)?, other) {
+                        (Some(_), Some(_)) => (
                             None,
-                            Some("no paid order here has its PaymentIntent".into()),
+                            Some(format!(
+                                "it names order {named}, which kept another PaymentIntent"
+                            )),
                         ),
+                        (Some(o), None) => (Some(o), None),
+                        (None, _) => (None, Some(format!("order {named} is not here"))),
                     }
                 }
+                (None, None) if a.payment_intent.is_some() => (
+                    None,
+                    Some("no paid order here has its PaymentIntent".into()),
+                ),
                 (None, None) => (None, Some("it names no order or PaymentIntent".into())),
             };
             let n = tx.execute(
@@ -636,7 +667,8 @@ pub struct NewPaymentAlert<'a> {
     pub kind: &'a str,
     pub charge: &'a str,
     pub payment_intent: Option<&'a str>,
-    /// The order the event names, if any; kept only when it is here.
+    /// The order the event names, if any; kept only when it is here and
+    /// agrees with the order that kept `payment_intent`.
     pub order: Option<&'a str>,
     pub amount_minor: Option<i64>,
     pub currency: Option<&'a str>,
@@ -984,7 +1016,14 @@ mod tests {
                 other.person.as_deref(),
                 other.order_note.as_deref()
             ),
-            (None, None, Some("order ord_elsewhere is not here"))
+            (
+                None,
+                None,
+                Some(format!(
+                    "it names order ord_elsewhere, but its PaymentIntent is order {}'s",
+                    o.id
+                ))
+            )
         );
         let note = |id: &str| {
             let r = rows.iter().find(|r| r.event_id == id).unwrap();
@@ -1016,6 +1055,95 @@ mod tests {
             st.with_tx(|tx| Ok(tx.execute("DELETE FROM payment_alerts", [])?))
                 .is_err()
         );
+    }
+
+    /// A stale order in an alert's metadata does not move it to another
+    /// person's order: the order that kept its PaymentIntent wins, and
+    /// when the two disagree the alert is kept without an order.
+    #[test]
+    fn a_payment_alert_goes_by_its_payment_intent_over_a_stale_order() {
+        let (_d, st) = store();
+        let sam = person(&st, "Sam", 1);
+        let ana = person(&st, "Ana", 2);
+        let a = st.order_for(pack(&sam)).unwrap();
+        let b = st.order_for(pack(&ana)).unwrap();
+        assert!(
+            st.record_paid_order(DAEMON, &a.id, paid(&sam, "cs_a"))
+                .unwrap()
+        );
+        assert!(
+            st.record_paid_order(DAEMON, &b.id, paid(&ana, "cs_b"))
+                .unwrap()
+        );
+        assert!(st.keep_order_payment_intent(&a.id, "pi_a").unwrap());
+        assert!(st.keep_order_payment_intent(&b.id, "pi_b").unwrap());
+        fn alert<'a>(
+            event_id: &'a str,
+            payment_intent: Option<&'a str>,
+            order: Option<&'a str>,
+        ) -> NewPaymentAlert<'a> {
+            NewPaymentAlert {
+                provider: "stripe",
+                event_id,
+                kind: "charge.dispute.created",
+                charge: "ch_a",
+                payment_intent,
+                order,
+                amount_minor: Some(250),
+                currency: Some("usd"),
+                reason: Some("fraudulent"),
+                due_by: None,
+            }
+        }
+        // A's PaymentIntent with B named: kept without an order.
+        assert!(
+            st.record_payment_alert(&alert("evt_ab", Some("pi_a"), Some(&b.id)))
+                .unwrap()
+        );
+        // A's PaymentIntent, A named: A's.
+        assert!(
+            st.record_payment_alert(&alert("evt_aa", Some("pi_a"), Some(&a.id)))
+                .unwrap()
+        );
+        // An unknown PaymentIntent naming B, which kept another: none.
+        assert!(
+            st.record_payment_alert(&alert("evt_xb", Some("pi_x"), Some(&b.id)))
+                .unwrap()
+        );
+        // No PaymentIntent, B named: B's.
+        assert!(
+            st.record_payment_alert(&alert("evt_nb", None, Some(&b.id)))
+                .unwrap()
+        );
+        let rows = st.recent_payment_alerts(10).unwrap();
+        let got = |id: &str| {
+            let r = rows.iter().find(|r| r.event_id == id).unwrap();
+            (r.order_id.clone(), r.person.clone(), r.order_note.clone())
+        };
+        assert_eq!(
+            got("evt_ab"),
+            (
+                None,
+                None,
+                Some(format!(
+                    "it names order {}, but its PaymentIntent is order {}'s",
+                    b.id, a.id
+                ))
+            )
+        );
+        assert_eq!(got("evt_aa"), (Some(a.id.clone()), Some(sam.clone()), None));
+        assert_eq!(
+            got("evt_xb"),
+            (
+                None,
+                None,
+                Some(format!(
+                    "it names order {}, which kept another PaymentIntent",
+                    b.id
+                ))
+            )
+        );
+        assert_eq!(got("evt_nb"), (Some(b.id.clone()), Some(ana.clone()), None));
     }
 
     fn events(st: &Store) -> Vec<(String, String)> {
