@@ -521,6 +521,73 @@ fn a_send_of_a_moved_thread_is_made_here_and_reaches_its_own_store_once() {
     assert!(b.get_thread(&tids[0]).unwrap().unwrap().sent_to_agent);
 }
 
+/// A batch send of a moved thread is made here, delivered from its
+/// facts, kept here, and read back on the thread from here.
+#[test]
+fn a_batch_send_of_a_moved_thread_is_kept_here_and_read_with_it() {
+    let (_d, a, b, aid, tids) = setup();
+    let sid = agent_of(&a);
+    moved(&a, &b, &aid);
+    let r = a
+        .send_batch(
+            DAEMON,
+            &aid,
+            crate::batches::SendBatch {
+                thread_ids: vec![tids[0].clone()],
+                note: Some("both".into()),
+                sent_by: "Owner".into(),
+                sender: "*owner".into(),
+                to: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(r.sent, [tids[0].clone()]);
+    let bodies: Vec<String> = handed(&a, &sid).into_iter().map(|(_, _, b, _)| b).collect();
+    assert_eq!(bodies, ["make it blue", "thanks"]);
+    let ops = a.threads_inbound(&aid, 10).unwrap();
+    b.apply_thread_ops(&aid, &ops).unwrap();
+    let (threads, extras, _) = read_held(
+        &a,
+        &b,
+        &aid,
+        &ThreadCall::Get {
+            thread_id: tids[0].clone(),
+        },
+    );
+    assert!(threads[0].sent_to_agent);
+    assert_eq!(extras[0].sends.len(), 1);
+    assert_eq!(extras[0].sends[0].note.as_deref(), Some("both"));
+}
+
+/// A session hands off a moved thread it owns as at one store: the
+/// thread's owner moves to the target, here and, once told, there.
+#[test]
+fn a_handoff_of_a_moved_thread_moves_its_owner_here_and_there() {
+    let (_d, a, b, aid, tids) = setup();
+    let from = agent_of(&a);
+    let to = crate::test_util::session(&a, "claude", "other");
+    a.watch(DAEMON, &to, &aid, true).unwrap();
+    moved(&a, &b, &aid);
+    a.send_to_named(DAEMON, &tids[0], std::slice::from_ref(&from))
+        .unwrap();
+    let owner = |st: &Store| st.thread_owner(&tids[0]).unwrap().map(|o| o.session_id);
+    assert_eq!(owner(&a), Some(from.clone()));
+    a.handoff(DAEMON, &tids[0], &from, Some(&to)).unwrap();
+    assert_eq!(owner(&a), Some(to.clone()));
+    let ops = a.threads_inbound(&aid, 10).unwrap();
+    b.apply_thread_ops(&aid, &ops).unwrap();
+    let got: Option<String> = b
+        .with_read(|c| {
+            Ok(c.query_row(
+                "SELECT target_session_id FROM threads WHERE id = ?1",
+                [&tids[0]],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(got, Some(to));
+}
+
 /// A resolve made at a thread's own store drops the instance's
 /// undelivered rows of it, as a resolve at one store does.
 #[test]

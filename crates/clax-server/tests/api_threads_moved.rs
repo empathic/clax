@@ -221,8 +221,8 @@ async fn a_local_daemon_holds_its_threads_and_its_routes_answer_as_before() {
 /// The first thread request after a move stopped part-way finishes it
 /// before it goes on, so it never meets the fence (a write there would
 /// abort with the store's `threads_moved`); the threads are then their own
-/// store's, which a read and a write are handed to; a route not handed
-/// there yet (a handoff) is refused, with nothing written at the instance.
+/// store's, which a read and a write are handed to; a route not served
+/// from there yet (a clip's read) is refused.
 #[tokio::test]
 async fn the_first_thread_request_after_a_stopped_move_finishes_it_and_never_meets_the_fence() {
     let stores = Arc::new(Stores::default());
@@ -237,18 +237,16 @@ async fn the_first_thread_request_after_a_stopped_move_finishes_it_and_never_mee
     assert_eq!(threads_at(&ts.store, &aid), 0, "the instance forgot them");
     let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
     assert_eq!(threads_at(&own, &aid), 1, "their own store holds them");
-    // Every thread write of the artifact, and a handoff by its thread.
     assert_eq!(list(&ts, &aid).await.status(), 200, "a read is handed");
-    let handoff = ts
-        .authed(ts.client.post(format!(
-            "{}/api/sessions/{sid}/threads/{tid}/handoff",
+    let clip = ts
+        .authed(ts.client.get(format!(
+            "{}/api/artifacts/{aid}/threads/{tid}/clip",
             ts.base
         )))
-        .json(&json!({}))
         .send()
         .await
         .unwrap();
-    elsewhere(handoff).await;
+    elsewhere(clip).await;
     assert_eq!(*stores.imports.lock().unwrap(), 1, "moved once");
 }
 
@@ -480,4 +478,46 @@ async fn a_moved_thread_is_sent_and_its_later_comments_delivered_as_at_one_store
     let (status, v) = body(get(&ts, &aid, &tid).await).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["thread"]["sent_to_agent"], true, "{v}");
+}
+
+/// A batch send of a moved thread reaches its agent and reads back with
+/// its batch, and the owning session's handoff to nobody releases it, as
+/// at one store.
+#[tokio::test]
+async fn a_moved_thread_is_batch_sent_and_handed_off_as_at_one_store() {
+    let stores = Arc::new(Stores::default());
+    let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+    begun(&ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0);
+    let sent = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/threads:send", ts.base)),
+        )
+        .json(&json!({"thread_ids": [tid], "note": "both"}))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = body(sent).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["sent"], json!([tid]), "{v}");
+    assert_eq!(v["threads"][0]["sent_to_agent"], true, "{v}");
+    assert_eq!(v["threads"][0]["sends"][0]["note"], "both", "{v}");
+    assert_eq!(handed(&ts, &sid).await, ["Make it blue."]);
+    let (status, v) = body(get(&ts, &aid, &tid).await).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["thread"]["sends"].as_array().unwrap().len(), 1, "{v}");
+    let off = ts
+        .authed(ts.client.post(format!(
+            "{}/api/sessions/{sid}/threads/{tid}/handoff",
+            ts.base
+        )))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = body(off).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(v["thread"]["owner"].is_null(), "{v}");
 }

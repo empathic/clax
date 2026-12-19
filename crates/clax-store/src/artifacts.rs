@@ -568,7 +568,7 @@ impl Store {
             // A batch's threads may have moved to another live page since:
             // they keep their send record, and so does the batch.
             tx.execute(
-                "DELETE FROM batch_threads WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+                "DELETE FROM batch_threads WHERE thread_id IN (SELECT id FROM thread_facts WHERE artifact_id = ?1)",
                 params![id.as_str()],
             )?;
             tx.execute(
@@ -874,10 +874,10 @@ impl Store {
                             "DELETE FROM viewer_seen WHERE artifact_id = ?1",
                             "DELETE FROM viewer_threads WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
                             "DELETE FROM mentions WHERE comment_id IN (SELECT c.id FROM comments c JOIN threads t ON t.id = c.thread_id WHERE t.artifact_id = ?1)",
-                            "DELETE FROM feedback WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+                            "DELETE FROM feedback WHERE thread_id IN (SELECT id FROM thread_facts WHERE artifact_id = ?1)",
                             // A thread moved off the artifact keeps its
                             // send record, and so does its batch.
-                            "DELETE FROM batch_threads WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+                            "DELETE FROM batch_threads WHERE thread_id IN (SELECT id FROM thread_facts WHERE artifact_id = ?1)",
                             "DELETE FROM send_batches WHERE artifact_id = ?1
                                 AND NOT EXISTS(SELECT 1 FROM batch_threads WHERE batch_id = send_batches.id)",
                             "DELETE FROM page_authors WHERE kind = 'comment' AND id IN
@@ -888,6 +888,10 @@ impl Store {
                             "DELETE FROM thread_moves WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
                             "DELETE FROM bot_follow_ups WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
                             "DELETE FROM threads WHERE artifact_id = ?1",
+                            // What the instance keeps of its moved threads.
+                            "DELETE FROM comment_digests WHERE thread_id IN
+                                (SELECT thread_id FROM thread_summaries WHERE artifact_id = ?1)",
+                            "DELETE FROM thread_summaries WHERE artifact_id = ?1",
                             "DELETE FROM watches WHERE artifact_id = ?1",
                             "DELETE FROM docs WHERE artifact_id = ?1",
                             "DELETE FROM doc_authors WHERE artifact_id = ?1",

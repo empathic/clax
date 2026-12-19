@@ -1324,7 +1324,7 @@ impl Store {
     /// # Errors
     /// The store's.
     pub(crate) fn seen_comments(&self, tid: &str, sid: &str) -> Result<Vec<String>> {
-        let Some(t) = self.get_thread(tid)? else {
+        let Some(t) = self.facts_thread(tid)? else {
             return Ok(Vec::new());
         };
         if self.get_session(sid)?.is_none() {

@@ -346,6 +346,21 @@ impl Store {
                 if let Some((sent, target)) = decided {
                     t.sent_to_agent = sent;
                     side.target_session_id = target;
+                    // Batch sends are this store's (`send_batches`).
+                    let arr = serde_json::to_string(&[&t.id]).expect("strings serialise");
+                    let mut stmt = c.prepare_cached(crate::threads::SENDS_OF_MANY)?;
+                    let mut rows = stmt.query(params![arr])?;
+                    side.sends.clear();
+                    while let Some(r) = rows.next()? {
+                        side.sends.push(SendRow {
+                            batch_id: r.get(1)?,
+                            size: r.get(2)?,
+                            note: r.get(3)?,
+                            sent_by: r.get(4)?,
+                            sent_at: r.get(5)?,
+                            sender: r.get(6)?,
+                        });
+                    }
                 }
                 threads.push(t);
                 sides.push(side);

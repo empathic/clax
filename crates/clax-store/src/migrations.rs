@@ -2985,7 +2985,9 @@ pub const MIGRATIONS: &[&str] = &[
     // the instance reads a moved thread's facts from its summary (the
     // columns from `version_n` on) and a delivered comment's from
     // `comment_digests`, through `thread_facts` and `comment_facts`, which
-    // read a thread the instance holds from its own rows. A change the
+    // read a thread the instance holds from its own rows. Batch sends stay
+    // at the instance too: `batch_threads` loses its foreign key to
+    // `threads` the same way. A change the
     // instance makes to a summary's `sent_to_agent` or `target_session_id`
     // (a send, a take, a handoff, a session's end) is queued for the
     // artifact's own store as `thread.delivery` in `threads_inbound`, by
@@ -3089,24 +3091,6 @@ pub const MIGRATIONS: &[&str] = &[
         WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
         BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
     CREATE TRIGGER viewer_threads_fenced_delete BEFORE DELETE ON viewer_threads
-        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
-        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
-    CREATE TRIGGER send_batches_fenced_insert BEFORE INSERT ON send_batches
-        WHEN NEW.artifact_id IN (SELECT artifact_id FROM threads_fenced)
-        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
-    CREATE TRIGGER send_batches_fenced_update BEFORE UPDATE ON send_batches
-        WHEN OLD.artifact_id IN (SELECT artifact_id FROM threads_fenced) OR NEW.artifact_id IN (SELECT artifact_id FROM threads_fenced)
-        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
-    CREATE TRIGGER send_batches_fenced_delete BEFORE DELETE ON send_batches
-        WHEN OLD.artifact_id IN (SELECT artifact_id FROM threads_fenced)
-        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
-    CREATE TRIGGER batch_threads_fenced_insert BEFORE INSERT ON batch_threads
-        WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
-        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
-    CREATE TRIGGER batch_threads_fenced_update BEFORE UPDATE ON batch_threads
-        WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced) OR (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
-        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
-    CREATE TRIGGER batch_threads_fenced_delete BEFORE DELETE ON batch_threads
         WHEN (SELECT artifact_id FROM threads WHERE id = OLD.thread_id) IN (SELECT artifact_id FROM threads_fenced)
         BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
     CREATE TRIGGER thread_moves_fenced_insert BEFORE INSERT ON thread_moves
@@ -4001,9 +3985,24 @@ pub(super) fn rust_step_of(
             THREADS_MOVED_MIGRATION,
             "migration 1",
         )?;
+        relax_table(
+            tx,
+            "batch_threads",
+            &BATCH_THREADS_RELAXED,
+            THREADS_MOVED_MIGRATION,
+            "migration 13",
+        )?;
     }
     Ok(())
 }
+
+/// The edit the threads-moved migration makes to the text of
+/// `batch_threads`: it removes the foreign key to `threads`, so a batch
+/// may name a thread that moved to its clax's own store.
+const BATCH_THREADS_RELAXED: [(&str, &str); 1] = [(
+    "thread_id TEXT NOT NULL REFERENCES threads(id),",
+    "thread_id TEXT NOT NULL,",
+)];
 
 /// The edits the threads-moved migration makes to the text of `feedback`:
 /// each removes a foreign key, so a feedback row may name a thread and a
@@ -4552,12 +4551,6 @@ mod tests {
          DROP TRIGGER viewer_threads_fenced_insert;
          DROP TRIGGER viewer_threads_fenced_update;
          DROP TRIGGER viewer_threads_fenced_delete;
-         DROP TRIGGER send_batches_fenced_insert;
-         DROP TRIGGER send_batches_fenced_update;
-         DROP TRIGGER send_batches_fenced_delete;
-         DROP TRIGGER batch_threads_fenced_insert;
-         DROP TRIGGER batch_threads_fenced_update;
-         DROP TRIGGER batch_threads_fenced_delete;
          DROP TRIGGER thread_moves_fenced_insert;
          DROP TRIGGER thread_moves_fenced_update;
          DROP TRIGGER thread_moves_fenced_delete;

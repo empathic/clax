@@ -114,18 +114,6 @@ pub const THREAD_TABLES: &[ClaxTable] = &[
         why: "each viewer's last look at each of its threads (attention)",
     },
     ClaxTable {
-        name: "send_batches",
-        rows: "artifact_id = ?1",
-        take: Take::Replace,
-        why: "the batch sends of its threads",
-    },
-    ClaxTable {
-        name: "batch_threads",
-        rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
-        take: Take::Replace,
-        why: "which of its threads each batch sent",
-    },
-    ClaxTable {
         name: "thread_moves",
         rows: "thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
         take: Take::Replace,
@@ -169,6 +157,15 @@ pub const STAYS: &[(&str, &str)] = &[
         "feedback",
         "an agent session's deliveries, the instance's: they read a moved thread's \
          summary and comment digests (thread_facts, comment_facts)",
+    ),
+    (
+        "send_batches",
+        "the batch sends to agents, the instance's: deliveries read them, and a held \
+         read takes a moved thread's sends from here (Store::take_held)",
+    ),
+    (
+        "batch_threads",
+        "which threads each batch sent, the instance's, beside send_batches",
     ),
     (
         "comment_digests",
@@ -281,14 +278,9 @@ pub const SUMMARY_PAGE: usize = 50;
 /// delivery (`thread.delivery`).
 pub const UNMOVED: &[Unmoved] = &[
     Unmoved {
-        what: "a batch send of moved threads, whose send_batches and batch_threads rows \
-               move with the threads (batches::send_batch)",
-        at: "crates/clax-store/src/batches.rs send_batch",
-    },
-    Unmoved {
         what: "requests of a moved artifact's threads not handed to its own store yet: \
-               a batch send, a handoff, the clip and approves-first reads, and at a clax's \
-               own server a person's comment that sends to agents (crate::thread_calls)",
+               the clip and approves-first reads, and at a clax's own server a person's \
+               comment that sends to agents (crate::thread_calls)",
         at: "crates/clax-server/src/routes/threads.rs",
     },
     Unmoved {
@@ -1058,6 +1050,10 @@ pub(crate) fn deleted_here(
     drop(stmt);
     touched.targets.extend(targets);
     tx.execute("DELETE FROM feedback WHERE thread_id = ?1", params![tid])?;
+    tx.execute(
+        "DELETE FROM batch_threads WHERE thread_id = ?1",
+        params![tid],
+    )?;
     tx.execute(
         "DELETE FROM bot_follow_ups WHERE thread_id = ?1",
         params![tid],

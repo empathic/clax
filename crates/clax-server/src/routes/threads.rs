@@ -274,12 +274,13 @@ fn thread_checked(t: &Thread, id: &ArtifactId) -> clax_core::Result<()> {
 /// it does. `crate::router` puts it on the thread routes alone: on every
 /// route it would deepen each request's future for nothing.
 ///
-/// For an artifact whose threads a store of its own holds, a read of its
-/// threads (`GET` of the list or of one thread) goes on, marked
-/// [`clax_http::thread_host::HeldThere`], and reads them from that store
-/// ([`held_threads`]); every other route is answered 503
-/// `threads_elsewhere`: no write is handed there yet, which is why
-/// `clax_store::thread_rows::UNMOVED` refuses every move until one is. A
+/// For an artifact whose threads a store of its own holds, the routes that
+/// route serves from that store (a read of the list or of one thread, a
+/// comment, a resolve, a reopen, a delete, a send, a batch send and a
+/// handoff) go on, marked [`clax_http::thread_host::HeldThere`]; every
+/// other route is answered 503 `threads_elsewhere`: it is not served from
+/// there yet, which is why `clax_store::thread_rows::UNMOVED` refuses every
+/// move until it is. A
 /// clax's own server (`MovingThreads::clax_side`) answers 503
 /// `threads_elsewhere` too for a clax whose threads the instance keeps.
 pub async fn hold_threads(
@@ -305,7 +306,7 @@ pub async fn hold_threads(
     let Some(aid) = aid else {
         return next.run(req).await;
     };
-    let read = req
+    let served_there = req
         .extensions()
         .get::<axum::extract::MatchedPath>()
         .is_some_and(|p| {
@@ -317,12 +318,14 @@ pub async fn hold_threads(
                     | "/api/artifacts/{aid}/threads/{tid}/resolve"
                     | "/api/artifacts/{aid}/threads/{tid}/reopen"
                     | "/api/artifacts/{aid}/threads/{tid}/send"
+                    | "/api/sessions/{id}/threads/{tid}/handoff"
+                    | "/api/artifacts/{aid}/threads:send"
             )
         });
     // A Worker's host calls are not `Send`; it has one thread.
     match clax_rt::sendable(s.threads.hold(&aid)).await {
         Ok((clax_http::thread_host::Held::Here, _guard)) => next.run(req).await,
-        Ok((clax_http::thread_host::Held::There, _guard)) if read => {
+        Ok((clax_http::thread_host::Held::There, _guard)) if served_there => {
             req.extensions_mut()
                 .insert(clax_http::thread_host::HeldThere);
             next.run(req).await
@@ -1742,6 +1745,7 @@ pub async fn handoff(
     State(s): State<AppState>,
     TokenOrAgent(a): TokenOrAgent<clax_http::agent::ThreadHandoff>,
     audit: DeferredAudit,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
@@ -1754,7 +1758,7 @@ pub async fn handoff(
     };
     let t1 = tid.clone();
     let aid = s
-        .store_call(move |st| Ok(st.get_thread(&t1)?.map(|t| t.artifact_id)))
+        .store_call(move |st| Ok(st.artifact_of_thread(&t1)?.map(|a| a.as_str().to_string())))
         .await?
         .ok_or_else(ApiError::not_found)?;
     let id = a.named_artifact(&s, &aid).await?;
@@ -1769,6 +1773,11 @@ pub async fn handoff(
     let with_path = a.holds_token();
     let live_page = s.live_ids.contains(id.as_str());
     let vf = VisFor::of(&a.caller, &s);
+    let held = there.is_some();
+    if held {
+        held::held_one(&s, &id, &tid).await?;
+    }
+    let (hid, htid, hvf) = (id.clone(), tid.clone(), VisFor::of(&a.caller, &s));
     let view = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
@@ -1782,7 +1791,9 @@ pub async fn handoff(
                 }
                 None => return Err(CoreError::NotFound),
             }
-            thread_of(st, &id, &tid)?;
+            if !held {
+                thread_of(st, &id, &tid)?;
+            }
             st.check_may_hand_off(&tid, &sid)?;
             let audit = audit.for_session(st, &sid)?;
             let to = match b.to.as_deref() {
@@ -1791,10 +1802,17 @@ pub async fn handoff(
             };
             let (t, touched, _) = st.handoff(&audit, &tid, &sid, to.as_deref())?;
             apply(&ctx, st, &touched);
+            if held {
+                return Ok(Value::Null);
+            }
             publish_thread(&ctx, st, &t);
             vis.filter_thread(st, &t, ctx.codex_push(), with_path)
         })
         .await?;
+    if held {
+        let view = held::changed(&s, hvf, &hid, &htid, with_path).await?;
+        return Ok(Json(json!({"thread": view})));
+    }
     Ok(Json(json!({"thread": view})))
 }
 
@@ -1815,12 +1833,14 @@ pub struct BatchBody {
 /// sender is the viewer the request speaks for ([`Identity`]: the owner for
 /// an owner credential, else the viewer cookie's). One fan-out for the whole batch, so every
 /// tier hands its rows over together. 403 `comments_off` as the single send.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_batch(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadsSendBatch>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     aid: Result<Path<String>, PathRejection>,
     req: Result<Json<BatchBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -1845,7 +1865,9 @@ pub async fn send_batch(
         clax_http::auth::Caller::PersonAgent { person, .. } => Some(person.clone()),
         _ => None,
     };
-    let v = s
+    let held = there.is_some();
+    let (hid, hvf) = (id.clone(), VisFor::of(&a.caller, &s));
+    let mut v = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
             st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
@@ -1862,6 +1884,9 @@ pub async fn send_batch(
             };
             let r = st.send_batch(&audit, &id, SendBatch { thread_ids: b.thread_ids, note: b.note, sent_by, sender, to })?;
             apply(&ctx, st, &r.touched);
+            if held {
+                return Ok(json!({"batch": r.batch, "sent": r.sent, "unchanged": r.unchanged, "threads": []}));
+            }
             let sent = r
                 .sent
                 .iter()
@@ -1878,6 +1903,21 @@ pub async fn send_batch(
             Ok(json!({"batch": r.batch, "sent": r.sent, "unchanged": r.unchanged, "threads": views}))
         })
         .await?;
+    if held {
+        let tids: Vec<String> = v["sent"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| t.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut views = Vec::with_capacity(tids.len());
+        for tid in &tids {
+            views.push(held::changed(&s, hvf.clone(), &hid, tid, with_path).await?);
+        }
+        v["threads"] = json!(views);
+    }
     Ok(Json(v))
 }
 
