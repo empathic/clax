@@ -28,13 +28,16 @@
       // Git repositories when REPO_STORE is "memory", and the repository
       // token ledger (src/repos/).
       { "name": "REPO", "class_name": "RepoDO" },
-      // Each artifact's app data (the db capability's documents), one
-      // object per artifact named by its ID (src/app_data.rs); only the
-      // instance's object calls it.
+      // Where each artifact's app data (the db capability's documents)
+      // was kept before it moved into the artifact's own object, one
+      // object per artifact named by its ID (src/app_data.rs); only that
+      // object calls it, to take its documents over. Bound until every
+      // clax's documents have moved: Cloudflare keeps a class's data only
+      // while it is declared (src/app_data.rs says what deleting it takes).
       { "name": "APP_DATA", "class_name": "AppDataDo" },
       // Each artifact's site, served by an object of its own, named by its
-      // ID, over a copy of its rows the instance's
-      // object hands it (src/clax.rs).
+      // ID, over a copy of its rows the instance's object hands it, and
+      // its documents (src/clax.rs, src/app_docs.rs).
       { "name": "CLAX_ARTIFACT_DO", "class_name": "ClaxArtifactDo" },
       // Each clax's access record (its shares, link and openness to the
       // world), one shell object per artifact named by its ID

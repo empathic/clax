@@ -49,7 +49,11 @@
 //! 1. The instance waits on an artifact's own server only in a send (a
 //!    copy, [`SiteHost::send`], or an erase, [`SiteHost::erase`]), only
 //!    while it holds that artifact's send ([`Sends::hold`]), and at most
-//!    [`SEND_TIMEOUT`].
+//!    [`SEND_TIMEOUT`]; and, where the server keeps the artifact's
+//!    documents (the Worker's), in a document call
+//!    ([`crate::app_data_host::AppDataHost`]), which that server answers
+//!    calling nothing that waits on the instance (only the documents' old
+//!    object, during their move, which calls nothing).
 //! 2. An artifact's own server answers a copy or an erase without calling
 //!    the instance: what the copy changed is checked again on its sockets
 //!    after it answered (the Worker's object, `clax_worker`'s `clax`

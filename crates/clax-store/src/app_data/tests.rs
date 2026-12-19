@@ -2160,3 +2160,37 @@ fn a_write_made_again_under_its_operation_id_lands_once() {
     assert_eq!(set("bot:r:1:2", Pin::default()).unwrap(), w);
     assert_eq!(ad.doc_seq().unwrap(), 2);
 }
+
+/// The artifacts with app data anywhere, in ID order from a place: those
+/// whose rows moved and those whose rows the instance still holds, never
+/// one with none, nor a deleted one.
+#[test]
+fn the_artifacts_with_app_data_are_listed_in_id_order_from_a_place() {
+    let (_d, store) = store();
+    let st = Docs::of(&store);
+    let mut ids: Vec<ArtifactId> = (0..4)
+        .map(|_| artifact_with_caps(&st, json!({"db": {}})))
+        .collect();
+    ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    // The first has none.
+    let [held, moved, deleted] = [&ids[1], &ids[2], &ids[3]];
+    seed_instance(&st, held, 1);
+    seed_instance(&st, moved, 1);
+    st.forget_app_data(moved).unwrap();
+    seed_instance(&st, deleted, 1);
+    st.delete_artifact(DAEMON, deleted).unwrap();
+    assert_eq!(
+        st.app_data_kept_after(None, 10).unwrap(),
+        vec![held.clone(), moved.clone()]
+    );
+    assert_eq!(st.app_data_kept_after(None, 1).unwrap(), vec![held.clone()]);
+    assert_eq!(
+        st.app_data_kept_after(Some(held.as_str()), 10).unwrap(),
+        vec![moved.clone()]
+    );
+    assert!(
+        st.app_data_kept_after(Some(moved.as_str()), 10)
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -26,8 +26,12 @@
 //    instance's alarm has had a chance to finish a pass), then waits until
 //    its pass over every artifact reports complete (`GET /_worker/requests`,
 //    `site_copies.complete_at`) and replays it again. Then it checks that writes
-//    still work: a comment, a version, a document written from a site, and
-//    a sign-out that refuses the browser's next request. A site cookie from
+//    still work: a comment, a version, a document written from a site,
+//    documents written before the upgrade read and written after it (a
+//    write pinned to a pre-upgrade version taken once), every clax's
+//    documents in its own object once the pass over them completes (a
+//    Logbook's, which nothing read after the upgrade, among them), and a
+//    sign-out that refuses the browser's next request. A site cookie from
 //    before passes holds no pass: each site write is made with the cookie
 //    the holder's browser gets by loading the site with its old one (sent
 //    to sign in, and back with a pass).
@@ -541,6 +545,16 @@ async function seed(w) {
     const r = await w.site(w.ids.Ledger, "PUT", `/_clax/api/docs/${path}`, w.siteCookies[`${actor} Ledger`], JSON.stringify({ data }), { "content-type": "application/json" });
     need(r.status === 200, `${actor}'s page writes ${path} on the Ledger's site`, r);
   }
+  // A Logbook whose documents nothing reads after the upgrade until the
+  // new Worker's pass has moved them.
+  const logbook = await publish("token", "Logbook", { capabilities: { db: {} } });
+  for (const [path, t] of [
+    ["log/l1", "Dawn watch"],
+    ["log/l2", "Dusk watch"],
+  ]) {
+    const r = await w.app("token", "PUT", `/api/artifacts/${logbook}/docs/${path}`, { data: { t } });
+    need(r.status === 200, `the owner writes ${path} in the Logbook through the API`, r);
+  }
 
   // The room: Sam's page joins one on the board's site.
   const room = await roomProbe(w, w.ids["Tide board"], w.siteCookies["sam Tide board"]);
@@ -915,6 +929,37 @@ async function writes(w) {
   const samLedger = await holder("sam", "Ledger");
   const samDoc = await w.site(w.ids.Ledger, "PUT", "/_clax/api/docs/notes/n5", samLedger, JSON.stringify({ data: { t: "Row" } }), { "content-type": "application/json" });
   note("Sam's page writes a document on the Ledger's site", samDoc.status === 200, samDoc);
+  // Documents the old Worker kept, read and written after the upgrade:
+  // their versions carried over, a write pinned to the old version taken
+  // once and refused the second time, and nothing left where they were.
+  const ledger = w.ids.Ledger;
+  const n2 = await w.app("token", "GET", `/api/artifacts/${ledger}/docs/notes/n2`);
+  note("the instance's API reads a document the old Worker kept", n2.status === 200 && n2.json?.doc?.data?.t === "Moor", n2);
+  const was2 = n2.json?.doc?.version;
+  const pinned = await w.app("token", "PUT", `/api/artifacts/${ledger}/docs/notes/n2`, { data: { t: "Moored" }, if_version: was2 });
+  note("a write pinned to its pre-upgrade version lands", pinned.status === 200 && pinned.json?.doc?.version > was2, pinned);
+  const stale = await w.app("token", "PUT", `/api/artifacts/${ledger}/docs/notes/n2`, { data: { t: "Adrift" }, if_version: was2 });
+  note("a second write pinned to that version is refused", stale.status === 409, stale);
+  const n3 = await w.site(ledger, "GET", "/_clax/api/docs/notes/n3", samLedger);
+  note("Sam's page reads his pre-upgrade document on the Ledger's site", n3.status === 200 && n3.json?.doc?.data?.t === "Sail", n3);
+  const where = async (aid, path) => (await w.app("token", "GET", `/_worker/app-data?artifact=${aid}&path=${path}`)).json;
+  const kept = await where(ledger, "notes/n2");
+  note(
+    "the Ledger's documents are in its own object alone, its old documents object sealed and empty",
+    kept?.moved === "moved" && kept?.object_doc?.data?.t === "Moored" && kept?.instance_docs === 0 && kept?.old_sealed === true && kept?.old_store === false,
+    { status: 200, text: JSON.stringify(kept) },
+  );
+  const passed = await until("the new Worker's pass over every clax's documents completes", async () => {
+    const p = await where(w.ids.Logbook, "log/l1");
+    return p?.pass_done && p;
+  });
+  note(
+    "the pass moved the Logbook's documents, which nothing had read since the upgrade",
+    passed.moved === "moved" && passed.object_doc?.data?.t === "Dawn watch" && passed.old_store === false,
+    { status: 200, text: JSON.stringify(passed) },
+  );
+  const l2 = await w.app("token", "GET", `/api/artifacts/${w.ids.Logbook}/docs/log/l2`);
+  note("the instance's API reads the Logbook's moved document", l2.status === 200 && l2.json?.doc?.data?.t === "Dusk watch", l2);
   const miaTide = await holder("mia", "Tide tables");
   const miaWho = await w.site(tide, "GET", "/_clax/api/whoami", miaTide);
   note("Mia's (a guest's, by the link) site cookie reads Tide tables' site", miaWho.status === 200, miaWho);
