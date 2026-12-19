@@ -896,7 +896,17 @@ async fn a_member_mints_agent_tokens_with_their_rights_and_revokes_them() {
     let gc = site.ts.store.grant_caller(&gid, None).unwrap();
     let (_, me) = site.get(&sam, "/api/people/me").await;
     assert_eq!(gc.person.as_deref(), me["person"]["public_id"].as_str());
-    assert_eq!(gc.rights.to_json(), me["person"]["rights"]);
+    assert_eq!(
+        gc.rights.without_zero_default().to_json(),
+        me["person"]["rights"]
+    );
+    // And, by its person's grant, the right to ask them for a queue.
+    assert!(gc.rights.allows(
+        clax_core::rights::RightType::QueueRequests,
+        "request",
+        None,
+        &|_| false
+    ));
     // It lists without its token, and People shows it as a bearer machine.
     let (s, list) = site.get(&sam, "/api/hosted/agent-tokens").await;
     assert_eq!(
@@ -10310,12 +10320,27 @@ async fn a_queue_wake_reaches_a_members_agent_whole_only_when_it_reads_reports()
         )
         .await;
     assert_eq!(s, 201, "{v}");
+    let token = v["token"].as_str().unwrap().to_string();
+    let gid = v["id"].as_str().unwrap().to_string();
     let mut agent = TokenAgent {
         site: &site,
-        token: v["token"].as_str().unwrap().to_string(),
+        token,
         session: None,
     };
     assert_eq!(agent.initialize("fixer").await, 200);
+    // A new token has no queue access: the queue is not there for it.
+    let (s, r) = agent.call("queue_watch", json!({"queue": qid})).await;
+    assert_eq!((s, tool_code(&r).as_str()), (200, "not_a_member"), "{r}");
+    // Sam grants it read on the queue, from his browser.
+    let (s, v) = site
+        .send(
+            &sam,
+            reqwest::Method::PUT,
+            &format!("/api/people/grants/{gid}/elevate"),
+            json!({"access": [{"type": "clax-queues", "actions": ["read"], "locations": [qid]}]}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
     let (s, r) = agent.call("queue_watch", json!({"queue": qid})).await;
     assert_eq!((s, tool_code(&r).as_str()), (200, ""), "{r}");
     let tok = clax_store::queues::ReporterToken {
