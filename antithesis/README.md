@@ -194,8 +194,8 @@ antithesis/clax-worker/scripts/launch.sh 24    # build, validate, launch with 24
 
 **What it is.** Not a workload: a pure Rust model of the access protocol
 in `docs/superpowers/specs/2026-12-17-clax-access-passes-design.md` (the
-instance, each clax's shell and app objects, browsers), with an injected
-clock, a network that drops, delays, duplicates and reorders every
+instance, each clax's shell and app objects, browsers handed their passes by
+codes bound to a state secret), with an injected clock, a network that drops, delays, duplicates and reorders every
 message, crashes that lose memory and keep storage, and an app object's
 storage erased. It has no dependencies and a workspace of its own; no
 product crate depends on it.
@@ -223,30 +223,37 @@ change; check 17 (rule 2), that once faults stop a pass the record no
 longer admits on an open site is served as an anonymous visitor's, never
 by the pass; check 18 (rule 10), that no socket of a person the record
 admits is closed by a refusal answering an ask made at an older
-generation. A visitor is credited to no one, so invariants 1 and 7 (no
+generation; check 19 (the hand-off), that a code's pass lands only in the
+browser whose hand-off it was, though every browser reads every code's
+address; check 20, that no code's pass is set twice or past its life;
+check 21 (rule 10), that once an app object's alarm rings no socket is held
+for the give-up limit; check 22 (rules 10 and 11), that once faults stop an
+admitted framed page whose socket closed 1013 or 4401 has one again after
+its shell's next background hand-off. A visitor is credited to no one, so invariants 1 and 7 (no
 request credited to a removed person after the confirmed change, or to a
 session its app object knows ended) judge only what a pass serves; a
 visitor's socket after closing the site is confirmed breaks invariant 1.
 A socket waiting for its renewal carries nothing, judged by
 invariant 1. Rule 13 is judged by invariants 1 and 5, with a
 maker's removal taking the clax down. Each after every step and, for
-invariant 5 and checks 8, 12, 14, 15 and 17, from every state reached once the
-faults stop (`World::heal`). `Rules::default()` is the design as
+invariant 5 and checks 8, 12, 14, 15, 17 and 22, from every state reached
+once the faults stop (`World::heal`). `Rules::default()` is the design as
 written; its other fields break one rule on purpose or undo one the
-search showed is needed, earlier wordings of the spec among them.
-`proposed()` in the tests is the design as written with one wording
-proposed for rule 10 (`propose_late_refusal_asks_again`): rule 10 as
-written breaks check 18. The replica's
+search showed is needed, earlier wordings of the spec among them, and
+two that put back what was built where it breaks a rule
+(`break_socket_time_only_at_alarm`, `break_room_ends_after_one_reconnect`).
+The replica's
 messages are modelled only in the scenarios that study it (`World::replica`).
 
 | tests | what they show |
 |---|---|
-| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; readings of rules 7 and 13 that break invariant 5; and the breaches of earlier wordings, each with its shortest schedule: rule 11's single ask, rule 10's closed sockets, rule 13's reinstatement, and the replica's ordering and lost answers; and rule 10 as written closing a socket on a late refusal (check 18) |
+| `tests/holes.rs` | each breach of the spec's first draft, with its shortest schedule, and that each rule added since is needed; that a sign-out raising the generation cuts off other sessions; readings of rules 7 and 13 that break invariant 5; and the breaches of earlier wordings, each with its shortest schedule: rule 11's single ask, rule 10's closed sockets, rule 13's reinstatement, and the replica's ordering and lost answers; an earlier rule 10 closing a socket on a late refusal (check 18); and two breaches of what was built: a late alarm letting a socket outlive its session (check 10), a framed page's room ended after one refused reconnect (check 22) |
 | `tests/teeth.rs` | each check catches a rule broken on purpose |
-| `tests/hold.rs` | the design as written, with `proposed()`: no schedule within the bounds breaks a check, each scenario breadth first (expiry, links, sockets, renewals in place, sockets renewed in place across hibernation, a maker taken down, the replica, and a refused pass served as a visitor with a level raised among them), and seeded random walks |
+| `tests/hold.rs` | the design as written: no schedule within the bounds breaks a check, each scenario breadth first (expiry, links, sockets, renewals in place, sockets renewed in place across hibernation, a maker taken down, the replica, a refused pass served as a visitor with a level raised, the hand-off with every code read by everyone, and held sockets with 4401 and the background re-proof among them), and seeded random walks |
 | `tests/lost_notices.rs` | what a sign-out costs when every notice is lost, for a framed page and a tab of its own; that a sign-out costs every other session nothing; how long the app object keeps an ended session; what a change to someone else's access costs a tab of its own, within and past the re-proof limit |
 
-**Run** (in a container; nothing is built in the checkout):
+**Run** (in a container; nothing is built in the checkout; four searches
+at once, `RUST_TEST_THREADS` to change it):
 
 ```sh
 antithesis/access-model/scripts/test.sh                    # fmt, clippy, tests
