@@ -115,7 +115,7 @@ impl Store {
             let mut resolved = Vec::new();
             for t in &ids {
                 let row: Option<(String, String)> = tx
-                    .query_row("SELECT artifact_id, status FROM threads WHERE id = ?1", params![t], |r| {
+                    .query_row("SELECT artifact_id, status FROM thread_facts WHERE id = ?1", params![t], |r| {
                         Ok((r.get(0)?, r.get(1)?))
                     })
                     .optional()?;

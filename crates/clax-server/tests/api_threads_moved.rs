@@ -102,9 +102,13 @@ impl ThreadHost for Stores {
     async fn write(&self, aid: &ArtifactId, call: ThreadWriteCall) -> Result<WriteDone> {
         use clax_http::thread_host::{ThreadOp, ThreadReply, serve_async};
         // Over the wire, as JSON, both ways.
-        let op: ThreadOp =
-            serde_json::from_value(serde_json::to_value(ThreadOp::Write { call }).unwrap())
-                .unwrap();
+        let op: ThreadOp = serde_json::from_value(
+            serde_json::to_value(ThreadOp::Write {
+                call: Box::new(call),
+            })
+            .unwrap(),
+        )
+        .unwrap();
         let reply = serve_async(self.store_of(aid)?, aid.clone(), op).await?;
         let reply: ThreadReply =
             serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
@@ -416,4 +420,64 @@ async fn a_viewers_writes_of_moved_threads_are_made_there_and_answered_as_before
     assert_eq!(threads_at(&own, &aid), 1);
     let (st, v) = body(get(&ts, &aid, &tid).await).await;
     assert_eq!(st, 200, "{v}");
+}
+
+/// The bodies session `sid` is handed now (`wait_for_feedback`'s poll).
+async fn handed(ts: &TestServer, sid: &str) -> Vec<String> {
+    let res = ts
+        .authed(ts.client.get(format!(
+            "{}/api/sessions/{sid}/feedback?tier=piggyback",
+            ts.base
+        )))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = body(res).await;
+    assert_eq!(status, 200, "{v}");
+    v["feedback"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["body"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A send of a moved thread, and a person's later comment on it, reach
+/// its agent as at one store: the instance delivers them from the
+/// thread's facts and comment digests, and the thread reads as sent.
+#[tokio::test]
+async fn a_moved_thread_is_sent_and_its_later_comments_delivered_as_at_one_store() {
+    let stores = Arc::new(Stores::default());
+    let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+    begun(&ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0);
+    let sent = ts
+        .authed(ts.client.post(format!(
+            "{}/api/artifacts/{aid}/threads/{tid}/send",
+            ts.base
+        )))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = body(sent).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["thread"]["sent_to_agent"], true, "{v}");
+    assert_eq!(handed(&ts, &sid).await, ["Make it blue."]);
+    let more = ts
+        .authed(ts.client.post(format!(
+            "{}/api/artifacts/{aid}/threads/{tid}/comments",
+            ts.base
+        )))
+        .json(&json!({"body": "And the title."}))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = body(more).await;
+    assert_eq!(status, 201, "{v}");
+    assert_eq!(handed(&ts, &sid).await, ["And the title."]);
+    let (status, v) = body(get(&ts, &aid, &tid).await).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["thread"]["sent_to_agent"], true, "{v}");
 }

@@ -312,9 +312,8 @@ impl Store {
                 t.queue_id = h.queue_id;
                 for (cm, raw) in t.comments.iter_mut().zip(h.comments) {
                     cm.page_authors = raw.page_authors;
-                    cm.via_harness = None;
-                    cm.agent_person = None;
-                    cm.agent = None;
+                    // An agent comment's session as its store kept it at the
+                    // write, unless this store holds the session's row.
                     if let Some(sid) = raw.via_session_id.as_deref() {
                         let mut stmt = c.prepare_cached(COMMENT_ACCOUNT)?;
                         let mut rows = stmt.query(params![sid])?;
@@ -333,8 +332,23 @@ impl Store {
                         .optional()?
                         .flatten();
                 }
+                let mut side = h.side;
+                // What this store decided of the thread's delivery, when its
+                // threads moved from here, stands over what their own store
+                // has heard of it so far (`thread.delivery`).
+                let decided: Option<(bool, Option<String>)> = c
+                    .prepare_cached(
+                        "SELECT sent_to_agent, target_session_id FROM thread_summaries
+                          WHERE thread_id = ?1 AND artifact_id = ?2",
+                    )?
+                    .query_row(params![t.id, t.artifact_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                if let Some((sent, target)) = decided {
+                    t.sent_to_agent = sent;
+                    side.target_session_id = target;
+                }
                 threads.push(t);
-                sides.push(h.side);
+                sides.push(side);
             }
             Ok((threads, sides))
         })

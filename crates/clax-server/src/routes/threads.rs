@@ -316,6 +316,7 @@ pub async fn hold_threads(
                     | "/api/artifacts/{aid}/threads/{tid}/comments"
                     | "/api/artifacts/{aid}/threads/{tid}/resolve"
                     | "/api/artifacts/{aid}/threads/{tid}/reopen"
+                    | "/api/artifacts/{aid}/threads/{tid}/send"
             )
         });
     // A Worker's host calls are not `Send`; it has one thread.
@@ -1538,11 +1539,13 @@ fn send_target(
 /// its viewer on the request. A request with a foreign `Origin` is refused
 /// ([`SameOrigin`]). 403 `comments_off` while the artifact's Comments switch
 /// is off, unless the sender may resolve its threads ([`resolves`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn send(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadSend>,
     _o: SameOrigin,
     audit: DeferredAudit,
+    there: held::There,
     headers: axum::http::HeaderMap,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
@@ -1569,11 +1572,25 @@ pub async fn send(
     let with_path = a.holds_token();
     let vf = VisFor::of(&a.caller, &s);
     let person = matches!(a.caller, Caller::Owner { .. } | Caller::Person { .. });
+    let held = there.is_some();
+    if held {
+        // The thread as its own store holds it: of this artifact, and its
+        // status there.
+        let (t, _) = held::held_one(&s, &id, &tid).await?;
+        if t.status == "resolved" {
+            return Err(CoreError::invalid(
+                "thread_resolved",
+                "a resolved thread cannot be sent; add a comment to reopen it",
+            )
+            .into());
+        }
+    }
+    let (hid, htid, hvf) = (id.clone(), tid.clone(), VisFor::of(&a.caller, &s));
     let view = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
             refuse_send_comments_off(st, &id, may_resolve)?;
-            if thread_of(st, &id, &tid)?.status == "resolved" {
+            if !held && thread_of(st, &id, &tid)?.status == "resolved" {
                 return Err(CoreError::invalid(
                     "thread_resolved",
                     "a resolved thread cannot be sent; add a comment to reopen it",
@@ -1598,10 +1615,17 @@ pub async fn send(
                 });
             }
             apply(&ctx, st, &touched);
+            if held {
+                return Ok(Value::Null);
+            }
             publish_thread(&ctx, st, &t);
             vis.filter_thread(st, &t, ctx.codex_push(), with_path)
         })
         .await?;
+    if held {
+        let view = held::changed(&s, hvf, &hid, &htid, with_path).await?;
+        return Ok(Json(json!({"thread": view})));
+    }
     Ok(Json(json!({"thread": view})))
 }
 

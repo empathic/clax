@@ -167,7 +167,13 @@ pub const STAYS: &[(&str, &str)] = &[
     ),
     (
         "feedback",
-        "an agent session's deliveries, the instance's: a move refuses threads it references",
+        "an agent session's deliveries, the instance's: they read a moved thread's \
+         summary and comment digests (thread_facts, comment_facts)",
+    ),
+    (
+        "comment_digests",
+        "the instance's digests of a moved thread's comments, which its deliveries read: \
+         written with the thread's summary",
     ),
     (
         "approvals",
@@ -262,38 +268,27 @@ pub struct Unmoved {
     pub at: &'static str,
 }
 
+/// How many threads one page of a move's summaries writes
+/// ([`Store::summarise_moving`]).
+pub const SUMMARY_PAGE: usize = 50;
+
 /// What the outbox does not carry yet (see [`Unmoved`]). Delivered
 /// already: audit records, a quickstart's stop, an agent reply's inbox
-/// items, a look's read marks, the threads' summaries the instance reads
-/// attention, participants and a publish's inbox items from. The other way,
-/// a publish's version links ([`link_moved_in`]).
+/// items, a look's read marks, the threads' summaries and comment digests
+/// the instance reads attention, participants, a publish's inbox items
+/// and its deliveries from. The other way, a publish's version links
+/// ([`link_moved_in`]) and what the instance decides of a thread's
+/// delivery (`thread.delivery`).
 pub const UNMOVED: &[Unmoved] = &[
     Unmoved {
-        what: "an agent reply's ownership take, which reads and changes the agent's \
-               session and its feedback rows (threads::take_in)",
-        at: "crates/clax-store/src/threads.rs take_in",
+        what: "a batch send of moved threads, whose send_batches and batch_threads rows \
+               move with the threads (batches::send_batch)",
+        at: "crates/clax-store/src/batches.rs send_batch",
     },
     Unmoved {
-        what: "sends to agents: feedback rows, approval requests and watches \
-               (feedback::send_in, send_routed, send_to_named, batches::send_batch)",
-        at: "crates/clax-store/src/feedback.rs send_in",
-    },
-    Unmoved {
-        what: "a resolve's withdrawn approval requests and dropped undelivered feedback \
-               (approvals::withdraw_thread_in)",
-        at: "crates/clax-store/src/threads.rs resolve_thread_reason_in",
-    },
-    Unmoved {
-        what: "agents' feedback read at the instance (comments_read, wait_for_feedback, \
-               feedback follow), which joins comments and threads",
-        at: "crates/clax-store/src/feedback.rs",
-    },
-    Unmoved {
-        what: "writes to a moved artifact's threads that arrive at the instance (an \
-               agent's reply, resolve, reopen, delete, send, batch send, handoff, and the \
-               clip and approves-first reads), handed to the artifact's own store as typed \
-               calls; a list and one thread's read are handed already \
-               (crate::thread_calls)",
+        what: "requests of a moved artifact's threads not handed to its own store yet: \
+               a batch send, a handoff, the clip and approves-first reads, and at a clax's \
+               own server a person's comment that sends to agents (crate::thread_calls)",
         at: "crates/clax-server/src/routes/threads.rs",
     },
     Unmoved {
@@ -422,6 +417,51 @@ pub struct ThreadSummary {
     pub versions: Vec<(u32, String, i64)>,
     /// Each viewer's look, by viewer row ID.
     pub looks: Vec<(String, String)>,
+    /// What the instance's deliveries read of the thread's own row
+    /// (`thread_facts`).
+    #[serde(default)]
+    pub facts: SummaryFacts,
+    /// Its comments as the instance's deliveries, approvals and inbox read
+    /// them (`comment_digests`), oldest first.
+    #[serde(default)]
+    pub comments: Vec<CommentDigest>,
+}
+
+/// A comment of a moved thread as the instance reads it to deliver it, to
+/// let it through an approval and to name it in the inbox
+/// (`comment_digests`, read through `comment_facts`): no mentions, no
+/// reactions, no session beyond the person of an agent's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommentDigest {
+    pub id: String,
+    pub author_name: String,
+    pub author_kind: String,
+    pub author_public_id: Option<String>,
+    pub body: String,
+    pub created_at: String,
+    pub via_page: bool,
+    pub reporter_id: Option<String>,
+    pub via_harness: Option<String>,
+    pub page_authors: Vec<String>,
+    pub agent_person: Option<String>,
+}
+
+/// The columns of a thread's row that the instance reads to deliver it
+/// (`thread_summaries`' columns from `version_n` on). `sent_to_agent` and
+/// `target_session_id` are the instance's to decide: a summary from the
+/// artifact's own store sets them only for a thread the instance had no
+/// summary of.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SummaryFacts {
+    pub version_n: u32,
+    pub anchor_json: String,
+    pub has_clip: bool,
+    pub queue_id: Option<String>,
+    pub live_path: Option<String>,
+    pub sent_to_agent: bool,
+    pub target_session_id: Option<String>,
+    pub resolved_at: Option<String>,
+    pub resolved_by_person: Option<String>,
 }
 
 /// One person of a [`ThreadSummary`]: their newest comment (`None`: they
@@ -436,18 +476,44 @@ pub struct SummaryPerson {
 /// The summary of thread `tid` from its rows in `c` (`None`: no such
 /// thread).
 pub(crate) fn summary_in(c: &Connection, tid: &str) -> Result<Option<ThreadSummary>> {
-    type Head = (String, String, String, Option<String>, Option<String>);
+    type Head = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        SummaryFacts,
+    );
     let head: Option<Head> = c
         .prepare_cached(
             "SELECT artifact_id, status, created_at, resolved_by,
-                    CASE WHEN json_valid(anchor_json) THEN json_extract(anchor_json, '$.quote') END
+                    CASE WHEN json_valid(anchor_json) THEN json_extract(anchor_json, '$.quote') END,
+                    version_n, anchor_json, has_clip, queue_id, live_path, sent_to_agent,
+                    target_session_id, resolved_at, resolved_by_person
                FROM threads WHERE id = ?1",
         )?
         .query_row(params![tid], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                SummaryFacts {
+                    version_n: r.get(5)?,
+                    anchor_json: r.get(6)?,
+                    has_clip: r.get(7)?,
+                    queue_id: r.get(8)?,
+                    live_path: r.get(9)?,
+                    sent_to_agent: r.get(10)?,
+                    target_session_id: r.get(11)?,
+                    resolved_at: r.get(12)?,
+                    resolved_by_person: r.get(13)?,
+                },
+            ))
         })
         .optional()?;
-    let Some((artifact_id, status, created_at, resolved_by, quote)) = head else {
+    let Some((artifact_id, status, created_at, resolved_by, quote, facts)) = head else {
         return Ok(None);
     };
     let anon_at: Option<String> = c
@@ -503,17 +569,209 @@ pub(crate) fn summary_in(c: &Connection, tid: &str) -> Result<Option<ThreadSumma
         sessions,
         versions,
         looks,
+        facts,
+        comments: digests_in(c, tid)?,
     }))
 }
 
+/// The digests of thread `tid`'s comments in `c`'s own rows, oldest first.
+fn digests_in(c: &Connection, tid: &str) -> Result<Vec<CommentDigest>> {
+    Ok(c.prepare_cached(
+        "SELECT c.id, c.author_name, c.author_kind, c.author_public_id, c.body, c.created_at,
+                    c.via_page, c.reporter_id, CASE WHEN s.id IS NULL THEN c.session_harness ELSE s.harness END,
+                    (SELECT json_group_array(pa.author) FROM page_authors pa
+                      WHERE pa.kind = 'comment' AND pa.id = c.id),
+                    CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END
+               FROM comments c LEFT JOIN sessions s ON s.id = c.via_session_id
+              WHERE c.thread_id = ?1 ORDER BY c.created_at, c.id",
+    )?
+    .query_map(params![tid], |r| {
+        let authors: Option<String> = r.get(9)?;
+        Ok(CommentDigest {
+            id: r.get(0)?,
+            author_name: r.get(1)?,
+            author_kind: r.get(2)?,
+            author_public_id: r.get(3)?,
+            body: r.get(4)?,
+            created_at: r.get(5)?,
+            via_page: r.get(6)?,
+            reporter_id: r.get(7)?,
+            via_harness: r.get(8)?,
+            page_authors: authors
+                .and_then(|a| serde_json::from_str(&a).ok())
+                .unwrap_or_default(),
+            agent_person: r.get(10)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Thread `tid` as the instance's deliveries read it: from its own rows
+/// when it holds them ([`crate::threads::thread_in`]), else from its
+/// summary and comment digests, for a thread that moved to its artifact's
+/// own store (no reactions, no agent names). `None`: no such thread, or
+/// its artifact is deleted.
+pub(crate) fn facts_thread_in(
+    c: &Connection,
+    tid: &str,
+) -> Result<Option<clax_core::model::Thread>> {
+    if let Some(t) = crate::threads::thread_in(c, tid)? {
+        return Ok(Some(t));
+    }
+    type Row = (
+        String,
+        u32,
+        String,
+        String,
+        bool,
+        bool,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Row> = c
+        .prepare_cached(
+            "SELECT s.artifact_id, s.version_n, s.anchor_json, s.status, s.sent_to_agent, s.has_clip,
+                    s.created_at, s.resolved_at, s.resolved_by, s.resolved_by_person, s.queue_id
+               FROM thread_summaries s JOIN artifacts a ON a.id = s.artifact_id
+              WHERE s.thread_id = ?1 AND a.deleted_at IS NULL",
+        )?
+        .query_row(params![tid], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })
+        .optional()?;
+    let Some((
+        artifact_id,
+        version_n,
+        anchor_json,
+        status,
+        sent,
+        has_clip,
+        created_at,
+        resolved_at,
+        resolved_by,
+        resolved_by_person,
+        queue_id,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let anchor = serde_json::from_str(&anchor_json).map_err(|_| CoreError::Corrupt {
+        artifact_id: artifact_id.clone(),
+        column: "anchor_json",
+        version: Some(version_n),
+    })?;
+    let comments = c
+        .prepare_cached(
+            "SELECT id, author_kind, author_name, author_public_id, via_harness, via_page, body,
+                    created_at, page_authors_json, agent_person
+               FROM comment_digests WHERE thread_id = ?1 ORDER BY created_at, id",
+        )?
+        .query_map(params![tid], |r| {
+            let authors: Option<String> = r.get(8)?;
+            Ok(clax_core::model::Comment {
+                id: r.get(0)?,
+                thread_id: tid.to_string(),
+                author_kind: r.get(1)?,
+                author_name: r.get(2)?,
+                author_public_id: r.get(3)?,
+                via_harness: r.get(4)?,
+                via_page: r.get(5)?,
+                body: r.get(6)?,
+                created_at: r.get(7)?,
+                page_authors: authors
+                    .and_then(|a| serde_json::from_str(&a).ok())
+                    .unwrap_or_default(),
+                agent_person: r.get(9)?,
+                remote_author: None,
+                agent: None,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some(clax_core::model::Thread {
+        id: tid.to_string(),
+        artifact_id,
+        version_n,
+        anchor,
+        status,
+        sent_to_agent: sent,
+        has_clip,
+        created_at,
+        resolved_at,
+        resolved_by,
+        comments,
+        resolved_by_person,
+        queue_id,
+    }))
+}
+
+/// Sets what the instance decides of thread `tid`'s delivery, in `tx`:
+/// `sent` (`Some(true)`: marked sent) and `target` (`Some(None)`: no
+/// target), on its own row when it holds the thread, else on its summary,
+/// which queues the change for the artifact's own store
+/// (`thread_summaries_delivery`).
+pub(crate) fn set_delivery_in(
+    tx: &Connection,
+    tid: &str,
+    sent: Option<bool>,
+    target: Option<Option<&str>>,
+) -> Result<()> {
+    for (table, key) in [("threads", "id"), ("thread_summaries", "thread_id")] {
+        if let Some(sent) = sent {
+            tx.execute(
+                &format!("UPDATE {table} SET sent_to_agent = ?2 WHERE {key} = ?1"),
+                params![tid, sent],
+            )?;
+        }
+        if let Some(target) = target {
+            tx.execute(
+                &format!("UPDATE {table} SET target_session_id = ?2 WHERE {key} = ?1"),
+                params![tid, target],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Replaces the instance's summary of thread `tid` with `summary` (`None`:
-/// the thread is gone), in `tx`.
-fn put_summary_in(tx: &Connection, tid: &str, summary: Option<&ThreadSummary>) -> Result<()> {
+/// the thread is gone), in `tx`. With `keep_delivery`, a summary the
+/// instance had keeps its `sent_to_agent` and `target_session_id`
+/// ([`SummaryFacts`]).
+fn put_summary_in(
+    tx: &Connection,
+    tid: &str,
+    summary: Option<&ThreadSummary>,
+    keep_delivery: bool,
+) -> Result<()> {
+    let kept: Option<(bool, Option<String>)> = if keep_delivery {
+        tx.prepare_cached(
+            "SELECT sent_to_agent, target_session_id FROM thread_summaries WHERE thread_id = ?1",
+        )?
+        .query_row(params![tid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+    } else {
+        None
+    };
     for table in [
         "thread_summary_people",
         "thread_summary_sessions",
         "thread_summary_versions",
         "thread_summary_looks",
+        "comment_digests",
         "thread_summaries",
     ] {
         tx.execute(
@@ -524,10 +782,13 @@ fn put_summary_in(tx: &Connection, tid: &str, summary: Option<&ThreadSummary>) -
     let Some(s) = summary else {
         return Ok(());
     };
+    let f = &s.facts;
+    let (sent, target) = kept.unwrap_or((f.sent_to_agent, f.target_session_id.clone()));
     tx.execute(
         "INSERT INTO thread_summaries
-           (thread_id, artifact_id, status, created_at, resolved_by, anon_at, quote)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+           (thread_id, artifact_id, status, created_at, resolved_by, anon_at, quote,
+            version_n, anchor_json, has_clip, queue_id, live_path, sent_to_agent, target_session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             s.thread_id,
             s.artifact_id,
@@ -535,9 +796,42 @@ fn put_summary_in(tx: &Connection, tid: &str, summary: Option<&ThreadSummary>) -
             s.created_at,
             s.resolved_by,
             s.anon_at,
-            s.quote
+            s.quote,
+            f.version_n,
+            f.anchor_json,
+            f.has_clip,
+            f.queue_id,
+            f.live_path,
+            sent,
+            target
         ],
     )?;
+    tx.execute(
+        "UPDATE thread_summaries SET resolved_at = ?2, resolved_by_person = ?3 WHERE thread_id = ?1",
+        params![tid, f.resolved_at, f.resolved_by_person],
+    )?;
+    for d in &s.comments {
+        tx.execute(
+            "INSERT INTO comment_digests
+               (id, thread_id, author_name, author_kind, author_public_id, body, created_at, via_page,
+                reporter_id, via_harness, page_authors_json, agent_person)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                d.id,
+                tid,
+                d.author_name,
+                d.author_kind,
+                d.author_public_id,
+                d.body,
+                d.created_at,
+                d.via_page,
+                d.reporter_id,
+                d.via_harness,
+                serde_json::to_string(&d.page_authors).expect("strings serialise"),
+                d.agent_person
+            ],
+        )?;
+    }
     for p in &s.people {
         tx.execute(
             "INSERT INTO thread_summary_people (thread_id, public_id, wrote_at, mentioned)
@@ -787,10 +1081,6 @@ pub(crate) fn move_refusal(c: &Connection, aid: &str) -> Result<Option<String>> 
             "SELECT EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND queue_id IS NOT NULL)",
         ),
         (
-            "agents' feedback rows, which reference its threads",
-            "SELECT EXISTS (SELECT 1 FROM feedback WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
-        ),
-        (
             "jobs that answer its threads",
             "SELECT EXISTS (SELECT 1 FROM job_threads WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
         ),
@@ -809,11 +1099,6 @@ pub(crate) fn move_refusal(c: &Connection, aid: &str) -> Result<Option<String>> 
             "SELECT EXISTS (SELECT 1 FROM live_pages WHERE artifact_id = ?1)
                  OR EXISTS (SELECT 1 FROM live_pending WHERE artifact_id = ?1)
                  OR EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND live_path IS NOT NULL)",
-        ),
-        (
-            "approvals or approval requests scoped to its threads",
-            "SELECT EXISTS (SELECT 1 FROM approval_requests WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))
-                 OR EXISTS (SELECT 1 FROM approvals WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
         ),
     ];
     let mut why = Vec::new();
@@ -1261,6 +1546,7 @@ impl Store {
     /// # Errors
     /// `threads_not_moving` (invalid) for an artifact not fenced.
     pub fn forget_threads(&self, aid: &ArtifactId) -> Result<()> {
+        while !self.summarise_moving(aid, SUMMARY_PAGE)? {}
         let now = self.now();
         self.with_tx(|tx| {
             let id = aid.as_str();
@@ -1291,7 +1577,14 @@ impl Store {
                 .query_map(params![id], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             for tid in &tids {
-                put_summary_in(tx, tid, summary_in(tx, tid)?.as_ref())?;
+                let summarised: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM thread_summaries WHERE thread_id = ?1)",
+                    params![tid],
+                    |r| r.get(0),
+                )?;
+                if !summarised {
+                    put_summary_in(tx, tid, summary_in(tx, tid)?.as_ref(), false)?;
+                }
             }
             // Children first; `viewers` rows are the instance's own.
             for t in THREAD_TABLES
@@ -1309,6 +1602,51 @@ impl Store {
                 params![id, now],
             )?;
             Ok(())
+        })
+    }
+
+    /// One page of a move's summaries: the summaries of up to `page` of
+    /// moving artifact `aid`'s threads after the last one a page wrote
+    /// (`threads_moved.summary_cursor`), in one transaction; `true` once
+    /// none is left (and for an artifact not moving: nothing to write).
+    /// The artifact is fenced while it moves, so a summary written is
+    /// final; a stop between pages resumes after the last.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn summarise_moving(&self, aid: &ArtifactId, page: usize) -> Result<bool> {
+        self.with_tx(|tx| {
+            let id = aid.as_str();
+            let state: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT state, summary_cursor FROM threads_moved WHERE artifact_id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((state, cursor)) = state else {
+                return Ok(true);
+            };
+            if state == "moved" {
+                return Ok(true);
+            }
+            let tids: Vec<String> = tx
+                .prepare(
+                    "SELECT id FROM threads WHERE artifact_id = ?1 AND id > COALESCE(?2, '')
+                      ORDER BY id LIMIT ?3",
+                )?
+                .query_map(params![id, cursor, page as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for tid in &tids {
+                put_summary_in(tx, tid, summary_in(tx, tid)?.as_ref(), false)?;
+            }
+            if let Some(last) = tids.last() {
+                tx.execute(
+                    "UPDATE threads_moved SET summary_cursor = ?2 WHERE artifact_id = ?1",
+                    params![id, last],
+                )?;
+            }
+            Ok(tids.len() < page)
         })
     }
 
@@ -1480,6 +1818,21 @@ impl Store {
                                (artifact_id, version_n, thread_id, source, created_at)
                              VALUES (?1, ?2, ?3, ?4, ?5)",
                             params![id, l.version_n, l.thread_id, l.source, l.at],
+                        )?;
+                    }
+                    "thread.delivery" => {
+                        #[derive(Deserialize)]
+                        struct Delivery {
+                            thread_id: String,
+                            sent_to_agent: bool,
+                            target_session_id: Option<String>,
+                        }
+                        let d: Delivery = serde_json::from_value(op.body.clone())
+                            .map_err(|e| bad(&e.to_string()))?;
+                        tx.execute(
+                            "UPDATE threads SET sent_to_agent = ?2, target_session_id = ?3
+                              WHERE id = ?1 AND artifact_id = ?4",
+                            params![d.thread_id, d.sent_to_agent, d.target_session_id, id],
                         )?;
                     }
                     _ => return Err(bad("an operation this build does not know")),
@@ -1694,7 +2047,7 @@ impl Store {
                 {
                     return Err(bad("a summary of another artifact's thread"));
                 }
-                put_summary_in(tx, &m.thread_id, m.summary.as_ref())?;
+                put_summary_in(tx, &m.thread_id, m.summary.as_ref(), true)?;
                 // Folds the instance made after those the clax applied.
                 let folds: Vec<(String, String, Option<String>, Option<String>)> = tx
                     .prepare_cached(

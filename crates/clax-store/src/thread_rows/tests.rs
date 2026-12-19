@@ -215,10 +215,9 @@ fn no_delivery_is_made_of_a_fenced_artifacts_thread_and_its_move_ends() {
     b.import_threads(&aid, &rows).unwrap();
     a.forget_threads(&aid).unwrap();
     assert_eq!(a.threads_move_state(&aid).unwrap(), Some(MoveState::Moved));
-    // Once moved, the instance makes none either: `feedback` keeps its
-    // keys to the thread tables (migration 82), and the thread is no
-    // longer here.
-    assert!(deliver_row(&a, &tid, &cid).is_err());
+    // Once moved, the instance delivers it again: its feedback rows name
+    // the thread and comment its own store holds.
+    deliver_row(&a, &tid, &cid).unwrap();
 }
 
 #[test]

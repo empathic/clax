@@ -726,7 +726,14 @@ impl ThreadHost for OwnThreads {
         aid: &ArtifactId,
         call: clax_store::thread_calls::ThreadWriteCall,
     ) -> clax_core::Result<clax_store::thread_calls::WriteDone> {
-        self.op(aid, ThreadOp::Write { call }).await?.written()
+        self.op(
+            aid,
+            ThreadOp::Write {
+                call: Box::new(call),
+            },
+        )
+        .await?
+        .written()
     }
 
     async fn holds(&self, aid: &ArtifactId) -> clax_core::Result<bool> {
@@ -869,7 +876,14 @@ impl ThreadHost for WorkerThreads {
         aid: &ArtifactId,
         call: clax_store::thread_calls::ThreadWriteCall,
     ) -> clax_core::Result<clax_store::thread_calls::WriteDone> {
-        self.op(aid, ThreadOp::Write { call }).await?.written()
+        self.op(
+            aid,
+            ThreadOp::Write {
+                call: Box::new(call),
+            },
+        )
+        .await?
+        .written()
     }
 
     async fn holds(&self, aid: &ArtifactId) -> clax_core::Result<bool> {

@@ -218,7 +218,7 @@ pub enum ThreadOp {
     /// [`ThreadHost::holds`].
     Holds,
     /// [`ThreadHost::write`], answered by [`serve_async`] alone.
-    Write { call: ThreadWriteCall },
+    Write { call: Box<ThreadWriteCall> },
 }
 
 /// A thread store's answer to a [`ThreadOp`].
@@ -409,7 +409,7 @@ pub async fn serve_async(st: Arc<Store>, aid: ArtifactId, op: ThreadOp) -> Resul
     match op {
         ThreadOp::Write { call } => {
             match st
-                .call_async(move |st| async move { st.serve_thread_write(&aid, call).await })
+                .call_async(move |st| async move { st.serve_thread_write(&aid, *call).await })
                 .await
             {
                 Ok(done) => Ok(ThreadReply::Written {

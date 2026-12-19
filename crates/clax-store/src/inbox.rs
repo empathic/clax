@@ -2385,9 +2385,10 @@ const SESSION_REF: &str = "SELECT agent_handle, harness, cwd, person, name,
         grant_id IS NOT NULL AND EXISTS (SELECT 1 FROM device_codes d WHERE d.grant_id = sessions.grant_id)
      FROM sessions WHERE id = ?1";
 const PAGE_URL: &str = "SELECT origin || path FROM live_pages WHERE artifact_id = ?1";
-const THREAD_REF: &str = "SELECT t.id, t.status, t.anchor_json FROM threads t
+const THREAD_REF: &str = "SELECT t.id, t.status, t.anchor_json FROM thread_facts t
     JOIN artifacts a ON a.id = t.artifact_id WHERE a.deleted_at IS NULL AND t.id = ?1";
-const COMMENT_REF: &str = "SELECT body, created_at FROM comments WHERE id = ?1 AND thread_id = ?2";
+const COMMENT_REF: &str =
+    "SELECT body, created_at FROM comment_facts WHERE id = ?1 AND thread_id = ?2";
 /// Whether the agent reply `?3` (made at `?2`) on thread `?1` addressed
 /// it: an explicit address of the thread was recorded at or after the
 /// reply and before the thread's next agent comment (by insertion order).

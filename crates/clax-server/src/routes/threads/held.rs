@@ -11,10 +11,13 @@
 //! ([`Vis::filter_held_threads`]), as a single store answers the same
 //! request.
 //!
-//! A write that sends to agents (a mention of `@agent` or of an agent by
-//! name, a comment on a thread sent to one) is answered 503
-//! `threads_elsewhere` before anything is written: the sends' deliveries
-//! are not made from a store of the threads' own yet.
+//! What a write sends to agents (a mention of `@agent` or of an agent by
+//! name, a comment on a thread sent to one) is decided and made here, at
+//! the instance, which holds the sessions and their deliveries: from the
+//! thread's facts (`Store::facts_thread`), once the write's outbox gave it
+//! the new comment's digest. A clax's own server (the shell object's)
+//! holds no sessions: such a write there is answered 503
+//! `threads_elsewhere` before anything is written.
 
 use super::*;
 use clax_http::thread_host::{HeldThere, ThreadHost};
@@ -26,7 +29,8 @@ use clax_store::thread_calls::{
 /// The marker a held artifact's request carries.
 pub(super) type There = Option<axum::Extension<HeldThere>>;
 
-/// 503 `threads_elsewhere` for a write that would send to agents.
+/// 503 `threads_elsewhere` for a write that would send to agents, at a
+/// server that holds no sessions (a clax's own).
 fn sends_elsewhere() -> ApiError {
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -97,6 +101,19 @@ fn taken(
         ts.pop().ok_or(CoreError::NotFound)?,
         sides.pop().unwrap_or_default(),
     ))
+}
+
+/// Puts what this server decided of thread `t`'s delivery since `t` was
+/// read (sent to an agent, its owner) over it, as [`Store::take_held`]
+/// does.
+fn delivered(st: &Store, t: &mut Thread, side: &mut ThreadSide) -> clax_core::Result<()> {
+    if st.thread_is_summarised(&t.id)? {
+        if let Some(f) = st.facts_thread(&t.id)? {
+            t.sent_to_agent = f.sent_to_agent;
+            side.target_session_id = st.thread_target(&t.id)?;
+        }
+    }
+    Ok(())
 }
 
 /// [`publish_thread`] of a thread read from its own store.
@@ -262,7 +279,7 @@ pub(super) async fn comment(
     with_path: bool,
 ) -> Result<Response, ApiError> {
     let (t, side) = held_one(&s, &id, &tid).await?;
-    if !c.agent && (t.sent_to_agent || (!c.via_page && names_someone(&c.body))) {
+    if s.ticket_gate && !c.agent && (t.sent_to_agent || (!c.via_page && names_someone(&c.body))) {
         return Err(sends_elsewhere());
     }
     let ctx = s.feedback_ctx();
@@ -270,6 +287,8 @@ pub(super) async fn comment(
     let body = c.body.clone();
     let owner = side.target_session_id.clone();
     let tc = t.clone();
+    let sent_before = t.sent_to_agent;
+    let routed = (!c.agent).then(|| (c.via_page, c.body.clone()));
     // Decided here: who writes, and an agent's ownership of the thread.
     let decided = s
         .store_call(move |st| {
@@ -326,7 +345,7 @@ pub(super) async fn comment(
     let addressed = c.addressed;
     let out = s
         .store_call(move |st| {
-            let (t, side) = taken(st, held)?;
+            let (mut t, mut side) = taken(st, held)?;
             let comment = match (&done.comment, &done.before) {
                 (Some(cm), _) => cm.clone(),
                 (None, Some((ktid, cid))) => {
@@ -344,6 +363,33 @@ pub(super) async fn comment(
                 }
                 (None, None) => return Err(CoreError::NotFound),
             };
+            // A person's comment goes to agents as at one store: `@agent`
+            // routes, a comment on a sent thread joins it, `@name` reaches
+            // the agents it names.
+            let mut unresolved = Vec::new();
+            if let (Some((via_page, body)), Some(_)) = (&routed, &done.comment) {
+                let (named, u) = if *via_page {
+                    (Vec::new(), Vec::new())
+                } else {
+                    resolve_named(st, &audit_ctx, &id, body, live_page)?
+                };
+                unresolved = u;
+                let at_agent = !via_page && mentions_agent(body);
+                if at_agent || (sent_before && named.is_empty()) {
+                    let route = if at_agent {
+                        clax_store::approvals::Route::Send
+                    } else {
+                        clax_store::approvals::Route::Join
+                    };
+                    let (_, sent, _) =
+                        st.send_routed(&audit_ctx, &tid, SendTarget::Thread, route, false)?;
+                    touched.merge(sent);
+                }
+                if !named.is_empty() {
+                    touched.merge(st.send_to_named(&audit_ctx, &tid, &named)?.1);
+                }
+                delivered(st, &mut t, &mut side)?;
+            }
             if let Some((sess, take)) = &agent {
                 if *take && done.comment.is_some() {
                     touched.merge(st.held_taken(&audit_ctx, &id, &tid, &sess.id)?);
@@ -380,10 +426,37 @@ pub(super) async fn comment(
             if addressed {
                 out["addressed"] = json!("pending");
             }
+            if !unresolved.is_empty() {
+                out["unresolved_mentions"] = json!(unresolved);
+            }
             Ok(out)
         })
         .await?;
     Ok(respond(Outcome::Done(out), StatusCode::CREATED))
+}
+
+/// The view of thread `tid` of `id` as its own store holds it after a
+/// change made here (a send), filtered for the caller, and announced.
+///
+/// # Errors
+/// The host's and the store's.
+pub(super) async fn changed(
+    s: &AppState,
+    vf: VisFor,
+    id: &ArtifactId,
+    tid: &str,
+    with_path: bool,
+) -> Result<Value, ApiError> {
+    let (t, side) = held_one(s, id, tid).await?;
+    let ctx = s.feedback_ctx();
+    Ok(s.store_call(move |st| {
+        let vis = vf.build(st)?;
+        let (mut t, mut side) = (t, side);
+        delivered(st, &mut t, &mut side)?;
+        publish_held(&ctx, st, &t, &side);
+        view_of(&vis, st, &t, &side, ctx.codex_push(), with_path)
+    })
+    .await?)
 }
 
 /// [`super::resolve`] for a held artifact.

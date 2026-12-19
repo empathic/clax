@@ -440,3 +440,131 @@ fn a_write_names_a_thread_of_its_own_artifact() {
     .unwrap_err();
     assert!(matches!(e, CoreError::NotFound));
 }
+
+/// A live agent session at the instance `a` with an armed watch of its
+/// one artifact, so a send reaches it.
+fn agent_of(a: &Store) -> String {
+    let sid = crate::test_util::session(a, "claude", "watcher");
+    let aid: String = a
+        .with_read(|c| Ok(c.query_row("SELECT id FROM artifacts", [], |r| r.get(0))?))
+        .unwrap();
+    a.watch(DAEMON, &sid, &ArtifactId::parse(&aid).unwrap(), true)
+        .unwrap();
+    sid
+}
+
+/// What session `sid` is handed at `st`: each row's thread, comment
+/// author and body, in order.
+fn handed(st: &Store, sid: &str) -> Vec<(String, String, String, u32)> {
+    let q = crate::feedback::TakeFeedback {
+        session_id: sid.into(),
+        tier: clax_core::feedback::Tier::Wait,
+        artifact_id: None,
+        include_resends: true,
+    };
+    st.take_feedback(
+        DAEMON,
+        &q,
+        "http://x",
+        &crate::visibility::Visibility::for_session(st, sid).unwrap(),
+    )
+    .unwrap()
+    .items
+    .into_iter()
+    .map(|i| (i.thread_id, i.author, i.body, i.version))
+    .collect()
+}
+
+/// A delivery made before a move is handed after it as before: the
+/// instance reads the moved thread and its comments from their summary
+/// and digests, holding none of their rows.
+#[test]
+fn a_delivery_made_before_a_move_is_handed_after_it_as_before() {
+    let (_d, a, b, aid, tids) = setup();
+    let (_d2, a2, _b2, aid2, tids2) = setup();
+    let sid = agent_of(&a);
+    let sid2 = agent_of(&a2);
+    a.send_to_agent(DAEMON, &tids[0]).unwrap();
+    a2.send_to_agent(DAEMON, &tids2[0]).unwrap();
+    moved(&a, &b, &aid);
+    assert!(a.get_thread(&tids[0]).unwrap().is_none(), "no rows here");
+    let strip = |v: Vec<(String, String, String, u32)>, tid: &str| -> Vec<(String, String, u32)> {
+        v.into_iter()
+            .map(|(t, who, body, n)| {
+                assert_eq!(t, tid);
+                (who, body, n)
+            })
+            .collect()
+    };
+    let there = strip(handed(&a2, &sid2), &tids2[0]);
+    assert!(!there.is_empty());
+    assert_eq!(strip(handed(&a, &sid), &tids[0]), there);
+    let _ = aid2;
+}
+
+/// A send of a moved thread is made at the instance from its facts, and
+/// what it decides of the thread (sent, its target) reaches the thread's
+/// own store once.
+#[test]
+fn a_send_of_a_moved_thread_is_made_here_and_reaches_its_own_store_once() {
+    let (_d, a, b, aid, tids) = setup();
+    let sid = agent_of(&a);
+    moved(&a, &b, &aid);
+    a.send_to_agent(DAEMON, &tids[0]).unwrap();
+    let bodies: Vec<String> = handed(&a, &sid).into_iter().map(|(_, _, b, _)| b).collect();
+    assert_eq!(bodies, ["make it blue", "thanks"]);
+    let ops = a.threads_inbound(&aid, 10).unwrap();
+    assert!(ops.iter().any(|o| o.kind == "thread.delivery"), "{ops:?}");
+    assert!(!b.get_thread(&tids[0]).unwrap().unwrap().sent_to_agent);
+    assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), ops.len());
+    assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), 0, "once");
+    assert!(b.get_thread(&tids[0]).unwrap().unwrap().sent_to_agent);
+}
+
+/// A resolve made at a thread's own store drops the instance's
+/// undelivered rows of it, as a resolve at one store does.
+#[test]
+fn a_resolve_there_drops_the_undelivered_rows_here() {
+    let (_d, a, b, aid, tids) = setup();
+    let sid = agent_of(&a);
+    a.send_to_agent(DAEMON, &tids[0]).unwrap();
+    moved(&a, &b, &aid);
+    take_outbox(&a, &b, &aid);
+    write(
+        &a,
+        &b,
+        &aid,
+        ThreadWrite::Resolve {
+            thread_id: tids[0].clone(),
+            by: "viewer:anonymous".into(),
+            person: None,
+            agent: None,
+        },
+    )
+    .unwrap();
+    take_outbox(&a, &b, &aid);
+    assert!(handed(&a, &sid).is_empty());
+}
+
+/// A move's summaries are written in pages, each resuming after the last
+/// thread the one before wrote; the forget then writes none again.
+#[test]
+fn a_moves_summaries_are_written_in_pages_that_resume() {
+    let (_d, a, b, aid, tids) = setup();
+    a.fence_threads(&aid).unwrap();
+    let count = |st: &Store| -> i64 {
+        st.with_read(
+            |c| Ok(c.query_row("SELECT count(*) FROM thread_summaries", [], |r| r.get(0))?),
+        )
+        .unwrap()
+    };
+    assert!(!a.summarise_moving(&aid, 1).unwrap(), "one of two");
+    assert_eq!(count(&a), 1);
+    assert!(a.summarise_moving(&aid, 1).unwrap() || a.summarise_moving(&aid, 1).unwrap());
+    assert_eq!(count(&a), 2);
+    b.import_threads(&aid, &a.export_threads(&aid).unwrap())
+        .unwrap();
+    a.forget_threads(&aid).unwrap();
+    assert_eq!(count(&a), 2);
+    assert_eq!(a.artifact_of_thread(&tids[1]).unwrap(), Some(aid.clone()));
+}

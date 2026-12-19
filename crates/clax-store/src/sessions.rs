@@ -1557,7 +1557,7 @@ impl Store {
             let mut owned: HashMap<String, u32> = HashMap::new();
             {
                 let mut stmt = c.prepare_cached(
-                    "SELECT target_session_id, count(*) FROM threads
+                    "SELECT target_session_id, count(*) FROM thread_facts
                      WHERE target_session_id IS NOT NULL AND status = 'open'
                      GROUP BY target_session_id",
                 )?;
@@ -1753,7 +1753,7 @@ impl Store {
     ) -> Result<Vec<(String, String, bool)>> {
         let owned: Vec<(String, String, bool)> = {
             let mut stmt = tx.prepare_cached(
-                "SELECT artifact_id, id, status = 'open' FROM threads
+                "SELECT artifact_id, id, status = 'open' FROM thread_facts
                  WHERE target_session_id = ?1 ORDER BY created_at, id",
             )?;
             stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -1762,10 +1762,9 @@ impl Store {
         if owned.is_empty() {
             return Ok(owned);
         }
-        tx.execute(
-            "UPDATE threads SET target_session_id = NULL WHERE target_session_id = ?1",
-            params![id],
-        )?;
+        for (_, tid, _) in &owned {
+            crate::thread_rows::set_delivery_in(tx, tid, None, Some(None))?;
+        }
         let why = match reason {
             EndReason::Revoked => "grant_revoked",
             _ => "session_end",

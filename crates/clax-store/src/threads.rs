@@ -207,7 +207,7 @@ fn row_to_owner(r: &Row<'_>, at: usize) -> rusqlite::Result<ThreadOwner> {
 pub(crate) fn owner_in(c: &Connection, tid: &str) -> Result<Option<ThreadOwner>> {
     Ok(c.query_row(
         "SELECT s.id, s.agent_handle, s.name, s.person, s.ended_at IS NULL, s.harness
-         FROM threads t JOIN sessions s ON s.id = t.target_session_id WHERE t.id = ?1",
+         FROM thread_facts t JOIN sessions s ON s.id = t.target_session_id WHERE t.id = ?1",
         params![tid],
         |r| row_to_owner(r, 0),
     )
@@ -337,7 +337,7 @@ pub(crate) fn take_in(
     }
     let Some(aid) = tx
         .query_row(
-            "SELECT artifact_id FROM threads WHERE id = ?1",
+            "SELECT artifact_id FROM thread_facts WHERE id = ?1",
             params![tid],
             |r| r.get::<_, String>(0),
         )
@@ -345,10 +345,7 @@ pub(crate) fn take_in(
     else {
         return Err(CoreError::NotFound);
     };
-    tx.execute(
-        "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
-        params![tid, sid],
-    )?;
+    super::thread_rows::set_delivery_in(tx, tid, None, Some(Some(sid)))?;
     take_rest_in(st, tx, ctx, &aid, tid, sid, cause, now, touched)?;
     Ok(true)
 }
@@ -636,14 +633,14 @@ pub(crate) fn add_page_authors(
 }
 
 /// Comments with their author's session harness; callers append `WHERE ...`.
-const COMMENT_SELECT: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, COALESCE(s.harness, c.session_harness) AS via_harness, c.via_page, c.body, c.created_at,
+const COMMENT_SELECT: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, CASE WHEN s.id IS NULL THEN c.session_harness ELSE s.harness END AS via_harness, c.via_page, c.body, c.created_at,
         CASE WHEN c.via_page THEN (SELECT json_group_array(pa.author) FROM page_authors pa
                                    WHERE pa.kind = 'comment' AND pa.id = c.id) END AS page_authors,
-        COALESCE(s.person, c.session_person) AS agent_person, COALESCE(s.name, c.session_name) AS agent_name,
+        CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END AS agent_person, CASE WHEN s.id IS NULL THEN c.session_name ELSE s.name END AS agent_name,
         CASE WHEN s.id IS NULL AND c.session_harness IS NULL THEN NULL
-             WHEN COALESCE(s.person, c.session_person) IS NULL
+             WHEN CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END IS NULL
                  THEN COALESCE((SELECT display_name FROM viewers WHERE owner = 1), c.session_person_name)
-             ELSE COALESCE((SELECT display_name FROM viewers WHERE public_id = COALESCE(s.person, c.session_person)),
+             ELSE COALESCE((SELECT display_name FROM viewers WHERE public_id = CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END),
                            c.session_person_name) END AS agent_person_name,
         (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
      FROM comments c LEFT JOIN sessions s ON s.id = c.via_session_id";
@@ -658,14 +655,14 @@ fn load_comments(c: &Connection, thread_id: &str) -> Result<Vec<Comment>> {
 }
 
 /// The comments of each of `thread_ids`, oldest first, by thread ID.
-pub(crate) const COMMENTS_OF_MANY: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, COALESCE(s.harness, c.session_harness) AS via_harness, c.via_page, c.body, c.created_at,
+pub(crate) const COMMENTS_OF_MANY: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, CASE WHEN s.id IS NULL THEN c.session_harness ELSE s.harness END AS via_harness, c.via_page, c.body, c.created_at,
         CASE WHEN c.via_page THEN (SELECT json_group_array(pa.author) FROM page_authors pa
                                    WHERE pa.kind = 'comment' AND pa.id = c.id) END AS page_authors,
-        COALESCE(s.person, c.session_person) AS agent_person, COALESCE(s.name, c.session_name) AS agent_name,
+        CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END AS agent_person, CASE WHEN s.id IS NULL THEN c.session_name ELSE s.name END AS agent_name,
         CASE WHEN s.id IS NULL AND c.session_harness IS NULL THEN NULL
-             WHEN COALESCE(s.person, c.session_person) IS NULL
+             WHEN CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END IS NULL
                  THEN COALESCE((SELECT display_name FROM viewers WHERE owner = 1), c.session_person_name)
-             ELSE COALESCE((SELECT display_name FROM viewers WHERE public_id = COALESCE(s.person, c.session_person)),
+             ELSE COALESCE((SELECT display_name FROM viewers WHERE public_id = CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END),
                            c.session_person_name) END AS agent_person_name,
         (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
      FROM json_each(?1) j CROSS JOIN comments c ON c.thread_id = j.value
@@ -1885,6 +1882,32 @@ impl Store {
     /// `Corrupt` when its `anchor_json` does not parse.
     pub fn get_thread(&self, thread_id: &str) -> Result<Option<Thread>> {
         self.with_read(|c| thread_in(c, thread_id))
+    }
+
+    /// Whether this store keeps a summary of thread `tid`: its artifact's
+    /// threads moved from here, and what it decides of their delivery is
+    /// its own.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn thread_is_summarised(&self, tid: &str) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM thread_summaries WHERE thread_id = ?1)",
+                params![tid],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Thread `thread_id` as the instance's deliveries read it: from its
+    /// rows here, or from its summary and comment digests once its
+    /// artifact's threads moved (`crate::thread_rows::facts_thread_in`).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn facts_thread(&self, thread_id: &str) -> Result<Option<Thread>> {
+        self.with_read(|c| crate::thread_rows::facts_thread_in(c, thread_id))
     }
 
     /// Threads of the live artifact `id`, oldest first; resolved ones only with

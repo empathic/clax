@@ -4,7 +4,7 @@
 use super::Store;
 use super::approvals::Route;
 use super::artifacts::{SELECT_VERSION, live_artifact_in, row_to_version};
-use super::threads::{AUTHOR_AGENT, AUTHOR_VIEWER, take_in, thread_in, thread_record};
+use super::threads::{AUTHOR_AGENT, AUTHOR_VIEWER, take_in, thread_record};
 use crate::visibility::Visibility;
 use clax_core::anchor::Anchor;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
@@ -110,7 +110,7 @@ pub(crate) fn release_session(tx: &Transaction<'_>, sid: &str, now: &str) -> Res
     let rows: Vec<(String, String, String, String, bool)> = {
         let mut stmt = tx.prepare(
             "SELECT f.id, f.comment_id, f.thread_id, t.artifact_id, f.queue_event IS NOT NULL
-             FROM feedback f JOIN threads t ON t.id = f.thread_id
+             FROM feedback f JOIN thread_facts t ON t.id = f.thread_id
              WHERE f.target_session_id = ?1 AND f.delivered_at IS NULL",
         )?;
         stmt.query_map(params![sid], |r| {
@@ -236,22 +236,16 @@ fn targets_for(
                     "no live agent on this artifact has that handle",
                 ));
             }
-            tx.execute(
-                "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
-                params![thread_id, sid],
-            )?;
+            crate::thread_rows::set_delivery_in(tx, thread_id, None, Some(Some(sid)))?;
             Ok((vec![sid.to_string()], Some(sid.to_string())))
         }
         SendTarget::Everyone => {
-            tx.execute(
-                "UPDATE threads SET target_session_id = NULL WHERE id = ?1",
-                params![thread_id],
-            )?;
+            crate::thread_rows::set_delivery_in(tx, thread_id, None, Some(None))?;
             Ok((live, None))
         }
         SendTarget::Thread => {
             let stored: Option<String> = tx.query_row(
-                "SELECT target_session_id FROM threads WHERE id = ?1",
+                "SELECT target_session_id FROM thread_facts WHERE id = ?1",
                 params![thread_id],
                 |r| r.get(0),
             )?;
@@ -319,7 +313,7 @@ pub(crate) fn displace_owner_in(
 /// The stored target session of thread `thread_id`.
 fn stored_target(tx: &Transaction<'_>, thread_id: &str) -> Result<Option<String>> {
     Ok(tx.query_row(
-        "SELECT target_session_id FROM threads WHERE id = ?1",
+        "SELECT target_session_id FROM thread_facts WHERE id = ?1",
         params![thread_id],
         |r| r.get(0),
     )?)
@@ -376,7 +370,7 @@ pub(crate) fn send_in(
     touched: &mut Touched,
     now: &str,
 ) -> Result<Sent> {
-    let t = thread_in(tx, thread_id)?.ok_or(CoreError::NotFound)?;
+    let t = crate::thread_rows::facts_thread_in(tx, thread_id)?.ok_or(CoreError::NotFound)?;
     if t.status == "resolved" {
         return Err(CoreError::invalid(
             "thread_resolved",
@@ -388,10 +382,7 @@ pub(crate) fn send_in(
         params![t.artifact_id],
         |r| r.get(0),
     )?;
-    tx.execute(
-        "UPDATE threads SET sent_to_agent = 1 WHERE id = ?1",
-        params![thread_id],
-    )?;
+    crate::thread_rows::set_delivery_in(tx, thread_id, Some(true), None)?;
     let target_before = stored_target(tx, thread_id)?;
     let (targets, to) = targets_for(tx, thread_id, &t.artifact_id, owner.as_deref(), target)?;
     let retargeted = stored_target(tx, thread_id)? != target_before;
@@ -596,7 +587,7 @@ impl<'a> Sight<'a> {
 
     fn thread(&mut self, tid: &str) -> Result<Option<Thread>> {
         if !self.threads.contains_key(tid) {
-            let t = thread_in(self.c, tid)?;
+            let t = crate::thread_rows::facts_thread_in(self.c, tid)?;
             self.threads.insert(tid.to_string(), t);
         }
         Ok(self.threads[tid].clone())
@@ -998,7 +989,7 @@ impl Store {
             if let Some(sid) = watch {
                 let aid: String = tx
                     .query_row(
-                        "SELECT artifact_id FROM threads WHERE id = ?1",
+                        "SELECT artifact_id FROM thread_facts WHERE id = ?1",
                         params![thread_id],
                         |r| r.get(0),
                     )
@@ -1027,7 +1018,7 @@ impl Store {
                 return Ok(requests);
             }
             let aid: String = tx.query_row(
-                "SELECT artifact_id FROM threads WHERE id = ?1",
+                "SELECT artifact_id FROM thread_facts WHERE id = ?1",
                 params![thread_id],
                 |r| r.get(0),
             )?;
@@ -1052,7 +1043,7 @@ impl Store {
             }
             Ok(requests)
         })?;
-        let thread = self.get_thread(thread_id)?.ok_or(CoreError::NotFound)?;
+        let thread = self.facts_thread(thread_id)?.ok_or(CoreError::NotFound)?;
         Ok((thread, touched, requests))
     }
 
@@ -1083,7 +1074,7 @@ impl Store {
     ) -> Result<Touched> {
         let aid: String = tx
             .query_row(
-                "SELECT artifact_id FROM threads WHERE id = ?1",
+                "SELECT artifact_id FROM thread_facts WHERE id = ?1",
                 params![tid],
                 |r| r.get(0),
             )
@@ -1124,7 +1115,7 @@ impl Store {
     ) -> Result<Touched> {
         let aid: String = tx
             .query_row(
-                "SELECT artifact_id FROM threads WHERE id = ?1",
+                "SELECT artifact_id FROM thread_facts WHERE id = ?1",
                 params![tid],
                 |r| r.get(0),
             )
@@ -1175,7 +1166,7 @@ impl Store {
     pub fn thread_target(&self, thread_id: &str) -> Result<Option<String>> {
         self.with_read(|c| {
             Ok(c.query_row(
-                "SELECT target_session_id FROM threads WHERE id = ?1",
+                "SELECT target_session_id FROM thread_facts WHERE id = ?1",
                 params![thread_id],
                 |r| r.get(0),
             )
@@ -1207,7 +1198,7 @@ impl Store {
             let Some(first) = sids.first() else {
                 return Ok(());
             };
-            let t = thread_in(tx, thread_id)?.ok_or(CoreError::NotFound)?;
+            let t = crate::thread_rows::facts_thread_in(tx, thread_id)?.ok_or(CoreError::NotFound)?;
             if t.status == "resolved" {
                 return Err(CoreError::invalid(
                     "thread_resolved",
@@ -1222,10 +1213,7 @@ impl Store {
                 ));
             }
             let took = stored_target(tx, thread_id)?.as_deref() != Some(first.as_str());
-            tx.execute(
-                "UPDATE threads SET sent_to_agent = 1, target_session_id = ?2 WHERE id = ?1",
-                params![thread_id, first],
-            )?;
+            crate::thread_rows::set_delivery_in(tx, thread_id, Some(true), Some(Some(first.as_str())))?;
             // `@name` adds agents to a thread; the earlier ones keep their
             // rows (§11), unlike a send naming one agent.
             let now = self.now();
@@ -1252,7 +1240,7 @@ impl Store {
                 .insert((t.artifact_id.clone(), thread_id.to_string()));
             Ok(())
         })?;
-        let thread = self.get_thread(thread_id)?.ok_or(CoreError::NotFound)?;
+        let thread = self.facts_thread(thread_id)?.ok_or(CoreError::NotFound)?;
         Ok((thread, touched))
     }
 
@@ -1298,7 +1286,7 @@ impl Store {
         let seen = self.seen_comments(tid, from)?;
         let mut touched = Touched::default();
         let requests = self.with_tx(|tx| {
-            let t = thread_in(tx, tid)?.ok_or(CoreError::NotFound)?;
+            let t = crate::thread_rows::facts_thread_in(tx, tid)?.ok_or(CoreError::NotFound)?;
             let aid = t.artifact_id.clone();
             let now = self.now();
             let owner = super::threads::check_may_hand_off_in(tx, tid, from, &seen)?;
@@ -1316,10 +1304,7 @@ impl Store {
                     return Ok(Vec::new());
                 };
                 touched.threads.insert((aid.clone(), tid.to_string()));
-                tx.execute(
-                    "UPDATE threads SET target_session_id = NULL WHERE id = ?1",
-                    params![tid],
-                )?;
+                crate::thread_rows::set_delivery_in(tx, tid, None, Some(None))?;
                 self.agents_pinged();
                 tx.execute(
                     "UPDATE feedback SET target_session_id = NULL, untargeted_at = ?2,
@@ -1369,10 +1354,7 @@ impl Store {
                 super::watches::ensure_watch_in(self, tx, ctx, to, &ArtifactId::parse(&aid)?)?;
             }
             touched.threads.insert((aid.clone(), tid.to_string()));
-            tx.execute(
-                "UPDATE threads SET sent_to_agent = 1, target_session_id = ?2 WHERE id = ?1",
-                params![tid, to],
-            )?;
+            crate::thread_rows::set_delivery_in(tx, tid, Some(true), Some(Some(to)))?;
             self.agents_pinged();
             for other in holders.iter().filter(|h| h.as_str() != to) {
                 super::approvals::withdraw_taken_in(self, tx, ctx, tid, other, &now)?;
@@ -1427,7 +1409,7 @@ impl Store {
             touched.targets.insert(to.to_string());
             Ok(requests)
         })?;
-        let thread = self.get_thread(tid)?.ok_or(CoreError::NotFound)?;
+        let thread = self.facts_thread(tid)?.ok_or(CoreError::NotFound)?;
         Ok((thread, touched, requests))
     }
 
@@ -1654,7 +1636,7 @@ impl Store {
                 let page = super::live::live_page_of_conn(tx, &p.artifact_id)?;
                 let live_path: Option<String> = match page {
                     Some(_) => tx.query_row(
-                        "SELECT live_path FROM threads WHERE id = ?1",
+                        "SELECT live_path FROM thread_facts WHERE id = ?1",
                         params![p.thread_id],
                         |r| r.get(0),
                     )?,
@@ -1846,7 +1828,7 @@ impl Store {
                 )?;
                 if n > 0 {
                     let (aid, tid, target): (String, String, Option<String>) = tx.query_row(
-                        "SELECT t.artifact_id, f.thread_id, f.target_session_id FROM feedback f JOIN threads t ON t.id = f.thread_id WHERE f.id = ?1",
+                        "SELECT t.artifact_id, f.thread_id, f.target_session_id FROM feedback f JOIN thread_facts t ON t.id = f.thread_id WHERE f.id = ?1",
                         params![id],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )?;
@@ -1994,7 +1976,7 @@ impl Store {
         let now = self.now();
         let rows = format!(
             "SELECT f.id, f.thread_id, t.artifact_id, f.comment_id, f.delivered_at IS NULL
-             FROM feedback f JOIN threads t ON t.id = f.thread_id
+             FROM feedback f JOIN thread_facts t ON t.id = f.thread_id
              WHERE f.{column} = ?1 AND f.target_session_id = ?2 AND f.acknowledged_at IS NULL
              ORDER BY f.created_at, f.id"
         );
@@ -2084,7 +2066,7 @@ impl Store {
         self.with_tx(|tx| {
             let rows: Vec<(String, String, String)> = {
                 let mut stmt = tx.prepare(
-                    "SELECT f.id, f.comment_id, f.thread_id FROM feedback f JOIN threads t ON t.id = f.thread_id
+                    "SELECT f.id, f.comment_id, f.thread_id FROM feedback f JOIN thread_facts t ON t.id = f.thread_id
                      WHERE t.artifact_id = ?1 AND f.target_session_id IS NULL AND f.delivered_at IS NULL
                      ORDER BY f.created_at, f.id",
                 )?;
@@ -2178,8 +2160,8 @@ impl Store {
                     "SELECT f.id, f.comment_id, f.thread_id, t.artifact_id, a.title, t.queue_id,
                             f.queue_event, c.reporter_id IS NOT NULL, c.author_name, c.author_public_id
                      FROM feedback f
-                     JOIN comments c ON c.id = f.comment_id
-                     JOIN threads t ON t.id = f.thread_id
+                     JOIN comment_facts c ON c.id = f.comment_id
+                     JOIN thread_facts t ON t.id = f.thread_id
                      JOIN artifacts a ON a.id = t.artifact_id
                      WHERE f.target_session_id = ?1
                        AND f.delivered_at IS NULL AND f.notified_at IS NULL
@@ -2378,22 +2360,27 @@ impl Store {
 /// when `?4` (under `?5` resends, last sent at or before `?6`), and none
 /// that `codex queue` failed to take when `?7`.
 pub(crate) const TAKE_FEEDBACK: &str = "SELECT f.id, f.thread_id, f.comment_id, f.delivered_at IS NOT NULL AS delivered,
-                        t.artifact_id, a.title, t.version_n, t.anchor_json, t.has_clip,
-                        c.author_name, c.body, c.created_at, c.via_page,
-                        f.batch_id, b.size, b.note, b.sent_by, b.sender, f.placeholder_at IS NOT NULL,
-                        c.author_kind, c.author_public_id, f.no_access_at IS NOT NULL, t.queue_id,
-                        f.queue_event, c.reporter_id IS NOT NULL
+                        COALESCE(t0.artifact_id, t1.artifact_id), a.title, COALESCE(t0.version_n, t1.version_n), COALESCE(t0.anchor_json, t1.anchor_json), COALESCE(t0.has_clip, t1.has_clip),
+                        COALESCE(c0.author_name, c1.author_name), COALESCE(c0.body, c1.body), COALESCE(c0.created_at, c1.created_at), COALESCE(c0.via_page, c1.via_page),
+                        f.batch_id, (SELECT size FROM send_batches WHERE id = f.batch_id),
+                        (SELECT note FROM send_batches WHERE id = f.batch_id),
+                        (SELECT sent_by FROM send_batches WHERE id = f.batch_id),
+                        (SELECT sender FROM send_batches WHERE id = f.batch_id), f.placeholder_at IS NOT NULL,
+                        COALESCE(c0.author_kind, c1.author_kind), COALESCE(c0.author_public_id, c1.author_public_id), f.no_access_at IS NOT NULL, COALESCE(t0.queue_id, t1.queue_id),
+                        f.queue_event, COALESCE(c0.reporter_id, c1.reporter_id) IS NOT NULL
                  FROM feedback f
-                 LEFT JOIN send_batches b ON b.id = f.batch_id
-                 JOIN threads t ON t.id = f.thread_id
-                 JOIN comments c ON c.id = f.comment_id
-                 JOIN artifacts a ON a.id = t.artifact_id
+                 LEFT JOIN threads t0 ON t0.id = f.thread_id
+                 LEFT JOIN thread_summaries t1 ON t1.thread_id = f.thread_id
+                 LEFT JOIN comments c0 ON c0.id = f.comment_id
+                 LEFT JOIN comment_digests c1 ON c1.id = f.comment_id
+                 JOIN artifacts a ON a.id = COALESCE(t0.artifact_id, t1.artifact_id)
                  WHERE f.target_session_id = ?1
-                   AND a.deleted_at IS NULL AND t.status = 'open'
-                   AND (?2 IS NULL OR t.artifact_id = ?2)
+                   AND (c0.id IS NOT NULL OR c1.id IS NOT NULL)
+                   AND a.deleted_at IS NULL AND COALESCE(t0.status, t1.status) = 'open'
+                   AND (?2 IS NULL OR COALESCE(t0.artifact_id, t1.artifact_id) = ?2)
                    AND (NOT ?3 OR f.queue_event IS NOT NULL
                         OR EXISTS (SELECT 1 FROM watches w WHERE w.session_id = f.target_session_id
-                                   AND w.artifact_id = t.artifact_id AND w.replies_armed = 1))
+                                   AND w.artifact_id = COALESCE(t0.artifact_id, t1.artifact_id) AND w.replies_armed = 1))
                    AND (?7 = 0 OR f.push_failed_at IS NULL)
                    AND (f.delivered_at IS NULL
                         OR (?4 AND f.acknowledged_at IS NULL
@@ -2419,8 +2406,8 @@ pub(crate) const FEEDBACK_STATES: &str =
             f.delivered_at IS NULL AND EXISTS (
                 SELECT 1 FROM approval_requests r INDEXED BY approval_requests_open
                  WHERE COALESCE(r.approver, '') = COALESCE(s.person, '') AND r.status = 'open'
-                   AND r.artifact_id = t.artifact_id AND COALESCE(r.thread_id, '') = f.thread_id
-                   AND r.author IN (SELECT c.author_public_id FROM comments c WHERE c.id = f.comment_id
+                   AND r.artifact_id = COALESCE(t0.artifact_id, t1.artifact_id) AND COALESCE(r.thread_id, '') = f.thread_id
+                   AND r.author IN (SELECT c.author_public_id FROM comment_facts c WHERE c.id = f.comment_id
                                     UNION ALL
                                     SELECT CASE pa.author WHEN '*owner'
                                              THEN (SELECT public_id FROM viewers WHERE owner = 1)
@@ -2428,9 +2415,9 @@ pub(crate) const FEEDBACK_STATES: &str =
                                       FROM page_authors pa
                                      WHERE pa.kind = 'comment' AND pa.id = f.comment_id)),
             f.last_sent_at,
-            s.person, f.comment_id, t.artifact_id,
+            s.person, f.comment_id, COALESCE(t0.artifact_id, t1.artifact_id),
             (SELECT json_group_array(a) FROM (
-                SELECT c.author_public_id AS a FROM comments c
+                SELECT c.author_public_id AS a FROM comment_facts c
                  WHERE c.id = f.comment_id AND c.author_public_id IS NOT NULL
                 UNION ALL
                 SELECT CASE pa.author WHEN '*owner'
@@ -2440,10 +2427,11 @@ pub(crate) const FEEDBACK_STATES: &str =
             f.no_access_at
        FROM json_each(?1) j
       CROSS JOIN feedback f ON f.thread_id = j.value
-       JOIN threads t ON t.id = f.thread_id
+       LEFT JOIN threads t0 ON t0.id = f.thread_id
+       LEFT JOIN thread_summaries t1 ON t1.thread_id = f.thread_id
        LEFT JOIN sessions s ON s.id = f.target_session_id
-       LEFT JOIN watches w ON w.session_id = f.target_session_id AND w.artifact_id = t.artifact_id
-      WHERE f.queue_event IS NULL
+       LEFT JOIN watches w ON w.session_id = f.target_session_id AND w.artifact_id = COALESCE(t0.artifact_id, t1.artifact_id)
+      WHERE f.queue_event IS NULL AND (t0.id IS NOT NULL OR t1.thread_id IS NOT NULL)
       ORDER BY f.thread_id, f.created_at, f.id";
 
 #[derive(Clone, Debug, PartialEq)]

@@ -2166,7 +2166,7 @@ pub const MIGRATIONS: &[&str] = &[
     //   artifact and granted the operations `web` names, and its thread IDs
     //   as `Store::run` reads them. Every run made since writes all three.
     // - The constraints are relaxed in the table's own text in
-    //   `sqlite_schema` ([`relax_bot_runs`], the migration's Rust step), as
+    //   `sqlite_schema` ([`relax_table`], the migration's Rust step), as
     //   SQLite's documentation of `ALTER TABLE` allows for a change that no
     //   stored row can contradict (removing a CHECK or a NOT NULL, adding a
     //   default): `artifact_id` and `base_version` may be NULL, for a run
@@ -2978,12 +2978,22 @@ pub const MIGRATIONS: &[&str] = &[
     //
     // A trigger aborts the insert of a feedback row for a thread of a
     // fenced artifact with `threads_moved`, as the thread tables' do, so no
-    // delivery is made of a thread while its rows move. `feedback` keeps
-    // its foreign keys to `threads` and `comments` (a rebuild without them
-    // would copy every row in one transaction, which the hosted Worker's
-    // VFS bounds, see migration 64): a move refuses an artifact with
-    // feedback rows (`thread_rows::move_refusal`), so none references a
-    // row the move forgets.
+    // delivery is made of a thread while its rows move. Feedback rows stay
+    // at the instance, which delivers them: `feedback` loses its foreign
+    // keys to `threads` and `comments` (`relax_table`, the migration's
+    // Rust step, edits its text and copies no row, see migration 64), and
+    // the instance reads a moved thread's facts from its summary (the
+    // columns from `version_n` on) and a delivered comment's from
+    // `comment_digests`, through `thread_facts` and `comment_facts`, which
+    // read a thread the instance holds from its own rows. A change the
+    // instance makes to a summary's `sent_to_agent` or `target_session_id`
+    // (a send, a take, a handoff, a session's end) is queued for the
+    // artifact's own store as `thread.delivery` in `threads_inbound`, by
+    // trigger, so no writer of them can miss it.
+    //
+    // A move writes the summaries of the artifact's threads in pages before
+    // it forgets them, each page its own transaction, resuming after the
+    // last thread a page summarised (`threads_moved.summary_cursor`).
     //
     // An agent's comment keeps its session as the comment was written
     // (`session_harness`, `session_person`, `session_name`,
@@ -2996,7 +3006,8 @@ pub const MIGRATIONS: &[&str] = &[
     "CREATE TABLE threads_moved (
         artifact_id TEXT PRIMARY KEY,
         state TEXT NOT NULL CHECK (state IN ('moving', 'forgetting', 'moved')),
-        at TEXT NOT NULL
+        at TEXT NOT NULL,
+        summary_cursor TEXT
     );
     CREATE TABLE threads_fence_lifted (one INTEGER PRIMARY KEY CHECK (one = 1));
     CREATE VIEW threads_fenced AS
@@ -3141,8 +3152,62 @@ pub const MIGRATIONS: &[&str] = &[
         created_at TEXT NOT NULL,
         resolved_by TEXT,
         anon_at TEXT,
-        quote TEXT
+        quote TEXT,
+        version_n INTEGER NOT NULL DEFAULT 1,
+        anchor_json TEXT NOT NULL DEFAULT '{}',
+        has_clip INTEGER NOT NULL DEFAULT 0,
+        queue_id TEXT,
+        live_path TEXT,
+        sent_to_agent INTEGER NOT NULL DEFAULT 0,
+        target_session_id TEXT,
+        resolved_at TEXT,
+        resolved_by_person TEXT
     );
+    CREATE INDEX thread_summaries_by_target ON thread_summaries(target_session_id)
+        WHERE target_session_id IS NOT NULL;
+    CREATE TRIGGER thread_summaries_delivery AFTER UPDATE OF sent_to_agent, target_session_id
+        ON thread_summaries
+        WHEN OLD.sent_to_agent IS NOT NEW.sent_to_agent
+          OR OLD.target_session_id IS NOT NEW.target_session_id
+        BEGIN
+            INSERT INTO threads_inbound (op_id, artifact_id, kind, body_json, created_at)
+            VALUES (lower(hex(randomblob(16))), NEW.artifact_id, 'thread.delivery',
+                    json_object('thread_id', NEW.thread_id,
+                                'sent_to_agent', json(CASE WHEN NEW.sent_to_agent THEN 'true' ELSE 'false' END),
+                                'target_session_id', NEW.target_session_id),
+                    strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        END;
+    CREATE TABLE comment_digests (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        author_kind TEXT NOT NULL,
+        author_public_id TEXT,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        via_page INTEGER NOT NULL DEFAULT 0,
+        reporter_id TEXT,
+        via_harness TEXT,
+        page_authors_json TEXT,
+        agent_person TEXT
+    );
+    CREATE INDEX comment_digests_by_thread ON comment_digests(thread_id);
+    CREATE VIEW thread_facts AS
+        SELECT id, artifact_id, status, created_at, resolved_by, version_n, anchor_json, has_clip,
+               queue_id, live_path, sent_to_agent, target_session_id, resolved_at, resolved_by_person
+          FROM threads
+        UNION ALL
+        SELECT thread_id, artifact_id, status, created_at, resolved_by, version_n, anchor_json, has_clip,
+               queue_id, live_path, sent_to_agent, target_session_id, resolved_at, resolved_by_person
+          FROM thread_summaries;
+    CREATE VIEW comment_facts AS
+        SELECT id, thread_id, author_name, author_kind, author_public_id, body, created_at, via_page,
+               reporter_id
+          FROM comments
+        UNION ALL
+        SELECT id, thread_id, author_name, author_kind, author_public_id, body, created_at, via_page,
+               reporter_id
+          FROM comment_digests;
     CREATE INDEX thread_summaries_by_artifact ON thread_summaries(artifact_id, created_at, thread_id);
     CREATE TABLE thread_summary_people (
         thread_id TEXT NOT NULL REFERENCES thread_summaries(thread_id) ON DELETE CASCADE,
@@ -3311,7 +3376,7 @@ pub const WEB_MIGRATION: u32 = PRICE_CATALOG_MIGRATION + 1;
 /// The migration that makes `bot_runs` hold a run as a request and its
 /// bindings (`kind`, `bindings_json`, `request_json`, an optional artifact
 /// and the `parked` status), as a schema version: it adds the columns and
-/// relaxes the table's text in place (`relax_bot_runs`), copying no row.
+/// relaxes the table's text in place (`relax_table`), copying no row.
 pub const RUN_BINDINGS_MIGRATION: u32 = WEB_MIGRATION + 1;
 
 /// The migration that adds registered surfaces, calls that wait and run
@@ -3920,10 +3985,39 @@ pub(super) fn rust_step_of(
         crate::credits::seed_web_lines(tx)?;
     }
     if version == RUN_BINDINGS_MIGRATION {
-        relax_bot_runs(tx)?;
+        relax_table(
+            tx,
+            "bot_runs",
+            &BOT_RUNS_RELAXED,
+            RUN_BINDINGS_MIGRATION,
+            "migrations 50 and 63",
+        )?;
+    }
+    if version == THREADS_MOVED_MIGRATION {
+        relax_table(
+            tx,
+            "feedback",
+            &FEEDBACK_RELAXED,
+            THREADS_MOVED_MIGRATION,
+            "migration 1",
+        )?;
     }
     Ok(())
 }
+
+/// The edits the threads-moved migration makes to the text of `feedback`:
+/// each removes a foreign key, so a feedback row may name a thread and a
+/// comment that moved to their clax's own store.
+const FEEDBACK_RELAXED: [(&str, &str); 2] = [
+    (
+        "thread_id TEXT NOT NULL REFERENCES threads(id),",
+        "thread_id TEXT NOT NULL,",
+    ),
+    (
+        "comment_id TEXT NOT NULL REFERENCES comments(id),",
+        "comment_id TEXT NOT NULL,",
+    ),
+];
 
 /// The edits migration 64 makes to the text of `bot_runs` in
 /// `sqlite_schema`, each `(from, to)`: every one only removes a constraint,
@@ -3946,7 +4040,7 @@ const BOT_RUNS_RELAXED: [(&str, &str); 5] = [
     ("base_version INTEGER NOT NULL,", "base_version INTEGER,"),
 ];
 
-/// Migration 64's Rust step: relaxes the constraints of `bot_runs` by
+/// A migration's Rust step that relaxes the constraints of `table` by
 /// editing the table's text in `sqlite_schema` in the migration's
 /// transaction, as SQLite's documentation of `ALTER TABLE` gives it for
 /// changes that touch no stored row ("removing CHECK or FOREIGN KEY or
@@ -3959,24 +4053,35 @@ const BOT_RUNS_RELAXED: [(&str, &str); 5] = [
 ///
 /// # Errors
 /// [`clax_core::CoreError::MigrationFailed`], changing nothing, when the
-/// table's text does not hold each of [`BOT_RUNS_RELAXED`]'s `from` exactly
-/// once: a `bot_runs` that migrations 50 and 63 did not make, which this
+/// table's text does not hold each of `edits`' `from` exactly
+/// once: a table that `made_by` did not make, which this
 /// edit is not known to be safe on.
-fn relax_bot_runs(tx: &rusqlite::Transaction<'_>) -> clax_core::Result<()> {
+fn relax_table(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    edits: &[(&str, &str)],
+    at: u32,
+    made_by: &str,
+) -> clax_core::Result<()> {
     use rusqlite::config::DbConfig;
     let sql: String = tx.query_row(
-        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'bot_runs'",
-        [],
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+        [table],
         |r| r.get(0),
     )?;
     let mut relaxed = sql.clone();
-    for (from, to) in BOT_RUNS_RELAXED {
+    for (from, to) in edits {
         let found = relaxed.matches(from).count();
+        // Relaxed already (a home whose migration was undone and is run
+        // again): its text holds the edit's result.
+        if found == 0 && relaxed.matches(to).count() == 1 {
+            continue;
+        }
         if found != 1 {
             return Err(clax_core::CoreError::MigrationFailed {
-                at: RUN_BINDINGS_MIGRATION - 1,
+                at: at - 1,
                 detail: format!(
-                    "bot_runs is not as migrations 50 and 63 make it: its text holds {from:?} \
+                    "{table} is not as {made_by} make it: its text holds {from:?} \
                      {found} times, where its constraints are relaxed only on the one \
                      they make; it was left unchanged. Its text: {sql}"
                 ),
@@ -3990,8 +4095,8 @@ fn relax_bot_runs(tx: &rusqlite::Transaction<'_>) -> clax_core::Result<()> {
         let schema_version: i64 = tx.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
         tx.execute_batch("PRAGMA writable_schema = ON;")?;
         tx.execute(
-            "UPDATE sqlite_schema SET sql = ?1 WHERE type = 'table' AND name = 'bot_runs'",
-            [&relaxed],
+            "UPDATE sqlite_schema SET sql = ?1 WHERE type = 'table' AND name = ?2",
+            [&relaxed, table],
         )?;
         tx.execute_batch(&format!(
             "PRAGMA schema_version = {};
@@ -4492,6 +4597,11 @@ mod tests {
          DROP TABLE thread_summary_sessions;
          DROP TABLE thread_summary_versions;
          DROP TABLE thread_summary_looks;
+         DROP TRIGGER thread_summaries_delivery;
+         DROP INDEX thread_summaries_by_target;
+         DROP VIEW thread_facts;
+         DROP VIEW comment_facts;
+         DROP TABLE comment_digests;
          DROP TABLE thread_summaries;
          DROP TABLE threads_dirty;
          DROP TABLE threads_inbound;
