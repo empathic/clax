@@ -2083,6 +2083,8 @@ pub struct Conn {
     check: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     /// What ends the stream besides shutdown (see [`Conn::ending_on`]).
     ending: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    /// The hosted session it was opened with (see [`Conn::for_session`]).
+    session: Option<crate::session_ends::SessionWatch>,
     /// Its place in its client's cap (the HTTP layer's `socket_caps`),
     /// given back when the connection drops.
     _slot: Option<Box<dyn std::any::Any + Send + Sync>>,
@@ -2124,6 +2126,7 @@ impl Conn {
             shutdown_live: true,
             check: None,
             ending: None,
+            session: None,
             _slot: None,
             ready,
         }
@@ -2171,9 +2174,26 @@ impl Conn {
         self
     }
 
-    /// `chunk`, unless the check refuses: then the stream ends.
+    /// This connection, held for the hosted browser session `watch` is
+    /// of: once that session is ended
+    /// ([`crate::session_ends::SessionEnds::end`]), the stream ends and its
+    /// body with it, before anything more is delivered, and
+    /// [`Conn::session_ended`] says so.
+    pub fn for_session(mut self, watch: crate::session_ends::SessionWatch) -> Conn {
+        self.session = Some(watch);
+        self
+    }
+
+    /// Whether the session the stream was held for was ended
+    /// ([`Conn::for_session`]): a host closes its connection saying so.
+    pub fn session_ended(&self) -> bool {
+        self.session.as_ref().is_some_and(|w| w.ended())
+    }
+
+    /// `chunk`, unless the check refuses or the session ended: then the
+    /// stream ends.
     fn deliver(&mut self, chunk: Bytes) -> Option<Bytes> {
-        if self.check.as_ref().is_some_and(|f| !f()) {
+        if self.check.as_ref().is_some_and(|f| !f()) || self.session_ended() {
             self.out.clear();
             self.hub.end(&self.id, self.epoch);
             return None;
@@ -2198,12 +2218,14 @@ impl Conn {
             }
             let shutdown_live = self.shutdown_live;
             let ending = self.ending.is_some();
+            let session = self.session.is_some();
             let wake = tokio::select! {
                 biased;
                 r = self.shutdown.wait_for(|v| *v), if shutdown_live => {
                     if r.is_ok() { Wake::Stop } else { Wake::NoShutdown }
                 }
                 () = async { if let Some(e) = self.ending.as_mut() { e.await } }, if ending => Wake::Ended,
+                () = async { if let Some(w) = self.session.as_ref() { w.wait().await } }, if session => Wake::Ended,
                 () = self.shared.notify.notified() => Wake::Lagged,
                 item = self.rx.recv() => Wake::Item(item),
                 _ = self.keep_alive.tick() => Wake::KeepAlive,
@@ -2245,9 +2267,11 @@ impl Conn {
     }
 
     /// Whether [`Conn::drain`] has anything to take: frames queued, a
-    /// topic fallen behind, or the `ready` and prelude not yet taken.
+    /// topic fallen behind, the `ready` and prelude not yet taken, or the
+    /// end of the session it was held for ([`Conn::for_session`]).
     pub fn pending(&self) -> bool {
-        !self.out.is_empty()
+        self.session_ended()
+            || !self.out.is_empty()
             || self
                 .shared
                 .pending
@@ -2261,9 +2285,15 @@ impl Conn {
     /// queue was full), each frame a whole SSE block ending in a
     /// blank line. No keep-alive is made: the host keeps its connection
     /// alive its own way. `None` once the stream has ended (a newer
-    /// connection took it over, or the extension credential it was opened
-    /// with stopped being live): the host closes its connection.
+    /// connection took it over, the extension credential it was opened
+    /// with stopped being live, or the session it was held for ended):
+    /// the host closes its connection.
     pub fn drain(&mut self) -> Option<Vec<Bytes>> {
+        if self.session_ended() {
+            self.out.clear();
+            self.hub.end(&self.id, self.epoch);
+            return None;
+        }
         self.shared
             .pending
             .store(false, std::sync::atomic::Ordering::Release);
