@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../clax/api.dart';
 import '../home/home_host.dart';
 import '../home/home_route.dart' show HomeBanner;
 import '../home/home_settings.dart';
+import '../platform/app_shortcuts.dart';
 import '../platform/voice.dart';
 import '../remote/checker.dart' show LinkedStatus;
 import '../agent/plan.dart';
@@ -1219,6 +1221,8 @@ class HomeFlows implements HomeActions {
     this.remote,
     this.lineage,
     this.showMakeInPane,
+    this.shortcuts,
+    this.renderSvgPng,
   });
 
   /// Shows make [s]'s build view in a split window's detail, answering
@@ -1259,11 +1263,21 @@ class HomeFlows implements HomeActions {
   final RemoteFlows? remote;
   final Future<LineageEntry?> Function(String aid)? lineage;
 
+  /// OS app shortcuts for pinning apps to the home screen; null omits pinning.
+  final AppShortcuts? shortcuts;
+
+  /// Rasterizes a cleaned SVG icon to PNG bytes when pinning a shortcut.
+  final Future<Uint8List?> Function(String svg)? renderSvgPng;
+
   /// The host whose makes, apps and stream these flows act on; set once,
   /// before the first action.
   late final HomeHost host;
 
   String _draft = '';
+  var _newOpen = false;
+
+  /// Whether the New app sheet is currently open.
+  bool get newSheetOpen => _newOpen;
 
   bool get mounted => contextOf()?.mounted ?? false;
   BuildContext get context => contextOf()!;
@@ -1308,12 +1322,19 @@ class HomeFlows implements HomeActions {
       s.interrupted ? _offerAgain(s) : _showMake(s);
 
   Future<void> _newApp() async {
-    final request = await showNewSheet(
-      context,
-      voice,
-      _draft,
-      onChanged: (t) => _draft = t,
-    );
+    if (_newOpen) return;
+    _newOpen = true;
+    final String? request;
+    try {
+      request = await showNewSheet(
+        context,
+        voice,
+        _draft,
+        onChanged: (t) => _draft = t,
+      );
+    } finally {
+      _newOpen = false;
+    }
     if (request == null || !mounted) return;
     _draft = request;
     await _showMake(host.makes.start(request));
@@ -1418,6 +1439,7 @@ class HomeFlows implements HomeActions {
     List<HomeMenuItem> items,
   ) async {
     final resume = await _resumable(app.id);
+    final canPin = shortcuts != null && await shortcuts!.canPin();
     final r = remote;
     var publish = r != null;
     var share = false;
@@ -1477,6 +1499,12 @@ class HomeFlows implements HomeActions {
             icon: b.toFile ? Icons.save_alt_rounded : Icons.ios_share_rounded,
             symbol: 'square.and.arrow.up',
           ),
+        if (canPin)
+          const ClaxMenuItem(
+            'pin-shortcut',
+            'Add to Home screen',
+            icon: Icons.add_to_home_screen_rounded,
+          ),
         if (resume)
           const ClaxMenuItem(
             'resume-build',
@@ -1515,9 +1543,34 @@ class HomeFlows implements HomeActions {
           svg: host.icons?.svgOf(app.id),
           origin: anchor.isEmpty ? null : anchor,
         );
+      case 'pin-shortcut':
+        await _pinShortcut(app, host.icons?.svgOf(app.id));
       case 'inspect':
         await inspect(app.id);
     }
+  }
+
+  /// Requests pinning [app] to the OS home screen; shows a toast if refused.
+  Future<bool> _pinShortcut(ArtifactSummary app, String? svg) async {
+    final s = shortcuts;
+    if (s == null) return false;
+    Uint8List? png;
+    if (svg != null && renderSvgPng != null) {
+      png = await renderSvgPng!(svg);
+    }
+    final starred = host.layout?.sections.starred.contains(app.id) ?? false;
+    final ok = await s.pin(
+      buildShortcutItem(app, starred: starred, iconPng: png),
+    );
+    if (!ok) {
+      final c = contextOf();
+      if (c != null && c.mounted) {
+        ScaffoldMessenger.maybeOf(c)?.showSnackBar(
+          const SnackBar(content: Text('Couldn’t add shortcut')),
+        );
+      }
+    }
+    return ok;
   }
 
   /// Opens app [aid]'s inspector over the screen.
@@ -1560,6 +1613,10 @@ class HomeFlows implements HomeActions {
           onOpenVersion: target == null
               ? null
               : (aid, n) => target(aid, version: n),
+          canPinShortcut: shortcuts?.canPin,
+          onPinShortcut: shortcuts == null
+              ? null
+              : (app, svg) => _pinShortcut(app, svg),
         ),
       ),
     );
