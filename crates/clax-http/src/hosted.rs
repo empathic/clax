@@ -939,38 +939,34 @@ impl MemberRights {
     }
 
     /// Whether this scope allows `action` of `kind` at artifact `aid` in
-    /// `st`: nothing at an artifact that is gone
-    /// ([`clax_store::reach::Reach::Gone`]); within the person's reach their
-    /// granted rights, beyond it their share rights; then the artifact's
-    /// link's.
+    /// `st`, by the artifact's access record
+    /// ([`clax_store::access::level`]): nothing at an artifact that is gone;
+    /// within the person's reach their granted rights, beyond it their
+    /// share of it; then the artifact's link's.
     ///
     /// # Errors
     /// The store's.
     pub fn allows_at(
         &self,
         st: &clax_store::Store,
-        (kind, action): (RightType, &str),
+        right: (RightType, &str),
         aid: &str,
     ) -> clax_core::Result<bool> {
-        use clax_store::reach::Reach;
-        let none = |_: &str| false;
-        let granted = match st.reach(aid, self.person.as_deref())? {
-            Reach::Gone => return Ok(false),
-            Reach::Within => {
-                let own = |x: &str| {
-                    st.artifact_created_by(x, self.person.as_deref())
-                        .unwrap_or(false)
-                };
-                self.rights.allows(kind, action, Some(aid), &own)
-            }
-            Reach::Beyond => self.shared.allows(kind, action, Some(aid), &none),
-        };
-        if granted {
-            return Ok(true);
-        }
         Ok(st
-            .link_access(aid)?
-            .is_some_and(|a| a.rights(aid).allows(kind, action, Some(aid), &none)))
+            .clax_access(aid)?
+            .is_some_and(|r| clax_store::access::level(&r, self.asker(), right).is_ok()))
+    }
+
+    /// Who this scope is, as [`clax_store::access::level`] asks: the owner
+    /// (whose rights are every right), or a person with their rights.
+    fn asker(&self) -> clax_store::access::Asker<'_> {
+        match &self.person {
+            None => clax_store::access::Asker::Owner { hosted: true },
+            Some(public_id) => clax_store::access::Asker::Person {
+                public_id,
+                rights: &self.rights,
+            },
+        }
     }
 
     /// [`MemberRights::allows_at`] on the blocking pool.
@@ -1268,9 +1264,10 @@ pub fn reads_comments(
 }
 
 /// Whether session `who` may read artifact `aid` now, as the gate decides
-/// a route under it: the owner and a person by their scope or the page's
-/// link ([`MemberRights::allows_at`]); a guest while the page is shared by
-/// link. What a host reopening a socket of `aid` checks again.
+/// a route under it ([`clax_store::access::read_level`]): the owner and a
+/// person by their scope or the page's link; a guest, and anyone else
+/// (a revoked person), while the page is shared by link. What a host
+/// reopening a socket of `aid` checks again.
 ///
 /// # Errors
 /// The store's.
@@ -1279,10 +1276,22 @@ pub fn session_reads(
     who: &SessionViewer,
     aid: &str,
 ) -> clax_core::Result<bool> {
-    match MemberRights::of_session(st, who)? {
-        Some(m) => m.allows_at(st, (RightType::Artifacts, "read"), aid),
-        None => Ok(st.link_access(aid)?.is_some()),
-    }
+    use clax_store::access::{Asker, read_level};
+    let rights;
+    let asker = if who.owner {
+        Asker::Owner { hosted: true }
+    } else if who.member() {
+        rights = st.person_rights(&who.viewer.public_id)?;
+        Asker::Person {
+            public_id: &who.viewer.public_id,
+            rights: &rights,
+        }
+    } else {
+        Asker::Guest
+    };
+    Ok(st
+        .clax_access(aid)?
+        .is_some_and(|r| read_level(&r, asker).is_ok()))
 }
 
 /// What a person's request needs before its route ([`gate`]); the route

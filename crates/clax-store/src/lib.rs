@@ -92,6 +92,7 @@
 //! [`Store::stray_asset_temp_files`], [`assets::AssetRow::path`]); on a
 //! home with no files they find nothing.
 
+pub mod access;
 pub mod access_grants;
 pub mod analytics;
 pub mod app_bundles;
@@ -164,6 +165,7 @@ pub mod sample_grants;
 pub mod secrets;
 pub mod sessions;
 pub mod shares;
+pub mod shell_access;
 pub mod site;
 pub mod site_sessions;
 pub mod tags;
