@@ -41,6 +41,28 @@
 //! Copies of one artifact are read and sent one at a time ([`Sends`]), so
 //! a copy read later never arrives before one read earlier.
 //!
+//! The same sync relays the instance's events about each clax to the
+//! clax's shell object, whose hub carries the clax's stream topics
+//! ([`SiteHost::relay`], [`clax_realtime::relay`]): each event a clax's
+//! topic carries (but a presence change, the clax's own) is numbered in
+//! its clax's sequence as the sync hears it, queued, and sent by the
+//! flush, after the copies (so a client refetching on a version reads it
+//! there), in batches that keep the order the instance published them in.
+//! A clax whose copy is still due (failed, held by another flush, or due
+//! again) keeps its events queued until a flush delivered the copy, so its
+//! tabs never refetch from rows the event is not in. A batch that fails
+//! stays queued, first, for the next flush; past [`RELAY_QUEUE`] queued
+//! events of one clax the oldest are dropped, and the clax's server,
+//! finding the gap, tells its streams to refetch ([`relay_in`]). Each
+//! clax's epoch and next sequence are kept ([`RelayMarks`]) as soon as its
+//! events are numbered, before any is sent, so a server built anew over
+//! the same storage (a wake) goes on with that numbering: only events
+//! really lost (queued and never sent) make a gap. A receiver that fell
+//! behind starts a new epoch for every clax, which the next batch of each
+//! reports as a gap. A deleted artifact's queued events (its deletion
+//! among them) are sent before its server is erased, and its numbering is
+//! then forgotten.
+//!
 //! # Who may wait on whom
 //!
 //! The instance and the claxen's servers call each other, so these rules
@@ -106,6 +128,16 @@
 //!    the sequence fell behind it: the sequence moves past what it holds
 //!    ([`Sends::overtake`]).
 //!
+//! The relays keep the same rules: the instance waits on a clax's server
+//! in a relay only while it holds that clax's relay send (a hold of their
+//! own, apart from the copies', so a relay never waits for a copy nor a
+//! copy for a relay), at most [`HOLD_TIMEOUT`] for the hold and
+//! [`SEND_TIMEOUT`] for the call; a clax's server takes a relay in
+//! without calling the instance ([`relay_in`]); and a flush after a call
+//! from a clax's server never waits for a relay's hold: a clax whose
+//! relay another flush is sending keeps its events queued, for the next
+//! flush or the alarm ([`SiteSync::behind`]).
+//!
 //! What a flush took off the due list is owed until it is sent: dropped
 //! (its request cancelled), failed or timed out, it stays due. A deleted
 //! artifact's erase is owed in the store too (`clax_erase_owed`, made in
@@ -122,6 +154,7 @@
 
 use clax_core::events::AccessOf;
 use clax_core::{ArtifactId, CoreError, Event, Result};
+use clax_realtime::relay::{RelayBatch, RelayOrder, Relayed};
 use clax_store::clax_admissions::Admission;
 use clax_store::clax_rows::ClaxRows;
 use clax_store::site_sessions::Holder;
@@ -373,6 +406,20 @@ pub trait SiteHost: Send + Sync {
     /// them, to its own server, which has taken them when this returns
     /// `Ok` ([`push_drafts`]). Nothing by default.
     async fn send_drafts(&self, _aid: &ArtifactId, _drafts: DraftsCopy) -> Result<()> {
+        Ok(())
+    }
+
+    /// Hands `batch`, events of artifact `aid` its stream topics carry, to
+    /// the clax's server that carries them (its shell object), which has
+    /// taken it in ([`relay_in`]) when this returns `Ok`. A server that was
+    /// erased takes nothing in, and that is `Ok` too: nothing is left to
+    /// tell it. The default (a host that carries every topic itself) takes
+    /// nothing.
+    ///
+    /// # Errors
+    /// When that server did not take it in: the batch stays queued, first,
+    /// for the next flush.
+    async fn relay(&self, _aid: &ArtifactId, _batch: RelayBatch) -> Result<()> {
         Ok(())
     }
 }
@@ -1025,6 +1072,19 @@ impl Sends {
         }
     }
 
+    /// Holds artifact `aid` at once when no other send holds it; `None`
+    /// otherwise, with nothing left due.
+    fn try_hold(&self, aid: &str) -> Option<Held<'_>> {
+        let lock = self.lock_map().entry(aid.to_string()).or_default().clone();
+        match lock.try_lock_owned() {
+            Ok(guard) => Some(self.held(aid, guard)),
+            Err(_) => {
+                self.forget_idle(aid);
+                None
+            }
+        }
+    }
+
     /// Holds artifact `aid` for a send: at once when no other send holds
     /// it; else, with [`Wait::Bounded`], once that one lets go, waiting at
     /// most [`HOLD_TIMEOUT`]; with [`Wait::Never`], not at all: `None`,
@@ -1089,6 +1149,189 @@ impl Drop for Held<'_> {
     }
 }
 
+/// The most events of one clax queued for its shell object; past it the
+/// oldest are dropped, which its server finds as a gap (see the module
+/// docs).
+pub const RELAY_QUEUE: usize = 256;
+
+/// Where each clax's relay numbering (its epoch and next sequence) is kept
+/// across a rebuild of the instance's server (see the module docs). The
+/// host supplies its own as `AppState::relay_marks` before the
+/// [`SiteSync`] is made: the Worker's instance keeps them in its own
+/// storage.
+pub trait RelayMarks: Send + Sync {
+    /// Clax `aid`'s epoch and next sequence as last kept, if any.
+    fn load(&self, aid: &str) -> Option<(String, u64)>;
+    /// Keeps clax `aid`'s epoch and next sequence.
+    fn keep(&self, aid: &str, epoch: &str, next: u64);
+    /// Forgets clax `aid`'s (its artifact was deleted).
+    fn forget(&self, aid: &str);
+}
+
+/// [`RelayMarks`] in memory: they last as long as the process (the
+/// daemon's, which relays nothing).
+#[derive(Debug, Default)]
+pub struct MemoryRelayMarks(Mutex<HashMap<String, (String, u64)>>);
+
+impl RelayMarks for MemoryRelayMarks {
+    fn load(&self, aid: &str) -> Option<(String, u64)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(aid)
+            .cloned()
+    }
+
+    fn keep(&self, aid: &str, epoch: &str, next: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(aid.to_string(), (epoch.to_string(), next));
+    }
+
+    fn forget(&self, aid: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(aid);
+    }
+}
+
+/// The events queued for each clax's shell object, numbered in the
+/// clax's own sequence of its epoch (see the module docs).
+pub struct Relays {
+    /// The epoch a clax with no numbering kept starts.
+    epoch: String,
+    /// Each clax's epoch and next sequence.
+    next: HashMap<String, (String, u64)>,
+    /// The claxen numbered since their marks were last kept.
+    touched: BTreeSet<String>,
+    queued: BTreeMap<String, VecDeque<(u64, Relayed)>>,
+    marks: Arc<dyn RelayMarks>,
+    /// Whether the marks kept before speak no more: after a restart every
+    /// clax starts this epoch.
+    restarted: bool,
+}
+
+impl std::fmt::Debug for Relays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relays")
+            .field("epoch", &self.epoch)
+            .field("next", &self.next)
+            .field("queued", &self.queued)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Relays {
+    /// Relays whose claxen with no kept numbering start epoch `epoch`,
+    /// with nothing kept.
+    pub fn new(epoch: String) -> Relays {
+        Relays::with_marks(epoch, Arc::new(MemoryRelayMarks::default()))
+    }
+
+    /// Relays that go on with the numbering kept in `marks` (each clax's
+    /// own epoch and sequence), a clax with none starting epoch `epoch`.
+    pub fn with_marks(epoch: String, marks: Arc<dyn RelayMarks>) -> Relays {
+        Relays {
+            epoch,
+            next: HashMap::new(),
+            touched: BTreeSet::new(),
+            queued: BTreeMap::new(),
+            marks,
+            restarted: false,
+        }
+    }
+
+    /// Numbers and queues what of `e` the claxen's topics carry
+    /// ([`clax_realtime::relay::relayed`]), dropping a clax's oldest past
+    /// [`RELAY_QUEUE`]; [`Relays::keep`] keeps the numbering.
+    pub fn hear(&mut self, e: &Event) {
+        for (aid, r) in clax_realtime::relay::relayed(e) {
+            if !self.next.contains_key(&aid) {
+                let kept = (!self.restarted).then(|| self.marks.load(&aid)).flatten();
+                let start = kept.unwrap_or_else(|| (self.epoch.clone(), 1));
+                self.next.insert(aid.clone(), start);
+            }
+            let Some((_, next)) = self.next.get_mut(&aid) else {
+                continue;
+            };
+            let seq = *next;
+            *next += 1;
+            self.touched.insert(aid.clone());
+            let q = self.queued.entry(aid).or_default();
+            q.push_back((seq, r));
+            while q.len() > RELAY_QUEUE {
+                q.pop_front();
+            }
+        }
+    }
+
+    /// Keeps the numbering of each clax numbered since the last keep: to
+    /// call before any of its events is sent.
+    pub fn keep(&mut self) {
+        for aid in std::mem::take(&mut self.touched) {
+            if let Some((epoch, next)) = self.next.get(&aid) {
+                self.marks.keep(&aid, epoch, *next);
+            }
+        }
+    }
+
+    /// Forgets clax `aid`'s numbering and what is queued for it (its
+    /// artifact was deleted, and its server erased).
+    pub fn forget(&mut self, aid: &str) {
+        self.next.remove(aid);
+        self.touched.remove(aid);
+        self.queued.remove(aid);
+        self.marks.forget(aid);
+    }
+
+    /// Starts epoch `epoch` for every clax: what was heard may have been
+    /// missed, so each clax's next batch is a gap at its server. What is
+    /// queued is dropped with the old numbers, and the numbering kept
+    /// before no longer speaks.
+    pub fn restart(&mut self, epoch: String) {
+        let marks = self.marks.clone();
+        *self = Relays::with_marks(epoch, marks);
+        self.restarted = true;
+    }
+
+    /// The claxen with events queued.
+    pub fn waiting(&self) -> Vec<String> {
+        self.queued
+            .iter()
+            .filter(|(_, q)| !q.is_empty())
+            .map(|(a, _)| a.clone())
+            .collect()
+    }
+
+    /// Takes clax `aid`'s queued events as one batch.
+    pub fn take(&mut self, aid: &str) -> Option<RelayBatch> {
+        let q = self.queued.remove(aid)?;
+        let from = q.front()?.0;
+        let epoch = self.next.get(aid)?.0.clone();
+        Some(RelayBatch {
+            artifact: aid.to_string(),
+            epoch,
+            from,
+            events: q.into_iter().map(|(_, r)| r).collect(),
+        })
+    }
+
+    /// Puts `batch`, which was not sent, back before what was queued since,
+    /// unless its clax's epoch is over; the oldest past [`RELAY_QUEUE`]
+    /// dropped.
+    pub fn put_back(&mut self, batch: RelayBatch) {
+        if self.next.get(&batch.artifact).map(|(e, _)| e) != Some(&batch.epoch) {
+            return;
+        }
+        let q = self.queued.entry(batch.artifact).or_default();
+        for (i, r) in batch.events.into_iter().enumerate().rev() {
+            q.push_front((batch.from + i as u64, r));
+        }
+        while q.len() > RELAY_QUEUE {
+            q.pop_front();
+        }
+    }
+}
+
 /// Keeps every artifact's own server in step with the instance (see the
 /// module docs). It hears the instance's events from when it is made.
 pub struct SiteSync {
@@ -1110,6 +1353,11 @@ pub struct SiteSync {
     /// What the events heard made due, for a request's flush to know what
     /// changed while it was handled ([`SiteSync::flush_since`]).
     heard: Mutex<Heard>,
+    /// The events queued for the claxen's shell objects ([`Relays`]).
+    relays: Mutex<Relays>,
+    /// The relays being sent, one at a time per clax, held apart from the
+    /// copies' sends (see the module docs' Who may wait on whom).
+    relay_sends: Sends,
 }
 
 /// What flushes took off the due list and still hold, each with how many
@@ -1174,7 +1422,16 @@ impl SiteSync {
             owing: std::sync::atomic::AtomicUsize::new(0),
             flying: Mutex::default(),
             heard: Mutex::default(),
+            relays: Mutex::new(Relays::with_marks(
+                clax_core::ids::new_ulid(),
+                s.relay_marks.clone(),
+            )),
+            relay_sends: Sends::on(s.site_sends.timer.clone()),
         }
+    }
+
+    fn lock_relays(&self) -> std::sync::MutexGuard<'_, Relays> {
+        self.relays.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What event `e` makes due: a new version (a new artifact's first
@@ -1261,12 +1518,13 @@ impl SiteSync {
             || !self.sends.lock_again().is_empty()
             || self.sends.any_unmoved()
             || !self.rx.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+            || !self.lock_relays().waiting().is_empty()
     }
 
     /// Which of what [`SiteSync::behind`] reads is not empty, by name:
-    /// `owing` (work a flush holds), `due`, `again`, `unmoved` and
-    /// `events` (heard and not yet taken), with what each holds. For a
-    /// test to say what it expects left.
+    /// `owing` (work a flush holds), `due`, `again`, `unmoved`, `events`
+    /// (heard and not yet taken) and `relays` (claxen with events queued),
+    /// with what each holds. For a test to say what it expects left.
     #[doc(hidden)]
     pub fn behind_by(&self) -> Vec<String> {
         let mut by = Vec::new();
@@ -1291,18 +1549,33 @@ impl SiteSync {
         if !rx.is_empty() {
             by.push(format!("events {}", rx.len()));
         }
+        drop(rx);
+        let waiting = self.lock_relays().waiting();
+        if !waiting.is_empty() {
+            by.push(format!("relays {waiting:?}"));
+        }
         by
     }
 
     /// What the events heard since the last flush made due, with what a
     /// failed send left and what is due again; a receiver that fell behind
-    /// makes every admitted artifact due, and another pass.
+    /// makes every admitted artifact due, and another pass. The events the
+    /// claxen's topics carry are queued for their shell objects
+    /// ([`Relays::hear`]), their numbering kept before any is sent, and a
+    /// receiver that fell behind starts a new relay epoch.
     fn take(&self) -> Due {
+        self.take_with(true)
+    }
+
+    /// [`SiteSync::take`]; without `relay`, nothing is queued for the
+    /// claxen's shell objects (this server's own hub carries every topic).
+    fn take_with(&self, relay: bool) -> Due {
         use tokio::sync::broadcast::error::TryRecvError;
         let mut due = std::mem::take(&mut *self.lock_due());
         due.merge(std::mem::take(&mut *self.sends.lock_again()));
         let mut rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
         let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        let mut relays = self.lock_relays();
         loop {
             match rx.try_recv() {
                 Ok(e) => {
@@ -1310,14 +1583,20 @@ impl SiteSync {
                     Self::hear(&e.event, &mut made);
                     heard.note(e.id, &made);
                     due.merge(made);
+                    if relay {
+                        relays.hear(&e.event);
+                    }
                 }
                 Err(TryRecvError::Lagged(_)) => {
                     due.all = true;
                     heard.lagged = true;
+                    relays.restart(clax_core::ids::new_ulid());
                 }
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
+        // Before any of them is sent: a server built anew goes on from here.
+        relays.keep();
         due
     }
 
@@ -1416,8 +1695,9 @@ impl SiteSync {
 
     async fn flush_with(&self, s: &crate::state::AppState, wait: Wait, since: Option<u64>) {
         if s.site_host.served_here() {
-            // Nothing is handed off: what is heard is dropped.
-            drop(self.take());
+            // Nothing is handed off: what is heard is dropped, and nothing
+            // is relayed.
+            drop(self.take_with(false));
             return;
         }
         // What a copy minted after this point was read after: past every
@@ -1443,7 +1723,19 @@ impl SiteSync {
                     }
                 }
             }
+            // A deleted artifact's streams hear of its deletion before its
+            // server is erased; then it is sent nothing more.
+            let deleted = round.due.deleted.clone();
+            for aid in &deleted {
+                self.send_relays_of(s, aid, wait).await;
+            }
             let sent = send_due(s, &mut round.due, wait).await;
+            {
+                let mut relays = self.lock_relays();
+                for aid in deleted.iter().filter(|a| !round.due.deleted.contains(*a)) {
+                    relays.forget(aid);
+                }
+            }
             // Counted in `left` before the round stops counting it.
             left.hold(std::mem::take(&mut round.due));
             if !sent {
@@ -1468,6 +1760,79 @@ impl SiteSync {
         // An artifact whose app data did not move is due for the next
         // flush, not tried again in this one.
         left.due.artifacts.extend(self.sends.take_unmoved());
+        // Last, the claxen's events, but for those whose copy is still due.
+        let held = self.copies_due(&left.due);
+        self.send_relays(s, &held, wait).await;
+    }
+
+    /// The artifacts whose copy is still due, after a flush that leaves
+    /// `left` owed: `left`'s, what is on the due list or due again, and
+    /// what other flushes hold; `None` while every admitted artifact's
+    /// copy is.
+    fn copies_due(&self, left: &Due) -> Option<BTreeSet<String>> {
+        let mut held = left.artifacts.clone();
+        let due = self.lock_due();
+        let again = self.sends.lock_again();
+        let flying = self.lock_flying();
+        if left.all || due.all || again.all || flying.all > 0 {
+            return None;
+        }
+        held.extend(due.artifacts.iter().cloned());
+        held.extend(again.artifacts.iter().cloned());
+        held.extend(flying.artifacts.keys().cloned());
+        Some(held)
+    }
+
+    /// Sends each clax's queued events to its shell object, a batch each,
+    /// one send at a time per clax so batches arrive in order. A clax in
+    /// `held`, whose copy is still due ([`SiteSync::copies_due`]; every
+    /// clax with `None`), keeps its events queued until a flush delivered
+    /// its copy.
+    async fn send_relays(
+        &self,
+        s: &crate::state::AppState,
+        held: &Option<BTreeSet<String>>,
+        wait: Wait,
+    ) {
+        let Some(held) = held else {
+            return;
+        };
+        let waiting = self.lock_relays().waiting();
+        for aid in waiting.into_iter().filter(|a| !held.contains(a)) {
+            self.send_relays_of(s, &aid, wait).await;
+        }
+    }
+
+    /// Sends clax `aid`'s queued events, if any, as one batch, once its
+    /// relay send is held: with [`Wait::Never`] only when no other send
+    /// holds it, else waiting at most [`HOLD_TIMEOUT`]; the call bounded
+    /// ([`SEND_TIMEOUT`]). A batch that fails is put back, first; what a
+    /// hold not had leaves queued, for the next flush or the alarm.
+    async fn send_relays_of(&self, s: &crate::state::AppState, aid: &str, wait: Wait) {
+        let Ok(id) = ArtifactId::parse(aid) else {
+            self.lock_relays().take(aid);
+            return;
+        };
+        let held = match wait {
+            Wait::Never => self.relay_sends.try_hold(aid),
+            Wait::Bounded => self.relay_sends.hold(aid).await.ok(),
+        };
+        let Some(_one) = held else {
+            return;
+        };
+        // Taken under the hold: a send started earlier took its own
+        // events before this one's.
+        let Some(batch) = self.lock_relays().take(aid) else {
+            return;
+        };
+        if let Err(e) = self
+            .relay_sends
+            .bounded(s.site_host.relay(&id, batch.clone()))
+            .await
+        {
+            tracing::warn!(artifact = aid, error = %e, "a clax's events were not relayed; they are sent again");
+            self.lock_relays().put_back(batch);
+        }
     }
 
     /// Makes sure each artifact `watch` names (what other flushes held
@@ -2105,6 +2470,37 @@ async fn send_rows(
     Ok(Some(true))
 }
 
+/// Takes `batch`, the instance's events of the clax `s` serves, in on its
+/// shell object (see the module docs): what `order` (its place in the
+/// instance's sequence) did not take already goes to its hub, never its
+/// bus (its own listeners, which tell the instance of document changes,
+/// must not hear the instance's own), after a `resync` of every topic when
+/// events were lost before it. It calls nothing of the instance's.
+///
+/// # Errors
+/// `invalid` for a batch of another artifact than `aid`.
+pub fn relay_in(
+    s: &crate::state::AppState,
+    order: &mut RelayOrder,
+    aid: &str,
+    batch: RelayBatch,
+) -> Result<()> {
+    if batch.artifact != aid {
+        return Err(CoreError::invalid(
+            "relay",
+            "a batch of another artifact's events",
+        ));
+    }
+    let taken = order.take(batch);
+    if taken.gap {
+        s.stream.resync_every_topic();
+    }
+    for r in taken.events {
+        s.stream.dispatch(&r.into_event(aid));
+    }
+    Ok(())
+}
+
 /// Whether `copy` carries its artifact's own row (`artifacts`).
 pub fn carries_artifact(copy: &SiteCopy) -> bool {
     copy.rows.iter().any(|r| {
@@ -2248,6 +2644,120 @@ mod tests {
             SiteSync::hear(e, &mut due);
         }
         due
+    }
+
+    fn version(aid: &str, n: u32) -> Event {
+        Event::Version {
+            artifact_id: aid.into(),
+            n,
+            by_page: false,
+            title: None,
+            at: None,
+        }
+    }
+
+    fn ns(b: &RelayBatch) -> Vec<u32> {
+        b.events
+            .iter()
+            .map(|r| match r {
+                Relayed::Version { n, .. } => *n,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_claxs_events_are_numbered_in_its_own_sequence_and_sent_in_order() {
+        let (a, b) = ("abcdefghjkmn", "bcdefghjkmnp");
+        let mut r = Relays::new("e1".into());
+        r.hear(&version(a, 1));
+        r.hear(&version(b, 1));
+        r.hear(&version(a, 2));
+        r.hear(&Event::Presence {
+            artifact_id: a.into(),
+            people: vec![],
+        });
+        assert_eq!(r.waiting(), [a, b]);
+        let first = r.take(a).unwrap();
+        assert_eq!(
+            (first.epoch.as_str(), first.from, ns(&first)),
+            ("e1", 1, vec![1, 2])
+        );
+        assert_eq!(r.take(b).unwrap().from, 1, "a sequence of its own");
+        // A batch that was not sent goes back before what came since.
+        r.hear(&version(a, 3));
+        r.put_back(first);
+        let again = r.take(a).unwrap();
+        assert_eq!((again.from, ns(&again)), (1, vec![1, 2, 3]));
+        r.hear(&version(a, 4));
+        assert_eq!(r.take(a).unwrap().from, 4, "the sequence goes on");
+        assert!(r.waiting().is_empty());
+    }
+
+    #[test]
+    fn a_rebuilt_instance_goes_on_with_each_claxs_numbering_and_only_lost_events_make_a_gap() {
+        let (a, b) = ("abcdefghjkmn", "bcdefghjkmnp");
+        let marks: Arc<dyn RelayMarks> = Arc::new(MemoryRelayMarks::default());
+        let mut order = RelayOrder::default();
+        let send = |r: &mut Relays, order: &mut RelayOrder, n: u32| {
+            r.hear(&version(a, n));
+            r.keep();
+            order.take(r.take(a).unwrap())
+        };
+        let mut r = Relays::with_marks("e1".into(), marks.clone());
+        assert!(!send(&mut r, &mut order, 1).gap, "the first of all");
+        // The instance's server built anew over the same storage (a wake):
+        // an epoch of its own, the clax's numbering kept.
+        let mut r = Relays::with_marks("e2".into(), marks.clone());
+        let t = send(&mut r, &mut order, 2);
+        assert_eq!((t.gap, t.events.len()), (false, 1), "a wake is no gap");
+        // A batch lost on the way: the next one is a gap.
+        r.hear(&version(a, 3));
+        r.keep();
+        let _lost = r.take(a).unwrap();
+        assert!(send(&mut r, &mut order, 4).gap, "3 was lost");
+        // Queued and never sent before a rebuild: lost with that server.
+        r.hear(&version(a, 5));
+        r.keep();
+        let mut r = Relays::with_marks("e3".into(), marks.clone());
+        assert!(
+            send(&mut r, &mut order, 6).gap,
+            "5 was lost with the server"
+        );
+        assert!(!send(&mut r, &mut order, 7).gap);
+        // A clax first numbered by a rebuilt server starts at 1, with no gap.
+        r.hear(&version(b, 1));
+        r.keep();
+        assert!(!RelayOrder::default().take(r.take(b).unwrap()).gap);
+        // A receiver that fell behind: every clax's next batch is a gap.
+        r.restart("e4".into());
+        assert!(send(&mut r, &mut order, 8).gap);
+        // And that numbering is the one a later rebuild goes on with.
+        let mut r = Relays::with_marks("e5".into(), marks.clone());
+        assert!(!send(&mut r, &mut order, 9).gap);
+        // A deleted clax's numbering is forgotten.
+        r.forget(a);
+        assert_eq!(marks.load(a), None);
+    }
+
+    #[test]
+    fn a_full_queue_drops_the_oldest_and_a_new_epoch_drops_the_rest() {
+        let a = "abcdefghjkmn";
+        let mut r = Relays::new("e1".into());
+        for n in 1..=(RELAY_QUEUE as u32 + 3) {
+            r.hear(&version(a, n));
+        }
+        let b = r.take(a).unwrap();
+        assert_eq!(b.events.len(), RELAY_QUEUE);
+        assert_eq!(b.from, 4, "the first three were dropped: a gap at the clax");
+        // A batch of an epoch that ended is not put back.
+        r.hear(&version(a, 1));
+        r.restart("e2".into());
+        r.put_back(b);
+        assert!(r.waiting().is_empty());
+        r.hear(&version(a, 9));
+        let b = r.take(a).unwrap();
+        assert_eq!((b.epoch.as_str(), b.from), ("e2", 1));
     }
 
     #[test]

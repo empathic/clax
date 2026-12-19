@@ -360,6 +360,19 @@ pub struct AppState {
     /// The copies being sent to artifacts' own sites, one at a time per
     /// artifact ([`crate::site_host::Sends`]).
     pub site_sends: Arc<crate::site_host::Sends>,
+    /// Where each clax's relay numbering is kept across a rebuild of this
+    /// server ([`crate::site_host::RelayMarks`]): [`AppState::assemble`]
+    /// keeps it in memory, which a host whose server is built anew over
+    /// the same storage (a Durable Object's wake) replaces before it makes
+    /// its [`crate::site_host::SiteSync`].
+    pub relay_marks: Arc<dyn crate::site_host::RelayMarks>,
+    /// The address of each clax's own stream, `{id}` its artifact's ID,
+    /// when a server of each clax's own carries its stream topics
+    /// (`clax_realtime::stream::Topic::clax`; the Worker's shell objects):
+    /// a browser session's `/api/stream` names it in its `ready`, and the
+    /// browser opens a clax's topics there. `None` (the daemon's
+    /// default): this server's stream carries every topic.
+    pub clax_stream: Option<&'static str>,
     /// The keys a site's visitor secrets and IDs are made with, when this
     /// server holds them and not the daemon token they come from (a
     /// clax's own server, [`crate::site_host`]); `None` makes them from
@@ -672,6 +685,8 @@ impl AppState {
             access_changes: Arc::default(),
             site_host: Arc::new(crate::site_host::LocalSites),
             site_sends: Arc::default(),
+            relay_marks: Arc::new(crate::site_host::MemoryRelayMarks::default()),
+            clax_stream: None,
             site_keys: None,
             ticket_gate: false,
             held_passes: Arc::default(),

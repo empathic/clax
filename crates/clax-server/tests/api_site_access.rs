@@ -3557,6 +3557,22 @@ struct ObjectSites {
     drafts_sent: std::sync::Mutex<Vec<(clax_http::site_host::DraftsCopy, usize)>>,
     /// Whether a send of drafts fails, unsent.
     drafts_failing: std::sync::atomic::AtomicBool,
+    /// The batches of events relayed to the clax's server, as taken.
+    relayed: std::sync::Mutex<Vec<clax_realtime::relay::RelayBatch>>,
+    /// What the clax's server was sent, in order: `copy`, `relay` or
+    /// `erase`, each with its artifact.
+    calls: std::sync::Mutex<Vec<(&'static str, String)>>,
+    /// Each clax's server's place in the instance's sequence of its events.
+    order: std::sync::Mutex<std::collections::HashMap<String, clax_realtime::relay::RelayOrder>>,
+    /// While set, a relay fails as an unreachable object's would.
+    refuse_relays: std::sync::atomic::AtomicBool,
+    /// The clax's server holds a hub, presence and seats of its own, which
+    /// the relays reach ([`served_elsewhere_with`]); else they are recorded
+    /// alone (its hub is the instance's).
+    own_realtime: std::sync::atomic::AtomicBool,
+    /// While set, the clax's server does not answer whether a write may go
+    /// ahead, nor what its live view is.
+    silent_seats: std::sync::atomic::AtomicBool,
 }
 
 /// The instance's app data host in these tests: its own, but for an app
@@ -3640,6 +3656,10 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             "the copy carries its artifact's own visitor keys alone"
         );
         self.sent.lock().unwrap().push((copy.clone(), moved));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("copy", aid.as_str().to_string()));
         let refused = clax_http::site_host::take_in(self.clax.get().unwrap(), copy).await?;
         let during = self.during.lock().unwrap().take();
         if let Some(f) = during {
@@ -3664,6 +3684,10 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             return Err(clax_core::CoreError::TaskFailed);
         }
         self.erased.lock().unwrap().push(aid.as_str().to_string());
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("erase", aid.as_str().to_string()));
         Ok(())
     }
 
@@ -3688,6 +3712,42 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             clax.draft_pulls.taken();
         }
         Ok(())
+    }
+
+    /// As a clax's shell object takes a relay: into its own hub when it
+    /// holds one; an erased one takes nothing (it answers 404, taken as
+    /// done).
+    async fn relay(
+        &self,
+        aid: &clax_core::ArtifactId,
+        batch: clax_realtime::relay::RelayBatch,
+    ) -> clax_core::Result<()> {
+        use std::sync::atomic::Ordering;
+        if self.refuse_relays.load(Ordering::SeqCst) {
+            return Err(clax_core::CoreError::Io(std::io::Error::other(
+                "the clax's object did not answer",
+            )));
+        }
+        if self
+            .erased
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a == aid.as_str())
+        {
+            return Ok(());
+        }
+        self.relayed.lock().unwrap().push(batch.clone());
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("relay", aid.as_str().to_string()));
+        if !self.own_realtime.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let mut order = self.order.lock().unwrap();
+        let order = order.entry(aid.as_str().to_string()).or_default();
+        clax_http::site_host::relay_in(self.clax.get().unwrap(), order, aid.as_str(), batch)
     }
 }
 
@@ -3808,6 +3868,33 @@ async fn served_elsewhere_timed(
     axum::Router,
     Arc<clax_http::site_host::SiteSync>,
 ) {
+    served_elsewhere_on(timer, false).await
+}
+
+/// [`served_elsewhere`]; with `own_realtime`, the clax's server holds its
+/// own presence, seats, live layers and stream hub, fed by its own bus and
+/// by the instance's relays, as a clax's shell object on the Worker does.
+async fn served_elsewhere_with(
+    own_realtime: bool,
+) -> (
+    Site,
+    Arc<ObjectSites>,
+    axum::Router,
+    Arc<clax_http::site_host::SiteSync>,
+) {
+    served_elsewhere_on(None, own_realtime).await
+}
+
+/// [`served_elsewhere_timed`] and [`served_elsewhere_with`].
+async fn served_elsewhere_on(
+    timer: Option<Arc<clax_testkit::ManualSleeper>>,
+    own_realtime: bool,
+) -> (
+    Site,
+    Arc<ObjectSites>,
+    axum::Router,
+    Arc<clax_http::site_host::SiteSync>,
+) {
     let sites = Arc::new(ObjectSites::default());
     let clock = Arc::new(ManualClock::at("2026-10-22T10:00:00Z"));
     let host = sites.clone();
@@ -3871,6 +3958,22 @@ async fn served_elsewhere_timed(
         b.clone(),
     ));
     clax.drafts = Arc::new(clax_core::drafts::Drafts::new(site.clock.clone()));
+    if own_realtime {
+        clax.presence = Arc::new(clax_core::presence::Presence::new(site.clock.clone()));
+        clax.live_layers = Arc::new(clax_realtime::live_layers::LiveLayers::new(
+            site.clock.clone(),
+        ));
+        clax.stream = clax_realtime::stream::Hub::new(clax.live_ids.clone());
+        clax.seats = clax_http::seats::LiveSeats::new(
+            clax_http::seats::limits_for(false, |_| None),
+            site.clock.clone(),
+        );
+        clax.stream.listen(&clax.events);
+        clax_http::seats::install(&clax);
+        sites
+            .own_realtime
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let sync = Arc::new(clax_http::site_host::SiteSync::new(&site.ts.state));
     let handing = Arc::new(Handing {
         instance: site.ts.state.clone(),
@@ -7174,4 +7277,86 @@ async fn the_instance_answers_a_visitor_s_artifact_read_handed_by_the_previous_r
     .unwrap();
     assert_eq!(there["artifact"]["id"], here["artifact"]["id"]);
     assert_eq!(there["artifact"]["title"], here["artifact"]["title"]);
+}
+
+/// A clax's events wait while its copy is still due: a version relayed to
+/// a clax's server whose copy of that version failed would have its tabs
+/// refetch rows without it. They go after the copy, in the flush that
+/// delivered it.
+#[tokio::test]
+async fn a_claxs_events_wait_for_its_copy_that_failed() {
+    use std::sync::atomic::Ordering;
+    let (site, sites, _clax, sync) = served_elsewhere_with(true).await;
+    let aid = site.artifact("Plan").await;
+    sync.flush(&site.ts.state).await;
+    let relayed = || sites.relayed.lock().unwrap().len();
+    let copies = || sites.sent.lock().unwrap().len();
+    let (r0, c0) = (relayed(), copies());
+    sites.failing.store(1, Ordering::SeqCst);
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts/{aid}/versions", site.ts.base)),
+        )
+        .json(&json!({"if_version": 1, "files": {
+            "index.html": {"content": "<h1>v2</h1>", "encoding": "utf8"},
+        }}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    sync.flush(&site.ts.state).await;
+    assert_eq!(copies(), c0, "the copy failed");
+    assert_eq!(relayed(), r0, "its events wait for it");
+    assert!(sync.behind(), "the host comes back for both");
+    sync.flush(&site.ts.state).await;
+    assert_eq!(copies(), c0 + 1, "the copy went");
+    assert_eq!(relayed(), r0 + 1, "then its events");
+    let batch = sites.relayed.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        serde_json::to_string(&batch).unwrap().contains("version"),
+        "{batch:?}"
+    );
+    assert!(!sync.behind(), "{:?}", sync.behind_by());
+}
+
+/// A deleted clax's queued events, its deletion among them, reach its
+/// server before the server is erased; nothing is relayed to it after.
+#[tokio::test]
+async fn a_claxs_deletion_is_relayed_before_its_server_is_erased() {
+    let (site, sites, _clax, sync) = served_elsewhere_with(true).await;
+    let aid = site.artifact("Doomed").await;
+    sync.flush(&site.ts.state).await;
+    sites.calls.lock().unwrap().clear();
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .delete(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    sync.flush(&site.ts.state).await;
+    let calls: Vec<&str> = sites
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, a)| *a == aid)
+        .map(|(c, _)| *c)
+        .collect();
+    assert_eq!(calls, ["relay", "erase"]);
+    let batch = sites.relayed.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        serde_json::to_string(&batch)
+            .unwrap()
+            .contains("artifact_deleted"),
+        "{batch:?}"
+    );
+    assert!(!sync.behind(), "{:?}", sync.behind_by());
 }
