@@ -243,14 +243,118 @@ fn refuse_send_comments_off(st: &Store, id: &ArtifactId, resolves: bool) -> clax
 /// `NotFound`; [`CoreError::QueueReport`] (409 `queue_report`, naming the
 /// queue) for a report.
 fn thread_of(st: &Store, id: &ArtifactId, tid: &str) -> clax_core::Result<Thread> {
-    match st.get_thread(tid)? {
-        Some(t) if t.artifact_id == id.as_str() => match t.queue_id {
-            Some(queue_id) => Err(CoreError::QueueReport { queue_id }),
-            None => Ok(t),
-        },
-        _ => Err(CoreError::NotFound),
+    let t = st.get_thread(tid)?.ok_or(CoreError::NotFound)?;
+    thread_checked(&t, id)?;
+    Ok(t)
+}
+
+/// [`thread_of`]'s refusals of thread `t`, however it was read.
+fn thread_checked(t: &Thread, id: &ArtifactId) -> clax_core::Result<()> {
+    if t.artifact_id != id.as_str() {
+        return Err(CoreError::NotFound);
+    }
+    match &t.queue_id {
+        Some(queue_id) => Err(CoreError::QueueReport {
+            queue_id: queue_id.clone(),
+        }),
+        None => Ok(()),
     }
 }
+
+/// A route layer that holds the artifact a thread route reads or writes
+/// the threads of, for the request's life
+/// ([`clax_http::thread_host::MovingThreads::hold`]): a request waits for
+/// a move of its threads under way, and the first after a stopped one
+/// finishes it before it goes on, so no request meets the store's fence.
+/// A handoff holds its thread's artifact, as the instance knows it (its
+/// rows, or a moved thread's summary). A path whose artifact or thread
+/// does not parse or is not known holds nothing: the route answers it as
+/// it does. `crate::router` puts it on the thread routes alone: on every
+/// route it would deepen each request's future for nothing.
+///
+/// For an artifact whose threads a store of its own holds, a read of its
+/// threads (`GET` of the list or of one thread) goes on, marked
+/// [`clax_http::thread_host::HeldThere`], and reads them from that store
+/// ([`held_threads`]); every other route is answered 503
+/// `threads_elsewhere`: no write is handed there yet, which is why
+/// `clax_store::thread_rows::UNMOVED` refuses every move until one is.
+pub async fn hold_threads(
+    State(s): State<AppState>,
+    params: Result<Path<std::collections::HashMap<String, String>>, PathRejection>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Ok(Path(params)) = params else {
+        return next.run(req).await;
+    };
+    let aid = match (params.get("aid"), params.get("tid")) {
+        (Some(aid), _) => ArtifactId::parse(aid).ok(),
+        (None, Some(tid)) => {
+            let tid = tid.clone();
+            match s.store_call(move |st| st.artifact_of_thread(&tid)).await {
+                Ok(aid) => aid,
+                Err(e) => return ApiError::from(e).into_response(),
+            }
+        }
+        (None, None) => None,
+    };
+    let Some(aid) = aid else {
+        return next.run(req).await;
+    };
+    let read = req.method() == axum::http::Method::GET
+        && req
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .is_some_and(|p| {
+                matches!(
+                    p.as_str(),
+                    "/api/artifacts/{aid}/threads" | "/api/artifacts/{aid}/threads/{tid}"
+                )
+            });
+    // A Worker's host calls are not `Send`; it has one thread.
+    match clax_rt::sendable(s.threads.hold(&aid)).await {
+        Ok((clax_http::thread_host::Held::Here, _guard)) => next.run(req).await,
+        Ok((clax_http::thread_host::Held::There, _guard)) if read => {
+            req.extensions_mut()
+                .insert(clax_http::thread_host::HeldThere);
+            next.run(req).await
+        }
+        Ok((clax_http::thread_host::Held::There, _guard)) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "threads_elsewhere",
+            "this artifact's threads are held by a store of their own, which this server \
+             does not hand this request to yet",
+        )
+        .into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// Artifact `id`'s threads `call` reads, from the store of their own that
+/// holds them ([`clax_http::thread_host::ThreadHost::call`]), as a single
+/// store reads them ([`Store::take_held`]), each with what its thread
+/// tables add to its view, in order; and the next page's cursor.
+///
+/// # Errors
+/// The host's and the store's.
+async fn held_threads(
+    s: &AppState,
+    id: &ArtifactId,
+    call: clax_store::thread_calls::ThreadCall,
+) -> Result<HeldPage, ApiError> {
+    use clax_http::thread_host::ThreadHost;
+    let held = clax_rt::sendable(s.threads.host().call(id, call)).await?;
+    let next = held.next;
+    let threads = held.threads;
+    let (threads, sides) = s.store_call(move |st| st.take_held(threads)).await?;
+    Ok((threads, sides, next))
+}
+
+type HeldPage = (
+    Vec<Thread>,
+    Vec<clax_store::thread_calls::ThreadSide>,
+    Option<String>,
+);
 
 /// Most threads one `GET /api/artifacts/{aid}/approves-first` names.
 pub const MAX_FIRSTS_THREADS: usize = 200;
@@ -353,6 +457,7 @@ pub async fn list(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadsList>,
     device: Option<axum::Extension<clax_http::agent::PersonDevice>>,
+    there: Option<axum::Extension<clax_http::thread_host::HeldThere>>,
     aid: Result<Path<String>, PathRejection>,
     q: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -369,6 +474,34 @@ pub async fn list(
     let codex = s.feedback_ctx().codex_push();
     let limit = q.limit.unwrap_or(DEFAULT_THREAD_PAGE).clamp(1, 200);
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        let (ts, sides, next) = held_threads(
+            &s,
+            &id,
+            clax_store::thread_calls::ThreadCall::List {
+                include_resolved: q.include_resolved,
+                cursor: q.cursor.clone(),
+                limit,
+            },
+        )
+        .await?;
+        let threads = s
+            .store_call(move |st| {
+                let vis = vf.build(st)?;
+                let (ts, sides): (Vec<Thread>, Vec<_>) = ts
+                    .into_iter()
+                    .zip(sides)
+                    .filter(|(t, _)| {
+                        q.since
+                            .as_deref()
+                            .is_none_or(|since| activity_of(t) >= since)
+                    })
+                    .unzip();
+                vis.filter_held_threads(st, &ts, &sides, codex, with_path)
+            })
+            .await?;
+        return Ok(Json(json!({"threads": threads, "next_cursor": next})));
+    }
     let (threads, next) = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
@@ -458,6 +591,7 @@ pub async fn list_all(
 pub async fn get(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadGet>,
+    there: Option<axum::Extension<clax_http::thread_host::HeldThere>>,
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let (aid, tid) = path(p)?;
@@ -465,6 +599,28 @@ pub async fn get(
     let with_path = a.holds_token();
     let codex = s.feedback_ctx().codex_push();
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        let (ts, sides, _) = held_threads(
+            &s,
+            &id,
+            clax_store::thread_calls::ThreadCall::Get {
+                thread_id: tid.clone(),
+            },
+        )
+        .await?;
+        let view = s
+            .store_call(move |st| {
+                let vis = vf.build(st)?;
+                let t = ts.first().ok_or(CoreError::NotFound)?;
+                thread_checked(t, &id)?;
+                Ok(vis
+                    .filter_held_threads(st, &ts, &sides, codex, with_path)?
+                    .pop()
+                    .expect("one view per thread"))
+            })
+            .await?;
+        return Ok(Json(json!({"thread": view})));
+    }
     let view = s
         .store_call(move |st| {
             let vis = vf.build(st)?;

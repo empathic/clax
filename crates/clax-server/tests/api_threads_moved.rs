@@ -1,0 +1,328 @@
+//! The thread routes over a deployment whose artifacts' threads can move
+//! to stores of their own (`clax_http::thread_host`): each route holds its
+//! artifact for the request's life (`threads::hold_threads`), so a request
+//! never meets a move's fence.
+
+use clax_core::{ArtifactId, CoreError, Result};
+use clax_http::thread_host::ThreadHost;
+use clax_store::Store;
+use clax_store::app_data::Fold;
+use clax_store::thread_calls::{HeldThreads, ThreadCall};
+use clax_store::thread_rows::{ClaxOp, ThreadExport};
+use clax_testkit::TestServer;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// Each artifact's own store, as the Worker's objects hold them, reached
+/// in process; an import waits for [`Stores::gate`] when one is set.
+#[derive(Default)]
+struct Stores {
+    stores: Mutex<HashMap<String, Arc<Store>>>,
+    imports: Mutex<usize>,
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl Stores {
+    fn store_of(&self, aid: &ArtifactId) -> Result<Arc<Store>> {
+        self.stores
+            .lock()
+            .unwrap()
+            .get(aid.as_str())
+            .cloned()
+            .ok_or(CoreError::NotFound)
+    }
+}
+
+#[async_trait::async_trait]
+impl ThreadHost for Stores {
+    fn held_here(&self) -> bool {
+        false
+    }
+
+    async fn import(&self, aid: &ArtifactId, rows: ThreadExport) -> Result<()> {
+        *self.imports.lock().unwrap() += 1;
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(g) = gate {
+            let _ = g.await;
+        }
+        let id = aid.clone();
+        self.store_of(aid)?
+            .call(move |st| st.import_threads(&id, &rows))
+            .await
+    }
+
+    async fn fold_mark(&self, aid: &ArtifactId) -> Result<i64> {
+        let id = aid.clone();
+        self.store_of(aid)?
+            .call(move |st| st.thread_fold_mark(&id))
+            .await
+    }
+
+    async fn fold(&self, aid: &ArtifactId, folds: Vec<Fold>) -> Result<i64> {
+        let id = aid.clone();
+        self.store_of(aid)?
+            .call(move |st| st.fold_threads(&id, &folds))
+            .await
+    }
+
+    async fn hand(&self, aid: &ArtifactId, ops: Vec<ClaxOp>) -> Result<usize> {
+        let id = aid.clone();
+        self.store_of(aid)?
+            .call(move |st| st.apply_thread_ops(&id, &ops))
+            .await
+    }
+
+    async fn outbox(&self, aid: &ArtifactId, limit: usize) -> Result<Vec<ClaxOp>> {
+        let id = aid.clone();
+        self.store_of(aid)?
+            .call(move |st| st.clax_outbox(&id, limit))
+            .await
+    }
+
+    async fn outbox_taken(&self, aid: &ArtifactId, seq: i64) -> Result<()> {
+        let id = aid.clone();
+        self.store_of(aid)?
+            .call(move |st| st.clax_outbox_taken(&id, seq))
+            .await
+    }
+
+    async fn call(&self, aid: &ArtifactId, call: ThreadCall) -> Result<HeldThreads> {
+        // Over the wire, as JSON.
+        let call: ThreadCall =
+            serde_json::from_value(serde_json::to_value(&call).unwrap()).unwrap();
+        let id = aid.clone();
+        let held = self
+            .store_of(aid)?
+            .call(move |st| st.serve_thread_call(&id, &call))
+            .await?;
+        Ok(serde_json::from_value(serde_json::to_value(&held).unwrap()).unwrap())
+    }
+}
+
+/// A daemon whose threads can move through `stores`, with an artifact
+/// published by an agent's session and a thread on it, not sent (a sent
+/// one's feedback rows refuse the move): `(server, session, artifact, thread, the artifact's own
+/// store's directory)`.
+async fn moving(stores: Arc<Stores>) -> (TestServer, String, String, String, tempfile::TempDir) {
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let sid = ts.register_session("claude", "h1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let a = ts
+        .publish_as(&sid, "Moving", "<main><h2>Hi</h2></main>")
+        .await;
+    let aid = a["artifact"]["id"].as_str().unwrap().to_string();
+    let tid = ts.thread(&aid, 1, "Make it blue.").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = ArtifactId::parse(&aid).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+    own.import_clax(&ts.store.export_clax(&id).unwrap())
+        .unwrap();
+    stores.stores.lock().unwrap().insert(aid.clone(), own);
+    (ts, sid, aid, tid, dir)
+}
+
+/// Begins a move of `aid`'s threads at `st` as one does before it stops:
+/// fenced, nothing else (the store refuses to begin one while
+/// `thread_rows::UNMOVED` lists anything, so the test writes the fence's
+/// row itself).
+fn begun(st: &Store, aid: &str) {
+    rusqlite::Connection::open(st.home().db_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO threads_moved (artifact_id, state, at) VALUES (?1, 'moving', 'now')",
+            rusqlite::params![aid],
+        )
+        .unwrap();
+}
+
+fn threads_at(st: &Store, aid: &str) -> usize {
+    st.list_threads(&ArtifactId::parse(aid).unwrap(), true, None, 100)
+        .unwrap()
+        .0
+        .len()
+}
+
+async fn agent_reply(ts: &TestServer, sid: &str, aid: &str, tid: &str) -> reqwest::Response {
+    ts.authed(ts.client.post(format!(
+        "{}/api/artifacts/{aid}/threads/{tid}/comments",
+        ts.base
+    )))
+    .header("x-clax-session", sid)
+    .json(&json!({"body": "On it.", "author_kind": "agent"}))
+    .send()
+    .await
+    .unwrap()
+}
+
+async fn list(ts: &TestServer, aid: &str) -> reqwest::Response {
+    ts.authed(
+        ts.client
+            .get(format!("{}/api/artifacts/{aid}/threads", ts.base)),
+    )
+    .send()
+    .await
+    .unwrap()
+}
+
+async fn elsewhere(res: reqwest::Response) {
+    let status = res.status();
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(status, 503, "{v}");
+    assert_eq!(v["error"]["code"], "threads_elsewhere", "{v}");
+}
+
+/// On a daemon whose store holds every artifact's threads, the routes
+/// hold nothing and answer as they always did.
+#[tokio::test]
+async fn a_local_daemon_holds_its_threads_and_its_routes_answer_as_before() {
+    let ts = TestServer::spawn().await;
+    let sid = ts.register_session("claude", "h1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let a = ts
+        .publish_as(&sid, "Here", "<main><h2>Hi</h2></main>")
+        .await;
+    let aid = a["artifact"]["id"].as_str().unwrap();
+    let tid = ts.thread_as_owner(aid, "Make it blue.").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(agent_reply(&ts, &sid, aid, &tid).await.status(), 201);
+    let res = list(&ts, aid).await;
+    assert_eq!(res.status(), 200);
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(v["threads"][0]["comments"].as_array().unwrap().len(), 2);
+}
+
+/// The first thread request after a move stopped part-way finishes it
+/// before it goes on, so it never meets the fence (a write there would
+/// abort with the store's `threads_moved`); the threads are then their own
+/// store's, and a write is refused as not handed there yet, with nothing
+/// written at the instance, while a read is answered from their store.
+#[tokio::test]
+async fn the_first_thread_request_after_a_stopped_move_finishes_it_and_never_meets_the_fence() {
+    let stores = Arc::new(Stores::default());
+    let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+    begun(&ts.store, &aid);
+    elsewhere(agent_reply(&ts, &sid, &aid, &tid).await).await;
+    assert_eq!(*stores.imports.lock().unwrap(), 1);
+    assert_eq!(threads_at(&ts.store, &aid), 0, "the instance forgot them");
+    let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
+    assert_eq!(threads_at(&own, &aid), 1, "their own store holds them");
+    // Every thread write of the artifact, and a handoff by its thread.
+    assert_eq!(list(&ts, &aid).await.status(), 200, "a read is handed");
+    let handoff = ts
+        .authed(ts.client.post(format!(
+            "{}/api/sessions/{sid}/threads/{tid}/handoff",
+            ts.base
+        )))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    elsewhere(handoff).await;
+    assert_eq!(*stores.imports.lock().unwrap(), 1, "moved once");
+}
+
+/// A thread request that arrives while a move runs waits for it, and is
+/// answered once the threads moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_request_during_a_move_waits_for_it() {
+    let stores = Arc::new(Stores::default());
+    let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+    let (open, gate) = tokio::sync::oneshot::channel();
+    *stores.gate.lock().unwrap() = Some(gate);
+    begun(&ts.store, &aid);
+    let ts = Arc::new(ts);
+    // The first request finishes the stopped move, and stops at its import.
+    let first = {
+        let (ts, sid, aid, tid) = (ts.clone(), sid.clone(), aid.clone(), tid.clone());
+        tokio::spawn(async move { agent_reply(&ts, &sid, &aid, &tid).await })
+    };
+    while *stores.imports.lock().unwrap() == 0 && !first.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(*stores.imports.lock().unwrap(), 1, "the move is under way");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let second = {
+        let (ts, aid) = (ts.clone(), aid.clone());
+        tokio::spawn(async move {
+            let res = list(&ts, &aid).await;
+            tx.send(()).unwrap();
+            res
+        })
+    };
+    // The second is under way before the move ends: it has not answered.
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err(), "it waits for the move");
+    assert_eq!(
+        threads_at(&ts.store, &aid),
+        1,
+        "the instance still holds them"
+    );
+    open.send(()).unwrap();
+    elsewhere(first.await.unwrap()).await;
+    let second = second.await.unwrap();
+    assert_eq!(second.status(), 200, "answered from their own store");
+    assert_eq!(*stores.imports.lock().unwrap(), 1, "moved once");
+}
+
+async fn get(ts: &TestServer, aid: &str, tid: &str) -> reqwest::Response {
+    ts.authed(
+        ts.client
+            .get(format!("{}/api/artifacts/{aid}/threads/{tid}", ts.base)),
+    )
+    .send()
+    .await
+    .unwrap()
+}
+
+async fn body(res: reqwest::Response) -> (u16, Value) {
+    (res.status().as_u16(), res.json().await.unwrap())
+}
+
+/// A read of an artifact's threads that moved is answered from their own
+/// store, by the instance's view code: the same answer as before the move.
+#[tokio::test]
+async fn a_read_of_moved_threads_answers_as_one_store_did() {
+    let stores = Arc::new(Stores::default());
+    let (ts, _sid, aid, tid, _dir) = moving(stores.clone()).await;
+    let owners = ts.thread_as_owner(&aid, "And the title.").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = ts
+        .authed(ts.client.post(format!(
+            "{}/api/artifacts/{aid}/threads/{owners}/resolve",
+            ts.base
+        )))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(other.status().is_success(), "{}", other.status());
+    let before = (
+        body(list(&ts, &aid).await).await,
+        body(get(&ts, &aid, &tid).await).await,
+        body(get(&ts, &aid, &owners).await).await,
+    );
+    assert_eq!(before.0.0, 200, "{:?}", before.0.1);
+    begun(&ts.store, &aid);
+    let after = (
+        body(list(&ts, &aid).await).await,
+        body(get(&ts, &aid, &tid).await).await,
+        body(get(&ts, &aid, &owners).await).await,
+    );
+    assert_eq!(threads_at(&ts.store, &aid), 0, "the instance holds none");
+    assert_eq!(after, before);
+    let (status, v) = body(get(&ts, &aid, "t_none").await).await;
+    assert_eq!(status, 404, "{v}");
+}

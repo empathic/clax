@@ -357,6 +357,15 @@ pub struct AppState {
     /// store serves every site), which a host that serves sites from
     /// artifacts' own stores replaces.
     pub site_host: Arc<dyn crate::site_host::SiteHost>,
+    /// Where each artifact's threads are held, and the instance's side of
+    /// their one-time move to a store of their own
+    /// ([`crate::thread_host`]): [`AppState::assemble`] sets
+    /// [`crate::thread_host::LocalThreads`] (this store holds every
+    /// artifact's threads, nothing moves), which a host with stores of
+    /// artifacts' own replaces ([`AppState::set_thread_host`]). Every
+    /// thread route holds its artifact through it
+    /// (`clax_server::routes::threads::hold_threads`).
+    pub threads: Arc<crate::thread_host::Threads>,
     /// The copies being sent to artifacts' own sites, one at a time per
     /// artifact ([`crate::site_host::Sends`]).
     pub site_sends: Arc<crate::site_host::Sends>,
@@ -536,6 +545,16 @@ pub struct StateParts {
 }
 
 impl AppState {
+    /// Holds artifacts' threads through `host` from now on
+    /// ([`AppState::threads`], over this state's store): a server whose
+    /// store is replaced after it was assembled sets its host after that.
+    pub fn set_thread_host(&mut self, host: Arc<dyn crate::thread_host::ThreadHost>) {
+        self.threads = Arc::new(crate::thread_host::MovingThreads::new(
+            host,
+            self.store.clone(),
+        ));
+    }
+
     /// The keys this server's site visitors are known by: those it holds
     /// ([`AppState::site_keys`]), else those [`AppState::token`] makes.
     pub fn visitor_keys(&self) -> crate::site_access::VisitorKeys {
@@ -603,6 +622,10 @@ impl AppState {
             p.store
                 .set_base_url_policy(clax_store::bot_settings::BaseUrlPolicy::Hosted);
         }
+        let threads = Arc::new(crate::thread_host::MovingThreads::new(
+            Arc::new(crate::thread_host::LocalThreads) as Arc<dyn crate::thread_host::ThreadHost>,
+            p.store.clone(),
+        ));
         let s = AppState {
             settings,
             bot: Arc::default(),
@@ -694,6 +717,7 @@ impl AppState {
             apps,
             access_changes: Arc::default(),
             site_host: Arc::new(crate::site_host::LocalSites),
+            threads,
             site_sends: Arc::default(),
             relay_marks: Arc::new(crate::site_host::MemoryRelayMarks::default()),
             clax_stream: None,
