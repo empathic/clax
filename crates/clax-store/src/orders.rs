@@ -129,6 +129,25 @@ impl Store {
     /// milli-credits, an amount below 1, or an empty provider, currency or
     /// label; `NotFound` for no live person; the store's.
     pub fn order_for(&self, o: NewOrder<'_>) -> Result<Order> {
+        self.order_for_within(o, None)
+            .map(|r| r.expect("no limit refuses").0)
+    }
+
+    /// [`Store::order_for`], making a new order only while `within` allows
+    /// it: fewer than `per_person` of the person's orders and fewer than
+    /// `overall` of all orders made in the last hour. A reused order is
+    /// not counted. `Ok(Ok((order, made)))`, `made` when the order is new;
+    /// `Ok(Err(_))` names the limit reached; nothing is
+    /// written then. The orders table is what is counted, so the count
+    /// holds across restarts and every server of the store.
+    ///
+    /// # Errors
+    /// As [`Store::order_for`].
+    pub fn order_for_within(
+        &self,
+        o: NewOrder<'_>,
+        within: Option<clax_core::config::CheckoutLimits>,
+    ) -> Result<std::result::Result<(Order, bool), OrderLimit>> {
         if !(1..=1_000_000_000_000).contains(&o.credits_milli)
             || o.amount_minor < 1
             || [o.provider, o.currency, o.label]
@@ -166,7 +185,35 @@ impl Store {
                 )
                 .optional()?;
             if let Some(had) = had {
-                return Ok(had);
+                return Ok(Ok((had, false)));
+            }
+            if let Some(l) = within {
+                let hour = stamp(now - Duration::hours(1));
+                let all: u32 = tx.query_row(
+                    "SELECT COUNT(*) FROM credit_orders WHERE at >= ?1",
+                    params![hour],
+                    |r| r.get(0),
+                )?;
+                if all >= l.overall {
+                    return Ok(Err(OrderLimit::Overall { started: all }));
+                }
+                let (mine, oldest): (u32, Option<String>) = tx.query_row(
+                    "SELECT COUNT(*), MIN(at) FROM credit_orders WHERE person = ?1 AND at >= ?2",
+                    params![o.person, hour],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                if mine >= l.per_person {
+                    let back = oldest
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+                        .map_or(3600, |t| {
+                            (t.with_timezone(&chrono::Utc) + Duration::hours(1) - now)
+                                .num_seconds()
+                                .max(1)
+                        });
+                    return Ok(Err(OrderLimit::Person {
+                        retry_after_s: back as u64,
+                    }));
+                }
             }
             let order = Order {
                 id: format!("ord_{}", new_ulid()),
@@ -195,7 +242,7 @@ impl Store {
                     order.at
                 ],
             )?;
-            Ok(order)
+            Ok(Ok((order, true)))
         })
     }
 
@@ -313,6 +360,169 @@ impl Store {
         })
     }
 
+    /// Records that the provider's event `event` told of the payment `p`
+    /// for order `id`, which [`Store::record_paid_event`] refused with
+    /// `code`: paid, and nothing granted, for the owner to settle by hand.
+    /// Returns whether it was new; the same event again is skipped.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn record_payment_refusal(
+        &self,
+        id: &str,
+        p: NewPurchase<'_>,
+        event: PaymentEvent<'_>,
+        code: &str,
+    ) -> Result<bool> {
+        self.with_tx(|tx| {
+            let n = tx.execute(
+                "INSERT INTO payment_refusals (provider, event_id, kind, provider_ref,
+                     order_id, code, person, credits_milli, amount_minor, currency, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    p.provider,
+                    event.id,
+                    event.kind,
+                    p.provider_ref,
+                    id,
+                    code,
+                    p.person,
+                    p.credits_milli,
+                    p.amount_minor,
+                    p.currency,
+                    stamp(self.now_utc())
+                ],
+            )?;
+            Ok(n == 1)
+        })
+    }
+
+    /// The most recent [`Store::record_payment_refusal`] rows, newest first.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn recent_payment_refusals(&self, limit: usize) -> Result<Vec<PaymentRefusal>> {
+        self.with_read(|c| {
+            Ok(c.prepare_cached(
+                "SELECT provider, event_id, kind, provider_ref, order_id, code, person,
+                        credits_milli, amount_minor, currency, at
+                 FROM payment_refusals
+                 ORDER BY at DESC, provider DESC, event_id DESC LIMIT ?1",
+            )?
+            .query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
+                Ok(PaymentRefusal {
+                    provider: r.get(0)?,
+                    event_id: r.get(1)?,
+                    kind: r.get(2)?,
+                    provider_ref: r.get(3)?,
+                    order_id: r.get(4)?,
+                    code: r.get(5)?,
+                    person: r.get(6)?,
+                    credits_milli: r.get(7)?,
+                    amount_minor: r.get(8)?,
+                    currency: r.get(9)?,
+                    at: r.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Records the provider's warning `a` about a payment (a dispute or an
+    /// early fraud warning) for the owner, against the order it names when
+    /// that order is here: the order's person is kept with it. Returns
+    /// whether it was new; the same event again is skipped. Moves no
+    /// credits.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn record_payment_alert(&self, a: &NewPaymentAlert<'_>) -> Result<bool> {
+        let at = stamp(self.now_utc());
+        self.with_tx(|tx| {
+            // With no order kept, the row says why.
+            let (order, note) = match a.order {
+                Some(id) => match order_in(tx, id)? {
+                    Some(o) => (Some(o), None),
+                    None => (None, Some(format!("order {id} is not here"))),
+                },
+                None => (
+                    None,
+                    Some(a.order_note.unwrap_or("it names no order").to_string()),
+                ),
+            };
+            let n = tx.execute(
+                "INSERT INTO payment_alerts (provider, event_id, kind, charge, payment_intent,
+                     order_id, person, amount_minor, currency, reason, due_by, order_note, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    a.provider,
+                    a.event_id,
+                    a.kind,
+                    a.charge,
+                    a.payment_intent,
+                    order.as_ref().map(|o| o.id.as_str()),
+                    order.as_ref().map(|o| o.person.as_str()),
+                    a.amount_minor,
+                    a.currency,
+                    a.reason,
+                    a.due_by,
+                    note,
+                    at,
+                ],
+            )?;
+            Ok(n == 1)
+        })
+    }
+
+    /// Whether a payment for order `id` was refused and kept for the owner
+    /// ([`Store::record_payment_refusal`]): paid at the provider, nothing
+    /// granted, the order left as it was.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn order_has_refusal(&self, id: &str) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(
+                c.prepare_cached("SELECT 1 FROM payment_refusals WHERE order_id = ?1 LIMIT 1")?
+                    .exists(params![id])?,
+            )
+        })
+    }
+
+    /// The `limit` newest payment alerts, newest first
+    /// ([`Store::record_payment_alert`]).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn recent_payment_alerts(&self, limit: usize) -> Result<Vec<PaymentAlert>> {
+        self.with_read(|c| {
+            Ok(c.prepare_cached(
+                "SELECT provider, event_id, kind, charge, payment_intent, order_id, person,
+                        amount_minor, currency, reason, due_by, order_note, at
+                 FROM payment_alerts
+                 ORDER BY at DESC, provider DESC, event_id DESC LIMIT ?1",
+            )?
+            .query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
+                Ok(PaymentAlert {
+                    provider: r.get(0)?,
+                    event_id: r.get(1)?,
+                    kind: r.get(2)?,
+                    charge: r.get(3)?,
+                    payment_intent: r.get(4)?,
+                    order_id: r.get(5)?,
+                    person: r.get(6)?,
+                    amount_minor: r.get(7)?,
+                    currency: r.get(8)?,
+                    reason: r.get(9)?,
+                    due_by: r.get(10)?,
+                    order_note: r.get(11)?,
+                    at: r.get(12)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     // Stripe: https://docs.stripe.com/checkout/fulfillment (one fulfil function for the webhook and the return page)
     fn record_paid_in(
         &self,
@@ -354,48 +564,80 @@ pub struct PaymentEvent<'a> {
     pub kind: &'a str,
 }
 
+/// A payment the provider told of that was refused, as
+/// [`Store::record_payment_refusal`] recorded it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRefusal {
+    pub provider: String,
+    pub event_id: String,
+    pub kind: String,
+    pub provider_ref: String,
+    /// The order the checkout named.
+    pub order_id: String,
+    /// Why it was refused: `order_mismatch`.
+    pub code: String,
+    pub person: String,
+    pub credits_milli: i64,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub at: String,
+}
+
+/// Why [`Store::order_for_within`] made no order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderLimit {
+    /// The person made their hourly number; the next is in this long.
+    Person { retry_after_s: u64 },
+    /// All people together made the hourly ceiling (`started` orders).
+    Overall { started: u32 },
+}
+
+/// A provider's warning about a payment, to record
+/// ([`Store::record_payment_alert`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPaymentAlert<'a> {
+    pub provider: &'a str,
+    pub event_id: &'a str,
+    /// `charge.dispute.created` or `radar.early_fraud_warning.created`.
+    pub kind: &'a str,
+    pub charge: &'a str,
+    pub payment_intent: Option<&'a str>,
+    /// The order the event names, if any; kept only when it is here.
+    pub order: Option<&'a str>,
+    pub amount_minor: Option<i64>,
+    pub currency: Option<&'a str>,
+    /// The dispute's reason or the warning's fraud type.
+    pub reason: Option<&'a str>,
+    /// The deadline to answer a dispute by, RFC 3339.
+    pub due_by: Option<&'a str>,
+    /// With no `order`: why the caller found none.
+    pub order_note: Option<&'a str>,
+}
+
+/// A recorded warning about a payment ([`Store::recent_payment_alerts`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentAlert {
+    pub provider: String,
+    pub event_id: String,
+    pub kind: String,
+    pub charge: String,
+    pub payment_intent: Option<String>,
+    pub order_id: Option<String>,
+    pub person: Option<String>,
+    pub amount_minor: Option<i64>,
+    pub currency: Option<String>,
+    pub reason: Option<String>,
+    pub due_by: Option<String>,
+    /// Why no order is kept, when none is.
+    pub order_note: Option<String>,
+    pub at: String,
+}
+
 fn mismatch(id: &str) -> CoreError {
     CoreError::invalid(
         "order_mismatch",
         format!("the checkout is not the one order {id} is for"),
     )
-}
-
-impl Store {
-    /// A bounded page of payment records for an administrator. Events are
-    /// those acted on, not every delivery the provider attempted.
-    ///
-    /// # Errors
-    /// The store's.
-    pub fn payment_report(&self, offset: u32) -> Result<serde_json::Value> {
-        self.with_read(|c| {
-            let mut orders = c.prepare("SELECT id, person, provider, credits_milli, amount_minor, currency, state, provider_ref, at FROM credit_orders ORDER BY at DESC, id DESC LIMIT 51 OFFSET ?1")?;
-            let mut order_rows = orders.query_map([offset], |r| Ok(serde_json::json!({
-                "id": r.get::<_, String>(0)?, "person": r.get::<_, String>(1)?,
-                "provider": r.get::<_, String>(2)?, "credits_milli": r.get::<_, i64>(3)?,
-                "amount_minor": r.get::<_, i64>(4)?, "currency": r.get::<_, String>(5)?,
-                "state": r.get::<_, String>(6)?, "provider_ref": r.get::<_, Option<String>>(7)?,
-                "at": r.get::<_, String>(8)?,
-            })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut events = c.prepare("SELECT provider, event_id, kind, provider_ref, at FROM payment_events ORDER BY at DESC, provider DESC, event_id DESC LIMIT 51 OFFSET ?1")?;
-            let mut event_rows = events.query_map([offset], |r| Ok(serde_json::json!({
-                "provider": r.get::<_, String>(0)?, "id": r.get::<_, String>(1)?,
-                "kind": r.get::<_, String>(2)?, "provider_ref": r.get::<_, String>(3)?,
-                "at": r.get::<_, String>(4)?,
-            })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut balances = c.prepare("SELECT p.person, SUM(p.credits_milli), COALESCE((SELECT SUM(u.purchased_milli) FROM usage_rows u WHERE u.person = p.person), 0) FROM credit_purchases p GROUP BY p.person ORDER BY p.person LIMIT 51 OFFSET ?1")?;
-            let mut balance_rows = balances.query_map([offset], |r| {
-                let granted: i64 = r.get(1)?;
-                let spent: i64 = r.get(2)?;
-                Ok(serde_json::json!({"person": r.get::<_, String>(0)?, "granted_milli": granted, "spent_milli": spent, "balance_milli": granted - spent}))
-            })?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let more = order_rows.len() > 50 || event_rows.len() > 50 || balance_rows.len() > 50;
-            order_rows.truncate(50);
-            event_rows.truncate(50);
-            balance_rows.truncate(50);
-            Ok(serde_json::json!({"orders": order_rows, "events": event_rows, "balances": balance_rows, "more": more}))
-        })
-    }
 }
 
 #[cfg(test)]
@@ -495,6 +737,45 @@ mod tests {
     }
 
     #[test]
+    fn new_orders_are_limited_by_person_and_in_all_over_the_last_hour() {
+        let clock = Arc::new(ManualClock::at("2026-12-03T10:00:00Z"));
+        let (_d, st) = store_with_clock(clock.clone());
+        let sam = person(&st, "Sam", 1);
+        let kim = person(&st, "Kim", 2);
+        let ana = person(&st, "Ana", 3);
+        let within = Some(clax_core::config::CheckoutLimits {
+            per_person: 2,
+            per_address: 100,
+            overall: 4,
+        });
+        let start = |p: &str| st.order_for_within(pack(p), within).unwrap();
+        // Made, then reused (not counted again).
+        let (first, made) = start(&sam).unwrap();
+        assert!(made);
+        assert_eq!(start(&sam).unwrap(), (first, false));
+        clock.advance(11 * 60);
+        assert!(start(&sam).unwrap().1);
+        clock.advance(11 * 60);
+        // Sam's two are 22 and 11 minutes old: the next frees in 38.
+        assert_eq!(
+            start(&sam),
+            Err(OrderLimit::Person {
+                retry_after_s: 38 * 60
+            })
+        );
+        assert!(start(&kim).unwrap().1);
+        clock.advance(11 * 60);
+        assert!(start(&kim).unwrap().1);
+        clock.advance(11 * 60);
+        // Four in the hour: nobody starts one, Ana included.
+        assert_eq!(start(&ana), Err(OrderLimit::Overall { started: 4 }));
+        assert_eq!(st.recent_orders(100).unwrap().len(), 4);
+        // An hour after the first, Sam's first is out of every count.
+        clock.advance(17 * 60);
+        assert!(start(&ana).unwrap().1);
+    }
+
+    #[test]
     fn an_order_without_its_terms_or_for_nobody_is_not_made() {
         let (_d, st) = store();
         let sam = person(&st, "Sam", 1);
@@ -583,6 +864,81 @@ mod tests {
         assert_eq!(st.purchases_of(&sam).unwrap().len(), 1);
     }
 
+    /// A dispute is kept once, against its order and person when the order
+    /// is here; one naming no order here is kept without; neither moves
+    /// credits, and a row is not changed or removed.
+    #[test]
+    fn a_payment_alert_is_kept_once_against_its_order_when_here() {
+        let (_d, st) = store();
+        let sam = person(&st, "Sam", 1);
+        let o = st.order_for(pack(&sam)).unwrap();
+        let dispute = NewPaymentAlert {
+            provider: "stripe",
+            event_id: "evt_dp1",
+            kind: "charge.dispute.created",
+            charge: "ch_1",
+            payment_intent: Some("pi_1"),
+            order: Some(&o.id),
+            amount_minor: Some(250),
+            currency: Some("usd"),
+            reason: Some("fraudulent"),
+            due_by: Some("2026-12-30T00:00:00Z"),
+            order_note: None,
+        };
+        assert!(st.record_payment_alert(&dispute).unwrap());
+        assert!(!st.record_payment_alert(&dispute).unwrap());
+        let warning = NewPaymentAlert {
+            event_id: "evt_efw1",
+            kind: "radar.early_fraud_warning.created",
+            order: Some("ord_elsewhere"),
+            due_by: None,
+            ..dispute.clone()
+        };
+        assert!(st.record_payment_alert(&warning).unwrap());
+        let unnamed = NewPaymentAlert {
+            event_id: "evt_efw2",
+            order: None,
+            order_note: Some("its PaymentIntent names no order"),
+            ..warning.clone()
+        };
+        assert!(st.record_payment_alert(&unnamed).unwrap());
+        let rows = st.recent_payment_alerts(10).unwrap();
+        assert_eq!(rows.len(), 3);
+        let kept = rows.iter().find(|r| r.event_id == "evt_dp1").unwrap();
+        assert_eq!(
+            (
+                kept.order_id.as_deref(),
+                kept.person.as_deref(),
+                kept.due_by.as_deref()
+            ),
+            (
+                Some(o.id.as_str()),
+                Some(sam.as_str()),
+                Some("2026-12-30T00:00:00Z")
+            )
+        );
+        let other = rows.iter().find(|r| r.event_id == "evt_efw1").unwrap();
+        assert_eq!(
+            (
+                other.order_id.as_deref(),
+                other.person.as_deref(),
+                other.order_note.as_deref()
+            ),
+            (None, None, Some("order ord_elsewhere is not here"))
+        );
+        let unnamed = rows.iter().find(|r| r.event_id == "evt_efw2").unwrap();
+        assert_eq!(
+            (unnamed.order_id.as_deref(), unnamed.order_note.as_deref()),
+            (None, Some("its PaymentIntent names no order"))
+        );
+        assert_eq!(kept.order_note, None);
+        assert_eq!(st.week_usage_now(&sam).unwrap().purchased_milli, 0);
+        assert!(
+            st.with_tx(|tx| Ok(tx.execute("DELETE FROM payment_alerts", [])?))
+                .is_err()
+        );
+    }
+
     fn events(st: &Store) -> Vec<(String, String)> {
         st.with_read(|c| {
             Ok(
@@ -667,6 +1023,48 @@ mod tests {
         assert_eq!(st.purchases_of(&sam).unwrap().len(), 1);
     }
 
+    /// A refused payment is kept for the owner, once per event, and grants
+    /// nothing.
+    #[test]
+    fn a_refused_payment_is_kept_once_and_grants_nothing() {
+        let (_d, st) = store();
+        let sam = person(&st, "Sam", 1);
+        let o = st.order_for(pack(&sam)).unwrap();
+        let wrong = NewPurchase {
+            amount_minor: 1,
+            ..paid(&sam, "cs_1")
+        };
+        let done = PaymentEvent {
+            id: "evt_1",
+            kind: "checkout.session.completed",
+        };
+        assert_eq!(
+            code(st.record_paid_event(DAEMON, &o.id, wrong, done)),
+            "order_mismatch"
+        );
+        assert!(st.recent_payment_refusals(10).unwrap().is_empty());
+        assert!(
+            st.record_payment_refusal(&o.id, wrong, done, "order_mismatch")
+                .unwrap()
+        );
+        assert!(
+            !st.record_payment_refusal(&o.id, wrong, done, "order_mismatch")
+                .unwrap()
+        );
+        let rows = st.recent_payment_refusals(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!(
+            (r.event_id.as_str(), r.order_id.as_str(), r.code.as_str()),
+            ("evt_1", o.id.as_str(), "order_mismatch")
+        );
+        assert_eq!((r.provider_ref.as_str(), r.amount_minor), ("cs_1", 1));
+        assert_eq!(r.person, sam);
+        assert!(events(&st).is_empty());
+        assert_eq!(st.week_usage_now(&sam).unwrap().purchased_milli, 0);
+        assert_eq!(st.order(&o.id).unwrap().unwrap().state, OrderState::New);
+    }
+
     /// The browser's confirmation and the event, in either order.
     #[test]
     fn a_purchase_the_browser_confirmed_takes_its_event_too() {
@@ -698,6 +1096,12 @@ mod tests {
         };
         st.record_paid_event(DAEMON, &o.id, paid(&sam, "cs_1"), done)
             .unwrap();
+        let refusal = PaymentEvent {
+            id: "evt_r",
+            ..done
+        };
+        st.record_payment_refusal(&o.id, paid(&sam, "cs_r"), refusal, "order_mismatch")
+            .unwrap();
         let open = st.order_for(pack(&sam)).unwrap();
         st.order_opened(&open.id, "cs_2").unwrap();
         let fresh = st
@@ -710,6 +1114,7 @@ mod tests {
         let (paid_o, open_o, new_o) = (order(&o.id), order(&open.id), order(&fresh.id));
         let mut refused = vec![
             "DELETE FROM payment_events".to_string(),
+            "DELETE FROM payment_refusals".into(),
             "DELETE FROM credit_purchases".into(),
             "DELETE FROM credit_orders".into(),
             format!("DELETE FROM credit_orders {new_o}"),
@@ -728,6 +1133,17 @@ mod tests {
         ];
         for col in ["provider", "event_id", "kind", "provider_ref", "at"] {
             refused.push(format!("UPDATE payment_events SET {col} = 'x'"));
+        }
+        for col in [
+            "provider",
+            "event_id",
+            "kind",
+            "provider_ref",
+            "order_id",
+            "code",
+            "at",
+        ] {
+            refused.push(format!("UPDATE payment_refusals SET {col} = 'x'"));
         }
         for col in ["provider", "provider_ref", "person", "currency", "at"] {
             refused.push(format!("UPDATE credit_purchases SET {col} = 'x'"));
@@ -752,6 +1168,17 @@ mod tests {
             assert!(mine.iter().any(|m| why.contains(m)), "{sql}: {why}");
         }
         assert_eq!(events(&st), [("evt_1".into(), "cs_1".into())]);
+        // A refusal written again is skipped, not replaced.
+        let kept = st.recent_payment_refusals(10).unwrap();
+        st.with_tx(|tx| {
+            Ok(tx.execute(
+                "INSERT OR REPLACE INTO payment_refusals SELECT provider, event_id, kind, 'cs_9', order_id, code, person, 9, 9, currency, at FROM payment_refusals",
+                [],
+            )?)
+        })
+        .unwrap();
+        assert_eq!(st.recent_payment_refusals(10).unwrap(), kept);
+        assert_eq!(kept.len(), 1);
         assert_eq!(st.purchases_of(&sam).unwrap().len(), 1);
         let state = |id: &str| st.order(id).unwrap().unwrap().state;
         assert_eq!(state(&o.id), OrderState::Paid);

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Fails if the justfile does not evaluate or any recipe lacks a description.
 set -euo pipefail
+# Under Bazel (//scripts:justfile) `just` is Bazel's pin (//bazel/tools),
+# relative to the runfiles directory the test starts in.
+if [ -n "${CLAX_TEST_JUST:-}" ]; then PATH="$PWD/$(dirname "$CLAX_TEST_JUST"):$PATH"; fi
 cd "$(dirname "$0")/.."
 just --evaluate >/dev/null
 missing=0

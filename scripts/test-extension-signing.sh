@@ -18,6 +18,19 @@ cleanup() {
     return 0
 }
 trap cleanup EXIT
+# Under Bazel (//scripts:extension_signing) the test's PATH is the system's
+# alone, and Node, which pack-extension.sh runs, is Bazel's: CLAX_TEST_NODE,
+# relative to the runfiles directory the test starts in.
+if [ -n "${CLAX_TEST_NODE:-}" ]; then
+    mkdir -p "$ROOT/node-bin"
+    ln -s "$PWD/$CLAX_TEST_NODE" "$ROOT/node-bin/node"
+    PATH="$ROOT/node-bin:$PATH"
+fi
+# On Linux zip and unzip are Bazel's pins too (//bazel/tools), each a file
+# named for its command.
+for tool in "${CLAX_TEST_ZIP:-}" "${CLAX_TEST_UNZIP:-}"; do
+    [ -n "$tool" ] && PATH="$PWD/$(dirname "$tool"):$PATH"
+done
 # shellcheck source=scripts/fake-exe.sh
 . "$HERE/fake-exe.sh"
 FAILED=0

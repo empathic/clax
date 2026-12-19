@@ -1088,8 +1088,10 @@ pub(crate) fn purchased_in(c: &Connection, person: &str) -> Result<i64> {
             "SELECT COALESCE(SUM(purchased_milli), 0) FROM usage_rows WHERE person = ?1",
         )?
         .query_row(params![person], |r| r.get(0))?;
-    // Admin refunds and credit adjustments, kept in `audit_events.body`
-    // rather than a new column (see `payments_refunds.rs`).
+    let balance = bought - drawn;
+    // Admin refunds (`admin.refund`) and credit adjustments
+    // (`admin.credits_adjust`) are audit events whose bodies carry the
+    // amounts, rather than a new column.
     let clawed_back: i64 = c
         .prepare_cached(
             "SELECT COALESCE(SUM(json_extract(body, '$.clawed_back_milli')), 0) FROM audit_events
@@ -1102,7 +1104,8 @@ pub(crate) fn purchased_in(c: &Connection, person: &str) -> Result<i64> {
              WHERE kind = 'admin.credits_adjust' AND json_extract(body, '$.person') = ?1",
         )?
         .query_row(params![person], |r| r.get(0))?;
-    Ok((bought - drawn - clawed_back + adjusted).max(0))
+    let balance = balance - clawed_back + adjusted;
+    Ok(balance.max(0))
 }
 
 /// `person`'s lift on `c`, 0 without one.

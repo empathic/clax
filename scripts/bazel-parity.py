@@ -7,8 +7,8 @@
 nextest.json names every test Cargo builds under its binary (`clax-core`
 for a library's unit tests, `clax-cli::bin/clax` for a binary's,
 `clax-cli::integration` for a [[test]] target). BAZEL_TESTLOGS is
-`bazel-testlogs` (or a pass directory of scripts/bazel-test.sh's
-BAZEL_TEST_LOGS): each Rust test target's test.log, where libtest printed
+`bazel-testlogs` (or CI's bazel-test-reports artifact, unpacked): each Rust
+test target's test.log, where libtest printed
 `test <name> ... <result>` for every test it ran or ignored, shards
 included.
 """

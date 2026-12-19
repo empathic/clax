@@ -134,6 +134,25 @@ pub struct Hosted {
     /// The Terms of Service and Privacy Policy shown and agreed to
     /// ([`Hosted::with_legal`]); `None` shows none.
     pub legal: Option<clax_core::config::Legal>,
+    /// Whether `/purchases`, the bundled purchase and refund terms, is
+    /// served and linked ([`Hosted::with_purchase_terms`]). Off unless
+    /// turned on: its text is a placeholder until the final wording lands.
+    pub purchase_terms: bool,
+    /// Whether a full refund of a paid order takes back the order's
+    /// unspent credits ([`Hosted::with_refund_take_back`]). Off unless
+    /// turned on: off, a refund moves no credits and the owner adjusts
+    /// them by hand.
+    pub refund_take_back: bool,
+    /// The owner's checkout kill switch ([`Hosted::with_checkout_paused`]).
+    checkout_paused: bool,
+    /// How many checkouts may start in an hour ([`Hosted::checkout_gate`]).
+    checkout_limits: clax_core::config::CheckoutLimits,
+    /// The overall ceiling was reached: every new checkout is refused
+    /// until the daemon restarts ([`Hosted::checkout_ceiling`]).
+    checkout_tripped: std::sync::atomic::AtomicBool,
+    /// The checkouts started in the last hour by address
+    /// ([`Hosted::checkout_gate`]).
+    checkouts: std::sync::Mutex<Checkouts>,
     /// The site domain ([`Hosted::with_sites`]); `None` serves sites at
     /// `<id>.localhost` alone ([`crate::host::SiteHosts::local`]).
     pub sites: Option<crate::host::SiteHosts>,
@@ -157,6 +176,10 @@ impl std::fmt::Debug for Hosted {
             .field("behind_cloudflare", &self.behind_cloudflare)
             .field("github", &self.github)
             .field("legal", &self.legal)
+            .field("purchase_terms", &self.purchase_terms)
+            .field("refund_take_back", &self.refund_take_back)
+            .field("checkout_paused", &self.checkout_paused)
+            .field("checkout_limits", &self.checkout_limits)
             .field("sites", &self.sites)
             .field("reel", &self.reel)
             .finish()
@@ -392,6 +415,38 @@ impl Limits {
     }
 }
 
+/// The checkouts started in the last hour by each client address
+/// ([`Hosted::checkout_gate`]). Only new orders are counted, which the
+/// store's overall ceiling bounds, so it stays small.
+#[derive(Default)]
+struct Checkouts {
+    by: std::collections::HashMap<
+        Counted,
+        std::collections::VecDeque<chrono::DateTime<chrono::Utc>>,
+    >,
+}
+
+/// 503 `checkout_paused`: no new checkout starts.
+fn checkout_paused() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "checkout_paused",
+        "buying credits is paused on this instance; try again later",
+    )
+}
+
+/// 429 `checkout_limited`, naming the seconds until the next checkout may
+/// start (`retry_after_s`).
+fn checkout_limited(retry_after: u64, who: &str) -> ApiError {
+    let mut e = ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "checkout_limited",
+        format!("{who} started too many checkouts this hour: try again in {retry_after} s"),
+    );
+    e.extra.insert("retry_after_s".into(), json!(retry_after));
+    e
+}
+
 /// The key a client's attempts are counted under: an IPv4 address (an
 /// IPv4-mapped IPv6 one as IPv4), or an IPv6 address's /64, which one
 /// subscriber holds whole.
@@ -452,6 +507,12 @@ impl Hosted {
             member_caps: Default::default(),
             public_gallery: false,
             legal: None,
+            purchase_terms: false,
+            refund_take_back: false,
+            checkout_paused: false,
+            checkout_limits: Default::default(),
+            checkout_tripped: std::sync::atomic::AtomicBool::new(false),
+            checkouts: std::sync::Mutex::default(),
             sites: None,
             name: None,
             reel: None,
@@ -540,6 +601,147 @@ impl Hosted {
         matches!(self.legal, Some(clax_core::config::Legal::Bundled))
     }
 
+    /// This hosted mode serving the bundled purchase and refund terms at
+    /// `/purchases` and linking them from the buy page, when it serves the
+    /// bundled documents. Nothing turns it on yet: the page is a
+    /// placeholder (docs/legal/purchases.md).
+    pub fn with_purchase_terms(self, on: bool) -> Hosted {
+        Hosted {
+            purchase_terms: on,
+            ..self
+        }
+    }
+
+    /// Whether this hosted mode serves `/purchases`.
+    pub fn serves_purchase_terms(&self) -> bool {
+        self.serves_legal() && self.purchase_terms
+    }
+
+    /// This hosted mode taking back a fully refunded order's unspent
+    /// credits when the provider tells of the refund. Off by default: the
+    /// owner has not yet chosen automatic take-back for a hosted instance.
+    pub fn with_refund_take_back(self, on: bool) -> Hosted {
+        Hosted {
+            refund_take_back: on,
+            ..self
+        }
+    }
+
+    /// Whether this hosted mode takes back a fully refunded order's
+    /// unspent credits.
+    pub fn refund_take_back(&self) -> bool {
+        self.refund_take_back
+    }
+
+    /// This hosted mode refusing every new checkout (`paused`): the
+    /// owner's kill switch, `[hosted] checkout_paused`.
+    pub fn with_checkout_paused(self, paused: bool) -> Hosted {
+        Hosted {
+            checkout_paused: paused,
+            ..self
+        }
+    }
+
+    /// This hosted mode letting `limits` checkouts start in an hour.
+    pub fn with_checkout_limits(self, limits: clax_core::config::CheckoutLimits) -> Hosted {
+        Hosted {
+            checkout_limits: limits,
+            ..self
+        }
+    }
+
+    /// The checkout kill switch, as the admin payments screen shows it:
+    /// whether the owner paused checkout, whether the overall ceiling
+    /// tripped it, and the hourly limits.
+    pub fn checkout_state(&self) -> (bool, bool, clax_core::config::CheckoutLimits) {
+        (
+            self.checkout_paused,
+            self.checkout_tripped
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.checkout_limits,
+        )
+    }
+
+    /// The hourly checkout limits ([`Hosted::with_checkout_limits`]); the
+    /// store counts the person's and the overall ones
+    /// (`Store::order_for_within`).
+    pub fn checkout_limits(&self) -> clax_core::config::CheckoutLimits {
+        self.checkout_limits
+    }
+
+    /// The first gate of a checkout start, before the store is asked: 503
+    /// `checkout_paused` when the owner paused checkout or the overall
+    /// ceiling tripped the switch, and 429 `checkout_limited` when the
+    /// request's client address started its hourly number already. The
+    /// address is counted here, in this server's memory (on a Worker, in
+    /// each isolate apart); the person's and the overall counts are the
+    /// store's. Returns the address, to count with
+    /// [`Hosted::checkout_started`] once a new order is made.
+    ///
+    /// # Errors
+    /// As above.
+    pub fn checkout_gate(
+        &self,
+        headers: &HeaderMap,
+        extensions: &axum::http::Extensions,
+    ) -> Result<Counted, ApiError> {
+        use std::sync::atomic::Ordering;
+        if self.checkout_paused || self.checkout_tripped.load(Ordering::Relaxed) {
+            return Err(checkout_paused());
+        }
+        let address = Counted::Address(client_key(self.client(headers, extensions)));
+        let now = self.limits.clock.now();
+        let hour = chrono::Duration::hours(1);
+        let mut c = self.checkouts.lock().unwrap_or_else(|e| e.into_inner());
+        c.by.retain(|_, q| {
+            while q.front().is_some_and(|t| now - *t >= hour) {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        if let Some(q) = c.by.get(&address)
+            && q.len() >= self.checkout_limits.per_address as usize
+        {
+            let next = q.front().map_or(hour, |t| *t + hour - now);
+            return Err(checkout_limited(
+                next.num_seconds().max(1) as u64,
+                "this address",
+            ));
+        }
+        Ok(address)
+    }
+
+    /// Counts a new order's checkout against the client `address`
+    /// ([`Hosted::checkout_gate`]).
+    pub fn checkout_started(&self, address: Counted) {
+        let now = self.limits.clock.now();
+        let mut c = self.checkouts.lock().unwrap_or_else(|e| e.into_inner());
+        c.by.entry(address).or_default().push_back(now);
+    }
+
+    /// The store found `started` orders in the last hour, the overall
+    /// ceiling: trips the kill switch, logged as an error once, so that
+    /// every later start is refused without asking the store until the
+    /// daemon restarts; after a restart the store's count refuses again
+    /// while the hour lasts. Returns the 503 `checkout_paused` to answer.
+    pub fn checkout_ceiling(&self, started: u32) -> ApiError {
+        use std::sync::atomic::Ordering;
+        if !self.checkout_tripped.swap(true, Ordering::Relaxed) {
+            tracing::error!(
+                started,
+                ceiling = self.checkout_limits.overall,
+                "checkout ceiling reached: the kill switch tripped; every new checkout is refused until the daemon restarts"
+            );
+        }
+        checkout_paused()
+    }
+
+    /// 429 `checkout_limited` for a person who started their hourly
+    /// number, the next in `retry_after` seconds.
+    pub fn checkout_person_limited(&self, retry_after: u64) -> ApiError {
+        checkout_limited(retry_after, "you")
+    }
+
     /// This hosted mode with its attempts counted on `clock`.
     pub fn with_clock(self, clock: std::sync::Arc<dyn clax_core::working::Clock>) -> Hosted {
         Hosted {
@@ -587,6 +789,10 @@ impl Hosted {
                 .with_github(github, c.member_max_artifacts)
                 .with_public_gallery(c.public_gallery)
                 .with_legal(c.legal.clone())
+                .with_purchase_terms(c.purchase_terms)
+                .with_refund_take_back(c.refund_take_back)
+                .with_checkout_paused(c.checkout_paused)
+                .with_checkout_limits(c.checkout_limits)
                 .with_sites(
                     c.site_domain
                         .as_deref()
@@ -1830,7 +2036,9 @@ pub const OWN_PAGES: &[&str] = &[
 pub const LANDING: &str = "/start/";
 
 /// The bundled legal documents' pages ([`Hosted::serves_legal`]).
-pub const LEGAL_PAGES: &[&str] = &["/terms", "/privacy"];
+/// `/purchases` is handed on with them, and its handler answers 404 unless
+/// [`Hosted::serves_purchase_terms`].
+pub const LEGAL_PAGES: &[&str] = &["/terms", "/privacy", "/purchases"];
 
 /// Whether `path` is one of hosted mode's own routes ([`OWN_API`],
 /// [`OWN_PAGES`], and [`LEGAL_PAGES`] when `serves_legal`), which [`gate`]
@@ -2258,6 +2466,16 @@ mod tests {
         }
         assert!(own_route("/terms", true) && own_route("/privacy", true));
         assert!(!own_route("/terms", false) && !own_route("/privacy", false));
+        assert!(own_route("/purchases", true) && !own_route("/purchases", false));
+        let h = Hosted::new("https://clax.example", None)
+            .unwrap()
+            .with_legal(Some(clax_core::config::Legal::Bundled));
+        assert!(!h.serves_purchase_terms());
+        assert!(h.with_purchase_terms(true).serves_purchase_terms());
+        let own = Hosted::new("https://clax.example", None)
+            .unwrap()
+            .with_purchase_terms(true);
+        assert!(!own.serves_purchase_terms());
     }
 
     #[test]
@@ -2394,6 +2612,68 @@ mod tests {
             client_key("::ffff:198.51.100.1".parse().unwrap()),
             "198.51.100.1".parse::<std::net::IpAddr>().unwrap()
         );
+    }
+
+    /// A hosted mode behind Cloudflare on `clock`, and a request from
+    /// client address `198.51.100.<n>`.
+    fn checkout_host(
+        clock: std::sync::Arc<clax_core::working::ManualClock>,
+    ) -> (Hosted, impl Fn(u8) -> HeaderMap) {
+        let h = Hosted::new("https://clax.example", None)
+            .unwrap()
+            .with_clock(clock)
+            .behind_cloudflare(true);
+        let from = |n: u8| {
+            let mut m = HeaderMap::new();
+            m.insert(
+                "cf-connecting-ip",
+                HeaderValue::from_str(&format!("198.51.100.{n}")).unwrap(),
+            );
+            m
+        };
+        (h, from)
+    }
+
+    /// An address starts 10 new orders' checkouts an hour, counted only
+    /// when started, and its next comes back an hour after its first;
+    /// paused, or tripped by the store's ceiling, none starts.
+    #[test]
+    fn checkout_gate_limits_an_address_and_the_switch_refuses_all() {
+        let clock =
+            std::sync::Arc::new(clax_core::working::ManualClock::at("2026-10-12T10:00:00Z"));
+        let (h, from) = checkout_host(clock.clone());
+        let ext = axum::http::Extensions::new();
+        let code =
+            |r: Result<Counted, ApiError>| r.map(|_| ()).map_err(|e| (e.status.as_u16(), e.code));
+        // Gated but not started (a reused order) counts nothing.
+        for _ in 0..50 {
+            assert_eq!(code(h.checkout_gate(&from(1), &ext)), Ok(()));
+        }
+        for i in 0..10 {
+            let a = h.checkout_gate(&from(1), &ext).unwrap();
+            h.checkout_started(a);
+            clock.advance(60 * (i % 2));
+        }
+        let e = h.checkout_gate(&from(1), &ext).unwrap_err();
+        assert_eq!((e.status.as_u16(), e.code), (429, "checkout_limited"));
+        assert_eq!(e.extra["retry_after_s"].as_u64(), Some(3600 - 300));
+        assert_eq!(code(h.checkout_gate(&from(2), &ext)), Ok(()));
+        clock.advance(3301);
+        assert_eq!(code(h.checkout_gate(&from(1), &ext)), Ok(()));
+        let e = h.checkout_ceiling(30);
+        assert_eq!((e.status.as_u16(), e.code), (503, "checkout_paused"));
+        assert!(h.checkout_state().1, "tripped");
+        assert_eq!(
+            code(h.checkout_gate(&from(3), &ext)),
+            Err((503, "checkout_paused"))
+        );
+        let (h, from) = checkout_host(clock);
+        let h = h.with_checkout_paused(true);
+        assert_eq!(
+            code(h.checkout_gate(&from(0), &ext)),
+            Err((503, "checkout_paused"))
+        );
+        assert!(h.checkout_state().0);
     }
 
     #[test]

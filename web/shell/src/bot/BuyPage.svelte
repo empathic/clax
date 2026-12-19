@@ -16,6 +16,8 @@
   import { refresh } from "./me";
   import { ORDER_OF_USE, credits, packName, packsOf, price } from "./model";
   import BotPage from "./BotPage.svelte";
+  import { hostedMe } from "../hosted/legal";
+  import type { HostedLegal } from "../hosted/api";
   import { holdReveal } from "../settings/first-data";
 
   const BACK = { label: "Usage", href: "/settings/claxbot" };
@@ -90,8 +92,16 @@
     busy = true; err = null;
     try { const c = await startPurchase(picked?.id); window.location.assign(c.url); } catch (e) { err = refusal(e); busy = false; }
   }
+  // The instance's Terms of Service and Privacy Policy, linked beside the
+  // button (null on a Clax that shows none), and the purchase and refund
+  // terms only while the instance serves them (`purchase_terms_url`; off
+  // while their text is a placeholder). Stripe asks a seller to show
+  // its terms, refund policy and contact before taking payment
+  // (https://support.stripe.com/questions/business-website-for-account-activation-faq).
+  let legal: HostedLegal | null = $state(null);
   onMount(() => {
     document.title = "Buy ClaxBot credits · Settings · Clax";
+    void hostedMe().then(m => { legal = m?.legal ?? null; });
     const q = new URLSearchParams(window.location.search);
     const id = q.get("purchase");
     if (id) { checkout = id; unsettled = true; busy = true; }
@@ -107,7 +117,7 @@
 <BotPage title="Buy ClaxBot credits" back={BACK}>
   <p class="buy-said" role="status" tabindex="-1" bind:this={saying}>{said}</p>
   {#if err}<p class="err" role="alert">{err}</p>{/if}
-  {#if checkout}<p class="note">Payment reference: <code class="buy-ref">{checkout}</code></p>{/if}
+  {#if checkout}<p class="note">Payment reference: <code class="buy-ref">{checkout}</code>{#if err && unsettled}. If you were charged and checking again does not settle it, give this reference to the owner of this Clax.{/if}</p>{/if}
   {#if checkout && !unsettled}<p class="note"><a href={BACK.href}>Back to Usage</a></p>{/if}
   {#if unsettled}<button type="button" aria-disabled={busy ? "true" : undefined} onclick={again}>Check the payment again</button>{/if}
   {#if me}
@@ -129,6 +139,7 @@
         <p>{ORDER_OF_USE}</p>
         <p>{PAID_WHERE[pack.provider ?? ""] ?? "You pay on the payment provider's page, then come back here."}</p>
         <p class="note buy-terms">Prices are in {picked.currency.toUpperCase()}. This is a one-time payment, not a subscription.</p>
+        {#if legal}<p class="note buy-legal">By continuing you agree to the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>{#if legal.purchase_terms_url}, the <a href={legal.purchase_terms_url} target="_blank" rel="noopener">purchase and refund terms</a>,{/if} and our <a href={legal.privacy_url} target="_blank" rel="noopener">Privacy Policy</a>.</p>{/if}
         <button type="button" aria-disabled={busy ? "true" : undefined} onclick={buy}>{`Continue to payment, ${price(picked)}`}</button>
       </section>
     {:else if !pack}

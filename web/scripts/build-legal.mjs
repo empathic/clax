@@ -1,5 +1,7 @@
-// Renders the Terms of Service and the Privacy Policy (docs/legal/*.md) into
-// web/dist/terms.html and web/dist/privacy.html: standalone pages, in the
+// Renders the Terms of Service, the Privacy Policy and the purchase and
+// refund terms (docs/legal/*.md) into web/dist/terms.html, privacy.html and
+// purchases.html (served at /purchases only when turned on; its text is a
+// placeholder): standalone pages, in the
 // shell's colors and theme, that a hosted Clax serving the bundled
 // documents answers /terms and /privacy with (crates/clax-server/src/hosted.rs,
 // legal_page). They load no script but the theme's and no other file.
@@ -13,6 +15,7 @@ const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 export const PAGES = [
   { slug: "terms", title: "Terms of Service", other: { slug: "privacy", title: "Privacy Policy" } },
   { slug: "privacy", title: "Privacy Policy", other: { slug: "terms", title: "Terms of Service" } },
+  { slug: "purchases", title: "Purchase and Refund Terms", other: { slug: "terms", title: "Terms of Service" } },
 ];
 
 const escape = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);

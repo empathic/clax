@@ -2846,6 +2846,13 @@ pub const MIGRATIONS: &[&str] = &[
     // The BEFORE INSERT triggers are for `INSERT OR REPLACE`, which removes
     // a row without its delete trigger.
     //
+    // `payment_refusals` holds one row per event that told of a payment
+    // and was refused, because the checkout was not the one its order is
+    // for: paid, and nothing granted, for the owner to settle by hand. It
+    // too is neither changed nor removed; a second copy of an event is
+    // skipped, by a BEFORE INSERT trigger that ignores it rather than
+    // abort, which also keeps `INSERT OR REPLACE` from replacing a row.
+    //
     // `payment_events` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE payment_events (
         provider TEXT NOT NULL CHECK (provider <> ''),
@@ -2864,6 +2871,28 @@ pub const MIGRATIONS: &[&str] = &[
     BEGIN SELECT RAISE(ABORT, 'a payment event is not changed'); END;
     CREATE TRIGGER payment_events_kept BEFORE DELETE ON payment_events
     BEGIN SELECT RAISE(ABORT, 'a payment event is not removed'); END;
+    CREATE TABLE payment_refusals (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        event_id TEXT NOT NULL CHECK (event_id <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        provider_ref TEXT NOT NULL CHECK (provider_ref <> ''),
+        order_id TEXT NOT NULL,
+        code TEXT NOT NULL CHECK (code <> ''),
+        person TEXT NOT NULL,
+        credits_milli INTEGER NOT NULL,
+        amount_minor INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        at TEXT NOT NULL,
+        PRIMARY KEY (provider, event_id)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER payment_refusals_once BEFORE INSERT ON payment_refusals
+    WHEN EXISTS (SELECT 1 FROM payment_refusals
+        WHERE provider = NEW.provider AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(IGNORE); END;
+    CREATE TRIGGER payment_refusals_fixed BEFORE UPDATE ON payment_refusals
+    BEGIN SELECT RAISE(ABORT, 'a payment refusal is not changed'); END;
+    CREATE TRIGGER payment_refusals_kept BEFORE DELETE ON payment_refusals
+    BEGIN SELECT RAISE(ABORT, 'a payment refusal is not removed'); END;
     CREATE TRIGGER credit_purchases_once BEFORE INSERT ON credit_purchases
     WHEN EXISTS (SELECT 1 FROM credit_purchases
         WHERE provider = NEW.provider AND provider_ref = NEW.provider_ref)
@@ -2892,6 +2921,42 @@ pub const MIGRATIONS: &[&str] = &[
     BEGIN SELECT RAISE(ABORT, 'an order keeps its terms, its checkout and its payment'); END;
     CREATE TRIGGER credit_orders_kept BEFORE DELETE ON credit_orders
     BEGIN SELECT RAISE(ABORT, 'an order is not removed'); END;",
+    // 80: disputes and early fraud warnings (`crate::orders`).
+    // `payment_alerts` holds one row per provider event that warns the
+    // owner of a payment: a dispute opened (`charge.dispute.created`) or
+    // an early fraud warning (`radar.early_fraud_warning.created`), with
+    // its charge and payment intent, the order and person when the event
+    // names them, the amount, the reason and the deadline to answer by.
+    // Nothing moves credits; the owner answers in the provider's
+    // dashboard. A row is neither changed nor removed; a second copy of an
+    // event is skipped by a BEFORE INSERT trigger that ignores it.
+    //
+    // `payment_alerts` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE payment_alerts (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        event_id TEXT NOT NULL CHECK (event_id <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        charge TEXT NOT NULL CHECK (charge <> ''),
+        payment_intent TEXT,
+        order_id TEXT,
+        person TEXT,
+        amount_minor INTEGER,
+        currency TEXT,
+        reason TEXT,
+        due_by TEXT,
+        order_note TEXT,
+        at TEXT NOT NULL,
+        PRIMARY KEY (provider, event_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX payment_alerts_by_at ON payment_alerts(at);
+    CREATE TRIGGER payment_alerts_once BEFORE INSERT ON payment_alerts
+    WHEN EXISTS (SELECT 1 FROM payment_alerts
+        WHERE provider = NEW.provider AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(IGNORE); END;
+    CREATE TRIGGER payment_alerts_fixed BEFORE UPDATE ON payment_alerts
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not changed'); END;
+    CREATE TRIGGER payment_alerts_kept BEFORE DELETE ON payment_alerts
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not removed'); END;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -3025,9 +3090,12 @@ pub const PURCHASES_MIGRATION: u32 = PULLED_LINKS_MIGRATION + 1;
 pub const ORDERS_MIGRATION: u32 = PURCHASES_MIGRATION + 1;
 
 /// The migration that adds the payment events acted on (`payment_events`)
-/// and keeps orders and purchases as written, as a schema version, and
-/// this build's last.
+/// and keeps orders and purchases as written, as a schema version.
 pub const PAYMENT_EVENTS_MIGRATION: u32 = ORDERS_MIGRATION + 1;
+
+/// The migration that adds disputes and early fraud warnings
+/// (`payment_alerts`), as a schema version, and this build's last.
+pub const PAYMENT_ALERTS_MIGRATION: u32 = PAYMENT_EVENTS_MIGRATION + 1;
 
 /// The schema version a fresh database opens at: the last of
 /// [`MIGRATIONS`], whichever migration that is. Tests that mean "the last
@@ -3196,7 +3264,7 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`PAYMENT_EVENTS_MIGRATION`]. They follow the app's in every
+/// [`PAYMENT_ALERTS_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
@@ -3231,6 +3299,7 @@ const MARKS_AFTER_APP: &[Mark<'static>] = &[
     Mark::Table("credit_purchases"),
     Mark::Table("credit_orders"),
     Mark::Table("payment_events"),
+    Mark::Table("payment_alerts"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -6357,6 +6426,11 @@ mod tests {
         assert!(MIGRATIONS[first + 36].contains("CREATE TABLE credit_orders ("));
         assert_eq!(super::PAYMENT_EVENTS_MIGRATION, super::ORDERS_MIGRATION + 1);
         assert!(MIGRATIONS[first + 37].contains("CREATE TABLE payment_events ("));
+        assert_eq!(
+            super::PAYMENT_ALERTS_MIGRATION,
+            super::PAYMENT_EVENTS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 38].contains("CREATE TABLE payment_alerts ("));
         assert_eq!(MIGRATIONS.len() as u32, super::LATEST_MIGRATION);
     }
 
@@ -6535,6 +6609,8 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
                  DROP TABLE payment_events;
                  DROP TABLE credit_orders;
                  DROP TABLE access_grants;
@@ -6618,6 +6694,8 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
                  DROP TABLE payment_events;
                  DROP TABLE credit_orders;
                  DROP TABLE access_grants;
@@ -6681,6 +6759,8 @@ mod tests {
                  DROP TRIGGER clax_erase_owed_on_delete;
                  DROP TABLE clax_erase_owed;
                  DROP INDEX artifacts_by_person;
+                 DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
                  DROP TABLE payment_events;
                  DROP TABLE credit_orders;
                  DROP TABLE access_grants;
@@ -6824,7 +6904,9 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "DROP TABLE payment_events;
+                "DROP TABLE payment_alerts;
+                 DROP TABLE payment_refusals;
+                 DROP TABLE payment_events;
                  DROP TABLE credit_orders;
                  DROP TABLE credit_purchases;
                  ALTER TABLE usage_rows DROP COLUMN purchased_milli;
@@ -6916,6 +6998,7 @@ mod tests {
         assert_eq!(super::PURCHASES_MIGRATION, 77);
         assert_eq!(super::ORDERS_MIGRATION, 78);
         assert_eq!(super::PAYMENT_EVENTS_MIGRATION, 79);
+        assert_eq!(super::PAYMENT_ALERTS_MIGRATION, 80);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {

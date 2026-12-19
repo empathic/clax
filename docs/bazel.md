@@ -37,7 +37,7 @@ install command; `native` never looks for Bazel (what the `-native` twins
 set); `auto` is the default. `scripts/run.sh which` says what `auto` picks,
 and `scripts/run.sh --dry-run <task>` prints what a task would run
 (`scripts/run.test.sh` tests the choice). CI does not go through
-`scripts/run.sh`: it calls `scripts/bazel-test.sh --ci`, so a runner
+`scripts/run.sh`: its steps call Bazel and each check directly, so a runner
 without Bazel fails and never falls back.
 
 In a worktree, use the recipes: no `cargo build`, `cargo test` or
@@ -80,20 +80,23 @@ never runs `cargo check` into a `target/`; for VS Code, in
 
 | Instead of | Run |
 |---|---|
-| `scripts/quality_gates.sh` | `just ci` (`scripts/bazel-test.sh --ci`) |
-| `cargo nextest run --workspace` | `just test`, or `scripts/bazel-test.sh --rust` |
+| `scripts/quality_gates.sh` | `just ci` (the steps of CI's `bazel` job) |
+| `cargo nextest run --workspace` | `just test`, or `bazelisk test --build_tests_only //crates/...` |
+| `cargo fmt --check`, `cargo clippy` | `bazelisk build --config=lint //crates/...` and `bazelisk build --config=lint-commands //crates/clax-commands/...` |
 | `cargo nextest run -p clax-server -E 'test(shell)'` | `bazelisk test //crates/clax-server:integration --test_arg=shell` |
 | `cargo build -p clax-cli` | `bazelisk build //crates/clax-cli:clax` (`bazel-bin/crates/clax-cli/clax`) |
 | `pnpm run lint`, `typecheck`, `test` in `web/` | `just web-test`, or `bazelisk test //web:lint //web:typecheck //web:unit` |
 | `pnpm run e2e` in `web/` | `just web-e2e` (`//web:e2e_gesture`, `//web:e2e_chrome_overlay`, `//web:e2e_smooth`, `//web:e2e_smooth_pages`, `//web:e2e_rest`) |
 | `scripts/build-web.sh` | `just web` (copies of Bazel's build into `web/dist` and `web/dist-extension`) |
 
-Use `scripts/bazel-test.sh` rather than `--config=clippy` by hand: it gives
-`crates/clax-commands` its own `clippy.toml`, which Bazel takes only one of per
-command, with the `clippy::disallowed_methods` lint that `--config=clippy`
-allows for the timing rules (the root `clippy.toml`'s, for test code only:
-docs/usage.md, "Developing Clax") turned back on. It holds off idle sleep on macOS while it runs; a plain
-`bazelisk test` does not (`caffeinate -i bazelisk test …` does).
+`--config=lint` (`.bazelrc`) is the format check and clippy together.
+`crates/clax-commands` is linted again with `--config=lint-commands`: its own
+`clippy.toml`, which Bazel takes only one of per command, with the
+`clippy::disallowed_methods` lint that `--config=clippy` allows for the
+timing rules (the root `clippy.toml`'s, for test code only: docs/usage.md,
+"Developing Clax") turned back on. `just lint` runs both. The recipes hold
+off idle sleep on macOS while they run; a plain `bazelisk test` does not
+(`caffeinate -i bazelisk test …` does).
 
 ## Keeping Bazel in step with Cargo
 
@@ -250,7 +253,8 @@ an action out of the disk cache), and every test that runs `clax` depends
 on that action's stamp. Once the file is assessed the action costs one
 `clax --version`, and its unchanged stamp reruns nothing. Tests then run the same
 file through runfiles links. The fake executables keep one store across
-tests and runs (`CLAX_FAKE_EXE_DIR`, set by `scripts/bazel-test.sh`). Tests
+tests and runs (`CLAX_FAKE_EXE_DIR`, set by `scripts/lib/bazel-test-flags.sh`
+for the recipes; in CI each test's temporary directory). Tests
 find `clax` through `clax_fake_exe::clax_bin`, which makes `CLAX_TEST_BIN`
 absolute.
 
@@ -610,35 +614,36 @@ the test and exits with its result.
 
 ## Run outside Bazel
 
-`scripts/bazel-test.sh --ci` runs these as they are, after the Bazel
-passes, because each reads git, runs `just` or `cargo`, writes into the
-checkout, or runs Bazel itself: `scripts/test-plugins.sh` (git tags),
-`scripts/test-justfile.sh`, `scripts/test-dev.sh`,
-`scripts/test-extension-signing.sh` (writes `web/dist-extension`),
-`scripts/check-no-hard-links.sh` and `scripts/check-pipefail-pipes.sh` over
-the tracked files (their own tests are Bazel tests),
-`scripts/bazel-sync.test.sh` and `scripts/bazel-web.test.sh`. The slow
-ones are skipped when they passed last time on the same files, as Bazel
-caches a passed test: the plugin and dev-script checks are keyed on the
-whole working tree and the `v*` tags, the two Bazel-setup tests on the
-Cargo, Bazel and package manifests and Bazel's own files. A pass is
-recorded under `~/.cache/clax-checks/` (`CLAX_CHECKS_CACHE`) by its key, so
-a new worktree at contents some worktree checked skips them too; delete the
-directory to rerun them. CI keeps the records on its Bazel sticky disk
-(`CLAX_CHECKS_CACHE` in `.github/workflows/ci.yml`): a pull request skips a
-check that main passed on the same files. Tests that
+CI's `bazel` job runs these as they are, each a step of its own, because
+each reads git, runs `just` or `cargo`, writes into the checkout, or runs
+Bazel itself: `scripts/bazel-sync.sh --check` (cargo, first),
+`scripts/check-no-hard-links.sh` and
+`scripts/check-pipefail-pipes.sh` over the tracked files (their own tests
+are Bazel tests) with the quick checks, and after the tests
+`scripts/test-plugins.sh` (`git grep` over the tree) and
+`scripts/test-dev.sh` (runs `just`). They run on every run: nothing keys
+them. What a check lacks in the sandbox it takes as an input where it can:
+the newest release tag reaches `//scripts:plugins_pin` through `.bazelrc`'s
+workspace status (`scripts/workspace-status.sh`, a stable key), so the pin
+check reruns only when the tag or the pin changes, and
+`//scripts:extension_signing` gets Bazel's Node. `scripts/bazel-sync.test.sh` and
+`scripts/bazel-web.test.sh` test Bazel's setup, not the code, and run in
+their own workflow (`bazel-setup.yml`) only when a pull request or push
+changes what they test (its `paths`: the Cargo, Bazel and package
+manifests and Bazel's own files); run them by hand when changing those.
+Tests that
 need a real harness CLI, a model or credentials (`scripts/verify-harnesses.sh`
 against real harnesses, the smoke scripts) stay native and manual, as
 before.
 
 ## Gate for gate
 
-What each gate of `scripts/quality_gates.sh` is under `scripts/bazel-test.sh --ci`.
+What each gate of `scripts/quality_gates.sh` is in CI's `bazel` job.
 Performance gates nothing in either (`just perf` measures on demand).
 
 | `quality_gates.sh` gate | Under Bazel (`--ci`) |
 |---|---|
-| web pnpm install, pi pnpm install, opencode pnpm install | `scripts/pnpm-lock-check.py web plugins/pi plugins/opencode`; rules_js installs from each lockfile |
+| web pnpm install, pi pnpm install, opencode pnpm install | `//scripts:pnpm_lock_check` (`scripts/pnpm-lock-check.py`, the Worker's lockfile too); rules_js installs from each lockfile |
 | web build | `//web:dist`, `//web:dist_extension` (inputs of the tests and the binaries that embed them) |
 | web sdk build | `//web:dist_sdk` (its own action, an input of `//web:sdk_package` and `//web:bundle_size`) |
 | web unit | `//web:unit` |
@@ -649,19 +654,19 @@ Performance gates nothing in either (`just perf` measures on demand).
 | pi extension | `//plugins/pi:typecheck`, `//plugins/pi:test` |
 | opencode plugin | `//plugins/opencode:typecheck`, `//plugins/opencode:test` |
 | playwright browser, web e2e | `//web:e2e_gesture`, `//web:e2e_chrome_overlay`, `//web:e2e_smooth`, `//web:e2e_smooth_pages`, `//web:e2e_rest` (Chromium from `@chromium//:browsers`) |
-| build clax, build tests | the build of `//crates/...` in the one `bazel test` |
-| cargo nextest (or cargo test) | every Rust test target, `tests(//crates/...)`, the integration tests in a few targets per crate |
-| cargo fmt --check | `--config=fmt` over `//crates/...` |
+| build clax, build tests | `bazel build --config=lint //crates/...`, and the tests' builds in the one `bazel test` |
+| cargo nextest (or cargo test) | every Rust test target under `//crates/...`, the integration tests in a few targets per crate |
+| cargo fmt --check | `--config=fmt` (in `--config=lint`) over `//crates/...` |
 | cargo clippy | `--config=clippy` over `//crates/...`: each library, binary and test target, the timing rules in test code only; `crates/clax-commands` again with its own `clippy.toml` and its disallowed methods errors |
 | release build | `//crates/clax-cli:clax_opt` |
-| justfile | `scripts/test-justfile.sh`, outside Bazel |
+| justfile | `//scripts:justfile`, with `just` pinned in `MODULE.bazel` (`//bazel/tools`) |
 | release scripts | `//scripts:release` |
 | release command | `//scripts:release_script` |
 | SDK release command | `//scripts:release_sdk` |
 | version bump | `//scripts:version_bump` |
 | prod GitHub setup | `//scripts:setup_prod_github` |
 | tool hook gate | `//scripts:tool_hook` |
-| extension signing | `scripts/test-extension-signing.sh`, outside Bazel |
+| extension signing | `//scripts:extension_signing` |
 | stable bin | `//scripts:stable_bin` |
 | checkout lock | `//scripts:checkout_lock` |
 | fake exe | `//scripts:fake_exe` |
@@ -710,13 +715,18 @@ and provenance accept only GitHub-hosted runners) and `release.yml`'s
 `x86_64-apple-darwin` build (Blacksmith has no Intel Mac).
 `.github/actionlint.yaml` names Blacksmith's runner labels for `actionlint`.
 
-**The jobs.** `ci.yml`'s `bazel` job (16 cores) runs
-`scripts/bazel-test.sh --ci`: the sync check, then the quick checks (the
-format check, clippy, the web lint, the script gates that need no `clax`,
-the justfile, hard-link and pipefail checks), which stop the run on a
-failure, so a broken script or lint fails in minutes; then every test, then
-the slower checks outside Bazel: the hosted Worker's builds and checks
-among them (`bazel/wasm/README.md`). `perf-log` runs the perf benchmarks after
+**The jobs.** `ci.yml`'s `bazel` job (16 cores) calls Bazel directly, a
+step per check, with `.bazelrc`'s configs (`--config=ci` on every command,
+from `.github/actions/setup-bazel`): the sync check; then the quick checks
+(`bazel build --config=lint //crates/...`, clax-commands with
+`--config=lint-commands`, `bazel test --config=lint //web:lint
+//scripts:pnpm_lock_check`, the justfile, hard-link and pipefail checks),
+which all run and stop the job before the tests on a failure, so a broken
+lint fails in minutes; then `bazel test --config=lint //...`, every test
+that is not `manual`, the script gates and the hosted Worker's builds and
+checks among them (`bazel/wasm/README.md`); then the checks outside Bazel.
+Bazel's exit status is the step's. `bazel-setup.yml` tests Bazel's setup
+when a change touches it ("Run outside Bazel"). `perf-log` runs the perf benchmarks after
 every green push to main and appends a record to the `perf-log` branch
 (`docs/usage.md`, "Developing Clax"); it gates nothing. It runs what the
 sticky disk holds, so it has no write token: `perf-log-publish`, the only
@@ -724,6 +734,22 @@ job with write access, appends its record from a fresh checkout that runs
 nothing the disk built. It runs on 4 cores, as GitHub's runner had; its records
 before 2026-10-21 come from GitHub's runners and are not comparable with
 later ones. The native gates stay a manual workflow (`native-check.yml`).
+A newer push to a pull request cancels that pull request's older `ci` run;
+a push to main or prod is never cancelled.
+
+**What a run shows.** Bazel's own accounts, set in `.bazelrc`'s `test:ci`.
+Its test summary gives each target a line, `(cached)` when Bazel did not
+run it, with its status and seconds, in its step's log; each step's time
+is GitHub's. Each `bazel test` also writes `bazel-ci-reports/events.json`, the build event
+file (every target the command tested, its status, whether it ran or a
+local or remote cache served it, its seconds, its test.xml), and
+`bazel-ci-reports/command.profile.gz`, its profile; the last command's
+stay. The `bazel-test-reports` artifact, kept on every run for 14 days,
+holds those two and the reports of the targets the build event file names:
+each one's test.xml, and every output of one that did not pass.
+`bazel-testlogs` itself is on the sticky disk and holds every earlier
+run's reports too, so a run stopped before its tests would otherwise show
+hundreds of passing test.xml it never ran.
 
 **What persists between runs** is a Blacksmith sticky disk, mounted at
 `~/.cache/bazel-ci` by `.github/actions/setup-bazel` (the pattern of
@@ -733,6 +759,27 @@ Chromium), Bazel's downloads (`--repository_cache`) and Bazelisk's Bazel.
 A run is an incremental build on top of main's last one. `--config=ci`
 (`.bazelrc`) turns the disk cache off, which would store every output a
 second time, and fails on a stale lockfile.
+
+**Network in CI.** Fetching is a step of its own ("Fetch every repository":
+`bazel build --nobuild --config=lint //... //web:playwright`, analysis
+with nothing run), before anything builds; every repository it brings is
+pinned (`MODULE.bazel.lock`, `--lockfile_mode=error`). After it, a
+sandboxed build or test action has no network (`build:ci
+--sandbox_default_allow_network=false`) apart from loopback, where the
+script gates' fake servers listen on 127.0.0.1. A target that must reach
+out takes the `requires-network` tag; none does today. Actions outside the
+sandbox keep the network, so each opt-out says why:
+the browser tests (`//web:e2e_*`, `//crates/clax-worker:e2e*`, the reel
+and `//web:perf_usable_full`) run Chromium outside it for speed (see
+"Browser tests"); the perf benchmarks (`//scripts:perf_*_full`) to measure
+without the sandbox's overhead; the app's integration tests and
+`//bazel/apple:signing_test` because they drive the simulator, the
+emulator or the keychain; `//crates/clax-worker:e2e_upgrade` (`local`)
+because it reads an older Worker from outside the workspace. Of these only
+`//web:e2e_*` (but `shots`), `//crates/clax-worker:e2e` and `:e2e_hosted`
+run in `//...`. A repository rule with `local = True` runs at fetch time
+and is not an action. There is no remote cache: the sticky disk is the
+cache, and the flag does not touch it.
 
 **Keys.** The disk's key is the repository, the name `bazel` and
 `.bazelversion`. It holds no commit, branch or lockfile hash: the output base

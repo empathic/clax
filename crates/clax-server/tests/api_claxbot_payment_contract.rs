@@ -390,7 +390,12 @@ async fn a_recorded_checkout_is_not_anothers_nor_for_other_credits() {
     more["metadata"]["credits_milli"] = "9000000".into();
     for v in [sams, more] {
         let r = shop.event(&v).await;
-        assert_eq!(code(&r).1, Some("order_mismatch"), "{r:?}");
+        // The webhook acknowledges a mismatch: Stripe's retry cannot change it.
+        assert_eq!(
+            (r.0, r.1["refused"].as_str()),
+            (200, Some("order_mismatch")),
+            "{r:?}"
+        );
     }
     assert_eq!(shop.bought(&shop.ana).await, 1_000_000);
     assert_eq!(shop.bought(&shop.sam).await, 0);
@@ -444,7 +449,12 @@ async fn another_amount_or_currency_for_a_recorded_checkout_is_refused() {
     assert_eq!(shop.event(&session).await.0, 200);
     session["amount_total"] = 1.into();
     let r = shop.event(&session).await;
-    assert_eq!(code(&r).1, Some("order_mismatch"), "{r:?}");
+    // The webhook acknowledges a mismatch: Stripe's retry cannot change it.
+    assert_eq!(
+        (r.0, r.1["refused"].as_str()),
+        (200, Some("order_mismatch")),
+        "{r:?}"
+    );
 }
 
 #[tokio::test]

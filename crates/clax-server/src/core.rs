@@ -457,8 +457,9 @@ fn loose_mode(path: &std::path::Path) -> Option<u32> {
 /// ClaxBot off), the home's key-encryption key (`<home>/secrets/kek`,
 /// made on first use; none when it cannot be read, so no key is stored),
 /// and the instance key in `[bot] api_key_env`'s variable, which takes
-/// precedence over a stored one. A hosted core reads no `[bot]` and no
-/// such variable. Either takes its price catalog's URL from `catalog_url`
+/// precedence over a stored one, and the webhook's signing secret in
+/// `[bot.payments] webhook_secret_env`'s ([`webhook_secret_of`]). A hosted
+/// core reads no `[bot]` and no such variable. Either takes its price catalog's URL from `catalog_url`
 /// when given, else from `[bot] price_catalog_url`
 /// ([`crate::catalog::url_of`]). Both web operations are configured from
 /// the start in the test mode of [`crate::web_source::fixtures`];
@@ -514,6 +515,7 @@ fn local_bot(s: &AppState, catalog_url: Option<Option<String>>) -> clax_http::bo
     }
     if let Ok(b) = cfg.bot() {
         (bot.payments, bot.packs) = payments_of(&b.payments, |var| std::env::var(var).ok());
+        bot.webhook_secret = webhook_secret_of(&b.payments, |var| std::env::var(var).ok());
         bot.min_minor_per_credit = b.payments.min_minor_per_credit;
     }
     bot
@@ -548,10 +550,34 @@ fn payments_of(
     (provider, clax_http::bot::packs_of(p))
 }
 
+/// The signing secret of Stripe's webhook endpoint, read through `env` from
+/// the variable `[bot.payments] webhook_secret_env` names: none unless the
+/// instance sells through Stripe and the variable holds one.
+fn webhook_secret_of(
+    p: &clax_core::config::BotPayments,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if p.provider != clax_core::config::PaymentsProvider::StripeTest {
+        return None;
+    }
+    let secret = env(&p.webhook_secret_env)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if secret.is_empty() {
+        tracing::warn!(
+            var = %p.webhook_secret_env,
+            "no Stripe webhook secret: only a confirm records a payment"
+        );
+        return None;
+    }
+    Some(secret)
+}
+
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod payments_tests {
-    use super::payments_of;
+    use super::{payments_of, webhook_secret_of};
     use clax_core::config::{BotPayments, PaymentsProvider};
 
     /// The provider's name for `provider` with `key` in the environment.
@@ -580,6 +606,44 @@ mod payments_tests {
         assert_eq!(sells(StripeTest, Some(" ")), None);
         let live_key = ["sk", "live", "x"].join("_");
         assert_eq!(sells(StripeTest, Some(&live_key)), None);
+    }
+
+    /// A daemon selling through Stripe takes its webhook's secret from the
+    /// variable `webhook_secret_env` names; no other provider takes one.
+    #[test]
+    fn a_stripe_daemon_reads_its_webhook_secret_from_the_named_variable() {
+        use PaymentsProvider::{Fake, Off, StripeTest};
+        let secret = |provider, value: Option<&str>| {
+            let p = BotPayments {
+                provider,
+                webhook_secret_env: "MY_STRIPE_HOOK".into(),
+                ..BotPayments::default()
+            };
+            webhook_secret_of(&p, |var| {
+                assert_eq!(var, "MY_STRIPE_HOOK");
+                value.map(str::to_string)
+            })
+        };
+        let whsec = ["whsec", "x"].join("_");
+        assert_eq!(secret(StripeTest, Some(&whsec)), Some(whsec.clone()));
+        assert_eq!(
+            secret(StripeTest, Some(&format!(" {whsec}\n"))),
+            Some(whsec.clone())
+        );
+        assert_eq!(secret(StripeTest, None), None);
+        assert_eq!(secret(StripeTest, Some(" ")), None);
+        assert_eq!(secret(Off, Some(&whsec)), None);
+        assert_eq!(secret(Fake, Some(&whsec)), None);
+        // By default, the Worker's name for it.
+        let p = BotPayments {
+            provider: StripeTest,
+            ..BotPayments::default()
+        };
+        assert_eq!(
+            webhook_secret_of(&p, |var| (var == "STRIPE_WEBHOOK_SECRET")
+                .then(|| whsec.clone())),
+            Some(whsec)
+        );
     }
 
     #[test]

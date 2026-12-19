@@ -80,6 +80,12 @@ test --test_output=errors
 # (//apps/clax_app:dart_analyze, a dart_analysis_test).
 common --@rules_dart//dart:analysis_config=//apps/clax_app:analysis_config
 
+# Values from outside the tree, as inputs (scripts/workspace-status.sh): the
+# newest release tag, which //scripts:plugins_pin checks the pin against.
+# Relative: Bazel runs it from the workspace root, and leaves %workspace%
+# unexpanded in this flag (Bazel 9.3.0: "%workspace%/...: not found").
+build --workspace_status_command=scripts/workspace-status.sh
+
 # --config=clippy: lint instead of only compiling, as `cargo clippy
 # --all-targets -- -D warnings` does. A lint is a build failure.
 build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
@@ -97,6 +103,19 @@ build:clippy --@rules_rust//rust/settings:clippy_flag=-Aclippy::disallowed_metho
 build:fmt --aspects=@rules_rust//rust:defs.bzl%rustfmt_aspect
 build:fmt --output_groups=+rustfmt_checks
 
+# --config=lint: both, on whatever else the command builds or tests. CI
+# builds //crates/... with it first (every crate, binary and the optimized
+# clax, each checked), then tests with it, so the checks are cache hits.
+build:lint --config=fmt --config=clippy
+# --config=lint-commands: clax-commands with its own clippy.toml (Cargo
+# reads a crate's from beside its Cargo.toml; Bazel takes one a command),
+# its disallowed methods errors again: the clippy checks alone. Only for
+# //crates/clax-commands/...
+build:lint-commands --config=clippy
+build:lint-commands --output_groups=clippy_checks
+build:lint-commands --@rules_rust//rust/settings:clippy_flag=-Wclippy::disallowed_methods
+build:lint-commands --@rules_rust//rust/settings:clippy.toml=//crates/clax-commands:clippy.toml
+
 # --config=ci: the whole runner. CI applies it to every command
 # (`common --config=ci` in user.bazelrc, .github/actions/setup-bazel). Its
 # state lives on one Blacksmith sticky disk (docs/bazel.md, "CI"): the
@@ -104,10 +123,39 @@ build:fmt --output_groups=+rustfmt_checks
 # downloads.
 common:ci --repository_cache=~/.cache/bazel-ci/repo
 common:ci --lockfile_mode=error
+# The network is for fetching, which CI does as its own step (ci.yml,
+# "Fetch every repository"); a sandboxed build or test action gets none,
+# loopback aside (a test's fake servers on 127.0.0.1 still answer). A
+# target that must reach out says so with the `requires-network` tag.
+# Actions outside the sandbox (`no-sandbox`, `local`) are not covered
+# (docs/bazel.md, "Network in CI").
+build:ci --sandbox_default_allow_network=false
 build:ci --disk_cache=
+# Every step reports every failure, not the first.
+build:ci --keep_going
+# `bazel test //...` builds only the tests it runs, not every target the
+# pattern names (the Rust binaries are the lint step's).
+test:ci --build_tests_only
 # Five minutes a test target, where a loaded developer machine gets
 # fifteen (bazel/cargo.bzl): a test that hangs must not use up the job.
 test:ci --test_timeout=300
+# Each `bazel test` in CI leaves its own account in bazel-ci-reports/ (under
+# the checkout, which starts empty on every runner; git ignores it, as
+# /bazel-*): the build event file, which names every target this command
+# tested, its status, whether it ran or a cache served it, its seconds and
+# its test.xml; and the profile, for `bazel analyze-profile` or Perfetto.
+# A later `bazel test` replaces both: the last one, ci.yml's "Run every
+# test", tests everything the earlier quick checks did. CI
+# uploads them (.github/workflows/ci.yml, "Keep the test reports").
+# Relative paths are the client's working directory: the checkout's root.
+test:ci --build_event_json_file=bazel-ci-reports/events.json
+test:ci --profile=bazel-ci-reports/command.profile.gz
+# Every action the command ran or took from a cache, with its inputs'
+# digests and its spawn's time: which input made a test rerun.
+test:ci --execution_log_compact_file=bazel-ci-reports/exec.log.zst
+# Every target's line in the log: "(cached)" when Bazel did not run it,
+# and its seconds.
+test:ci --test_summary=short
 
 # barnburner's shared Buildbarn cache and Linux workers: --config=cache,
 # --config=remote and --config=local, as in changeling. tools/barnburner/ is

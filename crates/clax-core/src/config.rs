@@ -815,6 +815,17 @@ impl HomeConfig {
             github,
             member_max_artifacts: t.member_max_artifacts.unwrap_or(DEFAULT_MAX_ARTIFACTS),
             public_gallery: t.public_gallery.unwrap_or(false),
+            purchase_terms: t.purchase_terms.unwrap_or(false),
+            refund_take_back: t.refund_take_back.unwrap_or(false),
+            checkout_paused: t.checkout_paused.unwrap_or(false),
+            checkout_limits: {
+                let d = CheckoutLimits::default();
+                CheckoutLimits {
+                    per_person: t.checkout_per_person_hour.unwrap_or(d.per_person),
+                    per_address: t.checkout_per_address_hour.unwrap_or(d.per_address),
+                    overall: t.checkout_per_hour.unwrap_or(d.overall),
+                }
+            },
             legal,
             site_domain,
             name: t
@@ -1142,6 +1153,12 @@ pub struct BotPayments {
     /// The environment variable the daemon reads the provider's key from
     /// (default `STRIPE_TEST_KEY`); not empty.
     pub key_env: String,
+    /// The environment variable the daemon reads the signing secret of the
+    /// provider's webhook endpoint from (default `STRIPE_WEBHOOK_SECRET`,
+    /// the Worker's name for it); not empty. Unset or empty: the endpoint
+    /// answers 503 `payments_not_configured`, and only a confirm records
+    /// a payment.
+    pub webhook_secret_env: String,
     /// The credits one purchase grants: 1 to 1,000,000,000 (default 1,000).
     pub pack_credits: u64,
     /// Its price, in the currency's minor unit: 1 to 99,999,999 (default
@@ -1199,6 +1216,7 @@ impl Default for BotPayments {
         BotPayments {
             provider: PaymentsProvider::Off,
             key_env: "STRIPE_TEST_KEY".into(),
+            webhook_secret_env: "STRIPE_WEBHOOK_SECRET".into(),
             pack_credits: 1000,
             amount_minor: 1000,
             currency: "usd".into(),
@@ -1227,6 +1245,12 @@ pub enum PaymentsProvider {
 pub fn bot_payments_problem(p: &BotPayments) -> Option<(&'static str, String)> {
     if p.key_env.trim().is_empty() {
         return Some(("payments.key_env", "payments.key_env is empty".into()));
+    }
+    if p.webhook_secret_env.trim().is_empty() {
+        return Some((
+            "payments.webhook_secret_env",
+            "payments.webhook_secret_env is empty".into(),
+        ));
     }
     if p.label.trim().is_empty() {
         return Some(("payments.label", "payments.label is empty".into()));
@@ -1619,6 +1643,28 @@ pub const DEFAULT_MAX_ARTIFACTS: u64 = 200;
 /// at `public_origin` (behind a proxy that terminates TLS and keeps the
 /// `Host` header): people sign in through the browser with session cookies,
 /// and nothing answers a request as "from this machine".
+/// How many checkouts a hosted instance lets start in any hour: by one
+/// person, from one client address, and in all. Reaching `overall` trips
+/// the instance's checkout kill switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckoutLimits {
+    pub per_person: u32,
+    pub per_address: u32,
+    pub overall: u32,
+}
+
+impl Default for CheckoutLimits {
+    /// The launch-week starting values: 3 per person, 10 per address, 30
+    /// in all, each per hour.
+    fn default() -> CheckoutLimits {
+        CheckoutLimits {
+            per_person: 3,
+            per_address: 10,
+            overall: 30,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostedConfig {
     /// The origin people reach the daemon at, normalized (`https://host[:port]`;
@@ -1641,6 +1687,23 @@ pub struct HostedConfig {
     /// Whether pages may be listed in the public gallery that signed-out
     /// visitors see (`public_gallery`, false when absent).
     pub public_gallery: bool,
+    /// Whether the purchase and refund terms are served at `/purchases`
+    /// (`purchase_terms`, false when absent). Off, the instance sells no
+    /// credits: a checkout is refused until the terms are on.
+    pub purchase_terms: bool,
+    /// Whether a full refund of a paid order, told by the provider's
+    /// `charge.refunded` event, takes back the order's unspent credits
+    /// (`refund_take_back`, false when absent). Off, such a refund moves
+    /// no credits and is logged for the owner to adjust by hand.
+    pub refund_take_back: bool,
+    /// Whether every new checkout is refused (`checkout_paused`, false
+    /// when absent): the owner's kill switch. Webhooks and return pages
+    /// keep working.
+    pub checkout_paused: bool,
+    /// How many checkouts may start in an hour (`checkout_per_person_hour`,
+    /// `checkout_per_address_hour`, `checkout_per_hour`;
+    /// [`CheckoutLimits::default`] when absent).
+    pub checkout_limits: CheckoutLimits,
     /// The Terms of Service and Privacy Policy the instance shows and
     /// people agree to (`legal`, or `terms_url`, `privacy_url` and
     /// `legal_version`); `None` shows none.
@@ -1886,6 +1949,12 @@ struct HostedTable {
     github_oauth_base: Option<String>,
     member_max_artifacts: Option<u64>,
     public_gallery: Option<bool>,
+    purchase_terms: Option<bool>,
+    refund_take_back: Option<bool>,
+    checkout_paused: Option<bool>,
+    checkout_per_person_hour: Option<u32>,
+    checkout_per_address_hour: Option<u32>,
+    checkout_per_hour: Option<u32>,
     legal: Option<String>,
     terms_url: Option<String>,
     privacy_url: Option<String>,
@@ -2684,7 +2753,10 @@ mod tests {
         assert_eq!(p.provider, PaymentsProvider::Off);
         let p = under(
             "[bot.payments]\nprovider = \"stripe_test\"\npack_credits = 5\namount_minor = 250\ncurrency = \"eur\"\nlabel = \"5 credits\"\n",
-            &[("CLAX_BOT__PAYMENTS__KEY_ENV", "MY_STRIPE_KEY")],
+            &[
+                ("CLAX_BOT__PAYMENTS__KEY_ENV", "MY_STRIPE_KEY"),
+                ("CLAX_BOT__PAYMENTS__WEBHOOK_SECRET_ENV", "MY_STRIPE_HOOK"),
+            ],
         )
         .bot()
         .unwrap()
@@ -2694,6 +2766,7 @@ mod tests {
             BotPayments {
                 provider: PaymentsProvider::StripeTest,
                 key_env: "MY_STRIPE_KEY".into(),
+                webhook_secret_env: "MY_STRIPE_HOOK".into(),
                 pack_credits: 5,
                 amount_minor: 250,
                 currency: "eur".into(),
@@ -2800,6 +2873,7 @@ mod tests {
             "[bot.web.fetch]\nallowlist = [\"a.com\", \"a.com\"]\n",
             "[bot.payments]\nprovider = \"stripe\"\n",
             "[bot.payments]\nkey_env = \" \"\n",
+            "[bot.payments]\nwebhook_secret_env = \"\"\n",
             "[bot.payments]\npack_credits = 0\n",
             "[bot.payments]\namount_minor = 0\n",
             "[bot.payments]\ncurrency = \"USD\"\n",
@@ -2870,6 +2944,62 @@ mod tests {
             let e = legal(bad).unwrap_err().to_string();
             assert!(e.contains("hosted"), "{bad}: {e}");
         }
+    }
+
+    #[test]
+    fn hosted_purchase_terms_are_off_unless_turned_on() {
+        let terms = |extra: &str| {
+            with(&format!(
+                "[hosted]\npublic_origin = \"https://clax.example\"\n{extra}"
+            ))
+            .hosted()
+            .map(|h| h.unwrap().purchase_terms)
+        };
+        assert!(!terms("").unwrap());
+        assert!(!terms("purchase_terms = false\n").unwrap());
+        assert!(terms("purchase_terms = true\n").unwrap());
+        assert!(terms("purchase_terms = \"yes\"\n").is_err());
+    }
+
+    #[test]
+    fn hosted_checkout_is_limited_by_default_and_paused_only_when_set() {
+        let hosted = |extra: &str| {
+            with(&format!(
+                "[hosted]\npublic_origin = \"https://clax.example\"\n{extra}"
+            ))
+            .hosted()
+            .map(|h| h.unwrap())
+        };
+        let h = hosted("").unwrap();
+        assert!(!h.checkout_paused);
+        assert_eq!(h.checkout_limits, CheckoutLimits::default());
+        assert!(hosted("checkout_paused = true\n").unwrap().checkout_paused);
+        assert_eq!(
+            hosted("checkout_per_person_hour = 1\ncheckout_per_address_hour = 2\ncheckout_per_hour = 5\n")
+                .unwrap()
+                .checkout_limits,
+            CheckoutLimits {
+                per_person: 1,
+                per_address: 2,
+                overall: 5
+            }
+        );
+        assert!(hosted("checkout_per_hour = -1\n").is_err());
+    }
+
+    #[test]
+    fn hosted_refund_take_back_is_off_unless_turned_on() {
+        let take_back = |extra: &str| {
+            with(&format!(
+                "[hosted]\npublic_origin = \"https://clax.example\"\n{extra}"
+            ))
+            .hosted()
+            .map(|h| h.unwrap().refund_take_back)
+        };
+        assert!(!take_back("").unwrap());
+        assert!(!take_back("refund_take_back = false\n").unwrap());
+        assert!(take_back("refund_take_back = true\n").unwrap());
+        assert!(take_back("refund_take_back = \"yes\"\n").is_err());
     }
 
     #[test]

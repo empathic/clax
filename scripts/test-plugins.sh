@@ -355,27 +355,9 @@ for wrapper in plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/e
     [ -x "$wrapper" ] || fail "$wrapper is not executable"
 done
 
-# The plugins run the newest release: the pin (PINNED_VERSION in the wrapper,
-# which scripts/pin-release.sh writes) is the newest v* tag, with a checksum
-# for every target. With no tag yet, nothing may be pinned. The tags come
-# from git, so a shallow clone (CI must fetch them) cannot be judged.
-pin="$(sed -n 's/^PINNED_VERSION="\(.*\)"$/\1/p' scripts/ensure-clax.sh)"
-if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
-    fail "the pin cannot be checked against the release tags in a shallow clone; fetch the history and tags (actions/checkout with fetch-depth: 0)"
-else
-    newest="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
-    if [ -z "$newest" ] && [ -z "$pin" ]; then
-        pass "no release is tagged yet, and none is pinned"
-    elif [ -z "$newest" ]; then
-        fail "the wrapper pins clax $pin, but no v* tag exists; pin a published release with scripts/pin-release.sh"
-    elif [ "$pin" = "$newest" ]; then
-        if grep -q '^SHA256_[A-Z0-9_]*=""$' scripts/ensure-clax.sh; then
-            fail "the wrapper pins clax $pin but lacks a target's SHA256; run scripts/pin-release.sh v$pin"
-        else pass "the plugins pin the newest release, v$pin"; fi
-    else
-        fail "the plugins pin '${pin:-nothing}', but the newest release tag is v$newest; run scripts/pin-release.sh v$newest"
-    fi
-fi
+# That the plugins pin the newest release tag is a Bazel test,
+# //scripts:plugins_pin, which takes the tag as an input
+# (scripts/workspace-status.sh) and reruns only when it or the pin changes.
 
 # Pi runs the same wrapper, which its package must ship.
 if python3 - plugins/pi/package.json 2>/dev/null <<'PY'

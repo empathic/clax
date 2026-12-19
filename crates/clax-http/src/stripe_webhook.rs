@@ -1,6 +1,7 @@
 //! Stripe's signed webhook events: the check of the `Stripe-Signature`
 //! header and the reading of a `checkout.session.completed` event into a
 //! [`Checkout`].
+//! It also reads a `charge.refunded` event into a [`Refund`].
 //!
 //! The scheme is Stripe's (docs.stripe.com/webhooks#verify-manually): the
 //! header is `t=<unix seconds>,v1=<hex>[,v1=<hex>…]`; a `v1` is the
@@ -127,8 +128,129 @@ pub enum Event {
     /// A checkout the person completed. It may still be unpaid (a delayed
     /// payment method): the caller records only a [`Checkout::paid`] one.
     CheckoutCompleted(Checkout),
+    /// A charge refunded in part or in full (`charge.refunded`).
+    Refunded(Refund),
+    /// A dispute opened or an early fraud warning
+    /// (`charge.dispute.created`, `radar.early_fraud_warning.created`):
+    /// kept and shown to the owner, nothing moved.
+    Alert(Alert),
     /// An event type Clax does not act on; acknowledged and ignored.
     Other(String),
+}
+
+/// A refunded charge, read from a `charge.refunded` event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refund {
+    /// Stripe's ID for the charge.
+    pub charge: String,
+    /// The order the charge paid for, from the charge's metadata, which
+    /// Stripe copies from the checkout's PaymentIntent; `None` for a
+    /// charge that names none (another instance's, or a Payment Link's).
+    pub order: Option<String>,
+    /// The person the order is for, from the same metadata.
+    pub person: Option<String>,
+    /// Whether the charge is refunded in full: Stripe sets `refunded` only
+    /// once the whole amount is refunded, and sends `charge.refunded` for
+    /// each partial refund too.
+    pub full: bool,
+    /// What has been refunded of the charge so far, in all, and the
+    /// charge's amount, in minor units: `amount_refunded` and `amount`.
+    /// Each event carries the running total, so a later one covers an
+    /// earlier one.
+    pub refunded: Option<(i64, i64)>,
+}
+
+/// A warning about a payment, read from a `charge.dispute.created` or
+/// `radar.early_fraud_warning.created` event. Neither object carries the
+/// charge's metadata, so the order is named only when its own metadata
+/// does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alert {
+    /// The event's type.
+    pub kind: String,
+    /// Stripe's ID for the disputed or warned charge.
+    pub charge: String,
+    pub payment_intent: Option<String>,
+    pub order: Option<String>,
+    /// The disputed amount, in the currency's minor unit (a warning has
+    /// none).
+    pub amount_minor: Option<i64>,
+    pub currency: Option<String>,
+    /// The dispute's `reason`, or the warning's `fraud_type`.
+    pub reason: Option<String>,
+    /// The deadline to submit evidence by (`evidence_details.due_by`),
+    /// RFC 3339.
+    pub due_by: Option<String>,
+}
+
+/// The two event types read as an [`Alert`].
+pub const ALERT_KINDS: [&str; 2] = [
+    "charge.dispute.created",
+    "radar.early_fraud_warning.created",
+];
+
+/// Reads a dispute's or early fraud warning's object.
+// Stripe: https://docs.stripe.com/api/disputes/object
+// Stripe: https://docs.stripe.com/api/radar/early_fraud_warnings/object
+fn read_alert(kind: &str, v: &Value) -> Result<Alert, PaymentError> {
+    let want = if kind == "charge.dispute.created" {
+        "dispute"
+    } else {
+        "radar.early_fraud_warning"
+    };
+    if v["object"] != want {
+        return Err(PaymentError::Unreadable(format!("not a {want}")));
+    }
+    if v["livemode"] != false {
+        return Err(PaymentError::Unreadable(
+            "a live-mode payment, where only test mode is taken".into(),
+        ));
+    }
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    // `charge` and `payment_intent` are IDs, or objects when expanded.
+    let id = |v: &Value| text(v).or_else(|| text(&v["id"]));
+    let Some(charge) = id(&v["charge"]) else {
+        return Err(PaymentError::Unreadable("no charge".into()));
+    };
+    Ok(Alert {
+        kind: kind.to_string(),
+        charge,
+        payment_intent: id(&v["payment_intent"]),
+        order: text(&v["metadata"]["order"]),
+        amount_minor: v["amount"].as_i64(),
+        currency: text(&v["currency"]),
+        reason: text(&v["reason"]).or_else(|| text(&v["fraud_type"])),
+        due_by: v["evidence_details"]["due_by"]
+            .as_i64()
+            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+    })
+}
+
+/// Reads a `charge.refunded` event's charge.
+// Stripe: https://docs.stripe.com/api/charges/object#charge_object-refunded
+fn read_refund(v: &Value) -> Result<Refund, PaymentError> {
+    if v["object"] != "charge" {
+        return Err(PaymentError::Unreadable("not a charge".into()));
+    }
+    let charge = match v["id"].as_str() {
+        Some(id) if !id.is_empty() => id.to_string(),
+        _ => return Err(PaymentError::Unreadable("no id".into())),
+    };
+    if v["livemode"] != false {
+        return Err(PaymentError::Unreadable(
+            "a live-mode charge, where only test mode is taken".into(),
+        ));
+    }
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    Ok(Refund {
+        charge,
+        order: text(&v["metadata"]["order"]),
+        person: text(&v["metadata"]["person"]),
+        full: v["refunded"] == true,
+        // Stripe: https://docs.stripe.com/api/charges/object#charge_object-amount_refunded
+        refunded: v["amount_refunded"].as_i64().zip(v["amount"].as_i64()),
+    })
 }
 
 /// Reads a verified event's body.
@@ -136,12 +258,20 @@ pub enum Event {
 /// # Errors
 /// [`PaymentError::Unreadable`] for a body that is not an event, or whose
 /// session is not a test-mode `checkout.session`.
+/// Also for a refunded charge that is not a test-mode `charge` with an ID.
 pub fn read_event(body: &str) -> Result<Event, PaymentError> {
     let v: Value = serde_json::from_str(body)
         .map_err(|_| PaymentError::Unreadable("the event is not JSON".into()))?;
     let Some(kind) = v["type"].as_str() else {
         return Err(PaymentError::Unreadable("the event has no type".into()));
     };
+    // Stripe: https://docs.stripe.com/api/events/types#event_types-charge.refunded
+    if kind == "charge.refunded" {
+        return read_refund(&v["data"]["object"]).map(Event::Refunded);
+    }
+    if ALERT_KINDS.contains(&kind) {
+        return read_alert(kind, &v["data"]["object"]).map(Event::Alert);
+    }
     // Stripe: https://docs.stripe.com/checkout/fulfillment (completed and async_payment_succeeded)
     if kind != "checkout.session.completed" && kind != "checkout.session.async_payment_succeeded" {
         return Ok(Event::Other(kind.to_string()));
@@ -204,6 +334,9 @@ mod tests {
         s["payment_status"] = if paid { "paid" } else { "unpaid" }.into();
         s["amount_total"] = 1000.into();
         s["currency"] = "usd".into();
+        // Not converted: Stripe sends `currency_conversion: null` then, while
+        // the published example fills it in with placeholder numbers.
+        s["currency_conversion"] = Value::Null;
         s["metadata"] = serde_json::json!({"credits_milli": "1000000"});
         serde_json::json!({"id": "evt_1", "object": "event", "type": kind,
             "data": {"object": s}})
@@ -340,11 +473,127 @@ mod tests {
         assert!(read_event_ref("not json").is_err());
     }
 
+    fn refund_event(refunded: bool, metadata: Value) -> Value {
+        serde_json::json!({"id": "evt_r1", "object": "event", "type": "charge.refunded",
+            "data": {"object": {"id": "ch_test_1", "object": "charge", "livemode": false,
+                "refunded": refunded, "amount": 1000, "amount_refunded": 1000,
+                "metadata": metadata}}})
+    }
+
+    #[test]
+    fn a_full_refund_names_its_charge_and_order() {
+        let v = refund_event(
+            true,
+            serde_json::json!({"order": "ord_k1", "person": "p_1"}),
+        );
+        assert_eq!(
+            read_event(&v.to_string()),
+            Ok(Event::Refunded(Refund {
+                charge: "ch_test_1".into(),
+                order: Some("ord_k1".into()),
+                person: Some("p_1".into()),
+                full: true,
+                refunded: Some((1000, 1000)),
+            }))
+        );
+    }
+
+    #[test]
+    fn a_partial_refund_reads_as_not_full() {
+        let mut v = refund_event(false, serde_json::json!({"order": "ord_k1"}));
+        v["data"]["object"]["amount_refunded"] = 400.into();
+        let Ok(Event::Refunded(r)) = read_event(&v.to_string()) else {
+            panic!("not a refund");
+        };
+        assert!(!r.full);
+        assert_eq!(r.refunded, Some((400, 1000)));
+        assert_eq!(r.order.as_deref(), Some("ord_k1"));
+        assert_eq!(r.person, None);
+    }
+
+    #[test]
+    fn a_refund_without_metadata_names_no_order() {
+        let mut v = refund_event(true, serde_json::json!({}));
+        let Ok(Event::Refunded(r)) = read_event(&v.to_string()) else {
+            panic!("not a refund");
+        };
+        assert_eq!((r.order, r.person), (None, None));
+        v["data"]["object"]["metadata"] = Value::Null;
+        let Ok(Event::Refunded(r)) = read_event(&v.to_string()) else {
+            panic!("not a refund");
+        };
+        assert_eq!(r.order, None);
+    }
+
+    #[test]
+    fn a_live_or_unnamed_refunded_charge_is_unreadable() {
+        let good = refund_event(true, serde_json::json!({"order": "ord_k1"}));
+        for (key, bad) in [
+            ("livemode", Value::from(true)),
+            ("livemode", Value::Null),
+            ("id", Value::from("")),
+            ("id", Value::Null),
+            ("object", Value::from("refund")),
+        ] {
+            let mut v = good.clone();
+            v["data"]["object"][key] = bad;
+            assert!(read_event(&v.to_string()).is_err(), "{key}");
+        }
+    }
+
+    /// Stripe's dispute and early fraud warning, in the shape its API
+    /// reference gives them, read as alerts; a live one is refused.
+    #[test]
+    fn disputes_and_early_fraud_warnings_read_as_alerts() {
+        use serde_json::json;
+        let dispute = json!({"id": "evt_dp", "object": "event", "type": "charge.dispute.created",
+            "data": {"object": {"id": "dp_1", "object": "dispute", "livemode": false,
+            "amount": 1000, "currency": "usd", "charge": "ch_1", "payment_intent": "pi_1",
+            "reason": "fraudulent", "status": "needs_response", "metadata": {},
+            "evidence_details": {"due_by": 1767225600, "has_evidence": false}}}});
+        assert_eq!(
+            read_event(&dispute.to_string()),
+            Ok(Event::Alert(Alert {
+                kind: "charge.dispute.created".into(),
+                charge: "ch_1".into(),
+                payment_intent: Some("pi_1".into()),
+                order: None,
+                amount_minor: Some(1000),
+                currency: Some("usd".into()),
+                reason: Some("fraudulent".into()),
+                due_by: Some("2026-01-01T00:00:00Z".into()),
+            }))
+        );
+        let warning = json!({"id": "evt_efw", "object": "event",
+            "type": "radar.early_fraud_warning.created",
+            "data": {"object": {"id": "issfr_1", "object": "radar.early_fraud_warning",
+            "livemode": false, "actionable": true, "charge": "ch_2",
+            "payment_intent": "pi_2", "fraud_type": "made_with_stolen_card", "created": 1}}});
+        let Ok(Event::Alert(a)) = read_event(&warning.to_string()) else {
+            panic!("an alert");
+        };
+        assert_eq!(
+            (
+                a.charge.as_str(),
+                a.reason.as_deref(),
+                a.amount_minor,
+                a.due_by
+            ),
+            ("ch_2", Some("made_with_stolen_card"), None, None)
+        );
+        let mut live = dispute.clone();
+        live["data"]["object"]["livemode"] = json!(true);
+        assert!(read_event(&live.to_string()).is_err());
+        let mut no_charge = dispute;
+        no_charge["data"]["object"]["charge"] = Value::Null;
+        assert!(read_event(&no_charge.to_string()).is_err());
+    }
+
     #[test]
     fn other_events_are_ignored_and_a_live_one_is_refused() {
         assert_eq!(
-            read_event(&event("charge.refunded", true)),
-            Ok(Event::Other("charge.refunded".into()))
+            read_event(&event("charge.updated", true)),
+            Ok(Event::Other("charge.updated".into()))
         );
         let live = event("checkout.session.completed", true)
             .replace("\"livemode\":false", "\"livemode\":true");

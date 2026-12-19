@@ -236,7 +236,7 @@
           "uri": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697"
         },
         "graph_ref": "toolpath://clax/6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
-        "head": "e000000000133",
+        "head": "e000000000135",
         "id": "clax-journal-6a1f0c3e-20261006-001"
       },
       "steps": [
@@ -6386,6 +6386,73 @@
               "e000000000132"
             ],
             "timestamp": "2026-10-06T14:09:48.133Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697": {
+              "structural": {
+                "clawed_back_milli": 600000,
+                "order": "cs_test_a1B2c3D4e5F6g7H8",
+                "person": "u_77c0zz",
+                "shortfall_milli": 400000,
+                "type": "clax.admin.refund"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "admin.refund",
+              "seq": 134,
+              "v": 1,
+              "via": "web"
+            },
+            "description": "Refunded order cs_test_a1B2c3D4e5F6g7H8 for person u_77c0zz, clawing back 600 credits (400 already spent and not clawed back)"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000134",
+            "parents": [
+              "e000000000133"
+            ],
+            "timestamp": "2026-10-06T14:09:49.134Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697": {
+              "structural": {
+                "delta_milli": -250000,
+                "person": "u_77c0zz",
+                "reason": "duplicate grant",
+                "type": "clax.admin.credits_adjust"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "admin.credits_adjust",
+              "seq": 135,
+              "v": 1,
+              "via": "web"
+            },
+            "description": "Lowered person u_77c0zz credits by 250: duplicate grant"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000135",
+            "parents": [
+              "e000000000134"
+            ],
+            "timestamp": "2026-10-06T14:09:50.135Z"
           }
         }
       ]

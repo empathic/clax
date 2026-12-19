@@ -31,7 +31,7 @@ with open(path, newline="") as f: text = f.read()
 with open(path, "w", newline="") as f: f.write(re.sub(pattern, repl, text, count=1, flags=re.M))' "$@"
 }
 # Bazel's own lockfile check is a fake that passes, unless a case makes it
-# fail; every real run (scripts/bazel-test.sh) runs the real one.
+# fail; every real run (CI's sync check) runs the real one.
 . "$HERE/scripts/fake-exe.sh"
 mkdir -p "$T/bin"
 printf '#!/bin/sh\nexit 0\n' | fake_exe "$T/bin/bazel-ok"

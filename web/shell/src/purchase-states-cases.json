@@ -42,7 +42,7 @@
       "steps": ["order: refused | answered | taken | open", "order: write new | not refused | open, refused", "order: write refused | not refused | new, open"]
     },
     "c": {
-      "what": "On a local daemon nothing but a confirm records a payment: no webhook secret is set there, and nothing asks the provider by itself. Someone who pays and never comes back gets nothing.",
+      "what": "On a local daemon a confirm records a payment, and so does the webhook once the variable [bot.payments] webhook_secret_env names holds the endpoint's secret and Stripe can reach the daemon. Without both, nothing asks the provider by itself: someone who pays and never comes back gets nothing.",
       "steps": ["journey: paid_waiting | a day passes | nothing | paid_waiting", "journey: paid_waiting | webhook, none set up | 503 payments_not_configured | paid_waiting", "instant: paid_waiting | a day passes | nothing | paid_waiting"]
     }
   },
@@ -155,7 +155,7 @@
       "paid_waiting | webhook | 200 recorded | added | webhook_before_the_return",
       "paid_waiting | webhook, another event | 200 ignored | paid_waiting | webhook_before_the_return",
       "paid_waiting | webhook, wrongly signed | 400 bad_signature | paid_waiting | webhook_before_the_return",
-      "paid_waiting | webhook, no session | 400 bad_event | paid_waiting | webhook_before_the_return",
+      "paid_waiting | webhook, no session | 200 refused bad_event | paid_waiting | webhook_before_the_return",
       "paid_waiting | webhook, none set up | 503 payments_not_configured | paid_waiting | never_returned",
       "paid_waiting | a day passes | nothing | paid_waiting | never_returned",
       "paid_waiting | buy | 200 | paid_waiting | never_returned",
@@ -176,7 +176,7 @@
       "added | come back | 200 to /settings/buy?purchase= | added | paid_and_returned",
       "added | confirm | 200 already recorded | added | paid_and_returned, webhook_before_the_return",
       "added | webhook | 200 already recorded | added | paid_and_returned, webhook_before_the_return",
-      "added | webhook, other amount | 400 order_mismatch | added | webhook_before_the_return",
+      "added | webhook, other amount | 200 refused order_mismatch | added | webhook_before_the_return",
       "added | buy | 200 | at_stripe | paid_and_returned"
     ]
   },

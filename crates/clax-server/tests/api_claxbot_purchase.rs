@@ -253,6 +253,175 @@ async fn a_hosted_daemon_has_no_return_page() {
     core.stop().await;
 }
 
+/// A hosted daemon serving the bundled documents, with the purchase terms
+/// on or off, its owner signed in and allowed to buy: the owner's
+/// `POST /api/me/bot/purchase`.
+async fn hosted_purchase(purchase_terms: bool) -> (u16, Value) {
+    let (ts, buy, _) = hosted_owner(move |h| h.with_purchase_terms(purchase_terms)).await;
+    let r = buy(&ts).await;
+    drop(ts);
+    r
+}
+
+/// A hosted daemon on the fake provider serving the bundled documents,
+/// set by `adjust`, its owner signed in and allowed to buy; the owner's
+/// `POST /api/me/bot/purchase`; and the daemon's clock.
+async fn hosted_owner(
+    adjust: impl FnOnce(clax_http::hosted::Hosted) -> clax_http::hosted::Hosted + Send + 'static,
+) -> (
+    TestServer,
+    impl Fn(&TestServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send>>,
+    Arc<clax_core::working::ManualClock>,
+) {
+    let clock = Arc::new(clax_core::working::ManualClock::at("2026-12-02T10:00:00Z"));
+    let time = clock.clone();
+    let fake = Arc::new(FakePayments::new());
+    let ts = TestServer::spawn_hosted_with(clock, Some("setup-secret-for-tests"), |s| {
+        Arc::get_mut(&mut s.bot).unwrap().payments = Some(fake);
+        s.hosted = s.hosted.take().map(|h| {
+            Arc::new(adjust(
+                Arc::try_unwrap(h)
+                    .expect("hosted is not shared yet")
+                    .with_legal(Some(clax_core::config::Legal::Bundled)),
+            ))
+        });
+    })
+    .await;
+    let host = format!("localhost:{}", ts.addr.port());
+    let origin = format!("http://{host}");
+    let res = ts
+        .client
+        .post(format!("{}/api/hosted/setup", ts.base))
+        .header("host", &host)
+        .header("origin", &origin)
+        .json(&json!({"secret": "setup-secret-for-tests", "name": "Ada"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let cookie = res.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    // Setup signs in the owner, whose person key is `OWNER`.
+    may_buy(&ts, clax_store::roles::OWNER);
+    let buy = move |ts: &TestServer| {
+        let r = ts
+            .client
+            .post(format!("{}/api/me/bot/purchase", ts.base))
+            .header("host", &host)
+            .header("origin", &origin)
+            .header("cookie", &cookie)
+            .json(&json!({}));
+        Box::pin(async move { json_of(r.send().await.unwrap()).await })
+            as std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send>>
+    };
+    (ts, buy, time)
+}
+
+/// Each click's outcome, as (status, error code or "started"), counted.
+async fn clicks(
+    ts: &TestServer,
+    buy: &impl Fn(
+        &TestServer,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send>>,
+    n: u32,
+    between: impl Fn(),
+) -> Vec<((u16, String), u32)> {
+    let mut seen = std::collections::BTreeMap::<(u16, String), u32>::new();
+    for _ in 0..n {
+        let (st, v) = buy(ts).await;
+        let code = v["error"]["code"].as_str().unwrap_or("started").to_string();
+        *seen.entry((st, code)).or_default() += 1;
+        between();
+    }
+    seen.into_iter().collect()
+}
+
+/// 100 clicks in a row by one person on a hosted daemon are one checkout:
+/// the order is reused, nothing new is counted. New orders, 11 minutes
+/// apart, start 3 in the hour; the rest are refused 429
+/// `checkout_limited` before any order is written. Paused, none starts
+/// (503 `checkout_paused`).
+#[tokio::test]
+async fn a_hosted_daemon_limits_checkouts_and_its_kill_switch_refuses_them() {
+    let (ts, buy, _) = hosted_owner(|h| h.with_purchase_terms(true)).await;
+    assert_eq!(
+        clicks(&ts, &buy, 100, || ()).await,
+        vec![((200, "started".to_string()), 100)]
+    );
+    assert_eq!(ts.store.recent_orders(1000).unwrap().len(), 1);
+    drop(ts);
+
+    let (ts, buy, clock) = hosted_owner(|h| h.with_purchase_terms(true)).await;
+    assert_eq!(
+        clicks(&ts, &buy, 5, || clock.advance(11 * 60)).await,
+        vec![
+            ((200, "started".to_string()), 3),
+            ((429, "checkout_limited".to_string()), 2)
+        ]
+    );
+    assert_eq!(ts.store.recent_orders(1000).unwrap().len(), 3);
+    drop(ts);
+
+    let (ts, buy, _) =
+        hosted_owner(|h| h.with_purchase_terms(true).with_checkout_paused(true)).await;
+    let (st, v) = buy(&ts).await;
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (503, Some("checkout_paused")),
+        "{v}"
+    );
+    assert_eq!(ts.store.recent_orders(1000).unwrap().len(), 0);
+}
+
+/// The overall ceiling counts the store's orders of the last hour: at it,
+/// the kill switch trips and every new checkout is refused 503, also after
+/// the hour has passed, until the daemon restarts.
+#[tokio::test]
+async fn a_hosted_daemon_at_its_ceiling_trips_the_kill_switch() {
+    let limits = clax_core::config::CheckoutLimits {
+        per_person: 100,
+        per_address: 100,
+        overall: 5,
+    };
+    let (ts, buy, clock) =
+        hosted_owner(move |h| h.with_purchase_terms(true).with_checkout_limits(limits)).await;
+    assert_eq!(
+        clicks(&ts, &buy, 7, || clock.advance(11 * 60)).await,
+        vec![
+            ((200, "started".to_string()), 5),
+            ((503, "checkout_paused".to_string()), 2)
+        ]
+    );
+    clock.advance(2 * 3600);
+    let (st, v) = buy(&ts).await;
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (503, Some("checkout_paused")),
+        "{v}"
+    );
+    assert_eq!(ts.store.recent_orders(1000).unwrap().len(), 5);
+}
+
+/// A hosted daemon sells nothing until it publishes its purchase terms;
+/// with them published, the checkout starts.
+#[tokio::test]
+async fn a_hosted_daemon_sells_only_with_its_purchase_terms_published() {
+    let (st, v) = hosted_purchase(false).await;
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (503, Some("purchase_terms_off")),
+        "{v}"
+    );
+    let (st, v) = hosted_purchase(true).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(v["url"].is_string(), "{v}");
+}
+
 /// A browser's load of the page at `path`, made by `site`
 /// (`Sec-Fetch-Site`), over loopback.
 async fn load(core: &Core, path: &str, site: &str, cookie: &str) -> axum::response::Response {
@@ -439,6 +608,30 @@ async fn a_signed_paid_event_records_the_purchase_once() {
     );
 }
 
+#[tokio::test]
+async fn a_signed_live_mode_event_is_refused_and_grants_nothing() {
+    let (ts, ana) = webhook_shop().await;
+    let mut v: Value = serde_json::from_str(&event(
+        &ts,
+        &ana.1,
+        "cs_test_live",
+        true,
+        "checkout.session.completed",
+    ))
+    .unwrap();
+    v["data"]["object"]["livemode"] = json!(true);
+    let body = v.to_string();
+    let (st, r) = hook(&ts, Some(signed(&ts, 0, &body)), &body).await;
+    assert_eq!(
+        (st, r),
+        (200, json!({"recorded": false, "refused": "bad_event"}))
+    );
+    assert_eq!(
+        get(&ts, &ana.0, "/api/me/bot").await["week"]["purchased_milli"],
+        0
+    );
+}
+
 /// Each delivery is one event, of one checkout. One refused is not kept:
 /// sent again once its order is here, it records its purchase.
 #[tokio::test]
@@ -464,12 +657,28 @@ async fn an_event_is_one_checkouts_and_a_refused_one_may_come_again() {
     for id in [Value::Null, json!("")] {
         let mut v = first.clone();
         v["id"] = id;
-        assert_eq!(send(&v).await, refused("bad_event"));
+        let body = v.to_string();
+        let (st, r) = hook(&ts, Some(signed(&ts, 0, &body)), &body).await;
+        assert_eq!(
+            (st, r),
+            (200, json!({"recorded": false, "refused": "bad_event"}))
+        );
     }
-    // Refused, and not kept: the same event is then taken.
+    // Refused, and not kept: the same event is then taken. A mismatch is
+    // acknowledged with 200, since Stripe's retry cannot change it, and
+    // kept as a refusal for the owner, once however often it comes.
     let mut wrong = first.clone();
     wrong["data"]["object"]["amount_total"] = json!(1);
-    assert_eq!(send(&wrong).await, refused("order_mismatch"));
+    assert_eq!(send(&wrong).await, (200, Some(false), None));
+    assert_eq!(send(&wrong).await, (200, Some(false), None));
+    let kept = ts.store.recent_payment_refusals(10).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].event_id, first["id"].as_str().unwrap());
+    assert_eq!(
+        (kept[0].code.as_str(), kept[0].amount_minor),
+        ("order_mismatch", 1)
+    );
+    assert_eq!(kept[0].person, ana.1);
     assert_eq!(send(&first).await, (200, Some(true), None));
     // Another event of the same payment grants nothing more.
     let mut again = first.clone();
@@ -482,6 +691,58 @@ async fn an_event_is_one_checkouts_and_a_refused_one_may_come_again() {
     assert_eq!(
         get(&ts, &ana.0, "/api/me/bot").await["week"]["purchased_milli"],
         1_000_000
+    );
+}
+
+/// Stripe sends every checkout on its account to every endpoint: a paid
+/// one that is not an order here (another instance's, a Payment Link's)
+/// is acknowledged with 200 and grants nothing, so Stripe neither retries
+/// it nor disables the endpoint.
+#[tokio::test]
+async fn a_paid_checkout_that_is_not_an_order_here_is_acknowledged() {
+    let (ts, ana) = webhook_shop().await;
+    let first: Value = serde_json::from_str(&event(
+        &ts,
+        &ana.1,
+        "cs_test_n1",
+        true,
+        "checkout.session.completed",
+    ))
+    .unwrap();
+    let mut unknown = first.clone();
+    unknown["data"]["object"]["metadata"]["order"] = json!("ord_of_another_instance");
+    let mut no_order = first.clone();
+    no_order["data"]["object"]["metadata"] = json!({});
+    let mut no_metadata = first.clone();
+    no_metadata["data"]["object"]
+        .as_object_mut()
+        .unwrap()
+        .remove("metadata");
+    for v in [unknown, no_order, no_metadata] {
+        let body = v.to_string();
+        let (st, r) = hook(&ts, Some(signed(&ts, 0, &body)), &body).await;
+        assert_eq!(
+            (st, &r),
+            (200, &json!({"recorded": false, "ignored": true})),
+            "{v}"
+        );
+    }
+    // Not this instance's: nothing is kept for its owner.
+    assert!(ts.store.recent_payment_refusals(10).unwrap().is_empty());
+    let mut mismatch = first.clone();
+    mismatch["data"]["object"]["currency"] = json!("eur");
+    let body = mismatch.to_string();
+    let (st, r) = hook(&ts, Some(signed(&ts, 0, &body)), &body).await;
+    assert_eq!(
+        (st, &r),
+        (
+            200,
+            &json!({"recorded": false, "refused": "order_mismatch"})
+        )
+    );
+    assert_eq!(
+        get(&ts, &ana.0, "/api/me/bot").await["week"]["purchased_milli"],
+        0
     );
 }
 
@@ -638,7 +899,7 @@ async fn an_unpaid_or_unrelated_signed_event_is_acknowledged_and_grants_nothing(
             false,
             "checkout.session.completed",
         ),
-        event(&ts, &ana.1, "cs_test_w5", true, "charge.refunded"),
+        event(&ts, &ana.1, "cs_test_w5", true, "charge.dispute.created"),
     ] {
         let (st, v) = hook(&ts, Some(signed(&ts, 0, &body)), &body).await;
         assert_eq!((st, &v["recorded"]), (200, &json!(false)), "{v}");
@@ -664,4 +925,377 @@ async fn without_a_webhook_secret_the_endpoint_is_not_configured() {
         (st, v["error"]["code"].as_str()),
         (503, Some("payments_not_configured"))
     );
+}
+
+/// A hosted daemon whose webhook takes back a refunded order's credits
+/// only with `take_back` (`[hosted] refund_take_back`), and Ana's order
+/// on it, paid through a signed event: the server, Ana and the order.
+async fn refund_shop(take_back: bool) -> (TestServer, String, String) {
+    refund_shop_with(take_back, None).await
+}
+
+/// [`refund_shop`], with `provider` to read PaymentIntents from.
+async fn refund_shop_with(
+    take_back: bool,
+    provider: Option<Arc<FakePayments>>,
+) -> (TestServer, String, String) {
+    let clock = Arc::new(clax_core::working::ManualClock::at("2026-12-02T10:00:00Z"));
+    let ts = TestServer::spawn_hosted_with(clock, Some("setup-secret-for-tests"), move |s| {
+        Arc::get_mut(&mut s.bot).unwrap().webhook_secret = Some(whsec());
+        if let Some(p) = provider {
+            Arc::get_mut(&mut s.bot).unwrap().payments = Some(p);
+        }
+        s.hosted = s.hosted.take().map(|h| {
+            Arc::new(
+                Arc::try_unwrap(h)
+                    .expect("hosted is not shared yet")
+                    .with_refund_take_back(take_back),
+            )
+        });
+    })
+    .await;
+    let ana = ts.viewer(None).await;
+    rusqlite::Connection::open(ts.home.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE viewers SET person = 1, display_name = 'Ana' WHERE public_id = ?1",
+            [&ana.public_id],
+        )
+        .unwrap();
+    let body = event(
+        &ts,
+        &ana.public_id,
+        "cs_test_r1",
+        true,
+        "checkout.session.completed",
+    );
+    let (st, v) = hook(&ts, Some(signed(&ts, 0, &body)), &body).await;
+    assert_eq!((st, &v["recorded"]), (200, &json!(true)), "{v}");
+    let paid: Value = serde_json::from_str(&body).unwrap();
+    let order = paid["data"]["object"]["metadata"]["order"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(bought(&ts, &ana.public_id), 1_000_000);
+    (ts, ana.public_id, order)
+}
+
+/// What is left of `person`'s purchased credits, refunds included.
+fn bought(ts: &TestServer, person: &str) -> i64 {
+    ts.store.week_usage_now(person).unwrap().purchased_milli
+}
+
+/// Event `id`, a `charge.refunded` of the charge for `order`, refunded in
+/// full or in part, its metadata naming the order and `person` as the
+/// checkout's PaymentIntent does.
+fn refund(id: &str, order: Option<&str>, person: &str, full: bool) -> String {
+    refund_of(id, order, person, if full { 1000 } else { 400 })
+}
+
+/// [`refund`], `refunded` of the charge's 1000 refunded so far in all.
+fn refund_of(id: &str, order: Option<&str>, person: &str, refunded: i64) -> String {
+    let full = refunded == 1000;
+    let metadata = match order {
+        Some(o) => json!({"order": o, "person": person}),
+        None => json!({}),
+    };
+    json!({"id": id, "object": "event", "type": "charge.refunded", "data": {"object": {
+        "id": "ch_test_r1", "object": "charge", "livemode": false,
+        "refunded": full, "amount": 1000, "amount_refunded": refunded,
+        "metadata": metadata}}})
+    .to_string()
+}
+
+async fn send(ts: &TestServer, body: &str) -> (u16, Value) {
+    hook(ts, Some(signed(ts, 0, body)), body).await
+}
+
+/// A full refund takes back the order's credits, once: the event
+/// delivered again, or another event for the same order, changes nothing.
+#[tokio::test]
+async fn a_full_refund_takes_back_the_orders_credits_once() {
+    let (ts, ana, order) = refund_shop(true).await;
+    let body = refund("evt_re1", Some(&order), &ana, true);
+    assert_eq!(
+        send(&ts, &body).await,
+        (
+            200,
+            json!({"recorded": true, "refunded": {"clawed_back_milli": 1_000_000, "shortfall_milli": 0}})
+        )
+    );
+    assert_eq!(bought(&ts, &ana), 0);
+    let ignored = (200, json!({"recorded": false, "ignored": true}));
+    assert_eq!(send(&ts, &body).await, ignored);
+    assert_eq!(
+        send(&ts, &refund("evt_re2", Some(&order), &ana, true)).await,
+        ignored
+    );
+    assert_eq!(bought(&ts, &ana), 0);
+}
+
+/// Credits spent before the refund are not recovered: the refund takes
+/// back what is left, the balance stops at zero, and the spent part is
+/// the shortfall.
+#[tokio::test]
+async fn a_refund_takes_back_only_what_is_left_of_spent_credits() {
+    let (ts, ana, order) = refund_shop(true).await;
+    // Charging usage is the store's own; an adjustment draws the purchased
+    // balance down the same way.
+    ts.store
+        .admin_adjust_credits(&clax_core::audit::AuditCtx::DAEMON, &ana, -400_000, "spent")
+        .unwrap();
+    assert_eq!(bought(&ts, &ana), 600_000);
+    let body = refund("evt_re3", Some(&order), &ana, true);
+    assert_eq!(
+        send(&ts, &body).await,
+        (
+            200,
+            json!({"recorded": true, "refunded": {"clawed_back_milli": 600_000, "shortfall_milli": 400_000}})
+        )
+    );
+    assert_eq!(bought(&ts, &ana), 0);
+}
+
+/// A partial refund takes back its share; a full refund after it takes
+/// the rest, not the whole order again; replays take nothing.
+#[tokio::test]
+async fn a_partial_then_full_refund_takes_the_orders_credits_once() {
+    let (ts, ana, order) = refund_shop(true).await;
+    let took = |m: i64| {
+        (
+            200,
+            json!({"recorded": true, "refunded": {"clawed_back_milli": m, "shortfall_milli": 0}}),
+        )
+    };
+    let ignored = (200, json!({"recorded": false, "ignored": true}));
+    let partial = refund_of("evt_re4", Some(&order), &ana, 400);
+    assert_eq!(send(&ts, &partial).await, took(400_000));
+    assert_eq!(bought(&ts, &ana), 600_000);
+    assert_eq!(send(&ts, &partial).await, ignored);
+    let full = refund_of("evt_re5", Some(&order), &ana, 1000);
+    assert_eq!(send(&ts, &full).await, took(600_000));
+    assert_eq!(send(&ts, &full).await, ignored);
+    assert_eq!(bought(&ts, &ana), 0);
+}
+
+/// Two partial refunds take their shares; the earlier event delivered
+/// after the later one takes nothing.
+#[tokio::test]
+async fn two_partial_refunds_take_their_shares_once() {
+    let (ts, ana, order) = refund_shop(true).await;
+    let first = refund_of("evt_re6", Some(&order), &ana, 250);
+    let second = refund_of("evt_re7", Some(&order), &ana, 600);
+    assert_eq!(send(&ts, &first).await.1["recorded"], true);
+    assert_eq!(bought(&ts, &ana), 750_000);
+    assert_eq!(send(&ts, &second).await.1["recorded"], true);
+    assert_eq!(bought(&ts, &ana), 400_000);
+    assert_eq!(
+        send(&ts, &first).await,
+        (200, json!({"recorded": false, "ignored": true}))
+    );
+    assert_eq!(bought(&ts, &ana), 400_000);
+}
+
+/// A refunded charge that names no order here (another instance's, a
+/// Payment Link's) is ignored; one whose order is another person's is
+/// refused. Neither moves credits.
+#[tokio::test]
+async fn a_refund_of_no_order_here_is_ignored() {
+    let (ts, ana, order) = refund_shop(true).await;
+    let ignored = (200, json!({"recorded": false, "ignored": true}));
+    assert_eq!(
+        send(&ts, &refund("evt_re5", None, &ana, true)).await,
+        ignored
+    );
+    assert_eq!(
+        send(
+            &ts,
+            &refund("evt_re6", Some("ord_of_another_instance"), &ana, true)
+        )
+        .await,
+        ignored
+    );
+    assert_eq!(
+        send(
+            &ts,
+            &refund("evt_re7", Some(&order), "p_someone_else", true)
+        )
+        .await,
+        (200, json!({"recorded": false, "refused": "order_mismatch"}))
+    );
+    assert_eq!(bought(&ts, &ana), 1_000_000);
+}
+
+/// A refund that arrives before its order's payment is recorded (Stripe
+/// does not promise event order) is answered 409 so Stripe retries it, and
+/// the retry after the payment takes the credits back.
+#[tokio::test]
+async fn a_refund_before_its_payment_is_retried_not_lost() {
+    let (ts, ana, _) = refund_shop(true).await;
+    let paid = event(&ts, &ana, "cs_test_r2", true, "checkout.session.completed");
+    let order =
+        serde_json::from_str::<Value>(&paid).unwrap()["data"]["object"]["metadata"]["order"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let early = refund("evt_re_early", Some(&order), &ana, true);
+    let (st, v) = send(&ts, &early).await;
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (409, Some("refund_before_payment")),
+        "{v}"
+    );
+    assert_eq!(bought(&ts, &ana), 1_000_000);
+    let (st, v) = hook(&ts, Some(signed(&ts, 0, &paid)), &paid).await;
+    assert_eq!((st, &v["recorded"]), (200, &json!(true)), "{v}");
+    assert_eq!(bought(&ts, &ana), 2_000_000);
+    assert_eq!(
+        send(&ts, &early).await,
+        (
+            200,
+            json!({"recorded": true, "refunded": {"clawed_back_milli": 1_000_000, "shortfall_milli": 0}})
+        )
+    );
+    assert_eq!(bought(&ts, &ana), 1_000_000);
+}
+
+/// The owner settles a payment refused for not matching its order by
+/// refunding it: that refund is answered 200 (no retry can change it) and
+/// moves nothing, though the order was never paid.
+#[tokio::test]
+async fn a_refund_of_a_refused_payment_is_acknowledged_not_retried() {
+    let (ts, ana, _) = refund_shop(true).await;
+    let paid = event(&ts, &ana, "cs_test_r3", true, "checkout.session.completed");
+    let mut wrong: Value = serde_json::from_str(&paid).unwrap();
+    wrong["data"]["object"]["amount_total"] = json!(1);
+    let wrong = wrong.to_string();
+    let (st, v) = hook(&ts, Some(signed(&ts, 0, &wrong)), &wrong).await;
+    assert_eq!((st, &v["recorded"]), (200, &json!(false)), "{v}");
+    assert_eq!(ts.store.recent_payment_refusals(10).unwrap().len(), 1);
+    let order =
+        serde_json::from_str::<Value>(&paid).unwrap()["data"]["object"]["metadata"]["order"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    assert_eq!(
+        send(&ts, &refund("evt_re_settle", Some(&order), &ana, true)).await,
+        (200, json!({"recorded": false, "refused": "not_paid"}))
+    );
+    assert_eq!(bought(&ts, &ana), 1_000_000);
+}
+
+/// A refunded charge that names an order here but not its person is
+/// refused: every checkout's PaymentIntent names both.
+#[tokio::test]
+async fn a_refund_naming_the_order_without_its_person_is_refused() {
+    let (ts, ana, order) = refund_shop(true).await;
+    let body = json!({"id": "evt_re_noperson", "object": "event", "type": "charge.refunded",
+        "data": {"object": {"id": "ch_test_r1", "object": "charge", "livemode": false,
+        "refunded": true, "amount": 1000, "amount_refunded": 1000,
+        "metadata": {"order": order}}}})
+    .to_string();
+    assert_eq!(
+        send(&ts, &body).await,
+        (200, json!({"recorded": false, "refused": "order_mismatch"}))
+    );
+    assert_eq!(bought(&ts, &ana), 1_000_000);
+}
+
+/// A dispute and an early fraud warning are kept once each, against the
+/// order when the event names one here, and listed for the owner; neither
+/// moves credits.
+#[tokio::test]
+async fn disputes_and_early_fraud_warnings_are_kept_and_move_no_credits() {
+    let fake = Arc::new(FakePayments::new());
+    let (ts, ana, order) = refund_shop_with(true, Some(fake.clone())).await;
+    // As Stripe sends it: the dispute names its PaymentIntent, whose
+    // metadata names the order; the dispute's own metadata is empty.
+    fake.intent("pi_1", Some(&order));
+    fake.intent("pi_bare", None);
+    let dispute = json!({"id": "evt_dp1", "object": "event", "type": "charge.dispute.created",
+        "data": {"object": {"id": "dp_1", "object": "dispute", "livemode": false,
+        "amount": 1000, "currency": "usd", "charge": "ch_test_r1", "payment_intent": "pi_1",
+        "reason": "fraudulent", "status": "needs_response", "metadata": {},
+        "evidence_details": {"due_by": 1767225600}}}})
+    .to_string();
+    assert_eq!(
+        send(&ts, &dispute).await,
+        (
+            200,
+            json!({"recorded": true, "alert": "charge.dispute.created"})
+        )
+    );
+    assert_eq!(
+        send(&ts, &dispute).await,
+        (200, json!({"recorded": false, "ignored": true}))
+    );
+    let warning = json!({"id": "evt_efw1", "object": "event",
+        "type": "radar.early_fraud_warning.created",
+        "data": {"object": {"id": "issfr_1", "object": "radar.early_fraud_warning",
+        "livemode": false, "actionable": true, "charge": "ch_elsewhere",
+        "fraud_type": "made_with_stolen_card", "created": 1}}})
+    .to_string();
+    assert_eq!(
+        send(&ts, &warning).await,
+        (
+            200,
+            json!({"recorded": true, "alert": "radar.early_fraud_warning.created"})
+        )
+    );
+    for (id, pi) in [("evt_efw2", "pi_bare"), ("evt_efw3", "pi_gone")] {
+        let w = json!({"id": id, "object": "event",
+            "type": "radar.early_fraud_warning.created",
+            "data": {"object": {"id": format!("issfr_{id}"), "object": "radar.early_fraud_warning",
+            "livemode": false, "actionable": true, "charge": "ch_other", "payment_intent": pi,
+            "fraud_type": "made_with_stolen_card", "created": 1}}})
+        .to_string();
+        assert_eq!(send(&ts, &w).await.0, 200);
+    }
+    let kept = ts.store.recent_payment_alerts(10).unwrap();
+    assert_eq!(kept.len(), 4);
+    let note = |id: &str| {
+        let a = kept.iter().find(|a| a.event_id == id).unwrap();
+        (a.order_id.clone(), a.order_note.clone())
+    };
+    assert_eq!(
+        note("evt_efw1"),
+        (None, Some("the event names no PaymentIntent".into()))
+    );
+    assert_eq!(
+        note("evt_efw2"),
+        (None, Some("its PaymentIntent names no order".into()))
+    );
+    assert_eq!(
+        note("evt_efw3"),
+        (None, Some("its PaymentIntent could not be read".into()))
+    );
+    let d = kept.iter().find(|a| a.event_id == "evt_dp1").unwrap();
+    assert_eq!(
+        (
+            d.order_id.as_deref(),
+            d.person.as_deref(),
+            d.due_by.as_deref()
+        ),
+        (
+            Some(order.as_str()),
+            Some(ana.as_str()),
+            Some("2026-01-01T00:00:00Z")
+        )
+    );
+    assert_eq!(bought(&ts, &ana), 1_000_000);
+}
+
+/// With take-back off, the hosted default, a full refund of a paid order
+/// moves no credits; the owner adjusts them by hand.
+#[tokio::test]
+async fn with_take_back_off_a_full_refund_moves_no_credits() {
+    let (ts, ana, order) = refund_shop(false).await;
+    let body = refund("evt_re8", Some(&order), &ana, true);
+    let off = (
+        200,
+        json!({"recorded": false, "ignored": true, "take_back": "off"}),
+    );
+    assert_eq!(send(&ts, &body).await, off);
+    assert_eq!(send(&ts, &body).await, off);
+    assert_eq!(bought(&ts, &ana), 1_000_000);
 }

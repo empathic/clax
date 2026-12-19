@@ -20,6 +20,7 @@ fn dist() -> tempfile::TempDir {
     std::fs::write(dir.path().join("index.html"), "<p>gallery</p>").unwrap();
     std::fs::write(dir.path().join("terms.html"), "<p>terms</p>").unwrap();
     std::fs::write(dir.path().join("privacy.html"), "<p>privacy</p>").unwrap();
+    std::fs::write(dir.path().join("purchases.html"), "<p>purchases</p>").unwrap();
     dir
 }
 
@@ -501,23 +502,38 @@ async fn the_bundled_documents_are_public_and_otherwise_absent() {
     let dist = dist();
     let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
     let ts = spawn(clock.clone(), &dist).await;
-    for path in ["/terms", "/privacy"] {
+    for path in ["/terms", "/privacy", "/purchases"] {
         let r = ts.get(path).await;
         assert_ne!(r.status(), 200, "{path}");
     }
-    let web: Arc<dyn clax_core::embedded::FileTree> =
-        Arc::new(clax_core::embedded::DiskTree::new(dist.path()));
-    let ts = TestServer::spawn_hosted_with(clock, Some("s3cret"), move |s| {
-        s.web = web;
-        s.hosted = s.hosted.take().map(|h| {
-            Arc::new(
-                Arc::try_unwrap(h)
-                    .expect("hosted is not shared yet")
-                    .with_legal(Some(clax_core::config::Legal::Bundled)),
-            )
-        });
-    })
-    .await;
+    let bundled = |purchase_terms: bool| {
+        let web: Arc<dyn clax_core::embedded::FileTree> =
+            Arc::new(clax_core::embedded::DiskTree::new(dist.path()));
+        TestServer::spawn_hosted_with(clock.clone(), Some("s3cret"), move |s| {
+            s.web = web;
+            s.hosted = s.hosted.take().map(|h| {
+                Arc::new(
+                    Arc::try_unwrap(h)
+                        .expect("hosted is not shared yet")
+                        .with_legal(Some(clax_core::config::Legal::Bundled))
+                        .with_purchase_terms(purchase_terms),
+                )
+            });
+        })
+    };
+    // The purchase terms are a placeholder: off unless turned on, and
+    // then neither served nor named to the buy page.
+    let ts = bundled(false).await;
+    assert_eq!(ts.get("/purchases").await.status(), 404);
+    let me: serde_json::Value = ts.get("/api/hosted/me").await.json().await.unwrap();
+    assert_eq!(me["legal"]["terms_url"], "/terms");
+    assert!(me["legal"].get("purchase_terms_url").is_none(), "{me}");
+    let on = bundled(true).await;
+    let r = on.get("/purchases").await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.text().await.unwrap(), "<p>purchases</p>");
+    let me: serde_json::Value = on.get("/api/hosted/me").await.json().await.unwrap();
+    assert_eq!(me["legal"]["purchase_terms_url"], "/purchases");
     for (path, body) in [("/terms", "<p>terms</p>"), ("/privacy", "<p>privacy</p>")] {
         let r = ts.get(path).await;
         assert_eq!(r.status(), 200, "{path}");

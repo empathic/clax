@@ -242,6 +242,8 @@ describe("the page", () => {
     for (const [status, code] of [[502, "payment_provider_error"], [403, "not_yours"], [400, "order_mismatch"], [400, "unknown_order"], [503, "payments_not_configured"], [401, "no_credential"]] as const) {
       await v.step("refused", code, () => v.refuse(CONFIRM, status, code));
       expect(v.root.querySelector('[role="alert"]')!.textContent).toBe(`Refused as ${code}.`);
+      // A paid buyer refused has a way on: the reference, and who to give it to.
+      expect(v.root.querySelector(".buy-ref")!.parentElement!.textContent).toContain("give this reference to the owner of this Clax");
       expect(location.search).toBe("?purchase=cs_test_1");
       await v.again();
     }

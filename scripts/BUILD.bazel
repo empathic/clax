@@ -1,4 +1,5 @@
 load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("@rules_python//python:py_test.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:release_files.bzl", "RELEASE_FILES")
 
@@ -401,8 +402,100 @@ sh_test(
     data = [":all"] + RUST_SOURCES + CRATE_MANIFESTS,
 )
 
+# Each package.json against its pnpm-lock.yaml: what `pnpm install
+# --frozen-lockfile` refuses, and Bazel installs from the lockfile alone,
+# so a dependency missing from it fails here rather than as an import.
+# The script finds the projects under its runfiles' root.
+py_test(
+    name = "pnpm_lock_check",
+    srcs = ["pnpm-lock-check.py"],
+    args = [
+        "web",
+        "plugins/pi",
+        "plugins/opencode",
+        "crates/clax-worker",
+    ],
+    data = [
+        "//crates/clax-worker:package.json",
+        "//crates/clax-worker:pnpm-lock.yaml",
+        "//plugins/opencode:package.json",
+        "//plugins/opencode:pnpm-lock.yaml",
+        "//plugins/pi:package.json",
+        "//plugins/pi:pnpm-lock.yaml",
+        "//web:package.json",
+        "//web:pnpm-lock.yaml",
+    ],
+    main = "pnpm-lock-check.py",
+)
+
+# The newest release tag, from git through .bazelrc's workspace status
+# (scripts/workspace-status.sh, STABLE_CLAX_NEWEST_RELEASE): an input like a
+# file. Stamped, so it is remade when the stable status changes; its
+# content changes only with the tag, so what reads it reruns only then.
+genrule(
+    name = "newest_release",
+    outs = ["newest-release.txt"],
+    cmd = "sed -n 's/^STABLE_CLAX_NEWEST_RELEASE //p' bazel-out/stable-status.txt > $@",
+    stamp = 1,
+)
+
+# extension-pubkey.sh and pack-extension.sh in a scratch repository with a
+# fake `op` and a throwaway key (scripts/test-extension-signing.sh). The
+# system's openssl; Bazel's Node; on Linux Bazel's zip and unzip
+# (//bazel/tools), on macOS the system's.
+sh_test(
+    name = "extension_signing",
+    srcs = ["test-extension-signing.sh"],
+    data = [
+        "extension-pubkey.sh",
+        "fake-exe.sh",
+        "pack-extension.sh",
+        "@nodejs//:node_bin",
+    ] + select({
+        "@platforms//os:linux": [
+            "//bazel/tools:unzip",
+            "//bazel/tools:zip",
+        ],
+        "//conditions:default": [],
+    }),
+    env = select({
+        "@platforms//os:linux": {
+            "CLAX_TEST_NODE": "$(rootpath @nodejs//:node_bin)",
+            "CLAX_TEST_UNZIP": "$(rootpath //bazel/tools:unzip)",
+            "CLAX_TEST_ZIP": "$(rootpath //bazel/tools:zip)",
+        },
+        "//conditions:default": {"CLAX_TEST_NODE": "$(rootpath @nodejs//:node_bin)"},
+    }),
+)
+
+# The justfile evaluates, every recipe is described, and recipes hand their
+# arguments on intact (scripts/test-justfile.sh), with Bazel's `just`.
+sh_test(
+    name = "justfile",
+    srcs = ["test-justfile.sh"],
+    data = [
+        "//:justfile",
+        "//bazel/tools:just",
+    ],
+    env = {"CLAX_TEST_JUST": "$(rootpath //bazel/tools:just)"},
+)
+
+# The plugins pin the newest release (scripts/check-plugins-pin.sh).
+sh_test(
+    name = "plugins_pin",
+    srcs = ["check-plugins-pin.sh"],
+    args = [
+        "$(rootpath :newest_release)",
+        "$(rootpath ensure-clax.sh)",
+    ],
+    data = [
+        "ensure-clax.sh",
+        ":newest_release",
+    ],
+)
+
 # The checks' own tests; the scans of every tracked file read git and run
-# outside Bazel (scripts/bazel-test.sh).
+# outside Bazel (.github/workflows/ci.yml).
 sh_test(
     name = "no_hard_links",
     srcs = ["test-check-no-hard-links.sh"],

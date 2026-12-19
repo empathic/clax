@@ -126,6 +126,10 @@ impl std::fmt::Display for PaymentError {
 
 impl std::error::Error for PaymentError {}
 
+/// Stripe's name as purchases are recorded under it, by its checkouts and
+/// by its signed events alike ([`PaymentProvider::name`]).
+pub const STRIPE: &str = "stripe";
+
 /// A payment provider.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
@@ -139,17 +143,10 @@ pub trait PaymentProvider {
     /// Reads checkout `id` back.
     async fn checkout(&self, id: &str) -> Result<Checkout, PaymentError>;
 
-    /// Refunds the whole of paid checkout `id`. Refused for one that is
-    /// not paid; the same `id` refunded twice gives back the same
-    /// [`Refund`], as a provider's own idempotency does.
-    async fn refund(&self, id: &str) -> Result<Refund, PaymentError>;
-}
-
-/// A refund, as the provider reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refund {
-    /// The provider's ID of it: what a payment event is recorded under.
-    pub id: String,
+    /// The order PaymentIntent `id` names in its metadata, read from the
+    /// provider: `None` when it names none. A dispute or an early fraud
+    /// warning names its charge and PaymentIntent, not the order.
+    async fn payment_intent_order(&self, id: &str) -> Result<Option<String>, PaymentError>;
 }
 
 /// One HTTP request to a provider. `form` is an
@@ -319,6 +316,8 @@ impl<H> Stripe<H> {
     /// line, the person as `client_reference_id`, and the person, the
     /// credits and the order in `metadata`, the order also its
     /// idempotency key.
+    /// The order and the person are also in the PaymentIntent's
+    /// `metadata`, so a refund of its charge names them.
     ///
     /// # Errors
     /// [`PaymentError::Invalid`] for credits or an amount below 1, or an
@@ -358,6 +357,13 @@ impl<H> Stripe<H> {
             // Neither needs a phone number.
             .append_pair("allowed_payment_method_types[0]", "card")
             .append_pair("wallet_options[link][display]", "never")
+            // The buyer pays in the order's currency: with Adaptive Pricing
+            // on for the account, Checkout would charge in the buyer's local
+            // currency, and the session's total would no longer be the
+            // order's (https://docs.stripe.com/payments/checkout/adaptive-pricing).
+            // [`read_stripe_session`] also reads a converted session's
+            // source amounts, should one come anyway.
+            .append_pair("adaptive_pricing[enabled]", "false")
             .append_pair("success_url", &new.success_url)
             .append_pair("cancel_url", &new.cancel_url)
             .append_pair("client_reference_id", &new.person)
@@ -371,6 +377,13 @@ impl<H> Stripe<H> {
             .append_pair("metadata[person]", &new.person)
             .append_pair("metadata[credits_milli]", &new.credits_milli.to_string())
             .append_pair("metadata[order]", &new.order)
+            // The PaymentIntent carries the order and the person too, and
+            // the Charge it creates copies them, so a `charge.refunded`
+            // event names the order it refunds.
+            // Stripe: https://docs.stripe.com/api/checkout/sessions/create#create_checkout_session-payment_intent_data-metadata
+            // Stripe: https://docs.stripe.com/api/charges/object#charge_object-metadata
+            .append_pair("payment_intent_data[metadata][order]", &new.order)
+            .append_pair("payment_intent_data[metadata][person]", &new.person)
             .finish();
         Ok(HttpRequest {
             method: "POST",
@@ -391,95 +404,31 @@ impl<H> Stripe<H> {
     /// [`PaymentError::Invalid`] for an ID that is not letters, digits and
     /// `_` (Stripe's are), so it names one path segment.
     pub fn read_request(&self, id: &str) -> Result<HttpRequest, PaymentError> {
+        self.get("checkout/sessions", id, "not a checkout's ID")
+    }
+
+    /// The request that reads PaymentIntent `id`.
+    ///
+    /// # Errors
+    /// As [`Stripe::read_request`].
+    pub fn payment_intent_request(&self, id: &str) -> Result<HttpRequest, PaymentError> {
+        // Stripe: https://docs.stripe.com/api/payment_intents/retrieve
+        self.get("payment_intents", id, "not a PaymentIntent's ID")
+    }
+
+    fn get(&self, what: &str, id: &str, bad: &str) -> Result<HttpRequest, PaymentError> {
         if id.is_empty()
             || id.len() > 200
             || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
-            return Err(PaymentError::Invalid("not a checkout's ID".into()));
+            return Err(PaymentError::Invalid(bad.into()));
         }
         Ok(HttpRequest {
             method: "GET",
-            url: format!("{}/v1/checkout/sessions/{id}", self.base),
+            url: format!("{}/v1/{what}/{id}", self.base),
             headers: vec![self.auth(), Self::version()],
             form: None,
         })
-    }
-
-    /// The request that refunds `payment_intent`, keyed so retrying
-    /// `order` refunds it once.
-    ///
-    /// # Errors
-    /// [`PaymentError::Invalid`] for an empty `payment_intent`.
-    pub fn refund_request(
-        &self,
-        payment_intent: &str,
-        order: &str,
-    ) -> Result<HttpRequest, PaymentError> {
-        if payment_intent.is_empty() {
-            return Err(PaymentError::Invalid("no payment intent to refund".into()));
-        }
-        let form = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("payment_intent", payment_intent)
-            .finish();
-        Ok(HttpRequest {
-            method: "POST",
-            url: format!("{}/v1/refunds", self.base),
-            headers: vec![
-                self.auth(),
-                Self::version(),
-                ("idempotency-key", format!("refund_{order}")),
-            ],
-            form: Some(form),
-        })
-    }
-}
-
-/// Reads Stripe's `payment_intent` off a paid checkout session reply.
-///
-/// # Errors
-/// As [`read_stripe_session`]; [`PaymentError::Invalid`] for one that is
-/// not yet paid; [`PaymentError::Unreadable`] for a paid one with no
-/// `payment_intent`.
-fn read_payment_intent(reply: &HttpReply) -> Result<String, PaymentError> {
-    let checkout = read_stripe_session(reply)?;
-    if !checkout.paid {
-        return Err(PaymentError::Invalid("the checkout is not paid".into()));
-    }
-    let v: Value =
-        serde_json::from_str(&reply.body).map_err(|e| PaymentError::Unreadable(e.to_string()))?;
-    v["payment_intent"]
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| PaymentError::Unreadable("a paid session with no payment_intent".into()))
-}
-
-/// Reads Stripe's answer to a refund request: a `refund` object, or
-/// Stripe's error object.
-///
-/// # Errors
-/// [`PaymentError::Refused`] for a status outside 2xx, with Stripe's
-/// `error.code` and `error.message` when it gave them;
-/// [`PaymentError::Unreadable`] for a body that is not a `refund` with an
-/// ID.
-fn read_stripe_refund(reply: &HttpReply) -> Result<Refund, PaymentError> {
-    let v: Option<Value> = serde_json::from_str(&reply.body).ok();
-    if !(200..300).contains(&reply.status) {
-        let e = v.as_ref().map(|v| &v["error"]);
-        let text = |k: &str| e.and_then(|e| e[k].as_str()).map(str::to_string);
-        return Err(PaymentError::Refused {
-            status: reply.status,
-            code: text("code").or_else(|| text("type")),
-            message: text("message").unwrap_or_else(|| "no message".into()),
-            request_id: reply.request_id.clone(),
-        });
-    }
-    let v = v.ok_or_else(|| PaymentError::Unreadable("not JSON".into()))?;
-    if v["object"] != "refund" {
-        return Err(PaymentError::Unreadable("not a refund".into()));
-    }
-    match v["id"].as_str() {
-        Some(id) => Ok(Refund { id: id.to_string() }),
-        None => Err(PaymentError::Unreadable("no id".into())),
     }
 }
 
@@ -516,6 +465,19 @@ pub fn read_stripe_session(reply: &HttpReply) -> Result<Checkout, PaymentError> 
         ));
     }
     let text = |v: &Value| v.as_str().map(str::to_string);
+    // Adaptive Pricing: a converted session's `amount_total` and `currency`
+    // are what the buyer paid in their own currency; `currency_conversion`
+    // keeps the amount in the currency the session was made in, which is
+    // what its order was priced in. A session that was not converted has none.
+    let conv = &v["currency_conversion"];
+    let (amount_minor, currency) = if conv.is_object() {
+        (
+            conv["amount_total"].as_i64(),
+            text(&conv["source_currency"]),
+        )
+    } else {
+        (v["amount_total"].as_i64(), text(&v["currency"]))
+    };
     Ok(Checkout {
         id: id.to_string(),
         url: text(&v["url"]),
@@ -527,16 +489,48 @@ pub fn read_stripe_session(reply: &HttpReply) -> Result<Checkout, PaymentError> 
         credits_milli: v["metadata"]["credits_milli"]
             .as_str()
             .and_then(|s| s.parse().ok()),
-        amount_minor: v["amount_total"].as_i64(),
-        currency: text(&v["currency"]),
+        amount_minor,
+        currency,
     })
+}
+
+/// Reads Stripe's answer to a PaymentIntent read: the order its
+/// `metadata` names, if any.
+///
+/// # Errors
+/// As [`read_stripe_session`], for a body that is not a `payment_intent`.
+pub fn read_stripe_payment_intent_order(reply: &HttpReply) -> Result<Option<String>, PaymentError> {
+    let v: Option<Value> = serde_json::from_str(&reply.body).ok();
+    if !(200..300).contains(&reply.status) {
+        let e = v.as_ref().map(|v| &v["error"]);
+        let text = |k: &str| e.and_then(|e| e[k].as_str()).map(str::to_string);
+        return Err(PaymentError::Refused {
+            status: reply.status,
+            code: text("code").or_else(|| text("type")),
+            message: text("message").unwrap_or_else(|| "no message".into()),
+            request_id: reply.request_id.clone(),
+        });
+    }
+    let v = v.ok_or_else(|| PaymentError::Unreadable("not JSON".into()))?;
+    if v["object"] != "payment_intent" {
+        return Err(PaymentError::Unreadable("not a payment_intent".into()));
+    }
+    if v["livemode"] != false {
+        return Err(PaymentError::Unreadable(
+            "a live-mode PaymentIntent, where only test mode is taken".into(),
+        ));
+    }
+    Ok(v["metadata"]["order"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string))
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl<H: HttpSend + Send + Sync> PaymentProvider for Stripe<H> {
     fn name(&self) -> &'static str {
-        "stripe"
+        STRIPE
     }
 
     async fn create_checkout(&self, new: &NewCheckout) -> Result<Checkout, PaymentError> {
@@ -551,13 +545,10 @@ impl<H: HttpSend + Send + Sync> PaymentProvider for Stripe<H> {
         read_stripe_session(&reply)
     }
 
-    async fn refund(&self, id: &str) -> Result<Refund, PaymentError> {
-        let req = self.read_request(id)?;
+    async fn payment_intent_order(&self, id: &str) -> Result<Option<String>, PaymentError> {
+        let req = self.payment_intent_request(id)?;
         let reply = self.http.send(req).await.map_err(PaymentError::Transport)?;
-        let payment_intent = read_payment_intent(&reply)?;
-        let req = self.refund_request(&payment_intent, id)?;
-        let reply = self.http.send(req).await.map_err(PaymentError::Transport)?;
-        read_stripe_refund(&reply)
+        read_stripe_payment_intent_order(&reply)
     }
 }
 
@@ -570,6 +561,7 @@ impl<H: HttpSend + Send + Sync> PaymentProvider for Stripe<H> {
 pub struct FakePayments {
     pay_at_once: bool,
     made: Mutex<BTreeMap<String, Checkout>>,
+    intents: Mutex<BTreeMap<String, Option<String>>>,
 }
 
 impl FakePayments {
@@ -582,8 +574,16 @@ impl FakePayments {
     pub fn paying() -> FakePayments {
         FakePayments {
             pay_at_once: true,
-            made: Mutex::default(),
+            ..FakePayments::default()
         }
+    }
+
+    /// Makes PaymentIntent `id`, naming `order` (or none) in its metadata.
+    pub fn intent(&self, id: &str, order: Option<&str>) {
+        self.intents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.into(), order.map(str::to_string));
     }
 
     fn made(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Checkout>> {
@@ -643,23 +643,18 @@ impl PaymentProvider for FakePayments {
             })
     }
 
-    async fn refund(&self, id: &str) -> Result<Refund, PaymentError> {
-        let c = self
-            .made()
+    async fn payment_intent_order(&self, id: &str) -> Result<Option<String>, PaymentError> {
+        self.intents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()
             .ok_or_else(|| PaymentError::Refused {
                 status: 404,
                 code: Some("resource_missing".into()),
-                message: format!("No such checkout.session: {id}"),
+                message: format!("No such payment_intent: {id}"),
                 request_id: None,
-            })?;
-        if !c.paid {
-            return Err(PaymentError::Invalid("the checkout is not paid".into()));
-        }
-        Ok(Refund {
-            id: format!("re_test_fake_{id}"),
-        })
+            })
     }
 }
 
@@ -685,6 +680,9 @@ mod tests {
         v["url"] = Value::Null;
         v["amount_total"] = json!(1000);
         v["currency"] = json!("usd");
+        // Not converted: Stripe sends `currency_conversion: null` then, while
+        // the published example fills it in with placeholder numbers.
+        v["currency_conversion"] = Value::Null;
         v["client_reference_id"] = json!("u_77c0zz");
         v["metadata"] =
             json!({"person": "u_77c0zz", "credits_milli": "1000000", "order": "ord_k1"});
@@ -777,6 +775,7 @@ mod tests {
             ("mode", "payment"),
             ("allowed_payment_method_types[0]", "card"),
             ("wallet_options[link][display]", "never"),
+            ("adaptive_pricing[enabled]", "false"),
             (
                 "success_url",
                 "https://clax.example/me?paid={CHECKOUT_SESSION_ID}",
@@ -793,6 +792,8 @@ mod tests {
             ("metadata[person]", "u_77c0zz"),
             ("metadata[credits_milli]", "1000000"),
             ("metadata[order]", "ord_k1"),
+            ("payment_intent_data[metadata][order]", "ord_k1"),
+            ("payment_intent_data[metadata][person]", "u_77c0zz"),
         ];
         let want: Vec<(String, String)> = want
             .iter()
@@ -866,8 +867,10 @@ mod tests {
                 order: None,
                 person: None,
                 credits_milli: None,
-                amount_minor: None,
-                currency: None,
+                // The published example carries a `currency_conversion`
+                // (placeholder numbers), so its source amount is what is read.
+                amount_minor: Some(1117121693),
+                currency: Some("usd".into()),
             }
         );
     }
@@ -894,6 +897,30 @@ mod tests {
         assert_eq!(
             (asked[0].method, asked[1].method, asked[1].form.as_ref()),
             ("POST", "GET", None)
+        );
+    }
+
+    #[test]
+    fn a_converted_paid_session_reads_in_the_orders_currency() {
+        let mut v = paid_session();
+        v["currency"] = json!("eur");
+        v["amount_total"] = json!(930);
+        v["currency_conversion"] = json!({
+            "amount_subtotal": 1000,
+            "amount_total": 1000,
+            "fx_rate": "0.93",
+            "source_currency": "usd"
+        });
+        let c = read_stripe_session(&HttpReply {
+            status: 200,
+            body: v.to_string(),
+            request_id: None,
+        })
+        .unwrap();
+        assert!(c.paid);
+        assert_eq!(
+            (c.amount_minor, c.currency.as_deref()),
+            (Some(1000), Some("usd"))
         );
     }
 

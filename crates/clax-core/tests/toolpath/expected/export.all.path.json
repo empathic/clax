@@ -7093,13 +7093,101 @@
             ],
             "timestamp": "2026-10-06T14:09:48.133Z"
           }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697": {
+              "structural": {
+                "clawed_back_milli": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:a3c25177bb8fb18ab261743d2296eb0edb79ee7234493f24f20b8f85b5b9a9d8"
+                },
+                "order": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:9f7bf36eae392d832d5dd5ca3343ec988b5d3c3ce31a86f8382fe5204bedfe95"
+                },
+                "person": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:e86a04ec8ac7b7760216f7040e4c86a4d2329a4cbfece5e63bdd7e75e1011f78"
+                },
+                "shortfall_milli": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:ad1e2e29fe1631ddf7bedaadffe63c4efd61e6909a1ed0648e7b9645bd27dab5"
+                },
+                "type": "clax.admin.refund"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "admin.refund",
+              "seq": 134,
+              "v": 1,
+              "via": "web"
+            },
+            "description": "Refunded order unknown for person unknown, clawing back unknown credits"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000134",
+            "parents": [
+              "e000000000133"
+            ],
+            "timestamp": "2026-10-06T14:09:49.134Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697": {
+              "structural": {
+                "delta_milli": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:d7fd7bad1858858e49e23622e5a8fe5a323939a9b53f144ed149ad3378a986bd"
+                },
+                "person": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:e86a04ec8ac7b7760216f7040e4c86a4d2329a4cbfece5e63bdd7e75e1011f78"
+                },
+                "reason": {
+                  "redacted": "unclassified",
+                  "sha256": "sha256:5b87b83051ecc8927237b50949fafb7a6c27a4dd94e0f271090dbc513c5265b2"
+                },
+                "type": "clax.admin.credits_adjust"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "admin.credits_adjust",
+              "seq": 135,
+              "v": 1,
+              "via": "web"
+            },
+            "description": "Raised person unknown credits by 0: unknown"
+          },
+          "step": {
+            "actor": "human:clax-owner",
+            "id": "e000000000135",
+            "parents": [
+              "e000000000134"
+            ],
+            "timestamp": "2026-10-06T14:09:50.135Z"
+          }
         }
       ],
       "path": {
         "base": {
           "uri": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697"
         },
-        "head": "e000000000133",
+        "head": "e000000000135",
         "id": "clax-install-6a1f0c3e"
       },
       "meta": {
@@ -7284,7 +7372,7 @@
       "clax_version": "0.3.1",
       "first_seq": 1,
       "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
-      "last_seq": 133,
+      "last_seq": 135,
       "redaction": [
         "no-text",
         "no-names",

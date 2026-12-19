@@ -106,7 +106,11 @@ path or the diagnostics; dev's smoke does, on every merge to `main`.
 Only writers' branches get previews: `preview.yml` deploys a pull request
 whose branch is in this repository, which only someone with write access
 can push. Pull requests from forks get no preview: their runs are not
-given the `preview` environment's secrets.
+given the `preview` environment's secrets. Its `worker` job builds the
+Worker with no secret and no environment, on a Blacksmith runner from
+main's Bazel state, read only (`docs/bazel.md`, "CI"); the `deploy` job,
+on GitHub's runner, holds the secrets and deploys that build with
+`--no-build`, which refuses a Worker built from another tree.
 
 ## GitHub sign-in on every environment
 

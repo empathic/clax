@@ -458,6 +458,9 @@ impl<'t> Shop<'t> {
         let answer = match (r.0, &r.1) {
             (200, v) if v["ignored"] == true => "200 ignored".into(),
             (200, v) if v["recorded"] == true => "200 recorded".into(),
+            (200, v) if v["refused"].is_string() => {
+                format!("200 refused {}", v["refused"].as_str().unwrap())
+            }
             (200, _) => "200 already recorded".into(),
             _ => told(&r),
         };
