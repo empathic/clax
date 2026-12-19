@@ -278,6 +278,28 @@ pub(crate) const DOCS_PROBE_PATH: &str = "/_internal/clax/app-data-probe";
 const DOCS_MOVED_KEY: &str = crate::app_docs::DOCS_MOVED_KEY;
 /// The path of a relay of the instance's events (the shell object's).
 const RELAY_PATH: &str = "/_internal/clax/relay";
+/// The path of the instance's question whether a claim may write (the
+/// shell object's, which holds the live seats).
+const MAY_WRITE_PATH: &str = "/_internal/clax/may-write";
+/// The path of the instance's question for the shell object's live view
+/// of its clax (`clax_http::site_host::LiveView`).
+const LIVE_VIEW_PATH: &str = "/_internal/clax/live-view";
+
+/// The instance's question for the live view ([`LIVE_VIEW_PATH`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LiveViewAsk {
+    artifact: String,
+    #[serde(default)]
+    spectator: Option<String>,
+}
+
+/// The instance's question whether `claim` may write on the shell
+/// object's clax ([`MAY_WRITE_PATH`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MayWrite {
+    artifact: String,
+    claim: clax_core::seats::Claim,
+}
 /// The path of the shell object's messages to the app object.
 pub(crate) const ACCESS_PATH: &str = "/_internal/clax/access";
 /// A shell object's messages to its app object (see the module docs).
@@ -670,6 +692,36 @@ impl Host {
                     };
                     self.docs_probe(&v)
                 }
+                LIVE_VIEW_PATH if self.role == Role::Shell => {
+                    let ask: LiveViewAsk = match req.json().await {
+                        Ok(a) => a,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    let Some(inst) = self.held_server(&ask.artifact) else {
+                        return Response::error("no copy", 404);
+                    };
+                    self.revive(&inst).await;
+                    let view = clax_http::site_host::live_view_here(
+                        &inst.app,
+                        &ask.artifact,
+                        ask.spectator.as_deref(),
+                    );
+                    self.schedule(&inst).await;
+                    Response::from_json(&view)
+                }
+                MAY_WRITE_PATH if self.role == Role::Shell => {
+                    let ask: MayWrite = match req.json().await {
+                        Ok(a) => a,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    let Some(inst) = self.held_server(&ask.artifact) else {
+                        return Response::error("no copy", 404);
+                    };
+                    self.revive(&inst).await;
+                    let may = inst.app.seats.may_write(&ask.artifact, &ask.claim);
+                    self.schedule(&inst).await;
+                    Response::from_json(&serde_json::json!({ "may": may }))
+                }
                 RELAY_PATH if self.role == Role::Shell => {
                     let batch: clax_realtime::relay::RelayBatch = match req.json().await {
                         Ok(b) => b,
@@ -810,6 +862,12 @@ impl Host {
             return not_found();
         }
         self.serve_site(req).await
+    }
+
+    /// The server over the object's copy, when it holds `aid`'s.
+    fn held_server(&self, aid: &str) -> Option<Rc<Instance>> {
+        let held = self.artifact.borrow().clone();
+        held.filter(|a| a == aid).and_then(|_| self.instance().ok())
     }
 
     /// Takes `batch`, the instance's events of the shell object's clax, in
@@ -1445,6 +1503,21 @@ impl WorkerSites {
         Ok(artifact.max(shell))
     }
 
+    /// POSTs `body` to `path` on `aid`'s shell object: its answer, whatever
+    /// its status.
+    async fn ask_shell(&self, aid: &ArtifactId, path: &str, body: String) -> Result<Response> {
+        let stub = self
+            .env
+            .0
+            .durable_object(crate::shell::CLAX_SHELL_BINDING)?
+            .get_by_name(aid.as_str())?;
+        let mut init = worker::RequestInit::new();
+        init.with_method(worker::Method::Post)
+            .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+        let req = Request::new_with_init(&format!("http://{CLAX_INTERNAL}{path}"), &init)?;
+        stub.fetch_with_request(req).await
+    }
+
     /// POSTs `body` to `path` on `aid`'s object of `binding`, as
     /// [`WorkerSites::post`] answers for one.
     async fn post_to(
@@ -1500,6 +1573,72 @@ impl SiteHost for WorkerSites {
         let body = serde_json::to_string(&copy).map_err(io)?;
         worker::send::SendFuture::new(async move {
             self.post(aid, COPY_PATH, Ok(body)).await.map_err(io)
+        })
+        .await
+    }
+
+    /// Asks `aid`'s shell object, which holds its live seats and presence,
+    /// for its live view; `None` when it holds no copy or did not answer.
+    async fn live_view(
+        &self,
+        aid: &ArtifactId,
+        spectator: Option<String>,
+    ) -> Option<clax_http::site_host::LiveView> {
+        let body = serde_json::to_string(&LiveViewAsk {
+            artifact: aid.as_str().to_string(),
+            spectator,
+        })
+        .ok()?;
+        worker::send::SendFuture::new(async move {
+            let asked = async {
+                let mut res = self.ask_shell(aid, LIVE_VIEW_PATH, body).await?;
+                if res.status_code() != 200 {
+                    return Ok(None);
+                }
+                Ok::<_, worker::Error>(Some(res.json().await?))
+            };
+            match asked.await {
+                Ok(v) => v,
+                Err(e) => {
+                    worker::console_warn!("{aid}'s shell object was not asked its live view: {e}");
+                    None
+                }
+            }
+        })
+        .await
+    }
+
+    /// Asks `aid`'s shell object, which holds its live seats, whether
+    /// `claim` may write; `None` when it holds no copy (404), and so no
+    /// seat of it. An error when it did not answer.
+    async fn may_write(
+        &self,
+        aid: &ArtifactId,
+        claim: &clax_core::seats::Claim,
+    ) -> clax_core::Result<Option<bool>> {
+        let body = serde_json::to_string(&MayWrite {
+            artifact: aid.as_str().to_string(),
+            claim: claim.clone(),
+        })
+        .map_err(io)?;
+        worker::send::SendFuture::new(async move {
+            let asked = async {
+                let mut res = self.ask_shell(aid, MAY_WRITE_PATH, body).await?;
+                match res.status_code() {
+                    200 => {}
+                    404 => return Ok(None),
+                    s => return Err(worker::Error::RustError(format!("answered {s}"))),
+                }
+                let v: serde_json::Value = res.json().await?;
+                match v["may"].as_bool() {
+                    Some(may) => Ok(Some(may)),
+                    None => Err(worker::Error::RustError("answered no `may`".into())),
+                }
+            };
+            asked.await.map_err(|e| {
+                worker::console_warn!("{aid}'s shell object was not asked about a write: {e}");
+                io(e)
+            })
         })
         .await
     }
