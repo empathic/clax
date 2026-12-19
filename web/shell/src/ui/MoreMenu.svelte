@@ -14,7 +14,7 @@
   // (`shell-controls.ts`). Then open raw and copy link, and Versions at phone width,
   // where the version button is hidden; Versions closes the menu and opens
   // the version menu (`onVersions`), and Fork (`onFork`, when the viewer may
-  // fork) forks the shown version. On a live page (`pageHref`, the page's
+  // fork) opens the Fork dialog for the shown version. On a live page (`pageHref`, the page's
   // URL) phone width also lists Open page, and Versions reads Snapshots; where
   // the viewer may clone the artifact (`onClone`), it lists Clone with git at
   // every width (the bar has no Clone button), which opens the Clone dialog;
@@ -50,7 +50,7 @@
   import { ASKING, asking } from "./asking.svelte";
   import type { PublishOpener, ThreadsItem, UsageItem } from "./more-menu.svelte";
 
-  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null, threads = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null; threads?: ThreadsItem | null } = $props();
+  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null, threads = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?: (() => void) | null; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null; threads?: ThreadsItem | null } = $props();
   let open = $state(false);
   const app = onHost();
   // Phone width, as the bar's `hide-sm` rule draws it; read on each open.
@@ -111,7 +111,7 @@
       {#if phone && onVersions}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onVersions(); }}>{pageHref ? "Snapshots" : "Versions"}</button>{/if}
       {#if phone && onPeople}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPeople(); }}>People and agents</button>{/if}
       {#if narrow && onBot}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onBot.open(); }}>{onBot.label}</button>{/if}
-      {#if phone && onFork}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onFork(); }}>Fork</button>{/if}
+      {#if phone && onFork}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onFork(); }}>Fork…</button>{/if}
       {#if phone && pageHref && /^https?:\/\//.test(pageHref)}<a role="menuitem" tabindex="-1" href={pageHref} target="_blank" rel="noopener noreferrer" onclick={close}>Open page</a>{/if}
       {#if app}
         <!-- The app's bar has Share. -->

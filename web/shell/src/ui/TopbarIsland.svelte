@@ -28,9 +28,10 @@
   // (an artifact a version of which carries an app bundle), Get in Clax, its
   // own lazy chunk, links to the app's get page (on a phone, a more menu item),
   // drawn as a ghost for the owner's shell and whoever may share the app.
-  // Fork (an icon, its own lazy chunk: the shown version, into an artifact of the viewer's) comes with the
-  // more menu, for the owner's shell and a viewer who may fork (`may_fork`); on a phone it is a more
-  // menu item. Neither shows on a live page or a deleted one; a spectator,
+  // Fork (an icon, its own lazy chunk: the shown version, into an artifact of the viewer's, once the
+  // Fork dialog, another lazy chunk, has asked) comes with the more menu, for the owner's shell and
+  // a viewer who may fork (`may_fork`); on a phone it is a more menu item, Fork…, opening the same
+  // dialog. Neither shows on a live page or a deleted one; a spectator,
   // who reads, forks too. Publish (to a public Clax this Clax is signed in
   // to) comes with the more menu too, in the owner's shell of a local daemon
   // only; on a phone it is a more menu item. The more menu's Permissions…
@@ -65,7 +66,7 @@
   import { type ArtifactController, commentsOff, viewReady } from "../view/artifact-controller";
   import { after } from "../clock";
   import { BAR_WAIT_MS, barDecided, decided as known } from "../view/deciders.svelte";
-  import { analyticsOpen, botOpen, clone, cloneOpen, forkButton, getInClax, inspectable, legal, loading, moreMenu, permissions, permissionsOpen, publish, publishOpen, share, shareOpen, usage, who } from "./more-menu.svelte";
+  import { analyticsOpen, botOpen, clone, cloneOpen, forkButton, forkOpen, getInClax, inspectable, legal, loading, moreMenu, permissions, permissionsOpen, publish, publishOpen, share, shareOpen, usage, who } from "./more-menu.svelte";
   import SampleCount from "./SampleCount.svelte";
   import { feedbackDeciding, feedbackMenu } from "../feedback/slot.svelte";
   import { late, markShown } from "./topbar-gate.svelte";
@@ -86,7 +87,6 @@
   const Share = $derived(share.current);
   const Publish = $derived(publish.current);
   const Permissions = $derived(permissions.current);
-  let forking = $state(false);
   // The owner's shell (it holds the token) may always fork; anyone else as
   // the daemon says (`may_fork`). The block says whose it is; else the
   // token's answer does, which the bar waits for (`barDecided`).
@@ -118,11 +118,6 @@
     document.querySelector(".page > .topbar")?.dispatchEvent(new Event("clax-bar-shown"));
     void tick().then(markShown);
   });
-  /** Forks version `n` into an artifact of the viewer's and opens it. */
-  function fork(n: number) {
-    forking = true;
-    void import("../view/fork").then(m => m.forkVersion(ctl.id, n, ctl.setNotice)).finally(() => { forking = false; });
-  }
 </script>
 
 {#if viewReady(s)}
@@ -144,7 +139,7 @@
   <VersionMenu {shown} {latest} newer={s.deleted ? null : s.newer} onLatest={s.deleted ? undefined : () => ctl.reloadLatest()} live={!!live} dot={s.decided?.dot ?? false} open={s.menu === "versions"} onToggle={() => ctl.openMenu("versions")}
     input={() => ({ versions: s.data.versions, latest, shown, now: new Date(), threads: s.threads, numbers: ctl.numbers(s), me: s.me?.public_id ?? null, live: !!live })}
     hrefFor={n => ctl.here(n === latest ? null : n, s)} onChoose={n => { ctl.closeMenu(); ctl.chooseVersion(n); }} />
-  <span class="slot" use:late>{#if forkable && Fork}<Fork {shown} disabled={forking} onFork={() => fork(shown)} />{/if}</span>
+  <span class="slot" use:late>{#if forkable && Fork}<Fork id={ctl.id} {shown} title={s.data.artifact.title} />{/if}</span>
   <span class="slot" use:late>{#if GetInClax && s.data.artifact.app && !s.deleted}<GetInClax id={ctl.id} ghost={ownerShell || !!s.data.artifact.may_share} />{/if}</span>
   <span class="slot" use:late>{#if Share && s.data.artifact.may_share && !s.deleted}<Share id={ctl.id} title={s.data.artifact.title} onComments={on => ctl.noteComments(on)} />{/if}</span>
   {#if Clone && !live && !s.deleted}<Clone id={ctl.id} />{/if}
@@ -154,7 +149,7 @@
   <!-- The feedback menu's place while its integration starts, where the page knows it will (its button's box). -->
   <span class="slot" use:late>{#if feedbackMenu.current}<feedbackMenu.current />{:else if known.feedback && feedbackDeciding.current}<span class="fb fb-wait" aria-hidden="true"></span>{/if}</span>
   {#if MoreMenu}
-    <MoreMenu rawHref={s.deleted ? null : ctl.rawHref(s)} canCopy={!!navigator.clipboard && !s.deleted} onCopy={() => ctl.copyLink()} getHref={s.data.artifact.app && !s.deleted ? `/a/${encodeURIComponent(ctl.id)}/get` : null} onVersions={() => ctl.openMenu("versions")} pageHref={live?.page_url} onFork={forkable && !forking ? () => fork(shown) : undefined} onClone={live || s.deleted ? null : cloneOpen.current} onShare={s.deleted ? null : shareOpen.current} onPublish={live || s.deleted ? null : publishOpen.current} onPermissions={mayApprove ? permissionsOpen.current : null} onAnalytics={analyticsOpen.current} onPeople={Who ? () => ctl.openMenu("people") : null} onBot={botOpen.current} usage={usage.current} legal={legal.current} inspectHref={inspectable.current && !s.deleted ? `/inspect/${ctl.id}${shown < latest ? `?v=${shown}` : ""}` : null} threads={{ open: s.panel, count: ctl.openCount(s), toggle: () => ctl.togglePanel() }} />
+    <MoreMenu rawHref={s.deleted ? null : ctl.rawHref(s)} canCopy={!!navigator.clipboard && !s.deleted} onCopy={() => ctl.copyLink()} getHref={s.data.artifact.app && !s.deleted ? `/a/${encodeURIComponent(ctl.id)}/get` : null} onVersions={() => ctl.openMenu("versions")} pageHref={live?.page_url} onFork={forkable ? forkOpen.current : null} onClone={live || s.deleted ? null : cloneOpen.current} onShare={s.deleted ? null : shareOpen.current} onPublish={live || s.deleted ? null : publishOpen.current} onPermissions={mayApprove ? permissionsOpen.current : null} onAnalytics={analyticsOpen.current} onPeople={Who ? () => ctl.openMenu("people") : null} onBot={botOpen.current} usage={usage.current} legal={legal.current} inspectHref={inspectable.current && !s.deleted ? `/inspect/${ctl.id}${shown < latest ? `?v=${shown}` : ""}` : null} threads={{ open: s.panel, count: ctl.openCount(s), toggle: () => ctl.togglePanel() }} />
   {:else}
     <span class="more-slot"></span>
   {/if}
