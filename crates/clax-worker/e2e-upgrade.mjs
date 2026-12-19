@@ -27,7 +27,10 @@
 //    its pass over every artifact reports complete (`GET /_worker/requests`,
 //    `site_copies.complete_at`) and replays it again. Then it checks that writes
 //    still work: a comment, a version, a document written from a site, and
-//    a sign-out that refuses the browser's next request.
+//    a sign-out that refuses the browser's next request. A site cookie from
+//    before passes holds no pass: each site write is made with the cookie
+//    the holder's browser gets by loading the site with its old one (sent
+//    to sign in, and back with a pass).
 // 3. Every answer is compared with the old Worker's after normalisation
 //    (times, tokens, codes; normalise below), and every difference is
 //    listed: the request, the actor, the old answer and the new one. A
@@ -63,8 +66,13 @@ const MODES = ["per_clax"];
 /** Differences the branch intends, each documented where `where` says.
  * An entry matches a difference by its mode (or "*"), its request key (a
  * RegExp over `<actor> <method> <path>`), its part when it names one (of
- * a request with several answers) and its field ("status",
- * "header:<name>" or "body"). */
+ * a request with several answers: a string, or a RegExp) and its field
+ * ("status", "header:<name>" or "body"; or a list of them). Two optional
+ * conditions narrow it further, each given the two whole normalised
+ * answers: `as(r)`, a view of an answer, allows the difference only when
+ * the old and new answers' views are equal (and marks it `restart` when
+ * they are not and the control's view equals the new one's); `when(old,
+ * new)` allows it only when it holds. */
 const ALLOWED = [
   // { mode: "*", key: /^anonymous GET example\b/, field: "header:x-example", why: "…", where: "docs/contract.md:123" },
   {
@@ -72,10 +80,75 @@ const ALLOWED = [
     key: /frame handshake$/,
     part: "code",
     field: "body",
+    when: (x, y) => typeof x?.body?.src === "string" && same(y?.body, { code: "<code>" }),
     why: "the shell's code is asked at POST /api/artifacts/<ID>/pass, which answers {code}, where /site-code answered {src}",
     where: "docs/contract.md, the frame's handshake (`POST /api/artifacts/<id>/pass`)",
   },
+  {
+    mode: "*",
+    key: /^\S+ GET \/(a\/[0-9a-z]{12})?$|site\(.*\) (\/|\/_clax\/v\/2\/)$|frame handshake$/,
+    part: /^(|v\/2 with its cookie)$/,
+    field: ["body", "header:etag"],
+    as: buildFiles,
+    why: "the shell's and the page runtime's own files are this build's: the shell asks for a pass and runs the background hand-off, and the bridge's room socket connects again after a 4401 `reproof`; the pages name those files (`/_clax/shell/<name>-<hash>.js`, `/_clax/bridge.js?v=<hash>`), and are otherwise the same",
+    where: "the access design of 2026-12-17, \"Handing a browser its pass\" and rules 10 and 11; docs/contract.md, a site's access (\"While the page stays, the shell makes the frame's pass again\")",
+  },
+  {
+    mode: "*",
+    key: /site\(/,
+    field: "body",
+    as: (r) => (r?.status === 401 ? JSON.stringify(r.body).replace("needs a site session: open it from Clax", "needs a pass: open it from Clax") : r),
+    why: "a site's 401 `site_session_required` names what the site needs, which is now a pass; its code is the same",
+    where: "the access design of 2026-12-17, \"Credentials\" (Pass) and rule 2; docs/contract.md, a site's access (\"the site cookie … holding a pass\")",
+  },
+  {
+    mode: "*",
+    key: /site\(.*\) \/ \[old site cookie\]$/,
+    field: "status",
+    when: (x, y) => x?.status === 200 && y?.status === 302 && /^http:\/\/localhost:\d+\/site-signin\?host=[0-9a-z]{12}\.localhost%3A\d+&next=%2F&state=/.test(y.headers?.location ?? ""),
+    why: "a site cookie from before passes holds no pass, so a page load with it is sent to sign in by way of the instance's origin, which hands the browser a pass (the sign-in redirect is checked to land in writes)",
+    where: "the access design of 2026-12-17, rules 2 and 11; docs/contract.md, a site's access (\"Without one, a navigation … is sent (302) to the main origin's /site-signin\")",
+  },
+  {
+    mode: "*",
+    key: /\[old site cookie\]$|site\(Ledger\) a draft's file$/,
+    part: /^(|list|list after|upload|owner's site cookie|sam's site cookie|the owner's site cookie and token)$/,
+    field: ["status", "body"],
+    when: (x, y) => y?.status === 401 && y.body?.error?.code === "site_session_required",
+    why: "a site cookie from before passes holds no pass, and a site not open to the world serves no request without one: anything but a page load is refused 401 `site_session_required` (a token beside it was not read on a site before either)",
+    where: "the access design of 2026-12-17, rule 2 and \"Callers and routes outside the rules\" (Tokens); docs/contract.md, a site's access (\"anything else answers 401 site_session_required\")",
+  },
+  {
+    mode: "*",
+    key: /asset upload, list and delete \[old site cookie\]$/,
+    part: "delete",
+    field: "body",
+    when: (x, y) => y === null || y === undefined,
+    why: "no asset is deleted where none was uploaded: the upload with a site cookie from before passes is refused (above)",
+    where: "the access design of 2026-12-17, rule 2; docs/contract.md, a site's access",
+  },
+  {
+    mode: "*",
+    key: /site\(Tide board\) \/_clax\/api\/room \[old site cookie\]$/,
+    part: "probe",
+    field: "body",
+    when: (x, y) => y?.welcomed === false && y?.acked === false,
+    why: "a site cookie from before passes holds no pass, and a socket whose pass is refused is not served; the page's room script connects again with the pass its shell's hand-off gives it",
+    where: "the access design of 2026-12-17, rules 2 and 10; docs/contract.md, a site's access (\"its room socket's next connection carry a pass\")",
+  },
 ];
+
+/** An answer with the build's own files named without their content hash
+ * (`<name>-<hash>.js` of the shell, the bridge's `?v=<hash>`) and no
+ * entity tag, which hashes the body. */
+function buildFiles(r) {
+  if (!r || r.status === undefined) return r;
+  const body = JSON.stringify(r.body)
+    .replace(/(\/_clax\/shell\/|\\?")([A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*?)-[A-Za-z0-9_-]{8}\.(js|css|json)\b/g, "$1$2.$3")
+    .replace(/\/_clax\/bridge\.js\?v=[0-9a-f]+/g, "/_clax/bridge.js");
+  const { etag: _etag, ...headers } = r.headers ?? {};
+  return { status: r.status, headers, body };
+}
 
 /** The response headers compared. Left out: `date`, `content-length` (the
  * body is compared), `x-clax-served-by` and `x-clax-object` (the test
@@ -216,22 +289,25 @@ class World {
   /** The frame handshake for `actor` on `aid`'s site: the three requests'
    * answers, and the site cookie it ends with ("" when it did not). The
    * shell asks its code at `POST /api/artifacts/<ID>/pass` (`{code}`); a
-   * Worker before passes has no such route (404) and is asked at its
-   * `/site-code` (`{src}`). */
+   * Worker before passes is asked at its `/site-code` (`{src}`), as its
+   * own shell did. Which Worker it is shows in its start page: one with
+   * passes hands out the hash of the secret its state cookie holds, one
+   * before hands out the secret itself. (Not by `/pass` answering 404: a
+   * Worker before answers a guest's request on a route it lacks 401.) */
   async handshake(actor, aid) {
     const started = await send(this.port, "GET", "/_clax/session/start?next=%2F", { host: this.siteHost(aid) });
-    // The cookie holds the state's secret; the page hands out what the
-    // code is bound to (its hash; the secret itself on a build before).
     const secret = setCookie(started, "clax_site_state");
     const state = /"state":"([A-Za-z0-9_-]+)"/.exec(started.text ?? "")?.[1] ?? secret;
-    let minted = await this.app(actor, "POST", `/api/artifacts/${aid}/pass`, { state });
+    const passes = state !== secret;
+    let minted;
     let path = null;
-    if (minted.status === 404) {
+    if (passes) {
+      minted = await this.app(actor, "POST", `/api/artifacts/${aid}/pass`, { state });
+      if (typeof minted.json?.code === "string") path = `/_clax/session?${new URLSearchParams({ code: minted.json.code, state, next: "/" })}`;
+    } else {
       minted = await this.app(actor, "POST", `/api/artifacts/${aid}/site-code`, { next: "/", partitioned: true, state });
       const src = minted.json?.src;
       if (typeof src === "string" && src.includes("/_clax/session")) path = src.slice(src.indexOf("/_clax/session"));
-    } else if (typeof minted.json?.code === "string") {
-      path = `/_clax/session?${new URLSearchParams({ code: minted.json.code, state, next: "/" })}`;
     }
     let redeemed = null;
     let cookie = "";
@@ -240,6 +316,27 @@ class World {
       cookie = setCookie(redeemed, "clax_site");
     }
     return { started, minted, redeemed, cookie };
+  }
+  /** A tab's page load of `aid`'s site with site cookie `cookie`, as a
+   * browser makes it: when the site sends it to sign in (302 to the public
+   * origin's `/site-signin`), the browser follows there with `actor`'s
+   * session and back to the site's `/_clax/session` with the state
+   * cookie the site set. The site cookie the browser ends with: the one
+   * it had when the page was served, a new one when the redirects set
+   * it, else "". */
+  async pageLoad(actor, aid, cookie) {
+    const nav = { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+    const page = await this.site(aid, "GET", "/", cookie, undefined, nav);
+    const to = page.headers.location ?? "";
+    if (page.status === 200) return cookie;
+    if (page.status !== 302 || !to.startsWith(`${this.origin}/site-signin?`)) return "";
+    const state = setCookie(page, "clax_site_state");
+    const a = this.actors[actor] ?? {};
+    const signin = await send(this.port, "GET", to.slice(this.origin.length), { host: this.host, ...nav, "sec-fetch-site": "same-site", ...(a.cookie ? { cookie: `clax_session=${a.cookie}` } : {}) });
+    const back = signin.headers.location ?? "";
+    if (signin.status !== 302 || !back.startsWith(`${this.siteOrigin(aid)}/_clax/session?`)) return "";
+    const redeemed = await send(this.port, "GET", back.slice(this.siteOrigin(aid).length), { host: this.siteHost(aid), ...nav, "sec-fetch-site": "cross-site", cookie: `clax_site_state=${state}` });
+    return setCookie(redeemed, "clax_site");
   }
   async mcp(token, method, params, session) {
     const headers = { host: this.host, "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` };
@@ -629,6 +726,9 @@ function normJson(v, key = "") {
   }
   if (TIME_KEY.test(key) && (typeof v === "number" || typeof v === "string")) return "<time>";
   if (key === "key" && typeof v === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(v)) return "<key>";
+  // A hand-off's single-use code (`POST /api/artifacts/<ID>/pass`), minted
+  // anew by each request; an error's `code` is a short name.
+  if (key === "code" && typeof v === "string" && /^[A-Za-z0-9_-]{32,}$/.test(v)) return "<code>";
   if (typeof v === "string") return normText(v);
   return v;
 }
@@ -748,8 +848,17 @@ function differences(mode, pass, list, was, now, control) {
         if (y?.status >= 500) marks.push("5xx");
         if ([401, 403, 404].includes(y?.status) && x?.status !== y?.status) marks.push(`new ${y.status}`);
         const pick = (r) => (r?.status === undefined ? r : field === "status" ? { status: r.status, body: r.body } : field === "body" ? r.body : r.headers?.[field.slice(7)]);
-        const restart = c !== undefined && same(pick(c), pick(y));
-        const allowed = ALLOWED.find((e) => (e.mode === "*" || e.mode === mode) && e.key.test(key) && (e.part === undefined || e.part === part) && e.field === field);
+        const entries = ALLOWED.filter(
+          (e) =>
+            (e.mode === "*" || e.mode === mode) &&
+            e.key.test(key) &&
+            (e.part === undefined || (e.part instanceof RegExp ? e.part.test(part) : e.part === part)) &&
+            [].concat(e.field).includes(field),
+        );
+        // Seen through an entry's view, a difference the view keeps that
+        // the control's answer has too is main's across a restart.
+        const restart = c !== undefined && (same(pick(c), pick(y)) || entries.some((e) => e.as && !same(e.as(x), e.as(y)) && same(e.as(c), e.as(y))));
+        const allowed = entries.find((e) => (!e.as || same(e.as(x), e.as(y))) && (!e.when || e.when(x, y)));
         found.push({ mode, pass, request: where, actor, field, marks, old: pick(x), new: pick(y), restart, allowed: allowed ? `${allowed.why} (${allowed.where})` : null });
       }
     }
@@ -777,19 +886,39 @@ async function writes(w) {
   note("Sam's agent replies through /mcp in its old session", !ac.error && ac.res.status === 200, ac.res);
   const v = await w.app("token", "POST", `/api/artifacts/${tide}/versions`, { if_version: 2, files: { "index.html": { content: PAGE("Tide tables", 3), encoding: "utf8" } } });
   note("the owner publishes Tide tables' version 3", v.status < 300, v);
-  const v3 = await w.site(tide, "GET", "/_clax/v/3/", w.siteCookies["owner Tide tables"]);
-  note("the owner's old site cookie reads version 3 on the site", v3.status === 200 && v3.text.includes("Version 3."), v3);
-  const doc = await w.site(w.ids.Ledger, "PUT", "/_clax/api/docs/notes/n4", w.siteCookies["owner Ledger"], JSON.stringify({ data: { t: "Dock" } }), { "content-type": "application/json" });
+  // Each holder's browser opens the site as it had it: a site cookie
+  // from before passes is sent to sign in, and comes back with a pass
+  // (`pageLoad`), as the shell's frame gets one by its handshake.
+  const holder = async (actor, name) => {
+    const cookie = await w.pageLoad(actor, w.ids[name], w.siteCookies[`${actor} ${name}`]);
+    note(`${actor}'s browser loads ${name}'s site with its old site cookie and holds a site cookie after`, Boolean(cookie), null);
+    return cookie;
+  };
+  const ownerTide = await holder("owner", "Tide tables");
+  const v3 = await w.site(tide, "GET", "/_clax/v/3/", ownerTide);
+  note("the owner's site cookie reads version 3 on the site", v3.status === 200 && v3.text.includes("Version 3."), v3);
+  const ownerLedger = await holder("owner", "Ledger");
+  const doc = await w.site(w.ids.Ledger, "PUT", "/_clax/api/docs/notes/n4", ownerLedger, JSON.stringify({ data: { t: "Dock" } }), { "content-type": "application/json" });
   note("the owner's page writes a document on the Ledger's site", doc.status === 200, doc);
   const back = await w.app("token", "GET", `/api/artifacts/${w.ids.Ledger}/docs/notes/n4`);
   note("the instance's API reads that document back", back.status === 200 && back.json?.doc?.data?.t === "Dock", back);
-  const samDoc = await w.site(w.ids.Ledger, "PUT", "/_clax/api/docs/notes/n5", w.siteCookies["sam Ledger"], JSON.stringify({ data: { t: "Row" } }), { "content-type": "application/json" });
+  const samLedger = await holder("sam", "Ledger");
+  const samDoc = await w.site(w.ids.Ledger, "PUT", "/_clax/api/docs/notes/n5", samLedger, JSON.stringify({ data: { t: "Row" } }), { "content-type": "application/json" });
   note("Sam's page writes a document on the Ledger's site", samDoc.status === 200, samDoc);
+  const miaTide = await holder("mia", "Tide tables");
+  const miaWho = await w.site(tide, "GET", "/_clax/api/whoami", miaTide);
+  note("Mia's (a guest's, by the link) site cookie reads Tide tables' site", miaWho.status === 200, miaWho);
+  const samBoard = await holder("sam", "Tide board");
+  const room = await roomProbe(w, w.ids["Tide board"], samBoard);
+  note("Sam's page joins a room on the Tide board's site", room.welcomed && room.acked, { status: 0, text: JSON.stringify(room) });
+  const samHarbour = await holder("sam", "Harbour log");
+  const siteBefore = await w.site(w.ids["Harbour log"], "GET", "/_clax/api/whoami", samHarbour);
+  note("Sam's site cookie reads the Harbour log's site before he signs out", siteBefore.status === 200, siteBefore);
   const out1 = await w.app("sam", "POST", "/api/hosted/signout", {});
   note("Sam signs out", out1.status < 300, out1);
   const after = await w.app("sam", "GET", "/api/inbox");
   note("Sam's browser is refused its next request after signing out", after.status === 401 || after.status === 403, after);
-  const siteAfter = await w.site(w.ids["Harbour log"], "GET", "/", w.siteCookies["sam Harbour log"]);
+  const siteAfter = await w.site(w.ids["Harbour log"], "GET", "/", samHarbour);
   note("Sam's site cookie is refused its next site request after signing out", siteAfter.status === 401 || siteAfter.status === 302, siteAfter);
   return out;
 }
