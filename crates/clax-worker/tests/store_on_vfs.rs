@@ -583,3 +583,84 @@ fn a_prune_backlog_is_pruned_in_bounded_commits_on_the_vfs() {
     );
     assert_eq!(store.integrity_check().unwrap(), "ok");
 }
+
+/// The site sessions and codes [`migration_80_drops_site_sessions_in_a_few_chunks_on_the_vfs`]
+/// seeds, of each.
+const SITE_ROWS_DROPPED: u64 = 4_000;
+
+/// The most chunks migration 80's transaction may write, however many site
+/// sessions and codes the database holds: dropping a table writes the
+/// freelist's trunk pages and the schema's, never the table's own pages.
+const MIGRATION_80_CHUNKS: usize = 32;
+
+/// Migration 80 drops `site_codes` and `site_sessions` in one commit of a
+/// few chunks beside [`SITE_ROWS_DROPPED`] rows of each, however many there
+/// are. The database starts at 79 as the SQL of migrations 1 to 79 leaves
+/// it; the commit measured is the one that takes the schema version from
+/// 79 to 80 ([`MemPages::steps`]).
+#[test]
+fn migration_80_drops_site_sessions_in_a_few_chunks_on_the_vfs() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("clax"));
+    let pages = Rc::new(MemPages::default());
+    let before = clax_store::migrations::SITE_SESSIONS_DROPPED_MIGRATION - 1;
+    {
+        let (conn, _registered) = clax_do_vfs::open("instance.db", pages.clone())
+            .expect("the database opens")
+            .into_parts();
+        let mut sql = String::new();
+        for m in &clax_store::migrations::MIGRATIONS[..before as usize] {
+            sql.push_str(m);
+            sql.push_str(";\n");
+        }
+        sql.push_str(&format!("PRAGMA user_version = {before};"));
+        conn.execute_batch(&sql)
+            .expect("the migrations before 80 apply");
+        for from in (0..SITE_ROWS_DROPPED).step_by(1_000) {
+            conn.execute_batch(&format!(
+                "BEGIN;
+                 INSERT INTO site_sessions (id_hash, artifact_id, holder_kind, holder,
+                        browser_session, expires_at, created_at)
+                 WITH RECURSIVE n(i) AS
+                    (SELECT {from} UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {from} + 1000)
+                 SELECT printf('%064d', i), printf('a%011d', i % 500), 'person',
+                        printf('u_%022d', i % 50), printf('%064d', i % 700),
+                        '2026-12-18T10:00:00.000Z', '2026-12-18T09:00:00.000Z'
+                   FROM n;
+                 INSERT INTO site_codes (code_hash, artifact_id, holder_kind, holder,
+                        browser_session, partitioned, state_hash, expires_at)
+                 WITH RECURSIVE n(i) AS
+                    (SELECT {from} UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {from} + 1000)
+                 SELECT printf('%064d', i), printf('a%011d', i % 500), 'person',
+                        printf('u_%022d', i % 50), printf('%064d', i % 700), 1,
+                        printf('%064d', i), '2026-12-18T09:01:00.000Z'
+                   FROM n;
+                 COMMIT;"
+            ))
+            .unwrap();
+        }
+    }
+
+    pages.steps.borrow_mut().clear();
+    let (store, _registered) = open_store(&pages, &home);
+    let steps = pages.steps.borrow().clone();
+    let drops: Vec<usize> = steps
+        .iter()
+        .filter(|(version, _)| *version == before + 1)
+        .map(|(_, chunks)| *chunks)
+        .collect();
+    let [chunks] = drops[..] else {
+        panic!(
+            "expected one commit taking the schema version from {before} to {}; the open's \
+             commits that changed the version were (version, chunks) {steps:?}",
+            before + 1
+        );
+    };
+    eprintln!("migration 80 wrote {chunks} chunks beside {SITE_ROWS_DROPPED} sessions and codes");
+    assert!(
+        chunks <= MIGRATION_80_CHUNKS,
+        "migration 80 wrote {chunks} chunks beside {SITE_ROWS_DROPPED} sessions and codes, over \
+         {MIGRATION_80_CHUNKS}: it drops two tables and rewrites none"
+    );
+    assert_eq!(store.integrity_check().unwrap(), "ok");
+}
