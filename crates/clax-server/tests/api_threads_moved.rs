@@ -7,7 +7,7 @@ use clax_core::{ArtifactId, CoreError, Result};
 use clax_http::thread_host::ThreadHost;
 use clax_store::Store;
 use clax_store::app_data::Fold;
-use clax_store::thread_calls::{HeldThreads, ThreadCall};
+use clax_store::thread_calls::{HeldThreads, ThreadCall, ThreadWriteCall, WriteDone};
 use clax_store::thread_rows::{ClaxOp, ThreadExport};
 use clax_testkit::TestServer;
 use serde_json::{Value, json};
@@ -97,6 +97,18 @@ impl ThreadHost for Stores {
             .call(move |st| st.serve_thread_call(&id, &call))
             .await?;
         Ok(serde_json::from_value(serde_json::to_value(&held).unwrap()).unwrap())
+    }
+
+    async fn write(&self, aid: &ArtifactId, call: ThreadWriteCall) -> Result<WriteDone> {
+        use clax_http::thread_host::{ThreadOp, ThreadReply, serve_async};
+        // Over the wire, as JSON, both ways.
+        let op: ThreadOp =
+            serde_json::from_value(serde_json::to_value(ThreadOp::Write { call }).unwrap())
+                .unwrap();
+        let reply = serve_async(self.store_of(aid)?, aid.clone(), op).await?;
+        let reply: ThreadReply =
+            serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
+        reply.written()
     }
 }
 
@@ -205,14 +217,18 @@ async fn a_local_daemon_holds_its_threads_and_its_routes_answer_as_before() {
 /// The first thread request after a move stopped part-way finishes it
 /// before it goes on, so it never meets the fence (a write there would
 /// abort with the store's `threads_moved`); the threads are then their own
-/// store's, and a write is refused as not handed there yet, with nothing
-/// written at the instance, while a read is answered from their store.
+/// store's, which a read and a write are handed to; a route not handed
+/// there yet (a handoff) is refused, with nothing written at the instance.
 #[tokio::test]
 async fn the_first_thread_request_after_a_stopped_move_finishes_it_and_never_meets_the_fence() {
     let stores = Arc::new(Stores::default());
     let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
     begun(&ts.store, &aid);
-    elsewhere(agent_reply(&ts, &sid, &aid, &tid).await).await;
+    // Handed to their own store, which answers it as one store does: the
+    // thread was never sent, so the reply is guidance.
+    let (status, v) = body(agent_reply(&ts, &sid, &aid, &tid).await).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(v["guidance"].is_string(), "{v}");
     assert_eq!(*stores.imports.lock().unwrap(), 1);
     assert_eq!(threads_at(&ts.store, &aid), 0, "the instance forgot them");
     let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
@@ -269,7 +285,7 @@ async fn a_thread_request_during_a_move_waits_for_it() {
         "the instance still holds them"
     );
     open.send(()).unwrap();
-    elsewhere(first.await.unwrap()).await;
+    assert_eq!(first.await.unwrap().status(), 200, "handed once moved");
     let second = second.await.unwrap();
     assert_eq!(second.status(), 200, "answered from their own store");
     assert_eq!(*stores.imports.lock().unwrap(), 1, "moved once");
@@ -325,4 +341,79 @@ async fn a_read_of_moved_threads_answers_as_one_store_did() {
     assert_eq!(after, before);
     let (status, v) = body(get(&ts, &aid, "t_none").await).await;
     assert_eq!(status, 404, "{v}");
+}
+
+/// The shape of `v`: its keys and the kinds of its values, every value
+/// that names an object or a time left out.
+fn shape(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), shape(v))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(shape).collect()),
+        Value::String(_) => json!("s"),
+        Value::Number(_) => json!(0),
+        other => other.clone(),
+    }
+}
+
+/// Each thread write a viewer makes on `aid`: a new thread, a comment, a
+/// resolve, a reopen and a delete; each answer's status and shape.
+async fn writes(ts: &TestServer, aid: &str) -> Vec<(u16, Value)> {
+    let mut out = Vec::new();
+    let (st, v) = body(ts.create_thread(aid, 1, "A new one.", None).await).await;
+    let tid = v["thread"]["id"].as_str().unwrap_or_default().to_string();
+    out.push((st, shape(&v)));
+    for (path, b) in [
+        (
+            format!("/api/artifacts/{aid}/threads/{tid}/comments"),
+            json!({"body": "More."}),
+        ),
+        (
+            format!("/api/artifacts/{aid}/threads/{tid}/resolve"),
+            json!({}),
+        ),
+        (
+            format!("/api/artifacts/{aid}/threads/{tid}/reopen"),
+            json!({}),
+        ),
+    ] {
+        let res = ts
+            .authed(ts.client.post(format!("{}{path}", ts.base)))
+            .json(&b)
+            .send()
+            .await
+            .unwrap();
+        let (st, v) = body(res).await;
+        out.push((st, shape(&v)));
+    }
+    let del = ts
+        .authed(
+            ts.client
+                .delete(format!("{}/api/artifacts/{aid}/threads/{tid}", ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    let (st, v) = body(del).await;
+    out.push((st, shape(&v)));
+    out
+}
+
+/// A viewer's thread writes of an artifact whose threads moved are made at
+/// their own store, the instance keeping none of their rows, and each is
+/// answered as a single store answers it.
+#[tokio::test]
+async fn a_viewers_writes_of_moved_threads_are_made_there_and_answered_as_before() {
+    let stores = Arc::new(Stores::default());
+    let (ts, _sid, aid, tid, _dir) = moving(stores.clone()).await;
+    let here = writes(&ts, &aid).await;
+    assert!(here.iter().all(|(s, _)| *s < 300), "{here:?}");
+    begun(&ts.store, &aid);
+    let there = writes(&ts, &aid).await;
+    assert_eq!(there, here);
+    assert_eq!(threads_at(&ts.store, &aid), 0, "the instance holds none");
+    let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
+    // The first thread; each round deleted its own.
+    assert_eq!(threads_at(&own, &aid), 1);
+    let (st, v) = body(get(&ts, &aid, &tid).await).await;
+    assert_eq!(st, 200, "{v}");
 }

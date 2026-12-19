@@ -728,8 +728,27 @@ async function shellThreads({ mode, port, host, origin, owner, shell, ada, publi
     const plain = await shell(ada, "GET", path);
     check(plain.status === 200 && plain.headers["x-clax-served-by"] === "instance" && plain.text === before[path], `${mode}: ${path} without a ticket is the instance's, read from the shell object, as before`, { status: plain.status, by: plain.headers["x-clax-served-by"], text: plain.text.slice(0, 400) });
   }
+  // Writes: through the instance (the owner's token), handed to the
+  // shell object's store; with a ticket, made at the shell object itself.
   const write = await owner("POST", `/api/artifacts/${c}/threads/${tid}/comments`, { body: "A reply" });
-  check(write.status === 503 && write.json?.error?.code === "threads_elsewhere", `${mode}: a write of moved threads through the instance is 503 threads_elsewhere`, { status: write.status, text: write.text.slice(0, 200) });
+  check(write.status === 201 && write.json?.comment?.body === "A reply", `${mode}: a comment on moved threads through the instance is made at the clax's store`, { status: write.status, text: write.text.slice(0, 300) });
+  const ticketedWrite = (method, path, body, type = "application/json") =>
+    send(port, method, path, { host, origin, "sec-fetch-site": "same-origin", cookie: `clax_session=${ada}`, "x-clax-ticket": ticket, ...(body === undefined ? {} : { "content-type": type }) }, body);
+  const commented = await ticketedWrite("POST", `/api/artifacts/${c}/threads/${tid}/comments`, JSON.stringify({ body: "A ticketed reply" }));
+  check(commented.status === 201 && commented.headers["x-clax-served-by"] === "shell" && commented.json?.comment?.body === "A ticketed reply", `${mode}: a ticketed comment is made at the clax's shell object`, { status: commented.status, by: commented.headers["x-clax-served-by"], text: commented.text.slice(0, 300) });
+  const resolved = await ticketedWrite("POST", `/api/artifacts/${c}/threads/${tid}/resolve`, "{}");
+  check(resolved.status === 200 && resolved.headers["x-clax-served-by"] === "shell" && resolved.json?.thread?.status === "resolved", `${mode}: a ticketed resolve is made at the clax's shell object`, { status: resolved.status, by: resolved.headers["x-clax-served-by"], text: resolved.text.slice(0, 300) });
+  const reopened = await ticketedWrite("POST", `/api/artifacts/${c}/threads/${tid}/reopen`, "{}");
+  check(reopened.status === 200 && reopened.headers["x-clax-served-by"] === "shell" && reopened.json?.thread?.status === "open", `${mode}: a ticketed reopen is made at the clax's shell object`, { status: reopened.status, by: reopened.headers["x-clax-served-by"], text: reopened.text.slice(0, 300) });
+  const opened = await ticketedWrite("POST", `/api/artifacts/${c}/threads`, form({ anchor: JSON.stringify(anchor), body: "Opened at the shell", version: "1" }), `multipart/form-data; boundary=${boundary}`);
+  const other = opened.json?.thread?.id;
+  check(opened.status === 201 && opened.headers["x-clax-served-by"] === "shell" && other, `${mode}: a ticketed new thread is made at the clax's shell object`, { status: opened.status, by: opened.headers["x-clax-served-by"], text: opened.text.slice(0, 300) });
+  const seen = await shell(ada, "GET", `/api/artifacts/${c}/threads`);
+  check(seen.status === 200 && seen.headers["x-clax-served-by"] === "instance" && seen.text.includes("A ticketed reply") && seen.text.includes("Opened at the shell"), `${mode}: the instance reads the ticketed writes from the clax's store`, { status: seen.status, text: seen.text.slice(0, 400) });
+  const deleted = await ticketedWrite("DELETE", `/api/artifacts/${c}/threads/${other}`);
+  check(deleted.status === 200 && deleted.headers["x-clax-served-by"] === "shell" && deleted.json?.deleted === true, `${mode}: a ticketed delete is made at the clax's shell object`, { status: deleted.status, by: deleted.headers["x-clax-served-by"], text: deleted.text.slice(0, 300) });
+  const gone = await shell(ada, "GET", `/api/artifacts/${c}/threads/${other}`);
+  check(gone.status === 404, `${mode}: and the instance finds the thread gone`, { status: gone.status, text: gone.text.slice(0, 200) });
 }
 
 /** Check 6, last (it leaves the claxen' objects work of their own): an

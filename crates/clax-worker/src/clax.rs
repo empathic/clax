@@ -1431,11 +1431,11 @@ fn copy_taken_to_keep(seq: u64, kept: u64) -> Option<u64> {
 ///   /api/artifacts/<ID>/live` (the live layers' socket), `GET
 ///   /api/artifacts/<ID>/stream` (its own stream's socket) and `POST
 ///   /api/artifacts/<ID>/stream/<stream ID>`;
-/// - the reads of its threads ([`thread_read`]), which the Worker sends
+/// - the reads and writes of its threads ([`thread_route`]), which the Worker sends
 ///   it only while [`threads_at_shell`] says so.
 pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
     use worker::Method::{Get, Post, Put};
-    if let Some(aid) = thread_read(method, path) {
+    if let Some(aid) = thread_route(method, path) {
         return Some(aid);
     }
     let segs: Vec<&str> = path.split('/').collect();
@@ -1454,24 +1454,36 @@ pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<
     ArtifactId::parse(aid).is_ok().then_some(aid)
 }
 
-/// The clax a read of its threads is of, the ID well formed: `GET
-/// /api/artifacts/<ID>/threads` and `/threads/<thread ID>`. Its shell
-/// object answers them from the thread store it holds
+/// The clax a read or write of its threads is of, the ID well formed:
+/// `GET /api/artifacts/<ID>/threads` and `/threads/<thread ID>`; `POST`
+/// of a new thread, a comment, a resolve and a reopen; `DELETE` of a
+/// thread. Its shell object answers them from the thread store it holds
 /// (`crate::shell`'s The clax's threads).
-pub(crate) fn thread_read<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
+pub(crate) fn thread_route<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
+    use worker::Method::{Delete, Get, Post};
     let segs: Vec<&str> = path.split('/').collect();
     let aid = match (method, segs.as_slice()) {
-        (worker::Method::Get, ["", "api", "artifacts", aid, "threads"]) => *aid,
-        (worker::Method::Get, ["", "api", "artifacts", aid, "threads", tid]) if !tid.is_empty() => {
-            *aid
-        }
+        (Get | Post, ["", "api", "artifacts", aid, "threads"]) => *aid,
+        (Get | Delete, ["", "api", "artifacts", aid, "threads", tid]) if !tid.is_empty() => *aid,
+        (
+            Post,
+            [
+                "",
+                "api",
+                "artifacts",
+                aid,
+                "threads",
+                tid,
+                "comments" | "resolve" | "reopen",
+            ],
+        ) if !tid.is_empty() => *aid,
         _ => return None,
     };
     ArtifactId::parse(aid).is_ok().then_some(aid)
 }
 
-/// Whether the Worker sends a ticketed read of a clax's threads
-/// ([`thread_read`]) to its shell object: once claxen's threads move
+/// Whether the Worker sends a ticketed request of a clax's threads
+/// ([`thread_route`]) to its shell object: once claxen's threads move
 /// (`clax_store::thread_rows::UNMOVED` lists nothing), or with the test
 /// routes on, where a test moves one clax's threads (`POST
 /// /_worker/threads`, `crate::instance`). Otherwise the instance answers

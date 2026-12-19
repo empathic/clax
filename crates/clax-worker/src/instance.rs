@@ -3068,6 +3068,41 @@ impl Host {
         }
     }
 
+    /// `POST /_internal/clax-shell/threads-wrote` (`crate::shell`): a
+    /// shell object's thread store wrote its clax's threads; the instance
+    /// applies the store's outbox now and tells the sessions whose
+    /// deliveries it changed (`clax_http::thread_host::MovingThreads::take_outbox`).
+    async fn take_thread_outbox(&self, inst: &Rc<Instance>, mut req: Request) -> Result<Response> {
+        #[derive(serde::Deserialize)]
+        struct Wrote {
+            artifact: String,
+        }
+        let told: Wrote = match req.json().await {
+            Ok(c) => c,
+            Err(e) => return Response::error(format!("{e}"), 400),
+        };
+        let Ok(aid) = clax_core::ArtifactId::parse(&told.artifact) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        match inst.app.threads.take_outbox(&aid).await {
+            Ok(touched) => {
+                let ctx = inst.app.feedback_ctx();
+                let applied = inst
+                    .app
+                    .store_call(move |st| {
+                        clax_realtime::feedback::apply(&ctx, st, &touched);
+                        Ok(())
+                    })
+                    .await;
+                match applied {
+                    Ok(()) => Response::ok("taken"),
+                    Err(e) => Response::error(format!("{e:?}"), 503),
+                }
+            }
+            Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
     /// `POST /_internal/clax-shell/first-pass` (`crate::shell`): a shell
     /// object's server's request to record a session's first pass at its
     /// clax (`clax_http::access_notices::FirstPass`), answered with
@@ -3390,6 +3425,12 @@ impl Host {
             }
             if url.path() == crate::shell::THREADS_MOVE_PATH {
                 return self.move_threads(&inst, req).await;
+            }
+            if url.path() == crate::shell::THREADS_WROTE_PATH {
+                let out = self.take_thread_outbox(&inst, req).await;
+                self.flush(&inst).await;
+                self.schedule(&inst).await;
+                return out;
             }
             if url.path() == crate::shell::RECORD_PATH {
                 let out = self.take_record(&inst, req).await;

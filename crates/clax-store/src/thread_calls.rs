@@ -149,7 +149,10 @@ impl From<MoveRow> for ThreadMove {
 }
 
 /// The [`ThreadSide`] of each of `ids` from the thread tables in `c`.
-pub(crate) fn thread_sides_in(c: &Connection, ids: &[String]) -> Result<HashMap<String, ThreadSide>> {
+pub(crate) fn thread_sides_in(
+    c: &Connection,
+    ids: &[String],
+) -> Result<HashMap<String, ThreadSide>> {
     use crate::threads::{
         ADDRESSED_IN_MANY, LIVE_PATHS_OF_MANY, MOVES_OF_MANY, PENDING_OF_MANY, SENDS_OF_MANY,
     };
@@ -318,11 +321,8 @@ impl Store {
                         if let Some(r) = rows.next()? {
                             cm.via_harness = r.get(0)?;
                             cm.agent_person = r.get(1)?;
-                            cm.agent = crate::threads::comment_agent(
-                                r.get(2)?,
-                                r.get(1)?,
-                                r.get(3)?,
-                            );
+                            cm.agent =
+                                crate::threads::comment_agent(r.get(2)?, r.get(1)?, r.get(3)?);
                         }
                     }
                     cm.remote_author = c
@@ -338,6 +338,378 @@ impl Store {
             }
             Ok((threads, sides))
         })
+    }
+}
+
+/// The artifact's rows a thread write is checked against at the
+/// artifact's own store: its row and, for a new thread, the version its
+/// anchor names, as the caller's store holds them now (the instance's, or a
+/// shell object's copy). The store puts them before the write, so the
+/// write's own checks (the artifact live, its Comments switch, the
+/// anchor's file) read what the caller reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WriteRows {
+    pub artifact: crate::clax_rows::TableRows,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<crate::clax_rows::TableRows>,
+}
+
+/// One version's row, put beside the others ([`WriteRows::version`]).
+const ONE_VERSION: crate::clax_rows::ClaxTable = crate::clax_rows::ClaxTable {
+    name: "versions",
+    rows: "artifact_id = ?1 AND n = ?2",
+    take: crate::clax_rows::Take::Put,
+    why: "the version a new thread's anchor names",
+};
+
+/// An agent session as a comment it wrote keeps it (`comments.session_*`):
+/// what a store that holds the comment and not the session answers of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub id: String,
+    pub harness: String,
+    /// The session's person (`None`: the owner's agents).
+    pub person: Option<String>,
+    pub name: Option<String>,
+    /// The person's display name, as the caller reads it.
+    pub person_name: Option<String>,
+}
+
+/// An Idempotency-Key as a write carries it: the grant that sent it and
+/// the key ([`crate::linked::CommentKey`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireKey {
+    pub grant: String,
+    pub key: String,
+}
+
+impl WireKey {
+    fn as_key(&self) -> crate::linked::CommentKey<'_> {
+        (self.grant.as_str(), self.key.as_str())
+    }
+}
+
+/// A write of an artifact's threads at their own store, decided by its
+/// caller (who may write, as whom, under which key); the store runs the
+/// same write a single store runs ([`crate::threads`]), and what it
+/// changes of the instance's rows goes in its outbox
+/// ([`crate::thread_rows`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThreadWriteCall {
+    pub ctx: clax_core::audit::AuditCtx,
+    pub rows: WriteRows,
+    pub write: ThreadWrite,
+}
+
+/// The writes of [`ThreadWriteCall`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "write", rename_all = "snake_case")]
+pub enum ThreadWrite {
+    /// A new thread ([`Store::create_thread_keyed_async`]); `clip` is the
+    /// PNG's bytes, base64.
+    Create {
+        version_n: u32,
+        anchor: clax_core::Anchor,
+        author_name: String,
+        author_public_id: Option<String>,
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        via_page: bool,
+        #[serde(default)]
+        hidden: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<WireKey>,
+    },
+    /// A viewer's comment ([`Store::add_comment_keyed`]).
+    Comment {
+        thread_id: String,
+        author_name: String,
+        author_public_id: Option<String>,
+        body: String,
+        via_page: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<WireKey>,
+    },
+    /// An agent session's reply ([`Store::add_held_reply`]): `take`, the
+    /// caller found the session takes the thread by it; `addressed`, the
+    /// harness of a live page's pending address.
+    Reply {
+        thread_id: String,
+        session: SessionSnapshot,
+        body: String,
+        take: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        addressed: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<WireKey>,
+    },
+    /// A resolve by `by` ([`Store::resolve_thread_touched`]), or an agent's
+    /// that also records its address ([`Store::resolve_thread_addressed`]:
+    /// `agent` names its harness and whether the page is live).
+    Resolve {
+        thread_id: String,
+        by: String,
+        person: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<(String, bool)>,
+    },
+    /// [`Store::reopen_thread`].
+    Reopen { thread_id: String },
+    /// [`Store::delete_thread_touched_async`].
+    Delete { thread_id: String },
+}
+
+/// What a [`ThreadWrite`] did: the thread as it is after it (`None` once
+/// deleted), the comment it wrote, and, for a keyed write a key made
+/// before, the thread and comment that write made ([`crate::linked::Keyed::Before`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WriteDone {
+    pub thread: Option<HeldThread>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<clax_core::model::Comment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<(String, String)>,
+    /// The thread as it was before the write (a delete's, a resolve's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Thread>,
+}
+
+impl Store {
+    /// The rows a write of artifact `aid`'s threads is checked against
+    /// ([`WriteRows`]), with version `n`'s for a new thread, read here.
+    ///
+    /// # Errors
+    /// `NotFound` for an artifact this store does not hold.
+    pub fn write_rows(&self, aid: &ArtifactId, version: Option<u32>) -> Result<WriteRows> {
+        self.with_read(|c| {
+            let spec = crate::clax_rows::spec_of("artifacts")
+                .ok_or_else(|| CoreError::invalid("clax_rows", "no spec of artifacts"))?;
+            let artifact = crate::clax_rows::select(c, spec, Some(aid.as_str()), &[&aid.as_str()])?;
+            if artifact.rows.is_empty() {
+                return Err(CoreError::NotFound);
+            }
+            let version = match version {
+                Some(n) => Some(crate::clax_rows::select(
+                    c,
+                    &ONE_VERSION,
+                    Some(aid.as_str()),
+                    &[&aid.as_str(), &n],
+                )?),
+                None => None,
+            };
+            Ok(WriteRows { artifact, version })
+        })
+    }
+
+    /// At an artifact's own store, makes `call` on artifact `aid`'s
+    /// threads (see [`ThreadWriteCall`]).
+    ///
+    /// # Errors
+    /// `NotFound` when this store does not hold the artifact's threads or
+    /// for a thread that is not one of them; the write's own.
+    pub async fn serve_thread_write(
+        &self,
+        aid: &ArtifactId,
+        call: ThreadWriteCall,
+    ) -> Result<WriteDone> {
+        if !self.threads_held(aid)? {
+            return Err(CoreError::NotFound);
+        }
+        let ThreadWriteCall { ctx, rows, write } = call;
+        self.with_tx(|tx| {
+            let id = aid.as_str();
+            for t in std::iter::once(&rows.artifact).chain(rows.version.as_ref()) {
+                if t.key.as_deref() != Some(id) {
+                    return Err(CoreError::invalid(
+                        "clax_rows",
+                        "the rows of another artifact",
+                    ));
+                }
+            }
+            if rows.artifact.table != "artifacts" {
+                return Err(CoreError::invalid("clax_rows", "not the artifact's row"));
+            }
+            crate::clax_rows::take_in(tx, &rows.artifact)?;
+            if let Some(v) = &rows.version {
+                if v.table != "versions" {
+                    return Err(CoreError::invalid("clax_rows", "not a version's row"));
+                }
+                crate::clax_rows::take_in_as(tx, v, &ONE_VERSION)?;
+            }
+            Ok(())
+        })?;
+        let mine = |tid: &str| -> Result<Thread> {
+            match self.get_thread(tid)? {
+                Some(t) if t.artifact_id == aid.as_str() => Ok(t),
+                _ => Err(CoreError::NotFound),
+            }
+        };
+        let held = |t: Thread| -> Result<HeldThread> {
+            Ok(self
+                .with_read(|c| held_in(c, vec![t]))?
+                .pop()
+                .expect("one thread held"))
+        };
+        let after = |tid: &str| -> Result<Option<HeldThread>> {
+            match self.get_thread(tid)? {
+                Some(t) => Ok(Some(held(t)?)),
+                None => Ok(None),
+            }
+        };
+        let mut done = WriteDone {
+            thread: None,
+            comment: None,
+            before: None,
+            was: None,
+        };
+        match write {
+            ThreadWrite::Create {
+                version_n,
+                anchor,
+                author_name,
+                author_public_id,
+                body,
+                clip,
+                via_page,
+                hidden,
+                key,
+            } => {
+                use base64::Engine as _;
+                let clip = match clip {
+                    Some(b) => Some(
+                        base64::engine::general_purpose::STANDARD
+                            .decode(b)
+                            .map_err(|_| {
+                                CoreError::invalid("invalid_clip", "the clip is not base64")
+                            })?,
+                    ),
+                    None => None,
+                };
+                let t = crate::threads::NewThread {
+                    version_n,
+                    anchor,
+                    author_name,
+                    author_public_id,
+                    body,
+                    clip,
+                    via_page,
+                };
+                match self
+                    .create_thread_keyed_async(
+                        &ctx,
+                        aid,
+                        t,
+                        &hidden,
+                        key.as_ref().map(WireKey::as_key),
+                    )
+                    .await?
+                {
+                    crate::linked::Keyed::Made(t) => done.thread = Some(held(t)?),
+                    crate::linked::Keyed::Before {
+                        thread_id,
+                        comment_id,
+                    } => {
+                        done.thread = after(&thread_id)?;
+                        done.before = Some((thread_id, comment_id));
+                    }
+                }
+            }
+            ThreadWrite::Comment {
+                thread_id,
+                author_name,
+                author_public_id,
+                body,
+                via_page,
+                key,
+            } => {
+                mine(&thread_id)?;
+                let c = crate::threads::NewComment {
+                    author_kind: crate::threads::AUTHOR_VIEWER,
+                    author_name,
+                    author_public_id,
+                    via_session_id: None,
+                    body,
+                    via_page,
+                };
+                match self.add_comment_keyed(
+                    &ctx,
+                    &thread_id,
+                    c,
+                    key.as_ref().map(WireKey::as_key),
+                )? {
+                    crate::linked::Keyed::Made(c) => done.comment = Some(c),
+                    crate::linked::Keyed::Before {
+                        thread_id,
+                        comment_id,
+                    } => done.before = Some((thread_id, comment_id)),
+                }
+                done.thread = after(&thread_id)?;
+            }
+            ThreadWrite::Reply {
+                thread_id,
+                session,
+                body,
+                take,
+                addressed,
+                key,
+            } => {
+                mine(&thread_id)?;
+                match self.add_held_reply(
+                    &ctx,
+                    aid,
+                    &thread_id,
+                    &session,
+                    body,
+                    take,
+                    addressed.as_deref(),
+                    key.as_ref().map(WireKey::as_key),
+                )? {
+                    crate::linked::Keyed::Made(c) => done.comment = Some(c),
+                    crate::linked::Keyed::Before {
+                        thread_id,
+                        comment_id,
+                    } => done.before = Some((thread_id, comment_id)),
+                }
+                done.thread = after(&thread_id)?;
+            }
+            ThreadWrite::Resolve {
+                thread_id,
+                by,
+                person,
+                agent,
+            } => {
+                done.was = Some(mine(&thread_id)?);
+                match agent {
+                    Some((harness, live)) => {
+                        self.resolve_thread_addressed(
+                            &ctx,
+                            aid,
+                            &thread_id,
+                            &by,
+                            &harness,
+                            live,
+                            person.as_deref(),
+                        )?;
+                    }
+                    None => {
+                        self.resolve_thread_by(&ctx, &thread_id, &by, person.as_deref())?;
+                    }
+                }
+                done.thread = after(&thread_id)?;
+            }
+            ThreadWrite::Reopen { thread_id } => {
+                mine(&thread_id)?;
+                let t = self.reopen_thread(&ctx, &thread_id)?;
+                done.thread = Some(held(t)?);
+            }
+            ThreadWrite::Delete { thread_id } => {
+                mine(&thread_id)?;
+                let (t, _) = self.delete_thread_touched_async(&ctx, &thread_id).await?;
+                done.was = Some(t);
+            }
+        }
+        Ok(done)
     }
 }
 

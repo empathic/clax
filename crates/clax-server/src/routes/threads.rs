@@ -38,6 +38,8 @@ use clax_store::threads::{
 };
 use clax_store::{SendTarget, Store};
 use serde::Deserialize;
+
+mod held;
 use serde_json::{Value, json};
 
 pub const GUIDANCE_REPLY: &str = "This thread was not sent to you. Only threads the person sends to the agent accept agent replies; leave plain threads to people. Nothing was written.";
@@ -303,16 +305,19 @@ pub async fn hold_threads(
     let Some(aid) = aid else {
         return next.run(req).await;
     };
-    let read = req.method() == axum::http::Method::GET
-        && req
-            .extensions()
-            .get::<axum::extract::MatchedPath>()
-            .is_some_and(|p| {
-                matches!(
-                    p.as_str(),
-                    "/api/artifacts/{aid}/threads" | "/api/artifacts/{aid}/threads/{tid}"
-                )
-            });
+    let read = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .is_some_and(|p| {
+            matches!(
+                p.as_str(),
+                "/api/artifacts/{aid}/threads"
+                    | "/api/artifacts/{aid}/threads/{tid}"
+                    | "/api/artifacts/{aid}/threads/{tid}/comments"
+                    | "/api/artifacts/{aid}/threads/{tid}/resolve"
+                    | "/api/artifacts/{aid}/threads/{tid}/reopen"
+            )
+        });
     // A Worker's host calls are not `Send`; it has one thread.
     match clax_rt::sendable(s.threads.hold(&aid)).await {
         Ok((clax_http::thread_host::Held::Here, _guard)) => next.run(req).await,
@@ -958,12 +963,14 @@ async fn refuse_merged_away(s: &AppState, aid: &str) -> Result<(), ApiError> {
     Err(e)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadsCreate>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     headers: axum::http::HeaderMap,
     aid: Result<Path<String>, PathRejection>,
     mp: Result<Multipart, MultipartRejection>,
@@ -1065,6 +1072,17 @@ pub async fn create(
     let with_path = a.holds_token();
     let live_page = s.live_ids.contains(id.as_str());
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        let t = held::NewHeld {
+            version_n,
+            anchor,
+            body: text.unwrap_or_default(),
+            clip,
+            via_page,
+            clip_error,
+        };
+        return held::create(s.clone(), vf, who, audit, id, t, key, live_page, with_path).await;
+    }
     let (view, unresolved) = s
         .store_call_async(move |st| async move {
             let st = &*st;
@@ -1189,12 +1207,14 @@ fn respond(o: Outcome, created: StatusCode) -> Response {
 /// 403 `comments_off` while the artifact's Comments switch is off, read in
 /// the comment's own transaction (a keyed resend still answers the comment
 /// it made), as for a new thread.
+#[allow(clippy::too_many_arguments)]
 pub async fn comment(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadComment>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     headers: axum::http::HeaderMap,
     p: Result<Path<(String, String)>, PathRejection>,
     req: Result<Json<CommentBody>, JsonRejection>,
@@ -1250,6 +1270,30 @@ pub async fn comment(
     let ctx = s.feedback_ctx();
     let live_page = s.live_ids.contains(id.as_str());
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        let c = held::CommentHeld {
+            agent,
+            body: b.body,
+            via_page: b.via_page,
+            addressed,
+            key,
+            session,
+            grant,
+        };
+        return held::comment(
+            s.clone(),
+            vf,
+            who,
+            audit,
+            reads,
+            id,
+            tid,
+            c,
+            live_page,
+            with_path,
+        )
+        .await;
+    }
     let app = s.clone();
     // A person's comment (never an agent's) on a thread ClaxBot answered
     // starts a follow-up run, or queues them for one once the active run ends.
@@ -1836,12 +1880,14 @@ struct ResolveBody {
 /// address). Each open question asked in the thread is published again as
 /// a `question` event, its `thread.open` now false. A request with a
 /// foreign `Origin` is refused ([`SameOrigin`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadResolve>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
 ) -> Result<Response, ApiError> {
@@ -1860,6 +1906,23 @@ pub async fn resolve(
     let ctx = s.feedback_ctx();
     let live = s.live_ids.contains(id.as_str());
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        return held::resolve(
+            s.clone(),
+            vf,
+            who,
+            audit,
+            reads,
+            id,
+            tid,
+            agent,
+            session,
+            grant,
+            live,
+            with_path,
+        )
+        .await;
+    }
     let app = s.clone();
     let o = s
         .store_call(move |st| {
@@ -1979,12 +2042,14 @@ async fn require_interact(s: &AppState, authed: bool, who: Identity) -> Result<(
 /// viewer gets 403 `forbidden`. Answers `{thread}` and publishes the `thread`
 /// event, and each open question asked in the thread again as a `question`
 /// event. A request with a foreign `Origin` is refused ([`SameOrigin`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn reopen(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadReopen>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
 ) -> Result<Response, ApiError> {
@@ -2003,6 +2068,20 @@ pub async fn reopen(
     let (session, grant) = acting(&a.caller);
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        return held::reopen(
+            s.clone(),
+            vf,
+            audit,
+            id,
+            tid,
+            agent,
+            session,
+            grant,
+            with_path,
+        )
+        .await;
+    }
     let app = s.clone();
     let o = s
         .store_call(move |st| {
@@ -2039,12 +2118,14 @@ pub struct DeleteQuery {
 /// `question` event, its `thread` now null. A person's agent deletes from a session (400
 /// `no_session`) and only where it may read threads (403 `not_permitted`).
 /// A request with a foreign `Origin` is refused ([`SameOrigin`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn delete(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadDelete>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
     q: Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
@@ -2061,6 +2142,9 @@ pub async fn delete(
     require_interact(&s, authed, who).await?;
     sees_threads(&a, &s, &id).await?;
     let (session, grant) = acting(&a.caller);
+    if there.is_some() {
+        return held::delete(s.clone(), audit, id, tid, agent, session, grant).await;
+    }
     let ctx = s.feedback_ctx();
     let app = s.clone();
     let o = s

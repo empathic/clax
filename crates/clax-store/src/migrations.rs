@@ -2985,6 +2985,13 @@ pub const MIGRATIONS: &[&str] = &[
     // feedback rows (`thread_rows::move_refusal`), so none references a
     // row the move forgets.
     //
+    // An agent's comment keeps its session as the comment was written
+    // (`session_harness`, `session_person`, `session_name`,
+    // `session_person_name`), so a store that holds the comment and not the
+    // session (an artifact's own) answers the comment as the instance does.
+    // A comment written before keeps NULL in all four and is read through
+    // its session's row.
+    //
     // `threads_moved` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE threads_moved (
         artifact_id TEXT PRIMARY KEY,
@@ -3231,7 +3238,11 @@ pub const MIGRATIONS: &[&str] = &[
         BEGIN INSERT OR IGNORE INTO threads_dirty (thread_id, artifact_id) VALUES (OLD.thread_id, (SELECT artifact_id FROM threads WHERE id = OLD.thread_id)); END;
     CREATE TRIGGER feedback_fenced_insert BEFORE INSERT ON feedback
         WHEN (SELECT artifact_id FROM threads WHERE id = NEW.thread_id) IN (SELECT artifact_id FROM threads_fenced)
-        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;",
+        BEGIN SELECT RAISE(ABORT, 'threads_moved'); END;
+    ALTER TABLE comments ADD COLUMN session_harness TEXT;
+    ALTER TABLE comments ADD COLUMN session_person TEXT;
+    ALTER TABLE comments ADD COLUMN session_name TEXT;
+    ALTER TABLE comments ADD COLUMN session_person_name TEXT;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -4484,7 +4495,11 @@ mod tests {
          DROP TABLE thread_summaries;
          DROP TABLE threads_dirty;
          DROP TABLE threads_inbound;
-         DROP TABLE thread_ops_applied;";
+         DROP TABLE thread_ops_applied;
+         ALTER TABLE comments DROP COLUMN session_harness;
+         ALTER TABLE comments DROP COLUMN session_person;
+         ALTER TABLE comments DROP COLUMN session_name;
+         ALTER TABLE comments DROP COLUMN session_person_name;";
     use crate::Store;
     use crate::test_util::DAEMON;
     use clax_core::{Home, is_public_id};

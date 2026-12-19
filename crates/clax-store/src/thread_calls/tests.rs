@@ -37,7 +37,9 @@ fn setup() -> (
         clip: None,
         via_page: false,
     };
-    let t1 = a.create_thread(DAEMON, &aid, thread("make it blue")).unwrap();
+    let t1 = a
+        .create_thread(DAEMON, &aid, thread("make it blue"))
+        .unwrap();
     a.add_agent_reply(
         DAEMON,
         &t1.id,
@@ -65,8 +67,11 @@ fn setup() -> (
         },
     )
     .unwrap();
-    let t2 = a.create_thread(DAEMON, &aid, thread("and the title")).unwrap();
-    a.resolve_thread(DAEMON, &t2.id, "viewer:anonymous").unwrap();
+    let t2 = a
+        .create_thread(DAEMON, &aid, thread("and the title"))
+        .unwrap();
+    a.resolve_thread(DAEMON, &t2.id, "viewer:anonymous")
+        .unwrap();
     let (db, b) = store();
     b.import_clax(&a.export_clax(&aid).unwrap()).unwrap();
     ((da, db), a, b, aid, vec![t1.id, t2.id])
@@ -86,11 +91,15 @@ fn read_here(st: &Store, threads: &[Thread]) -> Vec<ThreadExtras> {
 }
 
 /// What the instance `a` reads of `call` answered by `b`.
-fn read_held(a: &Store, b: &Store, aid: &ArtifactId, call: &ThreadCall) -> (Vec<Thread>, Vec<ThreadExtras>, Option<String>) {
+fn read_held(
+    a: &Store,
+    b: &Store,
+    aid: &ArtifactId,
+    call: &ThreadCall,
+) -> (Vec<Thread>, Vec<ThreadExtras>, Option<String>) {
     let held = b.serve_thread_call(aid, call).unwrap();
     // Over the wire, as JSON.
-    let held: HeldThreads =
-        serde_json::from_str(&serde_json::to_string(&held).unwrap()).unwrap();
+    let held: HeldThreads = serde_json::from_str(&serde_json::to_string(&held).unwrap()).unwrap();
     let (threads, sides) = a.take_held(held.threads).unwrap();
     let extras = a.thread_extras_with(&threads, Some(&sides), false).unwrap();
     (threads, extras, held.next)
@@ -107,7 +116,10 @@ fn the_instance_reads_moved_threads_as_one_store_does() {
     let page_extras = read_here(&a, &page);
 
     moved(&a, &b, &aid);
-    assert!(a.get_thread(&tids[0]).unwrap().is_none(), "the instance holds none");
+    assert!(
+        a.get_thread(&tids[0]).unwrap().is_none(),
+        "the instance holds none"
+    );
 
     let (got, extras, _) = read_held(
         &a,
@@ -118,7 +130,10 @@ fn the_instance_reads_moved_threads_as_one_store_does() {
         },
     );
     assert_eq!(got, vec![one.clone()]);
-    assert_eq!(got[0].comments[1].agent_person, one.comments[1].agent_person);
+    assert_eq!(
+        got[0].comments[1].agent_person,
+        one.comments[1].agent_person
+    );
     assert_eq!(extras, one_extras);
     let (got, extras, got_next) = read_held(
         &a,
@@ -174,4 +189,254 @@ fn a_store_answers_for_the_threads_it_holds_of_the_named_artifact_alone() {
         b.serve_thread_call(&aid, &get("t_none")),
         Err(CoreError::NotFound)
     ));
+}
+
+/// `write` of `aid`'s threads by `ctx` at their own store `b`, its rows
+/// read at the instance `a` (with version 1's for a new thread), each way
+/// over the wire as JSON.
+fn write(a: &Store, b: &Store, aid: &ArtifactId, write: ThreadWrite) -> Result<WriteDone> {
+    let version = matches!(write, ThreadWrite::Create { .. }).then_some(1);
+    let call = ThreadWriteCall {
+        ctx: DAEMON.clone(),
+        rows: a.write_rows(aid, version)?,
+        write,
+    };
+    let call: ThreadWriteCall =
+        serde_json::from_str(&serde_json::to_string(&call).unwrap()).unwrap();
+    let done = clax_core::content::wait(b.serve_thread_write(aid, call))?;
+    Ok(serde_json::from_str(&serde_json::to_string(&done).unwrap()).unwrap())
+}
+
+/// The kinds of `aid`'s outbox at `b`, in order, and the instance `a`
+/// applies them.
+fn take_outbox(a: &Store, b: &Store, aid: &ArtifactId) -> Vec<String> {
+    let ops = b.clax_outbox(aid, 100).unwrap();
+    a.apply_clax_ops(aid, &ops).unwrap();
+    if let Some(last) = ops.last() {
+        b.clax_outbox_taken(aid, last.seq).unwrap();
+    }
+    ops.into_iter().map(|o| o.kind).collect()
+}
+
+fn new_thread(body: &str, key: Option<WireKey>) -> ThreadWrite {
+    ThreadWrite::Create {
+        version_n: 1,
+        anchor: anchor(),
+        author_name: "Sam".into(),
+        author_public_id: None,
+        body: body.into(),
+        clip: None,
+        via_page: false,
+        hidden: Vec::new(),
+        key,
+    }
+}
+
+#[test]
+fn a_new_thread_is_written_at_the_artifacts_own_store_and_the_instance_learns_of_it() {
+    let (_d, a, b, aid, _) = setup();
+    moved(&a, &b, &aid);
+    take_outbox(&a, &b, &aid);
+    let done = write(&a, &b, &aid, new_thread("make it red", None)).unwrap();
+    let tid = done.thread.unwrap().thread.id;
+    assert_eq!(
+        b.get_thread(&tid).unwrap().unwrap().comments[0].body,
+        "make it red"
+    );
+    assert!(
+        a.get_thread(&tid).unwrap().is_none(),
+        "no row at the instance"
+    );
+    let kinds = take_outbox(&a, &b, &aid);
+    assert!(kinds.contains(&"thread.summary".to_string()), "{kinds:?}");
+    assert!(kinds.contains(&"audit".to_string()), "{kinds:?}");
+    assert_eq!(a.artifact_of_thread(&tid).unwrap(), Some(aid.clone()));
+}
+
+#[test]
+fn a_new_thread_is_checked_against_the_callers_rows() {
+    let (_d, a, b, aid, _) = setup();
+    moved(&a, &b, &aid);
+    let mut w = new_thread("on a missing file", None);
+    if let ThreadWrite::Create { anchor, .. } = &mut w {
+        anchor.file = "nope.html".into();
+    }
+    let e = write(&a, &b, &aid, w).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            CoreError::Invalid {
+                code: "invalid_anchor",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    // The caller turned Comments off: the write refuses as one store does.
+    a.set_comments(DAEMON, &aid, false).unwrap();
+    let e = write(&a, &b, &aid, new_thread("off", None)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            CoreError::Invalid {
+                code: "comments_off",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_keyed_comment_is_made_once_at_the_artifacts_own_store() {
+    let (_d, a, b, aid, tids) = setup();
+    moved(&a, &b, &aid);
+    let key = || {
+        Some(WireKey {
+            grant: "g1".into(),
+            key: "k1".into(),
+        })
+    };
+    let comment = || ThreadWrite::Comment {
+        thread_id: tids[0].clone(),
+        author_name: "Sam".into(),
+        author_public_id: None,
+        body: "once".into(),
+        via_page: false,
+        key: key(),
+    };
+    let first = write(&a, &b, &aid, comment()).unwrap();
+    let made = first.comment.unwrap();
+    let again = write(&a, &b, &aid, comment()).unwrap();
+    assert!(again.comment.is_none());
+    assert_eq!(again.before, Some((tids[0].clone(), made.id.clone())));
+    let onces = b
+        .get_thread(&tids[0])
+        .unwrap()
+        .unwrap()
+        .comments
+        .iter()
+        .filter(|c| c.body == "once")
+        .count();
+    assert_eq!(onces, 1);
+    // The key is the artifact's own store's alone.
+    let at = |st: &Store| -> i64 {
+        st.with_read(|c| Ok(c.query_row("SELECT count(*) FROM comment_keys", [], |r| r.get(0))?))
+            .unwrap()
+    };
+    assert_eq!((at(&a), at(&b)), (0, 1));
+}
+
+#[test]
+fn an_agents_reply_keeps_its_session_where_the_session_is_not() {
+    let (_d, a, b, aid, tids) = setup();
+    moved(&a, &b, &aid);
+    take_outbox(&a, &b, &aid);
+    let session = SessionSnapshot {
+        id: "s_elsewhere".into(),
+        harness: "codex".into(),
+        person: None,
+        name: Some("fixer".into()),
+        person_name: Some("Alex".into()),
+    };
+    let done = write(
+        &a,
+        &b,
+        &aid,
+        ThreadWrite::Reply {
+            thread_id: tids[1].clone(),
+            session,
+            body: "done".into(),
+            take: true,
+            addressed: None,
+            key: None,
+        },
+    )
+    .unwrap();
+    let c = done.comment.unwrap();
+    assert_eq!(c.via_harness.as_deref(), Some("codex"));
+    assert_eq!(
+        c.agent.as_ref().map(|g| g.name.clone()),
+        Some("fixer".to_string())
+    );
+    let side = &done.thread.unwrap().side;
+    assert_eq!(side.target_session_id.as_deref(), Some("s_elsewhere"));
+    let kinds = take_outbox(&a, &b, &aid);
+    assert!(kinds.contains(&"inbox.reply".to_string()), "{kinds:?}");
+}
+
+#[test]
+fn resolve_reopen_and_delete_are_written_there_and_their_instance_halves_applied_here() {
+    let (_d, a, b, aid, tids) = setup();
+    moved(&a, &b, &aid);
+    take_outbox(&a, &b, &aid);
+    let done = write(
+        &a,
+        &b,
+        &aid,
+        ThreadWrite::Resolve {
+            thread_id: tids[0].clone(),
+            by: "viewer:anonymous".into(),
+            person: None,
+            agent: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(done.thread.unwrap().thread.status, "resolved");
+    assert_eq!(done.was.unwrap().status, "open");
+    let kinds = take_outbox(&a, &b, &aid);
+    assert!(kinds.contains(&"thread.resolve".to_string()), "{kinds:?}");
+    let status = |st: &Store| -> String {
+        st.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT status FROM thread_summaries WHERE thread_id = ?1",
+                rusqlite::params![tids[0]],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+    };
+    assert_eq!(status(&a), "resolved");
+    let done = write(
+        &a,
+        &b,
+        &aid,
+        ThreadWrite::Reopen {
+            thread_id: tids[0].clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(done.thread.unwrap().thread.status, "open");
+    take_outbox(&a, &b, &aid);
+    assert_eq!(status(&a), "open");
+    let done = write(
+        &a,
+        &b,
+        &aid,
+        ThreadWrite::Delete {
+            thread_id: tids[0].clone(),
+        },
+    )
+    .unwrap();
+    assert!(done.thread.is_none());
+    assert!(b.get_thread(&tids[0]).unwrap().is_none());
+    let kinds = take_outbox(&a, &b, &aid);
+    assert!(kinds.contains(&"thread.delete".to_string()), "{kinds:?}");
+    assert_eq!(a.artifact_of_thread(&tids[0]).unwrap(), None);
+}
+
+#[test]
+fn a_write_names_a_thread_of_its_own_artifact() {
+    let (_d, a, b, aid, _) = setup();
+    moved(&a, &b, &aid);
+    let e = write(
+        &a,
+        &b,
+        &aid,
+        ThreadWrite::Reopen {
+            thread_id: "t_none".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(e, CoreError::NotFound));
 }

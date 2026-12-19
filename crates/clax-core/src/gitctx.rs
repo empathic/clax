@@ -229,6 +229,43 @@ pub enum GitField {
     Absent,
 }
 
+/// A [`GitField`] as a thread write carries it to the store that makes
+/// its records (`clax_store::thread_calls`): `{"ok": <context>}`,
+/// `{"capture": <one of CAPTURE_OUTCOMES>}` or `"absent"`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GitFieldWire {
+    Ok(GitContext),
+    Capture(String),
+    Absent,
+}
+
+impl Serialize for GitField {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            GitField::Ok(c) => GitFieldWire::Ok(c.clone()),
+            GitField::Capture(c) => GitFieldWire::Capture((*c).to_string()),
+            GitField::Absent => GitFieldWire::Absent,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for GitField {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<GitField, D::Error> {
+        Ok(match GitFieldWire::deserialize(d)? {
+            GitFieldWire::Ok(c) => GitField::Ok(c),
+            GitFieldWire::Capture(c) => GitField::Capture(
+                CAPTURE_OUTCOMES
+                    .iter()
+                    .find(|o| **o == c)
+                    .ok_or_else(|| serde::de::Error::custom("an unknown git capture outcome"))?,
+            ),
+            GitFieldWire::Absent => GitField::Absent,
+        })
+    }
+}
+
 /// The outcomes recorded as `git_capture` when there is no context.
 pub const CAPTURE_OUTCOMES: [&str; 5] =
     ["not-a-repo", "timeout", "unavailable", "no-cwd", "invalid"];

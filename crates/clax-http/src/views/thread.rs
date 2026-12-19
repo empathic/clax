@@ -72,6 +72,35 @@ pub fn thread_event_views(
     Ok(views)
 }
 
+/// [`thread_event_views`] of threads read from their own store, `held`
+/// what it answered of each one's thread tables, in order
+/// ([`Vis::filter_held_threads`]).
+///
+/// # Errors
+/// The store's.
+pub fn thread_event_views_held(
+    st: &Store,
+    threads: &[Thread],
+    held: &[ThreadSide],
+    codex_push: bool,
+) -> clax_core::Result<Vec<Value>> {
+    let mut views = views_and_senders(
+        st,
+        threads,
+        Some(held),
+        codex_push,
+        false,
+        &DeliveryViewer::Visitor,
+    )?
+    .0;
+    for v in &mut views {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("feedback_state");
+        }
+    }
+    Ok(views)
+}
+
 /// [`thread_views`] as `viewer` reads them: each `feedback_state` its
 /// [`clax_store::Delivery::view`].
 pub fn thread_views_as(

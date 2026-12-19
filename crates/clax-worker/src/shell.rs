@@ -112,6 +112,11 @@ const THREADS_PATH: &str = "/_internal/clax-shell/threads";
 /// the instance does not hold, 409 when the instance keeps them
 /// (`threads_not_movable`), 503 for another failure.
 pub const THREADS_MOVE_PATH: &str = "/_internal/clax-shell/threads-move";
+/// The path at the instance a shell object tells that its thread store
+/// wrote its clax's threads (`{artifact}`), for the instance to take the
+/// store's outbox now: 200 once taken, 503 for a failure (what was not
+/// taken waits for the instance's pass).
+pub const THREADS_WROTE_PATH: &str = "/_internal/clax-shell/threads-wrote";
 /// The path at the instance a shell object sends its record to.
 pub const RECORD_PATH: &str = "/_internal/clax-shell/record";
 /// The path at the instance a shell object's server asks to record a
@@ -262,11 +267,7 @@ impl ShellCore {
     ) -> clax_core::Result<ThreadReply> {
         let create = matches!(op, ThreadOp::Import { .. });
         let opened = self.threads(create)?.ok_or(CoreError::NotFound)?;
-        let aid = aid.clone();
-        opened
-            .store
-            .call(move |st| clax_http::thread_host::serve(st, &aid, op))
-            .await
+        clax_http::thread_host::serve_async(opened.store.clone(), aid.clone(), op).await
     }
 
     /// `op` on the store, what it owes the app object delivered; `NotFound`
@@ -720,11 +721,46 @@ impl ThreadHost for OwnThreads {
         self.op(aid, ThreadOp::Call { call }).await?.held()
     }
 
+    async fn write(
+        &self,
+        aid: &ArtifactId,
+        call: clax_store::thread_calls::ThreadWriteCall,
+    ) -> clax_core::Result<clax_store::thread_calls::WriteDone> {
+        self.op(aid, ThreadOp::Write { call }).await?.written()
+    }
+
     async fn holds(&self, aid: &ArtifactId) -> clax_core::Result<bool> {
         match self.op(aid, ThreadOp::Holds).await {
             Err(CoreError::NotFound) => Ok(false),
             other => other?.holds(),
         }
+    }
+
+    async fn wrote(&self, aid: &ArtifactId) -> clax_core::Result<()> {
+        let body = serde_json::json!({ "artifact": aid.as_str() }).to_string();
+        let env = self.env.0.clone();
+        worker::send::SendFuture::new(async move {
+            let mut init = worker::RequestInit::new();
+            init.with_method(worker::Method::Post)
+                .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+            let req = Request::new_with_init(
+                &format!("http://{}{THREADS_WROTE_PATH}", crate::INSTANCE_INTERNAL),
+                &init,
+            )
+            .map_err(io)?;
+            let res = crate::instance_stub(&env)
+                .map_err(io)?
+                .fetch_with_request(req)
+                .await
+                .map_err(io)?;
+            match res.status_code() {
+                200 => Ok(()),
+                status => Err(io(format!(
+                    "the instance answered {status} to take the outbox of {aid}"
+                ))),
+            }
+        })
+        .await
     }
 
     async fn ensure_moved(&self, aid: &ArtifactId) -> clax_core::Result<()> {
@@ -826,6 +862,14 @@ impl ThreadHost for WorkerThreads {
 
     async fn call(&self, aid: &ArtifactId, call: ThreadCall) -> clax_core::Result<HeldThreads> {
         self.op(aid, ThreadOp::Call { call }).await?.held()
+    }
+
+    async fn write(
+        &self,
+        aid: &ArtifactId,
+        call: clax_store::thread_calls::ThreadWriteCall,
+    ) -> clax_core::Result<clax_store::thread_calls::WriteDone> {
+        self.op(aid, ThreadOp::Write { call }).await?.written()
     }
 
     async fn holds(&self, aid: &ArtifactId) -> clax_core::Result<bool> {

@@ -349,6 +349,28 @@ pub(crate) fn take_in(
         "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
         params![tid, sid],
     )?;
+    take_rest_in(st, tx, ctx, &aid, tid, sid, cause, now, touched)?;
+    Ok(true)
+}
+
+/// The instance's half of session `sid`'s take of thread `tid` of
+/// artifact `aid` ([`take_in`], after the thread names its owner): the
+/// deliveries and approval requests of the other agents of `sid`'s person
+/// go, untargeted ones become `sid`'s, and `thread.take` is recorded. A
+/// moved thread's take runs it at the instance once its own store named
+/// the owner ([`crate::thread_calls::ThreadWrite::Reply`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take_rest_in(
+    st: &Store,
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &AuditCtx,
+    aid: &str,
+    tid: &str,
+    sid: &str,
+    cause: &str,
+    now: &str,
+    touched: &mut clax_core::feedback::Touched,
+) -> Result<()> {
     st.agents_pinged();
     // The other agents of the taker's person.
     const SAME_PERSON: &str = "target_session_id IN (SELECT o.id FROM sessions o, sessions me
@@ -386,13 +408,13 @@ pub(crate) fn take_in(
         touched.targets.insert(sid.to_string());
     }
     touched.targets.extend(others);
-    touched.threads.insert((aid.clone(), tid.to_string()));
+    touched.threads.insert((aid.to_string(), tid.to_string()));
     st.record_audit(
         tx,
         ctx,
-        super::feedback::take_record(now, &aid, tid, sid, cause),
+        super::feedback::take_record(now, aid, tid, sid, cause),
     )?;
-    Ok(true)
+    Ok(())
 }
 
 /// Threads of live artifacts; callers append `AND ...` conditions.
@@ -614,12 +636,15 @@ pub(crate) fn add_page_authors(
 }
 
 /// Comments with their author's session harness; callers append `WHERE ...`.
-const COMMENT_SELECT: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, s.harness AS via_harness, c.via_page, c.body, c.created_at,
+const COMMENT_SELECT: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, COALESCE(s.harness, c.session_harness) AS via_harness, c.via_page, c.body, c.created_at,
         CASE WHEN c.via_page THEN (SELECT json_group_array(pa.author) FROM page_authors pa
                                    WHERE pa.kind = 'comment' AND pa.id = c.id) END AS page_authors,
-        s.person AS agent_person, s.name AS agent_name,
-        CASE WHEN s.id IS NULL THEN NULL WHEN s.person IS NULL THEN (SELECT display_name FROM viewers WHERE owner = 1)
-             ELSE (SELECT display_name FROM viewers WHERE public_id = s.person) END AS agent_person_name,
+        COALESCE(s.person, c.session_person) AS agent_person, COALESCE(s.name, c.session_name) AS agent_name,
+        CASE WHEN s.id IS NULL AND c.session_harness IS NULL THEN NULL
+             WHEN COALESCE(s.person, c.session_person) IS NULL
+                 THEN COALESCE((SELECT display_name FROM viewers WHERE owner = 1), c.session_person_name)
+             ELSE COALESCE((SELECT display_name FROM viewers WHERE public_id = COALESCE(s.person, c.session_person)),
+                           c.session_person_name) END AS agent_person_name,
         (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
      FROM comments c LEFT JOIN sessions s ON s.id = c.via_session_id";
 
@@ -633,12 +658,15 @@ fn load_comments(c: &Connection, thread_id: &str) -> Result<Vec<Comment>> {
 }
 
 /// The comments of each of `thread_ids`, oldest first, by thread ID.
-pub(crate) const COMMENTS_OF_MANY: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, s.harness AS via_harness, c.via_page, c.body, c.created_at,
+pub(crate) const COMMENTS_OF_MANY: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, COALESCE(s.harness, c.session_harness) AS via_harness, c.via_page, c.body, c.created_at,
         CASE WHEN c.via_page THEN (SELECT json_group_array(pa.author) FROM page_authors pa
                                    WHERE pa.kind = 'comment' AND pa.id = c.id) END AS page_authors,
-        s.person AS agent_person, s.name AS agent_name,
-        CASE WHEN s.id IS NULL THEN NULL WHEN s.person IS NULL THEN (SELECT display_name FROM viewers WHERE owner = 1)
-             ELSE (SELECT display_name FROM viewers WHERE public_id = s.person) END AS agent_person_name,
+        COALESCE(s.person, c.session_person) AS agent_person, COALESCE(s.name, c.session_name) AS agent_name,
+        CASE WHEN s.id IS NULL AND c.session_harness IS NULL THEN NULL
+             WHEN COALESCE(s.person, c.session_person) IS NULL
+                 THEN COALESCE((SELECT display_name FROM viewers WHERE owner = 1), c.session_person_name)
+             ELSE COALESCE((SELECT display_name FROM viewers WHERE public_id = COALESCE(s.person, c.session_person)),
+                           c.session_person_name) END AS agent_person_name,
         (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
      FROM json_each(?1) j CROSS JOIN comments c ON c.thread_id = j.value
      LEFT JOIN sessions s ON s.id = c.via_session_id
@@ -1431,6 +1459,221 @@ impl Store {
         Ok(out)
     }
 
+    /// At an artifact's own store, an agent session's reply on thread `tid`
+    /// of artifact `aid`, as the session `s` was when its caller wrote it
+    /// (the comment keeps it, `comments.session_*`), keyed `key` as
+    /// [`Store::add_comment_keyed`] is. `take`: the caller found the
+    /// session takes the thread by the reply, which then names it its
+    /// owner here (the rest of a take is the caller's: its deliveries and
+    /// approvals). `addressed`: the harness of a live page's pending
+    /// address, recorded as [`Store::add_addressed_reply`] does.
+    ///
+    /// # Errors
+    /// As [`Store::add_comment`]; `NotFound` also for a thread of another
+    /// artifact.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_held_reply(
+        &self,
+        ctx: &AuditCtx,
+        aid: &ArtifactId,
+        tid: &str,
+        s: &crate::thread_calls::SessionSnapshot,
+        body: String,
+        take: bool,
+        addressed: Option<&str>,
+        key: Option<CommentKey<'_>>,
+    ) -> Result<Keyed<Comment>> {
+        let c = NewComment {
+            author_kind: AUTHOR_AGENT,
+            author_name: s.harness.clone(),
+            author_public_id: None,
+            via_session_id: Some(s.id.clone()),
+            body,
+            via_page: false,
+        };
+        let made = self.add_comment_keyed_then(ctx, tid, c, key, |tx, t, comment| {
+            if t.artifact_id != aid.as_str() {
+                return Err(CoreError::NotFound);
+            }
+            tx.execute(
+                "UPDATE comments SET session_harness = ?2, session_person = ?3, session_name = ?4,
+                    session_person_name = ?5 WHERE id = ?1",
+                params![comment.id, s.harness, s.person, s.name, s.person_name],
+            )?;
+            if let Some(harness) = addressed {
+                super::live::mark_pending_in(tx, aid, tid, "explicit", harness, &self.now())?;
+            }
+            if take {
+                tx.execute(
+                    "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
+                    params![tid, s.id],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(match made {
+            Keyed::Made(c) => Keyed::Made(
+                self.get_thread(tid)?
+                    .and_then(|t| t.comments.into_iter().find(|x| x.id == c.id))
+                    .ok_or(CoreError::NotFound)?,
+            ),
+            before => before,
+        })
+    }
+
+    /// For moved thread `t` (read from its own store), owned by session
+    /// `owner` there: refused with [`CoreError::ThreadTaken`] when `owner`
+    /// is another live session than `sid`, as [`Store::check_not_taken`]
+    /// is for a thread here.
+    ///
+    /// # Errors
+    /// `thread_taken`; the store's.
+    pub fn check_held_not_taken(&self, owner: Option<&str>, sid: &str) -> Result<()> {
+        let Some(owner) = owner else {
+            return Ok(());
+        };
+        let o = self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT s.id, s.agent_handle, s.name, s.person, s.ended_at IS NULL, s.harness
+                 FROM sessions s WHERE s.id = ?1",
+                params![owner],
+                |r| row_to_owner(r, 0),
+            )
+            .optional()?)
+        })?;
+        match o {
+            Some(o) if o.live && o.session_id != sid => Err(CoreError::ThreadTaken {
+                name: o.display().to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether session `sid`'s reply on moved thread `t`, owned by session
+    /// `owner` there, takes it ([`take_in`]'s rule, read at the instance):
+    /// no live owner, and `sid`'s person sent one of the viewer comments
+    /// of `t` the session sees.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn held_reply_takes(&self, t: &Thread, owner: Option<&str>, sid: &str) -> Result<bool> {
+        if let Some(o) = owner {
+            let live: bool = self.with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND ended_at IS NULL)",
+                    params![o],
+                    |r| r.get(0),
+                )?)
+            })?;
+            if live {
+                return Ok(false);
+            }
+        }
+        let Some(person) = self.with_read(|c| session_person_in(c, sid))? else {
+            return Ok(false);
+        };
+        let vis = crate::visibility::Visibility::for_session(self, sid)?;
+        for c in t.comments.iter().filter(|c| {
+            c.author_kind == AUTHOR_VIEWER
+                && vis.sees(
+                    &clax_core::visibility::authors_of_comment(c),
+                    &t.artifact_id,
+                    Some(&t.id),
+                )
+        }) {
+            let sender: Option<String> = match &c.author_public_id {
+                Some(pid) => self.with_read(|k| {
+                    Ok(k.query_row(
+                        "SELECT public_id FROM viewers WHERE public_id = ?1 AND person = 1 AND owner = 0",
+                        params![pid],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+                })?,
+                None => None,
+            };
+            if sender == person {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// At the instance, the rest of session `sid`'s take of moved thread
+    /// `tid` of artifact `aid` by a reply its own store wrote
+    /// ([`take_rest_in`]).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn held_taken(
+        &self,
+        ctx: &AuditCtx,
+        aid: &ArtifactId,
+        tid: &str,
+        sid: &str,
+    ) -> Result<clax_core::feedback::Touched> {
+        let mut touched = clax_core::feedback::Touched::default();
+        let now = self.now();
+        self.with_tx(|tx| {
+            take_rest_in(
+                self,
+                tx,
+                ctx,
+                aid.as_str(),
+                tid,
+                sid,
+                "reply",
+                &now,
+                &mut touched,
+            )
+        })?;
+        Ok(touched)
+    }
+
+    /// The display name of session `sess`'s person (the owner's, for the
+    /// owner's agents), as a comment of the session names it.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn session_person_name(&self, sess: &clax_core::model::Session) -> Result<Option<String>> {
+        self.with_read(|c| {
+            Ok(match &sess.person {
+                None => c
+                    .query_row(
+                        "SELECT display_name FROM viewers WHERE owner = 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten(),
+                Some(p) => c
+                    .query_row(
+                        "SELECT display_name FROM viewers WHERE public_id = ?1",
+                        params![p],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten(),
+            })
+        })
+    }
+
+    /// [`Store::resolve_thread`] that keeps `person` as the resolver's
+    /// person ([`Thread::resolved_by_person`]) with the first resolve.
+    ///
+    /// # Errors
+    /// As [`Store::resolve_thread`].
+    pub fn resolve_thread_by(
+        &self,
+        ctx: &AuditCtx,
+        thread_id: &str,
+        by: &str,
+        person: Option<&str>,
+    ) -> Result<Thread> {
+        self.resolve_thread_then(ctx, thread_id, by, person, |_, _| Ok(None))
+            .map(|(t, _)| t)
+    }
+
     /// [`Store::add_comment`], running `then` with the thread in the
     /// comment's transaction; an error from `then` writes nothing.
     pub(crate) fn add_comment_then(
@@ -1563,6 +1806,13 @@ impl Store {
                     )
                     .optional()?
             {
+                // The session as the comment keeps it, for a store that
+                // holds the comment and not the session.
+                tx.execute(
+                    "UPDATE comments SET session_harness = ?2, session_person = ?3, session_name = ?4,
+                        session_person_name = ?5 WHERE id = ?1",
+                    params![comment.id, h, p, n, raw],
+                )?;
                 comment.via_harness = Some(h);
                 comment.agent = comment_agent(n, p.clone(), raw);
                 comment.agent_person = p;
@@ -2031,6 +2281,18 @@ impl Store {
                 }
                 self.record_audit(tx, ctx, rec)?;
             }
+            // Where a store of its own holds the thread, the deliveries
+            // and approvals are the instance's: it drops them as it applies
+            // this (`thread_rows`, `thread.resolve`).
+            if super::thread_rows::held_in(tx, &t.artifact_id)? {
+                super::thread_rows::outbox_put(
+                    tx,
+                    &t.artifact_id,
+                    "thread.resolve",
+                    &serde_json::json!({ "thread_id": thread_id, "ctx": ctx }),
+                    &now,
+                )?;
+            }
             // Its open approval requests go with its held rows (spec
             // 2026-10-08 §9.2).
             super::approvals::withdraw_thread_in(
@@ -2223,6 +2485,15 @@ impl Store {
             let rec = thread_record(AuditKind::ThreadDelete, &now, &t.artifact_id, thread_id)
                 .with("moved", false);
             self.record_audit(tx, ctx, rec)?;
+            if super::thread_rows::held_in(tx, &t.artifact_id)? {
+                super::thread_rows::outbox_put(
+                    tx,
+                    &t.artifact_id,
+                    "thread.delete",
+                    &serde_json::json!({ "thread_id": thread_id, "ctx": ctx }),
+                    &now,
+                )?;
+            }
             super::approvals::withdraw_thread_in(self, tx, ctx, thread_id, "thread_deleted", &now)?;
             Ok((t, targets))
         })

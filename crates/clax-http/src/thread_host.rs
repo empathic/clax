@@ -50,7 +50,7 @@
 use clax_core::{ArtifactId, CoreError, Result};
 use clax_store::Store;
 use clax_store::app_data::Fold;
-use clax_store::thread_calls::{HeldThreads, ThreadCall};
+use clax_store::thread_calls::{HeldThreads, ThreadCall, ThreadWriteCall, WriteDone};
 use clax_store::thread_rows::ClaxOp;
 use clax_store::thread_rows::MoveState;
 use clax_store::thread_rows::ThreadExport;
@@ -101,6 +101,17 @@ pub trait ThreadHost: Send + Sync {
     /// that artifact's threads alone.
     async fn call(&self, aid: &ArtifactId, call: ThreadCall) -> Result<HeldThreads>;
 
+    /// Makes `call`, a write of artifact `aid`'s threads its caller
+    /// decided, at its own store
+    /// ([`clax_store::Store::serve_thread_write`] there); what it changed
+    /// of the instance's rows waits in that store's outbox.
+    async fn write(&self, _aid: &ArtifactId, _call: ThreadWriteCall) -> Result<WriteDone> {
+        Err(CoreError::invalid(
+            "threads_elsewhere",
+            "this host makes no thread write",
+        ))
+    }
+
     /// Whether artifact `aid`'s own store holds its threads
     /// ([`clax_store::Store::threads_held`] there): false for one that
     /// holds no thread store yet.
@@ -116,6 +127,14 @@ pub trait ThreadHost: Send + Sync {
     /// # Errors
     /// `NotFound` for an artifact the instance does not hold;
     /// `threads_not_movable` when it keeps them; the host's.
+    /// Tells the instance that artifact `aid`'s own store wrote its
+    /// threads, so it takes the store's outbox now
+    /// ([`MovingThreads::after_write`] on a clax's own server). A host of
+    /// the instance's side has no one to tell.
+    async fn wrote(&self, _aid: &ArtifactId) -> Result<()> {
+        Ok(())
+    }
+
     async fn ensure_moved(&self, _aid: &ArtifactId) -> Result<()> {
         Err(CoreError::invalid(
             "threads_not_movable",
@@ -163,8 +182,16 @@ impl<T: ThreadHost + ?Sized> ThreadHost for Arc<T> {
         (**self).holds(aid).await
     }
 
+    async fn write(&self, aid: &ArtifactId, call: ThreadWriteCall) -> Result<WriteDone> {
+        (**self).write(aid, call).await
+    }
+
     async fn ensure_moved(&self, aid: &ArtifactId) -> Result<()> {
         (**self).ensure_moved(aid).await
+    }
+
+    async fn wrote(&self, aid: &ArtifactId) -> Result<()> {
+        (**self).wrote(aid).await
     }
 }
 
@@ -189,6 +216,8 @@ pub enum ThreadOp {
     Call { call: ThreadCall },
     /// [`ThreadHost::holds`].
     Holds,
+    /// [`ThreadHost::write`], answered by [`serve_async`] alone.
+    Write { call: ThreadWriteCall },
 }
 
 /// A thread store's answer to a [`ThreadOp`].
@@ -207,6 +236,73 @@ pub enum ThreadReply {
     Held { held: HeldThreads },
     /// Whether it holds the artifact's threads.
     Holds { holds: bool },
+    /// What a write did.
+    Written { done: Box<WriteDone> },
+    /// A write refused, as its store refused it ([`Refusal`]).
+    Refused { refusal: Refusal },
+}
+
+/// A thread write's refusal as it crosses to its caller, which answers the
+/// request as a single store's refusal is answered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Refusal {
+    NotFound,
+    ThreadTaken { name: String },
+    QueueReport { queue_id: String },
+    Invalid { code: String, message: String },
+}
+
+/// The codes a thread write refuses with ([`Refusal::Invalid`]), as their
+/// `'static` names; one not listed comes back as `thread_refused`.
+const WRITE_CODES: &[&str] = &[
+    "comments_off",
+    "invalid_anchor",
+    "unknown_version",
+    "invalid_comment",
+    "invalid_author_kind",
+    "invalid_clip",
+    "invalid_args",
+    "unknown_session",
+    "threads_written",
+    "clax_rows",
+    "thread_write",
+];
+
+impl Refusal {
+    /// `e` as it crosses, when a write's refusal is one ([`Refusal`]);
+    /// `None` for a failure, which stays one.
+    pub fn of(e: &CoreError) -> Option<Refusal> {
+        Some(match e {
+            CoreError::NotFound => Refusal::NotFound,
+            CoreError::ThreadTaken { name } => Refusal::ThreadTaken { name: name.clone() },
+            CoreError::QueueReport { queue_id } => Refusal::QueueReport {
+                queue_id: queue_id.clone(),
+            },
+            CoreError::Invalid { code, message } => Refusal::Invalid {
+                code: (*code).to_string(),
+                message: message.clone(),
+            },
+            _ => return None,
+        })
+    }
+
+    /// The refusal as its store made it.
+    pub fn error(self) -> CoreError {
+        match self {
+            Refusal::NotFound => CoreError::NotFound,
+            Refusal::ThreadTaken { name } => CoreError::ThreadTaken { name },
+            Refusal::QueueReport { queue_id } => CoreError::QueueReport { queue_id },
+            Refusal::Invalid { code, message } => CoreError::Invalid {
+                code: WRITE_CODES
+                    .iter()
+                    .find(|c| **c == code)
+                    .copied()
+                    .unwrap_or("thread_refused"),
+                message,
+            },
+        }
+    }
 }
 
 fn unexpected(what: &str) -> CoreError {
@@ -250,6 +346,14 @@ impl ThreadReply {
             _ => Err(unexpected("whether it holds them")),
         }
     }
+
+    pub fn written(self) -> Result<WriteDone> {
+        match self {
+            ThreadReply::Written { done } => Ok(*done),
+            ThreadReply::Refused { refusal } => Err(refusal.error()),
+            _ => Err(unexpected("a write's outcome")),
+        }
+    }
 }
 
 /// Answers `op` on artifact `aid`'s threads from `st`, the store that
@@ -286,7 +390,38 @@ pub fn serve(st: &Store, aid: &ArtifactId, op: ThreadOp) -> Result<ThreadReply> 
         ThreadOp::Holds => ThreadReply::Holds {
             holds: st.threads_held(aid)?,
         },
+        ThreadOp::Write { .. } => {
+            return Err(CoreError::invalid(
+                "thread_write",
+                "a thread write is answered by serve_async",
+            ));
+        }
     })
+}
+
+/// [`serve`], and a write ([`ThreadOp::Write`]), which awaits the store's
+/// content (a new thread's clip, a deleted one's).
+///
+/// # Errors
+/// The store's.
+pub async fn serve_async(st: Arc<Store>, aid: ArtifactId, op: ThreadOp) -> Result<ThreadReply> {
+    match op {
+        ThreadOp::Write { call } => {
+            match st
+                .call_async(move |st| async move { st.serve_thread_write(&aid, call).await })
+                .await
+            {
+                Ok(done) => Ok(ThreadReply::Written {
+                    done: Box::new(done),
+                }),
+                Err(e) => match Refusal::of(&e) {
+                    Some(refusal) => Ok(ThreadReply::Refused { refusal }),
+                    None => Err(e),
+                },
+            }
+        }
+        op => st.call(move |st| serve(st, &aid, op)).await,
+    }
 }
 
 /// The instance's side of the move over the deployment's host, as
@@ -574,22 +709,42 @@ impl<H: ThreadHost> MovingThreads<H> {
     /// # Errors
     /// The store's and the host's; what was not applied stays in the
     /// outbox, and applying it again changes nothing.
-    pub async fn take_outbox(&self, aid: &ArtifactId) -> Result<()> {
+    pub async fn take_outbox(&self, aid: &ArtifactId) -> Result<clax_core::feedback::Touched> {
+        let mut touched = clax_core::feedback::Touched::default();
         loop {
             let ops = self.inner.outbox(aid, OPS_PER_CALL).await?;
             let Some(last) = ops.last().map(|o| o.seq) else {
-                return Ok(());
+                return Ok(touched);
             };
             let full = ops.len() == OPS_PER_CALL;
             let id = aid.clone();
-            self.store
-                .call(move |st| st.apply_clax_ops(&id, &ops))
+            let (_, t) = self
+                .store
+                .call(move |st| st.apply_clax_ops_touched(&id, &ops))
                 .await?;
+            touched.merge(t);
             self.inner.outbox_taken(aid, last).await?;
             if !full {
-                return Ok(());
+                return Ok(touched);
             }
         }
+    }
+
+    /// What follows a write of moved artifact `aid`'s threads at its own
+    /// store: at the instance, its outbox applied now
+    /// ([`MovingThreads::take_outbox`]), with what that changed of agents'
+    /// deliveries; on a clax's own server, the instance told
+    /// ([`ThreadHost::wrote`]). A failure is logged: what was not applied
+    /// stays in the outbox for the pass ([`pass`]).
+    pub async fn after_write(&self, aid: &ArtifactId) -> clax_core::feedback::Touched {
+        let done = match self.side {
+            Side::Instance => self.take_outbox(aid).await,
+            Side::Clax => self.inner.wrote(aid).await.map(|()| Default::default()),
+        };
+        done.unwrap_or_else(|e| {
+            tracing::warn!(artifact = aid.as_str(), error = %e, "a thread write's outbox was not taken at once");
+            Default::default()
+        })
     }
 
     /// Both ways at once for a moved artifact: what the instance queued
@@ -607,7 +762,7 @@ impl<H: ThreadHost> MovingThreads<H> {
             return Ok(());
         }
         self.hand_inbound(aid).await?;
-        self.take_outbox(aid).await
+        self.take_outbox(aid).await.map(drop)
     }
 
     /// Hands artifact `aid`'s own store the viewer folds logged past the

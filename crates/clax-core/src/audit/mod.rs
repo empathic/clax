@@ -623,7 +623,7 @@ impl ToolCallIdReport {
 
 /// Everything a request contributes to the records it makes: the actor, the
 /// channel, the agent's git state and the tool call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditCtx {
     pub actor: Actor,
     pub via: Via,

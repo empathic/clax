@@ -265,7 +265,7 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
     // instance answers it as before.
     if let Some(aid) = clax::shell_route(&req.method(), &path)
         && carries_ticket_alone(&req)?
-        && (clax::thread_read(&req.method(), &path).is_none() || clax::threads_at_shell(&env))
+        && (clax::thread_route(&req.method(), &path).is_none() || clax::threads_at_shell(&env))
     {
         let shell = env
             .durable_object(shell::CLAX_SHELL_BINDING)?

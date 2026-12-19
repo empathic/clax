@@ -713,6 +713,65 @@ pub(crate) fn flush_summaries_in(tx: &Connection, now: &str) -> Result<()> {
     Ok(())
 }
 
+/// At the instance, the half of a resolve of moved thread `tid` of
+/// artifact `aid` that is the instance's (`thread.resolve`): its
+/// undelivered feedback rows go, and its open approval requests are
+/// withdrawn, as a single store's resolve does
+/// (`Store::resolve_thread_reason_in`).
+pub(crate) fn resolved_here(
+    st: &Store,
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &clax_core::audit::AuditCtx,
+    aid: &str,
+    tid: &str,
+    touched: &mut clax_core::feedback::Touched,
+) -> Result<()> {
+    let readers = crate::feedback::deliveries_in(tx, &[tid.to_string()], false)?
+        .remove(tid)
+        .map(|d| d.people())
+        .unwrap_or_default();
+    let deleted = tx.execute(
+        "DELETE FROM feedback WHERE thread_id = ?1 AND delivered_at IS NULL",
+        params![tid],
+    )?;
+    crate::approvals::withdraw_thread_in(st, tx, ctx, tid, "thread_resolved", &st.now())?;
+    if deleted > 0 {
+        touched.threads.insert((aid.to_string(), tid.to_string()));
+        touched.withdrawn.insert(tid.to_string(), readers);
+    }
+    Ok(())
+}
+
+/// At the instance, the half of a delete of moved thread `tid` that is
+/// the instance's (`thread.delete`): its feedback rows and ClaxBot
+/// follow-ups go, its open approval requests are withdrawn, and the
+/// sessions that held undelivered rows of it are told
+/// (`Store::delete_thread_rows`).
+pub(crate) fn deleted_here(
+    st: &Store,
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &clax_core::audit::AuditCtx,
+    tid: &str,
+    touched: &mut clax_core::feedback::Touched,
+) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT DISTINCT target_session_id FROM feedback
+         WHERE thread_id = ?1 AND delivered_at IS NULL AND target_session_id IS NOT NULL",
+    )?;
+    let targets = stmt
+        .query_map(params![tid], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    touched.targets.extend(targets);
+    tx.execute("DELETE FROM feedback WHERE thread_id = ?1", params![tid])?;
+    tx.execute(
+        "DELETE FROM bot_follow_ups WHERE thread_id = ?1",
+        params![tid],
+    )?;
+    crate::approvals::withdraw_thread_in(st, tx, ctx, tid, "thread_deleted", &st.now())?;
+    Ok(())
+}
+
 /// Refused: `invalid` with code `threads_not_movable`.
 fn not_movable(msg: String) -> CoreError {
     CoreError::invalid("threads_not_movable", msg)
@@ -1464,7 +1523,21 @@ impl Store {
     /// `clax_op` (invalid) for an operation of an unknown kind or one
     /// naming another artifact, and nothing is applied; the database's.
     pub fn apply_clax_ops(&self, aid: &ArtifactId, ops: &[ClaxOp]) -> Result<usize> {
+        self.apply_clax_ops_touched(aid, ops).map(|(n, _)| n)
+    }
+
+    /// [`Store::apply_clax_ops`], with what the operations applied changed
+    /// of agents' deliveries, for the caller to tell their sessions.
+    ///
+    /// # Errors
+    /// As [`Store::apply_clax_ops`].
+    pub fn apply_clax_ops_touched(
+        &self,
+        aid: &ArtifactId,
+        ops: &[ClaxOp],
+    ) -> Result<(usize, clax_core::feedback::Touched)> {
         let now = self.now();
+        let mut touched = clax_core::feedback::Touched::default();
         let mut ops: Vec<&ClaxOp> = ops.iter().collect();
         ops.sort_by_key(|o| o.seq);
         self.with_tx(|tx| {
@@ -1484,7 +1557,7 @@ impl Store {
                 if seen || op.seq <= newest {
                     continue;
                 }
-                self.apply_clax_op(tx, id, op)?;
+                self.apply_clax_op(tx, id, op, &mut touched)?;
                 tx.execute(
                     "INSERT INTO clax_ops_applied (op_id, artifact_id, seq, applied_at)
                      VALUES (?1, ?2, ?3, ?4)",
@@ -1495,9 +1568,16 @@ impl Store {
             }
             Ok(applied)
         })
+        .map(|n| (n, touched))
     }
 
-    fn apply_clax_op(&self, tx: &rusqlite::Transaction<'_>, aid: &str, op: &ClaxOp) -> Result<()> {
+    fn apply_clax_op(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        aid: &str,
+        op: &ClaxOp,
+        touched: &mut clax_core::feedback::Touched,
+    ) -> Result<()> {
         let bad =
             |m: &str| CoreError::invalid("clax_op", format!("{} ({}): {m}", op.op_id, op.kind));
         match op.kind.as_str() {
@@ -1517,6 +1597,30 @@ impl Store {
                     origin: a.origin,
                 };
                 self.record_audit_row(tx, &a.at, &a.kind, &a.actor, &ids, &a.body)
+            }
+            "thread.resolve" | "thread.delete" => {
+                #[derive(Deserialize)]
+                struct Gone {
+                    thread_id: String,
+                    ctx: clax_core::audit::AuditCtx,
+                }
+                let g: Gone =
+                    serde_json::from_value(op.body.clone()).map_err(|e| bad(&e.to_string()))?;
+                let known: Option<String> = tx
+                    .query_row(
+                        "SELECT artifact_id FROM thread_summaries WHERE thread_id = ?1",
+                        params![g.thread_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if known.as_deref().is_some_and(|a| a != aid) {
+                    return Err(bad("a thread of another artifact"));
+                }
+                if op.kind == "thread.resolve" {
+                    crate::thread_rows::resolved_here(self, tx, &g.ctx, aid, &g.thread_id, touched)
+                } else {
+                    crate::thread_rows::deleted_here(self, tx, &g.ctx, &g.thread_id, touched)
+                }
             }
             "quickstart.stop" => {
                 let at = op

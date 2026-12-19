@@ -320,7 +320,11 @@ pub(crate) fn take_in_with(
 }
 
 /// Takes `rows` in on `tx` as `spec` says.
-fn take_in_as(tx: &rusqlite::Transaction<'_>, rows: &TableRows, spec: &ClaxTable) -> Result<()> {
+pub(crate) fn take_in_as(
+    tx: &rusqlite::Transaction<'_>,
+    rows: &TableRows,
+    spec: &ClaxTable,
+) -> Result<()> {
     let known: Vec<String> = tx
         .prepare_cached("SELECT name FROM pragma_table_info(?1)")?
         .query_map(params![spec.name], |r| r.get(0))?
