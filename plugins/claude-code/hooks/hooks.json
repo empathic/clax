@@ -29,6 +29,12 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-clax.sh\" exec hook --agent claude stop",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-clax.sh\" exec hook --agent claude follow",
+            "asyncRewake": true,
+            "timeout": 604800
           }
         ]
       }

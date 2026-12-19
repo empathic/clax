@@ -1736,6 +1736,7 @@ async fn watch_says_whether_a_comment_wakes_the_idle_session_and_what_to_start()
     let (t, sid) = wake_tools(&ts, "claude", "cc-1").await;
     let t = t.with_channel(ChannelState {
         launch_flag: LaunchFlag::Absent,
+        rewake: false,
     });
     let aid = publish(&t).await;
     let w = wake_of(&t, &aid, true).await;
@@ -1746,13 +1747,13 @@ async fn watch_says_whether_a_comment_wakes_the_idle_session_and_what_to_start()
     );
     assert_eq!(
         w["follow_command"],
-        format!("'{bin}' feedback follow --agent claude --harness-session 'cc-1'")
-    );
-    assert_eq!(
-        w["follow_once_command"],
         format!("'{bin}' feedback follow --once --agent claude --harness-session 'cc-1'")
     );
-    assert!(w["do"].as_str().unwrap().contains("Monitor"), "{w}");
+    assert!(w.get("follow_once_command").is_none(), "{w}");
+    assert!(
+        w["do"].as_str().unwrap().contains("run_in_background"),
+        "{w}"
+    );
     // Replies off: nothing wakes it for this watch, and nothing is started.
     let off = wake_of(&t, &aid, false).await;
     assert_eq!(off["when_idle"], false);
@@ -1778,6 +1779,24 @@ async fn watch_says_whether_a_comment_wakes_the_idle_session_and_what_to_start()
     assert_eq!(w["via"], "follower", "{w}");
     assert!(w.get("follow_command").is_none(), "{w}");
     poll.abort();
+    // The plugin's Stop hook follows the session: woken through it, with
+    // nothing to start, before its first follower connects.
+    let (h, _) = wake_tools(&ts, "claude", "cc-3").await;
+    let h = h.with_channel(ChannelState {
+        launch_flag: LaunchFlag::Absent,
+        rewake: true,
+    });
+    let w = wake_of(&h, &publish(&h).await, true).await;
+    assert_eq!(
+        (&w["when_idle"], &w["via"], &w["sure"]),
+        (&json!(true), &json!("hook"), &json!(true)),
+        "{w}"
+    );
+    assert!(w.get("follow_command").is_none(), "{w}");
+    assert!(
+        w["do"].as_str().unwrap().starts_with("Start nothing"),
+        "{w}"
+    );
     // Launched with the channel: woken through it.
     let (c, _) = wake_tools(&ts, "claude", "cc-2").await;
     let c = c.with_channel(ChannelState {
@@ -1785,6 +1804,7 @@ async fn watch_says_whether_a_comment_wakes_the_idle_session_and_what_to_start()
             flag: "--channels".into(),
             entry: "plugin:clax@clax".into(),
         },
+        rewake: false,
     });
     let w = wake_of(&c, &publish(&c).await, true).await;
     assert_eq!(

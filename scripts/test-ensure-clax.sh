@@ -71,7 +71,7 @@ fail() { echo "FAIL: $1"; FAILED=1; }
 # script.
 TOOLS="$ROOT/tools"
 mkdir -p "$TOOLS"
-for t in bash sh env awk head tail grep sed tr cat mktemp mv mkdir rm chmod date wc cp sleep ls \
+for t in bash sh env awk head tail grep sed tr cat mktemp mkfifo mv mkdir rm chmod date wc cp sleep ls \
     curl tar gzip shasum sha256sum perl find uname sysctl ps; do
     if p="$(command -v "$t" 2>/dev/null)" && [ -x "$p" ]; then ln -sf "$p" "$TOOLS/$t"; fi
 done
@@ -562,6 +562,57 @@ export CLAX_HOME="$SANDBOX/not-a-dir"
 echo file > "$CLAX_HOME"
 run exec hook --agent codex stop
 if [ "$RC" = 0 ] && [ -z "$OUT" ]; then pass "an unwritable log does not fail a hook"; else fail "an unwritable log does not fail a hook (rc=$RC err=$ERR)"; fi
+
+# --- The follower hook wakes Claude Code, and nothing else does -----------------
+
+# A fake clax whose `hook … follow` reads its input, prints $1 on stderr and
+# exits $2.
+fake_follower() {
+    printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clax %s"; exit 0; fi\ncat > "%s/follow.stdin"\necho "to stdout"\necho "%s" >&2\nexit %s\n' \
+        "$V" "$SANDBOX" "$1" "$2" | fake_exe "$FAKEBIN/clax"
+    set_bin "$FAKEBIN/clax"
+}
+follow() { OUT="$(printf '{"session_id":"s1"}' | "$TOOLS/bash" "$SCRIPT" exec hook --agent claude follow 2>"$SANDBOX/stderr")"; RC=$?; ERR="$(cat "$SANDBOX/stderr")"; }
+
+new_env
+fake_follower '[clax] New comment on \"T\", thread t1.' 2
+follow
+if [ "$RC" = 2 ] && [ -z "$OUT" ] && [ "$ERR" = '[clax] New comment on "T", thread t1.' ] \
+    && [ "$(cat "$SANDBOX/follow.stdin")" = '{"session_id":"s1"}' ] && [ -z "$(hooks_log)" ]; then
+    pass "the follower hook's notice passes through with exit 2, and the hook gets its input"
+else fail "the follower hook's notice (rc=$RC out=$OUT err=$ERR log=$(hooks_log))"; fi
+
+new_env
+fake_follower "error: unrecognized subcommand 'follow'" 2
+follow
+if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ -z "$ERR" ] \
+    && hooks_log | grep "launcher mode=hook agent=claude exit=2 reason=\"clax exited 2: error: unrecognized subcommand 'follow'\"" >/dev/null; then
+    pass "an exit 2 of the follower hook without a notice exits 0 and is logged"
+else fail "an exit 2 without a notice (rc=$RC out=$OUT err=$ERR log=$(hooks_log))"; fi
+
+new_env
+fake_follower "[clax] not a wake" 0
+follow
+if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ -z "$ERR" ] && [ -z "$(hooks_log)" ]; then
+    pass "a follower hook that ends quietly exits 0 and says nothing"
+else fail "a follower hook that ends quietly (rc=$RC out=$OUT err=$ERR log=$(hooks_log))"; fi
+
+# Claude Code stops the hook with a signal: the follower goes with it.
+new_env
+mkfifo "$SANDBOX/never"
+printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clax %s"; exit 0; fi\necho $$ > "%s/follower.pid"\nread _ < "%s/never"\n' \
+    "$V" "$SANDBOX" "$SANDBOX" | fake_exe "$FAKEBIN/clax"
+set_bin "$FAKEBIN/clax"
+"$TOOLS/bash" "$SCRIPT" exec hook --agent claude follow < /dev/null > /dev/null 2>&1 &
+WRAPPER=$!
+if wait_for "the follower's start" test -s "$SANDBOX/follower.pid"; then
+    FOLLOWER="$(cat "$SANDBOX/follower.pid")"
+    kill -TERM "$WRAPPER"
+    wait "$WRAPPER"; RC=$?
+    if [ "$RC" = 0 ] && wait_for "the follower's end" gone "$FOLLOWER"; then
+        pass "a signal to the follower hook stops its follower"
+    else kill "$FOLLOWER" 2>/dev/null; fail "a signal to the follower hook (rc=$RC)"; fi
+else kill "$WRAPPER" 2>/dev/null; fail "the follower hook never started its follower"; fi
 
 # --- Grok guard: the Claude Code copy stands down in a Grok session -----------
 

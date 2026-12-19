@@ -383,10 +383,9 @@ Tools:
   hook and out of native push; they still arrive on tool results, with the
   person's next message, and from `wait_for_feedback`. The result's `wake`
   says whether a comment wakes this session while it is idle:
-  `when_idle`, `via` (`channel`, `follower`, `queue`, `inject`, `monitor`,
-  `wait` or `plugin`), `reason`, `follow_command` (and in Claude Code
-  `follow_once_command`) when starting one in the background would wake
-  it, and `do`, the one thing to do next. `replies_armed: true` alone does
+  `when_idle`, `via` (`channel`, `follower`, `hook`, `queue`, `inject`,
+  `monitor`, `wait` or `plugin`), `reason`, `follow_command` when starting
+  one in the background would wake it, and `do`, the one thing to do next. `replies_armed: true` alone does
   not mean you will be woken: always do what `wake.do` says.
 - `wait_for_feedback` (optional `url_or_id`; `timeout_s` default 50, at most
   600; under Antigravity, no limit when omitted):

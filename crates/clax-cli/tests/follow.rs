@@ -1,5 +1,6 @@
-//! End-to-end tests of `clax feedback follow` against a daemon in a
-//! temporary `CLAX_HOME`.
+//! End-to-end tests of `clax feedback follow`, and of the follower hook
+//! (`clax hook --agent claude follow`), against a daemon in a temporary
+//! `CLAX_HOME`.
 
 use clax_server::routes::feedback::MAX_WAIT_SECS;
 use clax_testkit::{HANG, recv_within};
@@ -583,4 +584,89 @@ fn it_keeps_polling_after_notices_polls_that_answer_empty_at_once() {
     assert!(child.try_wait().unwrap().is_none(), "still running");
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// The follower hook (`clax hook --agent claude follow`) for Claude Code
+/// harness session `hs`, started as a Claude Code that says it is version
+/// `version` (as in `AI_AGENT`) starts a plugin's hook.
+fn follower_hook(d: &Daemon, hs: &str, version: &str) -> Child {
+    use std::io::Write;
+    let mut child = clax(&d.home())
+        .args(["hook", "--agent", "claude", "follow"])
+        .env("AI_AGENT", format!("claude-code_{version}_harness"))
+        .env("CLAUDE_PLUGIN_ROOT", d.home())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({"session_id": hs, "hook_event_name": "Stop"}).to_string();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child
+}
+
+/// Waits for `child` to exit: its exit code, stdout and stderr.
+fn ended(child: Child) -> (Option<i32>, String, String) {
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The wake Claude Code acts on: exit code 2, the notice on stderr and
+/// nothing on stdout.
+#[test]
+fn the_follower_hook_exits_2_with_the_first_comments_notice_on_stderr() {
+    let d = Daemon::start();
+    let sid = d.claude_session("c1");
+    let aid = d.publish_as(&sid);
+    let hook = follower_hook(&d, "c1", "2-1-333");
+    d.wait_following(&sid);
+    let tid = d.sent_thread(&aid, "first");
+    let (code, stdout, stderr) = ended(hook);
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
+    assert_notice(&stderr, &tid);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let log = std::fs::read_to_string(d.home().join("logs/hooks.log")).unwrap();
+    assert!(
+        log.lines().any(|l| l.contains("agent=claude event=follow ")
+            && l.ends_with("follow outcome=woke")),
+        "{log}"
+    );
+}
+
+/// A Claude Code from before `asyncRewake` would wait for the hook: it
+/// exits at once, following nothing.
+#[test]
+fn the_follower_hook_exits_at_once_under_a_claude_code_that_would_wait_for_it() {
+    let d = Daemon::start();
+    d.claude_session("c1");
+    let (code, stdout, stderr) = ended(follower_hook(&d, "c1", "2-1-332"));
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "", ""));
+    assert!(!d.home().join("run/rewake/claude-c1").exists());
+}
+
+/// Claude Code starts a follower hook at every stop and ends none: the one
+/// whose mark another replaced wakes nothing and stops.
+#[test]
+fn a_follower_hook_another_took_over_from_exits_0_before_its_next_poll() {
+    let d = Daemon::start();
+    let sid = d.claude_session("c1");
+    d.publish_as(&sid);
+    let hook = follower_hook(&d, "c1", "2-1-351");
+    d.wait_following(&sid);
+    assert!(d.home().join("run/rewake/claude-c1").exists());
+    // Another run of the hook took the session over: this one stops
+    // before its next poll, which the end of its session brings on.
+    std::fs::write(d.home().join("run/rewake/claude-c1"), "another").unwrap();
+    d.end(&sid);
+    let (code, stdout, stderr) = ended(hook);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "", ""));
 }
