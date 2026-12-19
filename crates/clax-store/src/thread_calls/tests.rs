@@ -588,6 +588,60 @@ fn a_handoff_of_a_moved_thread_moves_its_owner_here_and_there() {
     assert_eq!(got, Some(to));
 }
 
+/// A viewer comment's mentions, made at a moved thread's own store,
+/// resolve at the instance, which knows every viewer's name, and reach
+/// that store once; the thread's summary then counts the person in it.
+#[test]
+fn a_comments_mentions_resolve_at_the_instance_and_reach_its_own_store_once() {
+    let (_d, a, b, aid, tids) = setup();
+    moved(&a, &b, &aid);
+    let owner = a.set_owner_name("Alex", true).unwrap();
+    let made = write(
+        &a,
+        &b,
+        &aid,
+        ThreadWrite::Comment {
+            thread_id: tids[0].clone(),
+            author_name: "Mia".into(),
+            author_public_id: None,
+            body: "@alex look".into(),
+            via_page: false,
+            key: None,
+        },
+    )
+    .unwrap()
+    .comment
+    .unwrap();
+    let mentions = |st: &Store| -> Vec<String> {
+        st.with_read(|c| {
+            Ok(
+                c.prepare("SELECT public_id FROM mentions WHERE comment_id = ?1")?
+                    .query_map([&made.id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?,
+            )
+        })
+        .unwrap()
+    };
+    assert!(mentions(&b).is_empty(), "not resolved there");
+    assert!(take_outbox(&a, &b, &aid).contains(&"comment.mentions".to_string()));
+    let ops = a.threads_inbound(&aid, 10).unwrap();
+    assert!(ops.iter().any(|o| o.kind == "mention.add"), "{ops:?}");
+    assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), ops.len());
+    assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), 0, "once");
+    assert_eq!(mentions(&b), [owner.public_id.clone()]);
+    take_outbox(&a, &b, &aid);
+    let people: Vec<String> = a
+        .with_read(|c| {
+            Ok(
+                c.prepare("SELECT public_id FROM thread_summary_people WHERE thread_id = ?1")?
+                    .query_map([&tids[0]], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?,
+            )
+        })
+        .unwrap();
+    assert!(people.contains(&owner.public_id), "{people:?}");
+}
+
 /// A resolve made at a thread's own store drops the instance's
 /// undelivered rows of it, as a resolve at one store does.
 #[test]

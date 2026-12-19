@@ -284,11 +284,6 @@ pub const UNMOVED: &[Unmoved] = &[
         at: "crates/clax-server/src/routes/threads.rs",
     },
     Unmoved {
-        what: "a comment's mentions resolve against every viewer's name, which the \
-               artifact's own store does not hold (threads::insert_mentions)",
-        at: "crates/clax-store/src/threads.rs insert_mentions",
-    },
-    Unmoved {
         what: "other readers and writers of the thread tables at the instance: sessions' \
                open owned threads and a session's end releasing them (sessions.rs, \
                threads.target_session_id, which ownership at the instance needs a row of \
@@ -1831,6 +1826,32 @@ impl Store {
                             params![d.thread_id, d.sent_to_agent, d.target_session_id, id],
                         )?;
                     }
+                    "mention.add" => {
+                        #[derive(Deserialize)]
+                        struct Mention {
+                            comment_id: String,
+                            thread_id: String,
+                            people: Vec<String>,
+                        }
+                        let m: Mention = serde_json::from_value(op.body.clone())
+                            .map_err(|e| bad(&e.to_string()))?;
+                        let ours: bool = tx.query_row(
+                            "SELECT EXISTS (SELECT 1 FROM comments c JOIN threads t ON t.id = c.thread_id
+                              WHERE c.id = ?1 AND c.thread_id = ?2 AND t.artifact_id = ?3)",
+                            params![m.comment_id, m.thread_id, id],
+                            |r| r.get(0),
+                        )?;
+                        // A comment deleted with its thread since: nothing
+                        // to mark.
+                        if ours {
+                            for p in &m.people {
+                                tx.execute(
+                                    "INSERT OR IGNORE INTO mentions (comment_id, public_id) VALUES (?1, ?2)",
+                                    params![m.comment_id, p],
+                                )?;
+                            }
+                        }
+                    }
                     _ => return Err(bad("an operation this build does not know")),
                 }
                 tx.execute(
@@ -2004,6 +2025,36 @@ impl Store {
                     &r.body,
                     &r.at,
                     |pid| Ok(r.people.iter().any(|p| p == pid)),
+                )?;
+                Ok(())
+            }
+            "comment.mentions" => {
+                #[derive(Deserialize)]
+                struct Mentions {
+                    comment_id: String,
+                    thread_id: String,
+                    body: String,
+                }
+                let m: Mentions =
+                    serde_json::from_value(op.body.clone()).map_err(|e| bad(&e.to_string()))?;
+                let people = crate::threads::mentioned_in(tx, &m.body)?;
+                if people.is_empty() {
+                    return Ok(());
+                }
+                let body = serde_json::json!({
+                    "comment_id": m.comment_id,
+                    "thread_id": m.thread_id,
+                    "people": people,
+                });
+                tx.execute(
+                    "INSERT INTO threads_inbound (op_id, artifact_id, kind, body_json, created_at)
+                     VALUES (?1, ?2, 'mention.add', ?3, ?4)",
+                    params![
+                        clax_core::ids::new_ulid(),
+                        aid,
+                        body.to_string(),
+                        self.now()
+                    ],
                 )?;
                 Ok(())
             }

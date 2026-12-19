@@ -854,6 +854,49 @@ pub(crate) fn artifact_live(c: &Connection, id: &str) -> Result<bool> {
 
 /// Records the viewers `body` mentions (see [`clax_core::mentions::mentioned`])
 /// for the comment `comment_id`, in the caller's transaction.
+/// Records whom viewer comment `comment_id` of thread `thread_id` (on
+/// artifact `aid`) mentions. Mentions resolve against every viewer's
+/// name, which only the instance holds: a store holding the artifact's
+/// threads as their own puts `comment.mentions` in the outbox instead
+/// (a body without `@` mentions no one),
+/// and the instance hands back the people it resolved
+/// (`thread_rows::apply_thread_ops`, `mention.add`).
+fn note_mentions(
+    tx: &Connection,
+    aid: &str,
+    thread_id: &str,
+    comment_id: &str,
+    body: &str,
+    now: &str,
+) -> Result<()> {
+    if !body.contains('@') {
+        return Ok(());
+    }
+    if super::thread_rows::held_in(tx, aid)? {
+        let op = serde_json::json!({
+            "comment_id": comment_id,
+            "thread_id": thread_id,
+            "body": body,
+        });
+        return super::thread_rows::outbox_put(tx, aid, "comment.mentions", &op, now);
+    }
+    insert_mentions(tx, comment_id, body)
+}
+
+/// The public IDs of the viewers `body` mentions by name, read in `tx`.
+pub(crate) fn mentioned_in(tx: &Connection, body: &str) -> Result<Vec<String>> {
+    let names: Vec<(String, String)> = {
+        let mut st = tx.prepare(
+            "SELECT public_id, display_name FROM viewers WHERE display_name IS NOT NULL AND display_name != ''",
+        )?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    Ok(clax_core::mentions::mentioned(body, &names)
+        .into_iter()
+        .collect())
+}
+
 fn insert_mentions(tx: &Connection, comment_id: &str, body: &str) -> Result<()> {
     let names: Vec<(String, String)> = {
         let mut st = tx.prepare(
@@ -1075,7 +1118,7 @@ impl Store {
             } else {
                 Vec::new()
             };
-            insert_mentions(tx, &cid, &t.body)?;
+            note_mentions(tx, id.as_str(), &tid, &cid, &t.body, &now)?;
             if let Some(k) = key {
                 super::linked::record_comment_key_in(tx, k, &tid, &cid, &now)?;
             }
@@ -1842,7 +1885,14 @@ impl Store {
             }
             self.record_audit(tx, ctx, comment_record(&t.artifact_id, &comment))?;
             if comment.author_kind == AUTHOR_VIEWER {
-                insert_mentions(tx, &comment.id, &comment.body)?;
+                note_mentions(
+                    tx,
+                    &t.artifact_id,
+                    thread_id,
+                    &comment.id,
+                    &comment.body,
+                    &self.now(),
+                )?;
             }
             // A queue's report is reopened by its reopen alone
             // (`Store::reopen_report`), never by a comment.
