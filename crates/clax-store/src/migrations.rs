@@ -2926,11 +2926,7 @@ pub const MIGRATIONS: &[&str] = &[
     // owner of a payment: a dispute opened (`charge.dispute.created`) or
     // an early fraud warning (`radar.early_fraud_warning.created`), with
     // its charge and payment intent, the order and person when the event
-    // or its PaymentIntent names them, the amount, the reason and the
-    // deadline to answer by, and why no order is linked when none is.
-    // `credit_orders.payment_intent` is the provider's PaymentIntent for a
-    // paid order, kept once set: a dispute or warning names it, not the
-    // order, and the webhook asks the provider nothing.
+    // names them, the amount, the reason and the deadline to answer by.
     // Nothing moves credits; the owner answers in the provider's
     // dashboard. A row is neither changed nor removed; a second copy of an
     // event is skipped by a BEFORE INSERT trigger that ignores it.
@@ -2948,10 +2944,54 @@ pub const MIGRATIONS: &[&str] = &[
         currency TEXT,
         reason TEXT,
         due_by TEXT,
+        at TEXT NOT NULL,
+        PRIMARY KEY (provider, event_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX payment_alerts_by_at ON payment_alerts(at);
+    CREATE TRIGGER payment_alerts_once BEFORE INSERT ON payment_alerts
+    WHEN EXISTS (SELECT 1 FROM payment_alerts
+        WHERE provider = NEW.provider AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(IGNORE); END;
+    CREATE TRIGGER payment_alerts_fixed BEFORE UPDATE ON payment_alerts
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not changed'); END;
+    CREATE TRIGGER payment_alerts_kept BEFORE DELETE ON payment_alerts
+    BEGIN SELECT RAISE(ABORT, 'a payment alert is not removed'); END;",
+    // 81: why an alert has no order, and the PaymentIntent a paid order
+    // kept (`crate::orders`). A dispute or early fraud warning names its
+    // charge and PaymentIntent, not the order, so a paid order keeps its
+    // checkout's PaymentIntent (`credit_orders.payment_intent`, set once,
+    // one order each) and an alert finds its order by it; the webhook asks
+    // the provider nothing. `payment_alerts.order_note` says why an alert
+    // has no order. 80 shipped in more than one form to sandbox homes
+    // only, one already with `order_note`, so `payment_alerts` is rebuilt
+    // from the columns both have rather than altered. DROP TABLE fires no
+    // triggers, so its rows move without `payment_alerts_kept`.
+    //
+    // `credit_orders.payment_intent` is the migration's mark
+    // (`MARKS_AFTER_APP`).
+    "CREATE TABLE payment_alerts_81 (
+        provider TEXT NOT NULL CHECK (provider <> ''),
+        event_id TEXT NOT NULL CHECK (event_id <> ''),
+        kind TEXT NOT NULL CHECK (kind <> ''),
+        charge TEXT NOT NULL CHECK (charge <> ''),
+        payment_intent TEXT,
+        order_id TEXT,
+        person TEXT,
+        amount_minor INTEGER,
+        currency TEXT,
+        reason TEXT,
+        due_by TEXT,
         order_note TEXT,
         at TEXT NOT NULL,
         PRIMARY KEY (provider, event_id)
     ) WITHOUT ROWID;
+    INSERT INTO payment_alerts_81 (provider, event_id, kind, charge, payment_intent,
+        order_id, person, amount_minor, currency, reason, due_by, at)
+    SELECT provider, event_id, kind, charge, payment_intent,
+        order_id, person, amount_minor, currency, reason, due_by, at
+    FROM payment_alerts;
+    DROP TABLE payment_alerts;
+    ALTER TABLE payment_alerts_81 RENAME TO payment_alerts;
     CREATE INDEX payment_alerts_by_at ON payment_alerts(at);
     CREATE TRIGGER payment_alerts_once BEFORE INSERT ON payment_alerts
     WHEN EXISTS (SELECT 1 FROM payment_alerts
@@ -3104,8 +3144,14 @@ pub const ORDERS_MIGRATION: u32 = PURCHASES_MIGRATION + 1;
 pub const PAYMENT_EVENTS_MIGRATION: u32 = ORDERS_MIGRATION + 1;
 
 /// The migration that adds disputes and early fraud warnings
-/// (`payment_alerts`), as a schema version, and this build's last.
+/// (`payment_alerts`), as a schema version.
 pub const PAYMENT_ALERTS_MIGRATION: u32 = PAYMENT_EVENTS_MIGRATION + 1;
+
+/// The migration that links an alert to its order by the PaymentIntent a
+/// paid order kept (`credit_orders.payment_intent`,
+/// `payment_alerts.order_note`), as a schema version, and this build's
+/// last.
+pub const ORDER_PAYMENT_INTENTS_MIGRATION: u32 = PAYMENT_ALERTS_MIGRATION + 1;
 
 /// The schema version a fresh database opens at: the last of
 /// [`MIGRATIONS`], whichever migration that is. Tests that mean "the last
@@ -3274,7 +3320,7 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`PAYMENT_ALERTS_MIGRATION`]. They follow the app's in every
+/// [`ORDER_PAYMENT_INTENTS_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
@@ -3310,6 +3356,7 @@ const MARKS_AFTER_APP: &[Mark<'static>] = &[
     Mark::Table("credit_orders"),
     Mark::Table("payment_events"),
     Mark::Table("payment_alerts"),
+    Mark::Column("credit_orders", "payment_intent"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -6441,6 +6488,11 @@ mod tests {
             super::PAYMENT_EVENTS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 38].contains("CREATE TABLE payment_alerts ("));
+        assert_eq!(
+            super::ORDER_PAYMENT_INTENTS_MIGRATION,
+            super::PAYMENT_ALERTS_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 39].contains("ADD COLUMN payment_intent"));
         assert_eq!(MIGRATIONS.len() as u32, super::LATEST_MIGRATION);
     }
 
@@ -6599,6 +6651,56 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    /// 81 takes a home from either form 80 had on sandbox homes, with or
+    /// without `payment_alerts.order_note`, keeping each alert and its
+    /// guards, and gives orders a PaymentIntent kept once.
+    #[test]
+    fn migration_81_takes_either_form_of_80_and_keeps_its_alerts() {
+        for with_note in [false, true] {
+            let c = Connection::open_in_memory().unwrap();
+            c.execute_batch(
+                "CREATE TABLE credit_orders (id TEXT PRIMARY KEY NOT NULL, state TEXT NOT NULL);
+                 INSERT INTO credit_orders (id, state) VALUES ('ord_1', 'paid');",
+            )
+            .unwrap();
+            c.execute_batch(MIGRATIONS[super::PAYMENT_ALERTS_MIGRATION as usize - 1])
+                .unwrap();
+            if with_note {
+                c.execute_batch("ALTER TABLE payment_alerts ADD COLUMN order_note TEXT")
+                    .unwrap();
+            }
+            c.execute(
+                "INSERT INTO payment_alerts (provider, event_id, kind, charge, payment_intent, at)
+                 VALUES ('stripe', 'evt_1', 'charge.dispute.created', 'ch_1', 'pi_1', 'now')",
+                [],
+            )
+            .unwrap();
+            c.execute_batch(MIGRATIONS[super::ORDER_PAYMENT_INTENTS_MIGRATION as usize - 1])
+                .unwrap();
+            let kept: (String, Option<String>) = c
+                .query_row(
+                    "SELECT payment_intent, order_note FROM payment_alerts WHERE event_id = 'evt_1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(kept, ("pi_1".into(), None), "with_note {with_note}");
+            // The alert's guards came back with it.
+            assert!(c.execute("DELETE FROM payment_alerts", []).is_err());
+            assert!(
+                c.execute("UPDATE payment_alerts SET kind = 'x'", [])
+                    .is_err()
+            );
+            // An order keeps its PaymentIntent once.
+            c.execute("UPDATE credit_orders SET payment_intent = 'pi_1'", [])
+                .unwrap();
+            assert!(
+                c.execute("UPDATE credit_orders SET payment_intent = 'pi_2'", [])
+                    .is_err()
+            );
+        }
     }
 
     #[test]
