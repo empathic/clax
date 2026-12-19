@@ -1,7 +1,7 @@
 # Access lives with the clax: passes, tickets and generations
 
 Status: approved to build, 2026-12-17; built, and stated here as built,
-except the two parts marked "not built yet". This is the protocol that replaces the copy of each clax's access the instance
+except the part marked "not built yet". This is the protocol that replaces the copy of each clax's access the instance
 pushes to its object (`crates/clax-http/src/site_host.rs`).
 
 ## Parts
@@ -207,7 +207,7 @@ good until the hard limit or a generation raise.
     takes one from its browser too: a pass of the same session (or a link
     pass, for a link pass's socket), no older than its own, that the app
     object serves now. A visitor's socket takes none; its page connects
-    again. Not built yet: a socket taking a pass from its browser.
+    again.
 
 13. **Taking a maker down.** Removing a person also takes down every clax they
     made, and reinstating them brings those back. Each owes a notice, with the
