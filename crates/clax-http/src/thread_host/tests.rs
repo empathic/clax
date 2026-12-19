@@ -393,7 +393,10 @@ async fn a_publish_never_waits_on_a_moved_artifacts_store_and_its_links_reach_it
     let calls = host.host().calls().len();
     publish_addressing(&st, &aid, &tid);
     assert_eq!(host.host().calls().len(), calls);
-    assert_eq!(st.list_versions(&aid).unwrap()[1].addresses, [tid.clone()]);
+    assert_eq!(
+        st.list_versions(&aid).unwrap()[1].addresses,
+        std::slice::from_ref(&tid)
+    );
     assert!(own.addressed_in(&tid).unwrap().is_empty());
     // The store unreachable: the request fails, the link stays queued.
     assert!(host.hold(&aid).await.is_err());

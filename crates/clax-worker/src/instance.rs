@@ -3060,11 +3060,10 @@ impl Host {
         match inst.app.threads.move_threads(&aid).await {
             Ok(()) => Response::ok("moved"),
             Err(clax_core::CoreError::NotFound) => Response::error("no such clax", 404),
-            Err(clax_core::CoreError::Invalid { code, message })
-                if code == "threads_not_movable" =>
-            {
-                Response::error(message, 409)
-            }
+            Err(clax_core::CoreError::Invalid {
+                code: "threads_not_movable",
+                message,
+            }) => Response::error(message, 409),
             Err(e) => Response::error(format!("{e}"), 503),
         }
     }

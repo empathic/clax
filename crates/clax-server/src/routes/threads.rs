@@ -295,7 +295,7 @@ pub async fn hold_threads(
             let tid = tid.clone();
             match s.store_call(move |st| st.artifact_of_thread(&tid)).await {
                 Ok(aid) => aid,
-                Err(e) => return ApiError::from(e).into_response(),
+                Err(e) => return e.into_response(),
             }
         }
         (None, None) => None,
@@ -328,7 +328,10 @@ pub async fn hold_threads(
              does not hand this request to yet",
         )
         .into_response(),
-        Err(CoreError::Invalid { code, .. }) if code == "threads_not_movable" => ApiError::new(
+        Err(CoreError::Invalid {
+            code: "threads_not_movable",
+            ..
+        }) => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "threads_elsewhere",
             "this artifact's threads are held by the instance, which this server does not \
