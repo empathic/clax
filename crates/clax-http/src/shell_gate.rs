@@ -72,15 +72,94 @@ pub struct TicketSession {
 
 /// The pass of each session the gate let in, by the session's row key:
 /// what [`recheck`] renews. Each request through the gate puts its
-/// session's newest pass.
+/// session's newest pass. The renewals asked and not answered yet are
+/// kept by pass, each with the rechecks waiting on its answer
+/// ([`HeldPasses::renew`]: rule 11, one ask at a time for a pass).
 #[derive(Debug, Default)]
-pub struct HeldPasses(Mutex<HashMap<String, String>>);
+pub struct HeldPasses {
+    held: Mutex<HashMap<String, String>>,
+    asking: Mutex<HashMap<String, Vec<Waiter>>>,
+}
+
+/// A recheck waiting on another's renewal of the same pass: the renewed
+/// pass, `None` when it was refused, or why the ask failed.
+type Waiter = tokio::sync::oneshot::Sender<std::result::Result<Option<String>, String>>;
+
+/// A renewal of `pass` in flight ([`HeldPasses::renew`]): while it lives
+/// the pass is asked; dropped without an answer (the ask failed, or its
+/// future was dropped), its waiters hear that no answer came.
+struct Asking<'a> {
+    passes: &'a HeldPasses,
+    pass: &'a str,
+}
+
+impl Asking<'_> {
+    /// The rechecks waiting on this ask, the ask no longer in flight.
+    fn waiters(&self) -> Vec<Waiter> {
+        lock(&self.passes.asking)
+            .remove(self.pass)
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        // Their senders dropped: each waiter hears no answer.
+        drop(self.waiters());
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 impl HeldPasses {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.held)
+    }
+
+    /// Rule 11's one ask at a time for a pass: `pass`'s renewal (`None`
+    /// when refused), waiting for the ask already in flight for it when
+    /// there is one, else asking it now by `ask`.
+    ///
+    /// # Errors
+    /// The ask's, its own or the one it waited for: nothing was renewed or
+    /// refused.
+    pub async fn renew<F, Fut>(&self, pass: &str, ask: F) -> clax_core::Result<Option<String>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = clax_core::Result<Option<String>>>,
+    {
+        let joined = {
+            let mut asking = lock(&self.asking);
+            match asking.get_mut(pass) {
+                Some(waiting) => {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    waiting.push(tx);
+                    Some(rx)
+                }
+                None => {
+                    asking.insert(pass.to_string(), Vec::new());
+                    None
+                }
+            }
+        };
+        if let Some(rx) = joined {
+            return match rx.await {
+                Ok(Ok(renewed)) => Ok(renewed),
+                Ok(Err(e)) => Err(CoreError::Io(std::io::Error::other(e))),
+                Err(_) => Err(CoreError::TaskFailed),
+            };
+        }
+        let in_flight = Asking { passes: self, pass };
+        let answer = ask().await;
+        for w in in_flight.waiters() {
+            let _ = w.send(match &answer {
+                Ok(renewed) => Ok(renewed.clone()),
+                Err(e) => Err(e.to_string()),
+            });
+        }
+        answer
     }
 
     /// Keeps `pass` as session `sha256`'s.
@@ -277,18 +356,29 @@ pub async fn recheck(
             gone.insert(sha.clone());
             continue;
         };
-        let op = AccessOp::App {
-            messages: vec![ToShell::Renew {
-                pass: pass.clone(),
-                generation: 0,
-            }],
-        };
-        let reply = s.access.call(aid, op).await?;
-        let renewed = reply.to_app.into_iter().find_map(|m| match m {
-            ToApp::Renewed(r) if r.pass == pass => Some(r.renewed),
-            _ => None,
-        });
-        match renewed.flatten() {
+        // A recheck of another change that is renewing this pass already
+        // answers this one (rule 11).
+        let renewed = s
+            .held_passes
+            .renew(&pass, || async {
+                let op = AccessOp::App {
+                    messages: vec![ToShell::Renew {
+                        pass: pass.clone(),
+                        generation: 0,
+                    }],
+                };
+                let reply = s.access.call(aid, op).await?;
+                Ok(reply
+                    .to_app
+                    .into_iter()
+                    .find_map(|m| match m {
+                        ToApp::Renewed(r) if r.pass == pass => Some(r.renewed),
+                        _ => None,
+                    })
+                    .flatten())
+            })
+            .await?;
+        match renewed {
             Some(p) => s.held_passes.put(sha, &p),
             None => {
                 gone.insert(sha.clone());
@@ -365,5 +455,47 @@ mod tests {
         h.retain(&HashSet::from(["a".to_string()]));
         assert_eq!(h.get("a").as_deref(), Some("p3"));
         assert_eq!(h.get("b"), None);
+    }
+
+    /// Rule 11: two rechecks renewing one held pass at once make one ask,
+    /// and both take its answer; a failed ask fails its waiters too, so
+    /// neither ends a session it could not check.
+    #[tokio::test]
+    async fn rechecks_renewing_one_pass_share_one_ask() {
+        let h = std::sync::Arc::new(HeldPasses::default());
+        let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let renew = |answer: clax_core::Result<Option<String>>| {
+            let (h, asks, release) = (h.clone(), asks.clone(), release.clone());
+            tokio::spawn(async move {
+                h.renew("p1", || async move {
+                    asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    release.notified().await;
+                    answer
+                })
+                .await
+            })
+        };
+        let waiting = |h: &HeldPasses| lock(&h.asking).get("p1").map_or(0, Vec::len);
+        for (answer, expect) in [
+            (Ok(Some("p2".to_string())), Some(Some("p2".to_string()))),
+            (Err(CoreError::TaskFailed), None),
+        ] {
+            asks.store(0, std::sync::atomic::Ordering::SeqCst);
+            let first = renew(answer);
+            while asks.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            let second = renew(Ok(Some("other".to_string())));
+            while waiting(&h) == 0 && !second.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            release.notify_one();
+            let (first, second) = (first.await.unwrap(), second.await.unwrap());
+            assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 1, "one ask");
+            assert_eq!(first.as_ref().ok().cloned(), expect);
+            assert_eq!(second.as_ref().ok().cloned(), expect);
+            assert!(lock(&h.asking).is_empty(), "nothing left in flight");
+        }
     }
 }
