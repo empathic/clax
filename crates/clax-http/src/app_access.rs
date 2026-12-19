@@ -246,6 +246,48 @@ pub struct AppSites {
     /// with the attachment each lives by ([`AppSites::hold_socket`]).
     sockets: std::sync::Mutex<Sockets>,
     next_socket: std::sync::atomic::AtomicU64,
+    /// The renewals asked of each clax's shell object and not answered
+    /// yet, each with the requests waiting on its answer (rule 11: one ask
+    /// at a time for a pass and generation).
+    asking: std::sync::Mutex<Asking>,
+}
+
+/// A renewal in flight: the clax and the ask.
+type AskKey = (String, clax_core::access::app::RenewalKey);
+/// What waits on each renewal in flight.
+type Asking = std::collections::HashMap<AskKey, Vec<tokio::sync::oneshot::Sender<Option<Renewed>>>>;
+
+/// The renewals one call to a shell object asks, registered as in flight
+/// while it lives: each is answered to its waiters when the call is
+/// ([`InFlight::answer`]), and with nothing when the call ends without an
+/// answer (dropped, failed), so no waiter waits on an ask no one makes.
+struct InFlight<'a> {
+    sites: &'a AppSites,
+    keys: Vec<AskKey>,
+}
+
+impl InFlight<'_> {
+    /// Hands each waiter its renewal's answer in `answers`, or nothing.
+    fn answer(mut self, answers: &[Renewed]) {
+        let keys = std::mem::take(&mut self.keys);
+        let mut asking = self.sites.asking.lock().unwrap_or_else(|e| e.into_inner());
+        for key in keys {
+            let answer = answers.iter().find(|r| r.key() == key.1);
+            for w in asking.remove(&key).unwrap_or_default() {
+                let _ = w.send(answer.cloned());
+            }
+        }
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        let mut asking = self.sites.asking.lock().unwrap_or_else(|e| e.into_inner());
+        for key in &self.keys {
+            // Their senders dropped: each waiter hears no answer.
+            asking.remove(key);
+        }
+    }
 }
 
 type Sockets = std::collections::HashMap<String, std::collections::BTreeMap<u64, SocketAttachment>>;
@@ -307,6 +349,7 @@ impl AppSites {
             on_change: std::sync::Mutex::default(),
             sockets: std::sync::Mutex::default(),
             next_socket: std::sync::atomic::AtomicU64::new(0),
+            asking: std::sync::Mutex::default(),
         }
     }
 
@@ -643,7 +686,10 @@ impl AppSites {
     }
 
     /// Sends `send` to clax `aid`'s shell object through `shell` and takes
-    /// what it answers: the renewal answered, if any.
+    /// what it answers: the renewal answered, if any. Each renewal it asks
+    /// that no other call is asking is in flight until it answers, and the
+    /// requests that joined it ([`AppSites::join_or_ask`]) are handed its
+    /// answer.
     async fn ask(
         &self,
         shell: &dyn AccessHost,
@@ -653,19 +699,95 @@ impl AppSites {
         if send.is_empty() {
             return None;
         }
+        let in_flight = {
+            let mut asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+            let keys = send
+                .iter()
+                .filter_map(|m| match m {
+                    ToShell::Renew { pass, generation } => Some((
+                        aid.as_str().to_owned(),
+                        clax_core::access::app::RenewalKey {
+                            pass: pass.clone(),
+                            generation: *generation,
+                        },
+                    )),
+                    _ => None,
+                })
+                .filter(|k| !asking.contains_key(k))
+                .collect::<Vec<_>>();
+            for k in &keys {
+                asking.insert(k.clone(), Vec::new());
+            }
+            InFlight { sites: self, keys }
+        };
+        let (renewed, answers) = self.exchange(shell, aid, send).await;
+        in_flight.answer(&answers);
+        renewed
+    }
+
+    /// Rule 11's one ask at a time: the answer to the renewal `key` of clax
+    /// `aid`'s pass, waiting for the call already asking it when there is
+    /// one, else asking it now.
+    async fn join_or_ask(
+        &self,
+        shell: &dyn AccessHost,
+        aid: &ArtifactId,
+        key: &clax_core::access::app::RenewalKey,
+    ) -> Option<Renewed> {
+        let joined = {
+            let mut asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+            match asking.get_mut(&(aid.as_str().to_owned(), key.clone())) {
+                Some(waiting) => {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    waiting.push(tx);
+                    Some(rx)
+                }
+                None => None,
+            }
+        };
+        match joined {
+            // A call that ends with no answer drops the sender: no answer.
+            Some(rx) => rx.await.ok().flatten(),
+            None => {
+                let again = ToShell::Renew {
+                    pass: key.pass.clone(),
+                    generation: key.generation,
+                };
+                self.ask(shell, aid, vec![again]).await
+            }
+        }
+    }
+
+    /// One call of [`AppSites::ask`]'s: `send` to clax `aid`'s shell
+    /// object, its answer taken; the renewal answered last, and every
+    /// renewal answered.
+    async fn exchange(
+        &self,
+        shell: &dyn AccessHost,
+        aid: &ArtifactId,
+        send: Vec<ToShell>,
+    ) -> (Option<Renewed>, Vec<Renewed>) {
         let reply = match shell.call(aid, AccessOp::App { messages: send }).await {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(artifact = aid.as_str(), error = %e, "a clax's app object did not reach its shell object");
-                return None;
+                return (None, Vec::new());
             }
         };
+        let answers: Vec<Renewed> = reply
+            .to_app
+            .iter()
+            .filter_map(|m| match m {
+                ToApp::Renewed(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect();
         let step = self.with(aid, |o, now| take_all::<()>(o, reply.to_app, &[], now));
         let step = match step {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(artifact = aid.as_str(), error = %e, "a clax's app object did not keep its facts");
-                return None;
+                return (None, Vec::new());
             }
         };
         // Its acknowledgements go back at once; they ask nothing more.
@@ -679,7 +801,7 @@ impl AppSites {
                 )
                 .await;
         }
-        step.renewed
+        (step.renewed, answers)
     }
 
     /// Rules 2, 3 and 11: what clax `aid`'s app object does with `req`,
@@ -723,13 +845,9 @@ impl AppSites {
                 Decision::Refuse(r) => return Ok(Served::Refuse(r)),
                 Decision::Wait(key) => {
                     if renewed.as_ref().is_none_or(|r| r.key() != key) {
-                        // Another request's ask is in flight: this one asks
-                        // too, and the shell object answers each.
-                        let again = ToShell::Renew {
-                            pass: key.pass.clone(),
-                            generation: key.generation,
-                        };
-                        renewed = self.ask(shell, aid, vec![again]).await;
+                        // Another request's ask is in flight: this one
+                        // waits for its answer (one ask at a time).
+                        renewed = self.join_or_ask(shell, aid, &key).await;
                     }
                     let Some(r) = renewed.take().filter(|r| r.key() == key) else {
                         // No answer (the shell object unreachable): on an
@@ -1081,6 +1199,65 @@ mod tests {
         let (state, now) = sites.socket(&shell, &aid, &att).await.unwrap();
         assert!(matches!(state, SocketState::Live(_)), "{state:?}");
         assert_ne!(now.pass, att.pass, "it lives by the pass renewed at 3");
+    }
+
+    /// Rule 11: one ask at a time for a pass and generation. A request
+    /// whose pass another request is renewing waits for that ask's answer
+    /// rather than asking again, and both are served on the renewed pass.
+    #[tokio::test]
+    async fn requests_waiting_on_one_pass_share_one_ask() {
+        let (sites, aid, key, stale) = stale_pass(false);
+        let gate = Arc::new(Gate {
+            key,
+            calls: 0.into(),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let request = |sites: Arc<AppSites>, gate: Arc<Gate>| {
+            let (aid, pass) = (aid.clone(), stale.clone());
+            tokio::spawn(async move {
+                let req = Request {
+                    pass: Some(&pass),
+                    needs: Level::Public,
+                    page_load: false,
+                };
+                sites.decide(&*gate, &aid, &req).await
+            })
+        };
+        let first = request(sites.clone(), gate.clone());
+        gate.entered.notified().await;
+        let second = request(sites.clone(), gate.clone());
+        let waiting = || {
+            sites
+                .asking
+                .lock()
+                .unwrap()
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+        };
+        // Until the second request has joined the first's ask, or ended.
+        while waiting() == 0 && !second.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        gate.release.notify_one();
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        assert_eq!(
+            gate.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one ask for the two requests"
+        );
+        for served in [first, second] {
+            let served = served.unwrap();
+            assert!(
+                matches!(&served, Served::Serve { pass: Some(p), .. } if *p != stale),
+                "{served:?}"
+            );
+        }
+        assert!(
+            sites.asking.lock().unwrap().is_empty(),
+            "nothing left in flight"
+        );
     }
 
     /// Sites whose clax `aid` holds generation 2 (open to the world when
