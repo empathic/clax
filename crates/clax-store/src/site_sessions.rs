@@ -435,17 +435,43 @@ impl Store {
         })
     }
 
-    /// Opens artifact `aid`'s site to the world (`world`) or closes it.
+    /// Opens artifact `aid`'s site to the world (`world`) or closes it. The
+    /// clax's shell object is not asked
+    /// ([`Store::set_site_open_to_world_answered`] writes its answer).
     ///
     /// # Errors
     /// `NotFound` when the artifact does not exist; the database's.
+    #[doc(hidden)]
     pub fn set_site_open_to_world(&self, aid: &ArtifactId, world: bool) -> Result<()> {
+        self.set_site_open_to_world_answered(aid, world, None)
+    }
+
+    /// [`Store::set_site_open_to_world`], with the record of the
+    /// clax's shell object answered (`crate::access_replica`), taken in the
+    /// same transaction ([`Store::answered`]).
+    ///
+    /// # Errors
+    /// [`Store::set_site_open_to_world`]'s.
+    pub fn set_site_open_to_world_answered(
+        &self,
+        aid: &ArtifactId,
+        world: bool,
+        replica: Option<&crate::shell_access::Replica>,
+    ) -> Result<()> {
         let access = if world { "world" } else { "private" };
-        self.with_tx(|tx| {
-            let n = tx.execute(
-                "UPDATE artifacts SET site_access = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-                params![aid.as_str(), access],
-            )?;
+        self.answered(replica, |tx, rows| {
+            let n = if rows {
+                tx.execute(
+                    "UPDATE artifacts SET site_access = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                    params![aid.as_str(), access],
+                )?
+            } else {
+                tx.query_row(
+                    "SELECT COUNT(*) FROM artifacts WHERE id = ?1 AND deleted_at IS NULL",
+                    params![aid.as_str()],
+                    |r| r.get(0),
+                )?
+            };
             if n == 0 {
                 return Err(clax_core::CoreError::NotFound);
             }

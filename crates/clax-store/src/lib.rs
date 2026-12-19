@@ -94,6 +94,7 @@
 
 pub mod access;
 pub mod access_grants;
+pub mod access_replica;
 pub mod analytics;
 pub mod app_bundles;
 pub mod app_data;

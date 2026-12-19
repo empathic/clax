@@ -70,6 +70,11 @@ impl Home {
     pub fn app_data_path(&self, id: &ArtifactId) -> PathBuf {
         self.artifact_dir(id).join("data.sqlite")
     }
+    /// `artifacts/<aid>/access.sqlite`: the artifact's access record and
+    /// what its shell object keeps beside it, a store of its own.
+    pub fn access_path(&self, id: &ArtifactId) -> PathBuf {
+        self.artifact_dir(id).join("access.sqlite")
+    }
     pub fn version_dir(&self, id: &ArtifactId, n: u32) -> PathBuf {
         self.artifact_dir(id).join("versions").join(n.to_string())
     }
