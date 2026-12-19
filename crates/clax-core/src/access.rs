@@ -58,6 +58,9 @@
 //! session's expiry is the first second it is expired: at `now ==
 //! session_expires` nothing of it verifies, is served or is renewed.
 
+pub mod app;
+pub mod messages;
+
 use crate::db::Level;
 use crate::rights::Rights;
 use base64::Engine as _;
