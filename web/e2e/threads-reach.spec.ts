@@ -74,7 +74,7 @@ test.describe("wider than a phone", () => {
     await expect(page.locator(".viewer .rail-quiet")).toHaveText("No comments");
     await expect(page.locator(".viewer .rail-l.rail-lv")).toHaveText(["v1"]);
     await page.mouse.move(0, 0);
-    await walkthroughShot(page, "empty-strip", { clip: page.locator(".viewer > aside.rail"), pad: 24 });
+    await walkthroughShot(page, "empty-strip", { clip: page.locator(".viewer aside.rail"), pad: 24 });
     await page.keyboard.press("Enter");
     await expect(sidebar(page)).toBeVisible();
     await expect(page.locator(".drawer .drawer-toggle")).toBeFocused();
