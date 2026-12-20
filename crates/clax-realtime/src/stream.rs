@@ -233,6 +233,25 @@ impl Topic {
         }
     }
 
+    /// The clax whose own stream may carry the topic (a clax's shell
+    /// object on the Worker, `clax_http::site_host`): the artifact of
+    /// `artifact:<id>`, `presence:<id>`, `working:<id>` and `docs:<id>`;
+    /// `None` for every other topic, a reader's `docs:<B>?reader=<A>`
+    /// among them (each of its events is checked against another
+    /// artifact's rights as it is dispatched, which only the instance
+    /// holds).
+    pub fn clax(&self) -> Option<&str> {
+        match self {
+            Topic::Artifact(a)
+            | Topic::ArtifactQuiet(a)
+            | Topic::Presence(a)
+            | Topic::Working(a)
+            | Topic::Docs(a)
+            | Topic::DocsCapped(a, _) => Some(a),
+            _ => None,
+        }
+    }
+
     /// Whether `other` is a variant of this topic under the same name
     /// (`artifact:<id>` loud or quiet, `docs:<id>` whole or capped): a
     /// stream holds at most one of them.
@@ -463,8 +482,10 @@ struct Item {
 /// What a connection learns from the hub outside its queue.
 #[derive(Default)]
 struct Shared {
-    /// Topics that fell behind, with the sequence of the first event dropped.
-    lagged: Mutex<Vec<(Arc<str>, u64)>>,
+    /// Topics that fell behind, with the sequence of the first event
+    /// dropped and the `resync`'s reason (`behind`, or `gap` for
+    /// [`Hub::resync_every_topic`]).
+    lagged: Mutex<Vec<(Arc<str>, u64, &'static str)>>,
     /// Topics the stream left when its seat was released while its queue
     /// was full ([`Hub::unseat`]): each topic, its `unseated` block and the
     /// sequence at the release.
@@ -785,6 +806,30 @@ fn presence_diff(old: &[PresenceView], new: &[PresenceView]) -> (Vec<PresenceVie
         .map(|o| o.public_id.clone())
         .collect();
     (changed, gone)
+}
+
+/// The claxen whose own topics ([`Topic::clax`]) carry `ev`: each
+/// artifact one of its channels is of, in the order they are first named;
+/// none for an event no such topic carries (a gallery's alone, a site's,
+/// a person's).
+pub fn clax_of(ev: &Event) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (c, _) in routes(ev) {
+        let a = match c {
+            Chan::Artifact(a)
+            | Chan::ArtifactQuiet(a)
+            | Chan::Presence(a)
+            | Chan::Working(a)
+            | Chan::Drafts(a)
+            | Chan::DocsAt(a, _)
+            | Chan::DocsOf(a, _) => a,
+            _ => continue,
+        };
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
 }
 
 /// The channels `ev` goes to, with each one's gate: each artifact channel's
@@ -1252,7 +1297,7 @@ impl Hub {
                 .lagged
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .retain(|(l, _)| **l != *name);
+                .retain(|(l, _, _)| **l != *name);
             let Some(tx) = &s.tx else { continue };
             match tx.try_send(Arc::new(unseated_item(seq, &name, code))) {
                 Ok(()) => {}
@@ -1363,13 +1408,48 @@ impl Hub {
                             .lagged
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .push((item.topic.clone(), seq));
+                            .push((item.topic.clone(), seq, "behind"));
                         sub.shared.mark_pending();
                         sub.shared.notify.notify_one();
                         queued = true;
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => {}
                 }
+            }
+        }
+        drop(g);
+        if queued {
+            self.tell_queued();
+        }
+    }
+
+    /// Tells every stream to refetch every topic it holds: a `resync`
+    /// (reason `gap`) for each, its events queued before it skipped. For
+    /// when events may have been lost before they reached this hub (a
+    /// clax's own hub that missed some of the instance's,
+    /// `clax_http::site_host`). The rings are emptied, so a detached stream
+    /// that resumes from before it resyncs too.
+    pub fn resync_every_topic(&self) {
+        let mut g = self.lock();
+        g.seq += 1;
+        let seq = g.seq;
+        let mut queued = false;
+        for (chan, ch) in &mut g.chans {
+            ch.ring.clear();
+            ch.evicted = seq;
+            let topic: Arc<str> = chan.topic().into();
+            for sub in ch.subs.values_mut() {
+                if sub.tx.is_none() {
+                    continue;
+                }
+                let mut lagged = sub.shared.lagged.lock().unwrap_or_else(|e| e.into_inner());
+                if !lagged.iter().any(|(t, _, _)| *t == topic) {
+                    lagged.push((topic.clone(), seq, "gap"));
+                }
+                drop(lagged);
+                sub.shared.mark_pending();
+                sub.shared.notify.notify_one();
+                queued = true;
             }
         }
         drop(g);
@@ -2003,9 +2083,18 @@ pub struct Conn {
     check: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     /// What ends the stream besides shutdown (see [`Conn::ending_on`]).
     ending: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    /// The hosted session it was opened with (see [`Conn::for_session`]).
+    session: Option<crate::session_ends::SessionWatch>,
     /// Its place in its client's cap (the HTTP layer's `socket_caps`),
     /// given back when the connection drops.
     _slot: Option<Box<dyn std::any::Any + Send + Sync>>,
+    /// What its `ready` names ([`Conn::ready_with`]).
+    ready: Value,
+}
+
+/// The `ready` block naming `ready`.
+fn ready_frame(ready: &Value) -> Bytes {
+    Bytes::from(format!("event: ready\ndata: {ready}\n\n"))
 }
 
 impl Conn {
@@ -2019,7 +2108,7 @@ impl Conn {
         let caller = json!({"level": o.caller.level, "viewer": o.caller.viewer});
         let ready = json!({"stream": o.id, "seq": o.seq, "resumed": o.resumed, "topics": o.topics, "caller": caller});
         let mut out = VecDeque::with_capacity(o.prelude.len() + 1);
-        out.push_back(Bytes::from(format!("event: ready\ndata: {ready}\n\n")));
+        out.push_back(ready_frame(&ready));
         out.extend(o.prelude);
         let mut keep_alive =
             clax_rt::time::interval_at(clax_rt::time::Instant::now() + keep_alive, keep_alive);
@@ -2037,8 +2126,30 @@ impl Conn {
             shutdown_live: true,
             check: None,
             ending: None,
+            session: None,
             _slot: None,
+            ready,
         }
+    }
+
+    /// This connection, its `ready` naming `value` at `key` besides what it
+    /// always names (the instance's word that a clax's topics are carried
+    /// by the clax's own stream). Nothing once `ready` was taken.
+    pub fn ready_with(mut self, key: &str, value: Value) -> Conn {
+        let first = self
+            .out
+            .front()
+            .is_some_and(|b| b.starts_with(b"event: ready\n"));
+        if first && let Value::Object(m) = &mut self.ready {
+            m.insert(key.to_string(), value);
+            self.out[0] = ready_frame(&self.ready);
+        }
+        self
+    }
+
+    /// Whether this connection's `ready` names `key` ([`Conn::ready_with`]).
+    pub fn ready_names(&self, key: &str) -> bool {
+        self.ready.get(key).is_some()
     }
 
     /// This connection, ending once `end` resolves (the owner browser
@@ -2068,9 +2179,26 @@ impl Conn {
         self
     }
 
-    /// `chunk`, unless the check refuses: then the stream ends.
+    /// This connection, held for the hosted browser session `watch` is
+    /// of: once that session is ended
+    /// ([`crate::session_ends::SessionEnds::end`]), the stream ends and its
+    /// body with it, before anything more is delivered, and
+    /// [`Conn::session_ended`] says so.
+    pub fn for_session(mut self, watch: crate::session_ends::SessionWatch) -> Conn {
+        self.session = Some(watch);
+        self
+    }
+
+    /// Whether the session the stream was held for was ended
+    /// ([`Conn::for_session`]): a host closes its connection saying so.
+    pub fn session_ended(&self) -> bool {
+        self.session.as_ref().is_some_and(|w| w.ended())
+    }
+
+    /// `chunk`, unless the check refuses or the session ended: then the
+    /// stream ends.
     fn deliver(&mut self, chunk: Bytes) -> Option<Bytes> {
-        if self.check.as_ref().is_some_and(|f| !f()) {
+        if self.check.as_ref().is_some_and(|f| !f()) || self.session_ended() {
             self.out.clear();
             self.hub.end(&self.id, self.epoch);
             return None;
@@ -2095,12 +2223,14 @@ impl Conn {
             }
             let shutdown_live = self.shutdown_live;
             let ending = self.ending.is_some();
+            let session = self.session.is_some();
             let wake = tokio::select! {
                 biased;
                 r = self.shutdown.wait_for(|v| *v), if shutdown_live => {
                     if r.is_ok() { Wake::Stop } else { Wake::NoShutdown }
                 }
                 () = async { if let Some(e) = self.ending.as_mut() { e.await } }, if ending => Wake::Ended,
+                () = async { if let Some(w) = self.session.as_ref() { w.wait().await } }, if session => Wake::Ended,
                 () = self.shared.notify.notified() => Wake::Lagged,
                 item = self.rx.recv() => Wake::Item(item),
                 _ = self.keep_alive.tick() => Wake::KeepAlive,
@@ -2142,9 +2272,11 @@ impl Conn {
     }
 
     /// Whether [`Conn::drain`] has anything to take: frames queued, a
-    /// topic fallen behind, or the `ready` and prelude not yet taken.
+    /// topic fallen behind, the `ready` and prelude not yet taken, or the
+    /// end of the session it was held for ([`Conn::for_session`]).
     pub fn pending(&self) -> bool {
-        !self.out.is_empty()
+        self.session_ended()
+            || !self.out.is_empty()
             || self
                 .shared
                 .pending
@@ -2158,9 +2290,15 @@ impl Conn {
     /// queue was full), each frame a whole SSE block ending in a
     /// blank line. No keep-alive is made: the host keeps its connection
     /// alive its own way. `None` once the stream has ended (a newer
-    /// connection took it over, or the extension credential it was opened
-    /// with stopped being live): the host closes its connection.
+    /// connection took it over, the extension credential it was opened
+    /// with stopped being live, or the session it was held for ended):
+    /// the host closes its connection.
     pub fn drain(&mut self) -> Option<Vec<Bytes>> {
+        if self.session_ended() {
+            self.out.clear();
+            self.hub.end(&self.id, self.epoch);
+            return None;
+        }
         self.shared
             .pending
             .store(false, std::sync::atomic::Ordering::Release);
@@ -2235,11 +2373,11 @@ impl Conn {
         }
         let lagged =
             std::mem::take(&mut *self.shared.lagged.lock().unwrap_or_else(|e| e.into_inner()));
-        for (topic, seq) in lagged {
+        for (topic, seq, reason) in lagged {
             // Cleared before the client sees `resync`, so whatever it
             // refetches is at least as new as every event dropped.
             self.hub.clear_lag(&self.id, self.epoch, &topic);
-            self.out.push_back(resync_frame(&topic, "behind"));
+            self.out.push_back(resync_frame(&topic, reason));
             self.dropped.insert(topic, seq);
         }
     }
@@ -3077,6 +3215,140 @@ mod tests {
         let first = String::from_utf8(o.prelude[0].to_vec()).unwrap();
         assert!(first.starts_with("event: resync"), "{first}");
         assert!(first.contains("\"reason\":\"gap\""));
+    }
+
+    #[tokio::test]
+    async fn a_resync_of_every_topic_reaches_each_stream_once_per_topic_and_skips_what_was_queued()
+    {
+        let hub = Hub::new(Default::default());
+        let c = viewer(Level::Admin, None);
+        let o = hub.open(c.clone(), true, None, None);
+        let id = o.id.clone();
+        hub.update(
+            &id,
+            &c,
+            &[Topic::Artifact(A.into()), Topic::Docs(A.into())],
+            &[],
+        )
+        .unwrap();
+        hub.dispatch(&version(2));
+        hub.resync_every_topic();
+        // One per topic, however many channels the topic spans (docs: one
+        // a level).
+        let mut lagged: Vec<(String, &str)> = o
+            .shared
+            .lagged
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(t, _, r)| (t.to_string(), *r))
+            .collect();
+        lagged.sort();
+        assert_eq!(
+            lagged,
+            [
+                (format!("artifact:{A}"), "gap"),
+                (format!("docs:{A}"), "gap")
+            ]
+        );
+        let mut conn = Conn::new(
+            Arc::clone(&hub),
+            o,
+            Duration::from_secs(15),
+            tokio::sync::watch::channel(false).1,
+        );
+        let frames: Vec<String> = conn
+            .drain()
+            .unwrap()
+            .iter()
+            .map(|b| String::from_utf8(b.to_vec()).unwrap())
+            .collect();
+        assert!(frames[0].starts_with("event: ready"), "{frames:?}");
+        let rest = &frames[1..];
+        assert_eq!(
+            rest.len(),
+            2,
+            "two resyncs, the queued version skipped: {rest:?}"
+        );
+        assert!(
+            rest.iter()
+                .all(|f| f.starts_with("event: resync") && f.contains("\"reason\":\"gap\""))
+        );
+        // What comes after reaches the stream as usual.
+        hub.dispatch(&version(3));
+        let next = conn.drain().unwrap();
+        assert_eq!(next.len(), 1);
+        assert!(
+            String::from_utf8(next[0].to_vec())
+                .unwrap()
+                .contains("\"n\":3")
+        );
+        // A stream that resumes from before it resyncs: the rings are empty.
+        let epoch = conn.epoch;
+        drop(conn);
+        hub.detach(&id, epoch);
+        let back = hub.open(c, true, None, Some((&id, 1)));
+        assert!(back.resumed);
+        let first = String::from_utf8(back.prelude[0].to_vec()).unwrap();
+        assert!(first.starts_with("event: resync"), "{first}");
+    }
+
+    #[tokio::test]
+    async fn a_ready_names_what_its_server_adds() {
+        let hub = Hub::new(Default::default());
+        let o = hub.open(viewer(Level::View, None), true, None, None);
+        let mut conn = Conn::new(
+            Arc::clone(&hub),
+            o,
+            Duration::from_secs(15),
+            tokio::sync::watch::channel(false).1,
+        )
+        .ready_with("clax_stream", json!("/api/artifacts/{id}/stream"));
+        assert!(conn.ready_names("clax_stream"));
+        assert!(!conn.ready_names("resumed_as"));
+        let first = String::from_utf8(conn.drain().unwrap()[0].to_vec()).unwrap();
+        assert!(first.starts_with("event: ready\n"), "{first}");
+        assert!(
+            first.contains("\"clax_stream\":\"/api/artifacts/{id}/stream\""),
+            "{first}"
+        );
+        assert!(first.contains("\"stream\":"), "{first}");
+    }
+
+    #[test]
+    fn a_claxs_own_topics_are_its_artifact_presence_working_and_docs_topics() {
+        for t in ["artifact", "presence", "working", "docs"] {
+            assert_eq!(
+                Topic::parse(&format!("{t}:{A}")).unwrap().clax(),
+                Some(A),
+                "{t}"
+            );
+        }
+        assert_eq!(Topic::Artifact(A.into()).without_comments().clax(), Some(A));
+        assert_eq!(
+            Topic::Docs(A.into()).docs_capped(Level::View).clax(),
+            Some(A)
+        );
+        for t in [
+            "gallery".to_string(),
+            "inbox".into(),
+            "questions".into(),
+            "people".into(),
+            "agents".into(),
+            "jobs".into(),
+            format!("docs:{A}?reader=8r4m0nzy3c5v"),
+        ] {
+            assert_eq!(Topic::parse(&t).unwrap().clax(), None, "{t}");
+        }
+        assert_eq!(clax_of(&version(2)), [A]);
+        assert!(
+            clax_of(&Event::Site {
+                site: "s".into(),
+                origins: vec![],
+                left: vec![]
+            })
+            .is_empty()
+        );
     }
 
     #[test]

@@ -3,12 +3,22 @@ import { visibility } from "../stream";
 import type { ViewState } from "./artifact-controller";
 import { PresenceReporter } from "./presence-reporter";
 
+// The page's tickets (ticket.ts): none, as on a local daemon, unless a test holds one.
+const tickets = vi.hoisted(() => ({ held: null as string | null }));
+vi.mock("../ticket", async real => ({
+  ...await real<typeof import("../ticket")>(),
+  pageTickets: { get: async () => tickets.held, cached: () => tickets.held, known: () => tickets.held, forget() {} },
+}));
+
 const AID = "7q3k9mzx2b4t";
 let bodies: Record<string, unknown>[] = [];
+let urls: string[] = [];
 
 function stub(focused: boolean) {
   bodies = [];
-  vi.stubGlobal("fetch", vi.fn(async (_u: string, init?: RequestInit) => {
+  urls = [];
+  vi.stubGlobal("fetch", vi.fn(async (u: string, init?: RequestInit) => {
+    urls.push(u);
     if (init?.body) bodies.push(JSON.parse(String(init.body)));
     return new Response(JSON.stringify({ people: [], viewing: 1 }));
   }));
@@ -24,7 +34,7 @@ const reporter = () => {
   return r;
 };
 
-afterEach(() => { for (const r of made.splice(0)) r.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { tickets.held = null; for (const r of made.splice(0)) r.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("PresenceReporter", () => {
   it("reports focus and idle time, never a timestamp", async () => {
@@ -33,9 +43,13 @@ describe("PresenceReporter", () => {
     dispatchEvent(new Event("keydown"));
     r.report(true);
     await vi.waitFor(() => expect(bodies.length).toBe(1));
-    expect(bodies[0]).toMatchObject({ artifact_id: AID, state: "here", focused: true });
+    // The artifact's own route, which its clax's server answers where it holds the presence.
+    expect(urls[0]).toBe(`/api/artifacts/${AID}/presence`);
+    expect(bodies[0]).toMatchObject({ state: "here", focused: true });
     expect(typeof bodies[0].idle_ms).toBe("number");
-    expect(Object.keys(bodies[0]).sort()).toEqual(["artifact_id", "focused", "idle_ms", "state", "tab"]);
+    expect(Object.keys(bodies[0]).sort()).toEqual(["focused", "idle_ms", "state", "tab"]);
+    // No ticket to be had: the report carries none.
+    expect(new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers).has("x-clax-ticket")).toBe(false);
     r.dispose();
   });
 
@@ -185,13 +199,26 @@ describe("PresenceReporter", () => {
     r.dispose();
   });
 
+  it("carries the page's ticket, so a hosted Worker sends the report to the clax's shell object; leaving the page carries the one held", async () => {
+    stub(true);
+    tickets.held = "tk 1";
+    const r = reporter();
+    r.report(true);
+    dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(bodies.length).toBe(2));
+    const sent = vi.mocked(fetch).mock.calls.map(([, i]) => new Headers(i?.headers).get("x-clax-ticket"));
+    expect(sent).toEqual(["tk 1", "tk 1"]);
+    r.dispose();
+  });
+
   it("leaving the page reports away, unfocused, with idle_ms, on a keepalive request", async () => {
     stub(true);
     const r = reporter();
     dispatchEvent(new Event("keydown"));
     dispatchEvent(new Event("pagehide"));
     await vi.waitFor(() => expect(bodies.length).toBe(1));
-    expect(bodies[0]).toMatchObject({ artifact_id: AID, state: "away", focused: false });
+    expect(urls[0]).toBe(`/api/artifacts/${AID}/presence`);
+    expect(bodies[0]).toMatchObject({ state: "away", focused: false });
     expect(bodies[0].idle_ms).toBeGreaterThanOrEqual(0);
     expect(vi.mocked(fetch).mock.calls[0][1]?.keepalive).toBe(true);
     r.dispose();
@@ -227,7 +254,7 @@ describe("PresenceReporter visibility", () => {
     visibility.hidden = () => false;
     r = new PresenceReporter("a1", () => state, () => true, () => {});
     r.report(true);
-    expect(fetchSpy).toHaveBeenLastCalledWith("/api/viewers/me/presence", expect.objectContaining({ method: "PUT" }));
+    expect(fetchSpy).toHaveBeenLastCalledWith("/api/artifacts/a1/presence", expect.objectContaining({ method: "PUT" }));
     expect(lastState()).toBe("here");
   });
 

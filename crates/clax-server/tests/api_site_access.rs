@@ -3557,6 +3557,22 @@ struct ObjectSites {
     drafts_sent: std::sync::Mutex<Vec<(clax_http::site_host::DraftsCopy, usize)>>,
     /// Whether a send of drafts fails, unsent.
     drafts_failing: std::sync::atomic::AtomicBool,
+    /// The batches of events relayed to the clax's server, as taken.
+    relayed: std::sync::Mutex<Vec<clax_realtime::relay::RelayBatch>>,
+    /// What the clax's server was sent, in order: `copy`, `relay` or
+    /// `erase`, each with its artifact.
+    calls: std::sync::Mutex<Vec<(&'static str, String)>>,
+    /// Each clax's server's place in the instance's sequence of its events.
+    order: std::sync::Mutex<std::collections::HashMap<String, clax_realtime::relay::RelayOrder>>,
+    /// While set, a relay fails as an unreachable object's would.
+    refuse_relays: std::sync::atomic::AtomicBool,
+    /// The clax's server holds a hub, presence and seats of its own, which
+    /// the relays reach ([`served_elsewhere_with`]); else they are recorded
+    /// alone (its hub is the instance's).
+    own_realtime: std::sync::atomic::AtomicBool,
+    /// While set, the clax's server does not answer whether a write may go
+    /// ahead, nor what its live view is.
+    silent_seats: std::sync::atomic::AtomicBool,
 }
 
 /// The instance's app data host in these tests: its own, but for an app
@@ -3640,6 +3656,10 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             "the copy carries its artifact's own visitor keys alone"
         );
         self.sent.lock().unwrap().push((copy.clone(), moved));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("copy", aid.as_str().to_string()));
         let refused = clax_http::site_host::take_in(self.clax.get().unwrap(), copy).await?;
         let during = self.during.lock().unwrap().take();
         if let Some(f) = during {
@@ -3664,6 +3684,10 @@ impl clax_http::site_host::SiteHost for ObjectSites {
             return Err(clax_core::CoreError::TaskFailed);
         }
         self.erased.lock().unwrap().push(aid.as_str().to_string());
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("erase", aid.as_str().to_string()));
         Ok(())
     }
 
@@ -3689,6 +3713,85 @@ impl clax_http::site_host::SiteHost for ObjectSites {
         }
         Ok(())
     }
+
+    /// As a clax's shell object takes a relay: into its own hub when it
+    /// holds one; an erased one takes nothing (it answers 404, taken as
+    /// done).
+    async fn relay(
+        &self,
+        aid: &clax_core::ArtifactId,
+        batch: clax_realtime::relay::RelayBatch,
+    ) -> clax_core::Result<()> {
+        use std::sync::atomic::Ordering;
+        if self.refuse_relays.load(Ordering::SeqCst) {
+            return Err(clax_core::CoreError::Io(std::io::Error::other(
+                "the clax's object did not answer",
+            )));
+        }
+        if self
+            .erased
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a == aid.as_str())
+        {
+            return Ok(());
+        }
+        self.relayed.lock().unwrap().push(batch.clone());
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("relay", aid.as_str().to_string()));
+        if !self.own_realtime.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let mut order = self.order.lock().unwrap();
+        let order = order.entry(aid.as_str().to_string()).or_default();
+        clax_http::site_host::relay_in(self.clax.get().unwrap(), order, aid.as_str(), batch)
+    }
+
+    /// As a clax's shell object answers: from its own seats when it holds
+    /// them; none otherwise, so the instance's decide.
+    async fn may_write(
+        &self,
+        aid: &clax_core::ArtifactId,
+        claim: &clax_core::seats::Claim,
+    ) -> clax_core::Result<Option<bool>> {
+        use std::sync::atomic::Ordering;
+        if self.silent_seats.load(Ordering::SeqCst) {
+            return Err(clax_core::CoreError::Io(std::io::Error::other(
+                "the clax's object did not answer",
+            )));
+        }
+        if !self.own_realtime.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.clax
+                .get()
+                .unwrap()
+                .seats
+                .may_write(aid.as_str(), claim),
+        ))
+    }
+
+    /// As a clax's shell object answers: its own presence and seats when
+    /// it holds them; none otherwise, or while it does not answer.
+    async fn live_view(
+        &self,
+        aid: &clax_core::ArtifactId,
+        spectator: Option<String>,
+    ) -> Option<clax_http::site_host::LiveView> {
+        use std::sync::atomic::Ordering;
+        if self.silent_seats.load(Ordering::SeqCst) || !self.own_realtime.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(clax_http::site_host::live_view_here(
+            self.clax.get().unwrap(),
+            aid.as_str(),
+            spectator.as_deref(),
+        ))
+    }
 }
 
 /// What a clax's own server hands the instance in these tests, as the
@@ -3709,6 +3812,8 @@ struct Handing {
     handed: std::sync::Mutex<Vec<String>>,
     /// How often the clax's server asked for the live drafts.
     drafts_asked: std::sync::atomic::AtomicUsize,
+    /// How many first passes the clax's ticket gate asked to record.
+    first_passes: std::sync::atomic::AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -3752,6 +3857,19 @@ impl clax_http::clax_link::InstanceLink for Handing {
         }
         self.sync.flush_for_clax(&self.instance).await;
         res
+    }
+
+    /// As the Worker's instance answers a clax's ticket gate: records the
+    /// session's first pass, which admits its holder and sends their rows.
+    async fn first_pass(
+        &self,
+        call: clax_http::access_notices::FirstPass,
+    ) -> clax_core::Result<clax_http::access_notices::WireRecorded> {
+        self.first_passes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = clax_http::access_notices::record_first_pass(&self.instance, call).await;
+        self.sync.flush_for_clax(&self.instance).await;
+        answer
     }
 
     async fn session_reads(&self, session: &str, aid: &str) -> bool {
@@ -3802,6 +3920,33 @@ async fn served_elsewhere() -> (
 /// (`clax_http::site_host::Sends::on`).
 async fn served_elsewhere_timed(
     timer: Option<Arc<clax_testkit::ManualSleeper>>,
+) -> (
+    Site,
+    Arc<ObjectSites>,
+    axum::Router,
+    Arc<clax_http::site_host::SiteSync>,
+) {
+    served_elsewhere_on(timer, false).await
+}
+
+/// [`served_elsewhere`]; with `own_realtime`, the clax's server holds its
+/// own presence, seats, live layers and stream hub, fed by its own bus and
+/// by the instance's relays, as a clax's shell object on the Worker does.
+async fn served_elsewhere_with(
+    own_realtime: bool,
+) -> (
+    Site,
+    Arc<ObjectSites>,
+    axum::Router,
+    Arc<clax_http::site_host::SiteSync>,
+) {
+    served_elsewhere_on(None, own_realtime).await
+}
+
+/// [`served_elsewhere_timed`] and [`served_elsewhere_with`].
+async fn served_elsewhere_on(
+    timer: Option<Arc<clax_testkit::ManualSleeper>>,
+    own_realtime: bool,
 ) -> (
     Site,
     Arc<ObjectSites>,
@@ -3871,6 +4016,24 @@ async fn served_elsewhere_timed(
         b.clone(),
     ));
     clax.drafts = Arc::new(clax_core::drafts::Drafts::new(site.clock.clone()));
+    if own_realtime {
+        clax.presence = Arc::new(clax_core::presence::Presence::new(site.clock.clone()));
+        clax.live_layers = Arc::new(clax_realtime::live_layers::LiveLayers::new(
+            site.clock.clone(),
+        ));
+        clax.stream = clax_realtime::stream::Hub::new(clax.live_ids.clone());
+        clax.seats = clax_http::seats::LiveSeats::new(
+            clax_http::seats::limits_for(false, |_| None),
+            site.clock.clone(),
+        );
+        clax.stream.listen(&clax.events);
+        clax_http::seats::install(&clax);
+        // A browser proves who it is there with the instance's ticket.
+        clax.ticket_gate = true;
+        sites
+            .own_realtime
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let sync = Arc::new(clax_http::site_host::SiteSync::new(&site.ts.state));
     let handing = Arc::new(Handing {
         instance: site.ts.state.clone(),
@@ -3878,6 +4041,7 @@ async fn served_elsewhere_timed(
         sync: sync.clone(),
         handed: std::sync::Mutex::default(),
         drafts_asked: std::sync::atomic::AtomicUsize::new(0),
+        first_passes: std::sync::atomic::AtomicUsize::new(0),
     });
     clax.instance_link = Some(handing.clone());
     assert!(sites.handing.set(handing).is_ok());
@@ -7174,4 +7338,733 @@ async fn the_instance_answers_a_visitor_s_artifact_read_handed_by_the_previous_r
     .unwrap();
     assert_eq!(there["artifact"]["id"], here["artifact"]["id"]);
     assert_eq!(there["artifact"]["title"], here["artifact"]["title"]);
+}
+
+/// A clax's events wait while its copy is still due: a version relayed to
+/// a clax's server whose copy of that version failed would have its tabs
+/// refetch rows without it. They go after the copy, in the flush that
+/// delivered it.
+#[tokio::test]
+async fn a_claxs_events_wait_for_its_copy_that_failed() {
+    use std::sync::atomic::Ordering;
+    let (site, sites, _clax, sync) = served_elsewhere_with(true).await;
+    let aid = site.artifact("Plan").await;
+    sync.flush(&site.ts.state).await;
+    let relayed = || sites.relayed.lock().unwrap().len();
+    let copies = || sites.sent.lock().unwrap().len();
+    let (r0, c0) = (relayed(), copies());
+    sites.failing.store(1, Ordering::SeqCst);
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .post(format!("{}/api/artifacts/{aid}/versions", site.ts.base)),
+        )
+        .json(&json!({"if_version": 1, "files": {
+            "index.html": {"content": "<h1>v2</h1>", "encoding": "utf8"},
+        }}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    sync.flush(&site.ts.state).await;
+    assert_eq!(copies(), c0, "the copy failed");
+    assert_eq!(relayed(), r0, "its events wait for it");
+    assert!(sync.behind(), "the host comes back for both");
+    sync.flush(&site.ts.state).await;
+    assert_eq!(copies(), c0 + 1, "the copy went");
+    assert_eq!(relayed(), r0 + 1, "then its events");
+    let batch = sites.relayed.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        serde_json::to_string(&batch).unwrap().contains("version"),
+        "{batch:?}"
+    );
+    assert!(!sync.behind(), "{:?}", sync.behind_by());
+}
+
+/// A deleted clax's queued events, its deletion among them, reach its
+/// server before the server is erased; nothing is relayed to it after.
+#[tokio::test]
+async fn a_claxs_deletion_is_relayed_before_its_server_is_erased() {
+    let (site, sites, _clax, sync) = served_elsewhere_with(true).await;
+    let aid = site.artifact("Doomed").await;
+    sync.flush(&site.ts.state).await;
+    sites.calls.lock().unwrap().clear();
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .delete(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    sync.flush(&site.ts.state).await;
+    let calls: Vec<&str> = sites
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, a)| *a == aid)
+        .map(|(c, _)| *c)
+        .collect();
+    assert_eq!(calls, ["relay", "erase"]);
+    let batch = sites.relayed.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        serde_json::to_string(&batch)
+            .unwrap()
+            .contains("artifact_deleted"),
+        "{batch:?}"
+    );
+    assert!(!sync.behind(), "{:?}", sync.behind_by());
+}
+
+/// A write the instance takes (a comment) asks the clax's server, which
+/// holds the artifact's live seats, whether the writer may: while it does
+/// not answer the write is refused 503, never let through on the
+/// instance's seats, which hold none of the clax's.
+#[tokio::test]
+async fn a_write_is_refused_while_the_server_that_holds_the_seats_does_not_answer() {
+    let (site, sites, _clax, sync) = served_elsewhere_with(true).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            &format!("/api/hosted/artifacts/{aid}/shares"),
+            json!({"person": sam_pid, "access": "commenter"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    sync.flush(&site.ts.state).await;
+    let comment = |body: &'static str| {
+        let (site, sam, aid) = (&site, &sam, aid.clone());
+        async move {
+            let form = reqwest::multipart::Form::new()
+                .text("anchor", clax_testkit::element_anchor().to_string())
+                .text("body", body)
+                .text("version", "1");
+            let r = site
+                .public(
+                    sam,
+                    reqwest::Method::POST,
+                    &format!("/api/artifacts/{aid}/threads"),
+                )
+                .multipart(form)
+                .send()
+                .await
+                .unwrap();
+            let status = r.status().as_u16();
+            (status, r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    sites
+        .silent_seats
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (s, v) = comment("while it is silent").await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (503, Some("seats_unavailable")),
+        "{v}"
+    );
+    sites
+        .silent_seats
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let (s, v) = comment("once it answers").await;
+    assert_eq!(s, 201, "{v}");
+}
+
+/// A ticket for `b`'s session, from the instance (`POST
+/// /api/hosted/ticket`), as the shell asks for one before it calls a
+/// clax's own server.
+async fn ticket_for(site: &Site, b: &Browser) -> String {
+    let (s, v) = site
+        .send(b, reqwest::Method::POST, "/api/hosted/ticket", json!({}))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    v["ticket"].as_str().unwrap().to_string()
+}
+
+/// A request on the public host to a clax's own server `router`, as the
+/// shell sends it: its ticket in `x-clax-ticket` (none with `None`) and
+/// the shell's `Origin`.
+fn clax_request(
+    site: &Site,
+    method: &str,
+    path: &str,
+    ticket: Option<&str>,
+) -> axum::http::request::Builder {
+    let mut req = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", site.public_host())
+        .header("origin", &site.origin);
+    if let Some(t) = ticket {
+        req = req.header(clax_http::shell_gate::TICKET_HEADER, t);
+    }
+    req.extension(axum::extract::ConnectInfo(clax_http::auth::Conn {
+        peer: std::net::SocketAddr::from(([203, 0, 113, 9], 50_000)),
+        local: site.ts.addr,
+    }))
+}
+
+/// `method path` on a clax's own server `router` with `ticket`
+/// ([`clax_request`]) and `body` as JSON (none for `Value::Null`): the
+/// status and the JSON answered.
+async fn app_send(
+    site: &Site,
+    router: &axum::Router,
+    method: &str,
+    path: &str,
+    ticket: Option<&str>,
+    body: Value,
+) -> (u16, Value) {
+    use tower::ServiceExt as _;
+    let req = clax_request(site, method, path, ticket);
+    let req = if body.is_null() {
+        req.body(axum::body::Body::empty())
+    } else {
+        req.header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+    }
+    .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// The status of a `GET` of `path` on `router` with `ticket`, its body
+/// left unread (a stream's never ends).
+async fn app_status(site: &Site, router: &axum::Router, path: &str, ticket: Option<&str>) -> u16 {
+    use tower::ServiceExt as _;
+    let req = clax_request(site, "GET", path, ticket)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    router.clone().oneshot(req).await.unwrap().status().as_u16()
+}
+
+/// The public IDs a presence answer lists.
+fn listed(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = v["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["public_id"].as_str().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+/// A clax's own stream on its own server (`GET /api/artifacts/<ID>/stream`
+/// natively): its `ready`, and the next SSE block, as text.
+struct ClaxStream {
+    id: String,
+    body: axum::body::BodyDataStream,
+    /// What was read past the last block.
+    buf: String,
+}
+
+impl ClaxStream {
+    async fn open(site: &Site, router: &axum::Router, aid: &str, ticket: &str) -> ClaxStream {
+        use tower::ServiceExt as _;
+        let req = clax_request(
+            site,
+            "GET",
+            &format!("/api/artifacts/{aid}/stream"),
+            Some(ticket),
+        )
+        .body(axum::body::Body::empty())
+        .unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let mut body = res.into_body().into_data_stream();
+        let ready = clax_testkit::within("ready", body.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let ready = String::from_utf8(ready.to_vec()).unwrap();
+        assert!(ready.starts_with("event: ready\n"), "{ready}");
+        assert!(
+            !ready.contains("clax_stream"),
+            "a clax's own names none: {ready}"
+        );
+        let data: Value = serde_json::from_str(
+            ready
+                .lines()
+                .nth(1)
+                .unwrap()
+                .strip_prefix("data: ")
+                .unwrap(),
+        )
+        .unwrap();
+        ClaxStream {
+            id: data["stream"].as_str().unwrap().to_string(),
+            body,
+            buf: String::new(),
+        }
+    }
+
+    /// The next event block: its event's name and data (an `id:` line, a
+    /// keep-alive, and chunk edges aside).
+    async fn next(&mut self) -> (String, Value) {
+        loop {
+            if let Some(at) = self.buf.find("\n\n") {
+                let block: String = self.buf.drain(..at + 2).collect();
+                let field = |k: &str| {
+                    block
+                        .lines()
+                        .find_map(|l| l.strip_prefix(k))
+                        .map(str::to_string)
+                };
+                if let (Some(name), Some(data)) = (field("event: "), field("data: ")) {
+                    return (name, serde_json::from_str(&data).unwrap());
+                }
+                continue;
+            }
+            let b = clax_testkit::within("the next block", self.body.next())
+                .await
+                .unwrap()
+                .unwrap();
+            self.buf.push_str(std::str::from_utf8(&b).unwrap());
+        }
+    }
+}
+
+/// A clax's presence is reported and read on its own server (its shell
+/// object on the Worker) through the artifact's own presence route, each
+/// browser by its ticket: the instance's registry holds none of it, and
+/// after each session's first pass no report or read calls the instance.
+#[tokio::test]
+async fn a_claxs_presence_is_reported_and_read_on_its_own_server_alone() {
+    let (site, sites, clax, sync) = served_elsewhere_with(true).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    sync.flush(&site.ts.state).await;
+    let (sam_t, owner_t) = (
+        ticket_for(&site, &sam).await,
+        ticket_for(&site, &owner).await,
+    );
+    let calls = || {
+        sites
+            .handing
+            .get()
+            .unwrap()
+            .first_passes
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    let path = format!("/api/artifacts/{aid}/presence");
+    let (s, v) = app_send(
+        &site,
+        &clax,
+        "PUT",
+        &path,
+        Some(&sam_t),
+        json!({"state": "here", "tab": "t1"}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(listed(&v), std::slice::from_ref(&sam_pid));
+    let (s, v) = app_send(
+        &site,
+        &clax,
+        "PUT",
+        &path,
+        Some(&owner_t),
+        json!({"state": "away", "tab": "t2"}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(listed(&v).len(), 2, "{v}");
+    let first = calls();
+    assert!(first <= 2, "one first pass a session at most: {first}");
+    // Heartbeats and reads after that never call the instance.
+    for _ in 0..3 {
+        let (s, _) = app_send(
+            &site,
+            &clax,
+            "PUT",
+            &path,
+            Some(&sam_t),
+            json!({"state": "here", "tab": "t1"}),
+        )
+        .await;
+        assert_eq!(s, 200);
+    }
+    let (s, v) = app_send(&site, &clax, "GET", &path, Some(&sam_t), Value::Null).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(listed(&v).len(), 2, "{v}");
+    assert_eq!(calls(), first);
+    assert!(
+        site.ts.state.presence.for_artifact(&aid).is_empty(),
+        "the instance holds none of it"
+    );
+    // A body naming another artifact is refused.
+    let (s, v) = app_send(
+        &site,
+        &clax,
+        "PUT",
+        &path,
+        Some(&sam_t),
+        json!({"state": "here", "artifact_id": "8r4m0nzy3c5v"}),
+    )
+    .await;
+    assert_eq!(
+        (s, v["error"]["code"].as_str()),
+        (400, Some("invalid_args"))
+    );
+    // No ticket, no report.
+    let (s, _) = app_send(
+        &site,
+        &clax,
+        "PUT",
+        &path,
+        None,
+        json!({"state": "here", "tab": "t1"}),
+    )
+    .await;
+    assert_eq!(s, 401);
+}
+
+/// A clax's own stream opens only for who reads the clax, a guest as a
+/// person; a share added later lets the person in.
+#[tokio::test]
+async fn a_claxs_own_stream_needs_reading_it() {
+    let (site, _sites, clax, sync) = served_elsewhere_with(true).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    // A guest, named on a page of the instance's: the clax is not shared
+    // by link.
+    let r = site
+        .public(&Browser::default(), reqwest::Method::PUT, "/api/viewers/me")
+        .json(&json!({"display_name": "Gil"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let gil = Browser {
+        cookie: Some(
+            r.headers()[SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .strip_prefix("clax_session=")
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string(),
+        ),
+    };
+    sync.flush(&site.ts.state).await;
+    let path = format!("/api/artifacts/{aid}/stream");
+    for (who, b) in [("Sam", &sam), ("Gil", &gil)] {
+        let t = ticket_for(&site, b).await;
+        let s = app_status(&site, &clax, &path, Some(&t)).await;
+        assert!(matches!(s, 401 | 403 | 404), "{who}: {s}");
+        let sub = format!("{path}/abc");
+        let (s, _) = app_send(
+            &site,
+            &clax,
+            "POST",
+            &sub,
+            Some(&t),
+            json!({"subscribe": [format!("artifact:{aid}")]}),
+        )
+        .await;
+        assert!(matches!(s, 401 | 403 | 404), "{who} subscribing: {s}");
+    }
+    // Shared now: Sam reads it there.
+    site.share(&owner, &aid, &sam_pid).await;
+    sync.flush(&site.ts.state).await;
+    let t = ticket_for(&site, &sam).await;
+    assert_eq!(app_status(&site, &clax, &path, Some(&t)).await, 200);
+}
+
+/// The instance's events of a clax reach the streams of its own server in
+/// the order the instance published them, a batch at a time with the
+/// copies; a batch that did not reach it goes again, first; the
+/// instance's server built anew goes on with the clax's numbering; and a
+/// server that missed some (a batch lost with the server that queued it)
+/// tells every stream to refetch. Its own stream takes its own topics alone.
+#[tokio::test]
+async fn the_instances_events_of_a_clax_reach_its_own_streams_in_order() {
+    let (site, sites, clax, sync) = served_elsewhere_with(true).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let other = site.artifact("Other").await;
+    sync.flush(&site.ts.state).await;
+    let t = ticket_for(&site, &owner).await;
+    let mut stream = ClaxStream::open(&site, &clax, &aid, &t).await;
+    let sub = format!("/api/artifacts/{aid}/stream/{}", stream.id);
+    for refused in [
+        json!({"subscribe": ["gallery"]}),
+        json!({"subscribe": [format!("artifact:{other}")]}),
+        json!({"subscribe": [format!("docs:{aid}?reader={other}")]}),
+        json!({"unsubscribe": ["inbox"]}),
+    ] {
+        let (s, v) = app_send(&site, &clax, "POST", &sub, Some(&t), refused.clone()).await;
+        assert_eq!(
+            (s, v["error"]["code"].as_str()),
+            (400, Some("invalid_topic")),
+            "{refused}"
+        );
+    }
+    let (s, v) = app_send(
+        &site,
+        &clax,
+        "POST",
+        &sub,
+        Some(&t),
+        json!({"subscribe": [format!("artifact:{aid}"), format!("working:{aid}")]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let publish = |n: u32| {
+        let (site, aid) = (&site, aid.clone());
+        async move {
+            let r = site
+                .ts
+                .authed(
+                    site.ts
+                        .client
+                        .post(format!("{}/api/artifacts/{aid}/versions", site.ts.base)),
+                )
+                .json(&json!({"if_version": n - 1, "files": {
+                    "index.html": {"content": format!("<h1>v{n}</h1>"), "encoding": "utf8"},
+                }}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 201);
+        }
+    };
+    publish(2).await;
+    sync.flush(&site.ts.state).await;
+    let (name, data) = stream.next().await;
+    assert_eq!(
+        (name.as_str(), data["n"].as_u64()),
+        ("version", Some(2)),
+        "{data}"
+    );
+    // The clax's server is unreachable: the batch waits, and goes first.
+    sites
+        .refuse_relays
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    publish(3).await;
+    sync.flush(&site.ts.state).await;
+    assert!(sync.behind(), "the host comes back for it");
+    sites
+        .refuse_relays
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    publish(4).await;
+    sync.flush(&site.ts.state).await;
+    assert!(!sync.behind(), "{:?}", sync.behind_by());
+    for n in [3, 4] {
+        let (name, data) = stream.next().await;
+        assert_eq!(
+            (name.as_str(), data["n"].as_u64()),
+            ("version", Some(n)),
+            "{data}"
+        );
+    }
+    let last = sites.relayed.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        (last.from, last.events.len()),
+        (3, 2),
+        "versions 3 and 4 in one batch, after 1 and 2"
+    );
+    // An agent's working record, made at the instance, reaches the clax's
+    // `working` topic the same way.
+    site.ts.state.events.publish(clax_core::Event::Working {
+        artifact_id: aid.clone(),
+        working: vec![],
+    });
+    sync.flush(&site.ts.state).await;
+    let (name, data) = stream.next().await;
+    assert_eq!(
+        (name.as_str(), data["topic"].as_str()),
+        ("working", Some(format!("working:{aid}").as_str())),
+        "{data}"
+    );
+    // The instance's server built anew over the same storage (a wake):
+    // it goes on with the clax's numbering, so its first batch is no gap
+    // and no topic is refetched.
+    let fresh = clax_http::site_host::SiteSync::new(&site.ts.state);
+    publish(5).await;
+    fresh.flush(&site.ts.state).await;
+    let (name, data) = stream.next().await;
+    assert_eq!(
+        (name.as_str(), data["n"].as_u64()),
+        ("version", Some(5)),
+        "{data}"
+    );
+    // A batch queued and lost with its server (never sent): the next
+    // server's first batch is a gap, and each topic is refetched before
+    // its event.
+    sites
+        .refuse_relays
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    publish(6).await;
+    fresh.flush(&site.ts.state).await;
+    drop(fresh);
+    sites
+        .refuse_relays
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let third = clax_http::site_host::SiteSync::new(&site.ts.state);
+    publish(7).await;
+    third.flush(&site.ts.state).await;
+    let mut resynced = Vec::new();
+    for _ in 0..2 {
+        let (name, data) = stream.next().await;
+        assert_eq!(
+            (name.as_str(), data["reason"].as_str()),
+            ("resync", Some("gap")),
+            "{data}"
+        );
+        resynced.push(data["topic"].as_str().unwrap().to_string());
+    }
+    resynced.sort();
+    assert_eq!(
+        resynced,
+        [format!("artifact:{aid}"), format!("working:{aid}")]
+    );
+    let (name, data) = stream.next().await;
+    assert_eq!(
+        (name.as_str(), data["n"].as_u64()),
+        ("version", Some(7)),
+        "{data}"
+    );
+}
+
+/// A clax deleted while a viewer holds its own stream: the viewer hears of
+/// the deletion there, before the clax's server is erased (which then
+/// takes nothing in).
+#[tokio::test]
+async fn a_claxs_deletion_reaches_its_own_streams_before_its_server_is_erased() {
+    let (site, sites, clax, sync) = served_elsewhere_with(true).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Doomed").await;
+    sync.flush(&site.ts.state).await;
+    let t = ticket_for(&site, &owner).await;
+    let mut stream = ClaxStream::open(&site, &clax, &aid, &t).await;
+    let sub = format!("/api/artifacts/{aid}/stream/{}", stream.id);
+    let (s, v) = app_send(
+        &site,
+        &clax,
+        "POST",
+        &sub,
+        Some(&t),
+        json!({"subscribe": [format!("artifact:{aid}")]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let r = site
+        .ts
+        .authed(
+            site.ts
+                .client
+                .delete(format!("{}/api/artifacts/{aid}", site.ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    sync.flush(&site.ts.state).await;
+    assert_eq!(*sites.erased.lock().unwrap(), std::slice::from_ref(&aid));
+    let (name, data) = stream.next().await;
+    assert_eq!(
+        (name.as_str(), data["topic"].as_str()),
+        ("artifact_deleted", Some(format!("artifact:{aid}").as_str())),
+        "{data}"
+    );
+}
+
+/// The owner renamed while they are listed on a clax's presence, kept by
+/// its own server (on a hosted Clax the owner's and a guest's `PUT
+/// /api/viewers/me` rename them): the instance sends that server their
+/// rows where they were admitted, and the clax's presence, and the
+/// `presence` event its own stream carries, show the new name at once, as
+/// a rename on one server does.
+#[tokio::test]
+async fn a_rename_reaches_a_claxs_own_presence_at_once() {
+    let (site, _sites, clax, sync) = served_elsewhere_with(true).await;
+    let owner = site.owner().await;
+    let aid = site.artifact("Plan").await;
+    let (sam, sam_pid) = site.member(&owner, "Sam").await;
+    site.share(&owner, &aid, &sam_pid).await;
+    sync.flush(&site.ts.state).await;
+    let (sam_t, owner_t) = (
+        ticket_for(&site, &sam).await,
+        ticket_for(&site, &owner).await,
+    );
+    let mut stream = ClaxStream::open(&site, &clax, &aid, &sam_t).await;
+    let (s, v) = app_send(
+        &site,
+        &clax,
+        "POST",
+        &format!("/api/artifacts/{aid}/stream/{}", stream.id),
+        Some(&sam_t),
+        json!({"subscribe": [format!("presence:{aid}")]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let presence = format!("/api/artifacts/{aid}/presence");
+    let (s, v) = app_send(
+        &site,
+        &clax,
+        "PUT",
+        &presence,
+        Some(&owner_t),
+        json!({"state": "here", "tab": "o1"}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let owner_pid = site.ts.store.owner_public_id().unwrap().unwrap();
+    let name_of = |v: &Value| {
+        v["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["public_id"] == owner_pid.as_str())
+            .map(|p| p["display_name"].as_str().unwrap_or("").to_string())
+    };
+    let before = name_of(&v).expect("the owner is listed");
+    assert_ne!(before, "Samuel");
+    loop {
+        let (name, data) = stream.next().await;
+        if name == "presence" && name_of(&data).is_some() {
+            break;
+        }
+    }
+    let (s, v) = site
+        .send(
+            &owner,
+            reqwest::Method::PUT,
+            "/api/viewers/me",
+            json!({"display_name": "Samuel"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    sync.flush(&site.ts.state).await;
+    let (s, v) = app_send(&site, &clax, "GET", &presence, Some(&sam_t), Value::Null).await;
+    assert_eq!((s, name_of(&v).as_deref()), (200, Some("Samuel")), "{v}");
+    let (name, data) = stream.next().await;
+    assert_eq!(
+        (name.as_str(), name_of(&data).as_deref()),
+        ("presence", Some("Samuel")),
+        "{data}"
+    );
 }

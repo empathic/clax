@@ -360,6 +360,19 @@ pub struct AppState {
     /// The copies being sent to artifacts' own sites, one at a time per
     /// artifact ([`crate::site_host::Sends`]).
     pub site_sends: Arc<crate::site_host::Sends>,
+    /// Where each clax's relay numbering is kept across a rebuild of this
+    /// server ([`crate::site_host::RelayMarks`]): [`AppState::assemble`]
+    /// keeps it in memory, which a host whose server is built anew over
+    /// the same storage (a Durable Object's wake) replaces before it makes
+    /// its [`crate::site_host::SiteSync`].
+    pub relay_marks: Arc<dyn crate::site_host::RelayMarks>,
+    /// The address of each clax's own stream, `{id}` its artifact's ID,
+    /// when a server of each clax's own carries its stream topics
+    /// (`clax_realtime::stream::Topic::clax`; the Worker's shell objects):
+    /// a browser session's `/api/stream` names it in its `ready`, and the
+    /// browser opens a clax's topics there. `None` (the daemon's
+    /// default): this server's stream carries every topic.
+    pub clax_stream: Option<&'static str>,
     /// The keys a site's visitor secrets and IDs are made with, when this
     /// server holds them and not the daemon token they come from (a
     /// clax's own server, [`crate::site_host`]); `None` makes them from
@@ -368,6 +381,27 @@ pub struct AppState {
     /// A clax's own server's way to the instance it serves its site for
     /// ([`crate::clax_link`]): the site requests it cannot answer from its
     /// copy go there. `None` on every other server.
+    /// Whether this server is a clax's shell object's, which takes a
+    /// browser's requests by the instance's ticket alone
+    /// ([`crate::shell_gate`]); `false` everywhere else.
+    pub ticket_gate: bool,
+    /// The passes of the sessions [`crate::shell_gate`] let in, which its
+    /// [`crate::shell_gate::recheck`] renews.
+    pub held_passes: Arc<crate::shell_gate::HeldPasses>,
+    /// The hosted browser sessions this server's open streams and sockets
+    /// were opened with, which end when the session stops reading
+    /// (`clax_realtime::session_ends`).
+    pub session_ends: Arc<clax_realtime::session_ends::SessionEnds>,
+    /// On a clax's own server, what it told the instance of each person's
+    /// engagement on its page, and the changes waiting to be told
+    /// ([`crate::engagement::Told`]), which its host takes
+    /// ([`crate::engagement::Told::take`]) and sends the instance, putting
+    /// back what does not arrive. Empty elsewhere.
+    pub engagement_told: Arc<crate::engagement::Told>,
+    /// On the instance, each person's engagement on each clax as the
+    /// clax's server told it ([`crate::engagement::engaged`]), which the
+    /// suggestion of where to ask reads. Empty elsewhere.
+    pub engagement_heard: Arc<crate::engagement::Heard>,
     pub instance_link: Option<Arc<dyn crate::clax_link::InstanceLink>>,
     /// On a clax's own server on the Worker, the key its site's handshake
     /// states are signed with ([`crate::site_access::new_state_secret`]):
@@ -661,7 +695,14 @@ impl AppState {
             access_changes: Arc::default(),
             site_host: Arc::new(crate::site_host::LocalSites),
             site_sends: Arc::default(),
+            relay_marks: Arc::new(crate::site_host::MemoryRelayMarks::default()),
+            clax_stream: None,
             site_keys: None,
+            ticket_gate: false,
+            held_passes: Arc::default(),
+            session_ends: Arc::default(),
+            engagement_told: Arc::default(),
+            engagement_heard: Arc::default(),
             instance_link: None,
             site_state_key: None,
             draft_pulls: Arc::default(),
@@ -715,6 +756,10 @@ impl AppState {
         }
         clax_realtime::working::sweep_and_announce(&self.store, &self.working, &self.events).await;
         clax_realtime::presence::sweep_and_announce(&self.presence, &self.events);
+        if self.instance_link.is_some() {
+            self.engagement_told
+                .note_told(&self.presence, self.store.now_utc());
+        }
         clax_realtime::drafts::sweep_and_announce(&self.drafts, &self.events);
         self.stream.sweep();
         self.seats.sweep();

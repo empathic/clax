@@ -770,6 +770,8 @@ async function main() {
     check(refused.status === 403 && refused.code === "spectator", "a spectator's comment is refused", refused);
     const snap = await api(origin, `/api/artifacts/${id}/snapshot`);
     check(snap.seats_free === 0, "the snapshot counts no free seat", snap.seats_free);
+    const miaSeated = await postThread(mia, id, "Seated, so heard.");
+    check(miaSeated.status === 201, "the seated guest comments", miaSeated);
 
     // Room sockets on a site host, opened by the page itself through its
     // site session: Sam's (shared the board) and the owner's. They survive

@@ -3627,7 +3627,11 @@ for the cookie's existing viewer, `attention` at the top level.
 
 `PUT /api/viewers/me/presence` with `{"artifact_id", "state": "here" |
 "away", "where"?, "tab"?}` (a viewer route; 400 `no_viewer` without a
-viewer) reports this viewer on the artifact. `tab` (any string; the shell
+viewer) reports this viewer on the artifact. `PUT
+/api/artifacts/<aid>/presence` takes the same report on the path's
+artifact (`artifact_id` left out, or naming it: 400 `invalid_args`
+otherwise) and answers the same; the shell reports there, which a hosted
+Clax serves from the artifact's own object. `tab` (any string; the shell
 sends one per page) names the view reporting: one viewer, the owner above
 all, may have the artifact open in several tabs or browsers, and is listed
 once, `here` while any of its views reported `here` within the last 90 s
@@ -7229,6 +7233,7 @@ router), and a test fails when it differs:
 | `POST /api/artifacts/{aid}/net:fetch` | Denied | no |
 | `POST /api/artifacts/{aid}/pass` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/artifacts/{aid}/permissions` | Denied | yes: 403 `not_for_agents` |
+| `PUT /api/artifacts/{aid}/presence` | Denied | no |
 | `POST /api/artifacts/{aid}/push` | Denied | no |
 | `GET /api/artifacts/{aid}/remotes` | Denied | no |
 | `DELETE /api/artifacts/{aid}/remotes/{rid}` | Denied | no |
@@ -7243,6 +7248,8 @@ router), and a test fails when it differs:
 | `PUT /api/artifacts/{aid}/sample-grant` | Denied | no |
 | `POST /api/artifacts/{aid}/sample/{call}/tool_result` | Denied | no |
 | `GET /api/artifacts/{aid}/snapshot` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/artifacts/{aid}/stream` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/artifacts/{aid}/stream/{id}` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/artifacts/{aid}/unsent:drop` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/artifacts/{aid}/versions:restore` | Denied | no |
 | `POST /api/artifacts:new` | Denied | yes: 403 `not_for_agents` |
@@ -9238,6 +9245,22 @@ data: {"stream": "<32 hex digits>", "seq": 41, "resumed": false, "topics": [], "
 `stream` names the stream in the calls below; `seq` is the daemon's event
 sequence when the stream opened; `caller` is the level and viewer public ID
 (null for none) the stream was opened for, which a resume keeps.
+
+**A clax's own stream.** A server that carries an artifact's topics
+(`artifact:<aid>`, `presence:<aid>`, `working:<aid>`, `docs:<aid>`) on a
+stream of that artifact's own says so in a browser session's `ready`:
+`"clax_stream": "/api/artifacts/{id}/stream"`, `{id}` standing for the
+artifact's ID (a hosted Clax on the Worker, where each artifact's own
+object holds its presence and live layers). The client then opens `GET
+/api/artifacts/<aid>/stream` for those topics, exactly as `/api/stream`
+(the same `ready`, resume and frames, the same WebSocket where
+`/api/stream` is one), and subscribes at `POST
+/api/artifacts/<aid>/stream/<stream>`, which takes that artifact's topics
+alone (400 `invalid_topic` for any other, nothing changed); every other
+topic stays on `/api/stream`, which still takes an artifact's topics too.
+A `ready` without `clax_stream` (the daemon) means `/api/stream` carries
+every topic. A clax's own stream that may have missed events sends
+`resync` with reason `gap` for each of its topics.
 
 **Subscribing.** `POST /api/stream/<stream>` with `{"subscribe": [<topic>,
 ...], "unsubscribe": [<topic>, ...]}` (either may be left out, each at most

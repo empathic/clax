@@ -297,6 +297,8 @@ pub enum Miss {
 /// `path`'s answer to the page load, from `router` by `deadline`: [`Miss`]
 /// when there is none to read, and no status when its status is not
 /// [`settled`].
+///
+/// The router answers on a task of its own ([`crate::loopback::apart`]).
 async fn ask(
     router: axum::Router,
     path: &str,
@@ -304,10 +306,11 @@ async fn ask(
     extensions: &Extensions,
     deadline: clax_rt::time::Instant,
 ) -> Result<Answer, Miss> {
-    use tower::ServiceExt as _;
     let req = sub_request(path, headers, extensions);
     let answered = clax_rt::time::timeout_at(deadline, async move {
-        let Ok(res) = router.oneshot(req).await;
+        // A route that ended without an answer (it panicked) left none
+        // to read.
+        let res = crate::loopback::apart(router, req).await?;
         let status = res.status();
         let cookies: Vec<HeaderValue> = res
             .headers()

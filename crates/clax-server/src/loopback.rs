@@ -83,6 +83,31 @@ fn refusal(
         .expect("static response parts")
 }
 
+/// `router`'s answer to `req`, from a task of its own, stopped when this
+/// future is dropped; `None` when the task ended without one (the route
+/// panicked). Asked inside another request, the router's whole middleware
+/// stack would otherwise be polled on top of that request's, on one
+/// thread's stack: a debug build's frames overflow it.
+pub(crate) async fn apart(
+    router: axum::Router,
+    req: axum::extract::Request,
+) -> Option<axum::response::Response> {
+    /// Stops the task when the answer is no longer awaited.
+    struct Stop(clax_rt::AbortHandle);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let task = clax_rt::spawn(router.oneshot(req));
+    let _stop = Stop(task.abort_handle());
+    match task.await {
+        Ok(Ok(res)) => Some(res),
+        Ok(Err(never)) => match never {},
+        Err(_) => None,
+    }
+}
+
 impl InProcess for Loopback {
     fn call(&self, req: axum::http::Request<axum::body::Bytes>) -> InProcessFuture {
         if !reaches(req.uri().path()) {
@@ -102,9 +127,12 @@ impl InProcess for Loopback {
         req.headers_mut()
             .insert(header::HOST, HeaderValue::from_static(HOST));
         Box::pin(async move {
-            let res = match router.oneshot(req).await {
-                Ok(res) => res,
-                Err(never) => match never {},
+            let Some(res) = apart(router, req).await else {
+                return refusal(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "no_answer",
+                    "the daemon's route ended without an answer",
+                );
             };
             let (parts, body) = res.into_parts();
             match axum::body::to_bytes(body, limit).await {

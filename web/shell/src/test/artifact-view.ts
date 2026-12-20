@@ -43,11 +43,13 @@ export function loadFrames(root: Element): void {
   afterEach(() => mo.disconnect());
 }
 
-/** Answers the comment routes (no threads, an anonymous viewer) unless `comments` is given; everything else goes to `fetchImpl`. */
+/** Answers the comment routes (no threads, an anonymous viewer) unless `comments` is given, and the ticket route
+ * as a local daemon does (404: no tickets, ticket.ts); everything else goes to `fetchImpl`. */
 export async function mountView(fetchImpl: (url: string, init?: RequestInit) => Promise<Response>, comments?: (url: string, init?: RequestInit) => Promise<Response>, file?: string, pinned: number | null = null) {
   vi.stubGlobal("SharedWorker", FakeWorker);
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url === "/api/hosted/ticket") return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
     if (url.includes("/threads") || url.startsWith("/api/viewers/")) {
       if (comments) return comments(url, init);
       return new Response(JSON.stringify(url.includes("/threads") ? { threads: [], next_cursor: null } : viewer));

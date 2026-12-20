@@ -26,6 +26,8 @@ async function started(seed: Seed = {}) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const own = seed.routes?.(url, init);
     if (own !== undefined) return own instanceof Response ? own : new Response(JSON.stringify(own));
+    // A local daemon: no tickets (ticket.ts).
+    if (url === "/api/hosted/ticket") return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
     if (seed.tokenless && url === "/api/token") return new Response(JSON.stringify({ error: { code: "not_owner", message: "only the owner's browser holds the token" } }), { status: 403 });
     return new Response(JSON.stringify(
       url.includes("/threads") ? { threads: seed.threads ?? [], next_cursor: null }
@@ -699,9 +701,9 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
 
   it("reports presence with where this viewer looks, takes presence events, and keeps the location private when sharing is off", async () => {
     const quoted = thread("t1", { anchor: { ...thread("t1").anchor, quote: "Quarterly goals" } });
-    const { ctl, frame } = await started({ threads: [quoted], routes: url => (url === "/api/viewers/me/presence" ? { people: [] } : undefined) });
+    const { ctl, frame } = await started({ threads: [quoted], routes: url => (url === `/api/artifacts/${ID}/presence` ? { people: [] } : undefined) });
     const reports = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
-      .filter(([u, i]) => String(u) === "/api/viewers/me/presence" && (i as RequestInit | undefined)?.method === "PUT")
+      .filter(([u, i]) => String(u) === `/api/artifacts/${ID}/presence` && (i as RequestInit | undefined)?.method === "PUT")
       .map(([, i]) => JSON.parse((i as RequestInit).body as string))
       // Every report names this page's tab and its focus, and its idle time
       // once the viewer gave input, none here (presence-reporter.test.ts
@@ -712,34 +714,34 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
         expect(idle_ms).toBeUndefined();
         return rest;
       });
-    await vi.waitFor(() => expect(reports()[0]).toEqual({ artifact_id: ID, state: "here" }));
+    await vi.waitFor(() => expect(reports()[0]).toEqual({ state: "here" }));
     await vi.waitFor(() => expect(ctl.state.get().threads).toHaveLength(1));
     ctl.selectThread(ctl.state.get().threads[0]);
     // Reports go out at most once per 2 s, on the shell's clock.
     (globalThis as unknown as { claxTestClock: { advance(ms: number): void } }).claxTestClock.advance(2_000);
-    await vi.waitFor(() => expect(reports().at(-1)).toEqual({ artifact_id: ID, state: "here", where: "«Quarterly goals»" }));
+    await vi.waitFor(() => expect(reports().at(-1)).toEqual({ state: "here", where: "«Quarterly goals»" }));
     ctl.setShareWhere(false);
-    await vi.waitFor(() => expect(reports().at(-1)).toEqual({ artifact_id: ID, state: "here" }));
+    await vi.waitFor(() => expect(reports().at(-1)).toEqual({ state: "here" }));
     expect(localStorage.getItem("clax.shareWhere")).toBe("0");
     const people = [{ public_id: "u_2", display_name: "Mia", state: "here", where: "«p95 chart»", since: "x" }];
     (await streamOf(frame)).emit("presence", { type: "presence", artifact_id: ID, people });
     expect(ctl.state.get().presence).toEqual(people);
     Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
-    await vi.waitFor(() => expect(reports().at(-1)).toEqual({ artifact_id: ID, state: "away" }));
+    await vi.waitFor(() => expect(reports().at(-1)).toEqual({ state: "away" }));
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     localStorage.removeItem("clax.shareWhere");
     ctl.dispose();
   });
 
   it("a presence answer to a request made before a presence event does not replace that event's list: the list is fetched again", async () => {
-    const { ctl, frame } = await started({ routes: url => (url === "/api/viewers/me/presence" ? { people: [] } : undefined) });
+    const { ctl, frame } = await started({ routes: url => (url === `/api/artifacts/${ID}/presence` ? { people: [] } : undefined) });
     const es = await streamOf(frame);
     await vi.waitFor(() => expect(ctl.reporter).not.toBeNull());
     const base = fetch as unknown as (u: string, i?: RequestInit) => Promise<Response>;
     // Every presence fetch waits here until the test answers it.
     const held: ((people: unknown[]) => void)[] = [];
-    vi.stubGlobal("fetch", vi.fn((u: string, i?: RequestInit) => u === `/api/artifacts/${ID}/presence`
+    vi.stubGlobal("fetch", vi.fn((u: string, i?: RequestInit) => u === `/api/artifacts/${ID}/presence` && (i?.method ?? "GET") === "GET"
       ? new Promise<Response>(r => held.push(people => r(new Response(JSON.stringify({ people })))))
       : base(u, i)));
     const owner = { public_id: "u_9", display_name: null, state: "here", where: null, since: "x" };
@@ -1694,7 +1696,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const t9 = thread("t9");
     const { ctl, frame } = await started({ routes: (url, init) => (init?.method === "POST" && url === `/api/artifacts/${ID}/threads` ? { thread: t9 } : undefined) });
     const anchor = t9.anchor;
-    const posts = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([, i]) => (i as RequestInit | undefined)?.method === "POST").map(([u]) => String(u));
+    const posts = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([u, i]) => (i as RequestInit | undefined)?.method === "POST" && String(u) !== "/api/hosted/ticket").map(([u]) => String(u));
     // A browser's view: Post posts, and nothing is sent.
     await ctl.submitDraft("first", { pickId: "p1", anchor, version: 2, clip: null, capturing: false, clipToken: "p1" });
     expect(posts()).toEqual([`/api/artifacts/${ID}/threads`]);

@@ -53,7 +53,7 @@ pub struct LiveSeats {
 }
 
 /// What the spectator snapshot says about seats.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Counts {
     pub viewing: u32,
     pub seats_free: u32,

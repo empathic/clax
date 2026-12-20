@@ -1274,17 +1274,27 @@ pub async fn presence(
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&path(p)?)?;
     let aid = id.as_str().to_string();
-    let reg = s.presence.clone();
+    // Where another server holds the artifact's presence and seats (a
+    // clax's shell object on the Worker: an agent's read, which the Worker
+    // sends the instance), its view; else this server's own. On a task of
+    // its own: the host's calls are not `Send` on wasm32.
+    let (host, ask) = (s.site_host.clone(), id.clone());
+    let remote = clax_rt::spawn(async move { host.live_view(&ask, None).await })
+        .await
+        .ok()
+        .flatten();
+    let live = remote.unwrap_or_else(|| clax_http::site_host::live_view_here(&s, &aid, None));
     let vf = clax_http::views::thread::VisFor::of(&a.caller, &s);
+    let listed = live.presence;
     let people = s
         .store_call(move |st| {
             st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
-            let mut people = json!(reg.for_artifact(id.as_str()));
+            let mut people = json!(listed);
             vf.build(st)?.mark_viewers(&mut people, "public_id");
             Ok(people)
         })
         .await?;
-    let viewing = s.seats.counts(&aid).viewing;
+    let viewing = live.counts.viewing;
     Ok(Json(json!({"people": people, "viewing": viewing})))
 }
 

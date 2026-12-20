@@ -216,6 +216,8 @@ fn rule<'a>(m: &Method, path: &'a str) -> Option<Rule<'a>> {
         ["api", "live", "sites", "join" | "split" | "answer"] if post => Some(Rule::Any),
         ["api", "viewers", "me"] if get || put => Some(Rule::Any),
         ["api", "viewers", "me", "looked" | "presence"] if put => Some(Rule::Any),
+        // The same report on the artifact's own route, which the shell uses.
+        ["api", "artifacts", _, "presence"] if put => Some(Rule::Any),
         ["api", "questions"] if get => Some(Rule::Any),
         ["api", "questions", _] if get => Some(Rule::Any),
         ["api", "questions", _, "answer" | "decline" | "release"] if post => Some(Rule::Any),
@@ -552,6 +554,7 @@ mod tests {
             (&u, "/api/viewers/me", Some(Rule::Any)),
             (&u, "/api/viewers/me/looked", Some(Rule::Any)),
             (&u, "/api/viewers/me/presence", Some(Rule::Any)),
+            (&u, "/api/artifacts/A/presence", Some(Rule::Any)),
             (&g, "/api/questions", Some(Rule::Any)),
             (&g, "/api/questions/Q", Some(Rule::Any)),
             (&p, "/api/questions/Q/answer", Some(Rule::Any)),

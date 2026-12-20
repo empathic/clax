@@ -16,6 +16,7 @@
 import { after, wall } from "../clock";
 import { backoff } from "../lifecycle";
 import { visibility } from "../stream";
+import { pageTickets, ticketed } from "../ticket";
 import type { ViewState } from "./artifact-controller";
 import { type PresenceView, stateFor, whereLabel } from "./presence-model";
 
@@ -157,10 +158,16 @@ export class PresenceReporter {
 
 /** Reports this viewer here or away on `aid` from tab `tab`, with where they look and, when given,
  * whether the tab has focus and how long ago they last gave input in it (left out before any); answers the artifact's
- * presence, or null on failure (the next report writes again). */
+ * presence, or null on failure (the next report writes again). It goes to the artifact's own route, which the
+ * server holding the artifact's presence answers (on a hosted Worker, its clax's shell object, for a request
+ * with a ticket: ticket.ts). A report made as the page leaves (`keepalive`) waits for no ticket: it carries
+ * the one held, if any. */
 export async function putPresence(aid: string, state: "here" | "away", where: string | null, tab: string, keepalive = false, engaged?: { focused: boolean; idle_ms?: number }): Promise<Presence | null> {
   try {
-    const r = await fetch("/api/viewers/me/presence", { method: "PUT", keepalive, headers: { "content-type": "application/json" }, body: JSON.stringify({ artifact_id: aid, state, tab, ...where && { where }, ...engaged }) });
+    // No wait when the answer is known (a ticket held, or none to be had).
+    const known = keepalive ? pageTickets.cached() : pageTickets.known();
+    const ticket = known === undefined ? await pageTickets.get() : known;
+    const r = await fetch(`/api/artifacts/${aid}/presence`, { method: "PUT", keepalive, headers: ticketed({ "content-type": "application/json" }, ticket), body: JSON.stringify({ state, tab, ...where && { where }, ...engaged }) });
     return r.ok ? presenceOf(await r.json()) : null;
   } catch { return null; }
 }

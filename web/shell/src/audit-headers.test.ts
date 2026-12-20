@@ -17,6 +17,8 @@ import { describe, expect, it } from "vitest";
 // And it sends a local owner browser session's proof (`x-clax-owner-proof`,
 // `owner-proof.ts`), read from the shell origin's own storage, which no
 // page reads: pages run on their sites' origins.
+// And a ticket for a clax's shell object (`x-clax-ticket`, `ticket.ts`),
+// which the instance issued to the browser's session: never a page's.
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap(name => {
     const p = join(dir, name);
@@ -50,7 +52,7 @@ describe("x-clax request headers", () => {
       }
     }
     expect(found.length).toBeGreaterThan(0);
-    expect(new Set(found)).toEqual(new Set([MARKER, `"x-clax-confirmation";`, `"x-clax-owner-proof";`]));
+    expect(new Set(found)).toEqual(new Set([MARKER, `"x-clax-confirmation";`, `"x-clax-owner-proof";`, `"x-clax-ticket";`]));
   });
 
   it("mark every write a capability handler makes for a page", () => {

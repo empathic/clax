@@ -165,6 +165,11 @@ export function seedViewer(v: Viewer | null): void {
   announceViewer(v);
 }
 
+/** The event dispatched on the page's window when its session may have
+ * changed (a visitor's first name made them a guest), so a socket opened
+ * without a ticket (ticket.ts) can open again with one. */
+export const SESSION_CHANGED = "clax:session-changed";
+
 /** Saves this viewer's name; on a hosted daemon a visitor's first save
  * makes them a guest. A write that needs a guest session waits for it
  * (`write`) and is sent whether it succeeds or fails. */
@@ -173,6 +178,8 @@ export async function setViewerName(name: string): Promise<Viewer> {
   // Its answer carries the guest session's cookie.
   naming = res.catch(() => {});
   const v = (await ok<{ viewer: Viewer }>(await res)).viewer;
+  // A guest's session may be new: the page's tickets come from it now.
+  globalThis.dispatchEvent?.(new Event(SESSION_CHANGED));
   viewerMemo = Promise.resolve(v);
   announceViewer(v);
   return v;

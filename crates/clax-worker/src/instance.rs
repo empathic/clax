@@ -157,8 +157,9 @@
 //! sent from the alarm, which every request sets for the next one due.
 //! A session's first pass at a clax is recorded (rule 6) by the instance's
 //! own pass routes (`clax_http::access_notices::pass_for_ticket`) before it
-//! asks the clax's shell object for the pass: no shell object calls the
-//! instance for it.
+//! asks the clax's shell object for the pass, and, for a browser the shell
+//! object's own server takes by its ticket (`clax_http::shell_gate`), at
+//! `POST /_internal/clax-shell/first-pass`, which that server calls.
 //!
 //! # Pushes
 //!
@@ -234,7 +235,7 @@ use clax_http::state::AppState;
 use clax_realtime::stream::Conn;
 use clax_server::routes::live_layers::{LiveOpened, LiveSocket, LiveStep};
 use clax_server::routes::room::{self, RoomCheck, RoomOpened, RoomSocket, RoomStep, Standing};
-use clax_server::routes::stream::{SocketStream, open_stream};
+use clax_server::routes::stream::{CLAX_STREAM_KEY, SocketStream, open_stream_with};
 use clax_store::Store;
 use serde::{Deserialize, Serialize};
 use tower_service::Service;
@@ -352,6 +353,19 @@ struct Attachment {
     /// waits in the object's storage ([`stash_key`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held: Option<i64>,
+    /// On a clax's shell object, the pass its session was let in by
+    /// (`clax_http::shell_gate`, at most 394 characters), which the
+    /// server keeps again when the socket is reopened, so a later access
+    /// change renews it rather than ending the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pass: Option<String>,
+    /// Whether a stream's `ready` named each clax's own stream
+    /// (`clax_server::routes::stream::open_stream_with`'s `announce`: a
+    /// browser session's `/api/stream` on the instance), which its
+    /// reopening after a wake names again: a `ready` without it would send
+    /// the clax's topics, its live seats among them, back to the instance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    announce: bool,
     #[serde(flatten)]
     creds: SocketCredentials,
 }
@@ -416,6 +430,10 @@ pub(crate) struct Instance {
     /// In the artifact role, its artifact's document changes heard on its own
     /// bus, which the instance is told of (`crate::clax`).
     pub(crate) heard: Option<clax_http::clax_link::DocsHeard>,
+    /// In the shell role, its place in the instance's sequence of its
+    /// clax's events (`crate::clax`'s relay): a server built anew starts
+    /// with none, and its first batch then resyncs its streams.
+    pub(crate) relayed: RefCell<clax_realtime::relay::RelayOrder>,
     /// What keeps the claxen's own servers in step
     /// (`clax_http::site_host::SiteSync`): in the instance role alone.
     pub(crate) sync: Option<clax_http::site_host::SiteSync>,
@@ -449,6 +467,10 @@ pub(crate) enum Role {
     Instance,
     /// A clax's own: its site host alone, over a copy of its rows.
     Artifact,
+    /// A clax's shell object's (`crate::shell::ClaxShellDo`): the app
+    /// host's requests a browser makes of its clax by a ticket
+    /// (`clax_http::shell_gate`), over a copy of its rows of its own.
+    Shell,
 }
 
 impl Role {
@@ -457,7 +479,14 @@ impl Role {
         match self {
             Role::Instance => "instance",
             Role::Artifact => "artifact",
+            Role::Shell => "shell",
         }
+    }
+
+    /// Whether the role is a clax's own server, over a copy of its rows
+    /// (the artifact's or the shell's).
+    pub(crate) fn of_a_clax(self) -> bool {
+        matches!(self, Role::Artifact | Role::Shell)
     }
 }
 
@@ -509,9 +538,9 @@ pub(crate) struct Host {
     /// it since it was made, by kind (`crate::clax`): site requests handed
     /// over, document changes told, view batches handed over, copies
     /// asked for, app host room callers decided (and decided again),
-    /// hosted sessions checked again, records moved, and live drafts asked
-    /// for.
-    pub(crate) from_claxen: Cell<[u64; 8]>,
+    /// hosted sessions checked again, records moved, live drafts asked
+    /// for, and people's engagement told.
+    pub(crate) from_claxen: Cell<[u64; 9]>,
     /// In the instance role, the times the Worker asked where the claxen's
     /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
@@ -713,6 +742,43 @@ pub(crate) fn kv_peek(state: &impl Stored, key: &str) -> Result<Option<String>> 
         return Ok(None);
     }
     kv_get(state, key)
+}
+
+/// The address of a clax's own stream, which a browser session's
+/// `/api/stream` names in its `ready`
+/// (`clax_http::state::AppState::clax_stream`).
+const CLAX_STREAM: &str = "/api/artifacts/{id}/stream";
+
+/// The instance's relay numbering of each clax
+/// (`clax_http::site_host::RelayMarks`), in its own key-value rows (one
+/// row per clax, `relay:<artifact ID>` = `<epoch> <next>`), so a server
+/// built anew after a wake goes on with it.
+struct KvRelayMarks(worker::send::SendWrapper<worker::SqlStorage>);
+
+impl KvRelayMarks {
+    fn key(aid: &str) -> String {
+        format!("relay:{aid}")
+    }
+}
+
+impl clax_http::site_host::RelayMarks for KvRelayMarks {
+    fn load(&self, aid: &str) -> Option<(String, u64)> {
+        let v = kv_get(&self.0.0, &Self::key(aid)).ok().flatten()?;
+        let (epoch, next) = v.split_once(' ')?;
+        Some((epoch.to_string(), next.parse().ok()?))
+    }
+
+    fn keep(&self, aid: &str, epoch: &str, next: u64) {
+        if let Err(e) = kv_put(&self.0.0, &Self::key(aid), &format!("{epoch} {next}")) {
+            worker::console_warn!("{aid}'s relay numbering was not kept: {e}");
+        }
+    }
+
+    fn forget(&self, aid: &str) {
+        if let Err(e) = kv_delete(&self.0.0, &Self::key(aid)) {
+            worker::console_warn!("{aid}'s relay numbering was not forgotten: {e}");
+        }
+    }
 }
 
 pub(crate) fn kv_delete(state: &impl Stored, key: &str) -> Result<()> {
@@ -1204,8 +1270,10 @@ impl Instance {
         // at once, and they must not share one in the VFS's registry.
         let file = match role {
             Role::Instance => DB_FILE.to_string(),
-            Role::Artifact if absent => format!("absent-{}.db", state.id()),
+            Role::Artifact | Role::Shell if absent => format!("absent-{}.db", state.id()),
             Role::Artifact => format!("clax-{}.db", state.id()),
+            // Beside the shell object's access store (`shell-<ID>.db`).
+            Role::Shell => format!("shell-copy-{}.db", state.id()),
         };
         let (conn, db) = clax_do_vfs::open(&file, pages)
             .map_err(rust_err)?
@@ -1234,13 +1302,20 @@ impl Instance {
                 ))
             }
             (Role::Artifact, None) => Arc::new(clax_http::app_data_host::NoAppData),
+            // A clax's shell object's server holds none of the documents:
+            // it reaches them in the clax's own object, as the instance does,
+            // moving nothing and copying no audit record.
+            (Role::Shell, _) => Arc::new(clax_http::app_data_host::MovingAppData::without_audit(
+                clax_http::app_data_host::NoImport(crate::app_docs::AppDocs::new(env.clone())),
+                store.clone(),
+            )),
         };
         let token = match role {
             Role::Instance => owner_token(state, env)?,
-            Role::Artifact if absent => random_hex(32)?,
+            Role::Artifact | Role::Shell if absent => random_hex(32)?,
             // Its own, made at its first copy (it builds no server before
             // one): never the owner's.
-            Role::Artifact => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
+            Role::Artifact | Role::Shell => kv_get(state, crate::clax::OWN_TOKEN_KEY)?
                 .ok_or_else(|| rust_err("a clax's object serves only once it holds a copy"))?,
         };
         let public = var(env, "PUBLIC_ORIGIN");
@@ -1290,9 +1365,15 @@ impl Instance {
                 app.hosted.is_some(),
             )),
             // One that holds no copy has no record to have moved.
-            Role::Artifact if absent => Arc::new(crate::shell::WorkerAccess::new(env.clone())),
+            Role::Artifact | Role::Shell if absent => {
+                Arc::new(crate::shell::WorkerAccess::new(env.clone()))
+            }
             Role::Artifact => Arc::new(crate::shell::ClaxAccess::new(env.clone())),
+            // The shell object's own store, in this object.
+            Role::Shell => crate::shell::OwnAccess::of(state, env)?,
         };
+        // The shell object's server takes a browser by its ticket alone.
+        app.ticket_gate = role == Role::Shell;
         if role == Role::Artifact {
             app.apps = apps.clone();
             // The server built last is the one told.
@@ -1317,7 +1398,7 @@ impl Instance {
         }
         // A clax's visitors are known by its artifact's own keys, which
         // its copies carry.
-        if role == Role::Artifact && !absent {
+        if role.of_a_clax() && !absent {
             let kept = kv_get(state, crate::clax::VISITOR_KEYS_KEY)?
                 .ok_or_else(|| rust_err("a clax's object holds no visitor keys"))?;
             app.site_keys = Some(serde_json::from_str(&kept).map_err(rust_err)?);
@@ -1326,15 +1407,15 @@ impl Instance {
         app.analytics = Arc::new(match role {
             Role::Instance => clax_http::analytics::Analytics::with_max_age(age),
             // Its views' sums are the instance's, handed over from its alarm.
-            Role::Artifact => clax_http::analytics::Analytics::handing_off(age),
+            Role::Artifact | Role::Shell => clax_http::analytics::Analytics::handing_off(age),
         });
         // What a clax's server cannot answer from its copy goes to the
         // instance (`clax_http::clax_link`), and its documents' changes are
         // told there.
         let heard = match role {
             Role::Instance => None,
-            Role::Artifact if absent => None,
-            Role::Artifact => {
+            Role::Artifact | Role::Shell if absent => None,
+            Role::Artifact | Role::Shell => {
                 let aid = kv_get(state, crate::clax::ARTIFACT_KEY)?
                     .ok_or_else(|| rust_err("a clax's object holds no artifact"))?;
                 app.instance_link = Some(Arc::new(crate::clax::WorkerInstanceLink::new(
@@ -1353,6 +1434,13 @@ impl Instance {
             app.quickstart = clax_core::quickstart::Release::from_tree(&*app.web).map(Arc::new);
             // Each artifact's site is its own object's.
             app.site_host = Arc::new(crate::clax::WorkerSites::new(env.clone()));
+            // Its relays' numbering outlives this server (a wake).
+            app.relay_marks = Arc::new(KvRelayMarks(worker::send::SendWrapper(
+                state.storage().sql(),
+            )));
+            // A browser session's clax topics are carried by the clax's
+            // shell object (`crate::clax`'s The shell object).
+            app.clax_stream = Some(CLAX_STREAM);
         }
         // A test's scripted provider listens on a loopback http port; only
         // the test vars, never a setting an admin reaches, let the key go
@@ -1373,7 +1461,7 @@ impl Instance {
                 let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
                 (Some(bot), web, test_web)
             }
-            Role::Artifact => (None, None, None),
+            Role::Artifact | Role::Shell => (None, None, None),
         };
         app.seats
             .set_limits(clax_core::seats::SeatLimits::from_env(|k| {
@@ -1396,7 +1484,7 @@ impl Instance {
             }
             // The stream hub's and the seats' listeners alone: no git
             // remotes, linked threads, people or jobs listeners.
-            Role::Artifact => {
+            Role::Artifact | Role::Shell => {
                 let _ = app.start_listeners();
             }
         }
@@ -1404,7 +1492,7 @@ impl Instance {
         // A clax's server reads its page views' open day now, as it is
         // built, never at a request (`InstanceDo::revive` reads the
         // instance's at its first event).
-        if role == Role::Artifact
+        if role.of_a_clax()
             && app.hosted.is_some()
             && let Err(e) = app.analytics.sweep(&app.store)
         {
@@ -1421,10 +1509,11 @@ impl Instance {
             analytics_read: Cell::new(false),
             bot,
             heard,
+            relayed: RefCell::default(),
             sync,
-            access_passed: Cell::new(role == Role::Artifact),
+            access_passed: Cell::new(role.of_a_clax()),
             docs_passed: Cell::new(
-                role == Role::Artifact
+                role.of_a_clax()
                     || crate::app_docs::PassAt::of(
                         kv_peek(state, crate::app_docs::DOCS_PASS_KEY)?.as_deref(),
                     ) == crate::app_docs::PassAt::Done,
@@ -1445,6 +1534,11 @@ impl Instance {
         inst.app
             .live_layers
             .on_queue(Arc::new(move || tell.notify_one()));
+        // A session ended: its streams and live sockets close at once.
+        let tell = wake.clone();
+        inst.app
+            .session_ends
+            .on_end(Arc::new(move || tell.notify_one()));
         let weak: Weak<Instance> = Rc::downgrade(&inst);
         wasm_bindgen_futures::spawn_local(async move {
             loop {
@@ -1729,16 +1823,22 @@ impl Instance {
         let mut end: Option<(u16, &'static str)> = None;
         let mut recheck = None;
         match &mut s.carried {
-            Carried::Stream(conn) => match conn.drain() {
-                Some(frames) => {
-                    for f in frames {
-                        if s.ws.send_with_str(String::from_utf8_lossy(&f)).is_err() {
-                            break;
+            Carried::Stream(conn) => {
+                let session_ended = conn.session_ended();
+                match conn.drain() {
+                    Some(frames) => {
+                        for f in frames {
+                            if s.ws.send_with_str(String::from_utf8_lossy(&f)).is_err() {
+                                break;
+                            }
                         }
                     }
+                    // Its session stopped reading the clax
+                    // (`clax_realtime::session_ends`).
+                    None if session_ended => end = Some((1008, "the session ended")),
+                    None => end = Some((1000, "the stream ended")),
                 }
-                None => end = Some((1000, "the stream ended")),
-            },
+            }
             Carried::Live(live) => {
                 for step in live.drain() {
                     match step {
@@ -1796,6 +1896,30 @@ impl Instance {
         if kv_put(state, "live", &json).is_ok() {
             *self.kept.borrow_mut() = json;
         }
+    }
+}
+
+/// Closes every socket `state` holds as a deleted artifact's closes on
+/// the instance: a live layers' socket 4410 `artifact deleted`
+/// (`clax_server::routes::live_layers::CLOSE_DELETED`), a room socket 4403
+/// `revoked`, a stream 1000, whose client then finds the clax's own stream
+/// gone (404) and refuses its topics.
+pub(crate) fn close_deleted(state: &State) {
+    for ws in state.get_websockets() {
+        let kind = ws
+            .deserialize_attachment::<Attachment>()
+            .ok()
+            .flatten()
+            .map(|a| a.kind);
+        let (code, reason) = match kind {
+            Some(Kind::Live) => (
+                clax_server::routes::live_layers::CLOSE_DELETED,
+                "artifact deleted",
+            ),
+            Some(Kind::Room) => (4403, "revoked"),
+            _ => (1000, "the artifact was deleted"),
+        };
+        let _ = ws.close(Some(code), Some(reason));
     }
 }
 
@@ -2038,7 +2162,7 @@ impl Host {
             return built;
         }
         // A clax's object with no copy, or erased, builds nothing.
-        if self.role == Role::Artifact && (self.artifact.borrow().is_none() || self.erased.get()) {
+        if self.role.of_a_clax() && (self.artifact.borrow().is_none() || self.erased.get()) {
             return built;
         }
         let again = Instance::build(
@@ -2061,7 +2185,7 @@ impl Host {
     /// sockets the object holds but has
     /// nothing for (accepted before it hibernated or was evicted) reopened,
     /// and, once per server, a grace for each open hook question.
-    async fn revive(&self, inst: &Rc<Instance>) {
+    pub(crate) async fn revive(&self, inst: &Rc<Instance>) {
         // ClaxBot's driver starts at the incarnation's first event.
         if let Some(bot) = &inst.bot {
             bot.start(now_ms()).await;
@@ -2117,12 +2241,30 @@ impl Host {
                         return;
                     }
                 };
-                match open_stream(&inst.app, who, false, None, None, att.creds.guest).await {
+                let opened = open_stream_with(
+                    &inst.app,
+                    who,
+                    false,
+                    None,
+                    None,
+                    att.creds.guest,
+                    att.announce,
+                )
+                .await;
+                match opened {
                     Ok(conn) => {
                         // Admitted once already: counted again, not refused.
                         let client =
                             clax_http::socket_caps::SocketClient::of_credentials(&att.creds);
-                        let conn = conn.holding(Some(inst.app.sockets.hold(&client)));
+                        let mut conn = conn.holding(Some(inst.app.sockets.hold(&client)));
+                        if let Some(h) = &att.creds.session {
+                            conn = conn.for_session(inst.app.session_ends.watch(h));
+                            // The pass the ticket gate let it in by, again
+                            // (`clax_http::shell_gate::HeldPasses`).
+                            if let Some(p) = &att.pass {
+                                inst.app.held_passes.put(h, p);
+                            }
+                        }
                         att.stream = conn.stream_id().to_string();
                         Carried::Stream(Box::new(conn))
                     }
@@ -2325,7 +2467,7 @@ impl Host {
             Role::Instance => self.next_due(inst).await,
             // What its own state needs, read from memory alone: no query;
             // and soon while something waits for the instance.
-            Role::Artifact => {
+            Role::Artifact | Role::Shell => {
                 let sweep = inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64);
                 // Later after each failed send in a row.
                 let retry = self.outbox.retry_in().map_or(0.0, |d| d.as_millis() as f64);
@@ -2335,7 +2477,12 @@ impl Host {
                 // (rule 10), until it stays or closes.
                 let held = (inst.held_count() > 0)
                     .then_some(now + (clax_core::access::app::ASK_AGAIN_S * 1000) as f64);
-                [sweep, waiting, held]
+                // A shell object's access store's sends, which share the
+                // object's one alarm (`crate::shell`'s What it owes).
+                let resend = (self.role == Role::Shell)
+                    .then(|| crate::shell::resend_at(&self.state))
+                    .flatten();
+                [sweep, waiting, held, resend]
                     .into_iter()
                     .flatten()
                     .reduce(f64::min)
@@ -2404,6 +2551,14 @@ impl Host {
         att.sock = key.clone();
         if let Carried::Stream(conn) = &carried {
             att.stream = conn.stream_id().to_string();
+            att.announce = conn.ready_names(CLAX_STREAM_KEY);
+        }
+        if inst.app.ticket_gate {
+            att.pass = att
+                .creds
+                .session
+                .as_deref()
+                .and_then(|h| inst.app.held_passes.get(h));
         }
         if let Err(e) = pair.server.serialize_attachment(&att) {
             let _ = pair.server.close(Some(1011), Some("no attachment"));
@@ -2456,6 +2611,8 @@ impl Host {
             rooms: Vec::new(),
             site: None,
             held: None,
+            pass: None,
+            announce: false,
             creds,
         };
         let out = self.accept(inst, opened, att);
@@ -2483,6 +2640,8 @@ impl Host {
             rooms: Vec::new(),
             site: None,
             held: None,
+            pass: None,
+            announce: false,
             creds,
         };
         let ext = res.extensions_mut();
@@ -2564,7 +2723,7 @@ impl Host {
     ///   clax whose copy went to its server before its record moved;
     /// - `GET /_worker/requests`: `{requests, seen, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
-    ///   sessions, moves, drafts}}`, the
+    ///   sessions, moves, drafts, engaged}}`, the
     ///   requests the object took since it was made (this route's aside; the
     ///   claxen's calls and the Worker's among them) and what the latest
     ///   were (`<method> <host><path>`), where the claxen's
@@ -2624,14 +2783,23 @@ impl Host {
                 Ok(v) => v,
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
-            let [handed, docs, views, pulls, rooms, sessions, moves, drafts] =
-                self.from_claxen.get();
+            let [
+                handed,
+                docs,
+                views,
+                pulls,
+                rooms,
+                sessions,
+                moves,
+                drafts,
+                engaged,
+            ] = self.from_claxen.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "seen": self.seen.borrow().iter().collect::<Vec<_>>(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
-                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves, "drafts": drafts},
+                "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions, "moves": moves, "drafts": drafts, "engaged": engaged},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2780,6 +2948,25 @@ impl Host {
         match clax_http::access_host::take_replica(&inst.app, &aid, &sent.replica).await {
             Ok(taken) => Response::from_json(&serde_json::json!({ "taken": taken })),
             Err(clax_core::CoreError::Invalid { message, .. }) => Response::error(message, 400),
+            Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
+    /// `POST /_internal/clax-shell/first-pass` (`crate::shell`): a shell
+    /// object's server's request to record a session's first pass at its
+    /// clax (`clax_http::access_notices::FirstPass`), answered with
+    /// `clax_http::access_notices::WireRecorded`; 400 for a body that is
+    /// no request, 404 for a missing or deleted clax or no such person,
+    /// 503 for another failure.
+    async fn record_first_pass(&self, inst: &Rc<Instance>, mut req: Request) -> Result<Response> {
+        let call: clax_http::access_notices::FirstPass = match req.json().await {
+            Ok(c) => c,
+            Err(e) => return Response::error(format!("{e}"), 400),
+        };
+        match clax_http::access_notices::record_first_pass(&inst.app, call).await {
+            Ok(answer) => Response::from_json(&answer),
+            Err(clax_core::CoreError::Invalid { message, .. }) => Response::error(message, 400),
+            Err(clax_core::CoreError::NotFound) => Response::error("not found", 404),
             Err(e) => Response::error(format!("{e}"), 503),
         }
     }
@@ -2965,10 +3152,12 @@ impl Host {
         // with none opens no database and writes nothing.
         let artifact = match role {
             Role::Instance => None,
-            Role::Artifact => kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten(),
+            Role::Artifact | Role::Shell => {
+                kv_peek(&state, crate::clax::ARTIFACT_KEY).ok().flatten()
+            }
         };
         // An erase keeps that it was one, and nothing else.
-        let erased = role == Role::Artifact
+        let erased = role.of_a_clax()
             && kv_peek(&state, crate::clax::ERASED_KEY)
                 .ok()
                 .flatten()
@@ -2976,7 +3165,7 @@ impl Host {
         let apps = crate::clax::object_apps(&state);
         let docs =
             (role == Role::Artifact).then(|| Rc::new(crate::clax::object_docs(&state, &env)));
-        let inner = if role == Role::Artifact && artifact.is_none() {
+        let inner = if role.of_a_clax() && artifact.is_none() {
             Err(crate::clax::NO_COPY.to_string())
         } else {
             Instance::build(role, &state, &env, &content, &apps, docs.as_ref())
@@ -2999,7 +3188,7 @@ impl Host {
             erased: Cell::new(erased),
             served: Cell::new(0),
             seen: RefCell::default(),
-            from_claxen: Cell::new([0; 8]),
+            from_claxen: Cell::new([0; 9]),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
             refused: Cell::new(false),
@@ -3033,9 +3222,9 @@ impl Host {
         }
         let mut res = match self.role {
             Role::Instance => self.serve(req).await?,
-            Role::Artifact => self.serve_clax(req).await?,
+            Role::Artifact | Role::Shell => self.serve_clax(req).await?,
         };
-        if self.role == Role::Artifact && self.sync_complete.get() && res.status_code() != 101 {
+        if self.role.of_a_clax() && self.sync_complete.get() && res.status_code() != 101 {
             // For the Worker, which remembers it ([`crate::SyncComplete`]).
             let _ = res
                 .headers_mut()
@@ -3079,6 +3268,9 @@ impl Host {
                     Ok(v) => Response::from_json(&v),
                     Err(e) => Response::error(format!("{e}"), 503),
                 };
+            }
+            if url.path() == crate::shell::FIRST_PASS_PATH {
+                return self.record_first_pass(&inst, req).await;
             }
             if url.path() == crate::shell::RECORD_PATH {
                 let out = self.take_record(&inst, req).await;
@@ -3172,6 +3364,9 @@ impl Host {
         // documents (`crate::clax`), kept first, sent after the answer
         // leaves: the answer never waits for it.
         self.tell_instance_soon(&inst);
+        // Its people's engagement, when the request changed it, before the
+        // answer leaves (`crate::clax::Host::tell_engagement`).
+        self.tell_engagement(&inst).await;
         let out = match Self::opened(&mut res) {
             Some((carried, att)) => self.accept(&inst, carried, att),
             None => {
@@ -3281,7 +3476,7 @@ impl Host {
             return Response::ok("");
         };
         self.revive(&inst).await;
-        if self.role == Role::Artifact {
+        if self.role.of_a_clax() {
             // What its own state needs alone: the in-memory sweeps, then
             // what waits for the instance (its views' sums among them).
             inst.app.sweep().await;
@@ -3939,6 +4134,8 @@ mod tests {
             rooms: vec!["chat".into()],
             site: None,
             held: None,
+            pass: None,
+            announce: false,
             creds: SocketCredentials {
                 session: Some("f".repeat(64)),
                 ..SocketCredentials::default()
@@ -3955,6 +4152,43 @@ mod tests {
     }
 
     #[test]
+    fn a_ticketed_stream_keeps_its_pass_across_a_wake_within_the_platforms_bound() {
+        let att = Attachment {
+            kind: Kind::Stream,
+            sock: "a".repeat(32),
+            stream: "01HZY0000000000000000000000".into(),
+            aid: String::new(),
+            peer: String::new(),
+            rooms: Vec::new(),
+            site: None,
+            held: None,
+            // The longest pass (`clax_core::access::MAX_ENCODED_LEN`'s docs).
+            pass: Some("p".repeat(394)),
+            announce: true,
+            creds: SocketCredentials {
+                session: Some("c".repeat(64)),
+                address: Some("2001:db8::1".into()),
+                ..SocketCredentials::default()
+            },
+        };
+        let json = serde_json::to_string(&att).unwrap();
+        assert!(json.len() < 2048, "{} bytes: {json}", json.len());
+        let back: Attachment = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.pass, att.pass);
+        assert!(back.announce);
+    }
+
+    #[test]
+    fn a_stream_that_named_no_claxs_own_stream_reopens_naming_none() {
+        // An attachment written before `announce` existed, or of a clax's
+        // own stream, reads as one that names none.
+        let back: Attachment =
+            serde_json::from_str(r#"{"sock":"a","stream":"s","session":"c"}"#).unwrap();
+        assert!(!back.announce);
+        assert!(!serde_json::to_string(&back).unwrap().contains("announce"));
+    }
+
+    #[test]
     fn a_site_room_socket_keeps_its_site_credentials_across_a_wake() {
         let base = || Attachment {
             kind: Kind::Room,
@@ -3965,6 +4199,8 @@ mod tests {
             rooms: (0..8).map(|i| format!("room-{i:0>40}")).collect(),
             site: None,
             held: None,
+            pass: None,
+            announce: false,
             creds: SocketCredentials {
                 viewer: Some("01J00000000000000000000000".into()),
                 token: Some("0".repeat(16)),

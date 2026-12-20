@@ -7,23 +7,36 @@
 //! instance's `AccessHost` over it, which the instance wraps in
 //! `MovingAccess` as the daemon wraps its files.
 //!
-//! The object answers only calls at the host [`CLAX_SHELL_INTERNAL`], which
+//! The object also runs a server of the clax's own in the shell role
+//! (`crate::instance::Role::Shell`, `crate::clax`'s The shell object), over
+//! a copy of the clax's rows the instance sends it as it sends the clax's
+//! artifact object: it answers a browser's requests of the clax's live
+//! side and reads that carry the instance's ticket for the browser's
+//! session (`clax_http::shell_gate`), which the Worker sends it. That
+//! server's access host is the object's store, in process
+//! ([`OwnAccess`]); after a change that raised the generation or ended a
+//! session, the streams and sockets it holds of sessions that no longer
+//! read the clax end (`clax_http::shell_gate::end_lost`). The two share
+//! the object's storage (each its own database file) and its one alarm.
+//!
+//! The store answers calls at the host [`CLAX_SHELL_INTERNAL`], which
 //! the instance's object makes and the Worker never forwards (it answers
-//! any request for `/_internal/` with 404, whatever its host, and binds no
-//! route to `CLAX_SHELL`):
+//! any request for `/_internal/` with 404, whatever its host):
 //!
 //! - `POST /_internal/clax-shell`: the body is an `AccessOp` as JSON, the
 //!   answer (200) its `AccessReply`; 404 when the object holds no store
 //!   and the operation is not an import, 400 for a body that is no
 //!   operation, 500 for another failure.
-//! - `POST /_internal/clax-shell/erase`: deletes everything the object
-//!   keeps (`deleteAll`) and its alarm, for a clax that was deleted.
+//! - `POST /_internal/clax-shell/erase`: deletes the store and what it
+//!   keeps beside it, for a clax that was deleted (its copy is erased by
+//!   the instance's erase of the clax's copies, `crate::clax`).
 //!
 //! # What it owes
 //!
 //! While the instance has not confirmed the record's version (a change
 //! whose answer was lost, or written by the instance before a crash), the
-//! object's alarm, [`RESEND`] after the change, sends the record to the
+//! object's alarm, [`RESEND`] after the change (kept due in its storage,
+//! [`resend_at`], which the server's alarm takes in), sends the record to the
 //! instance (`POST /_internal/clax-shell/record` at
 //! `crate::INSTANCE_INTERNAL`, `{artifact, replica}`), which takes only a
 //! larger version, and confirms it on the instance's 200. A failure sets
@@ -56,8 +69,10 @@ use clax_do_vfs::PageStore;
 use clax_http::access_host::{AccessHost, AccessOp, AccessReply, Applied, WireReplica};
 use clax_http::app_access::AppLink;
 use clax_store::shell_access::ShellAccess;
+use std::sync::Arc;
 use worker::{DurableObject, Env, Request, Response, Result, State, durable_object};
 
+use crate::instance::{Host, Role};
 use crate::store::DoPageStore;
 
 /// The Durable Object binding of the shell objects (`wrangler.jsonc`).
@@ -70,6 +85,11 @@ const CALL_PATH: &str = "/_internal/clax-shell";
 const ERASE_PATH: &str = "/_internal/clax-shell/erase";
 /// The path at the instance a shell object sends its record to.
 pub const RECORD_PATH: &str = "/_internal/clax-shell/record";
+/// The path at the instance a shell object's server asks to record a
+/// session's first pass at its clax (rule 6; `clax_http::shell_gate`):
+/// the body is `clax_http::access_notices::FirstPass`, the answer
+/// `clax_http::access_notices::WireRecorded`.
+pub const FIRST_PASS_PATH: &str = "/_internal/clax-shell/first-pass";
 /// How long after a change that owes the instance its record the alarm
 /// sends it: long enough for the change's own answer to be written and
 /// confirmed first.
@@ -107,9 +127,23 @@ struct Opened {
     _db: clax_do_vfs::Registered,
 }
 
-/// One clax's shell object (see the module docs).
-#[durable_object]
-pub struct ClaxShellDo {
+/// The storage key of when the store's sends are next due (milliseconds
+/// since the epoch): the object's one alarm is shared with its server
+/// (`crate::instance::Host::schedule`), which sets it no later.
+const RESEND_AT_KEY: &str = "resend_at";
+
+/// When shell object `state`'s access store's sends are next due
+/// (milliseconds since the epoch), if any are.
+pub(crate) fn resend_at(state: &State) -> Option<f64> {
+    crate::instance::kv_peek(state, RESEND_AT_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+}
+
+/// A shell object's access store, and what it keeps beside it in the
+/// object's storage (see the module docs).
+pub(crate) struct ShellCore {
     state: State,
     env: Env,
     opened: RefCell<Option<Rc<Opened>>>,
@@ -119,7 +153,15 @@ fn io(e: impl std::fmt::Display) -> CoreError {
     CoreError::Io(std::io::Error::other(e.to_string()))
 }
 
-impl ClaxShellDo {
+thread_local! {
+    /// Each shell object's store this isolate holds, by the object's ID:
+    /// what its own server's [`OwnAccess`] reaches (a Worker isolate runs
+    /// on one thread).
+    static CORES: RefCell<std::collections::HashMap<String, std::rc::Weak<ShellCore>>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+impl ShellCore {
     fn file(&self) -> String {
         format!("shell-{}.db", self.state.id())
     }
@@ -147,8 +189,11 @@ impl ClaxShellDo {
     /// `op` on the store, what it owes the app object delivered; `NotFound`
     /// when the object holds none and `op` is not an import. The seed of an
     /// import comes from the platform's random source
-    /// (`crypto.getRandomValues`).
-    async fn apply(&self, op: AccessOp) -> clax_core::Result<AccessReply> {
+    /// (`crypto.getRandomValues`). With the reply, whether the change
+    /// owed the app object anything: a generation raised or a session
+    /// ended, after which the object's own server checks again the
+    /// sessions it holds (`clax_http::shell_gate::end_lost`).
+    async fn apply(&self, op: AccessOp) -> clax_core::Result<(AccessReply, bool)> {
         let create = matches!(op, AccessOp::Import { .. });
         let opened = self.store(create)?.ok_or(CoreError::NotFound)?;
         let applied = clax_http::access_host::apply(
@@ -157,8 +202,13 @@ impl ClaxShellDo {
             clax_core::secret::random_bytes::<32>,
             now(),
         )?;
+        let lost = !applied.app.is_empty();
         self.deliver(&opened, &applied).await;
-        clax_http::access_host::finish(&opened.shell, applied)
+        let reply = clax_http::access_host::finish(&opened.shell, applied)?;
+        if reply.replica.is_some() || self.owes_app() {
+            self.resend_in(RESEND, false).await;
+        }
+        Ok((reply, lost))
     }
 
     /// Delivers what `applied` owes the app object.
@@ -176,23 +226,50 @@ impl ClaxShellDo {
         matches!(self.store(false), Ok(Some(o)) if o.shell.owed().is_ok_and(|s| !s.to_app().is_empty()))
     }
 
-    /// Sets the alarm [`RESEND`] ahead unless one is set.
-    async fn resend_later(&self) {
-        let storage = self.state.storage();
-        if let Ok(Some(_)) = storage.get_alarm().await {
+    /// Whether the store owes the instance or its app object anything.
+    fn owes(&self) -> bool {
+        matches!(self.store(false), Ok(Some(o)) if o.shell.owed().is_ok_and(|s| s.instance.is_some() || !s.to_app().is_empty()))
+    }
+
+    /// Makes the sends due `wait` from now ([`RESEND_AT_KEY`]), and the
+    /// object's alarm no later; unless `replace`, sends due sooner stay
+    /// due then.
+    async fn resend_in(&self, wait: std::time::Duration, replace: bool) {
+        let at = worker::Date::now().as_millis() as f64 + wait.as_millis() as f64;
+        if !replace && resend_at(&self.state).is_some_and(|due| due <= at) {
             return;
         }
-        if let Err(e) = storage.set_alarm(RESEND).await {
-            worker::console_warn!("a shell object's alarm was not set: {e}");
+        if let Err(e) = crate::instance::kv_put(&self.state, RESEND_AT_KEY, &at.to_string()) {
+            worker::console_warn!("a shell object's sends were not kept due: {e}");
+        }
+        let storage = self.state.storage();
+        match storage.get_alarm().await {
+            Ok(Some(set)) if (set as f64) <= at => {}
+            _ => {
+                if let Err(e) = storage.set_alarm(wait).await {
+                    worker::console_warn!("a shell object's alarm was not set: {e}");
+                }
+            }
         }
     }
 
-    /// Erases everything the object keeps, its alarm included.
-    async fn erase(&self) -> Result<()> {
-        // The connection and its file go before the storage does.
+    /// Forgets the store and what is kept beside it, the rest of the
+    /// object's storage (its server's copy) untouched.
+    fn erase(&self) -> clax_core::Result<()> {
+        // The connection goes before its file does.
         self.opened.borrow_mut().take();
-        self.state.storage().delete_alarm().await?;
-        self.state.storage().delete_all().await
+        let pages = DoPageStore::new(self.state.storage()).map_err(io)?;
+        pages.delete(&self.file()).map_err(io)?;
+        for key in [FAILURES_KEY, RESEND_AT_KEY] {
+            crate::instance::kv_delete(&self.state, key).map_err(io)?;
+        }
+        Ok(())
+    }
+
+    /// Lets go of the open store, whose storage is about to be deleted
+    /// whole (the clax's erase, `crate::clax`).
+    fn let_go(&self) {
+        self.opened.borrow_mut().take();
     }
 
     /// Sends the instance the record it has not confirmed, and confirms
@@ -256,21 +333,61 @@ impl ClaxShellDo {
         }
         app_owed()
     }
-}
 
-impl DurableObject for ClaxShellDo {
-    fn new(state: State, env: Env) -> Self {
-        crate::log::init();
-        ClaxShellDo {
-            state,
-            env,
-            opened: RefCell::new(None),
+    /// The alarm's work for the store, when its sends are due (or owed
+    /// with none kept due, as an object set its alarm before
+    /// [`RESEND_AT_KEY`] was kept): `Gone` when the instance answered that
+    /// the clax is gone.
+    async fn alarm(&self) -> Result<Owed> {
+        let due = match resend_at(&self.state) {
+            Some(at) => at <= worker::Date::now().as_millis() as f64,
+            None => self.owes(),
+        };
+        if !due {
+            return Ok(Owed::Done);
+        }
+        let storage = self.state.storage();
+        match self.send_owed().await {
+            Ok(Owed::Done) => {
+                storage.delete(FAILURES_KEY).await?;
+                crate::instance::kv_delete(&self.state, RESEND_AT_KEY)?;
+                // A change made while it sent owes its own send.
+                if self.owes() {
+                    self.resend_in(RESEND, true).await;
+                }
+                Ok(Owed::Done)
+            }
+            Ok(Owed::Gone) => Ok(Owed::Gone),
+            Err(e) => {
+                let n = storage.get::<u32>(FAILURES_KEY).await?.unwrap_or(0) + 1;
+                storage.put(FAILURES_KEY, n).await?;
+                let wait = backoff(n);
+                worker::console_warn!(
+                    "what a shell object owes did not reach the instance or its app object ({n} in a row, again in {}s): {e}",
+                    wait.as_secs()
+                );
+                self.resend_in(wait, true).await;
+                Ok(Owed::Done)
+            }
         }
     }
+}
 
-    async fn fetch(&self, mut req: Request) -> Result<Response> {
-        let url = req.url()?;
-        if url.host_str() != Some(CLAX_SHELL_INTERNAL) || req.method() != worker::Method::Post {
+/// One clax's shell object (see the module docs): its access store, and a
+/// server of the clax's own in the shell role
+/// (`crate::instance::Role::Shell`), over a copy of its rows the instance
+/// sends it as it sends the clax's artifact object
+/// (`crate::clax::WorkerSites`).
+#[durable_object]
+pub struct ClaxShellDo {
+    core: Rc<ShellCore>,
+    host: Host,
+}
+
+impl ClaxShellDo {
+    /// The store's internal calls (see the module docs).
+    async fn serve_store(&self, mut req: Request, url: &worker::Url) -> Result<Response> {
+        if req.method() != worker::Method::Post {
             return Response::error("Not found", 404);
         }
         match url.path() {
@@ -282,10 +399,10 @@ impl DurableObject for ClaxShellDo {
                     Ok(op) => op,
                     Err(e) => return Response::error(format!("{e}"), 400),
                 };
-                match self.apply(op).await {
-                    Ok(reply) => {
-                        if reply.replica.is_some() || self.owes_app() {
-                            self.resend_later().await;
+                match self.core.apply(op).await {
+                    Ok((reply, lost)) => {
+                        if lost {
+                            self.end_lost().await;
                         }
                         Response::from_json(&reply)
                     }
@@ -293,33 +410,136 @@ impl DurableObject for ClaxShellDo {
                     Err(e) => Response::error(format!("{e}"), 500),
                 }
             }
-            ERASE_PATH => {
-                self.erase().await?;
-                Response::ok("erased")
-            }
+            ERASE_PATH => match self.core.erase() {
+                Ok(()) => {
+                    self.host.alarm.set(None);
+                    Response::ok("erased")
+                }
+                Err(e) => Response::error(format!("{e}"), 500),
+            },
             _ => Response::error("Not found", 404),
         }
     }
 
-    async fn alarm(&self) -> Result<Response> {
-        let storage = self.state.storage();
-        match self.send_owed().await {
-            Ok(Owed::Done) => {
-                storage.delete(FAILURES_KEY).await?;
+    /// After a change that took access away or ended a session: the
+    /// streams and sockets the server holds of sessions that no longer
+    /// read the clax end (`clax_http::shell_gate::end_lost`).
+    async fn end_lost(&self) {
+        let held = self.host.artifact.borrow().clone();
+        let Some(aid) = held.and_then(|a| ArtifactId::parse(&a).ok()) else {
+            return;
+        };
+        let Ok(inst) = self.host.instance() else {
+            return;
+        };
+        if let Err(e) = clax_http::shell_gate::end_lost(&inst.app, &aid).await {
+            worker::console_warn!("the sessions {aid}'s shell object holds were not checked: {e}");
+        }
+    }
+}
+
+impl DurableObject for ClaxShellDo {
+    fn new(state: State, env: Env) -> Self {
+        crate::log::init();
+        let raw = state._inner();
+        let core = Rc::new(ShellCore {
+            // The same runtime object, for the store's own handle.
+            state: State::from(wasm_bindgen::JsCast::unchecked_into::<
+                worker::worker_sys::DurableObjectState,
+            >(wasm_bindgen::JsValue::clone(&raw))),
+            env: env.clone(),
+            opened: RefCell::new(None),
+        });
+        CORES.with(|c| {
+            let mut c = c.borrow_mut();
+            c.retain(|_, w| w.strong_count() > 0);
+            c.insert(core.state.id().to_string(), Rc::downgrade(&core));
+        });
+        ClaxShellDo {
+            core,
+            host: Host::new(Role::Shell, State::from(raw), env),
+        }
+    }
+
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        let url = req.url()?;
+        match url.host_str() {
+            Some(CLAX_SHELL_INTERNAL) => return self.serve_store(req, &url).await,
+            // The clax's erase deletes the object's storage whole.
+            Some(crate::clax::CLAX_INTERNAL) if url.path() == crate::clax::ERASE_PATH => {
+                self.core.let_go();
             }
-            Ok(Owed::Gone) => self.erase().await?,
-            Err(e) => {
-                let n = storage.get::<u32>(FAILURES_KEY).await?.unwrap_or(0) + 1;
-                storage.put(FAILURES_KEY, n).await?;
-                let wait = backoff(n);
-                worker::console_warn!(
-                    "what a shell object owes did not reach the instance or its app object ({n} in a row, again in {}s): {e}",
-                    wait.as_secs()
-                );
-                storage.set_alarm(wait).await?;
+            _ => {}
+        }
+        self.host.fetch(req).await
+    }
+
+    async fn websocket_message(
+        &self,
+        ws: worker::WebSocket,
+        message: worker::WebSocketIncomingMessage,
+    ) -> Result<()> {
+        self.host.websocket_message(ws, message).await
+    }
+
+    async fn websocket_close(
+        &self,
+        ws: worker::WebSocket,
+        code: usize,
+        reason: String,
+        clean: bool,
+    ) -> Result<()> {
+        self.host.websocket_close(ws, code, reason, clean).await
+    }
+
+    async fn websocket_error(&self, ws: worker::WebSocket, error: worker::Error) -> Result<()> {
+        self.host.websocket_error(ws, error).await
+    }
+
+    async fn alarm(&self) -> Result<Response> {
+        // The server's work, then the store's, which may set the alarm
+        // again: the server's idea of it is read anew.
+        let out = self.host.alarm().await;
+        let gone = self.core.alarm().await;
+        self.host.alarm.set(None);
+        if let Ok(Owed::Gone) = gone {
+            // The clax is gone: its store with it, as the instance's
+            // erase would.
+            if let Err(e) = self.core.erase() {
+                worker::console_warn!("a shell object of a gone clax kept its store: {e}");
             }
         }
-        Response::ok("")
+        gone?;
+        out
+    }
+}
+
+/// The access host of a shell object's own server
+/// (`crate::instance::Role::Shell`): the object's store, in process.
+pub(crate) struct OwnAccess(worker::send::SendWrapper<std::rc::Weak<ShellCore>>);
+
+impl OwnAccess {
+    /// The access host over shell object `state`'s store.
+    pub(crate) fn of(state: &State, _env: &Env) -> Result<Arc<dyn AccessHost>> {
+        let id = state.id().to_string();
+        let core = CORES
+            .with(|c| c.borrow().get(&id).cloned())
+            .ok_or_else(|| worker::Error::RustError("a shell object holds no store".into()))?;
+        Ok(Arc::new(OwnAccess(worker::send::SendWrapper(core))))
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl AccessHost for OwnAccess {
+    async fn call(&self, _aid: &ArtifactId, op: AccessOp) -> clax_core::Result<AccessReply> {
+        let core = self.0.0.upgrade().ok_or(CoreError::NotFound)?;
+        worker::send::SendFuture::new(async move { core.apply(op).await.map(|(r, _)| r) }).await
+    }
+
+    async fn erase(&self, _aid: &ArtifactId) -> clax_core::Result<()> {
+        let core = self.0.0.upgrade().ok_or(CoreError::NotFound)?;
+        core.erase()
     }
 }
 

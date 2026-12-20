@@ -1,8 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LIVE_CURSOR_MS, type ShellToBridge } from "../../../bridge/src/protocol";
 import type { ViewState } from "./artifact-controller";
 import { RECONNECT_MS, type SocketLike } from "./live-layers";
 import { LiveView, emptyLive } from "./live-view";
+import type { Tickets } from "../ticket";
+import { SESSION_CHANGED } from "../threads";
+
+/** Tickets as a local daemon has them: none, known at once. */
+const noTickets: Tickets = { get: async () => null, cached: () => null, known: () => null, forget() {} };
 
 const T = "01J9Z3K4M5N6P7Q8R9S0T1V2W3";
 const point = { path: [0, 1], offset: 4, x: 0, y: 0 };
@@ -20,7 +25,7 @@ function setup() {
   }, () => state, m => framed.push(m), () => {
     sock = { readyState: 0, onopen: null, onmessage: null, onclose: null, send: d => sent.push(JSON.parse(d)), close() {} };
     return sock;
-  });
+  }, noTickets);
   view.start();
   sock!.onopen!({});
   const change = (patch: Partial<ViewState>) => { const prev = state; state = { ...state, ...patch }; view.react(prev, state); };
@@ -28,6 +33,52 @@ function setup() {
 }
 
 describe("LiveView", () => {
+  it("opens the live socket with a ticket where one can be had, asking for it first when none is known yet", async () => {
+    const urls: string[] = [];
+    const state = { live: emptyLive() } as unknown as ViewState;
+    let asked = 0;
+    let held: string | null | undefined;
+    const tickets: Tickets = { get: async () => { asked++; held = "tk 1"; return held; }, cached: () => held ?? null, known: () => held, forget() {} };
+    const view = new LiveView({ id: "7q3k9mzx2b4t", shown: () => 2, set: () => {} }, () => state, () => {}, u => {
+      urls.push(u);
+      return { readyState: 0, onopen: null, onmessage: null, onclose: null, send() {}, close() {} };
+    }, tickets);
+    view.start();
+    // None known yet: the socket waits for the ticket, then carries it.
+    expect(urls).toEqual([]);
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    expect(asked).toBe(1);
+    expect(new URL(urls[0]).pathname).toBe("/api/artifacts/7q3k9mzx2b4t/live");
+    expect(new URL(urls[0]).searchParams.get("ticket")).toBe("tk 1");
+    view.dispose();
+  });
+
+  it("opens a socket that had no ticket again once the page's session changed and a ticket may be had", async () => {
+    const urls: string[] = [];
+    const closed: string[] = [];
+    const state = { live: emptyLive() } as unknown as ViewState;
+    let held: string | null | undefined = null;
+    const tickets: Tickets = { get: async () => { held = "tk guest"; return held; }, cached: () => held ?? null, known: () => held, forget() { held = undefined; } };
+    const view = new LiveView({ id: "7q3k9mzx2b4t", shown: () => 2, set: () => {} }, () => state, () => {}, u => {
+      urls.push(u);
+      return { readyState: 0, onopen: null, onmessage: null, onclose: null, send() {}, close(_c, r) { closed.push(r ?? ""); } };
+    }, tickets);
+    view.start();
+    // A visitor with no session: the socket opens without a ticket.
+    expect(urls).toHaveLength(1);
+    expect(new URL(urls[0]).searchParams.get("ticket")).toBeNull();
+    // Their first name makes them a guest: the socket opens again with one.
+    globalThis.dispatchEvent(new Event(SESSION_CHANGED));
+    await vi.waitFor(() => expect(urls).toHaveLength(2));
+    expect(closed).toEqual(["reopening"]);
+    expect(new URL(urls[1]).searchParams.get("ticket")).toBe("tk guest");
+    // With its ticket it stays as it is.
+    globalThis.dispatchEvent(new Event(SESSION_CHANGED));
+    await Promise.resolve();
+    expect(urls).toHaveLength(2);
+    view.dispose();
+  });
+
   it("on a 4429 drops the others' layers and opens the socket again, the view still live: the stream alone makes a spectator", () => {
     const { view, sock, state } = setup();
     const first = sock();

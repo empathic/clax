@@ -311,7 +311,8 @@ export type LiveHandlers = {
  * owner send its state again. `pause` closes it until `resume` (a spectator
  * holds no live socket). `url` is asked again at every open, so a reopen
  * after a login in another tab carries the proof that login wrote, not the
- * one the view began with (`liveUrl`). Without a URL (`liveUrl`: the Clax
+ * one the view began with (`liveUrl`), and may be answered later (a
+ * ticket asked for first: live-view.ts). Without a URL (`liveUrl`: the Clax
  * app) it never opens.
  */
 export class LiveSocket {
@@ -322,7 +323,7 @@ export class LiveSocket {
   private open = false;
 
   constructor(
-    url: string | null | (() => string | null),
+    url: string | null | (() => string | null | Promise<string | null>),
     private readonly on: LiveHandlers,
     private readonly make: (url: string) => SocketLike = u => new WebSocket(u) as unknown as SocketLike,
     private readonly timers: Timers = realTimers,
@@ -330,12 +331,21 @@ export class LiveSocket {
     this.url = typeof url === "function" ? url : () => url;
   }
 
-  private readonly url: () => string | null;
+  private readonly url: () => string | null | Promise<string | null>;
+  /** An address `url` answered later is awaited. */
+  private opening = false;
 
   start(): void {
-    if (this.ws || this.stopped || this.paused) return;
+    if (this.ws || this.opening || this.stopped || this.paused) return;
     const url = this.url();
-    if (url === null) return;
+    if (url instanceof Promise) {
+      this.opening = true;
+      void url.then(u => { this.opening = false; this.openAt(u); }, () => { this.opening = false; });
+    } else this.openAt(url);
+  }
+
+  private openAt(url: string | null): void {
+    if (url === null || this.ws || this.stopped || this.paused) return;
     const s = this.make(url);
     this.ws = s;
     s.onopen = () => {
@@ -378,6 +388,18 @@ export class LiveSocket {
   /** Opens the socket again after `pause`, unless stopped. */
   resume(): void {
     this.paused = false;
+    this.attempt = 0;
+    this.start();
+  }
+
+  /** Closes the open socket and opens it again at once (its address asked
+   * anew), unless paused or stopped; `opened` follows as on any reopen. */
+  reopen(): void {
+    if (this.stopped || this.paused) return;
+    const s = this.ws;
+    this.ws = null;
+    this.open = false;
+    s?.close(1000, "reopening");
     this.attempt = 0;
     this.start();
   }

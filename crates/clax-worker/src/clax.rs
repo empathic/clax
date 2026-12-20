@@ -10,6 +10,23 @@
 //! at each change, and for the artifacts made before in a pass from the
 //! instance's alarm.
 //!
+//! # The shell object
+//!
+//! The clax's shell object (`crate::shell::ClaxShellDo`, named by the same
+//! ID) runs the same server again, in the shell role, over a database of
+//! its own beside its access store: [`WorkerSites`] sends it every copy
+//! and erase it sends the artifact object, and it pulls its copy on a miss
+//! as the artifact object does (Before a copy). It serves the app host's
+//! requests of its clax that [`shell_route`] names (the reads of its
+//! versions, files and assets; its presence, its live layers' socket, its
+//! own stream) when they carry the instance's ticket for a browser's
+//! session and no other credential: the Worker sends it those
+//! (`crate::carries_ticket_alone`), and the instance every other. Its
+//! server takes them by the ticket alone (`clax_http::shell_gate`): no
+//! cookie reaches it, and a missing or bad ticket is 401. Anything else
+//! it answers 404 `not_found`, as it does once its clax was deleted or
+//! when the instance holds no such clax.
+//!
 //! # Before a copy
 //!
 //! An object that never took a copy builds no server over its storage and
@@ -165,6 +182,12 @@
 //!   `clax_http::clax_link::VIEW_BATCHES_PER_CALL` a call; the instance
 //!   takes each well-formed one in once and names those it refused
 //!   (`{taken, refused}`), which the object drops, logged.
+//! - `POST /_internal/clax/engaged` `{artifact, changes}` (the shell
+//!   object): its people's engagement on its page, each time it changed
+//!   and once per `clax_http::engagement::RENEW` while it holds, never per
+//!   presence report (`clax_http::engagement`), for the instance's
+//!   suggestion of where to ask; a change that fails waits in memory for
+//!   the next call (204).
 //! - `<method> /_internal/clax/site/<site path>`: a site request it cannot
 //!   answer from its copy, an asset uploaded or deleted, a draft's file or
 //!   a holder's read of its artifact through the page runtime (a world
@@ -259,6 +282,30 @@ pub(crate) const DOCS_CALL_PATH: &str = "/_internal/clax/app-data";
 pub(crate) const DOCS_PROBE_PATH: &str = "/_internal/clax/app-data-probe";
 /// The object's storage key of where its documents' move stands.
 const DOCS_MOVED_KEY: &str = crate::app_docs::DOCS_MOVED_KEY;
+/// The path of a relay of the instance's events (the shell object's).
+const RELAY_PATH: &str = "/_internal/clax/relay";
+/// The path of the instance's question whether a claim may write (the
+/// shell object's, which holds the live seats).
+const MAY_WRITE_PATH: &str = "/_internal/clax/may-write";
+/// The path of the instance's question for the shell object's live view
+/// of its clax (`clax_http::site_host::LiveView`).
+const LIVE_VIEW_PATH: &str = "/_internal/clax/live-view";
+
+/// The instance's question for the live view ([`LIVE_VIEW_PATH`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LiveViewAsk {
+    artifact: String,
+    #[serde(default)]
+    spectator: Option<String>,
+}
+
+/// The instance's question whether `claim` may write on the shell
+/// object's clax ([`MAY_WRITE_PATH`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MayWrite {
+    artifact: String,
+    claim: clax_core::seats::Claim,
+}
 /// The path of the shell object's messages to the app object.
 pub(crate) const ACCESS_PATH: &str = "/_internal/clax/access";
 /// A shell object's messages to its app object (see the module docs).
@@ -651,6 +698,43 @@ impl Host {
                     };
                     self.docs_probe(&v)
                 }
+                LIVE_VIEW_PATH if self.role == Role::Shell => {
+                    let ask: LiveViewAsk = match req.json().await {
+                        Ok(a) => a,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    let Some(inst) = self.held_server(&ask.artifact) else {
+                        return Response::error("no copy", 404);
+                    };
+                    self.revive(&inst).await;
+                    let view = clax_http::site_host::live_view_here(
+                        &inst.app,
+                        &ask.artifact,
+                        ask.spectator.as_deref(),
+                    );
+                    self.schedule(&inst).await;
+                    Response::from_json(&view)
+                }
+                MAY_WRITE_PATH if self.role == Role::Shell => {
+                    let ask: MayWrite = match req.json().await {
+                        Ok(a) => a,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    let Some(inst) = self.held_server(&ask.artifact) else {
+                        return Response::error("no copy", 404);
+                    };
+                    self.revive(&inst).await;
+                    let may = inst.app.seats.may_write(&ask.artifact, &ask.claim);
+                    self.schedule(&inst).await;
+                    Response::from_json(&serde_json::json!({ "may": may }))
+                }
+                RELAY_PATH if self.role == Role::Shell => {
+                    let batch: clax_realtime::relay::RelayBatch = match req.json().await {
+                        Ok(b) => b,
+                        Err(e) => return Response::error(format!("{e}"), 400),
+                    };
+                    self.take_relay(batch).await
+                }
                 ACCESS_PATH => {
                     // By serde_json: a u64 past 2^53 keeps every digit.
                     let text = req.text().await?;
@@ -719,6 +803,11 @@ impl Host {
             Ok(s) => s.unwrap_or_else(clax_http::host::SiteHosts::local),
             Err(e) => return Response::error(format!("the clax could not start: {e}"), 500),
         };
+        if self.role == Role::Shell {
+            return self
+                .serve_shell(req, &url, sites.target(&host).is_some())
+                .await;
+        }
         let Some(target) = sites.target(&host).map(|t| t.artifact) else {
             // The app host's room of its artifact (see the module docs).
             return match crate::app_room(url.path()) {
@@ -744,6 +833,71 @@ impl Host {
             return Response::error("Not found", 404);
         }
         self.serve_site(req).await
+    }
+
+    /// An outside request to a clax's shell object (see the module docs'
+    /// The shell object): a shell route of its own clax on the app host
+    /// ([`shell_route`]), its copy pulled on a miss as the artifact
+    /// object's is; anything else, a site host's request among them, is
+    /// 404 `not_found`. Its server takes the request by its ticket alone
+    /// (`clax_http::shell_gate`).
+    async fn serve_shell(
+        &self,
+        req: Request,
+        url: &worker::Url,
+        on_site: bool,
+    ) -> Result<Response> {
+        let Some(aid) =
+            shell_route(&req.method(), url.path()).and_then(|a| ArtifactId::parse(a).ok())
+        else {
+            return not_found();
+        };
+        if on_site || self.erased.get() {
+            return not_found();
+        }
+        if self.artifact.borrow().is_none() {
+            let ask = !self.refused.get() && !self.sync_complete.get();
+            if ask && self.pull_copy(&aid).await == Pull::Failed {
+                return instance_unreachable();
+            }
+            if self.artifact.borrow().is_none() {
+                return not_found();
+            }
+        }
+        if self.artifact.borrow().as_deref() != Some(aid.as_str()) {
+            return not_found();
+        }
+        self.serve_site(req).await
+    }
+
+    /// The server over the object's copy, when it holds `aid`'s.
+    fn held_server(&self, aid: &str) -> Option<Rc<Instance>> {
+        let held = self.artifact.borrow().clone();
+        held.filter(|a| a == aid).and_then(|_| self.instance().ok())
+    }
+
+    /// Takes `batch`, the instance's events of the shell object's clax, in
+    /// (see the module docs' Calls): its sockets revived first, so a
+    /// stream reopened after a wake has its `ready` before them. 404 for
+    /// an object that holds no copy (no stream of it exists).
+    async fn take_relay(&self, batch: clax_realtime::relay::RelayBatch) -> Result<Response> {
+        let Some(aid) = self.artifact.borrow().clone() else {
+            return Response::error("no copy", 404);
+        };
+        let Ok(inst) = self.instance() else {
+            return Response::error("no copy", 404);
+        };
+        self.revive(&inst).await;
+        let taken = {
+            let mut order = inst.relayed.borrow_mut();
+            clax_http::site_host::relay_in(&inst.app, &mut order, &aid, batch)
+        };
+        inst.settle().await;
+        self.schedule(&inst).await;
+        match taken {
+            Ok(()) => Ok(Response::empty()?.with_status(204)),
+            Err(e) => Response::error(format!("{e}"), 400),
+        }
     }
 
     /// Asks the instance once for its copy, for artifact `aid` (see the
@@ -1237,6 +1391,9 @@ impl Host {
             );
         }
         self.erased.set(true);
+        // Its sockets close as one of a deleted artifact's closes: their
+        // clients do not wait on a server that is gone.
+        crate::instance::close_deleted(&self.state);
         self.apps.forget_memory();
         // The server and its connection go before the storage does.
         let _ = self.inner.replace(Err("erased".into()));
@@ -1262,6 +1419,44 @@ fn copy_taken_to_keep(seq: u64, kept: u64) -> Option<u64> {
     (seq != 0 && seq > kept).then_some(seq)
 }
 
+/// The clax an app host request `method` `path` is of that its shell
+/// object answers (see the module docs' The shell object), the ID well
+/// formed:
+///
+/// - the reads of its versions, files and assets: `GET
+///   /api/artifacts/<ID>/versions`, `/versions/<n>`, `/files` and
+///   `/assets`, which read only rows its copy carries
+///   (`clax_store::clax_rows::CLAX_TABLES`);
+/// - its realtime: `GET` and `PUT /api/artifacts/<ID>/presence`, `GET
+///   /api/artifacts/<ID>/live` (the live layers' socket), `GET
+///   /api/artifacts/<ID>/stream` (its own stream's socket) and `POST
+///   /api/artifacts/<ID>/stream/<stream ID>`.
+pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
+    use worker::Method::{Get, Post, Put};
+    let segs: Vec<&str> = path.split('/').collect();
+    let aid = match (method, segs.as_slice()) {
+        (Get, ["", "api", "artifacts", aid, "versions" | "files" | "assets"]) => *aid,
+        (Get, ["", "api", "artifacts", aid, "versions", n])
+            if !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            *aid
+        }
+        (Get | Put, ["", "api", "artifacts", aid, "presence"])
+        | (Get, ["", "api", "artifacts", aid, "live" | "stream"]) => *aid,
+        (Post, ["", "api", "artifacts", aid, "stream", sid]) if !sid.is_empty() => *aid,
+        _ => return None,
+    };
+    ArtifactId::parse(aid).is_ok().then_some(aid)
+}
+
+/// 404 `not_found` as JSON, as the instance answers an artifact that is
+/// not there: what a shell object answers a request it does not take, or
+/// once its clax was deleted.
+fn not_found() -> Result<Response> {
+    use axum::response::IntoResponse;
+    Response::try_from(clax_http::error::ApiError::not_found().into_response())
+}
+
 /// What an erased object answers an internal call at `path`: an erase is
 /// done already (200); a copy is refused as gone (410), which the instance
 /// takes as sent ([`taken`]), so a copy that left before the erase is never
@@ -1282,8 +1477,10 @@ fn taken(path: &str, status: u16) -> bool {
     (200..300).contains(&status) || (matches!(path, COPY_PATH | DRAFTS_PATH) && status == 410)
 }
 
-/// The Worker's claxen's own servers: each artifact's [`ClaxArtifactDo`],
-/// reached from the instance's object by `get_by_name(<artifact ID>)`.
+/// The Worker's claxen's own servers: each artifact's [`ClaxArtifactDo`]
+/// and its shell object (`crate::shell::ClaxShellDo`), both reached from
+/// the instance's object by `get_by_name(<artifact ID>)`. Each copy and
+/// each erase goes to both, one after the other.
 pub struct WorkerSites {
     env: worker::send::SendWrapper<Env>,
 }
@@ -1295,12 +1492,43 @@ impl WorkerSites {
         }
     }
 
-    /// POSTs `body` (text, or bytes as they are) to `path` on `aid`'s
-    /// object; `Ok` when it is done with it ([`taken`]), with the copy it
-    /// holds instead when it answers a copy 200 `{"taken": n}`
-    /// ([`refused_as_older`]).
+    /// POSTs `body` (text, or bytes as they are) to `path` on both of
+    /// `aid`'s objects; `Ok` when each is done with it ([`taken`]), with
+    /// the greater copy either holds instead when one answers a copy 200
+    /// `{"taken": n}` ([`refused_as_older`]).
     async fn post(
         &self,
+        aid: &ArtifactId,
+        path: &str,
+        body: std::result::Result<String, Vec<u8>>,
+    ) -> Result<Option<u64>> {
+        let artifact = self.post_to(CLAX_BINDING, aid, path, body.clone()).await?;
+        let shell = self
+            .post_to(crate::shell::CLAX_SHELL_BINDING, aid, path, body)
+            .await?;
+        Ok(artifact.max(shell))
+    }
+
+    /// POSTs `body` to `path` on `aid`'s shell object: its answer, whatever
+    /// its status.
+    async fn ask_shell(&self, aid: &ArtifactId, path: &str, body: String) -> Result<Response> {
+        let stub = self
+            .env
+            .0
+            .durable_object(crate::shell::CLAX_SHELL_BINDING)?
+            .get_by_name(aid.as_str())?;
+        let mut init = worker::RequestInit::new();
+        init.with_method(worker::Method::Post)
+            .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+        let req = Request::new_with_init(&format!("http://{CLAX_INTERNAL}{path}"), &init)?;
+        stub.fetch_with_request(req).await
+    }
+
+    /// POSTs `body` to `path` on `aid`'s object of `binding`, as
+    /// [`WorkerSites::post`] answers for one.
+    async fn post_to(
+        &self,
+        binding: &str,
         aid: &ArtifactId,
         path: &str,
         body: std::result::Result<String, Vec<u8>>,
@@ -1308,7 +1536,7 @@ impl WorkerSites {
         let stub = self
             .env
             .0
-            .durable_object(CLAX_BINDING)?
+            .durable_object(binding)?
             .get_by_name(aid.as_str())?;
         let body: wasm_bindgen::JsValue = match body {
             Ok(text) => wasm_bindgen::JsValue::from_str(&text),
@@ -1355,6 +1583,94 @@ impl SiteHost for WorkerSites {
         .await
     }
 
+    /// Asks `aid`'s shell object, which holds its live seats and presence,
+    /// for its live view; `None` when it holds no copy or did not answer.
+    async fn live_view(
+        &self,
+        aid: &ArtifactId,
+        spectator: Option<String>,
+    ) -> Option<clax_http::site_host::LiveView> {
+        let body = serde_json::to_string(&LiveViewAsk {
+            artifact: aid.as_str().to_string(),
+            spectator,
+        })
+        .ok()?;
+        worker::send::SendFuture::new(async move {
+            let asked = async {
+                let mut res = self.ask_shell(aid, LIVE_VIEW_PATH, body).await?;
+                if res.status_code() != 200 {
+                    return Ok(None);
+                }
+                Ok::<_, worker::Error>(Some(res.json().await?))
+            };
+            match asked.await {
+                Ok(v) => v,
+                Err(e) => {
+                    worker::console_warn!("{aid}'s shell object was not asked its live view: {e}");
+                    None
+                }
+            }
+        })
+        .await
+    }
+
+    /// Asks `aid`'s shell object, which holds its live seats, whether
+    /// `claim` may write; `None` when it holds no copy (404), and so no
+    /// seat of it. An error when it did not answer.
+    async fn may_write(
+        &self,
+        aid: &ArtifactId,
+        claim: &clax_core::seats::Claim,
+    ) -> clax_core::Result<Option<bool>> {
+        let body = serde_json::to_string(&MayWrite {
+            artifact: aid.as_str().to_string(),
+            claim: claim.clone(),
+        })
+        .map_err(io)?;
+        worker::send::SendFuture::new(async move {
+            let asked = async {
+                let mut res = self.ask_shell(aid, MAY_WRITE_PATH, body).await?;
+                match res.status_code() {
+                    200 => {}
+                    404 => return Ok(None),
+                    s => return Err(worker::Error::RustError(format!("answered {s}"))),
+                }
+                let v: serde_json::Value = res.json().await?;
+                match v["may"].as_bool() {
+                    Some(may) => Ok(Some(may)),
+                    None => Err(worker::Error::RustError("answered no `may`".into())),
+                }
+            };
+            asked.await.map_err(|e| {
+                worker::console_warn!("{aid}'s shell object was not asked about a write: {e}");
+                io(e)
+            })
+        })
+        .await
+    }
+
+    /// POSTs `batch` to `aid`'s shell object; one that answers 404 (it
+    /// holds no copy, or was erased) carries no stream of it, and the
+    /// batch is done with.
+    async fn relay(
+        &self,
+        aid: &ArtifactId,
+        batch: clax_realtime::relay::RelayBatch,
+    ) -> clax_core::Result<()> {
+        let body = serde_json::to_string(&batch).map_err(io)?;
+        worker::send::SendFuture::new(async move {
+            match self
+                .post_to(crate::shell::CLAX_SHELL_BINDING, aid, RELAY_PATH, Ok(body))
+                .await
+            {
+                Ok(_) => Ok(()),
+                Err(worker::Error::RustError(e)) if e.contains(" answered 404:") => Ok(()),
+                Err(e) => Err(io(e)),
+            }
+        })
+        .await
+    }
+
     async fn erase(&self, aid: &ArtifactId) -> clax_core::Result<()> {
         let body = serde_json::json!({ "artifact": aid.as_str() }).to_string();
         worker::send::SendFuture::new(async move {
@@ -1372,8 +1688,10 @@ impl SiteHost for WorkerSites {
         drafts: clax_http::site_host::DraftsCopy,
     ) -> clax_core::Result<()> {
         let body = drafts.encode();
+        // The drafts are served on the clax's site, by its artifact's
+        // object alone: its shell object serves none.
         worker::send::SendFuture::new(async move {
-            self.post(aid, DRAFTS_PATH, Err(body))
+            self.post_to(CLAX_BINDING, aid, DRAFTS_PATH, Err(body))
                 .await
                 .map(drop)
                 .map_err(io)
@@ -1390,6 +1708,8 @@ pub(crate) const FROM_CLAX_PREFIX: &str = "/_internal/clax/";
 const DOCS_PATH: &str = "/_internal/clax/docs";
 /// The instance's call for a clax's view batches.
 const VIEWS_PATH: &str = "/_internal/clax/views";
+/// The instance's call for a clax's people's engagement.
+const ENGAGED_PATH: &str = "/_internal/clax/engaged";
 /// The instance's call for a clax's copy, from an object that holds none.
 const PULL_PATH: &str = "/_internal/clax/pull";
 /// The instance's call for a clax's live drafts.
@@ -1615,6 +1935,32 @@ impl Host {
             aid,
         };
         self.outbox.tell(&link, &keep, heard, with_views).await;
+        self.tell_engagement(inst).await;
+    }
+
+    /// Tells the instance its people's engagement on the clax's page, when
+    /// it changed (`clax_http::engagement`); what is not taken is put back
+    /// for the next time. After a request it is told before the answer
+    /// leaves, as the presence report that changed it expects.
+    pub(crate) async fn tell_engagement(&self, inst: &Instance) {
+        let Some(aid) = self.artifact.borrow().clone() else {
+            return;
+        };
+        let changes = inst.app.engagement_told.take(&aid);
+        if changes.is_empty() {
+            return;
+        }
+        let link = ToInstance {
+            env: self.env.clone(),
+            aid: aid.clone(),
+        };
+        let call = clax_http::engagement::EngagedChanges {
+            changes: changes.clone(),
+        };
+        if let Err(e) = link.post(ENGAGED_PATH, call).await {
+            worker::console_warn!("the instance was not told of {aid}'s engagement: {e}");
+            inst.app.engagement_told.put_back(&aid, changes);
+        }
     }
 
     /// After a site request: the document changes its server's bus carried
@@ -1689,6 +2035,17 @@ impl Host {
                     Response::empty().map(|r| r.with_status(204))
                 }
             }
+        } else if path == ENGAGED_PATH && req.method() == worker::Method::Post {
+            count(8);
+            let call: FromClax<clax_http::engagement::EngagedChanges> = match req.json().await {
+                Ok(c) => c,
+                Err(e) => return Response::error(format!("{e}"), 400),
+            };
+            let Ok(aid) = ArtifactId::parse(&call.artifact) else {
+                return Response::error("not an artifact ID", 400);
+            };
+            clax_http::engagement::engaged(&inst.app, &aid, call.body.changes);
+            Response::empty().map(|r| r.with_status(204))
         } else if path == VIEWS_PATH && req.method() == worker::Method::Post {
             count(2);
             let call: FromClax<Views> = match req.json().await {
@@ -2135,6 +2492,40 @@ impl clax_http::clax_link::InstanceLink for WorkerInstanceLink {
                 .into_response()
             }
         }
+    }
+
+    async fn first_pass(
+        &self,
+        call: clax_http::access_notices::FirstPass,
+    ) -> clax_core::Result<clax_http::access_notices::WireRecorded> {
+        let body = serde_json::to_string(&call).map_err(io)?;
+        let env = self.env.0.clone();
+        worker::send::SendFuture::new(async move {
+            let asked = async {
+                let mut init = worker::RequestInit::new();
+                init.with_method(worker::Method::Post)
+                    .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+                let call = Request::new_with_init(
+                    &format!(
+                        "http://{}{}",
+                        crate::INSTANCE_INTERNAL,
+                        crate::shell::FIRST_PASS_PATH
+                    ),
+                    &init,
+                )?;
+                let mut res = crate::instance_stub(&env)?.fetch_with_request(call).await?;
+                match res.status_code() {
+                    200 => Ok(Ok(res.json().await?)),
+                    404 => Ok(Err(CoreError::NotFound)),
+                    status => {
+                        let text = res.text().await.unwrap_or_default();
+                        Ok(Err(io(format!("the instance answered {status}: {text}"))))
+                    }
+                }
+            };
+            bounded("a first pass", asked).await.map_err(io)?
+        })
+        .await
     }
 }
 

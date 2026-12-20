@@ -88,6 +88,24 @@
 //     and it is sent nothing of its rooms; once the renewal is answered,
 //     its object's alarm finds it stays, and what each side sent arrives;
 //     refused, it closes 4403 and what it sent reaches no one.
+// 16. a browser's requests of a clax's live side and reads that carry the
+//     instance's ticket for its session (`POST /api/hosted/ticket`) are
+//     answered by the clax's shell object (`x-clax-served-by: shell`):
+//     its versions, one version, its files and its assets, its presence
+//     (a focused tab's engagement reaching the instance once, not per
+//     report),
+//     and its own stream (opened with `?ticket=`), on which a version
+//     published through the instance arrives; the same reads with no
+//     ticket are the instance's, as before; a ticket that does not verify
+//     is 401 there, one of a session that does not read the clax 404, and
+//     a ticket beside an `Authorization` goes to the instance; removing
+//     the share closes that session's own stream of the clax and refuses
+//     its next ticketed read, and no one else's stream closes.
+// 17. a browser session's `/api/stream` names each clax's own stream in
+//     its `ready`, and still does once the instance's server is rebuilt
+//     (`POST /_worker/hibernate`) and the stream it kept is reopened: a
+//     reopened stream that named none would send the clax's topics, its
+//     live seat among them, back to the instance's seats.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -522,6 +540,12 @@ async function run() {
     // 12. A publish and the link turned off at once, many times.
     await linkOffWhilePublishing({ mode, port, owner, shell, ada, siteHost, redeem, issued, framed, onSite });
 
+    // 16. A clax's live side and reads, by a ticket: its shell object.
+    await shellObject({ mode, port, host, origin, owner, shell, ada, publish });
+
+    // 17. A browser session's stream, reopened after the instance's wake.
+    await streamAfterWake({ mode, host, origin, owner, ada });
+
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
 
@@ -530,6 +554,127 @@ async function run() {
   } finally {
     await w.stop();
   }
+}
+
+/** A WebSocket on the app host at `path`, as the shell opens it with a
+ * ticket in its address: each SSE block's `{name, data}` (`events`), how
+ * it ended (`ended()`), and `close`. */
+async function socketOn(host, origin, path, headers = {}) {
+  const ws = new WebSocket(`ws://${host}${path}`, { headers: { origin, ...headers } });
+  const events = [];
+  let ended = null;
+  let open = false;
+  ws.onopen = () => (open = true);
+  ws.onclose = (e) => (ended = { code: e.code, reason: e.reason });
+  ws.onerror = (e) => (ended ??= { error: String(e.message ?? e.type) });
+  ws.onmessage = (e) => {
+    const text = String(e.data);
+    const name = /^event: (.*)$/m.exec(text)?.[1];
+    const data = /^data: (.*)$/m.exec(text)?.[1];
+    if (name && data) events.push({ name, data: JSON.parse(data) });
+  };
+  await until(`${path.split("?")[0]} opens`, async () => {
+    if (ended) throw new Error(`${path.split("?")[0]} ended: ${JSON.stringify(ended)}`);
+    return open;
+  });
+  return { events, ended: () => ended, close: () => ws.close() };
+}
+
+/** Check 17 (see the top): the `ready` of a browser session's `/api/stream`
+ * names each clax's own stream again once the instance woke. */
+async function streamAfterWake({ mode, host, origin, owner, ada }) {
+  const st = await socketOn(host, origin, "/api/stream", { cookie: `clax_session=${ada}` });
+  const readies = () => st.events.filter((e) => e.name === "ready");
+  await until("the session's stream says ready", async () => readies().length > 0);
+  check(typeof readies()[0].data.clax_stream === "string", `${mode}: a session's stream names each clax's own stream`, readies()[0].data);
+  const hib = await owner("POST", "/_worker/hibernate");
+  check(hib.status === 200, `${mode}: the instance is rebuilt on the same storage`, hib.status);
+  // Its next request (not a test route, answered before any) reopens the
+  // stream it kept, with a new `ready`.
+  await owner("GET", "/api/artifacts");
+  await until("the reopened stream says ready", async () => {
+    if (st.ended()) throw new Error(`the stream ended: ${JSON.stringify(st.ended())}`);
+    return readies().length > 1;
+  });
+  const again = readies().at(-1).data;
+  check(again.clax_stream === readies()[0].data.clax_stream, `${mode}: after the wake its reopened stream names each clax's own stream again`, again);
+  st.close();
+}
+
+/** Check 16 (see the top): a clax's live side and reads, by a ticket. */
+async function shellObject({ mode, port, host, origin, owner, shell, ada, publish }) {
+  // Sam signed out under 5: Kai, a member of this check's own.
+  const invite = await shell(ada, "POST", "/api/people/invites", { name: "Kai" });
+  const code = String(invite.json?.invite?.command ?? "").split("/").pop();
+  const joined = await shell(null, "POST", `/api/hosted/invites/${code}/accept`, {});
+  const sam = setCookie(joined, "clax_session");
+  check(joined.status === 200 && sam, `${mode}: Kai joins and holds a session`, { status: joined.status, text: joined.text.slice(0, 300) });
+  const samPid = (await shell(sam, "GET", "/api/hosted/me")).json?.person?.public_id;
+  const ticketOf = async (cookie) => {
+    const r = await shell(cookie, "POST", "/api/hosted/ticket", {});
+    check(r.status === 200 && r.json?.ticket, `${mode}: the instance issues a ticket`, { status: r.status, text: r.text.slice(0, 200) });
+    return r.json.ticket;
+  };
+  /** A request of the shell's page with session `cookie` and `ticket`. */
+  const ticketed = (cookie, ticket, method, path, body, extra = {}) =>
+    send(
+      port,
+      method,
+      path,
+      { host, origin, "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `clax_session=${cookie}`, "x-clax-ticket": ticket, ...extra },
+      body === undefined ? undefined : JSON.stringify(body),
+    );
+  const c = await publish("Shell reads");
+  const shared = await shell(ada, "PUT", `/api/hosted/artifacts/${c}/shares`, { person: samPid, access: "viewer" });
+  check(shared.status === 200, `${mode}: the owner shares ${c} with Kai`, shared.text.slice(0, 300));
+  const samTicket = await ticketOf(sam);
+  const adaTicket = await ticketOf(ada);
+
+  for (const path of ["/versions", "/versions/1", "/files", "/assets"]) {
+    const r = await ticketed(sam, samTicket, "GET", `/api/artifacts/${c}${path}`);
+    check(r.status === 200 && r.headers["x-clax-served-by"] === "shell", `${mode}: ${path} with a ticket is answered by the clax's shell object`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+    const plain = await shell(sam, "GET", `/api/artifacts/${c}${path}`);
+    check(plain.status === 200 && plain.headers["x-clax-served-by"] === "instance", `${mode}: ${path} without one is the instance's, as before`, { status: plain.status, by: plain.headers["x-clax-served-by"] });
+    check(path === "/versions/1" || r.text === plain.text, `${mode}: ${path} answers the same at both`, { shell: r.text.slice(0, 200), instance: plain.text.slice(0, 200) });
+  }
+  const bad = await ticketed(sam, "not-a-ticket", "GET", `/api/artifacts/${c}/versions`);
+  check(bad.status === 401 && bad.headers["x-clax-served-by"] === "shell", `${mode}: a ticket that does not verify is 401 at the shell object`, { status: bad.status, by: bad.headers["x-clax-served-by"], text: bad.text.slice(0, 200) });
+  const apart = await publish("Kept from Kai");
+  const notHis = await ticketed(sam, samTicket, "GET", `/api/artifacts/${apart}/versions`);
+  check(notHis.status === 404 && notHis.headers["x-clax-served-by"] === "shell", `${mode}: a session that does not read the clax gets 404 there`, { status: notHis.status, by: notHis.headers["x-clax-served-by"], text: notHis.text.slice(0, 200) });
+  const withToken = await ticketed(sam, samTicket, "GET", `/api/artifacts/${c}/versions`, undefined, { authorization: `Bearer ${TOKEN}` });
+  check(withToken.headers["x-clax-served-by"] === "instance", `${mode}: a ticket beside an Authorization goes to the instance`, { status: withToken.status, by: withToken.headers["x-clax-served-by"] });
+
+  const told = async () => (await owner("GET", "/_worker/requests")).json.from_claxen;
+  const beforeHere = await told();
+  const here = await ticketed(sam, samTicket, "PUT", `/api/artifacts/${c}/presence`, { state: "here", tab: "s1", focused: true });
+  check(here.status === 200 && here.headers["x-clax-served-by"] === "shell", `${mode}: Kai's presence on ${c} is reported to its shell object`, { status: here.status, by: here.headers["x-clax-served-by"], text: here.text.slice(0, 200) });
+  const again = await ticketed(sam, samTicket, "PUT", `/api/artifacts/${c}/presence`, { state: "here", tab: "s1", focused: true });
+  const afterHere = await told();
+  check(again.status === 200 && afterHere.engaged - beforeHere.engaged === 1, `${mode}: Kai's engagement reaches the instance once, not per report`, { before: beforeHere, after: afterHere });
+
+  const own = async (cookie, ticket) => {
+    const st = await socketOn(host, origin, `/api/artifacts/${c}/stream?ticket=${encodeURIComponent(ticket)}`);
+    const ready = await until(`${c}'s own stream says ready`, async () => st.events.find((e) => e.name === "ready"));
+    const sub = await ticketed(cookie, ticket, "POST", `/api/artifacts/${c}/stream/${ready.data.stream}`, { subscribe: [`artifact:${c}`, `presence:${c}`], unsubscribe: [] });
+    check(sub.status === 200 && sub.headers["x-clax-served-by"] === "shell", `${mode}: the subscription to ${c}'s topics is its shell object's`, { status: sub.status, by: sub.headers["x-clax-served-by"], text: sub.text.slice(0, 200) });
+    return st;
+  };
+  const samStream = await own(sam, samTicket);
+  const adaStream = await own(ada, adaTicket);
+  const v = await owner("POST", `/api/artifacts/${c}/versions`, { if_version: 1, files: { "index.html": { content: "<h1>Shell reads, again</h1>", encoding: "utf8" } } });
+  check(v.status === 201, `${mode}: a version of ${c} is published through the instance`, v.text.slice(0, 300));
+  await until("the version reaches the clax's own stream", async () => samStream.events.some((e) => e.name === "version" && e.data.artifact_id === c && e.data.n === 2));
+  check(true, `${mode}: the instance's version arrives on the clax's own stream`);
+
+  const removed = await shell(ada, "DELETE", `/api/hosted/artifacts/${c}/shares/${shared.json.share.id}`);
+  check(removed.status < 300, `${mode}: the owner removes Kai's share of ${c}`, { status: removed.status, text: removed.text.slice(0, 200) });
+  const ended = await until("Kai's own stream of the clax closes", async () => samStream.ended());
+  check(ended.code !== undefined, `${mode}: Kai's own stream of the clax closes once the share is removed`, ended);
+  check(adaStream.ended() === null, `${mode}: and the owner's stays open`, adaStream.ended());
+  const after = await ticketed(sam, await ticketOf(sam), "GET", `/api/artifacts/${c}/versions`);
+  check(after.status === 404 && after.headers["x-clax-served-by"] === "shell", `${mode}: Kai's next ticketed read of ${c} is refused there`, { status: after.status, by: after.headers["x-clax-served-by"], text: after.text.slice(0, 200) });
+  adaStream.close();
 }
 
 /** Check 6, last (it leaves the claxen' objects work of their own): an

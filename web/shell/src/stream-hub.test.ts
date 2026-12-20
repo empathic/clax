@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONNECT_MS, Hub, type HubMsg, LINGER_MS, PING_MS, RETRY_LABEL, SOCKET_PING_MS } from "./stream-hub";
+import { CONNECT_MS, type HubMsg, LINGER_MS, PING_MS, RETRY_LABEL, SOCKET_PING_MS } from "./stream-hub";
+import { ClaxenHub as Hub } from "./stream-hub-claxen";
 import { Net } from "./test/fake-net";
 
 /** Longer than any backoff wait (lifecycle.ts: 30 s, spread up by 20%). */
@@ -694,6 +695,282 @@ describe("the stream hub", () => {
     hub.receive("t1", { t: "topics", topics: [`artifact:${A}`] });
     await tick();
     expect(net.conns[0].headers["x-clax-owner-proof"]).toBeUndefined();
+  });
+});
+
+describe("each clax's own stream", () => {
+  const AT = "/api/artifacts/{id}/stream";
+  const open = (path: string) => net.conns.filter(c => c.path === path && !c.aborted);
+
+  it("carries a clax's topics on that clax's own stream where the server says so, and every other on /api/stream", async () => {
+    hub.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`, `presence:${A}`, `docs:${A}`, `docs:${A}?reader=${B}`] });
+    hub.receive("t2", { t: "topics", topics: [`artifact:${B}`, "gallery"] });
+    await tick();
+    expect(net.conns.map(c => c.path)).toEqual(["/api/stream"]);
+    net.ready(net.conns[0], S1, false, [], undefined, { clax_stream: AT });
+    await tick();
+    // The instance's stream keeps the person's topics and a reader's.
+    expect(net.posts.filter(p => p.url === `/api/stream/${S1}`).map(p => new Set(p.body.subscribe))).toEqual([new Set(["inbox", `docs:${A}?reader=${B}`, "gallery"])]);
+    const a = open(`/api/artifacts/${A}/stream`);
+    const b = open(`/api/artifacts/${B}/stream`);
+    expect([a.length, b.length]).toEqual([1, 1]);
+    // No ticket to be had (the fake answers 404, as a local daemon): none is sent.
+    expect(a[0].headers["x-clax-ticket"]).toBeUndefined();
+    net.ready(a[0], S2);
+    await tick();
+    const toA = net.posts.filter(p => p.url === `/api/artifacts/${A}/stream/${S2}`);
+    expect(toA.map(p => new Set(p.body.subscribe))).toEqual([new Set([`artifact:${A}`, `presence:${A}`, `docs:${A}`])]);
+    expect(of("t1", "live").flatMap(m => (m.t === "live" ? m.topics : [])).sort()).toEqual([`artifact:${A}`, `docs:${A}`, `docs:${A}?reader=${B}`, "inbox", `presence:${A}`].sort());
+    // Each clax's events reach the tabs that want its topics, and no other.
+    net.event(a[0], S2, 1, `artifact:${A}`, "version", { artifact_id: A, n: 2 });
+    await tick();
+    expect(of("t1", "event")).toEqual([{ t: "event", topic: `artifact:${A}`, name: "version", data: { topic: `artifact:${A}`, artifact_id: A, n: 2 } }]);
+    expect(of("t2", "event")).toEqual([]);
+    expect(hub.stats().claxen[A]).toMatchObject({ topics: [`artifact:${A}`, `docs:${A}`, `presence:${A}`], up: true, stream: S2 });
+    // A clax's own stream that drops is opened again at once, and resumes
+    // with no outage told (its object may close it to say it is gone).
+    a[0].end();
+    await tick();
+    const again = open(`/api/artifacts/${A}/stream`).at(-1)!;
+    expect(again.headers["Last-Event-ID"]).toBe(`${S2}:1`);
+    net.ready(again, S2, true, [`artifact:${A}`, `presence:${A}`, `docs:${A}`]);
+    await tick();
+    expect(of("t1", "status")).toEqual([]);
+    // The tab leaves the clax: its own stream lets its topics go, then closes.
+    hub.receive("t1", { t: "topics", topics: ["inbox"] });
+    await tick();
+    expect(net.posts.filter(p => p.url === `/api/artifacts/${A}/stream/${S2}`).at(-1)).toMatchObject({ body: { subscribe: [], unsubscribe: expect.arrayContaining([`artifact:${A}`, `presence:${A}`, `docs:${A}`]) } });
+    expect(net.posts.filter(p => p.url === `/api/stream/${S1}`).at(-1)!.body.unsubscribe).toEqual([`docs:${A}?reader=${B}`]);
+    await vi.advanceTimersByTimeAsync(LINGER_MS);
+    expect(open(`/api/artifacts/${A}/stream`)).toEqual([]);
+    expect(open("/api/stream")).toHaveLength(1);
+    expect(hub.stats().claxen[A]).toBeUndefined();
+  });
+
+  it("tells the tabs a clax's own stream is down as the one stream's drop was: with why, to a tab joining meanwhile, and up only once both are", async () => {
+    let down = false;
+    let tries = 0;
+    const base = net.fetch;
+    const h = new Hub({
+      fetch: (u, init) => {
+        if (!down || String(u) !== `/api/artifacts/${A}/stream`) return base(u, init);
+        tries++;
+        return Promise.reject(new TypeError("Failed to fetch"));
+      },
+      send: (ids, msg) => { for (const id of ids) got.set(id, [...(got.get(id) ?? []), msg]); },
+    });
+    try {
+      h.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`] });
+      await tick();
+      net.ready(net.conns[0], S1, false, [], undefined, { clax_stream: AT });
+      await tick();
+      net.ready(open(`/api/artifacts/${A}/stream`)[0], S2);
+      await tick();
+      expect(of("t1", "status")).toEqual([]);
+      // Only the clax's own stream fails, and keeps failing: it ends, and
+      // its reconnect at once finds no answer.
+      down = true;
+      open(`/api/artifacts/${A}/stream`)[0].end();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(of("t1", "status")).toEqual([{ t: "status", up: false, why: "unreachable" }]);
+      // Its retries go on with the backoff, and say nothing more while why holds.
+      await vi.advanceTimersByTimeAsync(BACKOFF_CAP);
+      expect(of("t1", "status")).toHaveLength(1);
+      expect(tries).toBeGreaterThan(1);
+      // A tab that joins during the outage hears it at once.
+      h.receive("t2", { t: "topics", topics: ["gallery"] });
+      expect(of("t2", "status")).toEqual([{ t: "status", up: false, why: "unreachable" }]);
+      // The instance's stream drops too, then comes back first: still down.
+      net.conns[0].end();
+      await vi.advanceTimersByTimeAsync(1000);
+      net.ready(open("/api/stream").at(-1)!, S1, true, ["inbox"], undefined, { clax_stream: AT });
+      await tick();
+      expect(of("t1", "status").at(-1)).toEqual({ t: "status", up: false, why: "unreachable" });
+      // A tab heard Clax answer: the clax's stream reconnects at once, and both are up.
+      down = false;
+      h.receive("t1", { t: "wake" });
+      await tick();
+      net.ready(open(`/api/artifacts/${A}/stream`).at(-1)!, S2, true, [`artifact:${A}`]);
+      await tick();
+      expect(of("t1", "status").at(-1)).toEqual({ t: "status", up: true });
+      expect(of("t2", "status").at(-1)).toEqual({ t: "status", up: true });
+      // Down again, then the tab leaves the clax: no outage is left to show.
+      down = true;
+      open(`/api/artifacts/${A}/stream`).at(-1)!.end();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(of("t1", "status").at(-1)).toEqual({ t: "status", up: false, why: "unreachable" });
+      h.receive("t1", { t: "topics", topics: ["inbox"] });
+      await tick();
+      expect(of("t1", "status").at(-1)).toEqual({ t: "status", up: true });
+    } finally {
+      h.close();
+    }
+  });
+
+  it("refuses a clax's topics for good once its own stream is gone for the caller (deleted, or no longer read), telling no outage", async () => {
+    let gone = false;
+    let opens = 0;
+    const base = net.fetch;
+    const h = new Hub({
+      fetch: (u, init) => {
+        if (String(u) === `/api/artifacts/${A}/stream`) {
+          opens++;
+          if (gone) return Promise.resolve(new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 }));
+        }
+        return base(u, init);
+      },
+      send: (ids, msg) => { for (const id of ids) got.set(id, [...(got.get(id) ?? []), msg]); },
+    });
+    try {
+      h.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`, `presence:${A}`] });
+      await tick();
+      net.ready(net.conns[0], S1, false, [], undefined, { clax_stream: AT });
+      await tick();
+      net.ready(open(`/api/artifacts/${A}/stream`)[0], S2);
+      await tick();
+      // The clax is deleted: its object closes the stream, and answers 404 from then on.
+      gone = true;
+      open(`/api/artifacts/${A}/stream`)[0].end();
+      await vi.advanceTimersByTimeAsync(BACKOFF_CAP);
+      expect(of("t1", "status")).toEqual([]);
+      expect(of("t1", "refused").map(m => (m.t === "refused" ? [m.topic, m.code] : [])).sort()).toEqual([[`artifact:${A}`, "not_found"], [`presence:${A}`, "not_found"]]);
+      // Nothing more is asked of it, and the instance's stream stays.
+      expect(opens).toBe(2);
+      await vi.advanceTimersByTimeAsync(BACKOFF_CAP * 3);
+      expect(opens).toBe(2);
+      // The instance's stream still carries the tab's other topics.
+      expect(h.stats().topics).toEqual(["inbox"]);
+      expect(of("t1", "refused").some(m => m.t === "refused" && m.topic === "inbox")).toBe(false);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("lets a clax's own hub go once no tab holds its topics, and the outage it told with it", async () => {
+    let down = false;
+    const base = net.fetch;
+    const h = new Hub({
+      fetch: (u, init) => (down && String(u) === `/api/artifacts/${A}/stream` ? Promise.reject(new TypeError("Failed to fetch")) : base(u, init)),
+      send: (ids, msg) => { for (const id of ids) got.set(id, [...(got.get(id) ?? []), msg]); },
+    });
+    try {
+      h.receive("t1", { t: "topics", topics: [`artifact:${A}`] });
+      h.receive("t2", { t: "topics", topics: ["gallery"] });
+      await tick();
+      net.ready(net.conns[0], S1, false, [], undefined, { clax_stream: AT });
+      await tick();
+      net.ready(open(`/api/artifacts/${A}/stream`)[0], S2);
+      await tick();
+      down = true;
+      open(`/api/artifacts/${A}/stream`)[0].end();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(of("t2", "status")).toEqual([{ t: "status", up: false, why: "unreachable" }]);
+      // The one tab on the clax leaves: no outage is left, and its hub goes.
+      h.receive("t1", { t: "bye" });
+      await tick();
+      expect(of("t2", "status").at(-1)).toEqual({ t: "status", up: true });
+      expect(h.stats().claxen[A]).toBeUndefined();
+      // A clax's hub let go after its linger, its last tab gone.
+      down = false;
+      h.receive("t2", { t: "topics", topics: ["gallery", `artifact:${B}`] });
+      await tick();
+      net.ready(open(`/api/artifacts/${B}/stream`)[0], S2);
+      await tick();
+      expect(h.stats().claxen[B]).toBeDefined();
+      h.receive("t2", { t: "topics", topics: ["gallery"] });
+      await vi.advanceTimersByTimeAsync(LINGER_MS);
+      expect(open(`/api/artifacts/${B}/stream`)).toEqual([]);
+      expect(h.stats().claxen[B]).toBeUndefined();
+    } finally {
+      h.close();
+    }
+  });
+
+  it("carries a ticket on a clax's own stream and its subscriptions where the instance issues one, and a fresh one once it nears its end", async () => {
+    net.ticket = { status: 200, ticket: "tk1", expires: Math.floor(Date.now() / 1000) + 300 };
+    hub.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`, `presence:${A}`] });
+    await tick();
+    net.ready(net.conns[0], S1, false, [], undefined, { clax_stream: AT });
+    await tick();
+    // The instance's own stream and subscriptions carry none.
+    expect(net.conns[0].headers["x-clax-ticket"]).toBeUndefined();
+    expect(net.posts.find(p => p.url === `/api/stream/${S1}`)!.headers["x-clax-ticket"]).toBeUndefined();
+    const a = open(`/api/artifacts/${A}/stream`)[0];
+    expect(a.headers["x-clax-ticket"]).toBe("tk1");
+    net.ready(a, S2);
+    await tick();
+    expect(net.posts.filter(p => p.url === `/api/artifacts/${A}/stream/${S2}`).map(p => p.headers["x-clax-ticket"])).toEqual(["tk1"]);
+    expect(net.ticketAsks).toBe(1);
+    // Four and a half minutes on, the ticket is within a minute of its end:
+    // the reopen after a drop carries a new one.
+    vi.setSystemTime(Date.now() + 270_000);
+    net.ticket = { status: 200, ticket: "tk2", expires: Math.floor(Date.now() / 1000) + 300 };
+    a.end();
+    await tick();
+    const again = open(`/api/artifacts/${A}/stream`).at(-1)!;
+    expect(again.headers["x-clax-ticket"]).toBe("tk2");
+    expect(net.ticketAsks).toBe(2);
+    // So does a subscription made with it.
+    net.ready(again, S2, true, [`artifact:${A}`, `presence:${A}`]);
+    hub.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`] });
+    await tick();
+    expect(net.posts.filter(p => p.url === `/api/artifacts/${A}/stream/${S2}`).at(-1)!.headers["x-clax-ticket"]).toBe("tk2");
+  });
+
+  it("carries the ticket in a clax's own WebSocket's address, where no header can ride", async () => {
+    net.ticket = { status: 200, ticket: "tk1", expires: Math.floor(Date.now() / 1000) + 300 };
+    type Sock = { url: string; onmessage: ((m: MessageEvent) => void) | null; onclose: (() => void) | null; onerror: (() => void) | null; onopen: (() => void) | null; send(): void; close(): void };
+    const socks: Sock[] = [];
+    const h = new Hub({
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => (String(input) === "/api/stream"
+        ? new Response(JSON.stringify({ error: { code: "websocket_required" } }), { status: 426 })
+        : net.fetch(input, init))) as typeof fetch,
+      send: () => {},
+      socket: url => {
+        const s: Sock = { url, onmessage: null, onclose: null, onerror: null, onopen: null, send() {}, close() {} };
+        socks.push(s);
+        return s as unknown as WebSocket;
+      },
+    });
+    try {
+      h.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`] });
+      await tick();
+      expect(socks).toHaveLength(1);
+      socks[0].onmessage?.({ data: `event: ready\ndata: ${JSON.stringify({ stream: S1, seq: 0, resumed: false, topics: [], clax_stream: AT })}\n\n` } as MessageEvent);
+      await tick();
+      expect(socks).toHaveLength(2);
+      expect(new URL(socks[0].url, "http://x").searchParams.has("ticket")).toBe(false);
+      expect(new URL(socks[1].url, "http://x").pathname).toBe(`/api/artifacts/${A}/stream`);
+      expect(new URL(socks[1].url, "http://x").searchParams.get("ticket")).toBe("tk1");
+    } finally {
+      h.close();
+    }
+  });
+
+  it("carries every topic on /api/stream where the server names no clax stream (the local daemon)", async () => {
+    hub.receive("t1", { t: "topics", topics: ["inbox", `artifact:${A}`, `presence:${A}`] });
+    await tick();
+    net.ready(net.conns[0], S1);
+    await tick();
+    expect(net.conns.map(c => c.path)).toEqual(["/api/stream"]);
+    expect(new Set(net.posts[0].body.subscribe)).toEqual(new Set(["inbox", `artifact:${A}`, `presence:${A}`]));
+    expect(hub.stats().claxen).toEqual({});
+  });
+
+  it("moves a clax's topics back to /api/stream when a new stream's server names no clax stream", async () => {
+    hub.receive("t1", { t: "topics", topics: [`artifact:${A}`] });
+    await tick();
+    net.ready(net.conns[0], S1, false, [], undefined, { clax_stream: AT });
+    await tick();
+    expect(net.posts.filter(p => p.url.startsWith("/api/stream/"))).toEqual([]);
+    expect(open(`/api/artifacts/${A}/stream`)).toHaveLength(1);
+    net.conns[0].end();
+    await vi.advanceTimersByTimeAsync(1000);
+    net.ready(open("/api/stream")[0], S1);
+    await tick();
+    expect(net.posts.filter(p => p.url === `/api/stream/${S1}`).map(p => p.body.subscribe)).toEqual([[`artifact:${A}`]]);
+    await vi.advanceTimersByTimeAsync(LINGER_MS);
+    expect(open(`/api/artifacts/${A}/stream`)).toEqual([]);
   });
 });
 

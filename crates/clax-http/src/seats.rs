@@ -85,17 +85,53 @@ pub fn spectator_refusal() -> ApiError {
     )
 }
 
+/// 503 `seats_unavailable`: the server that holds an artifact's live seats
+/// did not answer whether a write may go ahead; a retry can help.
+pub fn seats_unavailable() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "seats_unavailable",
+        "this page's live seats could not be checked just now; try again shortly",
+    )
+}
+
 /// Refuses `caller` a write on `aid` while they are a spectator there
 /// (spec §7): they hold no seat, none is reserved for them, and none is
 /// free. Agents, the owner and callers who take no seat pass. The write is
-/// input on the writer's seat.
+/// input on the writer's seat. Where another server holds the artifact's
+/// live seats (a clax's shell object on the Worker), that server decides
+/// (`crate::site_host::SiteHost::may_write`); else this server's own seats
+/// do. A write that server does not answer about is refused, never let
+/// through on this server's seats, which do not hold the artifact's.
 ///
 /// # Errors
-/// 403 `spectator` ([`spectator_refusal`]); the store's.
+/// 403 `spectator` ([`spectator_refusal`]); 503 `seats_unavailable`
+/// ([`seats_unavailable`]) when the server that holds the seats did not
+/// answer; the store's.
 pub async fn require_seat(s: &AppState, caller: &Caller, aid: &ArtifactId) -> Result<(), ApiError> {
     match write_claim(s, caller, aid).await? {
-        Some(c) if !s.seats.may_write(aid.as_str(), &c) => Err(spectator_refusal()),
-        _ => Ok(()),
+        Some(c) => {
+            // On a task of its own: the host's calls are not `Send` on
+            // wasm32 (as `crate::site_host::hand_off`'s).
+            let (host, id, claim) = (s.site_host.clone(), aid.clone(), c.clone());
+            let asked = clax_rt::spawn(async move { host.may_write(&id, &claim).await })
+                .await
+                .unwrap_or(Err(clax_core::CoreError::TaskFailed));
+            let may = match asked {
+                Ok(Some(may)) => may,
+                Ok(None) => s.seats.may_write(aid.as_str(), &c),
+                Err(e) => {
+                    tracing::warn!(artifact = aid.as_str(), error = %e, "the server that holds an artifact's live seats did not answer about a write; it is refused");
+                    return Err(seats_unavailable());
+                }
+            };
+            if may {
+                Ok(())
+            } else {
+                Err(spectator_refusal())
+            }
+        }
+        None => Ok(()),
     }
 }
 

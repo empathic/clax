@@ -58,6 +58,25 @@
 // `inbox` (fetched then) and not announced already, oldest first, at most
 // the newest `CATCH_UP_SHOWN` of them.
 //
+// A clax's own stream: a server whose `ready` names `clax_stream` (an
+// address with `{id}` for an artifact's ID: a hosted Worker, to a browser
+// session) carries each clax's topics (`artifact:`, `presence:`, `working:`
+// and `docs:` of one artifact) on that clax's own stream. The shell's hub
+// (`ClaxenHub`, stream-hub-claxen.ts) then holds one more hub per clax the
+// tabs watch, each opening that address and subscribing at
+// `<address>/<stream>` exactly as this one does at `/api/stream`, which keeps
+// every other topic; each tab's topics are split between them. `Hub` alone
+// (the extension's worker, whose streams no server names one for) carries
+// every topic on its own stream; its hooks (`routed`, `route`, `heardReady`,
+// `othersDown` and the rest) are where `ClaxenHub` joins in. The tabs hear
+// one `status` for all of them: down while this hub's stream or any clax's
+// own is down (with why, this hub's first, as one stream's drop said), up
+// once every one is up again, so a clax's own stream that drops shows the
+// same reconnect notice; each hub retries on its own backoff, and a tab's
+// `wake` reaches every one. A clax's hub asks for no notification. A server
+// whose `ready` names none (the local daemon) carries every topic on
+// `/api/stream`, and the clax's hubs are emptied.
+//
 // A local daemon's owner browser session counts only beside its proof
 // (`owner-proof.ts`), which a shared worker cannot read from the origin's
 // storage: each tab's `hello` carries it, the hub sends the latest it heard
@@ -177,8 +196,11 @@ export function callerKey(c: unknown): string | null {
   return level === "admin" || level === "owner" ? level : `${viewer}${level === "interact"}`;
 }
 
+/** A hub's counts ([`Hub.stats`]); `claxen` holds each clax's own hub's. */
+export type HubStats = { clients: number; topics: string[]; connected: boolean; up: boolean; stream: string | null; claxen: Record<string, { topics: string[]; connected: boolean; up: boolean; stream: string | null }> };
+
 /** `focusedAt` orders the tabs by when they last gained focus (0: never). */
-type Client = { topics: Set<string>; live: Set<string>; heard: number; locked: boolean; focused: boolean; focusedAt: number };
+export type Client = { topics: Set<string>; live: Set<string>; heard: number; locked: boolean; focused: boolean; focusedAt: number };
 
 /** Where the hub runs: how it reaches tabs, makes requests, and watches a
  * tab's Web Lock. */
@@ -201,15 +223,15 @@ export type HubEnv = {
 };
 
 export class Hub {
-  private clients = new Map<string, Client>();
+  protected clients = new Map<string, Client>();
   /** Topics the open stream carries, as the daemon last said. */
-  private server = new Set<string>();
+  protected server = new Set<string>();
   /** Topics a subscription request in flight removes: not live for a tab
    * that asks for one meanwhile, since the stream is about to drop it. */
   private removing = new Set<string>();
   /** Topics the daemon refused, with its code; retried once no tab wants them. */
-  private refused = new Map<string, string>();
-  private streamId: string | null = null;
+  protected refused = new Map<string, string>();
+  protected streamId: string | null = null;
   /** The caller the open stream was opened for, as its `ready` said. */
   private caller: string | null = null;
   /** The caller a tab asked for while no stream was up: the next `ready`
@@ -219,27 +241,29 @@ export class Hub {
    * opened: its `ready` opens another. */
   private reopenAtReady = false;
   private seq = 0;
-  private conn: AbortController | null = null;
+  protected conn: AbortController | null = null;
   /** The server answered the plain stream request 426: it carries the
    * stream over a WebSocket. */
-  private socketMode = false;
-  private up = false;
-  /** The tabs were told the connection is down, and not yet that it is up. */
-  private toldDown = false;
-  /** Why the tabs were told the stream is down, when the hub could tell. */
-  private downWhy: Trouble | null = null;
-  private failures = 0;
+  protected socketMode = false;
+  protected up = false;
+  /** This hub's own stream is down since it failed, and not yet up again. */
+  protected toldDown = false;
+  /** Why this hub's own stream is down, when the hub could tell. */
+  protected downWhy: Trouble | null = null;
+  /** The status the tabs last heard: down (with why), or up. */
+  private shown: { down: boolean; why: Trouble | null } = { down: false, why: null };
+  protected failures = 0;
   /** The `end` block the open stream closed with (the app's host passes the
    * core's), else null. */
   private ended: { reason?: unknown; status?: unknown } | null = null;
   /** Cancels the pending reconnect after a backoff, if any. */
-  private retry: (() => void) | undefined;
+  protected retry: (() => void) | undefined;
   private linger: Timer | undefined;
   private watchdog: (() => void) | undefined;
   private pinger: ReturnType<typeof setInterval> | undefined;
   private syncing = false;
   private dirty = false;
-  private readonly fetch: typeof fetch;
+  protected readonly fetch: typeof fetch;
   /** The highest inbox item `seq` seen, or older than when a tab first wanted `inbox`. */
   private seenSeq = -1;
   /** Some tab wants `inbox` (hubs made with `notify`). */
@@ -252,26 +276,27 @@ export class Hub {
   private windowSeen: Set<number> | null = null;
   private focusSeq = 0;
   /** The owner browser session proof the tabs last said, if any. */
-  private proof: string | null = null;
+  protected proof: string | null = null;
 
-  constructor(private readonly env: HubEnv) {
+  constructor(protected readonly env: HubEnv) {
     this.fetch = env.fetch ?? ((...a) => fetch(...a));
   }
 
-  /** Counts for tests and the page's debug hook. */
-  stats(): { clients: number; topics: string[]; connected: boolean; up: boolean; stream: string | null } {
-    return { clients: this.clients.size, topics: [...this.wanted()].sort(), connected: this.conn !== null, up: this.up, stream: this.streamId };
+  /** Counts for tests and the page's debug hook; `claxen` holds each clax's own hub's (`ClaxenHub`). */
+  stats(): HubStats {
+    return { clients: this.clients.size, topics: [...this.mine()].sort(), connected: this.conn !== null, up: this.up, stream: this.streamId, claxen: {} };
   }
 
   /** Handles `msg` from tab `id`; an unknown tab is added. */
   receive(id: string, msg: TabMsg): void {
     if (msg.t === "bye") { this.detach(id); return; }
+    this.heard(id, msg);
     let c = this.clients.get(id);
     if (!c) {
       c = { topics: new Set(), live: new Set(), heard: Date.now(), locked: false, focused: false, focusedAt: 0 };
       this.clients.set(id, c);
       // Tells a tab that joins during an outage.
-      if (this.toldDown) this.env.send([id], this.downMsg());
+      if (this.shown.down) this.env.send([id], this.downMsg());
     }
     c.heard = Date.now();
     switch (msg.t) {
@@ -335,11 +360,13 @@ export class Hub {
   /** Tab `id` left: its topics go with it. */
   detach(id: string): void {
     if (!this.clients.delete(id)) return;
+    this.left(id);
     this.changed();
   }
 
   /** Ends everything: the connection, timers, tabs. */
   close(): void {
+    this.closing();
     this.clients.clear();
     clearInterval(this.pinger);
     this.pinger = undefined;
@@ -354,8 +381,52 @@ export class Hub {
     if (this.clients.size) this.env.send([...this.clients.keys()], { t: "ping" });
   }
 
+  // ---- hooks: where a hub of claxen's own hubs joins in (ClaxenHub) ----
+
+  /** Tab `id` said `msg` (before this hub acts on it). */
+  protected heard(_id: string, _msg: TabMsg): void {}
+  /** Tab `id` left. */
+  protected left(_id: string): void {}
+  /** The hub closes. */
+  protected closing(): void {}
+  /** The clax whose own hub carries `topic`, or null for this hub's. */
+  protected routed(_topic: string): string | null { return null; }
+  /** The tabs' topics changed: each goes where it is carried. */
+  protected route(): void {}
+  /** The stream said `ready` with `data`. */
+  protected heardReady(_data: Record<string, unknown>): void {}
+  /** Whether a stream other than this hub's own is down, with why. */
+  protected othersDown(): { down: boolean; why: Trouble | null } { return { down: false, why: null }; }
+
+  // ---- hooks: where a clax's own hub differs (ClaxHub) ----
+
+  /** Whether the tabs are told of the status (any is here). */
+  protected tells(): boolean { return this.clients.size > 0; }
+  /** No tab wants a topic, and no connection is open. */
+  protected unwanted(): void {}
+  /** What to throw for a stream request answered `status`, if not the usual. */
+  protected refusal(_status: number): Error | null { return null; }
+  /** Why a WebSocket stream closed before it opened, when it can be asked. */
+  protected unopened(): Promise<Error> | null { return null; }
+  /** What to wait for before a stream request or a subscription (a clax's ticket). */
+  protected fresh(): Promise<void> | null { return null; }
+  /** The WebSocket address `url` as this hub opens it. */
+  protected socketAt(url: string): string { return url; }
+
+  /** What this hub's stream is to carry: [`wanted`] less each clax's own topics. */
+  private mine(): Set<string> {
+    const out = this.wanted();
+    for (const t of [...out]) if (this.routed(t) !== null) out.delete(t);
+    return out;
+  }
+
+  /** Whether tab `id` holds any topic here, refused ones included. */
+  holds(id: string): boolean {
+    return (this.clients.get(id)?.topics.size ?? 0) > 0;
+  }
+
   /** The union of every tab's topics, less those the daemon refused. */
-  private wanted(): Set<string> {
+  protected wanted(): Set<string> {
     const out = new Set<string>();
     for (const c of this.clients.values()) for (const t of c.topics) out.add(t);
     for (const t of [...this.refused.keys()]) if (!out.has(t)) this.refused.delete(t);
@@ -363,7 +434,8 @@ export class Hub {
     return out;
   }
 
-  private changed(): void {
+  protected changed(): void {
+    this.route();
     const want = this.wanted();
     if (this.env.notify && want.has("inbox") !== this.inboxWanted) {
       this.inboxWanted = !this.inboxWanted;
@@ -375,8 +447,10 @@ export class Hub {
     else { clearInterval(this.pinger); this.pinger = undefined; }
     if (!want.size) {
       if (this.conn && this.linger === undefined) this.linger = setTimeout(() => { this.linger = undefined; if (!this.wanted().size) this.closeIdle(); }, LINGER_MS);
-      if (!this.conn) this.halt();
-      else if (this.up) void this.flush();
+      if (!this.conn) {
+        this.halt();
+        this.unwanted();
+      } else if (this.up) void this.flush();
       return;
     }
     clearTimeout(this.linger);
@@ -397,7 +471,7 @@ export class Hub {
     }
   }
 
-  private wanting(topic: string): string[] {
+  protected wanting(topic: string): string[] {
     const out: string[] = [];
     for (const [id, c] of this.clients) if (c.topics.has(topic)) out.push(id);
     return out;
@@ -405,14 +479,17 @@ export class Hub {
 
   // ---- the connection ----
 
-  private url(path: string): string { return (this.env.base ?? "") + path; }
+  protected url(path: string): string { return (this.env.base ?? "") + path; }
+
+  /** The stream's address: `/api/stream`, or a clax's own. */
+  protected streamPath(): string { return "/api/stream"; }
 
   /** `h` with the owner browser session proof, when the hub has one. */
-  private proven(h: Record<string, string> = {}): Record<string, string> {
+  protected proven(h: Record<string, string> = {}): Record<string, string> {
     return this.proof ? { ...h, [PROOF_HEADER]: this.proof } : h;
   }
 
-  private connect(): void {
+  protected connect(): void {
     this.drop();
     this.halt();
     this.ended = null;
@@ -421,21 +498,35 @@ export class Hub {
     const ac = new AbortController();
     this.conn = ac;
     this.arm(ac, CONNECT_MS);
-    void this.run(ac).catch(e => { if (this.conn === ac) this.fail(whyDown(e)); });
+    void this.run(ac).catch(e => { if (this.conn === ac) this.fail(whyDown(e), e); });
   }
 
-  /** What the tabs hear while the stream is down, with why when the hub can tell. */
+  /** What the tabs hear while a stream is down, with why when a hub could tell. */
   private downMsg(): HubMsg {
-    return { t: "status", up: false, ...this.downWhy && { why: this.downWhy } };
+    return { t: "status", up: false, ...this.shown.why && { why: this.shown.why } };
+  }
+
+  /** Tells the tabs the status of every stream together when it changed:
+   * down while this hub's or another's (`othersDown`) is down, why this
+   * hub's when its own is down, else the other's. */
+  protected tellStatus(): void {
+    const others = this.othersDown();
+    const down = this.toldDown || others.down;
+    const why = !down ? null : this.toldDown ? this.downWhy : others.why;
+    if (down === this.shown.down && why === this.shown.why) return;
+    this.shown = { down, why };
+    if (this.tells()) this.env.send([...this.clients.keys()], down ? this.downMsg() : { t: "status", up: true });
   }
 
   private async run(ac: AbortController): Promise<void> {
     // The events cookie is the browser's owner browser session, which
     // outlives a daemon restart and a new token: nothing renews it.
+    const waits = this.fresh();
+    if (waits) { await waits; if (this.conn !== ac) return; }
     if (this.socketMode) return this.runSocket(ac);
     const headers: Record<string, string> = this.proven();
     if (this.streamId) headers["Last-Event-ID"] = `${this.streamId}:${this.seq}`;
-    const res = await this.fetch(this.url("/api/stream"), { headers, signal: ac.signal, cache: "no-store", credentials: "same-origin" });
+    const res = await this.fetch(this.url(this.streamPath()), { headers, signal: ac.signal, cache: "no-store", credentials: "same-origin" });
     if (res.status === 426) {
       res.body?.cancel().catch(() => {});
       this.socketMode = true;
@@ -443,6 +534,8 @@ export class Hub {
     }
     // A refusal with a body that is not Clax's JSON, or a page served with
     // 200 (a proxy's), is not Clax's; an empty refusal is Clax's.
+    const refused = res.ok ? null : this.refusal(res.status);
+    if (refused) { res.body?.cancel().catch(() => {}); throw refused; }
     if (!res.ok) {
       const body = (await res.text().catch(() => "")).trim();
       let clax = !body;
@@ -479,20 +572,24 @@ export class Hub {
     return new Promise<void>((_, reject) => {
       const q = this.streamId ? `?last_event_id=${encodeURIComponent(`${this.streamId}:${this.seq}`)}` : "";
       const origin = this.env.base ?? (globalThis as { location?: { origin: string } }).location?.origin ?? "";
-      const raw = socketUrl(origin, `/api/stream${q}`, !!this.env.host);
-      const url = raw === null ? null : withProof(raw, this.proof);
+      const raw = socketUrl(origin, `${this.streamPath()}${q}`, !!this.env.host);
+      const url = raw === null ? null : this.socketAt(withProof(raw, this.proof));
       if (url === null) return reject(new Error("no WebSocket here"));
       const ws = (this.env.socket ?? (u => new WebSocket(u)))(url);
       const ping = setInterval(() => { try { ws.send("ping"); } catch { /* closing */ } }, SOCKET_PING_MS);
       let done = false;
+      let opened = false;
       const end = (why: string) => {
         if (done) return;
         done = true;
         clearInterval(ping);
-        ws.onmessage = ws.onclose = ws.onerror = null;
+        ws.onmessage = ws.onclose = ws.onerror = ws.onopen = null;
         try { ws.close(); } catch { /* closed */ }
-        reject(new Error(why));
+        const asked = opened || why === "aborted" ? null : this.unopened();
+        if (asked) void asked.then(reject, reject);
+        else reject(new Error(why));
       };
+      ws.onopen = () => { opened = true; };
       ac.signal.addEventListener("abort", () => end("aborted"));
       ws.onmessage = (m: MessageEvent) => {
         if (this.conn !== ac || typeof m.data !== "string") return;
@@ -534,6 +631,7 @@ export class Hub {
       }
       const resumed = data.resumed === true && data.stream === this.streamId;
       this.streamId = String(data.stream);
+      this.heardReady(data);
       if (resumed) {
         this.server = new Set(Array.isArray(data.topics) ? data.topics.map(String) : []);
         for (const c of this.clients.values()) for (const t of [...c.live]) if (!this.server.has(t)) c.live.delete(t);
@@ -546,7 +644,7 @@ export class Hub {
       if (this.toldDown) {
         this.toldDown = false;
         this.downWhy = null;
-        if (this.clients.size) this.env.send([...this.clients.keys()], { t: "status", up: true });
+        this.tellStatus();
       }
       // Topics the stream resumed with are live again for the tabs that still want them.
       if (resumed) for (const [cid, c] of this.clients) this.tellLive([cid], [...c.topics].filter(t => this.server.has(t) && !c.live.has(t)));
@@ -658,7 +756,7 @@ export class Hub {
   }
 
   /** Ends the open connection without telling the tabs. */
-  private drop(): void {
+  protected drop(): void {
     this.watchdog?.();
     this.conn?.abort();
     this.conn = null;
@@ -669,7 +767,7 @@ export class Hub {
    * hear it is down, and again whenever why (`whyDown`) changes. On the
    * host the tabs are told nothing, and a stream the core refused for good
    * (400, 403, 404) is not retried: a tab's next topics open it again. */
-  private fail(why: Trouble | null = null): void {
+  protected fail(why: Trouble | null = null, _e?: unknown): void {
     this.drop();
     const final = this.env.host && this.ended?.reason === "stream_refused" && FINAL.has(this.ended.status as number);
     this.ended = null;
@@ -677,7 +775,7 @@ export class Hub {
     if ((!this.toldDown || why !== this.downWhy) && !this.env.host) {
       this.toldDown = true;
       this.downWhy = why;
-      if (this.clients.size) this.env.send([...this.clients.keys()], this.downMsg());
+      this.tellStatus();
     }
     if (!this.wanted().size) return;
     this.retry?.();
@@ -685,13 +783,13 @@ export class Hub {
   }
 
   /** Cancels a reconnect waiting out its backoff. */
-  private halt(): void {
+  protected halt(): void {
     this.retry?.();
     this.retry = undefined;
   }
 
   /** No tab wants anything: the connection closes, and the next starts afresh. */
-  private closeIdle(): void {
+  protected closeIdle(): void {
     clearTimeout(this.linger);
     this.linger = undefined;
     this.halt();
@@ -703,7 +801,7 @@ export class Hub {
     if (this.toldDown) {
       this.toldDown = false;
       this.downWhy = null;
-      if (this.clients.size) this.env.send([...this.clients.keys()], { t: "status", up: true });
+      this.tellStatus();
     }
   }
 
@@ -719,7 +817,7 @@ export class Hub {
       for (let round = 0; round < 8; round++) {
         this.dirty = false;
         if (!this.up || !this.streamId) return;
-        const want = this.wanted();
+        const want = this.mine();
         const add = [...want].filter(t => !this.server.has(t));
         const remove = [...this.server].filter(t => !want.has(t));
         if (!add.length && !remove.length) {
@@ -763,12 +861,14 @@ export class Hub {
   private async subscribe(ac: AbortController, id: string, add: string[], remove: string[]): Promise<boolean> {
     const req = new AbortController();
     const stuck = this.env.host ? undefined : setTimeout(() => req.abort(), STUCK_MS);
+    const waits = this.fresh();
+    if (waits) { await waits; if (this.conn !== ac || this.streamId !== id) { clearTimeout(stuck); return false; } }
     const abort = () => req.abort();
     ac.signal.addEventListener("abort", abort);
     for (const t of remove) this.removing.add(t);
     let res: Response;
     try {
-      res = await this.fetch(this.url(`/api/stream/${id}`), {
+      res = await this.fetch(this.url(`${this.streamPath()}/${id}`), {
         method: "POST", signal: req.signal, credentials: "same-origin",
         headers: this.proven({ "content-type": "application/json" }),
         body: JSON.stringify({ subscribe: add, unsubscribe: remove }),

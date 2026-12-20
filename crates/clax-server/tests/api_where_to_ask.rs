@@ -997,3 +997,125 @@ async fn a_codex_turn_an_inbox_answer_started_is_not_a_terminal_turn() {
         "an inbox answer places nothing: {a}"
     );
 }
+
+/// Where a clax's presence is its own server's (on the Worker, its shell
+/// object's), that server tells the instance only of changes in a
+/// person's engagement there (`clax_http::engagement`): where to ask
+/// answers as it does with the presence at the instance, for the page
+/// open and focused, hidden and closed; heartbeats that change nothing
+/// tell the instance nothing, and each change tells it once.
+#[tokio::test]
+async fn where_to_ask_answers_alike_when_a_claxs_presence_is_its_own_servers() {
+    use clax_core::presence::{PRESENCE_TTL_SECS, Presence, State};
+    use clax_core::working::Clock as _;
+    let (cm, here) = clocked().await;
+    let (cs, split) = clocked().await;
+    let (sid_h, aid_h) = paged(&here, "h1").await;
+    let (sid_s, aid_s) = paged(&split, "h1").await;
+    let _sh = here.stream_as_owner(&["questions"]).await;
+    let _ss = split.stream_as_owner(&["questions"]).await;
+    typed(&here, &sid_h).await;
+    typed(&split, &sid_s).await;
+    let owner_s = split.owner_public_id().await;
+    let shell = Presence::new(cs.clone());
+    let told = clax_http::engagement::Told::default();
+    let id_s = clax_core::ArtifactId::parse(&aid_s).unwrap();
+    let mut calls = 0;
+    let advance = |secs: i64| {
+        cm.advance(secs);
+        cs.advance(secs);
+    };
+    // The instance takes what the clax's server tells it, one call a
+    // non-empty batch.
+    let tell = |calls: &mut usize| {
+        told.note_told(&shell, cs.now());
+        told.note(&shell, &aid_s, cs.now());
+        let changes = told.take(&aid_s);
+        if !changes.is_empty() {
+            *calls += 1;
+            clax_http::engagement::engaged(&split.state, &id_s, changes);
+        }
+    };
+    let same = |what: &'static str| {
+        let (here, split, sid_h, sid_s, aid_h, aid_s) =
+            (&here, &split, &sid_h, &sid_s, &aid_h, &aid_s);
+        async move {
+            let h = where_to_ask_reply(here, sid_h).await;
+            let s = where_to_ask_reply(split, sid_s).await;
+            let at = |v: &Value, aid: &str| v["where_to_ask"].to_string().replace(aid, "<aid>");
+            assert_eq!(at(&s, aid_s), at(&h, aid_h), "{what}");
+            assert_eq!(s["signals"]["clax_at"], h["signals"]["clax_at"], "{what}");
+            h
+        }
+    };
+    advance(120);
+    // Open and focused.
+    owner_tab(&here, &aid_h, "t1", true, 0).await;
+    shell.report_engaged(
+        &aid_s,
+        &owner_s,
+        None,
+        State::Here,
+        None,
+        "t1",
+        true,
+        Some(0),
+    );
+    tell(&mut calls);
+    assert_eq!(calls, 1, "focused: one call");
+    assert_eq!(says(&same("focused").await), ("clax", "clear"));
+    for _ in 0..10 {
+        advance(30);
+        owner_tab(&here, &aid_h, "t1", true, 1_000).await;
+        shell.report_engaged(
+            &aid_s,
+            &owner_s,
+            None,
+            State::Here,
+            None,
+            "t1",
+            true,
+            Some(1_000),
+        );
+        tell(&mut calls);
+        same("a heartbeat, focused").await;
+    }
+    assert_eq!(calls, 1, "ten heartbeats: no call");
+    // Hidden, its input two seconds before.
+    advance(30);
+    owner_tab(&here, &aid_h, "t1", false, 2_000).await;
+    shell.report_engaged(
+        &aid_s,
+        &owner_s,
+        None,
+        State::Here,
+        None,
+        "t1",
+        false,
+        Some(2_000),
+    );
+    tell(&mut calls);
+    assert_eq!(calls, 2, "hidden: one call");
+    same("hidden").await;
+    advance(30);
+    owner_tab(&here, &aid_h, "t1", false, 32_000).await;
+    shell.report_engaged(
+        &aid_s,
+        &owner_s,
+        None,
+        State::Here,
+        None,
+        "t1",
+        false,
+        Some(32_000),
+    );
+    tell(&mut calls);
+    assert_eq!(calls, 2, "a heartbeat, hidden, no new input: no call");
+    same("a heartbeat, hidden").await;
+    // Closed: its report lapsed.
+    advance(PRESENCE_TTL_SECS + 1);
+    shell.sweep();
+    tell(&mut calls);
+    assert_eq!(calls, 3, "closed: one call");
+    same("closed").await;
+}

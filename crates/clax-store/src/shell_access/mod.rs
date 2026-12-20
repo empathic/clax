@@ -957,6 +957,21 @@ impl ShellAccess {
         self.change(|_, st| Ok(st.issued(link_issue(st, now)?)))
     }
 
+    /// The claims of `pass` at `now`, read alone, when it is one this
+    /// clax's key signed for this clax; `None` for any other. Whether it
+    /// is served is not decided here.
+    ///
+    /// # Errors
+    /// [`CoreError::NotFound`] before the import; the database's.
+    pub fn pass_claims(&self, pass: &str, now: i64) -> Result<Option<PassClaims>> {
+        let st = State::load(&self.conn)?.ok_or(CoreError::NotFound)?;
+        Ok(
+            verify_pass(pass, &[st.key().verifying_key()], &st.clax, now)
+                .ok()
+                .map(Verified::into_claims),
+        )
+    }
+
     /// What the store holds of `person` (rule 8), read alone; `None`
     /// before any ticket, notice or rule 6 answer named them.
     ///

@@ -1,5 +1,14 @@
 //! `GET /api/stream`: one multiplexed event stream per client, and `POST
 //! /api/stream/<id>`: its subscriptions (see [`clax_realtime::stream`]).
+//!
+//! `GET /api/artifacts/<aid>/stream` and `POST
+//! /api/artifacts/<aid>/stream/<id>`: the same, a clax's own stream, which
+//! takes only that clax's topics ([`Topic::clax`]). On the Worker a clax's
+//! shell object serves them (its hub carries the clax's topics, and the
+//! instance relays it its events, `clax_http::site_host`), and a browser
+//! session's `/api/stream` says so in its `ready` (`clax_stream`, the
+//! address with `{id}` for the artifact's ID: `AppState::clax_stream`); a
+//! server that does not say so carries every topic on `/api/stream`.
 
 use super::artifacts::{body, path};
 use axum::Json;
@@ -44,7 +53,11 @@ use std::convert::Infallible;
 /// connected person's browser), whose `questions` and `inbox` topics alone
 /// it may hold; a person's stream, and a hosted daemon's guest's, carries
 /// agents' drafts on its `working` topics; a person's stream ends once the
-/// person is revoked. A stream
+/// person is revoked. A stream opened with a hosted browser session on a
+/// clax's own server ends, delivering nothing more, once the instance's
+/// send of its holder's rows tells that server the session no longer reads
+/// the clax (a sign-out, a removed share, a change of rights, a
+/// revocation: `clax_http::site_host::take_in`). A stream
 /// opened through the extension gateway is live-only
 /// ([`clax_realtime::stream::live_only_admits`]); only requests with the credential
 /// it was opened with change or resume it, and it ends, delivering nothing
@@ -66,6 +79,46 @@ pub async fn open(
     // filtered routes.
     d.refuse_agents()?;
     let local = clax_http::live_access::sees_live_pages(&headers, &extensions, &s.token);
+    open_sse(s, who, extensions, headers, local, None).await
+}
+
+/// `GET /api/artifacts/<aid>/stream`: [`open`], a clax's own stream (see
+/// the module docs), whose `ready` names no `clax_stream`. 400
+/// `invalid_id` for a malformed ID.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn open_clax(
+    State(s): State<AppState>,
+    d: clax_http::agent::DeniedToGrants,
+    who: clax_http::identity::Identity,
+    extensions: axum::http::Extensions,
+    headers: HeaderMap,
+    p: Result<Path<String>, PathRejection>,
+) -> Result<Response, ApiError> {
+    d.refuse_agents()?;
+    let aid = parse_id(&path(p)?)?;
+    let local = clax_http::live_access::sees_live_pages(&headers, &extensions, &s.token);
+    open_sse(
+        s,
+        who,
+        extensions,
+        headers,
+        local,
+        Some(aid.as_str().to_string()),
+    )
+    .await
+}
+
+/// [`open`] and [`open_clax`] (`local`: whether the stream may see live
+/// pages; `clax`: the clax's own stream's artifact).
+#[cfg(not(target_arch = "wasm32"))]
+async fn open_sse(
+    s: AppState,
+    who: clax_http::identity::Identity,
+    extensions: axum::http::Extensions,
+    headers: HeaderMap,
+    local: bool,
+    clax: Option<String>,
+) -> Result<Response, ApiError> {
     let credential = extensions
         .get::<clax_http::extension::ExtensionCredential>()
         .map(|c| c.hash().to_string());
@@ -74,12 +127,16 @@ pub async fn open(
         .and_then(|v| v.to_str().ok())
         .and_then(parse_last_event_id);
     let guest = hosted_guest(&extensions);
+    let announce = clax.is_none() && browser_session(&who, &extensions);
     let client = clax_http::socket_caps::SocketClient::of_request(&s, &headers, &extensions);
     let slot = slot_for(&s, &client, resume)?;
-    let conn = open_stream(&s, who, local, credential, resume, guest)
+    let mut conn = open_stream_with(&s, who, local, credential, resume, guest, announce)
         .await?
         .holding(Some(slot))
         .ending_on(crate::routes::events::owner_session_ended(&s, &extensions));
+    if let Some(w) = session_watch(&s, &extensions) {
+        conn = conn.for_session(w);
+    }
     let chunks = futures::stream::unfold(conn, |mut c| async move {
         c.next().await.map(|b| (Ok::<_, Infallible>(b), c))
     });
@@ -101,7 +158,8 @@ pub async fn open(
 /// that credential stops being live. `local`: whether the stream may see
 /// live pages ([`clax_http::live_access::sees_live_pages`]). `guest`: whether the
 /// request is a hosted daemon's signed-in guest, whose stream carries
-/// agents' drafts as a person's does ([`hosted_guest`]).
+/// agents' drafts as a person's does ([`hosted_guest`]). Its `ready`
+/// names no clax's own stream ([`open_stream_with`]).
 ///
 /// # Errors
 /// The store's.
@@ -112,6 +170,29 @@ pub async fn open_stream(
     credential: Option<String>,
     resume: Option<(&str, u64)>,
     guest: bool,
+) -> Result<Conn, ApiError> {
+    open_stream_with(s, who, local, credential, resume, guest, false).await
+}
+
+/// The key in a stream's `ready` that names the address of each clax's
+/// own stream ([`open_stream_with`]'s `announce`).
+pub const CLAX_STREAM_KEY: &str = "clax_stream";
+
+/// [`open_stream`]; `announce`: whether its `ready` names the address of
+/// each clax's own stream, when the server has one
+/// (`AppState::clax_stream`): a browser session's `/api/stream`
+/// ([`browser_session`]).
+///
+/// # Errors
+/// The store's.
+pub async fn open_stream_with(
+    s: &AppState,
+    who: clax_http::identity::Identity,
+    local: bool,
+    credential: Option<String>,
+    resume: Option<(&str, u64)>,
+    guest: bool,
+    announce: bool,
 ) -> Result<Conn, ApiError> {
     let token = token_or_cookie(&who);
     let (caller, person) = s
@@ -134,7 +215,38 @@ pub async fn open_stream(
         let (creds, id) = (s.ext_creds.clone(), s.extension_id.clone());
         conn = conn.checking(move || clax_http::extension::is_live(&creds, &hash, &id));
     }
+    if announce && let Some(at) = s.clax_stream {
+        conn = conn.ready_with(CLAX_STREAM_KEY, json!(at));
+    }
     Ok(conn)
+}
+
+/// A watch of the hosted browser session a request was made with (its row
+/// key), which ends the stream or socket it opens once that session stops
+/// reading the artifact of the clax's server that holds it
+/// ([`clax_realtime::session_ends`]); `None` without one.
+pub fn session_watch(
+    s: &AppState,
+    extensions: &axum::http::Extensions,
+) -> Option<clax_realtime::session_ends::SessionWatch> {
+    extensions
+        .get::<clax_http::hosted::HostedRequest>()
+        .and_then(|h| h.cookie_sha256.as_deref())
+        .map(|hash| s.session_ends.watch(hash))
+}
+
+/// Whether a stream request speaks for a hosted browser session alone (its
+/// session, no token in `Authorization` or as the events cookie): the
+/// requests the Worker sends a clax's shell object, which its `ready`
+/// tells of the clax's own stream ([`open_stream`]).
+fn browser_session(
+    who: &clax_http::identity::Identity,
+    extensions: &axum::http::Extensions,
+) -> bool {
+    !token_or_cookie(who)
+        && extensions
+            .get::<clax_http::hosted::HostedRequest>()
+            .is_some_and(|h| h.session.is_some())
 }
 
 /// Whether a WebSocket upgrade of `/api/stream` may open: browsers send
@@ -176,6 +288,40 @@ pub async fn open_socket(
     axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> Result<Response, ApiError> {
     d.refuse_agents()?;
+    let local = clax_http::live_access::sees_live_pages(&headers, &extensions, &s.token);
+    open_ws(s, who, extensions, headers, query, local, false).await
+}
+
+/// `GET /api/artifacts/<aid>/stream` on wasm32: [`open_socket`], a clax's
+/// own stream (see the module docs), whose `ready` names no
+/// `clax_stream`. 400 `invalid_id` for a malformed ID.
+#[cfg(target_arch = "wasm32")]
+pub async fn open_clax_socket(
+    State(s): State<AppState>,
+    d: clax_http::agent::DeniedToGrants,
+    who: clax_http::identity::Identity,
+    extensions: axum::http::Extensions,
+    headers: HeaderMap,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    p: Result<Path<String>, PathRejection>,
+) -> Result<Response, ApiError> {
+    d.refuse_agents()?;
+    parse_id(&path(p)?)?;
+    let local = clax_http::live_access::sees_live_pages(&headers, &extensions, &s.token);
+    open_ws(s, who, extensions, headers, query, local, true).await
+}
+
+/// [`open_socket`] and [`open_clax_socket`] (`clax`: a clax's own).
+#[cfg(target_arch = "wasm32")]
+async fn open_ws(
+    s: AppState,
+    who: clax_http::identity::Identity,
+    extensions: axum::http::Extensions,
+    headers: HeaderMap,
+    query: Option<String>,
+    local: bool,
+    clax: bool,
+) -> Result<Response, ApiError> {
     let upgrade = headers
         .get(header::UPGRADE)
         .and_then(|v| v.to_str().ok())
@@ -193,7 +339,6 @@ pub async fn open_socket(
             "the stream's WebSocket opens only from the Clax shell's own origin",
         ));
     }
-    let local = clax_http::live_access::sees_live_pages(&headers, &extensions, &s.token);
     let credential = extensions
         .get::<clax_http::extension::ExtensionCredential>()
         .map(|c| c.hash().to_string());
@@ -204,13 +349,17 @@ pub async fn open_socket(
     });
     let resume = last.as_deref().and_then(parse_last_event_id);
     let guest = hosted_guest(&extensions);
+    let announce = !clax && browser_session(&who, &extensions);
     let client = clax_http::socket_caps::SocketClient::of_request(&s, &headers, &extensions);
     let slot = slot_for(&s, &client, resume)?;
     let mut creds = clax_http::identity::SocketCredentials::of_request(&who, &s.token, &extensions);
     creds.address = client.address();
-    let conn = open_stream(&s, who, local, credential, resume, guest)
+    let mut conn = open_stream_with(&s, who, local, credential, resume, guest, announce)
         .await?
         .holding(Some(slot));
+    if let Some(w) = session_watch(&s, &extensions) {
+        conn = conn.for_session(w);
+    }
     let mut res = StatusCode::OK.into_response();
     res.extensions_mut()
         .insert(SocketStream(std::sync::Arc::new(std::sync::Mutex::new(
@@ -561,6 +710,51 @@ pub async fn update(
             format!("a stream holds at most {MAX_TOPICS} topics"),
         )),
     }
+}
+
+/// `POST /api/artifacts/<aid>/stream/<id>`: [`update`] on a clax's own
+/// stream (see the module docs). Every topic it names, subscribed or left,
+/// must be one of that clax's own ([`Topic::clax`]): 400 `invalid_topic`
+/// otherwise, and nothing changes.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_clax(
+    State(s): State<AppState>,
+    d: clax_http::agent::DeniedToGrants,
+    o: SameOrigin,
+    who: clax_http::identity::Identity,
+    sees: clax_http::live_access::SeesLive,
+    via: Option<axum::Extension<clax_http::extension::ExtensionCredential>>,
+    hosted: Option<axum::Extension<clax_http::hosted::HostedRequest>>,
+    p: Result<Path<(String, String)>, PathRejection>,
+    req: Result<Json<UpdateBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    d.refuse_agents()?;
+    let (aid, id) = path(p)?;
+    let aid = parse_id(&aid)?;
+    let b = body(req)?;
+    for t in topics(&b.subscribe)?.iter().chain(&topics(&b.unsubscribe)?) {
+        if t.clax() != Some(aid.as_str()) {
+            return Err(ApiError::bad_request(
+                "invalid_topic",
+                format!(
+                    "'{}' is not a topic of {aid}'s own stream: follow it on /api/stream",
+                    t.name()
+                ),
+            ));
+        }
+    }
+    update(
+        State(s),
+        d,
+        o,
+        who,
+        sees,
+        via,
+        hosted,
+        Ok(Path(id)),
+        Ok(Json(b)),
+    )
+    .await
 }
 
 /// 429 `no_live_seat`: no live seat is free for the caller on an artifact

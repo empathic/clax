@@ -177,7 +177,7 @@ export const LEADER = "clax-stream";
  * line takes the lock and announces itself, and every tab sends it its
  * state again. */
 export const leaderLink: LinkMaker = async on => {
-  const { Hub } = await import("./stream-hub");
+  const { ClaxenHub: Hub } = await import("./stream-hub-claxen");
   const id = newId();
   const lock = `clax-tab:${id}`;
   const releaseTab = await holdLock(lock);
@@ -247,7 +247,7 @@ export const leaderLink: LinkMaker = async on => {
  * tab, which holds it as a lock that never frees, so a page whose timers
  * stood still (a suspended WebView, a sleeping laptop) is never expired. */
 export const localLink: LinkMaker = async on => {
-  const { Hub } = await import("./stream-hub");
+  const { ClaxenHub: Hub } = await import("./stream-hub-claxen");
   const hub = new Hub({ notify: true, host: onHost(), send: (_ids, msg) => on(msg), watchLock: () => {} });
   hub.receive("self", helloOf("self"));
   return { send: m => hub.receive("self", m), close: () => hub.close() };

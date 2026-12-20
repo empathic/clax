@@ -258,6 +258,20 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
         }
         Route::App => {}
     }
+    // A browser's request of a clax's live side or reads that carries the
+    // instance's ticket for its session, and no other credential: the
+    // clax's shell object, never the instance's
+    // (`clax::shell_route`, `clax_http::shell_gate`). Without a ticket the
+    // instance answers it as before.
+    if let Some(aid) = clax::shell_route(&req.method(), &path)
+        && carries_ticket_alone(&req)?
+    {
+        let shell = env
+            .durable_object(shell::CLAX_SHELL_BINDING)?
+            .get_by_name(aid)?;
+        let req = SyncComplete::told(&env, req, None).await?;
+        return SyncComplete::heard(to_object(&env, Some(shell), req).await?);
+    }
     // An artifact's room is one hub, in its own object: the app host's
     // socket goes there too.
     if let Some(aid) = app_room(&path) {
@@ -274,6 +288,25 @@ async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response
         return Response::try_from(res);
     }
     to_instance(&env, req).await
+}
+
+/// Whether `req` carries a ticket (`clax_http::shell_gate::TICKET_HEADER`,
+/// or on a WebSocket opening its `TICKET_QUERY` parameter) and no
+/// `Authorization` (an agent's or the owner's token, which the instance
+/// alone takes).
+fn carries_ticket_alone(req: &Request) -> Result<bool> {
+    use clax_http::shell_gate::{TICKET_HEADER, TICKET_QUERY};
+    if req.headers().has("authorization")? {
+        return Ok(false);
+    }
+    if req.headers().has(TICKET_HEADER)? {
+        return Ok(true);
+    }
+    let upgrade = req
+        .headers()
+        .get("upgrade")?
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    Ok(upgrade && req.url()?.query_pairs().any(|(k, _)| k == TICKET_QUERY))
 }
 
 /// A page view's report on a site host (`POST /_clax/api/analytics`,

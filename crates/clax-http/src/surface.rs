@@ -114,10 +114,19 @@ fn gather(s: &AppState, st: &Store, sid: &str, page: Option<&str>) -> clax_core:
     pages.extend(delivery.as_ref().map(|d| d.artifact_id.as_str()));
     pages.extend(page.as_deref());
     pages.dedup();
+    // A clax's presence is its own server's where it has one: what that
+    // server told of its engagement (`crate::engagement`) counts too.
+    let now = st.now_utc();
     let clax_at = viewer.as_deref().and_then(|v| {
         pages
             .iter()
-            .filter_map(|a| s.presence.engaged_at(a, v))
+            .flat_map(|a| {
+                [
+                    s.presence.engaged_at(a, v),
+                    s.engagement_heard.engaged_at(a, v, now),
+                ]
+            })
+            .flatten()
             .max()
     });
     let panel_open = s.stream.holds_panel(&key);

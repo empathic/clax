@@ -8,7 +8,8 @@
 // start it anew while its tabs' ports stay open (WebKit does, and hands the
 // new instance each open port): the instance knows nothing of those tabs,
 // and the welcome has each send its state again.
-import { Hub, type HubMsg, type TabMsg } from "./stream-hub";
+import type { HubMsg, TabMsg } from "./stream-hub";
+import { ClaxenHub as Hub } from "./stream-hub-claxen";
 
 // The worker's global, typed by what this file uses (the DOM library has no
 // SharedWorkerGlobalScope).

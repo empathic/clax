@@ -120,6 +120,13 @@ async fn respond(s: AppState, who: Identity, name: Option<String>) -> Result<Res
         for aid in s.presence.rename(&v.public_id, v.display_name.as_deref()) {
             clax_realtime::presence::announce(&s.events, &s.presence, &aid);
         }
+        // The claxen whose own servers list them hear of it too.
+        if !s.site_host.served_here() {
+            s.events.publish(clax_core::Event::Access {
+                artifact_id: None,
+                of: vec![clax_core::events::AccessOf::Named(v.public_id.clone())],
+            });
+        }
     }
     // `owner` marks the owner's browser (its agents are "Your agents", §10).
     let mut viewer = json!(viewer);
@@ -440,7 +447,11 @@ pub enum ReportedState {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PresenceBody {
-    artifact_id: String,
+    /// The artifact reported on: required on `PUT /api/viewers/me/presence`;
+    /// on `PUT /api/artifacts/<aid>/presence` the path's, which a body that
+    /// names one must name.
+    #[serde(default)]
+    artifact_id: Option<String>,
     state: ReportedState,
     #[serde(default)]
     r#where: Option<String>,
@@ -479,10 +490,51 @@ pub async fn set_presence(
     sees: clax_http::live_access::SeesLive,
     req: Result<Json<PresenceBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    use clax_core::presence::State as P;
     let b = body(req)?;
-    let id = parse_id(&b.artifact_id)?;
+    let aid = b.artifact_id.clone().ok_or_else(|| {
+        ApiError::bad_request("invalid_args", "artifact_id: the artifact reported on")
+    })?;
+    let id = parse_id(&aid)?;
     sees.check(&s.live_ids, id.as_str())?;
+    report_presence(s, who, id, b).await
+}
+
+/// `PUT /api/artifacts/<aid>/presence`: [`set_presence`] on the path's
+/// artifact, which a body that names one must name (400 `invalid_args`
+/// otherwise). The shell reports here: on the Worker the clax's own
+/// server (its shell object) answers it, which keeps the clax's presence.
+pub async fn set_artifact_presence(
+    State(s): State<AppState>,
+    _d: clax_http::agent::DeniedToGrants,
+    _o: SameOrigin,
+    who: Identity,
+    sees: clax_http::live_access::SeesLive,
+    p: Result<axum::extract::Path<String>, axum::extract::rejection::PathRejection>,
+    req: Result<Json<PresenceBody>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let id = parse_id(&super::artifacts::path(p)?)?;
+    let b = body(req)?;
+    if b.artifact_id.as_ref().is_some_and(|a| a != id.as_str()) {
+        return Err(ApiError::bad_request(
+            "invalid_args",
+            "artifact_id: the path's artifact, when given",
+        ));
+    }
+    sees.check(&s.live_ids, id.as_str())?;
+    report_presence(s, who, id, b).await
+}
+
+/// A presence report `b` of `who` on artifact `id` ([`set_presence`]),
+/// which the caller may see.
+async fn report_presence(
+    s: AppState,
+    who: Identity,
+    id: clax_core::ArtifactId,
+    b: PresenceBody,
+) -> Result<Json<Value>, ApiError> {
+    use clax_core::presence::State as P;
+    let aid = id.as_str().to_string();
+    let aid = aid.as_str();
     let (v, claim) = s
         .store_call(move |st| {
             st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
@@ -500,7 +552,6 @@ pub async fn set_presence(
         ReportedState::Here => P::Here,
         ReportedState::Away => P::Away,
     };
-    let aid = b.artifact_id.as_str();
     let presence_answer = |s: &AppState| {
         Json(json!({
             "people": s.presence.for_artifact(aid),
@@ -515,6 +566,7 @@ pub async fn set_presence(
             if s.presence.leave(aid, &v.public_id) {
                 clax_realtime::presence::announce(&s.events, &s.presence, aid);
             }
+            note_engagement(&s, aid);
             return Ok(presence_answer(&s));
         }
         // A page in use keeps its viewer's live seat (spec §16.1).
@@ -525,7 +577,7 @@ pub async fn set_presence(
     let changed = s
         .presence
         .report_engaged(
-            &b.artifact_id,
+            aid,
             &v.public_id,
             v.display_name.as_deref(),
             state,
@@ -547,5 +599,15 @@ pub async fn set_presence(
     if changed {
         clax_realtime::presence::announce(&s.events, &s.presence, aid);
     }
+    note_engagement(&s, aid);
     Ok(presence_answer(&s))
+}
+
+/// On a clax's own server, notes what a report changed of its people's
+/// engagement there, which the instance is told
+/// ([`clax_http::engagement::Told`]); nothing elsewhere.
+fn note_engagement(s: &AppState, aid: &str) {
+    if s.instance_link.is_some() {
+        s.engagement_told.note(&s.presence, aid, s.store.now_utc());
+    }
 }
