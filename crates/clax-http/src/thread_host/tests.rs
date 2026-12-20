@@ -244,6 +244,18 @@ fn begun(st: &Store, aid: &ArtifactId) {
         .unwrap();
 }
 
+/// Makes `aid` one whose threads the instance keeps (`move_refusal`: a
+/// queue's reports).
+fn kept_here(st: &Store, aid: &ArtifactId) {
+    rusqlite::Connection::open(st.home().db_path())
+        .unwrap()
+        .execute(
+            "UPDATE threads SET queue_id = 'q_reports' WHERE artifact_id = ?1",
+            rusqlite::params![aid.as_str()],
+        )
+        .unwrap();
+}
+
 fn thread_count(st: &Store, aid: &ArtifactId) -> usize {
     st.list_threads(aid, true, None, 100).unwrap().0.len()
 }
@@ -262,6 +274,7 @@ async fn a_local_daemon_holds_every_artifacts_threads_and_moves_none() {
 #[tokio::test]
 async fn a_move_refused_by_the_store_leaves_the_threads_here() {
     let (_d, st, aid) = instance();
+    kept_here(&st, &aid);
     let host = MovingThreads::new(FakeThreads::default(), st.clone());
     let e = host.move_threads(&aid).await.unwrap_err();
     assert!(
@@ -633,6 +646,7 @@ async fn a_clax_side_reads_its_threads_there_and_has_the_instance_move_them_once
 #[tokio::test]
 async fn a_clax_side_refuses_threads_the_instance_keeps() {
     let (_d, st, aid) = instance();
+    kept_here(&st, &aid);
     let (_t, threads) = thread_store();
     let wire = Arc::new(WireThreads::default());
     wire.stores
@@ -654,11 +668,20 @@ async fn a_clax_side_refuses_threads_the_instance_keeps() {
         ),
         "{e:?}"
     );
-    assert_eq!(thread_count(&st, &aid), 1, "the instance keeps them");
+    let rows: i64 = rusqlite::Connection::open(st.home().db_path())
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM threads WHERE artifact_id = ?1",
+            rusqlite::params![aid.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "the instance keeps them");
+    assert_eq!(st.threads_move_state(&aid).unwrap(), None, "nothing fenced");
 }
 
 /// A clax's host whose ask to move is the instance's own move, which the
-/// store refuses while `thread_rows::UNMOVED` lists anything.
+/// store refuses for an artifact whose threads it keeps.
 struct KeepsThem(Arc<WireThreads>, Arc<MovingThreads<Arc<WireThreads>>>);
 
 #[async_trait::async_trait]
@@ -699,20 +722,31 @@ impl ThreadHost for KeepsThem {
 }
 
 #[tokio::test]
-async fn the_pass_finishes_a_stopped_move_and_moves_none_while_moves_are_closed() {
+async fn the_pass_finishes_a_stopped_move_and_moves_the_artifacts_not_moved() {
+    assert!(clax_store::thread_rows::moves_open());
     let (_d, st, aid) = instance();
     let (_o, own) = own_store(&st, &aid);
     let fake = FakeThreads::default();
     fake.serve(&aid, own.clone());
     let host = MovingThreads::new(fake, st.clone());
-    assert!(!clax_store::thread_rows::moves_open());
-    assert_eq!(pass_over(&host, &st, 10).await, None, "nothing owed");
-    assert_eq!(st.threads_move_state(&aid).unwrap(), None);
     begun(&st, &aid);
     assert_eq!(pass_over(&host, &st, 10).await, Some(1));
     assert_eq!(st.threads_move_state(&aid).unwrap(), Some(MoveState::Moved));
     assert_eq!(thread_count(&own, &aid), 1);
-    assert_eq!(pass_over(&host, &st, 10).await, None);
+    assert_eq!(pass_over(&host, &st, 10).await, None, "nothing owed");
+    // One not moved is moved by the pass, with no request for it.
+    let (_d2, st2, aid2) = instance();
+    let (_o2, own2) = own_store(&st2, &aid2);
+    let fake2 = FakeThreads::default();
+    fake2.serve(&aid2, own2.clone());
+    let host2 = MovingThreads::new(fake2, st2.clone());
+    assert_eq!(pass_over(&host2, &st2, 10).await, Some(1));
+    assert_eq!(
+        st2.threads_move_state(&aid2).unwrap(),
+        Some(MoveState::Moved)
+    );
+    assert_eq!(thread_count(&own2, &aid2), 1);
+    assert_eq!(pass_over(&host2, &st2, 10).await, None);
 }
 
 /// Whatever an earlier pass found, the next is wanted at once while the

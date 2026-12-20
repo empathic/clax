@@ -174,7 +174,7 @@
 //! [`PASS_BATCH`]; the alarm is set again at once while anything is owed,
 //! or `clax_http::thread_host::PASS_RETRY` after a pass in which every
 //! one failed. While `clax_store::thread_rows::UNMOVED` lists anything,
-//! the pass moves no clax's threads. `POST /_internal/clax-shell/threads-move`
+//! the pass moves no clax's threads (it lists nothing). `POST /_internal/clax-shell/threads-move`
 //! moves one clax's threads at its shell object's ask.
 //!
 //! # Pushes

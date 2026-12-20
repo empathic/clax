@@ -243,9 +243,20 @@ fn a_clax_that_wrote_its_threads_takes_no_import() {
 }
 
 #[test]
-fn a_move_refuses_while_a_write_changes_what_the_outbox_does_not_carry() {
+fn a_move_begins_now_that_the_outbox_carries_every_write_effect_and_refuses_a_kept_one() {
+    assert!(UNMOVED.is_empty());
+    assert!(moves_open());
     let (_d, a, _b, aid, _) = setup();
-    assert!(!UNMOVED.is_empty());
+    assert_eq!(a.begin_threads_move(&aid).unwrap(), MoveState::Moving);
+    let (_d2, a, _b2, aid, _) = setup();
+    a.with_tx(|tx| {
+        tx.execute(
+            "UPDATE threads SET queue_id = 'q_reports' WHERE artifact_id = ?1",
+            params![aid.as_str()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
     let e = a.begin_threads_move(&aid).unwrap_err();
     assert!(
         matches!(

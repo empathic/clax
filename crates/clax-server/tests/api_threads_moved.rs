@@ -15,15 +15,30 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// Each artifact's own store, as the Worker's objects hold them, reached
-/// in process; an import waits for [`Stores::gate`] when one is set.
+/// in process; an import waits for [`Stores::gate`] when one is set. An
+/// artifact given none is given an empty one at its first import, as
+/// every clax on the Worker has a shell object.
+///
+/// While [`Stores::kept`] is set the daemon holds every artifact's threads
+/// and moves none, as before moves opened: a test writes its threads and
+/// reads its answers then, and [`begun`] lets moves go on.
 #[derive(Default)]
 struct Stores {
     stores: Mutex<HashMap<String, Arc<Store>>>,
     imports: Mutex<usize>,
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    kept: std::sync::atomic::AtomicBool,
+    dirs: Mutex<Vec<tempfile::TempDir>>,
 }
 
 impl Stores {
+    /// Stores whose daemon holds every artifact's threads until [`begun`].
+    fn kept() -> Arc<Stores> {
+        let s = Stores::default();
+        s.kept.store(true, std::sync::atomic::Ordering::SeqCst);
+        Arc::new(s)
+    }
+
     fn store_of(&self, aid: &ArtifactId) -> Result<Arc<Store>> {
         self.stores
             .lock()
@@ -32,12 +47,28 @@ impl Stores {
             .cloned()
             .ok_or(CoreError::NotFound)
     }
+
+    /// `aid`'s own store, an empty one made when it has none.
+    fn store_or_new(&self, aid: &ArtifactId) -> Arc<Store> {
+        if let Ok(st) = self.store_of(aid) {
+            return st;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+        self.dirs.lock().unwrap().push(dir);
+        self.stores
+            .lock()
+            .unwrap()
+            .entry(aid.as_str().to_string())
+            .or_insert(own)
+            .clone()
+    }
 }
 
 #[async_trait::async_trait]
 impl ThreadHost for Stores {
     fn held_here(&self) -> bool {
-        false
+        self.kept.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     async fn import(&self, aid: &ArtifactId, rows: ThreadExport) -> Result<()> {
@@ -47,7 +78,7 @@ impl ThreadHost for Stores {
             let _ = g.await;
         }
         let id = aid.clone();
-        self.store_of(aid)?
+        self.store_or_new(aid)
             .call(move |st| st.import_threads(&id, &rows))
             .await
     }
@@ -174,10 +205,12 @@ async fn moving(stores: Arc<Stores>) -> (TestServer, String, String, String, tem
 }
 
 /// Begins a move of `aid`'s threads at `st` as one does before it stops:
-/// fenced, nothing else (the store refuses to begin one while
-/// `thread_rows::UNMOVED` lists anything, so the test writes the fence's
-/// row itself).
-fn begun(st: &Store, aid: &str) {
+/// fenced, nothing else (the test writes the fence's row itself), and
+/// lets the daemon of `stores` move threads from now on.
+fn begun(stores: &Stores, st: &Store, aid: &str) {
+    stores
+        .kept
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     rusqlite::Connection::open(st.home().db_path())
         .unwrap()
         .execute(
@@ -246,9 +279,9 @@ async fn a_local_daemon_holds_its_threads_and_its_routes_answer_as_before() {
 /// store's, which a read and a write are handed to.
 #[tokio::test]
 async fn the_first_thread_request_after_a_stopped_move_finishes_it_and_never_meets_the_fence() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     // Handed to their own store, which answers it as one store does: the
     // thread was never sent, so the reply is guidance.
     let (status, v) = body(agent_reply(&ts, &sid, &aid, &tid).await).await;
@@ -266,11 +299,11 @@ async fn the_first_thread_request_after_a_stopped_move_finishes_it_and_never_mee
 /// answered once the threads moved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_request_during_a_move_waits_for_it() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
     let (open, gate) = tokio::sync::oneshot::channel();
     *stores.gate.lock().unwrap() = Some(gate);
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     let ts = Arc::new(ts);
     // The first request finishes the stopped move, and stops at its import.
     let first = {
@@ -336,7 +369,7 @@ async fn bytes(ts: &TestServer, path: &str) -> (u16, Vec<u8>) {
 /// move, and a thread written after it has its clip read there too.
 #[tokio::test]
 async fn a_moved_threads_clip_and_who_approves_first_answer_as_before() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, _sid, aid, tid, dir) = moving(stores.clone()).await;
     sharing_content(&ts, &stores, &aid, &dir);
     let made = ts
@@ -358,7 +391,7 @@ async fn a_moved_threads_clip_and_who_approves_first_answer_as_before() {
     assert_eq!(before.0, (200, clax_testkit::FAKE_PNG.to_vec()));
     assert_eq!(before.1, 404, "a thread with no clip");
     assert_eq!(before.2.0, 200, "{:?}", before.2.1);
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
     assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
     assert_eq!(reads().await, before);
@@ -402,7 +435,7 @@ async fn body(res: reqwest::Response) -> (u16, Value) {
 /// store, by the instance's view code: the same answer as before the move.
 #[tokio::test]
 async fn a_read_of_moved_threads_answers_as_one_store_did() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, _sid, aid, tid, _dir) = moving(stores.clone()).await;
     let owners = ts.thread_as_owner(&aid, "And the title.").await["id"]
         .as_str()
@@ -424,7 +457,7 @@ async fn a_read_of_moved_threads_answers_as_one_store_did() {
         body(get(&ts, &aid, &owners).await).await,
     );
     assert_eq!(before.0.0, 200, "{:?}", before.0.1);
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     let after = (
         body(list(&ts, &aid).await).await,
         body(get(&ts, &aid, &tid).await).await,
@@ -496,11 +529,11 @@ async fn writes(ts: &TestServer, aid: &str) -> Vec<(u16, Value)> {
 /// answered as a single store answers it.
 #[tokio::test]
 async fn a_viewers_writes_of_moved_threads_are_made_there_and_answered_as_before() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, _sid, aid, tid, _dir) = moving(stores.clone()).await;
     let here = writes(&ts, &aid).await;
     assert!(here.iter().all(|(s, _)| *s < 300), "{here:?}");
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     let there = writes(&ts, &aid).await;
     assert_eq!(there, here);
     assert_eq!(threads_at(&ts.store, &aid), 0, "the instance holds none");
@@ -536,9 +569,9 @@ async fn handed(ts: &TestServer, sid: &str) -> Vec<String> {
 /// thread's facts and comment digests, and the thread reads as sent.
 #[tokio::test]
 async fn a_moved_thread_is_sent_and_its_later_comments_delivered_as_at_one_store() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
     assert_eq!(threads_at(&ts.store, &aid), 0);
     let sent = ts
@@ -576,9 +609,9 @@ async fn a_moved_thread_is_sent_and_its_later_comments_delivered_as_at_one_store
 /// at one store.
 #[tokio::test]
 async fn a_moved_thread_is_batch_sent_and_handed_off_as_at_one_store() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
     assert_eq!(threads_at(&ts.store, &aid), 0);
     let sent = ts
@@ -625,7 +658,7 @@ async fn claxbot_on_moved_threads_passes_the_bot_host_conformance_suite() {
     use clax_store::bot_runs::{NewRun, RequestKind};
     use clax_store::credits::KeySource;
     use clax_store::flags::Flag;
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, _sid, aid, inside, _dir) = moving(stores.clone()).await;
     let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
     let outside = id_of(&ts.thread(&aid, 1, "Not sent to ClaxBot.").await);
@@ -633,7 +666,7 @@ async fn claxbot_on_moved_threads_passes_the_bot_host_conformance_suite() {
     let foreign = id_of(&ts.thread(&other, 1, "Another artifact's.").await);
     let rae = ts.person("Rae").await.public_id;
     let vic = ts.person("Vic").await.public_id;
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
     assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
     let st = ts.store.clone();
@@ -744,9 +777,9 @@ async fn as_owner_browser(
 #[tokio::test]
 async fn a_moved_thread_goes_to_claxbot_and_a_comment_queues_a_follow_up() {
     use reqwest::Method;
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, _sid, aid, tid, _dir) = moving(stores.clone()).await;
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
     assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
     let (s, v) = as_owner_browser(
@@ -825,13 +858,14 @@ async fn listed(ts: &TestServer, aid: &str) -> Vec<String> {
 
 /// A merge rule over two live pages whose threads moved to their own
 /// stores re-files both threads onto the rule's page: each crosses from
-/// its page's own store to the instance, which holds the new page's, once;
+/// its page's own store to the instance, which holds the new page's, once,
+/// and moves with that page's threads at its first thread request;
 /// deleting the rule sends each back to its own page's store, once. The
 /// routes list them on the page they are on throughout.
 #[tokio::test]
 async fn a_merge_and_unmerge_of_live_pages_whose_threads_moved_carries_each_thread_once() {
     const ORIGIN: &str = "http://localhost:5173";
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let host = stores.clone();
     let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
     let v = ts.viewer(Some("Ana")).await;
@@ -846,7 +880,7 @@ async fn a_merge_and_unmerge_of_live_pages_whose_threads_moved_carries_each_thre
             .unwrap();
         stores.stores.lock().unwrap().insert(aid.clone(), own);
         dirs.push(dir);
-        begun(&ts.store, aid);
+        begun(&stores, &ts.store, aid);
     }
     // The first thread request on each finishes its move.
     assert_eq!(listed(&ts, &one).await, vec![t1.clone()]);
@@ -876,12 +910,16 @@ async fn a_merge_and_unmerge_of_live_pages_whose_threads_moved_carries_each_thre
     assert_eq!(threads_at(&ts.store, &page), 2);
     assert_eq!(threads_at(&own(&one), &one), 0);
     assert_eq!(threads_at(&own(&two), &two), 0);
-    assert_eq!(listed(&ts, &page).await, both);
     for t in [&t1, &t2] {
         let th = ts.store.get_thread(t).unwrap().unwrap();
         assert_eq!(th.comments.len(), 1, "carried once");
         assert!(ts.store.thread_transfer(t).unwrap().is_none());
     }
+    // The first thread request on the rule's page moves its threads to a
+    // store of its own, as any clax's.
+    assert_eq!(listed(&ts, &page).await, both);
+    assert_eq!(threads_at(&ts.store, &page), 0);
+    assert_eq!(threads_at(&own(&page), &page), 2);
 
     let rule = merged["rule"]["id"].as_str().unwrap();
     let res = ts
@@ -897,6 +935,7 @@ async fn a_merge_and_unmerge_of_live_pages_whose_threads_moved_carries_each_thre
     assert_eq!(back["remaining"], 0, "{back}");
     // Each back on its own page's store, once.
     assert_eq!(threads_at(&ts.store, &page), 0);
+    assert_eq!(threads_at(&own(&page), &page), 0);
     for (aid, t) in [(&one, &t1), (&two, &t2)] {
         assert_eq!(threads_at(&ts.store, aid), 0);
         let st = own(aid);
@@ -914,9 +953,9 @@ async fn a_merge_and_unmerge_of_live_pages_whose_threads_moved_carries_each_thre
 /// once: the agent is handed them, and a second poll hands nothing.
 #[tokio::test]
 async fn a_persons_at_agent_on_moved_threads_is_sent_at_the_instance_once() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
     assert_eq!(threads_at(&ts.store, &aid), 0);
     let more = ts
@@ -962,9 +1001,9 @@ async fn owned(ts: &TestServer) -> Vec<Value> {
 /// owner, and so does the thread at its own store, which reads it so.
 #[tokio::test]
 async fn a_sessions_end_releases_its_moved_threads_as_at_one_store() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
     let sent = ts
         .authed(ts.client.post(format!(
@@ -1007,9 +1046,9 @@ async fn a_sessions_end_releases_its_moved_threads_as_at_one_store() {
 /// reader at the instance finds them.
 #[tokio::test]
 async fn an_artifacts_delete_takes_what_the_instance_keeps_of_its_moved_threads() {
-    let stores = Arc::new(Stores::default());
+    let stores = Stores::kept();
     let (ts, _sid, aid, tid, _dir) = moving(stores.clone()).await;
-    begun(&ts.store, &aid);
+    begun(&stores, &ts.store, &aid);
     assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
     assert!(ts.store.facts_thread(&tid).unwrap().is_some());
     let res = ts

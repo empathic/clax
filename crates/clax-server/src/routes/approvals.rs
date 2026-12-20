@@ -325,7 +325,7 @@ pub async fn create(
                     }
                     // A missing thread too, before the store checks the
                     // author: one out of reach answers as it does.
-                    Scope::Thread(t) => match st.get_thread(t)? {
+                    Scope::Thread(t) => match st.facts_thread(t)? {
                         Some(th) if reads(&th.artifact_id)? => None,
                         _ => Some(("unknown_thread", "the scope names no thread")),
                     },
@@ -464,7 +464,7 @@ pub async fn ask(
     };
     if let Some(tid) = b.thread_id.clone() {
         let aid = s
-            .store_call(move |db| Ok(db.get_thread(&tid)?.map(|t| t.artifact_id)))
+            .store_call(move |db| Ok(db.facts_thread(&tid)?.map(|t| t.artifact_id)))
             .await?
             .ok_or_else(ApiError::not_found)?;
         a.named_artifact(&s, &aid).await?;

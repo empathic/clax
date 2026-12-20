@@ -18,18 +18,19 @@
 //! moved, a read of them (a list, one thread) is answered from their own
 //! store by one typed call ([`ThreadHost::call`],
 //! [`clax_store::thread_calls`]), the instance rendering the view with its
-//! own rows and visibility code; every other thread route is refused (503
-//! `threads_elsewhere`) until its call exists.
+//! own rows and visibility code; a write by a typed write call
+//! ([`ThreadHost::write`]), a clip's bytes by [`ThreadHost::clip`]; a
+//! thread route no call serves is refused (503 `threads_elsewhere`).
 //!
 //! A move begins at an artifact's first thread request at the instance
 //! (lazily, in [`MovingThreads::hold`]) and from the host's timer, a batch
 //! of artifacts at a time ([`pass`], wanted whenever [`next_pass`] finds
 //! something owed), as each clax's access record moves
 //! (`crate::access_host`). Neither begins one while
-//! [`clax_store::thread_rows::UNMOVED`] lists anything: the store refuses
-//! every move until the outbox carries every write effect of a thread, so
-//! in this build no artifact's threads move outside tests, and a request
-//! finds them here.
+//! [`clax_store::thread_rows::UNMOVED`] lists anything (the store refuses
+//! every move until the outbox carries every write effect of a thread);
+//! it lists nothing, so moves are open
+//! ([`clax_store::thread_rows::moves_open`]).
 //!
 //! # The clax's side
 //!

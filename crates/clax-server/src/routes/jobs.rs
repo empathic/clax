@@ -480,7 +480,8 @@ pub async fn put_thread(
     if s.hosted.is_some() {
         let t = tid.clone();
         let of = s
-            .store_call(move |st| Ok(st.get_thread(&t)?.map(|t| t.artifact_id)))
+            // A moved thread's artifact from its summary.
+            .store_call(move |st| Ok(st.facts_thread(&t)?.map(|t| t.artifact_id)))
             .await?;
         if let Some(aid) = of {
             match clax_http::hosted::require_reach(&s, hosted.as_deref(), &aid).await {

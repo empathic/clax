@@ -157,7 +157,8 @@ pub const STAYS: &[(&str, &str)] = &[
     ),
     (
         "inbox_items",
-        "each person's inbox, the instance's; listed in UNMOVED",
+        "each person's inbox, the instance's; a clax's writes reach it as `inbox.reply` \
+         and `inbox.look` operations, and a publish's items read the threads' summaries",
     ),
     (
         "feedback",
@@ -290,35 +291,21 @@ pub struct Unmoved {
 /// ([`Store::summarise_moving`]).
 pub const SUMMARY_PAGE: usize = 50;
 
-/// What the outbox does not carry yet (see [`Unmoved`]). Delivered
-/// already: audit records, a quickstart's stop, an agent reply's inbox
-/// items, a look's read marks, the threads' summaries and comment digests
-/// the instance reads attention, participants, a publish's inbox items
-/// and its deliveries from. The other way, a publish's version links
-/// ([`link_moved_in`]) and what the instance decides of a thread's
-/// delivery (`thread.delivery`).
-pub const UNMOVED: &[Unmoved] = &[
-    Unmoved {
-        what: "requests of a moved artifact's threads not handed to its own store yet: \
-               the clip and approves-first reads, and at a clax's own server a person's \
-               comment that sends to agents (crate::thread_calls)",
-        at: "crates/clax-server/src/routes/threads.rs",
-    },
-    Unmoved {
-        what: "other readers and writers of the thread tables at the instance: sessions' \
-               open owned threads and a session's end releasing them (sessions.rs, \
-               threads.target_session_id, which ownership at the instance needs a row of \
-               its own for), and an artifact's delete (artifacts.rs), which deletes its \
-               thread rows here and would leave a moved artifact's summaries and its own \
-               store's rows. A live page's threads never move (move_refusal); quickstart \
-               reads a moved artifact's summaries",
-        at: "crates/clax-store/src/sessions.rs",
-    },
-    Unmoved {
-        what: "thread events of the artifact's own bus told to the instance's stream",
-        at: "crates/clax-http/src/clax_link.rs DocsHeard",
-    },
-];
+/// What the outbox does not carry yet (see [`Unmoved`]): nothing, so
+/// every artifact's threads may move ([`moves_open`]). Delivered: audit
+/// records, a quickstart's stop, an agent reply's inbox items, a look's
+/// read marks, the threads' summaries and comment digests (the instance
+/// reads attention, participants, a publish's inbox items, its
+/// deliveries, sessions' owned threads and who approves first from
+/// them), and a person's comment that may send to agents
+/// (`comment.sends`, decided at the instance). The other way, a publish's
+/// version links ([`link_moved_in`]) and what the instance decides of a
+/// thread's delivery and ownership (`thread.delivery`). The clip and
+/// thread events are read or told from the thread's own store
+/// (`clax_http::thread_host::ThreadHost::clip`,
+/// `clax_http::clax_link::DocsHeard`), and an artifact's delete takes the
+/// instance's summaries of its moved threads.
+pub const UNMOVED: &[Unmoved] = &[];
 
 /// An artifact's thread rows as one store hands them to another
 /// ([`Store::export_threads`]), with the newest viewer fold
