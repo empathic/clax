@@ -25,6 +25,7 @@
   import HaikuLine from "./HaikuLine.svelte";
   import { ticker } from "./ticker.svelte";
   import ViewerName from "./ViewerName.svelte";
+  import { agentCardState, focusPeopleRow, openAgentCard } from "./agent-card.svelte";
 
   let { ctl, s, onClose }: { ctl: ArtifactController; s: ViewState & { data: Loaded }; onClose(): void } = $props();
   let panel: HTMLDivElement | undefined = $state();
@@ -116,6 +117,7 @@
   // Asked for a name to reopen a thread: closed with none given, the reopen
   // is forgotten, and focus goes back to that thread's card.
   function close() {
+    focusPeopleRow(null);
     const back = s.askName ? askedHead() : null;
     if (s.askName && !s.me?.display_name && !panel?.querySelector<HTMLInputElement>(".viewer-name")?.value.trim()) ctl.forgetReopen();
     onClose();
@@ -131,12 +133,24 @@
   });
   function outside(e: PointerEvent) {
     const t = e.target as Element;
-    // A press in another dialog (a page's consent prompt over the shell) leaves it open.
+    // A press in another dialog (a page's consent prompt over the shell, an agent's card over the panel) leaves it open.
     if (!panel || panel.contains(t) || t.closest?.("button.who, [role=dialog], [role=alertdialog]")) return;
+    focusPeopleRow(null);
     // Focus stays where the press put it: moving it by script after a press
     // elsewhere (a consent dialog's Allow) would be shell input of its own.
     onClose();
   }
+  // Opened on an agent's row (an agent card's "here now ↑"): that row is
+  // brought into view and its name takes focus.
+  $effect(() => {
+    const h = agentCardState.focus;
+    if (!h || !panel) return;
+    void settled().then(() => {
+      const row = panel?.querySelector<HTMLElement>(`.prow.agent[data-handle="${CSS.escape(h)}"]`);
+      row?.scrollIntoView({ block: "nearest" });
+      row?.querySelector<HTMLElement>("button.aname")?.focus({ preventScroll: true });
+    });
+  });
   // On wide screens the panel opens under the roster, kept inside the bar.
   let left: string | undefined = $state();
   $effect(() => {
@@ -182,9 +196,9 @@
     {@const name = names.get(a.handle) ?? a.harness}
     {@const w = newestFirst(s.working).find(x => x.agent === a.handle)}
     {@const held = waiting(a.handle, name)}
-    <div class="prow agent">
+    <div class={["prow agent", agentCardState.focus === a.handle && "on"]} data-handle={a.handle}>
       <span class={["tok a", w && "work"]} aria-hidden="true">{agentMark(names.get(a.handle), a.harness)}</span>
-      <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}>{theirs(a.handle) ? `${name} · ${midName(personOf(a.handle)!.name)}` : name}</b>
+      <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}><button type="button" class="aname" aria-haspopup="dialog" onclick={e => openAgentCard(a.handle, e.currentTarget)}>{theirs(a.handle) ? `${name} · ${midName(personOf(a.handle)!.name)}` : name}</button></b>
       {#if held}
         <p class="on">{held}</p>
       {:else if w}
@@ -225,6 +239,9 @@
     .people:focus { outline: none; }
     .prow p.muted { color: var(--muted); } .prow .on { color: var(--agent-ink); font-weight: 600; }
     .prow p.nowake { color: var(--muted); font-style: italic; }
+    .prow b .aname { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .prow b .aname:not(:disabled):hover { background: none; text-decoration: underline; text-underline-offset: 2px; }
+    .prow.agent.on { background: var(--accent-tint); }
     .prow .hk { font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 2px; }
     .prow.edit .nm { font: 600 14px var(--font); color: var(--fg); }
     .prow.edit .viewer-name { flex: 1; min-width: 140px; }

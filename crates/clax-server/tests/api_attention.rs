@@ -190,6 +190,75 @@ async fn participants_name_agents_by_handle_only() {
 }
 
 #[tokio::test]
+async fn an_agent_carries_its_session_start_and_its_branch_only_for_its_own_person() {
+    let ts = TestServer::spawn().await;
+    let res = ts
+        .post_json(
+            "/api/sessions",
+            json!({"harness": "claude", "harness_session_id": "att-br", "cwd": "/w/clax",
+                   "repo": "clax", "branch": "ux/agent-card"}),
+        )
+        .await;
+    assert_eq!(res.status(), 201);
+    let s: Value = res.json().await.unwrap();
+    let sid = s["session"]["id"].as_str().unwrap().to_string();
+    let started = s["session"]["started_at"].as_str().unwrap().to_string();
+    let aid = ts.publish_as(&sid, "T", "<main><h2>Plan</h2></main>").await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The owner: the owner's agent, with its branch.
+    let v: Value = ts
+        .get_authed(&format!("/api/artifacts/{aid}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let agent = &v["artifact"]["participants"]["agents"][0];
+    assert_eq!(agent["started_at"], started.as_str());
+    assert_eq!(agent["branch"], "ux/agent-card");
+    let list: Value = ts
+        .get_authed(&format!("/api/artifacts?artifact={aid}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        list["artifacts"][0]["participants"]["agents"][0]["branch"],
+        "ux/agent-card"
+    );
+    // A viewer who is neither the owner nor a connected person reads
+    // neither; nor does an agent.
+    let alex = ts.viewer(Some("Alex")).await;
+    let other: Value = ts
+        .client
+        .get(format!("{}/api/artifacts/{aid}", ts.base))
+        .header("cookie", format!("clax_viewer={}", alex.cookie))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let agent = &other["artifact"]["participants"]["agents"][0];
+    assert!(agent.get("started_at").is_none(), "{agent}");
+    assert!(agent.get("branch").is_none(), "{agent}");
+    assert!(!other.to_string().contains("ux/agent-card"));
+    let as_agent: Value = ts
+        .authed(ts.client.get(format!("{}/api/artifacts/{aid}", ts.base)))
+        .header("x-clax-session", &sid)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let agent = &as_agent["artifact"]["participants"]["agents"][0];
+    assert!(agent.get("started_at").is_none(), "{agent}");
+    assert!(agent.get("branch").is_none(), "{agent}");
+}
+
+#[tokio::test]
 async fn the_last_version_a_person_viewed_is_public_and_their_looks_are_not() {
     let ts = TestServer::spawn().await;
     let (_sid, aid) = artifact(&ts).await;

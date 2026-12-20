@@ -5,7 +5,8 @@
   // from the left in red-orange, agents from the right in green, the page a
   // dot between. The viewer is nearest the centre and underlined. A person
   // present (`presence`, by public ID) carries a here dot, or is dimmed when
-  // away or gone (spec §10, "Presence"). Props are
+  // away or gone (spec §10, "Presence"). Each agent's token carries its
+  // handle (`data-handle`): the top bar opens its card from it. Props are
   // read off `p` and every class is static, so neither entry needs a prop or class runtime for it.
   import type { Participants } from "../api";
   import type { Working } from "../view/working-model";
@@ -51,10 +52,10 @@
   <span class="hub" aria-hidden="true"></span>
   <span class="side agt">
     {#each p.agents.slice(0, p.max) as a (a.handle)}
-      {#if busy.has(a.handle)}<span class="tok a work" title={named(a)}>{mark(a)}</span>
-      {:else if asleep(a)}<span class="tok a nowake" title={named(a) + NOWAKE}>{mark(a)}</span>
-      {:else if unsure(a)}<span class="tok a maywake" title={named(a) + MAYWAKE}>{mark(a)}</span>
-      {:else}<span class="tok a" title={named(a)}>{mark(a)}</span>{/if}
+      {#if busy.has(a.handle)}<span class="tok a work" data-handle={a.handle} title={named(a)}>{mark(a)}</span>
+      {:else if asleep(a)}<span class="tok a nowake" data-handle={a.handle} title={named(a) + NOWAKE}>{mark(a)}</span>
+      {:else if unsure(a)}<span class="tok a maywake" data-handle={a.handle} title={named(a) + MAYWAKE}>{mark(a)}</span>
+      {:else}<span class="tok a" data-handle={a.handle} title={named(a)}>{mark(a)}</span>{/if}
     {/each}
     {#if p.agents.length > p.max}<span class="tok more">+{p.agents.length - p.max}</span>{/if}
   </span>

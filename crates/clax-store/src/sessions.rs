@@ -454,6 +454,16 @@ pub(super) fn live_name_looks_like(
     Ok(false)
 }
 
+/// The branch a registration or join reports, as `sessions.branch` keeps
+/// it: trimmed; `None` when blank or longer than 255 bytes (a git ref name
+/// that long is not one a person reads), so the stored branch is one the
+/// harness reported or none, never a cut-down one.
+fn kept_branch(branch: Option<&str>) -> Option<&str> {
+    branch
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && b.len() <= 255)
+}
+
 /// The name a session of `harness` registering from `repo` and `branch`
 /// is given (spec §11, R3): the first of [`clax_core::names::candidates`] that
 /// is neither reserved nor a live session's other than `except`'s.
@@ -611,7 +621,8 @@ impl Store {
                                           ELSE COALESCE(parent_pid, ?3) END,
                         harness_session_id = COALESCE(harness_session_id, ?4), last_seen_at = ?5,
                         cwd = CASE WHEN cwd = '' THEN ?6 ELSE cwd END,
-                        transcript_path = COALESCE(?7, transcript_path)
+                        transcript_path = COALESCE(?7, transcript_path),
+                        branch = COALESCE(?8, branch)
                      WHERE id = ?1",
                     params![
                         id,
@@ -620,7 +631,8 @@ impl Store {
                         r.harness_session_id,
                         now,
                         r.cwd,
-                        r.transcript_path
+                        r.transcript_path,
+                        kept_branch(r.branch.as_deref())
                     ],
                 )?;
                 if facts(tx, &id)? != facts_before {
@@ -671,8 +683,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO sessions (id, harness, harness_session_id, cwd, pid, parent_pid,
                     started_at, last_seen_at, agent_handle, transcript_path,
-                    grant_id, person, name, name_source, secret_sha256)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 'derived', ?13)",
+                    grant_id, person, name, name_source, secret_sha256, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 'derived', ?13, ?14)",
                 params![
                     id,
                     r.harness,
@@ -686,7 +698,8 @@ impl Store {
                     grant,
                     person,
                     name,
-                    secret.as_ref().map(Secret::sha256_hex)
+                    secret.as_ref().map(Secret::sha256_hex),
+                    kept_branch(r.branch.as_deref())
                 ],
             )?;
             self.record_session(tx, ctx, AuditKind::SessionStart, &id, &r.harness)?;
@@ -816,9 +829,18 @@ impl Store {
                         "UPDATE sessions SET harness_session_id = COALESCE(harness_session_id, ?2),
                             parent_pid = COALESCE(parent_pid, ?3), last_seen_at = ?4,
                             cwd = CASE WHEN cwd = '' THEN COALESCE(?5, cwd) ELSE cwd END,
-                            transcript_path = COALESCE(?6, transcript_path)
+                            transcript_path = COALESCE(?6, transcript_path),
+                            branch = COALESCE(?7, branch)
                          WHERE id = ?1",
-                        params![id, harness_session_id, parent_pid, now, cwd, transcript_path],
+                        params![
+                            id,
+                            harness_session_id,
+                            parent_pid,
+                            now,
+                            cwd,
+                            transcript_path,
+                            kept_branch(branch)
+                        ],
                     )?;
                     let after = facts(tx, &id)?;
                     if after != before {
@@ -857,8 +879,8 @@ impl Store {
                     tx.execute(
                         "INSERT INTO sessions (id, harness, harness_session_id, cwd, pid, parent_pid,
                             started_at, last_seen_at, agent_handle, transcript_path, grant_id, person,
-                            name, name_source, secret_sha256)
-                         VALUES (?1, ?2, ?3, ?6, NULL, ?4, ?5, ?5, ?7, ?8, ?9, ?10, ?11, 'derived', ?12)",
+                            name, name_source, secret_sha256, branch)
+                         VALUES (?1, ?2, ?3, ?6, NULL, ?4, ?5, ?5, ?7, ?8, ?9, ?10, ?11, 'derived', ?12, ?13)",
                         params![
                             id,
                             harness,
@@ -871,7 +893,8 @@ impl Store {
                             grant_id,
                             person,
                             name,
-                            secret.as_ref().map(Secret::sha256_hex)
+                            secret.as_ref().map(Secret::sha256_hex),
+                            kept_branch(branch)
                         ],
                     )?;
                     self.record_session(tx, ctx, AuditKind::SessionStart, &id, harness)?;
@@ -2471,6 +2494,44 @@ mod tests {
 
         fn assert_invalid(r: Result<Session>, want: &str) {
             assert_eq!(code(r), want);
+        }
+
+        /// `sessions.branch` of session `id`.
+        fn branch_of(st: &Store, id: &str) -> Option<String> {
+            st.with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT branch FROM sessions WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+        }
+
+        #[test]
+        fn a_session_keeps_the_branch_it_last_reported_and_none_that_is_blank_or_overlong() {
+            let (_d, _c, st) = store();
+            let mut r = reg_repo("claude", "web", " fix/axis ");
+            r.parent_pid = Some(4242);
+            let a = st.register_session(DAEMON, r.clone()).unwrap();
+            assert_eq!(branch_of(&st, &a.id).as_deref(), Some("fix/axis"));
+            // A refresh that reports none keeps it; one that reports another takes it.
+            r.branch = None;
+            let again = st.register_session(DAEMON, r.clone()).unwrap();
+            assert_eq!(again.id, a.id);
+            assert_eq!(branch_of(&st, &a.id).as_deref(), Some("fix/axis"));
+            r.branch = Some("feature/legend".into());
+            st.register_session(DAEMON, r.clone()).unwrap();
+            assert_eq!(branch_of(&st, &a.id).as_deref(), Some("feature/legend"));
+            // Blank or overlong is no branch at all, never a cut-down one.
+            let blank = st
+                .register_session(DAEMON, reg_repo("codex", "web", "  "))
+                .unwrap();
+            assert_eq!(branch_of(&st, &blank.id), None);
+            let long = st
+                .register_session(DAEMON, reg_repo("pi", "web", &"b".repeat(256)))
+                .unwrap();
+            assert_eq!(branch_of(&st, &long.id), None);
         }
 
         #[test]

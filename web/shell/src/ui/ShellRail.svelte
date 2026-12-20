@@ -26,6 +26,8 @@
   import { drawer, motion } from "./drawer.svelte";
   import Rail from "./Rail.svelte";
   import StripFlag from "./StripFlag.svelte";
+  import { openAgentCard } from "./agent-card.svelte";
+  import { newestFirst } from "../view/working-model";
 
   let { ctl, s }: { ctl: ArtifactController; s: ViewState & { data: Loaded } } = $props();
   // Each input on its own, so the timeline is computed again only when one
@@ -121,7 +123,7 @@
 
 <aside class="rail" aria-label="Activity" {@attach plot}>
   <Rail {tl} side={drawer.prefs.layout === "left" ? "left" : "right"} working={s.working.length > 0} asking={asking.current} {height} onOpen={() => open()}
-    {threads} {numbers} {fresh} onShow={show} />
+    {threads} {numbers} {fresh} onShow={show} onAgent={a => { const w = newestFirst(s.working)[0]; if (w) openAgentCard(w.agent, a); }} />
   {#if flag}
     <StripFlag {flag} side={drawer.prefs.layout === "left" ? "left" : "right"} sendLabel={`Send to @${target ?? "agent"}`}
       onSend={() => send(flag?.tid ?? null)} onShow={() => show(flag?.tid ?? null)} onGone={() => { flag = null; }} />

@@ -18,6 +18,7 @@
   import { waitingLabel } from "../waiting";
   import { clock, midName, whose } from "../view/working-model";
   import { cardLinkLines, linkTag, remoteAuthor, remoteVersion } from "../view/linked-model";
+  import { openAgentCard } from "./agent-card.svelte";
 
   type Props = {
     t: Thread; n?: number; now: Date; me?: Viewer | null; selected: string | null; file: string | null;
@@ -162,6 +163,14 @@
   // viewer unknown is taken for the owner); the person shows on hover.
   const owner = $derived(t.owner?.live ? t.owner : null);
   const mine = $derived(!!owner && (me && !me.owner ? owner.person === me.public_id : owner.person === null));
+  /** A press on the owner chip (inside the head's button) opens its agent's card instead. */
+  const chipPress = (e: MouseEvent) => {
+    const chip = owner && (e.target as Element).closest(".owner-chip");
+    if (!chip || !owner) return false;
+    e.stopPropagation();
+    openAgentCard(owner.handle ?? owner.name ?? "", chip);
+    return true;
+  };
   const open = $derived(!fold || fold.open);
   const replies = $derived(t.comments.length - 1);
   /** Folds or opens the card; focus left inside what folds goes to its head. */
@@ -184,11 +193,11 @@
       onclick={e => { e.stopPropagation(); onToggle(t, e.shiftKey); }} />{/if}
     {#if fold}
       <button type="button" class="card-head" bind:this={head} aria-expanded={fold.open} aria-controls={body}
-        onclick={e => { e.stopPropagation(); toggle(!fold.open); }}
+        onclick={e => { if (chipPress(e)) return; e.stopPropagation(); toggle(!fold.open); }}
         ><span class="fold-caret" aria-hidden="true"></span><span class="anchor-label">{anchorLabel(t.anchor)}</span>{@render badge?.()}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}{@render chip()}<span class="muted small">{when}</span
       ></button>
     {:else}
-      <button type="button" class="card-head" bind:this={head} aria-pressed={selected === t.id} onclick={e => { e.stopPropagation(); onSelect(t); }}
+      <button type="button" class="card-head" bind:this={head} aria-pressed={selected === t.id} onclick={e => { if (chipPress(e)) return; e.stopPropagation(); onSelect(t); }}
         >{#if n !== undefined}<span class="thread-num">{n}</span>{/if}<span class="anchor-label">{anchorLabel(t.anchor)}</span
         >{#if outdated}<span class="vt out">outdated</span>{/if}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}{@render chip()}<span class="muted small">{when}</span
       ></button>
@@ -209,7 +218,7 @@
       {@const ra = remoteAuthor(c)}
       {@const cs = lines.comments.get(c.id)}
       <div class={["msg", c.author_kind === "agent" ? "agent" : "you"]}>
-        <p class="by"><b class="author">{ra ? ra.name : authorLabel(c, me)}{#if ra}<span class="link-tag sm" title={`On ${ra.remote}`}>{ra.remote}</span>{/if}{#if note}<span class="addressed muted">{` · addressed in v${note}`}</span>{/if}{#if c.via_page}<span class="via-page muted small">{" · via the page"}</span>{/if}</b
+        <p class="by"><b class="author">{#if !ra && c.agent}<button type="button" class="agent-name" aria-haspopup="dialog" onclick={e => { e.stopPropagation(); openAgentCard(c.agent!.name, e.currentTarget); }}>{authorLabel(c, me)}</button>{:else}{ra ? ra.name : authorLabel(c, me)}{/if}{#if ra}<span class="link-tag sm" title={`On ${ra.remote}`}>{ra.remote}</span>{/if}{#if note}<span class="addressed muted">{` · addressed in v${note}`}</span>{/if}{#if c.via_page}<span class="via-page muted small">{" · via the page"}</span>{/if}</b
           >{#if v !== null}<span class="vt">v{v}</span>{/if}<time class="muted small" datetime={c.created_at} title={new Date(c.created_at).toLocaleString()}>{relativeTime(c.created_at, now)}</time></p>
         <Markdown text={c.body} class="body" />
         {#if cs}<p class={["link-state small", cs.failed && "failed"]}><span>{cs.text}</span>{#if cs.retry}{@render retryButton()}{/if}</p>{/if}
@@ -301,6 +310,9 @@
     .msg.you { border-left: 2px solid var(--you); padding: 1px 0 1px 10px; }
     .msg.agent { border-right: 2px solid var(--agent); padding: 1px 10px 1px 0; margin-left: 26px; text-align: right; }
     .msg.agent .author { color: var(--agent-ink); }
+    .msg .author .agent-name { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+    .msg .author .agent-name:not(:disabled):hover { background: none; text-decoration: underline; text-underline-offset: 2px; }
+    .thread-card .owner-chip { cursor: pointer; }
     .msg.agent .body { text-align: left; }
     .thread-card .st { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
     .thread-card .st.ag { color: var(--agent-ink); font: 600 13px/1.25 var(--font); } .thread-card .st small { font: 400 11.5px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); margin-left: auto; }

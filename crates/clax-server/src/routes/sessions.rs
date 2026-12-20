@@ -643,10 +643,30 @@ impl Wakes {
         }
     }
 
+    /// Whether this listing is the own person's of an agent of person
+    /// `pid` (`owner_agent`: one of the owner's agents): the owner for the
+    /// owner's agents, a connected person for theirs.
+    fn own(&self, pid: Option<&str>, owner_agent: bool) -> bool {
+        match &self.audience {
+            Audience::All => owner_agent,
+            Audience::Person(me) => !owner_agent && pid == Some(me.as_str()),
+        }
+    }
+
     /// Sets `wakes` on each live agent of `p` this listing shows it for,
     /// except an agent of another Clax shown through its sync (`via`):
-    /// that Clax relays comments to it and wakes it by its own push.
+    /// that Clax relays comments to it and wakes it by its own push. Sets
+    /// `started_at` on every agent, and `branch` on each agent of the
+    /// listing's own person (the owner's for the owner, a connected
+    /// person's for them): another person's agent's branch is not shown,
+    /// even to the owner.
     pub fn mark(&self, p: &mut clax_store::attention::Participants) {
+        for a in p.agents.iter_mut() {
+            a.started_at = a.session_started_at.clone();
+            if self.own(a.person.public_id.as_deref(), a.person.owner) {
+                a.branch = a.session_branch.clone();
+            }
+        }
         for a in p.agents.iter_mut().filter(|a| a.live && a.via.is_none()) {
             if !self.shows(a.person.public_id.as_deref(), a.person.owner) {
                 continue;

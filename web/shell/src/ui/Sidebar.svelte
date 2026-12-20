@@ -338,10 +338,10 @@
   {#if p.live}<div class="new-writers">{@render p.live.writers(null)}</div>{/if}
   {#each newestFirst(p.working ?? []) as w (w.key)}
     {#if p.parts}
-      <p.parts.WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} />
+      <p.parts.WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} who={agentsByHandle.get(w.agent)} />
     {:else}
       {#await import("./WorkingStrip.svelte") then { default: WorkingStrip }}
-        <WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} />
+        <WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} who={agentsByHandle.get(w.agent)} />
       {/await}
     {/if}
   {/each}

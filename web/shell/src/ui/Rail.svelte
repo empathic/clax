@@ -48,6 +48,9 @@
     fresh?: boolean;
     /** Opens the drawer on thread `tid`, or as it is (null). */
     onShow?(tid: string | null): void;
+    /** A press on the working dot (a wider target around it) opens the
+     * working agent's card instead of the drawer. */
+    onAgent?(anchor: Element): void;
   };
   let p: Props = $props();
 
@@ -174,6 +177,7 @@
       <svg width={W} height={p.height}>
         <path class="rail-mark" d={tally.agents} /><path class="rail-mark waits" d={tally.waits} />
         <circle class={["rail-dot", p.working && "on"]} cx={x0 - dir * (marks * UNIT + 6)} cy="8" r="2" />
+        {#if p.working && p.onAgent}<circle class="rail-dot-hit" role="presentation" cx={x0 - dir * (marks * UNIT + 6)} cy="8" r="8" onclick={e => { e.stopPropagation(); p.onAgent?.(e.currentTarget); }}><title>Who is working</title></circle>{/if}
         <circle class={["rail-q", p.asking && "on"]} cx={right ? 7 : W - 7} cy="8" r="3.5" />
         <path class="rail-band-a" d={drawn.agent} /><path class="rail-band-w" d={drawn.waiting} /><path class="rail-spine" d={lines.spine} /><path class="rail-tick" d={lines.ticks} /><path class="rail-gap" d={gaps} />
         <circle class={["rail-new", p.fresh && "on"]} cx={right ? 7 : W - 7} cy={plot.placed[0]?.y ?? TOP} r="3.5" />
@@ -220,6 +224,7 @@
     .rail-spine, .rail-tick, .rail-gap { fill: none; stroke-width: 1; }
     .rail-spine, .rail-gap { stroke: var(--border-strong); } .rail-tick { stroke: var(--fg); } .rail-gap { stroke-dasharray: 1 3; }
     .rail-dot { fill: var(--fg); } .rail-dot:not(.on) { display: none; }
+    .rail-dot-hit { fill: transparent; pointer-events: all; cursor: pointer; }
     .rail-q { fill: var(--you); } .rail-q:not(.on) { display: none; }
     .rail-new { fill: var(--you); } .rail-new:not(.on) { display: none; }
     @media (prefers-reduced-motion: no-preference) { .rail-dot { animation: rail-pulse 1.6s ease-in-out infinite; } .rail-new { animation: rail-new 1.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; } }

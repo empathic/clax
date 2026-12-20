@@ -24,6 +24,10 @@
   import WorkingSummary from "./WorkingSummary.svelte";
 
   import type PeoplePanelT from "./PeoplePanel.svelte";
+  import type AgentCardT from "./AgentCard.svelte";
+  import { resolveAgent } from "../view/agent-card-model";
+  import { untrack } from "svelte";
+  import { agentCardState, focusPeopleRow, openAgentCard } from "./agent-card.svelte";
 
   const p: { ctl: ArtifactController; s: ViewState & { data: Loaded }; open: number } = $props();
   // The people panel's code loads on first open (no await block, as the version menu).
@@ -56,19 +60,42 @@
   const names = $derived(withPeople(agentNames(p.s.working, parts.agents), parts.agents, p.s.me?.public_id));
   const viewing = $derived(viewingLabel(p.s.viewing));
   const busy = $derived(new Set(p.s.working.map(w => w.agent)));
+  // An agent's card (AgentCard.svelte), opened from any place that names an
+  // agent, loads with the first one; a card that cannot load says so and
+  // closes, so the next press tries again.
+  let Card: typeof AgentCardT | null = $state(null);
+  $effect(() => { if (agentCardState.key && !Card) void import("./AgentCard.svelte").then(m => { Card = m.default; }, () => { partFailed(); agentCardState.key = null; }); });
+  // While a card is open, or the people panel is open on an agent's row
+  // ("here now ↑"), the roster is lit and that agent's token ringed.
+  const ringed = $derived(agentCardState.key ? resolveAgent(agentCardState.key, parts.agents, agentNames(p.s.working, parts.agents), p.s.working) : p.s.menu === "people" ? agentCardState.focus : null);
+  // The panel's agent row is forgotten once the panel closes, however it closes.
+  $effect(() => { if (p.s.menu !== "people" && untrack(() => agentCardState.focus)) focusPeopleRow(null); });
+  let pill: HTMLButtonElement | undefined = $state();
+  $effect(() => {
+    const h = ringed;
+    void parts.agents; void p.s.working;
+    for (const t of pill?.querySelectorAll<HTMLElement>(".tok.a") ?? []) t.classList.toggle("ring", !!h && t.dataset.handle === h);
+  });
+  // A press on an agent's token opens its card; anywhere else on the pill, the people panel.
+  function press(e: MouseEvent) {
+    const tok = (e.target as Element).closest<HTMLElement>(".tok.a[data-handle]");
+    if (tok?.dataset.handle) openAgentCard(tok.dataset.handle, tok);
+    else p.ctl.openMenu("people");
+  }
   const sum = $derived(summary({
     working: p.s.working, names, mine: new Set(p.s.attention?.open_in ?? []), open: p.open, now: tick.now,
     idle: parts.agents.filter(a => a.live && !busy.has(a.handle)).map(a => names.get(a.handle) ?? a.harness), addressed: p.s.decided?.line ?? null, published: p.s.deleted ? null : p.s.newer, rally: p.s.rally, live: !!p.s.data.artifact.live,
   }));
 </script>
 
-<button type="button" class="who" aria-haspopup="dialog" aria-expanded={p.s.menu === "people"} aria-label="People and agents" onclick={() => p.ctl.openMenu("people")}>
+<button type="button" class="who" class:lit={!!ringed} bind:this={pill} aria-haspopup="dialog" aria-expanded={p.s.menu === "people"} aria-label="People and agents" onclick={press}>
   <Roster people={roster(parts.people, p.s.presence, p.s.spectator ? null : p.s.me ?? null)} agents={parts.agents} working={p.s.working} me={p.s.me?.public_id ?? null} max={p.s.narrow ? 1 : 5} presence={presenceMap(p.s.presence)} />
   {#if viewing}<span class="viewing" title="Everyone viewing, including people beyond the live seats">{viewing}</span>{/if}
   <WorkingSummary s={sum} />
 </button>
 {#if p.s.data.artifact.live?.merged_into && /^[0-9a-z]{12}$/.test(p.s.data.artifact.live.merged_into)}<a class="open-page merged" href={`/a/${p.s.data.artifact.live.merged_into}`}>Merged into {p.s.data.artifact.live.merged_into_url?.replace(/^\w+:\/\//, "") ?? "another page"}</a>{:else if p.s.data.artifact.live && /^https?:\/\//.test(p.s.data.artifact.live.page_url)}<a class="open-page hide-sm" href={p.s.data.artifact.live.page_url} target="_blank" rel="noopener noreferrer">Open page</a>{/if}
 {#if p.s.menu === "people" && Panel}<Panel ctl={p.ctl} s={p.s} onClose={() => p.ctl.closeMenu()} />{/if}
+{#if agentCardState.key && Card}<Card ctl={p.ctl} s={p.s} />{/if}
 <!-- ClaxBot's button and run panel, and its line in the Send menu (bot/ArtifactBot.svelte), a chunk of its own,
      loaded where ClaxBot is on for this browser, the address names a run (`#run`), or the artifact's agents list it. -->
 {#if Bot}<Bot ctl={p.ctl} />{/if}
