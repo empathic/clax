@@ -192,6 +192,8 @@ mod api_stream;
 mod api_tags;
 #[cfg(any(not(clax_split), clax_split = "api_threads"))]
 mod api_threads;
+#[cfg(any(not(clax_split), clax_split = "api_threads_moved"))]
+mod api_threads_moved;
 #[cfg(any(not(clax_split), clax_split = "api_timeout"))]
 mod api_timeout;
 #[cfg(any(not(clax_split), clax_split = "api_tool_call_ids"))]

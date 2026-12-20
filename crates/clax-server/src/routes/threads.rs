@@ -38,6 +38,8 @@ use clax_store::threads::{
 };
 use clax_store::{SendTarget, Store};
 use serde::Deserialize;
+
+pub(crate) mod held;
 use serde_json::{Value, json};
 
 pub const GUIDANCE_REPLY: &str = "This thread was not sent to you. Only threads the person sends to the agent accept agent replies; leave plain threads to people. Nothing was written.";
@@ -47,24 +49,7 @@ pub const GUIDANCE_DELETE: &str = "This thread was not sent to you. Only threads
 pub const NAME_REQUIRED: &str =
     "set a name in the viewer (the \"Your name\" field) before reopening or deleting threads";
 
-/// True when `body` mentions `@agent` as a word: not inside an address
-/// (`me@agent.dev`) or a longer word (`@agents`).
-pub fn mentions_agent(body: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    body.match_indices("@agent").any(|(i, m)| {
-        let before_ok = body[..i]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !word(c) && c != '.');
-        let mut rest = body[i + m.len()..].chars();
-        let after_ok = match rest.next() {
-            None => true,
-            Some('.') => rest.next().is_none_or(|c| !word(c)),
-            Some(c) => !word(c),
-        };
-        before_ok && after_ok
-    })
-}
+pub use clax_core::mentions::mentions_agent;
 
 /// Broadcasts the `thread` event. It reaches every subscriber, so its view
 /// ([`clax_http::views::thread::thread_event_views`]) has no `clip_path` and no
@@ -243,14 +228,150 @@ fn refuse_send_comments_off(st: &Store, id: &ArtifactId, resolves: bool) -> clax
 /// `NotFound`; [`CoreError::QueueReport`] (409 `queue_report`, naming the
 /// queue) for a report.
 fn thread_of(st: &Store, id: &ArtifactId, tid: &str) -> clax_core::Result<Thread> {
-    match st.get_thread(tid)? {
-        Some(t) if t.artifact_id == id.as_str() => match t.queue_id {
-            Some(queue_id) => Err(CoreError::QueueReport { queue_id }),
-            None => Ok(t),
-        },
-        _ => Err(CoreError::NotFound),
+    let t = st.get_thread(tid)?.ok_or(CoreError::NotFound)?;
+    thread_checked(&t, id)?;
+    Ok(t)
+}
+
+/// [`thread_of`] as the instance's deliveries and approvals read the
+/// thread ([`Store::facts_thread`]): from its rows here, or from a moved
+/// thread's summary and comment digests.
+///
+/// # Errors
+/// As [`thread_of`].
+fn facts_of(st: &Store, id: &ArtifactId, tid: &str) -> clax_core::Result<Thread> {
+    let t = st.facts_thread(tid)?.ok_or(CoreError::NotFound)?;
+    thread_checked(&t, id)?;
+    Ok(t)
+}
+
+/// [`thread_of`]'s refusals of thread `t`, however it was read.
+fn thread_checked(t: &Thread, id: &ArtifactId) -> clax_core::Result<()> {
+    if t.artifact_id != id.as_str() {
+        return Err(CoreError::NotFound);
+    }
+    match &t.queue_id {
+        Some(queue_id) => Err(CoreError::QueueReport {
+            queue_id: queue_id.clone(),
+        }),
+        None => Ok(()),
     }
 }
+
+/// A route layer that holds the artifact a thread route reads or writes
+/// the threads of, for the request's life
+/// ([`clax_http::thread_host::MovingThreads::hold`]): a request waits for
+/// a move of its threads under way, and the first after a stopped one
+/// finishes it before it goes on, so no request meets the store's fence.
+/// A handoff holds its thread's artifact, as the instance knows it (its
+/// rows, or a moved thread's summary). A path whose artifact or thread
+/// does not parse or is not known holds nothing: the route answers it as
+/// it does. `crate::router` puts it on the thread routes alone: on every
+/// route it would deepen each request's future for nothing.
+///
+/// For an artifact whose threads a store of its own holds, the routes that
+/// route serves from that store (a read of the list or of one thread, a
+/// comment, a resolve, a reopen, a delete, a send, a batch send, a
+/// handoff, a clip and who approves first) go on, marked
+/// [`clax_http::thread_host::HeldThere`]; a thread route added later and
+/// not served from there is answered 503 `threads_elsewhere`. A clax's
+/// own server (`MovingThreads::clax_side`) answers 503
+/// `threads_elsewhere` too for a clax whose threads the instance keeps.
+pub async fn hold_threads(
+    State(s): State<AppState>,
+    params: Result<Path<std::collections::HashMap<String, String>>, PathRejection>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Ok(Path(params)) = params else {
+        return next.run(req).await;
+    };
+    let aid = match (params.get("aid"), params.get("tid")) {
+        (Some(aid), _) => ArtifactId::parse(aid).ok(),
+        (None, Some(tid)) => {
+            let tid = tid.clone();
+            match s.store_call(move |st| st.artifact_of_thread(&tid)).await {
+                Ok(aid) => aid,
+                Err(e) => return e.into_response(),
+            }
+        }
+        (None, None) => None,
+    };
+    let Some(aid) = aid else {
+        return next.run(req).await;
+    };
+    let served_there = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .is_some_and(|p| {
+            matches!(
+                p.as_str(),
+                "/api/artifacts/{aid}/threads"
+                    | "/api/artifacts/{aid}/threads/{tid}"
+                    | "/api/artifacts/{aid}/threads/{tid}/comments"
+                    | "/api/artifacts/{aid}/threads/{tid}/resolve"
+                    | "/api/artifacts/{aid}/threads/{tid}/reopen"
+                    | "/api/artifacts/{aid}/threads/{tid}/send"
+                    | "/api/sessions/{id}/threads/{tid}/handoff"
+                    | "/api/artifacts/{aid}/threads:send"
+                    | "/api/artifacts/{aid}/threads/{tid}/clip"
+                    | "/api/artifacts/{aid}/approves-first"
+            )
+        });
+    // A Worker's host calls are not `Send`; it has one thread.
+    match clax_rt::sendable(s.threads.hold(&aid)).await {
+        Ok((clax_http::thread_host::Held::Here, _guard)) => next.run(req).await,
+        Ok((clax_http::thread_host::Held::There, _guard)) if served_there => {
+            req.extensions_mut()
+                .insert(clax_http::thread_host::HeldThere);
+            next.run(req).await
+        }
+        Ok((clax_http::thread_host::Held::There, _guard)) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "threads_elsewhere",
+            "this artifact's threads are held by a store of their own, which this server \
+             does not hand this request to yet",
+        )
+        .into_response(),
+        Err(CoreError::Invalid {
+            code: "threads_not_movable",
+            ..
+        }) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "threads_elsewhere",
+            "this artifact's threads are held by the instance, which this server does not \
+             reach for them",
+        )
+        .into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// Artifact `id`'s threads `call` reads, from the store of their own that
+/// holds them ([`clax_http::thread_host::ThreadHost::call`]), as a single
+/// store reads them ([`Store::take_held`]), each with what its thread
+/// tables add to its view, in order; and the next page's cursor.
+///
+/// # Errors
+/// The host's and the store's.
+pub(crate) async fn held_threads(
+    s: &AppState,
+    id: &ArtifactId,
+    call: clax_store::thread_calls::ThreadCall,
+) -> Result<HeldPage, ApiError> {
+    use clax_http::thread_host::ThreadHost;
+    let held = clax_rt::sendable(s.threads.host().call(id, call)).await?;
+    let next = held.next;
+    let threads = held.threads;
+    let (threads, sides) = s.store_call(move |st| st.take_held(threads)).await?;
+    Ok((threads, sides, next))
+}
+
+pub(crate) type HeldPage = (
+    Vec<Thread>,
+    Vec<clax_store::thread_calls::ThreadSide>,
+    Option<String>,
+);
 
 /// Most threads one `GET /api/artifacts/{aid}/approves-first` names.
 pub const MAX_FIRSTS_THREADS: usize = 200;
@@ -267,7 +388,9 @@ pub struct FirstsQuery {
 /// [<public ID> | null]}`: the people a send of those threads naming one of
 /// their agents asks first (spec 2026-10-08 §10, "Sam approves first";
 /// `null` is the owner), among the people with a live agent on the
-/// artifact ([`Store::approves_first`]), for the Send menu as it opens.
+/// artifact ([`Store::approves_first`]), for the Send menu as it opens,
+/// read from the threads as the send reads them ([`facts_of`]), so a moved
+/// artifact's threads are weighed from their digests at the instance.
 /// The owner learns every such person; a connected person, only their own
 /// approvals and others' of content they authored (§18, "Only about their
 /// content"). A LAN viewer, an anonymous caller and agents get 403
@@ -313,7 +436,7 @@ pub async fn approves_first(
         .store_call(move |st| {
             let threads = ids
                 .iter()
-                .map(|tid| thread_of(st, &id, tid))
+                .map(|tid| facts_of(st, &id, tid))
                 .collect::<clax_core::Result<Vec<_>>>()?;
             Ok(json!({"approves_first": st.approves_first(&id, &threads, asker.as_deref())?}))
         })
@@ -353,6 +476,7 @@ pub async fn list(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadsList>,
     device: Option<axum::Extension<clax_http::agent::PersonDevice>>,
+    there: Option<axum::Extension<clax_http::thread_host::HeldThere>>,
     aid: Result<Path<String>, PathRejection>,
     q: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -369,6 +493,34 @@ pub async fn list(
     let codex = s.feedback_ctx().codex_push();
     let limit = q.limit.unwrap_or(DEFAULT_THREAD_PAGE).clamp(1, 200);
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        let (ts, sides, next) = held_threads(
+            &s,
+            &id,
+            clax_store::thread_calls::ThreadCall::List {
+                include_resolved: q.include_resolved,
+                cursor: q.cursor.clone(),
+                limit,
+            },
+        )
+        .await?;
+        let threads = s
+            .store_call(move |st| {
+                let vis = vf.build(st)?;
+                let (ts, sides): (Vec<Thread>, Vec<_>) = ts
+                    .into_iter()
+                    .zip(sides)
+                    .filter(|(t, _)| {
+                        q.since
+                            .as_deref()
+                            .is_none_or(|since| activity_of(t) >= since)
+                    })
+                    .unzip();
+                vis.filter_held_threads(st, &ts, &sides, codex, with_path)
+            })
+            .await?;
+        return Ok(Json(json!({"threads": threads, "next_cursor": next})));
+    }
     let (threads, next) = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
@@ -458,6 +610,7 @@ pub async fn list_all(
 pub async fn get(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadGet>,
+    there: Option<axum::Extension<clax_http::thread_host::HeldThere>>,
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let (aid, tid) = path(p)?;
@@ -465,6 +618,28 @@ pub async fn get(
     let with_path = a.holds_token();
     let codex = s.feedback_ctx().codex_push();
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        let (ts, sides, _) = held_threads(
+            &s,
+            &id,
+            clax_store::thread_calls::ThreadCall::Get {
+                thread_id: tid.clone(),
+            },
+        )
+        .await?;
+        let view = s
+            .store_call(move |st| {
+                let vis = vf.build(st)?;
+                let t = ts.first().ok_or(CoreError::NotFound)?;
+                thread_checked(t, &id)?;
+                Ok(vis
+                    .filter_held_threads(st, &ts, &sides, codex, with_path)?
+                    .pop()
+                    .expect("one view per thread"))
+            })
+            .await?;
+        return Ok(Json(json!({"thread": view})));
+    }
     let view = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
@@ -476,43 +651,51 @@ pub async fn get(
 
 /// The clip PNG, sandboxed like `/_blob`. A clip an agent's visibility
 /// withholds (spec §8.3) is 403 `withheld`, naming its `authors`: none of
-/// it is read.
+/// it is read. A thread whose artifact's threads moved is read at their
+/// own store, and so are its clip's bytes.
 pub async fn clip(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadClip>,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Response, ApiError> {
+    use clax_http::thread_host::ThreadHost as _;
     let (aid, tid) = path(p)?;
     let id = parse_id(&aid)?;
     let vf = VisFor::of(&a.caller, &s);
-    let bytes = s
-        .store_call_async(move |st| async move {
-            let st = &*st;
-            let vis = vf.build(st)?;
-            let t = thread_of(st, &id, &tid)?;
-            if !t.has_clip {
-                return Err(CoreError::NotFound);
-            }
-            if let Some(authors) = vis.filter_clip(st, &t)? {
-                return Ok(Err(authors));
-            }
-            Ok(Ok(st
-                .read_clip_async(&id, &t.id)
-                .await?
-                .ok_or(CoreError::NotFound)?))
-        })
-        .await?;
-    let bytes = match bytes {
-        Ok(b) => b,
-        Err(authors) => {
-            let mut e = ApiError::forbidden(
-                "withheld",
-                "this clip is withheld until your person approves its authors",
-            );
-            e.extra.insert("authors".into(), json!(authors));
-            return Err(e);
+    let there = there.is_some();
+    let t = match there {
+        true => held::held_one(&s, &id, &tid).await?.0,
+        false => {
+            let (i, t) = (id.clone(), tid.clone());
+            s.store_call(move |st| thread_of(st, &i, &t)).await?
         }
     };
+    if !t.has_clip {
+        return Err(CoreError::NotFound.into());
+    }
+    let withheld = s
+        .store_call(move |st| {
+            let vis = vf.build(st)?;
+            vis.filter_clip(st, &t)
+        })
+        .await?;
+    if let Some(authors) = withheld {
+        let mut e = ApiError::forbidden(
+            "withheld",
+            "this clip is withheld until your person approves its authors",
+        );
+        e.extra.insert("authors".into(), json!(authors));
+        return Err(e);
+    }
+    let bytes = match there {
+        true => clax_rt::sendable(s.threads.host().clip(&id, &tid)).await?,
+        false => {
+            s.store_call_async(move |st| async move { st.read_clip_async(&id, &tid).await })
+                .await?
+        }
+    }
+    .ok_or(CoreError::NotFound)?;
     Ok((
         [
             (header::CONTENT_TYPE, "image/png"),
@@ -525,66 +708,17 @@ pub async fn clip(
         .into_response())
 }
 
-/// Whether a send or `@name` reaches live session `sid` on artifact `id`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reach {
-    /// It may read and watch the artifact.
-    Yes,
-    /// Its rights do not let it read the artifact (spec §10: 400
-    /// `agent_cannot_read`).
-    CannotRead,
-    /// It may read it but not watch it, or it is a person's agent and the
-    /// artifact is a live page (which no person's agent sees, L10), or its
-    /// grant has ended: an `@name` is reported unresolved.
-    No,
-}
+pub(crate) use clax_store::comment_sends::NamedReach as Reach;
 
 /// Whether a send or `@name` reaches live session `sid` on artifact `id`
-/// (spec §10, §11): always for the owner's agents; for a person's agent
-/// only off live pages (`live_page`) and where its rights allow reading
-/// and watching the artifact. Reaching another person's agent makes a
-/// routing request (M18), which the store's send does.
+/// ([`Store::named_agent_reaches`]).
 pub(crate) fn named_agent_reaches(
     st: &Store,
     sid: &str,
     id: &ArtifactId,
     live_page: bool,
 ) -> clax_core::Result<Reach> {
-    use clax_core::rights::RightType;
-    let Some(s) = st.get_session(sid)? else {
-        return Ok(Reach::No);
-    };
-    let Some(grant) = s.grant_id.as_deref() else {
-        return Ok(Reach::Yes);
-    };
-    if live_page {
-        return Ok(Reach::No);
-    }
-    let gc = match st.grant_caller(grant, Some(sid)) {
-        Ok(gc) => gc,
-        Err(CoreError::Invalid { .. }) => return Ok(Reach::No),
-        Err(e) => return Err(e),
-    };
-    let own = |x: &str| {
-        st.artifact_created_by(x, gc.person.as_deref())
-            .unwrap_or(false)
-    };
-    if !gc
-        .rights
-        .allows(RightType::Artifacts, "read", Some(id.as_str()), &own)
-    {
-        return Ok(Reach::CannotRead);
-    }
-    Ok(
-        if gc
-            .rights
-            .allows(RightType::Comments, "watch", Some(id.as_str()), &own)
-        {
-            Reach::Yes
-        } else {
-            Reach::No
-        },
-    )
+    st.named_agent_reaches(sid, id, live_page)
 }
 
 /// 400 `agent_cannot_read`: a send to an agent that may not read the
@@ -625,9 +759,9 @@ pub(crate) fn check_named_reads(
 
 /// The live agents a viewer comment's `body` names with `@name` on
 /// artifact `id` (spec §11), each given a direct watch when it has none,
-/// and the `@name`s that reached no live agent (`unresolved_mentions`):
-/// those naming none, and those of an agent [`named_agent_reaches`]
-/// refuses. A watch it makes is recorded under `audit`, the commenter's.
+/// and the `@name`s that reached no live agent (`unresolved_mentions`)
+/// ([`Store::resolve_named`]). A watch it makes is recorded under `audit`,
+/// the commenter's.
 pub(crate) fn resolve_named(
     st: &Store,
     audit: &AuditCtx,
@@ -635,30 +769,7 @@ pub(crate) fn resolve_named(
     body: &str,
     live_page: bool,
 ) -> clax_core::Result<(Vec<String>, Vec<String>)> {
-    if !body.contains('@') {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let live = st.live_agent_names()?;
-    let names: Vec<String> = live.iter().map(|(_, n)| n.clone()).collect();
-    let (mut sids, mut unresolved) = (Vec::new(), Vec::new());
-    for name in clax_core::mentions::agent_mentions(body, &names) {
-        let Some((sid, _)) = live.iter().find(|(_, n)| *n == name) else {
-            continue;
-        };
-        if named_agent_reaches(st, sid, id, live_page)? != Reach::Yes {
-            unresolved.push(name);
-            continue;
-        }
-        st.ensure_watch(audit, sid, id)?;
-        sids.push(sid.clone());
-    }
-    if !clax_core::mentions::unresolved_mentions(body, &names, &[]).is_empty() {
-        let viewers = st.viewer_display_names()?;
-        unresolved.extend(clax_core::mentions::unresolved_mentions(
-            body, &names, &viewers,
-        ));
-    }
-    Ok((sids, unresolved))
+    st.resolve_named(audit, id, body, live_page)
 }
 
 /// Creates the thread `t` on `id`, sends it when its body mentions
@@ -790,12 +901,14 @@ async fn refuse_merged_away(s: &AppState, aid: &str) -> Result<(), ApiError> {
     Err(e)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadsCreate>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     headers: axum::http::HeaderMap,
     aid: Result<Path<String>, PathRejection>,
     mp: Result<Multipart, MultipartRejection>,
@@ -897,6 +1010,17 @@ pub async fn create(
     let with_path = a.holds_token();
     let live_page = s.live_ids.contains(id.as_str());
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        let t = held::NewHeld {
+            version_n,
+            anchor,
+            body: text.unwrap_or_default(),
+            clip,
+            via_page,
+            clip_error,
+        };
+        return held::create(s.clone(), vf, who, audit, id, t, key, live_page, with_path).await;
+    }
     let (view, unresolved) = s
         .store_call_async(move |st| async move {
             let st = &*st;
@@ -1021,12 +1145,14 @@ fn respond(o: Outcome, created: StatusCode) -> Response {
 /// 403 `comments_off` while the artifact's Comments switch is off, read in
 /// the comment's own transaction (a keyed resend still answers the comment
 /// it made), as for a new thread.
+#[allow(clippy::too_many_arguments)]
 pub async fn comment(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadComment>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     headers: axum::http::HeaderMap,
     p: Result<Path<(String, String)>, PathRejection>,
     req: Result<Json<CommentBody>, JsonRejection>,
@@ -1082,6 +1208,31 @@ pub async fn comment(
     let ctx = s.feedback_ctx();
     let live_page = s.live_ids.contains(id.as_str());
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        let c = held::CommentHeld {
+            agent,
+            body: b.body,
+            via_page: b.via_page,
+            addressed,
+            key,
+            session,
+            grant,
+            follow: (!agent).then(|| a.caller.clone()),
+        };
+        return held::comment(
+            s.clone(),
+            vf,
+            who,
+            audit,
+            reads,
+            id,
+            tid,
+            c,
+            live_page,
+            with_path,
+        )
+        .await;
+    }
     let app = s.clone();
     // A person's comment (never an agent's) on a thread ClaxBot answered
     // starts a follow-up run, or queues them for one once the active run ends.
@@ -1326,11 +1477,13 @@ fn send_target(
 /// its viewer on the request. A request with a foreign `Origin` is refused
 /// ([`SameOrigin`]). 403 `comments_off` while the artifact's Comments switch
 /// is off, unless the sender may resolve its threads ([`resolves`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn send(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadSend>,
     _o: SameOrigin,
     audit: DeferredAudit,
+    there: held::There,
     headers: axum::http::HeaderMap,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
@@ -1357,11 +1510,25 @@ pub async fn send(
     let with_path = a.holds_token();
     let vf = VisFor::of(&a.caller, &s);
     let person = matches!(a.caller, Caller::Owner { .. } | Caller::Person { .. });
+    let held = there.is_some();
+    if held {
+        // The thread as its own store holds it: of this artifact, and its
+        // status there.
+        let (t, _) = held::held_one(&s, &id, &tid).await?;
+        if t.status == "resolved" {
+            return Err(CoreError::invalid(
+                "thread_resolved",
+                "a resolved thread cannot be sent; add a comment to reopen it",
+            )
+            .into());
+        }
+    }
+    let (hid, htid, hvf) = (id.clone(), tid.clone(), VisFor::of(&a.caller, &s));
     let view = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
             refuse_send_comments_off(st, &id, may_resolve)?;
-            if thread_of(st, &id, &tid)?.status == "resolved" {
+            if !held && thread_of(st, &id, &tid)?.status == "resolved" {
                 return Err(CoreError::invalid(
                     "thread_resolved",
                     "a resolved thread cannot be sent; add a comment to reopen it",
@@ -1386,10 +1553,17 @@ pub async fn send(
                 });
             }
             apply(&ctx, st, &touched);
+            if held {
+                return Ok(Value::Null);
+            }
             publish_thread(&ctx, st, &t);
             vis.filter_thread(st, &t, ctx.codex_push(), with_path)
         })
         .await?;
+    if held {
+        let view = held::changed(&s, hvf, &hid, &htid, with_path).await?;
+        return Ok(Json(json!({"thread": view})));
+    }
     Ok(Json(json!({"thread": view})))
 }
 
@@ -1506,6 +1680,7 @@ pub async fn handoff(
     State(s): State<AppState>,
     TokenOrAgent(a): TokenOrAgent<clax_http::agent::ThreadHandoff>,
     audit: DeferredAudit,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
 ) -> Result<Json<Value>, ApiError> {
@@ -1518,7 +1693,7 @@ pub async fn handoff(
     };
     let t1 = tid.clone();
     let aid = s
-        .store_call(move |st| Ok(st.get_thread(&t1)?.map(|t| t.artifact_id)))
+        .store_call(move |st| Ok(st.artifact_of_thread(&t1)?.map(|a| a.as_str().to_string())))
         .await?
         .ok_or_else(ApiError::not_found)?;
     let id = a.named_artifact(&s, &aid).await?;
@@ -1533,6 +1708,11 @@ pub async fn handoff(
     let with_path = a.holds_token();
     let live_page = s.live_ids.contains(id.as_str());
     let vf = VisFor::of(&a.caller, &s);
+    let held = there.is_some();
+    if held {
+        held::held_one(&s, &id, &tid).await?;
+    }
+    let (hid, htid, hvf) = (id.clone(), tid.clone(), VisFor::of(&a.caller, &s));
     let view = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
@@ -1546,7 +1726,9 @@ pub async fn handoff(
                 }
                 None => return Err(CoreError::NotFound),
             }
-            thread_of(st, &id, &tid)?;
+            if !held {
+                thread_of(st, &id, &tid)?;
+            }
             st.check_may_hand_off(&tid, &sid)?;
             let audit = audit.for_session(st, &sid)?;
             let to = match b.to.as_deref() {
@@ -1555,10 +1737,17 @@ pub async fn handoff(
             };
             let (t, touched, _) = st.handoff(&audit, &tid, &sid, to.as_deref())?;
             apply(&ctx, st, &touched);
+            if held {
+                return Ok(Value::Null);
+            }
             publish_thread(&ctx, st, &t);
             vis.filter_thread(st, &t, ctx.codex_push(), with_path)
         })
         .await?;
+    if held {
+        let view = held::changed(&s, hvf, &hid, &htid, with_path).await?;
+        return Ok(Json(json!({"thread": view})));
+    }
     Ok(Json(json!({"thread": view})))
 }
 
@@ -1579,12 +1768,14 @@ pub struct BatchBody {
 /// sender is the viewer the request speaks for ([`Identity`]: the owner for
 /// an owner credential, else the viewer cookie's). One fan-out for the whole batch, so every
 /// tier hands its rows over together. 403 `comments_off` as the single send.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_batch(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadsSendBatch>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     aid: Result<Path<String>, PathRejection>,
     req: Result<Json<BatchBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -1609,7 +1800,9 @@ pub async fn send_batch(
         clax_http::auth::Caller::PersonAgent { person, .. } => Some(person.clone()),
         _ => None,
     };
-    let v = s
+    let held = there.is_some();
+    let (hid, hvf) = (id.clone(), VisFor::of(&a.caller, &s));
+    let mut v = s
         .store_call(move |st| {
             let vis = vf.build(st)?;
             st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
@@ -1626,6 +1819,9 @@ pub async fn send_batch(
             };
             let r = st.send_batch(&audit, &id, SendBatch { thread_ids: b.thread_ids, note: b.note, sent_by, sender, to })?;
             apply(&ctx, st, &r.touched);
+            if held {
+                return Ok(json!({"batch": r.batch, "sent": r.sent, "unchanged": r.unchanged, "threads": []}));
+            }
             let sent = r
                 .sent
                 .iter()
@@ -1642,6 +1838,21 @@ pub async fn send_batch(
             Ok(json!({"batch": r.batch, "sent": r.sent, "unchanged": r.unchanged, "threads": views}))
         })
         .await?;
+    if held {
+        let tids: Vec<String> = v["sent"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| t.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut views = Vec::with_capacity(tids.len());
+        for tid in &tids {
+            views.push(held::changed(&s, hvf.clone(), &hid, tid, with_path).await?);
+        }
+        v["threads"] = json!(views);
+    }
     Ok(Json(v))
 }
 
@@ -1668,12 +1879,14 @@ struct ResolveBody {
 /// address). Each open question asked in the thread is published again as
 /// a `question` event, its `thread.open` now false. A request with a
 /// foreign `Origin` is refused ([`SameOrigin`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadResolve>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
 ) -> Result<Response, ApiError> {
@@ -1692,6 +1905,23 @@ pub async fn resolve(
     let ctx = s.feedback_ctx();
     let live = s.live_ids.contains(id.as_str());
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        return held::resolve(
+            s.clone(),
+            vf,
+            who,
+            audit,
+            reads,
+            id,
+            tid,
+            agent,
+            session,
+            grant,
+            live,
+            with_path,
+        )
+        .await;
+    }
     let app = s.clone();
     let o = s
         .store_call(move |st| {
@@ -1811,12 +2041,14 @@ async fn require_interact(s: &AppState, authed: bool, who: Identity) -> Result<(
 /// viewer gets 403 `forbidden`. Answers `{thread}` and publishes the `thread`
 /// event, and each open question asked in the thread again as a `question`
 /// event. A request with a foreign `Origin` is refused ([`SameOrigin`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn reopen(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadReopen>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
     raw: Bytes,
 ) -> Result<Response, ApiError> {
@@ -1835,6 +2067,20 @@ pub async fn reopen(
     let (session, grant) = acting(&a.caller);
     let ctx = s.feedback_ctx();
     let vf = VisFor::of(&a.caller, &s);
+    if there.is_some() {
+        return held::reopen(
+            s.clone(),
+            vf,
+            audit,
+            id,
+            tid,
+            agent,
+            session,
+            grant,
+            with_path,
+        )
+        .await;
+    }
     let app = s.clone();
     let o = s
         .store_call(move |st| {
@@ -1871,12 +2117,14 @@ pub struct DeleteQuery {
 /// `question` event, its `thread` now null. A person's agent deletes from a session (400
 /// `no_session`) and only where it may read threads (403 `not_permitted`).
 /// A request with a foreign `Origin` is refused ([`SameOrigin`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn delete(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadDelete>,
     _o: SameOrigin,
     who: Identity,
     audit: DeferredAudit,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
     q: Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
@@ -1893,6 +2141,9 @@ pub async fn delete(
     require_interact(&s, authed, who).await?;
     sees_threads(&a, &s, &id).await?;
     let (session, grant) = acting(&a.caller);
+    if there.is_some() {
+        return held::delete(s.clone(), audit, id, tid, agent, session, grant).await;
+    }
     let ctx = s.feedback_ctx();
     let app = s.clone();
     let o = s

@@ -321,7 +321,7 @@ impl Import<'_, '_> {
         Ok(self
             .tx
             .query_row(
-                "SELECT t.artifact_id FROM threads t
+                "SELECT t.artifact_id FROM thread_facts t
                    LEFT JOIN artifacts a ON a.id = t.artifact_id
                   WHERE t.id = ?1 AND (?2 = 0 OR (a.id IS NOT NULL AND a.person IS NULL))",
                 params![tid, self.owners],
@@ -333,7 +333,7 @@ impl Import<'_, '_> {
     /// Whether thread `tid` is there, on artifact `aid`, and open.
     fn open_thread(&self, aid: &str, tid: &str) -> Result<bool> {
         Ok(self.tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM threads
+            "SELECT EXISTS (SELECT 1 FROM thread_facts
                  WHERE id = ?1 AND artifact_id = ?2 AND status = 'open')",
             params![tid, aid],
             |r| r.get(0),
@@ -348,7 +348,7 @@ impl Import<'_, '_> {
             let at: Option<String> = self
                 .tx
                 .query_row(
-                    "SELECT created_at FROM comments WHERE id = ?1 AND thread_id = ?2",
+                    "SELECT created_at FROM comment_facts WHERE id = ?1 AND thread_id = ?2",
                     params![c, tid],
                     |r| r.get(0),
                 )
@@ -365,7 +365,7 @@ impl Import<'_, '_> {
         Ok(self
             .tx
             .query_row(
-                "SELECT id FROM comments WHERE thread_id = ?1 AND author_kind = 'viewer'
+                "SELECT id FROM comment_facts WHERE thread_id = ?1 AND author_kind = 'viewer'
                  ORDER BY created_at DESC, id DESC LIMIT 1",
                 params![tid],
                 |r| r.get(0),
@@ -380,7 +380,7 @@ impl Import<'_, '_> {
         Ok(self
             .tx
             .query_row(
-                "SELECT body FROM comments WHERE id = ?1 AND (?3 = 0 OR thread_id = ?2)",
+                "SELECT body FROM comment_facts WHERE id = ?1 AND (?3 = 0 OR thread_id = ?2)",
                 params![id, tid, self.owners],
                 |r| r.get(0),
             )
@@ -406,7 +406,7 @@ impl Import<'_, '_> {
             let c = self.newest_comment(tid, comments)?;
             if !c.is_empty() {
                 let at: String = self.tx.query_row(
-                    "SELECT created_at FROM comments WHERE id = ?1",
+                    "SELECT created_at FROM comment_facts WHERE id = ?1",
                     params![c],
                     |r| r.get(0),
                 )?;
@@ -768,7 +768,7 @@ impl Import<'_, '_> {
                 continue;
             }
             let found: bool = self.tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM comments
+                "SELECT EXISTS (SELECT 1 FROM comment_facts
                      WHERE thread_id = ?1 AND author_kind = 'agent' AND created_at >= ?2)",
                 params![tid, at],
                 |r| r.get(0),

@@ -161,6 +161,21 @@
 //! object's own server takes by its ticket (`clax_http::shell_gate`), at
 //! `POST /_internal/clax-shell/first-pass`, which that server calls.
 //!
+//! # Threads
+//!
+//! Each clax's threads move to its shell object too (`crate::shell`'s The
+//! clax's threads): the server's `AppState::threads` is `MovingThreads`
+//! over `crate::shell::WorkerThreads`, which moves a clax's threads at its
+//! first thread request, and an alarm runs the pass
+//! (`clax_http::thread_host::pass`) whenever the store lists something it
+//! owes (`clax_http::thread_host::next_pass`): it finishes the next
+//! [`PASS_BATCH`] moves that stopped, hands the next [`PASS_BATCH`] moved
+//! claxen the operations the instance queued for them, and moves the next
+//! [`PASS_BATCH`]; the alarm is set again at once while anything is owed,
+//! or `clax_http::thread_host::PASS_RETRY` after a pass in which every
+//! one failed. `POST /_internal/clax-shell/threads-move`
+//! moves one clax's threads at its shell object's ask.
+//!
 //! # Pushes
 //!
 //! `POST /_internal/pushed` at the host `crate::INSTANCE_INTERNAL`
@@ -249,13 +264,13 @@ use crate::store::{DoPageStore, run};
 
 /// The instance's content store (see the module docs).
 #[cfg(target_arch = "wasm32")]
-fn content_store(env: &Env) -> Result<Arc<dyn ContentStore>> {
+pub(crate) fn content_store(env: &Env) -> Result<Arc<dyn ContentStore>> {
     crate::repos::worker::content_store(env)
 }
 
 /// The content store's bindings exist only in a Worker.
 #[cfg(not(target_arch = "wasm32"))]
-fn content_store(_env: &Env) -> Result<Arc<dyn ContentStore>> {
+pub(crate) fn content_store(_env: &Env) -> Result<Arc<dyn ContentStore>> {
     Err(worker::Error::RustError(
         "an instance's content store is a Worker's (wasm32)".into(),
     ))
@@ -1372,6 +1387,20 @@ impl Instance {
             // The shell object's own store, in this object.
             Role::Shell => crate::shell::OwnAccess::of(state, env)?,
         };
+        // Each clax's threads move to its shell object (`crate::shell`'s
+        // The clax's threads), whose own server answers them from there.
+        match role {
+            Role::Instance => {
+                app.set_thread_host(Arc::new(crate::shell::WorkerThreads::new(env.clone())))
+            }
+            Role::Shell if !absent => {
+                app.threads = Arc::new(clax_http::thread_host::MovingThreads::clax_side(
+                    crate::shell::OwnThreads::of(state, env)?,
+                    app.store.clone(),
+                ))
+            }
+            _ => {}
+        }
         // The shell object's server takes a browser by its ticket alone.
         app.ticket_gate = role == Role::Shell;
         if role == Role::Artifact {
@@ -2428,13 +2457,17 @@ impl Host {
         let access = (!inst.access_passed.get()).then_some(now);
         // The pass moving each clax's documents into its object, likewise.
         let docs = (!inst.docs_passed.get()).then_some(now);
+        // The pass over each clax's threads, while the store lists any owed.
+        let threads = clax_http::thread_host::next_pass(&inst.app)
+            .await
+            .map(|t| t.timestamp_millis() as f64);
         // The next notice owed to a clax's shell object.
         let notices = match inst.app.store.call(|st| st.access_notice_next_try()).await {
             Ok(t) => t.map(|t| t.timestamp_millis() as f64),
             Err(_) => Some(now),
         };
         [
-            sweep, grants, leases, optimize, unseen, pass, access, docs, notices,
+            sweep, grants, leases, optimize, unseen, pass, access, docs, threads, notices,
         ]
         .into_iter()
         .flatten()
@@ -2730,6 +2763,9 @@ impl Host {
     ///   copies stand ([`Host::site_copies`]), how often the Worker asked
     ///   that, and the calls the claxen's own servers made of it by kind
     ///   (`crate::clax`);
+    /// - `POST` and `GET /_worker/threads?artifact=<ID>`: a clax's threads
+    ///   moved to its shell object now, and where they stand
+    ///   ([`Host::threads_probe`]);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
     ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]).
     ///
@@ -2746,6 +2782,7 @@ impl Host {
                 | "/_worker/alarm"
                 | "/_worker/app-data"
                 | "/_worker/access"
+                | "/_worker/threads"
                 | "/_worker/sandbox"
                 | REQUESTS_PATH
         ) || var(&self.env, "CLAX_TEST_ROUTES") != "1"
@@ -2777,6 +2814,9 @@ impl Host {
                 self.access_probe(inst, req.uri().query().unwrap_or(""))
                     .await,
             );
+        }
+        if path == "/_worker/threads" {
+            return Some(self.threads_probe(inst, req).await);
         }
         if path == REQUESTS_PATH {
             let copies = match self.site_copies(inst).await {
@@ -2869,6 +2909,64 @@ impl Host {
         Some(Response::ok("rebuilt"))
     }
 
+    /// `/_worker/threads?artifact=<ID>` (the test routes): `POST` moves the
+    /// clax's threads to its shell object now, as their first thread
+    /// request or a pass would
+    /// (`clax_http::thread_host::MovingThreads::move_threads`),
+    /// answering 409 `threads_not_movable` for one the instance keeps;
+    /// `GET` answers `{state, held}`: where its threads stand at the
+    /// instance (`null`, `moving` or `moved`), and whether its shell object
+    /// holds a thread store (none before a move, nor once the clax was
+    /// deleted and its shell object erased).
+    async fn threads_probe(
+        &self,
+        inst: &Rc<Instance>,
+        req: &axum::http::Request<axum::body::Body>,
+    ) -> Result<Response> {
+        let aid = req
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("artifact="))
+            .and_then(|a| clax_core::ArtifactId::parse(a).ok());
+        let Some(aid) = aid else {
+            return Response::error("no artifact", 400);
+        };
+        if req.method() == axum::http::Method::POST {
+            return match inst.app.threads.move_threads(&aid).await {
+                Ok(()) => Response::ok("moved"),
+                Err(clax_core::CoreError::NotFound) => Response::error("no such clax", 404),
+                Err(e @ clax_core::CoreError::Invalid { .. }) => {
+                    Response::error(format!("{e}"), 409)
+                }
+                Err(e) => Response::error(format!("{e}"), 500),
+            };
+        }
+        let id = aid.clone();
+        let state = match inst
+            .app
+            .store
+            .call(move |st| st.threads_move_state(&id))
+            .await
+        {
+            Ok(state) => state,
+            Err(e) => return Response::error(format!("{e}"), 500),
+        };
+        use clax_http::thread_host::ThreadHost;
+        let held = match inst.app.threads.host().holds(&aid).await {
+            Ok(held) => held,
+            Err(e) => return Response::error(format!("{e}"), 500),
+        };
+        Response::from_json(&serde_json::json!({
+            "state": state.map(|s| match s {
+                clax_store::thread_rows::MoveState::Moving => "moving",
+                clax_store::thread_rows::MoveState::Moved => "moved",
+            }),
+            "held": held,
+        }))
+    }
+
     /// The test mode's web fixtures (`Instance::test_web`; else `req` is
     /// given back, and the router answers it), with the token:
     ///
@@ -2948,6 +3046,70 @@ impl Host {
         match clax_http::access_host::take_replica(&inst.app, &aid, &sent.replica).await {
             Ok(taken) => Response::from_json(&serde_json::json!({ "taken": taken })),
             Err(clax_core::CoreError::Invalid { message, .. }) => Response::error(message, 400),
+            Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
+    /// `POST /_internal/clax-shell/threads-move` (`crate::shell`): a shell
+    /// object's ask to move its clax's threads to it
+    /// (`clax_http::thread_host::MovingThreads::move_threads`): 200 once
+    /// they are there, 404 for a clax the instance does not hold, 409 when
+    /// they stay here (`threads_not_movable`), 400 for a body that is no
+    /// ask, 503 for another failure.
+    async fn move_threads(&self, inst: &Rc<Instance>, mut req: Request) -> Result<Response> {
+        #[derive(serde::Deserialize)]
+        struct Move {
+            artifact: String,
+        }
+        let asked: Move = match req.json().await {
+            Ok(c) => c,
+            Err(e) => return Response::error(format!("{e}"), 400),
+        };
+        let Ok(aid) = clax_core::ArtifactId::parse(&asked.artifact) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        match inst.app.threads.move_threads(&aid).await {
+            Ok(()) => Response::ok("moved"),
+            Err(clax_core::CoreError::NotFound) => Response::error("no such clax", 404),
+            Err(clax_core::CoreError::Invalid {
+                code: "threads_not_movable",
+                message,
+            }) => Response::error(message, 409),
+            Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
+    /// `POST /_internal/clax-shell/threads-wrote` (`crate::shell`): a
+    /// shell object's thread store wrote its clax's threads; the instance
+    /// applies the store's outbox now and tells the sessions whose
+    /// deliveries it changed (`clax_http::thread_host::MovingThreads::take_outbox`).
+    async fn take_thread_outbox(&self, inst: &Rc<Instance>, mut req: Request) -> Result<Response> {
+        #[derive(serde::Deserialize)]
+        struct Wrote {
+            artifact: String,
+        }
+        let told: Wrote = match req.json().await {
+            Ok(c) => c,
+            Err(e) => return Response::error(format!("{e}"), 400),
+        };
+        let Ok(aid) = clax_core::ArtifactId::parse(&told.artifact) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        match inst.app.threads.take_outbox(&aid).await {
+            Ok(touched) => {
+                let ctx = inst.app.feedback_ctx();
+                let applied = inst
+                    .app
+                    .store_call(move |st| {
+                        clax_realtime::feedback::apply(&ctx, st, &touched);
+                        Ok(())
+                    })
+                    .await;
+                match applied {
+                    Ok(()) => Response::ok("taken"),
+                    Err(e) => Response::error(format!("{e:?}"), 503),
+                }
+            }
             Err(e) => Response::error(format!("{e}"), 503),
         }
     }
@@ -3272,6 +3434,15 @@ impl Host {
             if url.path() == crate::shell::FIRST_PASS_PATH {
                 return self.record_first_pass(&inst, req).await;
             }
+            if url.path() == crate::shell::THREADS_MOVE_PATH {
+                return self.move_threads(&inst, req).await;
+            }
+            if url.path() == crate::shell::THREADS_WROTE_PATH {
+                let out = self.take_thread_outbox(&inst, req).await;
+                self.flush(&inst).await;
+                self.schedule(&inst).await;
+                return out;
+            }
             if url.path() == crate::shell::RECORD_PATH {
                 let out = self.take_record(&inst, req).await;
                 self.flush(&inst).await;
@@ -3499,6 +3670,14 @@ impl Host {
         }
         if !inst.docs_passed.get() {
             self.docs_pass(&inst).await;
+        }
+        // The pass over each clax's threads, whenever the store lists
+        // something owed (`clax_http::thread_host::next_pass`).
+        if clax_http::thread_host::next_pass(&inst.app)
+            .await
+            .is_some_and(|at| at <= inst.app.store.now_utc())
+        {
+            clax_http::thread_host::pass(&inst.app, pass_batch(&self.env)).await;
         }
         // The notices owed to the claxen's shell objects, a batch an alarm
         // (`clax_http::access_notices`).

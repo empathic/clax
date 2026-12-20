@@ -1557,7 +1557,7 @@ impl Store {
             let mut owned: HashMap<String, u32> = HashMap::new();
             {
                 let mut stmt = c.prepare_cached(
-                    "SELECT target_session_id, count(*) FROM threads
+                    "SELECT target_session_id, count(*) FROM thread_facts
                      WHERE target_session_id IS NOT NULL AND status = 'open'
                      GROUP BY target_session_id",
                 )?;
@@ -1753,7 +1753,7 @@ impl Store {
     ) -> Result<Vec<(String, String, bool)>> {
         let owned: Vec<(String, String, bool)> = {
             let mut stmt = tx.prepare_cached(
-                "SELECT artifact_id, id, status = 'open' FROM threads
+                "SELECT artifact_id, id, status = 'open' FROM thread_facts
                  WHERE target_session_id = ?1 ORDER BY created_at, id",
             )?;
             stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -1762,10 +1762,9 @@ impl Store {
         if owned.is_empty() {
             return Ok(owned);
         }
-        tx.execute(
-            "UPDATE threads SET target_session_id = NULL WHERE target_session_id = ?1",
-            params![id],
-        )?;
+        for (_, tid, _) in &owned {
+            crate::thread_rows::set_delivery_in(tx, tid, None, Some(None))?;
+        }
         let why = match reason {
             EndReason::Revoked => "grant_revoked",
             _ => "session_end",
@@ -3514,6 +3513,90 @@ mod tests {
             assert_eq!(items.len(), 1, "the quiet session makes no note");
             assert_eq!(items[0].session_id.as_deref(), Some(w.sid.as_str()));
             assert_eq!(items[0].detail.as_ref().unwrap()["reason"], "revoked");
+        }
+
+        /// How a session's end comes.
+        #[derive(Clone, Copy, Debug)]
+        enum End {
+            /// Its own (`end_session`).
+            Exit,
+            /// Its grant's revoke.
+            Revoke,
+            /// The idle reaper's batch.
+            Reap,
+        }
+
+        /// Ends `w`'s session as `end` does.
+        fn end(w: &World, end: End) {
+            match end {
+                End::Exit => {
+                    w.st.end_session(DAEMON, &w.sid).unwrap();
+                }
+                End::Revoke => {
+                    w.st.revoke_grant(DAEMON, &w.grant, EndedBy::Owner).unwrap();
+                }
+                End::Reap => {
+                    w.clock.advance(Store::REMOTE_SESSION_IDLE_SECS as i64 + 1);
+                    let idle = Duration::from_secs(Store::REMOTE_SESSION_IDLE_SECS);
+                    let r = w.st.reap_sessions_from(idle, &|_| false, "").unwrap();
+                    assert_eq!(r.ended, vec![w.sid.clone()]);
+                }
+            }
+        }
+
+        /// The session thread `tid` is sent to in `st`, by its row or its
+        /// summary (`thread_facts`).
+        fn target_of(st: &Store, tid: &str) -> Option<String> {
+            st.with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT target_session_id FROM thread_facts WHERE id = ?1",
+                    [tid],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+        }
+
+        /// A session's end, by any path, releases a thread it owns on an
+        /// artifact whose threads are moving, whether or not their own
+        /// store took them in yet: the end neither fails nor waits on the
+        /// move, and once the move ends the release is the thread's at the
+        /// instance and at its own store.
+        #[test]
+        fn an_end_releases_a_thread_whose_artifact_moves_and_the_release_reaches_its_store() {
+            for kind in [End::Exit, End::Revoke, End::Reap] {
+                for imported in [false, true] {
+                    let at = format!("{kind:?}, imported before the end: {imported}");
+                    let w = world();
+                    let (_d, own) = crate::test_util::store();
+                    own.import_clax(&w.st.export_clax(&w.aid).unwrap()).unwrap();
+                    assert_eq!(
+                        w.st.begin_threads_move(&w.aid).unwrap(),
+                        crate::thread_rows::MoveState::Moving
+                    );
+                    let take_in = || {
+                        own.import_threads(&w.aid, &w.st.export_threads(&w.aid).unwrap())
+                            .unwrap()
+                    };
+                    if imported {
+                        take_in();
+                    }
+                    end(&w, kind);
+                    assert_eq!(w.owner_of(&w.owned), None, "{at}: released");
+                    assert!(
+                        w.st.threads_due(None, 10).unwrap().inbound.is_empty(),
+                        "{at}: nothing is handed to its store while it moves"
+                    );
+                    if !imported {
+                        take_in();
+                    }
+                    w.st.forget_threads(&w.aid).unwrap();
+                    assert_eq!(target_of(&w.st, &w.owned), None, "{at}: at the instance");
+                    let ops = w.st.threads_inbound(&w.aid, 100).unwrap();
+                    own.apply_thread_ops(&w.aid, &ops).unwrap();
+                    assert_eq!(target_of(&own, &w.owned), None, "{at}: at its own store");
+                }
+            }
         }
 
         #[test]

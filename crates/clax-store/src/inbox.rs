@@ -754,15 +754,26 @@ pub(super) const IN_THREAD: &str =
          OR EXISTS (SELECT 1 FROM comments c CROSS JOIN mentions m ON m.comment_id = c.id
                      WHERE c.thread_id = ?2 AND +m.public_id = ?1)
          OR EXISTS (SELECT 1 FROM threads t WHERE t.id = ?2 AND t.resolved_by = 'viewer:' || ?1)";
-/// Whether the person `?2` wrote a comment on artifact `?1`.
+/// Whether the person `?2` wrote a comment on artifact `?1` (on its
+/// moved threads, by their summaries).
 pub(super) const COMMENTED_ON: &str =
     "SELECT EXISTS (SELECT 1 FROM threads t CROSS JOIN comments m ON m.thread_id = t.id
-                     WHERE t.artifact_id = ?1 AND +m.author_public_id = ?2)";
-/// The anchor quotes of the threads version `?2` of `?1` addressed.
-pub(super) const ADDRESSED_QUOTES: &str = "SELECT group_concat(CASE WHEN json_valid(t.anchor_json)
-                              THEN json_extract(t.anchor_json, '$.quote') END, ' ')
-       FROM version_threads vt CROSS JOIN threads t ON t.id = vt.thread_id
-      WHERE vt.artifact_id = ?1 AND vt.version_n = ?2";
+                     WHERE t.artifact_id = ?1 AND +m.author_public_id = ?2)
+         OR EXISTS (SELECT 1 FROM thread_summaries s
+                     CROSS JOIN thread_summary_people p ON p.thread_id = s.thread_id
+                     WHERE s.artifact_id = ?1 AND p.public_id = ?2 AND p.wrote_at IS NOT NULL)";
+/// The anchor quotes of the threads version `?2` of `?1` addressed (of
+/// its moved threads, by their summaries), by thread ID.
+pub(super) const ADDRESSED_QUOTES: &str = "SELECT group_concat(q, ' ') FROM (
+       SELECT CASE WHEN json_valid(t.anchor_json) THEN json_extract(t.anchor_json, '$.quote') END AS q,
+              t.id AS tid
+         FROM version_threads vt CROSS JOIN threads t ON t.id = vt.thread_id
+        WHERE vt.artifact_id = ?1 AND vt.version_n = ?2
+       UNION ALL
+       SELECT s.quote, s.thread_id
+         FROM thread_summaries s CROSS JOIN thread_summary_versions sv ON sv.thread_id = s.thread_id
+        WHERE s.artifact_id = ?1 AND sv.version_n = ?2
+        ORDER BY tid)";
 pub(super) const THREAD_MOVED: &str =
     "UPDATE inbox_items SET artifact_id = ?2 WHERE thread_id = ?1";
 /// The term that leaves the items about the artifacts `?2` (a JSON array)
@@ -1399,6 +1410,40 @@ pub(crate) fn note_reply(
     body: &str,
     now: &str,
 ) -> Result<Vec<i64>> {
+    note_reply_among(c, cid, tid, aid, sid, body, now, |pid| {
+        in_thread(c, pid, tid)
+    })
+}
+
+/// The public IDs of the people in thread `tid` ([`in_thread`]), read
+/// where the thread is held.
+pub(crate) fn in_thread_people(c: &Connection, tid: &str) -> Result<Vec<String>> {
+    Ok(c.prepare(
+        "SELECT author_public_id FROM comments WHERE thread_id = ?1 AND author_public_id IS NOT NULL
+         UNION SELECT m.public_id FROM comments c JOIN mentions m ON m.comment_id = c.id
+               WHERE c.thread_id = ?1
+         UNION SELECT substr(resolved_by, 8) FROM threads
+               WHERE id = ?1 AND resolved_by LIKE 'viewer:%'
+         ORDER BY 1",
+    )?
+    .query_map(params![tid], |r| r.get(0))?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
+/// [`note_reply`], with whether a person is in the thread answered by
+/// `in_thread`: at the instance for a thread held by an artifact's own
+/// store, from the people that store sent ([`in_thread_people`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn note_reply_among(
+    c: &Connection,
+    cid: &str,
+    tid: &str,
+    aid: &str,
+    sid: Option<&str>,
+    body: &str,
+    now: &str,
+    in_thread: impl Fn(&str) -> Result<bool>,
+) -> Result<Vec<i64>> {
     let mut made = Vec::new();
     let to = everyone(c)?;
     let live = to.iter().any(|t| t.recipient.is_some()) && is_live_page(c, aid)?;
@@ -1406,7 +1451,7 @@ pub(crate) fn note_reply(
         if to.recipient.is_some() && live {
             continue;
         }
-        if !in_thread(c, &to.pid, tid)? {
+        if !in_thread(&to.pid)? {
             continue;
         }
         let n = New {
@@ -2340,9 +2385,10 @@ const SESSION_REF: &str = "SELECT agent_handle, harness, cwd, person, name,
         grant_id IS NOT NULL AND EXISTS (SELECT 1 FROM device_codes d WHERE d.grant_id = sessions.grant_id)
      FROM sessions WHERE id = ?1";
 const PAGE_URL: &str = "SELECT origin || path FROM live_pages WHERE artifact_id = ?1";
-const THREAD_REF: &str = "SELECT t.id, t.status, t.anchor_json FROM threads t
+const THREAD_REF: &str = "SELECT t.id, t.status, t.anchor_json FROM thread_facts t
     JOIN artifacts a ON a.id = t.artifact_id WHERE a.deleted_at IS NULL AND t.id = ?1";
-const COMMENT_REF: &str = "SELECT body, created_at FROM comments WHERE id = ?1 AND thread_id = ?2";
+const COMMENT_REF: &str =
+    "SELECT body, created_at FROM comment_facts WHERE id = ?1 AND thread_id = ?2";
 /// Whether the agent reply `?3` (made at `?2`) on thread `?1` addressed
 /// it: an explicit address of the thread was recorded at or after the
 /// reply and before the thread's next agent comment (by insertion order).

@@ -193,14 +193,30 @@ fn pending_pages(c: &Connection, key: &str) -> Result<Vec<(LivePage, Option<Stri
 }
 
 /// The threads of the pending pages of the site `?1` that the site has a
-/// page of the path of (`q`), from `FROM` on.
+/// page of the path of (`q`), from `FROM` on, the threads read from `{T}`:
+/// `threads`, or [`SUMMARISED`] for those another store holds
+/// (`crate::thread_rows`).
 const PENDING_THREADS: &str = "FROM live_pages p
     JOIN artifacts a ON a.id = p.artifact_id AND a.deleted_at IS NULL
     JOIN live_sites s ON s.origin = p.origin
     JOIN live_pages q ON q.origin = ?1 AND q.path = p.path
     JOIN artifacts b ON b.id = q.artifact_id AND b.deleted_at IS NULL
-    JOIN threads t ON t.artifact_id = p.artifact_id
-    WHERE s.site = ?1 AND p.origin <> ?1";
+    JOIN {T} t ON t.artifact_id = p.artifact_id
+    WHERE s.site = ?1 AND p.origin <> ?1
+        AND NOT EXISTS (SELECT 1 FROM thread_transfers x WHERE x.thread_id = t.id)";
+
+/// The threads the instance keeps a summary of, with the columns of
+/// `threads` the site's queries read.
+const SUMMARISED: &str = "(SELECT thread_id AS id, artifact_id, live_path, anchor_json, created_at
+    FROM thread_summaries)";
+
+/// [`PENDING_THREADS`] of the held threads, and of the summarised ones.
+fn pending_threads() -> (String, String) {
+    (
+        PENDING_THREADS.replace("{T}", "threads"),
+        PENDING_THREADS.replace("{T}", SUMMARISED),
+    )
+}
 
 /// Refused while a join of the site is not finished (spec §7.2).
 fn joining() -> CoreError {
@@ -428,14 +444,23 @@ impl Store {
     pub fn live_sites(&self) -> Result<Vec<SiteSummary>> {
         self.with_read(|c| {
             let rows: Vec<(String, u64, u64, Option<String>)> = {
+                // Each page's threads, held or summarised.
                 let mut st = c.prepare(
-                    "SELECT COALESCE(s.site, p.origin) AS k, COUNT(DISTINCT p.artifact_id),
-                        COUNT(t.id), MAX(COALESCE(t.created_at, a.updated_at))
-                     FROM live_pages p JOIN artifacts a ON a.id = p.artifact_id
-                     LEFT JOIN live_sites s ON s.origin = p.origin
-                     LEFT JOIN threads t ON t.artifact_id = p.artifact_id
-                     WHERE a.deleted_at IS NULL
-                     GROUP BY k ORDER BY MAX(COALESCE(t.created_at, a.updated_at)) DESC, k",
+                    "SELECT k, COUNT(*), SUM(n), MAX(COALESCE(last, updated)) FROM (
+                       SELECT COALESCE(s.site, p.origin) AS k, a.updated_at AS updated,
+                         (SELECT COUNT(*) FROM threads t WHERE t.artifact_id = p.artifact_id)
+                           + (SELECT COUNT(*) FROM thread_summaries t
+                               WHERE t.artifact_id = p.artifact_id) AS n,
+                         (SELECT MAX(at) FROM (
+                            SELECT MAX(created_at) AS at FROM threads t
+                             WHERE t.artifact_id = p.artifact_id
+                            UNION ALL
+                            SELECT MAX(created_at) FROM thread_summaries t
+                             WHERE t.artifact_id = p.artifact_id)) AS last
+                       FROM live_pages p JOIN artifacts a ON a.id = p.artifact_id
+                       LEFT JOIN live_sites s ON s.origin = p.origin
+                       WHERE a.deleted_at IS NULL)
+                     GROUP BY k ORDER BY MAX(COALESCE(last, updated)) DESC, k",
                 )?;
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                     .collect::<rusqlite::Result<_>>()?
@@ -617,10 +642,13 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<(String, Refile)>, usize)> {
         self.with_read(|c| {
+            let (held, summarised) = pending_threads();
             let rows: Vec<(String, String, Option<String>, String)> = {
                 let mut st = c.prepare_cached(&format!(
-                    "SELECT q.artifact_id, t.id, t.live_path, t.anchor_json {PENDING_THREADS}
-                     ORDER BY t.created_at, t.id LIMIT ?2"
+                    "SELECT q.artifact_id, t.id, t.live_path, t.anchor_json, t.created_at {held}
+                     UNION ALL
+                     SELECT q.artifact_id, t.id, t.live_path, t.anchor_json, t.created_at {summarised}
+                     ORDER BY 5, 2 LIMIT ?2"
                 ))?;
                 st.query_map(params![key, limit as i64], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -628,7 +656,7 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?
             };
             let total: i64 = c.query_row(
-                &format!("SELECT COUNT(*) {PENDING_THREADS}"),
+                &format!("SELECT (SELECT COUNT(*) {held}) + (SELECT COUNT(*) {summarised})"),
                 params![key],
                 |r| r.get(0),
             )?;
@@ -662,11 +690,17 @@ impl Store {
     /// Database errors only.
     pub fn joining_threads(&self, key: &str) -> Result<usize> {
         self.with_read(|c| {
+            let of = |src: &str| {
+                format!(
+                    "SELECT COUNT(*) FROM {src} t JOIN live_pages p ON p.artifact_id = t.artifact_id
+                     JOIN artifacts a ON a.id = p.artifact_id AND a.deleted_at IS NULL
+                     JOIN live_sites s ON s.origin = p.origin
+                     WHERE s.site = ?1 AND p.origin <> ?1
+                        AND NOT EXISTS (SELECT 1 FROM thread_transfers x WHERE x.thread_id = t.id)"
+                )
+            };
             let n: i64 = c.query_row(
-                "SELECT COUNT(*) FROM threads t JOIN live_pages p ON p.artifact_id = t.artifact_id
-                 JOIN artifacts a ON a.id = p.artifact_id AND a.deleted_at IS NULL
-                 JOIN live_sites s ON s.origin = p.origin
-                 WHERE s.site = ?1 AND p.origin <> ?1",
+                &format!("SELECT ({}) + ({})", of("threads"), of(SUMMARISED)),
                 params![key],
                 |r| r.get(0),
             )?;
@@ -718,7 +752,11 @@ impl Store {
                     }
                     Some(to) => {
                         let threads: bool = tx.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM threads WHERE artifact_id = ?1)",
+                            // A thread a re-filing is carrying away is
+                            // gone from it (crate::thread_transfer).
+                            "SELECT EXISTS(SELECT 1 FROM thread_facts WHERE artifact_id = ?1
+                                AND id NOT IN (SELECT thread_id FROM thread_transfers
+                                                WHERE from_artifact_id = ?1))",
                             params![page.artifact_id],
                             |r| r.get(0),
                         )?;

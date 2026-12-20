@@ -169,8 +169,9 @@
 //! module docs state what the instance trusts of them):
 //!
 //! - `POST /_internal/clax/docs` `{artifact, changes}`: after a site
-//!   request whose page changed its documents, the changes its own bus
-//!   carried (`clax_http::clax_link::DocsHeard`), kept in the outbox before
+//!   request whose page changed its documents, or a request that wrote its
+//!   threads at the shell object, the document changes and thread events
+//!   its own bus carried (`clax_http::clax_link::DocsHeard`), kept in the outbox before
 //!   the answer leaves and sent once it has left, so the page's answer never
 //!   waits for the instance nor fails with it; one send runs at a time, and
 //!   the changes of the requests that come meanwhile go together in the
@@ -1430,9 +1431,13 @@ fn copy_taken_to_keep(seq: u64, kept: u64) -> Option<u64> {
 /// - its realtime: `GET` and `PUT /api/artifacts/<ID>/presence`, `GET
 ///   /api/artifacts/<ID>/live` (the live layers' socket), `GET
 ///   /api/artifacts/<ID>/stream` (its own stream's socket) and `POST
-///   /api/artifacts/<ID>/stream/<stream ID>`.
+///   /api/artifacts/<ID>/stream/<stream ID>`;
+/// - the reads and writes of its threads ([`thread_route`]).
 pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
     use worker::Method::{Get, Post, Put};
+    if let Some(aid) = thread_route(method, path) {
+        return Some(aid);
+    }
     let segs: Vec<&str> = path.split('/').collect();
     let aid = match (method, segs.as_slice()) {
         (Get, ["", "api", "artifacts", aid, "versions" | "files" | "assets"]) => *aid,
@@ -1444,6 +1449,34 @@ pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<
         (Get | Put, ["", "api", "artifacts", aid, "presence"])
         | (Get, ["", "api", "artifacts", aid, "live" | "stream"]) => *aid,
         (Post, ["", "api", "artifacts", aid, "stream", sid]) if !sid.is_empty() => *aid,
+        _ => return None,
+    };
+    ArtifactId::parse(aid).is_ok().then_some(aid)
+}
+
+/// The clax a read or write of its threads is of, the ID well formed:
+/// `GET /api/artifacts/<ID>/threads` and `/threads/<thread ID>`; `POST`
+/// of a new thread, a comment, a resolve and a reopen; `DELETE` of a
+/// thread. Its shell object answers them from the thread store it holds
+/// (`crate::shell`'s The clax's threads).
+pub(crate) fn thread_route<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
+    use worker::Method::{Delete, Get, Post};
+    let segs: Vec<&str> = path.split('/').collect();
+    let aid = match (method, segs.as_slice()) {
+        (Get | Post, ["", "api", "artifacts", aid, "threads"]) => *aid,
+        (Get | Delete, ["", "api", "artifacts", aid, "threads", tid]) if !tid.is_empty() => *aid,
+        (
+            Post,
+            [
+                "",
+                "api",
+                "artifacts",
+                aid,
+                "threads",
+                tid,
+                "comments" | "resolve" | "reopen",
+            ],
+        ) if !tid.is_empty() => *aid,
         _ => return None,
     };
     ArtifactId::parse(aid).is_ok().then_some(aid)
@@ -1813,11 +1846,11 @@ impl KeptOutbox {
 }
 
 impl clax_http::clax_link::OutboxKeep for KeptOutbox {
-    fn load_docs(&self) -> Vec<clax_store::docs::DocChange> {
+    fn load_docs(&self) -> Vec<clax_http::clax_link::Heard> {
         self.read().docs
     }
 
-    fn keep_docs(&self, docs: &[clax_store::docs::DocChange]) {
+    fn keep_docs(&self, docs: &[clax_http::clax_link::Heard]) {
         let mut o = self.read();
         if o.docs != docs {
             o.docs = docs.to_vec();
@@ -1878,7 +1911,7 @@ impl ToInstance {
 impl clax_http::clax_link::OutboxLink for ToInstance {
     async fn docs(
         &self,
-        changes: &[clax_store::docs::DocChange],
+        changes: &[clax_http::clax_link::Heard],
     ) -> std::result::Result<(), String> {
         self.post(
             DOCS_PATH,

@@ -68,6 +68,25 @@ fn mentioned_in(run: &str, is_name: impl Fn(&str) -> bool) -> Option<&str> {
     (bare.len() < run.len() && is_name(bare)).then_some(bare)
 }
 
+/// True when `body` mentions `@agent` as a word: not inside an address
+/// (`me@agent.dev`) or a longer word (`@agents`).
+pub fn mentions_agent(body: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    body.match_indices("@agent").any(|(i, m)| {
+        let before_ok = body[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !word(c) && c != '.');
+        let mut rest = body[i + m.len()..].chars();
+        let after_ok = match rest.next() {
+            None => true,
+            Some('.') => rest.next().is_none_or(|c| !word(c)),
+            Some(c) => !word(c),
+        };
+        before_ok && after_ok
+    })
+}
+
 /// The live agent names `body` mentions (spec 2026-10-08 §11), each once,
 /// in the order they first appear: `@` and the whole name in any case, at
 /// the start or after a character that is not a letter or digit, and

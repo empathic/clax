@@ -6,7 +6,7 @@
 //! (M17), which every change to what an agent may see bumps.
 
 use super::Store;
-use super::threads::{AUTHOR_VIEWER, thread_in};
+use super::threads::AUTHOR_VIEWER;
 use crate::visibility::Visibility;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
 use clax_core::feedback::Touched;
@@ -217,7 +217,7 @@ fn release_told(tx: &Transaction<'_>, a: &Approval, touched: &mut Touched) -> Re
                     f.placeholder_at IS NOT NULL, s.ended_at IS NULL
              FROM feedback f
              JOIN sessions s ON s.id = f.target_session_id
-             JOIN threads t ON t.id = f.thread_id
+             JOIN thread_facts t ON t.id = f.thread_id
              WHERE f.delivered_at IS NULL AND COALESCE(s.person, '') = COALESCE(?1, '')
                AND (?2 = 'everywhere'
                     OR (?2 = 'artifact' AND t.artifact_id = ?3)
@@ -242,7 +242,7 @@ fn release_told(tx: &Transaction<'_>, a: &Approval, touched: &mut Touched) -> Re
     let mut threads: HashMap<String, Option<Thread>> = HashMap::new();
     for (fid, cid, tid, aid, sid, told, live) in rows {
         if !threads.contains_key(&tid) {
-            threads.insert(tid.clone(), thread_in(tx, &tid)?);
+            threads.insert(tid.clone(), crate::thread_rows::facts_thread_in(tx, &tid)?);
         }
         let seen = threads[&tid].as_ref().is_some_and(|t| {
             t.comments.iter().any(|c| {
@@ -639,7 +639,7 @@ impl Store {
             Scope::Thread(tid) => {
                 let aid: Option<String> = tx
                     .query_row(
-                        "SELECT artifact_id FROM threads WHERE id = ?1",
+                        "SELECT artifact_id FROM thread_facts WHERE id = ?1",
                         params![tid],
                         |r| r.get(0),
                     )
@@ -1035,7 +1035,7 @@ fn held_without_request(
     if answered || !waiting {
         return Ok(false);
     }
-    let Some(t) = thread_in(tx, tid)? else {
+    let Some(t) = crate::thread_rows::facts_thread_in(tx, tid)? else {
         return Ok(false);
     };
     let reader = match approver {
@@ -1394,7 +1394,7 @@ pub(crate) fn route_in(
     if sessions.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(t) = thread_in(tx, thread_id)? else {
+    let Some(t) = crate::thread_rows::facts_thread_in(tx, thread_id)? else {
         return Ok(Vec::new());
     };
     if !t.comments.iter().any(|c| c.author_kind == AUTHOR_VIEWER) {
@@ -1752,7 +1752,7 @@ impl Store {
             let vis = Visibility::for_reader_in(tx, &reader, 0)?;
             let (aid, tid, withheld) = match (&q.thread_id, &q.artifact_id) {
                 (Some(tid), named) => {
-                    let t = thread_in(tx, tid)?.ok_or(CoreError::NotFound)?;
+                    let t = crate::thread_rows::facts_thread_in(tx, tid)?.ok_or(CoreError::NotFound)?;
                     if named.as_ref().is_some_and(|a| *a != t.artifact_id)
                         || super::artifacts::live_artifact_in(tx, &t.artifact_id)?.is_none()
                     {
@@ -2071,7 +2071,7 @@ impl Store {
             let mut stmt = c.prepare_cached(
                 "SELECT DISTINCT f.target_session_id FROM feedback f
                  JOIN sessions s ON s.id = f.target_session_id
-                 JOIN threads t ON t.id = f.thread_id
+                 JOIN thread_facts t ON t.id = f.thread_id
                  WHERE f.delivered_at IS NULL AND s.ended_at IS NULL
                    AND COALESCE(s.person, '') = COALESCE(?1, '')
                    AND (?2 = 'everywhere'

@@ -10,6 +10,7 @@ use clax_core::visibility::{self, Author, Reader};
 use clax_core::working::{SessionWorking, WorkingView};
 use clax_store::docs::{Acquired, Doc, DocPage, Written};
 use clax_store::live::LivePage;
+use clax_store::thread_calls::ThreadSide;
 use clax_store::threads::ThreadOwner;
 use clax_store::visibility::Visibility;
 use clax_store::{DeliveryViewer, Store};
@@ -53,6 +54,31 @@ pub fn thread_views(
     thread_views_as(st, threads, codex_push, with_path, &DeliveryViewer::Owner)
 }
 
+/// [`thread_view`] of thread `t` read from its own store, `held` what that
+/// store answered of its thread tables ([`Vis::filter_held_threads`]).
+///
+/// # Errors
+/// The store's.
+pub fn thread_view_held(
+    st: &Store,
+    t: &Thread,
+    held: &ThreadSide,
+    codex_push: bool,
+    with_path: bool,
+) -> clax_core::Result<Value> {
+    Ok(views_and_senders(
+        st,
+        std::slice::from_ref(t),
+        Some(std::slice::from_ref(held)),
+        codex_push,
+        with_path,
+        &DeliveryViewer::Owner,
+    )?
+    .0
+    .pop()
+    .expect("one view per thread"))
+}
+
 /// The views a `thread` event carries, which reach every subscriber of the
 /// artifact: no `clip_path`, and no `feedback_state` (each reader hears
 /// its own in `feedback_state` events, spec 2026-10-08 §10), so a client
@@ -71,6 +97,51 @@ pub fn thread_event_views(
     Ok(views)
 }
 
+/// [`thread_event_views`] of threads read from their own store, `held`
+/// what it answered of each one's thread tables, in order
+/// ([`Vis::filter_held_threads`]).
+///
+/// # Errors
+/// The store's.
+pub fn thread_event_views_held(
+    st: &Store,
+    threads: &[Thread],
+    held: &[ThreadSide],
+    codex_push: bool,
+) -> clax_core::Result<Vec<Value>> {
+    let mut views = views_and_senders(
+        st,
+        threads,
+        Some(held),
+        codex_push,
+        false,
+        &DeliveryViewer::Visitor,
+    )?
+    .0;
+    for v in &mut views {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("feedback_state");
+        }
+    }
+    Ok(views)
+}
+
+/// [`thread_views_as`] of threads read from their own store, `held` what
+/// it answered of each one's thread tables, in order.
+///
+/// # Errors
+/// The store's.
+pub fn thread_views_held_as(
+    st: &Store,
+    threads: &[Thread],
+    held: &[ThreadSide],
+    codex_push: bool,
+    with_path: bool,
+    viewer: &DeliveryViewer,
+) -> clax_core::Result<Vec<Value>> {
+    Ok(views_and_senders(st, threads, Some(held), codex_push, with_path, viewer)?.0)
+}
+
 /// [`thread_views`] as `viewer` reads them: each `feedback_state` its
 /// [`clax_store::Delivery::view`].
 pub fn thread_views_as(
@@ -80,7 +151,7 @@ pub fn thread_views_as(
     with_path: bool,
     viewer: &DeliveryViewer,
 ) -> clax_core::Result<Vec<Value>> {
-    Ok(views_and_senders(st, threads, codex_push, with_path, viewer)?.0)
+    Ok(views_and_senders(st, threads, None, codex_push, with_path, viewer)?.0)
 }
 
 /// Each thread view's batch senders, in `sends` order
@@ -90,15 +161,18 @@ type Senders = Vec<Vec<Option<String>>>;
 /// Each thread view's owner agent, when it has one.
 type Owners = Vec<Option<ThreadOwner>>;
 
-/// [`thread_views_as`], with each view's batch senders and owner.
+/// [`thread_views_as`], with each view's batch senders and owner; `held`
+/// is what the threads' own store answered of their thread tables, when
+/// they are held there ([`Store::thread_extras_with`]).
 fn views_and_senders(
     st: &Store,
     threads: &[Thread],
+    held: Option<&[ThreadSide]>,
     codex_push: bool,
     with_path: bool,
     viewer: &DeliveryViewer,
 ) -> clax_core::Result<(Vec<Value>, Senders, Owners)> {
-    let extras = st.thread_extras(threads, codex_push)?;
+    let extras = st.thread_extras_with(threads, held, codex_push)?;
     let senders: Senders = extras
         .iter()
         .map(|x| x.sends.iter().map(|b| b.sender.clone()).collect())
@@ -487,8 +561,37 @@ impl Vis {
         codex_push: bool,
         with_path: bool,
     ) -> clax_core::Result<Vec<Value>> {
+        self.filter_threads_with(st, threads, None, codex_push, with_path)
+    }
+
+    /// [`Vis::filter_threads`] of threads read from their own store
+    /// ([`clax_store::Store::take_held`]), `held` what it answered of each
+    /// one's thread tables, in order: the views a single store gives of the
+    /// same rows.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn filter_held_threads(
+        &self,
+        st: &Store,
+        threads: &[Thread],
+        held: &[ThreadSide],
+        codex_push: bool,
+        with_path: bool,
+    ) -> clax_core::Result<Vec<Value>> {
+        self.filter_threads_with(st, threads, Some(held), codex_push, with_path)
+    }
+
+    fn filter_threads_with(
+        &self,
+        st: &Store,
+        threads: &[Thread],
+        held: Option<&[ThreadSide]>,
+        codex_push: bool,
+        with_path: bool,
+    ) -> clax_core::Result<Vec<Value>> {
         let (mut views, senders, owners) =
-            views_and_senders(st, threads, codex_push, with_path, &self.viewer)?;
+            views_and_senders(st, threads, held, codex_push, with_path, &self.viewer)?;
         for (view, owner) in views.iter_mut().zip(&owners) {
             if let Some(o) = owner
                 && self.handles.shows(&o.person)

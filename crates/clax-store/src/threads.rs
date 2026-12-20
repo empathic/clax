@@ -187,11 +187,10 @@ impl ThreadOwner {
     }
 }
 
-/// The owner session of each thread of `?1` (a JSON array).
-const OWNERS_OF_MANY: &str = "SELECT t.id, s.id, s.agent_handle, s.name, s.person,
+/// Each session of `?1` (a JSON array of session IDs) as a thread's owner.
+const OWNERS_OF_SESSIONS: &str = "SELECT s.id, s.agent_handle, s.name, s.person,
     s.ended_at IS NULL, s.harness FROM json_each(?1) j
-    CROSS JOIN threads t ON t.id = j.value
-    JOIN sessions s ON s.id = t.target_session_id";
+    CROSS JOIN sessions s ON s.id = j.value";
 
 fn row_to_owner(r: &Row<'_>, at: usize) -> rusqlite::Result<ThreadOwner> {
     Ok(ThreadOwner {
@@ -208,7 +207,7 @@ fn row_to_owner(r: &Row<'_>, at: usize) -> rusqlite::Result<ThreadOwner> {
 pub(crate) fn owner_in(c: &Connection, tid: &str) -> Result<Option<ThreadOwner>> {
     Ok(c.query_row(
         "SELECT s.id, s.agent_handle, s.name, s.person, s.ended_at IS NULL, s.harness
-         FROM threads t JOIN sessions s ON s.id = t.target_session_id WHERE t.id = ?1",
+         FROM thread_facts t JOIN sessions s ON s.id = t.target_session_id WHERE t.id = ?1",
         params![tid],
         |r| row_to_owner(r, 0),
     )
@@ -338,7 +337,7 @@ pub(crate) fn take_in(
     }
     let Some(aid) = tx
         .query_row(
-            "SELECT artifact_id FROM threads WHERE id = ?1",
+            "SELECT artifact_id FROM thread_facts WHERE id = ?1",
             params![tid],
             |r| r.get::<_, String>(0),
         )
@@ -346,10 +345,29 @@ pub(crate) fn take_in(
     else {
         return Err(CoreError::NotFound);
     };
-    tx.execute(
-        "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
-        params![tid, sid],
-    )?;
+    super::thread_rows::set_delivery_in(tx, tid, None, Some(Some(sid)))?;
+    take_rest_in(st, tx, ctx, &aid, tid, sid, cause, now, touched)?;
+    Ok(true)
+}
+
+/// The instance's half of session `sid`'s take of thread `tid` of
+/// artifact `aid` ([`take_in`], after the thread names its owner): the
+/// deliveries and approval requests of the other agents of `sid`'s person
+/// go, untargeted ones become `sid`'s, and `thread.take` is recorded. A
+/// moved thread's take runs it at the instance once its own store named
+/// the owner ([`crate::thread_calls::ThreadWrite::Reply`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take_rest_in(
+    st: &Store,
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &AuditCtx,
+    aid: &str,
+    tid: &str,
+    sid: &str,
+    cause: &str,
+    now: &str,
+    touched: &mut clax_core::feedback::Touched,
+) -> Result<()> {
     st.agents_pinged();
     // The other agents of the taker's person.
     const SAME_PERSON: &str = "target_session_id IN (SELECT o.id FROM sessions o, sessions me
@@ -387,13 +405,13 @@ pub(crate) fn take_in(
         touched.targets.insert(sid.to_string());
     }
     touched.targets.extend(others);
-    touched.threads.insert((aid.clone(), tid.to_string()));
+    touched.threads.insert((aid.to_string(), tid.to_string()));
     st.record_audit(
         tx,
         ctx,
-        super::feedback::take_record(now, &aid, tid, sid, cause),
+        super::feedback::take_record(now, aid, tid, sid, cause),
     )?;
-    Ok(true)
+    Ok(())
 }
 
 /// Threads of live artifacts; callers append `AND ...` conditions.
@@ -577,7 +595,7 @@ fn row_to_comment(r: &Row<'_>) -> rusqlite::Result<Comment> {
 /// person `person` (`None`: the owner, as `thread.owner.person` names it)
 /// whose display name is `raw`, given as stored, as browsers read names
 /// ([`super::attention::browser_name`]); `None` with no name.
-fn comment_agent(
+pub(crate) fn comment_agent(
     name: Option<String>,
     person: Option<String>,
     raw: Option<String>,
@@ -615,12 +633,15 @@ pub(crate) fn add_page_authors(
 }
 
 /// Comments with their author's session harness; callers append `WHERE ...`.
-const COMMENT_SELECT: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, s.harness AS via_harness, c.via_page, c.body, c.created_at,
+const COMMENT_SELECT: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, CASE WHEN s.id IS NULL THEN c.session_harness ELSE s.harness END AS via_harness, c.via_page, c.body, c.created_at,
         CASE WHEN c.via_page THEN (SELECT json_group_array(pa.author) FROM page_authors pa
                                    WHERE pa.kind = 'comment' AND pa.id = c.id) END AS page_authors,
-        s.person AS agent_person, s.name AS agent_name,
-        CASE WHEN s.id IS NULL THEN NULL WHEN s.person IS NULL THEN (SELECT display_name FROM viewers WHERE owner = 1)
-             ELSE (SELECT display_name FROM viewers WHERE public_id = s.person) END AS agent_person_name,
+        CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END AS agent_person, CASE WHEN s.id IS NULL THEN c.session_name ELSE s.name END AS agent_name,
+        CASE WHEN s.id IS NULL AND c.session_harness IS NULL THEN NULL
+             WHEN CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END IS NULL
+                 THEN COALESCE((SELECT display_name FROM viewers WHERE owner = 1), c.session_person_name)
+             ELSE COALESCE((SELECT display_name FROM viewers WHERE public_id = CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END),
+                           c.session_person_name) END AS agent_person_name,
         (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
      FROM comments c LEFT JOIN sessions s ON s.id = c.via_session_id";
 
@@ -634,12 +655,15 @@ fn load_comments(c: &Connection, thread_id: &str) -> Result<Vec<Comment>> {
 }
 
 /// The comments of each of `thread_ids`, oldest first, by thread ID.
-pub(crate) const COMMENTS_OF_MANY: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, s.harness AS via_harness, c.via_page, c.body, c.created_at,
+pub(crate) const COMMENTS_OF_MANY: &str = "SELECT c.id, c.thread_id, c.author_kind, c.author_name, c.author_public_id, CASE WHEN s.id IS NULL THEN c.session_harness ELSE s.harness END AS via_harness, c.via_page, c.body, c.created_at,
         CASE WHEN c.via_page THEN (SELECT json_group_array(pa.author) FROM page_authors pa
                                    WHERE pa.kind = 'comment' AND pa.id = c.id) END AS page_authors,
-        s.person AS agent_person, s.name AS agent_name,
-        CASE WHEN s.id IS NULL THEN NULL WHEN s.person IS NULL THEN (SELECT display_name FROM viewers WHERE owner = 1)
-             ELSE (SELECT display_name FROM viewers WHERE public_id = s.person) END AS agent_person_name,
+        CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END AS agent_person, CASE WHEN s.id IS NULL THEN c.session_name ELSE s.name END AS agent_name,
+        CASE WHEN s.id IS NULL AND c.session_harness IS NULL THEN NULL
+             WHEN CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END IS NULL
+                 THEN COALESCE((SELECT display_name FROM viewers WHERE owner = 1), c.session_person_name)
+             ELSE COALESCE((SELECT display_name FROM viewers WHERE public_id = CASE WHEN s.id IS NULL THEN c.session_person ELSE s.person END),
+                           c.session_person_name) END AS agent_person_name,
         (SELECT lc.author_key FROM linked_comments lc WHERE lc.comment_id = c.id) AS remote_author
      FROM json_each(?1) j CROSS JOIN comments c ON c.thread_id = j.value
      LEFT JOIN sessions s ON s.id = c.via_session_id
@@ -830,6 +854,49 @@ pub(crate) fn artifact_live(c: &Connection, id: &str) -> Result<bool> {
 
 /// Records the viewers `body` mentions (see [`clax_core::mentions::mentioned`])
 /// for the comment `comment_id`, in the caller's transaction.
+/// Records whom viewer comment `comment_id` of thread `thread_id` (on
+/// artifact `aid`) mentions. Mentions resolve against every viewer's
+/// name, which only the instance holds: a store holding the artifact's
+/// threads as their own puts `comment.mentions` in the outbox instead
+/// (a body without `@` mentions no one),
+/// and the instance hands back the people it resolved
+/// (`thread_rows::apply_thread_ops`, `mention.add`).
+fn note_mentions(
+    tx: &Connection,
+    aid: &str,
+    thread_id: &str,
+    comment_id: &str,
+    body: &str,
+    now: &str,
+) -> Result<()> {
+    if !body.contains('@') {
+        return Ok(());
+    }
+    if super::thread_rows::held_in(tx, aid)? {
+        let op = serde_json::json!({
+            "comment_id": comment_id,
+            "thread_id": thread_id,
+            "body": body,
+        });
+        return super::thread_rows::outbox_put(tx, aid, "comment.mentions", &op, now);
+    }
+    insert_mentions(tx, comment_id, body)
+}
+
+/// The public IDs of the viewers `body` mentions by name, read in `tx`.
+pub(crate) fn mentioned_in(tx: &Connection, body: &str) -> Result<Vec<String>> {
+    let names: Vec<(String, String)> = {
+        let mut st = tx.prepare(
+            "SELECT public_id, display_name FROM viewers WHERE display_name IS NOT NULL AND display_name != ''",
+        )?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    Ok(clax_core::mentions::mentioned(body, &names)
+        .into_iter()
+        .collect())
+}
+
 fn insert_mentions(tx: &Connection, comment_id: &str, body: &str) -> Result<()> {
     let names: Vec<(String, String)> = {
         let mut st = tx.prepare(
@@ -1026,6 +1093,17 @@ impl Store {
                 "UPDATE quickstarts SET stopped_at = ?2 WHERE artifact_id = ?1 AND stopped_at IS NULL",
                 params![id.as_str(), now],
             )?;
+            // Where its threads are held by a store of their own, the
+            // instance's quickstart row is the one to stop.
+            if super::thread_rows::held_in(tx, id.as_str())? {
+                super::thread_rows::outbox_put(
+                    tx,
+                    id.as_str(),
+                    "quickstart.stop",
+                    &serde_json::json!({ "at": now }),
+                    &now,
+                )?;
+            }
             let cid = new_ulid();
             tx.execute(
                 "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at)
@@ -1040,7 +1118,17 @@ impl Store {
             } else {
                 Vec::new()
             };
-            insert_mentions(tx, &cid, &t.body)?;
+            note_mentions(tx, id.as_str(), &tid, &cid, &t.body, &now)?;
+            super::comment_sends::note_sends(
+                tx,
+                ctx,
+                id.as_str(),
+                &tid,
+                &cid,
+                &t.body,
+                t.via_page,
+                &now,
+            )?;
             if let Some(k) = key {
                 super::linked::record_comment_key_in(tx, k, &tid, &cid, &now)?;
             }
@@ -1289,7 +1377,7 @@ impl Store {
     /// # Errors
     /// The store's.
     pub(crate) fn seen_comments(&self, tid: &str, sid: &str) -> Result<Vec<String>> {
-        let Some(t) = self.get_thread(tid)? else {
+        let Some(t) = self.facts_thread(tid)? else {
             return Ok(Vec::new());
         };
         if self.get_session(sid)?.is_none() {
@@ -1419,6 +1507,221 @@ impl Store {
             touched,
         )?;
         Ok(out)
+    }
+
+    /// At an artifact's own store, an agent session's reply on thread `tid`
+    /// of artifact `aid`, as the session `s` was when its caller wrote it
+    /// (the comment keeps it, `comments.session_*`), keyed `key` as
+    /// [`Store::add_comment_keyed`] is. `take`: the caller found the
+    /// session takes the thread by the reply, which then names it its
+    /// owner here (the rest of a take is the caller's: its deliveries and
+    /// approvals). `addressed`: the harness of a live page's pending
+    /// address, recorded as [`Store::add_addressed_reply`] does.
+    ///
+    /// # Errors
+    /// As [`Store::add_comment`]; `NotFound` also for a thread of another
+    /// artifact.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_held_reply(
+        &self,
+        ctx: &AuditCtx,
+        aid: &ArtifactId,
+        tid: &str,
+        s: &crate::thread_calls::SessionSnapshot,
+        body: String,
+        take: bool,
+        addressed: Option<&str>,
+        key: Option<CommentKey<'_>>,
+    ) -> Result<Keyed<Comment>> {
+        let c = NewComment {
+            author_kind: AUTHOR_AGENT,
+            author_name: s.harness.clone(),
+            author_public_id: None,
+            via_session_id: Some(s.id.clone()),
+            body,
+            via_page: false,
+        };
+        let made = self.add_comment_keyed_then(ctx, tid, c, key, |tx, t, comment| {
+            if t.artifact_id != aid.as_str() {
+                return Err(CoreError::NotFound);
+            }
+            tx.execute(
+                "UPDATE comments SET session_harness = ?2, session_person = ?3, session_name = ?4,
+                    session_person_name = ?5 WHERE id = ?1",
+                params![comment.id, s.harness, s.person, s.name, s.person_name],
+            )?;
+            if let Some(harness) = addressed {
+                super::live::mark_pending_in(tx, aid, tid, "explicit", harness, &self.now())?;
+            }
+            if take {
+                tx.execute(
+                    "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
+                    params![tid, s.id],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(match made {
+            Keyed::Made(c) => Keyed::Made(
+                self.get_thread(tid)?
+                    .and_then(|t| t.comments.into_iter().find(|x| x.id == c.id))
+                    .ok_or(CoreError::NotFound)?,
+            ),
+            before => before,
+        })
+    }
+
+    /// For moved thread `t` (read from its own store), owned by session
+    /// `owner` there: refused with [`CoreError::ThreadTaken`] when `owner`
+    /// is another live session than `sid`, as [`Store::check_not_taken`]
+    /// is for a thread here.
+    ///
+    /// # Errors
+    /// `thread_taken`; the store's.
+    pub fn check_held_not_taken(&self, owner: Option<&str>, sid: &str) -> Result<()> {
+        let Some(owner) = owner else {
+            return Ok(());
+        };
+        let o = self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT s.id, s.agent_handle, s.name, s.person, s.ended_at IS NULL, s.harness
+                 FROM sessions s WHERE s.id = ?1",
+                params![owner],
+                |r| row_to_owner(r, 0),
+            )
+            .optional()?)
+        })?;
+        match o {
+            Some(o) if o.live && o.session_id != sid => Err(CoreError::ThreadTaken {
+                name: o.display().to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether session `sid`'s reply on moved thread `t`, owned by session
+    /// `owner` there, takes it ([`take_in`]'s rule, read at the instance):
+    /// no live owner, and `sid`'s person sent one of the viewer comments
+    /// of `t` the session sees.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn held_reply_takes(&self, t: &Thread, owner: Option<&str>, sid: &str) -> Result<bool> {
+        if let Some(o) = owner {
+            let live: bool = self.with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND ended_at IS NULL)",
+                    params![o],
+                    |r| r.get(0),
+                )?)
+            })?;
+            if live {
+                return Ok(false);
+            }
+        }
+        let Some(person) = self.with_read(|c| session_person_in(c, sid))? else {
+            return Ok(false);
+        };
+        let vis = crate::visibility::Visibility::for_session(self, sid)?;
+        for c in t.comments.iter().filter(|c| {
+            c.author_kind == AUTHOR_VIEWER
+                && vis.sees(
+                    &clax_core::visibility::authors_of_comment(c),
+                    &t.artifact_id,
+                    Some(&t.id),
+                )
+        }) {
+            let sender: Option<String> = match &c.author_public_id {
+                Some(pid) => self.with_read(|k| {
+                    Ok(k.query_row(
+                        "SELECT public_id FROM viewers WHERE public_id = ?1 AND person = 1 AND owner = 0",
+                        params![pid],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+                })?,
+                None => None,
+            };
+            if sender == person {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// At the instance, the rest of session `sid`'s take of moved thread
+    /// `tid` of artifact `aid` by a reply its own store wrote
+    /// ([`take_rest_in`]).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn held_taken(
+        &self,
+        ctx: &AuditCtx,
+        aid: &ArtifactId,
+        tid: &str,
+        sid: &str,
+    ) -> Result<clax_core::feedback::Touched> {
+        let mut touched = clax_core::feedback::Touched::default();
+        let now = self.now();
+        self.with_tx(|tx| {
+            take_rest_in(
+                self,
+                tx,
+                ctx,
+                aid.as_str(),
+                tid,
+                sid,
+                "reply",
+                &now,
+                &mut touched,
+            )
+        })?;
+        Ok(touched)
+    }
+
+    /// The display name of session `sess`'s person (the owner's, for the
+    /// owner's agents), as a comment of the session names it.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn session_person_name(&self, sess: &clax_core::model::Session) -> Result<Option<String>> {
+        self.with_read(|c| {
+            Ok(match &sess.person {
+                None => c
+                    .query_row(
+                        "SELECT display_name FROM viewers WHERE owner = 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten(),
+                Some(p) => c
+                    .query_row(
+                        "SELECT display_name FROM viewers WHERE public_id = ?1",
+                        params![p],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten(),
+            })
+        })
+    }
+
+    /// [`Store::resolve_thread`] that keeps `person` as the resolver's
+    /// person ([`Thread::resolved_by_person`]) with the first resolve.
+    ///
+    /// # Errors
+    /// As [`Store::resolve_thread`].
+    pub fn resolve_thread_by(
+        &self,
+        ctx: &AuditCtx,
+        thread_id: &str,
+        by: &str,
+        person: Option<&str>,
+    ) -> Result<Thread> {
+        self.resolve_thread_then(ctx, thread_id, by, person, |_, _| Ok(None))
+            .map(|(t, _)| t)
     }
 
     /// [`Store::add_comment`], running `then` with the thread in the
@@ -1553,24 +1856,53 @@ impl Store {
                     )
                     .optional()?
             {
+                // The session as the comment keeps it, for a store that
+                // holds the comment and not the session.
+                tx.execute(
+                    "UPDATE comments SET session_harness = ?2, session_person = ?3, session_name = ?4,
+                        session_person_name = ?5 WHERE id = ?1",
+                    params![comment.id, h, p, n, raw],
+                )?;
                 comment.via_harness = Some(h);
                 comment.agent = comment_agent(n, p.clone(), raw);
                 comment.agent_person = p;
             }
             if comment.author_kind == AUTHOR_AGENT {
-                super::inbox::note_reply(
-                    tx,
-                    &comment.id,
-                    thread_id,
-                    &t.artifact_id,
-                    c.via_session_id.as_deref(),
-                    &comment.body,
-                    &self.now(),
-                )?;
+                if super::thread_rows::held_in(tx, &t.artifact_id)? {
+                    // The people are this store's to read; the inbox is
+                    // the instance's.
+                    let now = self.now();
+                    let op = serde_json::json!({
+                        "comment_id": comment.id,
+                        "thread_id": thread_id,
+                        "session_id": c.via_session_id,
+                        "body": comment.body,
+                        "at": now,
+                        "people": super::inbox::in_thread_people(tx, thread_id)?,
+                    });
+                    super::thread_rows::outbox_put(tx, &t.artifact_id, "inbox.reply", &op, &now)?;
+                } else {
+                    super::inbox::note_reply(
+                        tx,
+                        &comment.id,
+                        thread_id,
+                        &t.artifact_id,
+                        c.via_session_id.as_deref(),
+                        &comment.body,
+                        &self.now(),
+                    )?;
+                }
             }
             self.record_audit(tx, ctx, comment_record(&t.artifact_id, &comment))?;
             if comment.author_kind == AUTHOR_VIEWER {
-                insert_mentions(tx, &comment.id, &comment.body)?;
+                note_mentions(
+                    tx,
+                    &t.artifact_id,
+                    thread_id,
+                    &comment.id,
+                    &comment.body,
+                    &self.now(),
+                )?;
             }
             // A queue's report is reopened by its reopen alone
             // (`Store::reopen_report`), never by a comment.
@@ -1600,6 +1932,18 @@ impl Store {
                     self.record_audit(tx, ctx, reopen)?;
                 }
             }
+            if comment.author_kind == AUTHOR_VIEWER {
+                super::comment_sends::note_sends(
+                    tx,
+                    ctx,
+                    &t.artifact_id,
+                    thread_id,
+                    &comment.id,
+                    &comment.body,
+                    comment.via_page,
+                    &self.now(),
+                )?;
+            }
             Ok((comment, t))
         }
     }
@@ -1610,6 +1954,47 @@ impl Store {
     /// `Corrupt` when its `anchor_json` does not parse.
     pub fn get_thread(&self, thread_id: &str) -> Result<Option<Thread>> {
         self.with_read(|c| thread_in(c, thread_id))
+    }
+
+    /// Whether this store keeps a summary of thread `tid`: its artifact's
+    /// threads moved from here, and what it decides of their delivery is
+    /// its own.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn thread_is_summarised(&self, tid: &str) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM thread_summaries WHERE thread_id = ?1)",
+                params![tid],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Thread `thread_id` as the instance's deliveries read it: from its
+    /// rows here, or from its summary and comment digests once its
+    /// artifact's threads moved (`crate::thread_rows::facts_thread_in`).
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn facts_thread(&self, thread_id: &str) -> Result<Option<Thread>> {
+        self.with_read(|c| crate::thread_rows::facts_thread_in(c, thread_id))
+    }
+
+    /// Whether artifact `aid` has any thread: its rows here, or a summary
+    /// of one its own store holds once its threads moved.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn has_threads(&self, aid: &ArtifactId) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM thread_facts WHERE artifact_id = ?1)",
+                params![aid.as_str()],
+                |r| r.get(0),
+            )?)
+        })
     }
 
     /// Threads of the live artifact `id`, oldest first; resolved ones only with
@@ -1708,6 +2093,20 @@ impl Store {
     /// ([`Store::addressed_in`]), its sends ([`Store::thread_sends`]), and
     /// the current display name of the viewer named by `resolved_by`.
     pub fn thread_extras(&self, threads: &[Thread], codex_push: bool) -> Result<Vec<ThreadExtras>> {
+        self.thread_extras_with(threads, None, codex_push)
+    }
+
+    /// [`Store::thread_extras`], with what its thread tables add to each of
+    /// `threads` given (`held`, in the same order: their own store's
+    /// answer, [`crate::thread_calls`]) or read here (`None`). Deliveries,
+    /// the owner (by the session the thread was sent to), display names and
+    /// remote links are read here either way.
+    pub fn thread_extras_with(
+        &self,
+        threads: &[Thread],
+        held: Option<&[crate::thread_calls::ThreadSide]>,
+        codex_push: bool,
+    ) -> Result<Vec<ThreadExtras>> {
         if threads.is_empty() {
             return Ok(Vec::new());
         }
@@ -1720,73 +2119,33 @@ impl Store {
             .map(str::to_string)
             .collect();
         self.with_read(|c| {
-            let arr = id_array(&ids);
-            let mut live_paths: HashMap<String, String> = HashMap::new();
-            let mut moves: HashMap<String, Vec<ThreadMove>> = HashMap::new();
-            {
-                let mut stmt = c.prepare_cached(LIVE_PATHS_OF_MANY)?;
-                let mut rows = stmt.query(params![arr])?;
-                while let Some(r) = rows.next()? {
-                    live_paths.insert(r.get(0)?, r.get(1)?);
-                }
-                let mut stmt = c.prepare_cached(MOVES_OF_MANY)?;
-                let mut rows = stmt.query(params![arr])?;
-                while let Some(r) = rows.next()? {
-                    let m = ThreadMove {
-                        from_artifact_id: r.get(1)?,
-                        from_url: r.get(2)?,
-                        to_artifact_id: r.get(3)?,
-                        to_url: r.get(4)?,
-                        moved_by: r.get(5)?,
-                        moved_by_name: None,
-                        rule_id: r.get(6)?,
-                        at: r.get(7)?,
-                        kind: r.get(8)?,
-                    };
+            let mut sides = match held {
+                Some(h) => ids.iter().cloned().zip(h.iter().cloned()).collect(),
+                None => crate::thread_calls::thread_sides_in(c, &ids)?,
+            };
+            for s in sides.values() {
+                for m in &s.moves {
                     if let Some(p) = m.moved_by.strip_prefix("viewer:")
                         && clax_core::is_public_id(p)
                     {
                         resolvers.push(p.to_string());
                     }
-                    moves.entry(r.get(0)?).or_default().push(m);
                 }
             }
             let mut states = deliveries_in(c, &ids, codex_push)?;
-            let mut addressed: HashMap<String, Vec<u32>> = HashMap::new();
-            let mut stmt = c.prepare_cached(ADDRESSED_IN_MANY)?;
-            let mut rows = stmt.query(params![arr])?;
-            while let Some(r) = rows.next()? {
-                addressed.entry(r.get(0)?).or_default().push(r.get(1)?);
-            }
-            drop(rows);
-            let mut sends: HashMap<String, Vec<ThreadSend>> = HashMap::new();
-            let mut stmt = c.prepare_cached(SENDS_OF_MANY)?;
-            let mut rows = stmt.query(params![arr])?;
-            while let Some(r) = rows.next()? {
-                sends.entry(r.get(0)?).or_default().push(ThreadSend {
-                    batch_id: r.get(1)?,
-                    size: r.get(2)?,
-                    note: r.get(3)?,
-                    sent_by: r.get(4)?,
-                    sent_at: r.get(5)?,
-                    sender: r.get(6)?,
-                });
-            }
-            drop(rows);
-            let mut pending: HashMap<String, (String, String)> = HashMap::new();
-            let mut stmt = c.prepare_cached(PENDING_OF_MANY)?;
-            let mut rows = stmt.query(params![arr])?;
-            while let Some(r) = rows.next()? {
-                pending.insert(r.get(0)?, (r.get(1)?, r.get(2)?));
-            }
-            drop(rows);
+            let targets: Vec<String> = sides
+                .values()
+                .filter_map(|s| s.target_session_id.clone())
+                .collect();
             let mut owners: HashMap<String, ThreadOwner> = HashMap::new();
-            let mut stmt = c.prepare_cached(OWNERS_OF_MANY)?;
-            let mut rows = stmt.query(params![arr])?;
-            while let Some(r) = rows.next()? {
-                owners.insert(r.get(0)?, row_to_owner(r, 1)?);
+            if !targets.is_empty() {
+                let mut stmt = c.prepare_cached(OWNERS_OF_SESSIONS)?;
+                let mut rows = stmt.query(params![id_array(&targets)])?;
+                while let Some(r) = rows.next()? {
+                    let o = row_to_owner(r, 0)?;
+                    owners.insert(o.session_id.clone(), o);
+                }
             }
-            drop(rows);
             let mut names: HashMap<String, Option<String>> = HashMap::new();
             if !resolvers.is_empty() {
                 let mut stmt = c.prepare_cached(NAMES_OF_MANY)?;
@@ -1797,31 +2156,37 @@ impl Store {
             }
             Ok(threads
                 .iter()
-                .map(|t| ThreadExtras {
-                    delivery: states.remove(&t.id),
-                    addressed_in: addressed.remove(&t.id).unwrap_or_default(),
-                    sends: sends.remove(&t.id).unwrap_or_default(),
-                    resolved_by_name: t
-                        .resolved_by
-                        .as_deref()
-                        .and_then(|by| by.strip_prefix("viewer:"))
-                        .and_then(|p| names.get(p).cloned().flatten()),
-                    addressed_pending: pending.remove(&t.id),
-                    owner: owners.remove(&t.id),
-                    linked: linked.remove(&t.id),
-                    live_path: live_paths.remove(&t.id),
-                    moves: moves
-                        .remove(&t.id)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|mut m| {
-                            m.moved_by_name = m
-                                .moved_by
-                                .strip_prefix("viewer:")
-                                .and_then(|p| names.get(p).cloned().flatten());
-                            m
-                        })
-                        .collect(),
+                .map(|t| {
+                    let side = sides.remove(&t.id).unwrap_or_default();
+                    ThreadExtras {
+                        delivery: states.remove(&t.id),
+                        addressed_in: side.addressed_in,
+                        sends: side.sends.into_iter().map(Into::into).collect(),
+                        resolved_by_name: t
+                            .resolved_by
+                            .as_deref()
+                            .and_then(|by| by.strip_prefix("viewer:"))
+                            .and_then(|p| names.get(p).cloned().flatten()),
+                        addressed_pending: side.addressed_pending,
+                        owner: side
+                            .target_session_id
+                            .as_deref()
+                            .and_then(|sid| owners.get(sid).cloned()),
+                        linked: linked.remove(&t.id),
+                        live_path: side.live_path,
+                        moves: side
+                            .moves
+                            .into_iter()
+                            .map(|m| {
+                                let mut m: ThreadMove = m.into();
+                                m.moved_by_name = m
+                                    .moved_by
+                                    .strip_prefix("viewer:")
+                                    .and_then(|p| names.get(p).cloned().flatten());
+                                m
+                            })
+                            .collect(),
+                    }
                 })
                 .collect())
         })
@@ -2026,6 +2391,18 @@ impl Store {
                 }
                 self.record_audit(tx, ctx, rec)?;
             }
+            // Where a store of its own holds the thread, the deliveries
+            // and approvals are the instance's: it drops them as it applies
+            // this (`thread_rows`, `thread.resolve`).
+            if super::thread_rows::held_in(tx, &t.artifact_id)? {
+                super::thread_rows::outbox_put(
+                    tx,
+                    &t.artifact_id,
+                    "thread.resolve",
+                    &serde_json::json!({ "thread_id": thread_id, "ctx": ctx }),
+                    &now,
+                )?;
+            }
             // Its open approval requests go with its held rows (spec
             // 2026-10-08 §9.2).
             super::approvals::withdraw_thread_in(
@@ -2218,6 +2595,15 @@ impl Store {
             let rec = thread_record(AuditKind::ThreadDelete, &now, &t.artifact_id, thread_id)
                 .with("moved", false);
             self.record_audit(tx, ctx, rec)?;
+            if super::thread_rows::held_in(tx, &t.artifact_id)? {
+                super::thread_rows::outbox_put(
+                    tx,
+                    &t.artifact_id,
+                    "thread.delete",
+                    &serde_json::json!({ "thread_id": thread_id, "ctx": ctx }),
+                    &now,
+                )?;
+            }
             super::approvals::withdraw_thread_in(self, tx, ctx, thread_id, "thread_deleted", &now)?;
             Ok((t, targets))
         })

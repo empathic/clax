@@ -74,6 +74,8 @@ pub mod surface;
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod test_util;
+pub mod thread_host;
+pub mod thread_seam;
 pub mod viewer;
 pub mod views;
 pub mod wrap_cache;

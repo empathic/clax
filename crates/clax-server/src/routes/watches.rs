@@ -247,7 +247,7 @@ pub async fn live_put(
                 .split_once("://")
                 .map_or(page_url.as_str(), |(_, rest)| rest);
             let e = live_ids
-                .ensure_page(st, &audit, &pu.key, title, None, &[])
+                .ensure_page(st, &audit, &pu.key, title, None, &[], &[])
                 .await?;
             if e.new_version {
                 events.publish(Event::Version {

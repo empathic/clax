@@ -480,7 +480,8 @@ pub async fn put_thread(
     if s.hosted.is_some() {
         let t = tid.clone();
         let of = s
-            .store_call(move |st| Ok(st.get_thread(&t)?.map(|t| t.artifact_id)))
+            // A moved thread's artifact from its summary.
+            .store_call(move |st| Ok(st.facts_thread(&t)?.map(|t| t.artifact_id)))
             .await?;
         if let Some(aid) = of {
             match clax_http::hosted::require_reach(&s, hosted.as_deref(), &aid).await {
@@ -718,7 +719,10 @@ fn parse_step(b: StepBody) -> Result<Step, ApiError> {
 /// publish's version and pinned document writes, a reply's comments,
 /// resolves and acknowledgements, made from the session that published
 /// the job's version while it is live, else from the live session of the
-/// owner's that the reply names in `session_id`); `state: "done"` ends
+/// owner's that the reply names in `session_id`; on an artifact whose
+/// threads moved to a store of their own the replies and resolves are
+/// made there first, each keyed so a step sent again makes it once
+/// ([`crate::routes::threads::held::reply_step`])); `state: "done"` ends
 /// the job in it.
 /// `{job, step, replayed, version?}`: a key the job already has answers
 /// its step as recorded with `replayed: true` and changes nothing. 409
@@ -808,6 +812,9 @@ pub async fn commit(
                         .await
                     {
                         Ok(c) => {
+                            // A thread its own store holds is announced
+                            // once the links reach it.
+                            let mut elsewhere = Vec::new();
                             if let Some(made) = &c.made {
                                 after_publish_step(
                                     &events,
@@ -825,8 +832,11 @@ pub async fn commit(
                                         None => Ok(()),
                                     },
                                     |tid| {
-                                        if let Some(t) = st.get_thread(tid)? {
-                                            crate::routes::threads::publish_thread(&ctx, st, &t);
+                                        match st.get_thread(tid)? {
+                                            Some(t) => {
+                                                crate::routes::threads::publish_thread(&ctx, st, &t)
+                                            }
+                                            None => elsewhere.push(tid.to_string()),
                                         }
                                         Ok(())
                                     },
@@ -849,79 +859,126 @@ pub async fn commit(
                                     "replayed": c.replayed, "version": c.step.version_n,
                                 }),
                                 c.made.map(|m| m.artifact.id),
+                                elsewhere,
                             )))
                         }
                         Err(e) => Ok(Err(step_refused(st, e)?)),
                     }
                 })
                 .await??;
-            let (v, made) = out;
+            let (v, made, elsewhere) = out;
             if let Some(aid) = made.and_then(|a| ArtifactId::parse(&a).ok()) {
+                crate::routes::threads::held::publish_moved(&s, &aid, elsewhere).await;
                 crate::public::after_publish(&s, &aid);
             }
             v
         }
         Step::Reply(mut r) => {
-            s.store_call(move |st| {
-                let _guard = guard;
-                // A key already committed answers as recorded. A new one
-                // may name a session of the owner's, which is the store's
-                // fallback for a publishing session no longer live: one
-                // that ended is passed on for the store to refuse only
-                // when the publishing session ended too.
-                let committed = st
-                    .job(&id)?
-                    .is_some_and(|j| j.steps.iter().any(|x| x.key == key));
-                if !committed && r.session_id.is_some() {
-                    r.session_id = match publishing_session(st, &r.session_id, None) {
-                        Err(CoreError::Invalid {
-                            code: "unknown_session",
-                            ..
-                        }) => r.session_id,
-                        other => other?,
-                    };
-                }
-                match st.commit_reply_step(&audit, &id, &key, r) {
-                    Ok(c) => {
-                        if let Some(made) = &c.made {
-                            let sid = &made.session_id;
-                            for cm in &made.comments {
-                                let Some(t) = st.get_thread(&cm.thread_id)? else {
-                                    continue;
-                                };
-                                events.publish(Event::Comment {
-                                    artifact_id: t.artifact_id.clone(),
-                                    thread_id: t.id.clone(),
-                                    comment: json!(cm),
-                                });
-                                let changed = ctx.working.thread_done(
-                                    sid,
-                                    &t.artifact_id,
-                                    &t.id,
-                                    clax_core::working::StopReason::Explicit,
-                                );
-                                clax_realtime::working::settle(
-                                    st,
-                                    &audit,
-                                    &ctx.events,
-                                    &ctx.working,
-                                    &changed,
-                                );
-                                crate::routes::threads::publish_thread(&ctx, st, &t);
-                            }
-                            clax_realtime::feedback::apply(&ctx, st, &made.touched);
+            // The job's artifact is held for the step's life: its threads
+            // do not move under it, and a step on threads that moved is
+            // made where they are.
+            let job = id.clone();
+            let of = s
+                .store_call(move |st| Ok(st.job(&job)?.and_then(|j| j.job.artifact_id)))
+                .await?;
+            let aid = of.and_then(|a| ArtifactId::parse(&a).ok());
+            let held = match &aid {
+                Some(a) => Some(clax_rt::sendable(s.threads.hold(a)).await?),
+                None => None,
+            };
+            if let (Some(aid), Some((clax_http::thread_host::Held::There, _))) = (&aid, &held) {
+                let (j, k) = (id.clone(), key.clone());
+                let r = s
+                    .store_call(move |st| {
+                        named_session(st, &j, &k, &mut r)?;
+                        Ok(r)
+                    })
+                    .await?;
+                let out =
+                    crate::routes::threads::held::reply_step(&s, audit, &id, &key, aid, r).await?;
+                let v = s
+                    .store_call(move |st| {
+                        let _guard = guard;
+                        match out {
+                            Ok(c) => Ok(Ok(json!({
+                                "job": full(st, &c.job.id)?, "step": c.step, "replayed": c.replayed,
+                            }))),
+                            Err(e) => Ok(Err(step_refused(st, e)?)),
                         }
-                        Ok(Ok(json!({
-                            "job": full(st, &c.job.id)?, "step": c.step, "replayed": c.replayed,
-                        })))
+                    })
+                    .await??;
+                drop(held);
+                return Ok(Json(v));
+            }
+            let out = s
+                .store_call(move |st| {
+                    let _guard = guard;
+                    named_session(st, &id, &key, &mut r)?;
+                    match st.commit_reply_step(&audit, &id, &key, r) {
+                        Ok(c) => {
+                            if let Some(made) = &c.made {
+                                let sid = &made.session_id;
+                                for cm in &made.comments {
+                                    let Some(t) = st.get_thread(&cm.thread_id)? else {
+                                        continue;
+                                    };
+                                    events.publish(Event::Comment {
+                                        artifact_id: t.artifact_id.clone(),
+                                        thread_id: t.id.clone(),
+                                        comment: json!(cm),
+                                    });
+                                    let changed = ctx.working.thread_done(
+                                        sid,
+                                        &t.artifact_id,
+                                        &t.id,
+                                        clax_core::working::StopReason::Explicit,
+                                    );
+                                    clax_realtime::working::settle(
+                                        st,
+                                        &audit,
+                                        &ctx.events,
+                                        &ctx.working,
+                                        &changed,
+                                    );
+                                    crate::routes::threads::publish_thread(&ctx, st, &t);
+                                }
+                                clax_realtime::feedback::apply(&ctx, st, &made.touched);
+                            }
+                            Ok(Ok(json!({
+                                "job": full(st, &c.job.id)?, "step": c.step, "replayed": c.replayed,
+                            })))
+                        }
+                        Err(e) => Ok(Err(step_refused(st, e)?)),
                     }
-                    Err(e) => Ok(Err(step_refused(st, e)?)),
-                }
-            })
-            .await??
+                })
+                .await??;
+            drop(held);
+            out
         }
     };
     Ok(Json(out))
+}
+
+/// Reply step `r` of job `id` under `key`, the session it names checked
+/// before a new key commits: a key already committed answers as recorded.
+/// A new one may name a session of the owner's, which is the store's
+/// fallback for a publishing session no longer live: one that ended is
+/// passed on for the store to refuse only when the publishing session
+/// ended too.
+fn named_session(st: &Store, id: &str, key: &str, r: &mut ReplyStep) -> clax_core::Result<()> {
+    let committed = st
+        .job(id)?
+        .is_some_and(|j| j.steps.iter().any(|x| x.key == key));
+    if !committed && r.session_id.is_some() {
+        r.session_id = match publishing_session(st, &r.session_id, None) {
+            Err(CoreError::Invalid {
+                code: "unknown_session",
+                ..
+            }) => r.session_id.take(),
+            other => other?,
+        };
+    }
+    Ok(())
 }
 
 /// On a hosted daemon, that step `step` of job `id` stays within the

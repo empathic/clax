@@ -795,7 +795,7 @@ pub async fn create_from_brief(
     let ctx = s.feedback_ctx();
     let with_path = d.holds_token();
     let vf = VisFor::of(&caller, &s);
-    let (artifact, version, thread, again, run) = s
+    let briefed = s
         .store_call_async(move |st| async move {
             let st = &*st;
             // Held until the key is recorded: the same request sent again
@@ -813,14 +813,22 @@ pub async fn create_from_brief(
                 if let Some(a) = st.get_artifact(&id)? {
                     let v = st.get_version(&id, 1)?;
                     let threads = st.list_threads(&id, true, None, 1)?.0;
-                    let (Some(v), Some(t)) = (v, threads.first()) else {
-                        return Err(CoreError::invalid(
+                    let gone = || {
+                        CoreError::invalid(
                             "invalid_args",
                             "this Idempotency-Key named an artifact whose brief is gone",
-                        ));
+                        )
                     };
+                    let v = v.ok_or_else(gone)?;
                     let vis = vf.build(st)?;
                     let (a, v) = vis.filter_published(st, &a, &v)?;
+                    let Some(t) = threads.first() else {
+                        // Its threads moved to its own store: read there.
+                        if st.has_threads(&id)? {
+                            return Ok(Err((a, v, id, vis)));
+                        }
+                        return Err(gone());
+                    };
                     let run = match &build {
                         Some(_) => st
                             .runs_for_thread(&t.id, 1)?
@@ -829,7 +837,7 @@ pub async fn create_from_brief(
                         None => None,
                     };
                     let t = vis.filter_thread(st, t, ctx.codex_push(), with_path)?;
-                    return Ok((a, v, t, true, run));
+                    return Ok(Ok((a, v, t, true, run)));
                 }
             }
             let audit = audit.resolve(st)?;
@@ -930,9 +938,16 @@ pub async fn create_from_brief(
                 }
                 None => None,
             };
-            Ok((a, v, t, false, run))
+            Ok(Ok((a, v, t, false, run)))
         })
         .await?;
+    let (artifact, version, thread, again, run) = match briefed {
+        Ok(done) => done,
+        Err((a, v, id, vis)) => {
+            let (t, run) = brief_there(&s, &id, vis, b_build, with_path).await?;
+            (a, v, t, true, run)
+        }
+    };
     let url = format!("/a/{}", artifact["id"].as_str().unwrap_or_default());
     let mut v = json!({"artifact": artifact, "version": version, "url": url, "thread": thread});
     if b_build {
@@ -950,6 +965,55 @@ pub async fn create_from_brief(
         StatusCode::CREATED
     };
     Ok((status, Json(v)))
+}
+
+/// The brief of artifact `id`, whose threads moved to a store of their
+/// own, for a request repeated under its key: its first thread read there,
+/// filtered by `vis`, and with `build`, ClaxBot's run on it.
+///
+/// # Errors
+/// `invalid_args` when its brief is gone; the store's and the host's.
+async fn brief_there(
+    s: &AppState,
+    id: &ArtifactId,
+    vis: clax_http::views::thread::Vis,
+    build: bool,
+    with_path: bool,
+) -> Result<(Value, Option<Value>), ApiError> {
+    // Held for the read: no move of its threads starts under it.
+    let (_, _hold) = clax_rt::sendable(s.threads.hold(id)).await?;
+    let (ts, sides, _) = super::threads::held_threads(
+        s,
+        id,
+        clax_store::thread_calls::ThreadCall::List {
+            include_resolved: true,
+            cursor: None,
+            limit: 1,
+        },
+    )
+    .await?;
+    if ts.is_empty() {
+        return Err(ApiError::bad_request(
+            "invalid_args",
+            "this Idempotency-Key named an artifact whose brief is gone",
+        ));
+    }
+    let codex = s.feedback_ctx().codex_push();
+    s.store_call(move |st| {
+        let run = match build {
+            true => st
+                .runs_for_thread(&ts[0].id, 1)?
+                .first()
+                .map(|r| json!({"id": r.id})),
+            false => None,
+        };
+        let t = vis
+            .filter_held_threads(st, &ts, &sides, codex, with_path)?
+            .pop()
+            .expect("one view per thread");
+        Ok((t, run))
+    })
+    .await
 }
 
 /// Adds `brief: {by}` to each of `views` (artifact views) started from a
@@ -1670,7 +1734,8 @@ pub async fn publish(
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
     let mut scan = LegacyScan::of(&p);
-    let (artifact, version, warnings) = s
+    let threads_of = id.clone();
+    let (artifact, version, warnings, elsewhere) = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, grant.as_deref())?;
@@ -1683,7 +1748,7 @@ pub async fn publish(
                 Some(&id),
                 &vf.build(st)?,
             )? {
-                return Ok((a, v, Vec::new()));
+                return Ok((a, v, Vec::new(), Vec::new()));
             }
             // Read before the clear below: the threads this session was
             // working on are linked to the new version.
@@ -1716,16 +1781,21 @@ pub async fn publish(
                 title: Some(artifact.title.clone()),
                 at: Some(version.created_at.clone()),
             });
+            // A thread its own store holds is announced once the links
+            // reach it.
+            let mut elsewhere = Vec::new();
             for tid in &version.addresses {
-                if let Some(t) = st.get_thread(tid)? {
-                    crate::routes::threads::publish_thread(&ctx, st, &t);
+                match st.get_thread(tid)? {
+                    Some(t) => crate::routes::threads::publish_thread(&ctx, st, &t),
+                    None => elsewhere.push(tid.clone()),
                 }
             }
             let warnings = legacy_warnings(st, scan, &artifact, &version).await?;
             let (a, v) = vis.filter_published(st, &artifact, &version)?;
-            Ok((a, v, warnings))
+            Ok((a, v, warnings, elsewhere))
         })
         .await?;
+    crate::routes::threads::held::publish_moved(&s, &threads_of, elsewhere).await;
     // A public twin that follows new versions gets this one.
     if let Ok(id) = clax_core::ArtifactId::parse(artifact["id"].as_str().unwrap_or_default()) {
         crate::public::after_publish(&s, &id);

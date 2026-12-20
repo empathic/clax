@@ -1821,6 +1821,8 @@ fn a_fold_moves_authorship_and_private_documents_once() {
         new: B.into(),
         into_owner: false,
         audit: AuditEnv::of(DAEMON),
+        old_viewer_id: None,
+        new_viewer_id: None,
     };
     assert_eq!(ad.fold(std::slice::from_ref(&fold)).unwrap(), 4);
     assert_eq!(
@@ -1853,6 +1855,8 @@ fn a_fold_moves_authorship_and_private_documents_once() {
         new: "u_00000000000000000000cc".into(),
         into_owner: true,
         audit: AuditEnv::of(DAEMON),
+        old_viewer_id: None,
+        new_viewer_id: None,
     };
     assert_eq!(ad.fold(&[into_owner]).unwrap(), 5);
     assert_eq!(ad.doc_authors("t/1").unwrap(), vec![Author::Owner]);
@@ -2040,7 +2044,7 @@ fn a_reimport_after_a_fold_keeps_the_stores_rows_and_the_fold_applies_once() {
     // The instance still holds the rows, and a fold of A into B rewrites
     // them there, as `viewers::fold` does, and logs it.
     st.with_tx(|tx| {
-        log_fold(tx, DAEMON, A, B, false)?;
+        log_fold_of(tx, DAEMON, (A, None), (B, None), false)?;
         tx.execute_batch(&format!(
             "UPDATE docs SET path = 'data/users/{B}/p', collection = 'data/users/{B}' WHERE path = '{mine}';
              UPDATE doc_authors SET path = 'data/users/{B}/p' WHERE path = '{mine}';

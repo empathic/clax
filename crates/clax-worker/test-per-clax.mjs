@@ -106,6 +106,22 @@
 //     (`POST /_worker/hibernate`) and the stream it kept is reopened: a
 //     reopened stream that named none would send the clax's topics, its
 //     live seat among them, back to the instance's seats.
+// 18. a clax's threads held by its shell object (src/shell.rs, The clax's
+//     threads): none moved before a thread request (`GET /_worker/threads`
+//     says none, and no thread store); the first one, through the
+//     instance, moves them there; a ticketed list and one thread are
+//     answered by the shell object from its thread store, and the same
+//     reads with no ticket by the instance from there, each the same;
+//     writes through the instance and ticketed writes at the shell object
+//     are made at its store; a clip is read from there; a ticketed comment
+//     naming `@agent` reaches a watching agent's session once, and the
+//     instance's gallery topic carries the thread it changed; a comment on a
+//     live page moves the page's threads to its shell object, a later one is
+//     made there and a repeated pick finds it; an agent's reply by the
+//     token reaches the shell object's store and a comment after it is
+//     delivered once; a person's ticketed thread write is refused there
+//     once their share is removed, and once they are revoked; once the clax
+//     is deleted its shell object holds no thread store.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
 // (node:http), as test-feedback.mjs sends them. Prints one line per check
@@ -546,6 +562,9 @@ async function run() {
     // 17. A browser session's stream, reopened after the instance's wake.
     await streamAfterWake({ mode, host, origin, owner, ada });
 
+    // 18. A clax's threads, held by its shell object.
+    await shellThreads({ mode, port, host, origin, owner, shell, ada, publish });
+
     // 10. An app host room socket of a session that minted no site code.
     await unmintedRoom({ mode, port, host, origin, owner, shell, ada });
 
@@ -675,6 +694,194 @@ async function shellObject({ mode, port, host, origin, owner, shell, ada, publis
   const after = await ticketed(sam, await ticketOf(sam), "GET", `/api/artifacts/${c}/versions`);
   check(after.status === 404 && after.headers["x-clax-served-by"] === "shell", `${mode}: Kai's next ticketed read of ${c} is refused there`, { status: after.status, by: after.headers["x-clax-served-by"], text: after.text.slice(0, 200) });
   adaStream.close();
+}
+
+/** Check 18 (see the top): a clax's threads, held by its shell object. */
+async function shellThreads({ mode, port, host, origin, owner, shell, ada, publish }) {
+  const c = await publish("Shell threads");
+  const boundary = "clax-" + Math.random().toString(36).slice(2);
+  const part = (name, value) => `--${boundary}\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+  const anchor = { kind: "element", selector: "main", quote: null, prefix: null, suffix: null, html_hash: null, rect: null, custom_name: null, file: "index.html" };
+  const form = (fields) => Object.entries(fields).map(([k, v]) => part(k, v)).join("") + `--${boundary}--\r\n`;
+  const multipart = (method, path, body) =>
+    send(port, method, path, { host, authorization: `Bearer ${TOKEN}`, "content-type": `multipart/form-data; boundary=${boundary}` }, body);
+  const unmoved = await owner("GET", `/_worker/threads?artifact=${c}`);
+  check(unmoved.status === 200 && unmoved.json?.state === null && unmoved.json?.held === false, `${mode}: no thread of ${c} moved before a thread request`, unmoved.text);
+  const made = await multipart("POST", `/api/artifacts/${c}/threads`, form({ anchor: JSON.stringify(anchor), body: "Held by the shell", version: "1" }));
+  const tid = made.json?.thread?.id ?? made.json?.id;
+  check(made.status === 201 && tid, `${mode}: the owner opens a thread on ${c}`, { status: made.status, text: made.text.slice(0, 300) });
+  const state = await owner("GET", `/_worker/threads?artifact=${c}`);
+  check(state.json?.state === "moved" && state.json?.held === true, `${mode}: the first thread request moved ${c}'s threads to its shell object`, state.text);
+  const ticket = (await shell(ada, "POST", "/api/hosted/ticket", {})).json?.ticket;
+  check(Boolean(ticket), `${mode}: the instance issues the owner a ticket`, ticket);
+  const ticketed = (path) => send(port, "GET", path, { host, origin, "sec-fetch-site": "same-origin", cookie: `clax_session=${ada}`, "x-clax-ticket": ticket });
+  const reads = [`/api/artifacts/${c}/threads`, `/api/artifacts/${c}/threads/${tid}`];
+  for (const path of reads) {
+    const plain = await shell(ada, "GET", path);
+    check(plain.status === 200 && plain.headers["x-clax-served-by"] === "instance" && plain.text.includes("Held by the shell"), `${mode}: ${path} without a ticket is the instance's, read from the shell object`, { status: plain.status, by: plain.headers["x-clax-served-by"], text: plain.text.slice(0, 400) });
+    const r = await ticketed(path);
+    check(r.status === 200 && r.headers["x-clax-served-by"] === "shell", `${mode}: ${path} with a ticket is answered by the clax's shell object`, { status: r.status, by: r.headers["x-clax-served-by"], text: r.text.slice(0, 200) });
+    check(r.text === plain.text, `${mode}: and as the instance answers it`, { shell: r.text.slice(0, 400), instance: plain.text.slice(0, 400) });
+  }
+  // Writes: through the instance (the owner's token), handed to the
+  // shell object's store; with a ticket, made at the shell object itself.
+  const write = await owner("POST", `/api/artifacts/${c}/threads/${tid}/comments`, { body: "A reply" });
+  check(write.status === 201 && write.json?.comment?.body === "A reply", `${mode}: a comment on moved threads through the instance is made at the clax's store`, { status: write.status, text: write.text.slice(0, 300) });
+  const ticketedWrite = (method, path, body, type = "application/json") =>
+    send(port, method, path, { host, origin, "sec-fetch-site": "same-origin", cookie: `clax_session=${ada}`, "x-clax-ticket": ticket, ...(body === undefined ? {} : { "content-type": type }) }, body);
+  const commented = await ticketedWrite("POST", `/api/artifacts/${c}/threads/${tid}/comments`, JSON.stringify({ body: "A ticketed reply" }));
+  check(commented.status === 201 && commented.headers["x-clax-served-by"] === "shell" && commented.json?.comment?.body === "A ticketed reply", `${mode}: a ticketed comment is made at the clax's shell object`, { status: commented.status, by: commented.headers["x-clax-served-by"], text: commented.text.slice(0, 300) });
+  const resolved = await ticketedWrite("POST", `/api/artifacts/${c}/threads/${tid}/resolve`, "{}");
+  check(resolved.status === 200 && resolved.headers["x-clax-served-by"] === "shell" && resolved.json?.thread?.status === "resolved", `${mode}: a ticketed resolve is made at the clax's shell object`, { status: resolved.status, by: resolved.headers["x-clax-served-by"], text: resolved.text.slice(0, 300) });
+  const reopened = await ticketedWrite("POST", `/api/artifacts/${c}/threads/${tid}/reopen`, "{}");
+  check(reopened.status === 200 && reopened.headers["x-clax-served-by"] === "shell" && reopened.json?.thread?.status === "open", `${mode}: a ticketed reopen is made at the clax's shell object`, { status: reopened.status, by: reopened.headers["x-clax-served-by"], text: reopened.text.slice(0, 300) });
+  const opened = await ticketedWrite("POST", `/api/artifacts/${c}/threads`, form({ anchor: JSON.stringify(anchor), body: "Opened at the shell", version: "1" }), `multipart/form-data; boundary=${boundary}`);
+  const other = opened.json?.thread?.id;
+  check(opened.status === 201 && opened.headers["x-clax-served-by"] === "shell" && other, `${mode}: a ticketed new thread is made at the clax's shell object`, { status: opened.status, by: opened.headers["x-clax-served-by"], text: opened.text.slice(0, 300) });
+  const seen = await shell(ada, "GET", `/api/artifacts/${c}/threads`);
+  check(seen.status === 200 && seen.headers["x-clax-served-by"] === "instance" && seen.text.includes("A ticketed reply") && seen.text.includes("Opened at the shell"), `${mode}: the instance reads the ticketed writes from the clax's store`, { status: seen.status, text: seen.text.slice(0, 400) });
+  const deleted = await ticketedWrite("DELETE", `/api/artifacts/${c}/threads/${other}`);
+  check(deleted.status === 200 && deleted.headers["x-clax-served-by"] === "shell" && deleted.json?.deleted === true, `${mode}: a ticketed delete is made at the clax's shell object`, { status: deleted.status, by: deleted.headers["x-clax-served-by"], text: deleted.text.slice(0, 300) });
+  const gone = await shell(ada, "GET", `/api/artifacts/${c}/threads/${other}`);
+  check(gone.status === 404, `${mode}: and the instance finds the thread gone`, { status: gone.status, text: gone.text.slice(0, 200) });
+
+  // A clip, kept by the thread's store, read through the instance.
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("clax-test-clip")]);
+  const clipped = await multipart(
+    "POST",
+    `/api/artifacts/${c}/threads`,
+    Buffer.concat([
+      Buffer.from(part("anchor", JSON.stringify(anchor)) + part("body", "Clipped") + part("version", "1")),
+      Buffer.from(`--${boundary}\r\ncontent-disposition: form-data; name="clip"; filename="clip.png"\r\ncontent-type: image/png\r\n\r\n`),
+      png,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]),
+  );
+  const ctid = clipped.json?.thread?.id;
+  check(clipped.status === 201 && ctid, `${mode}: the owner opens a clipped thread on ${c}`, { status: clipped.status, text: clipped.text.slice(0, 300) });
+  const clip = await owner("GET", `/api/artifacts/${c}/threads/${ctid}/clip`);
+  check(clip.status === 200 && clip.text.includes("clax-test-clip"), `${mode}: the moved thread's clip is read from its store`, { status: clip.status, text: clip.text.slice(0, 100) });
+
+  // A ticketed comment naming `@agent`: made at the shell object, sent at
+  // the instance once, and told to the instance's stream.
+  const session = await owner("POST", "/api/sessions", { harness: "claude", cwd: "/w" });
+  const sid = session.json?.id ?? session.json?.session?.id;
+  check(session.status < 300 && sid, `${mode}: an agent session is registered`, session.text.slice(0, 300));
+  const watched = await owner("PUT", `/api/sessions/${sid}/watches/${c}`, {});
+  check(watched.status < 300, `${mode}: the agent watches ${c}`, { status: watched.status, text: watched.text.slice(0, 300) });
+  // The clax's thread events reach the instance's own subscribers: its
+  // gallery topic carries a thread's changes (a clax's own topics are its
+  // shell object's stream's).
+  const stream = await streamOf(port, host, origin, ada, ["gallery"]);
+  const toldBefore = (await owner("GET", "/_worker/requests")).json?.from_claxen;
+  const asked = await ticketedWrite("POST", `/api/artifacts/${c}/threads/${tid}/comments`, JSON.stringify({ body: "@agent make it blue" }));
+  check(asked.status === 201 && asked.headers["x-clax-served-by"] === "shell", `${mode}: a ticketed comment naming @agent is made at the clax's shell object`, { status: asked.status, by: asked.headers["x-clax-served-by"], text: asked.text.slice(0, 300) });
+  const handed = async () => {
+    const r = await owner("GET", `/api/sessions/${sid}/feedback?tier=piggyback`);
+    return (r.json?.feedback ?? []).map((f) => f.body);
+  };
+  const first = await until("the agent is handed the ticketed @agent comment", async () => {
+    const got = await handed();
+    return got.includes("@agent make it blue") ? got : null;
+  });
+  check(first.filter((b) => b === "@agent make it blue").length === 1, `${mode}: the agent is handed the ticketed @agent comment`, first);
+  const again = await handed();
+  check(!again.includes("@agent make it blue"), `${mode}: and once`, again);
+  await until("the shell object tells the instance of the comment", async () => (await owner("GET", "/_worker/requests")).json?.from_claxen?.docs > toldBefore.docs);
+  check(true, `${mode}: the shell object tells the instance of the thread it changed`);
+  // The gallery's thread event: the thread's summary, its comments
+  // counted, the ticketed one among them.
+  const heard = await until("the instance's gallery hears the thread the ticketed comment changed", async () => stream.events.find((e) => e.name === "thread" && e.data.thread_id === tid && e.data.comments >= 4));
+  check(heard.data.artifact_id === c, `${mode}: the instance's stream carries the thread change written at the shell object`, heard.data);
+  stream.close();
+
+  // A comment on a live page, through the instance: the page's threads
+  // move to its shell object at its first comment, a later one is made
+  // there, and the same element pick sent again finds the thread it made.
+  const liveUrl = "http://localhost:5173/notes";
+  const liveForm = (body, pick) => form({ url: liveUrl, title: "Notes", anchor: JSON.stringify(anchor), body, pending: "[]", snapshot: `<!doctype html><p>${body}`, pick_id: pick });
+  const firstLive = await multipart("POST", "/api/live/threads", liveForm("First on the live page", "0".repeat(31) + "1"));
+  const page = firstLive.json?.page?.artifact_id;
+  check(firstLive.status === 201 && page && firstLive.json?.thread?.id, `${mode}: the owner comments on a live page`, { status: firstLive.status, text: firstLive.text.slice(0, 300) });
+  const pageState = await owner("GET", `/_worker/threads?artifact=${page}`);
+  check(pageState.json?.state === "moved" && pageState.json?.held === true, `${mode}: the live page's threads are held by its shell object`, pageState.text);
+  const pick = "0".repeat(31) + "2";
+  const secondLive = await multipart("POST", "/api/live/threads", liveForm("Second on the live page", pick));
+  const liveTid = secondLive.json?.thread?.id;
+  check(secondLive.status === 201 && liveTid && secondLive.json?.page?.artifact_id === page, `${mode}: a comment on the live page whose threads moved is made at its shell object`, { status: secondLive.status, text: secondLive.text.slice(0, 300) });
+  const repeated = await multipart("POST", "/api/live/threads", liveForm("Second on the live page", pick));
+  check(repeated.status === 200 && repeated.json?.thread?.id === liveTid, `${mode}: the same pick sent again answers the thread it made`, { status: repeated.status, text: repeated.text.slice(0, 300) });
+  const liveList = await owner("GET", `/api/artifacts/${page}/threads`);
+  const liveBodies = (liveList.json?.threads ?? []).map((t) => t.comments?.[0]?.body);
+  check(liveList.status === 200 && liveBodies.length === 2 && liveBodies.includes("Second on the live page"), `${mode}: the live page's threads, each once, read from its shell object`, { status: liveList.status, text: liveList.text.slice(0, 400) });
+
+  // An agent's reply by the owner's token (an API key) as its session:
+  // made at the clax's store, read there; a person's comment after it is
+  // delivered to the agent once (the instance's delivery index).
+  const replied = await send(port, "POST", `/api/artifacts/${c}/threads/${tid}/comments`, { host, authorization: `Bearer ${TOKEN}`, "content-type": "application/json", "x-clax-session": sid }, JSON.stringify({ body: "Made it blue", author_kind: "agent" }));
+  check(replied.status === 201 && replied.json?.comment?.author_kind === "agent", `${mode}: an agent's reply by the token reaches the moved thread`, { status: replied.status, text: replied.text.slice(0, 300) });
+  const atShell = await ticketed(`/api/artifacts/${c}/threads/${tid}`);
+  check(atShell.status === 200 && atShell.headers["x-clax-served-by"] === "shell" && atShell.text.includes("Made it blue"), `${mode}: and the clax's shell object holds it`, { status: atShell.status, by: atShell.headers["x-clax-served-by"], text: atShell.text.slice(0, 300) });
+  await handed();
+  const after = await ticketedWrite("POST", `/api/artifacts/${c}/threads/${tid}/comments`, JSON.stringify({ body: "And the footer" }));
+  check(after.status === 201 && after.headers["x-clax-served-by"] === "shell", `${mode}: a ticketed comment after the agent's reply is made at the shell object`, { status: after.status, by: after.headers["x-clax-served-by"], text: after.text.slice(0, 300) });
+  const delivered = await until("the agent is handed the comment after its reply", async () => {
+    const got = await handed();
+    return got.includes("And the footer") ? got : null;
+  });
+  check(delivered.filter((b) => b === "And the footer").length === 1, `${mode}: the agent is handed the comment after its reply`, delivered);
+  const redelivered = await handed();
+  check(!redelivered.includes("And the footer"), `${mode}: and once`, redelivered);
+
+  // A person's thread writes at the shell object, by a ticket they hold:
+  // refused once their share is removed, and once they are revoked.
+  const invite = await shell(ada, "POST", "/api/people/invites", { name: "Lee" });
+  const code = String(invite.json?.invite?.command ?? "").split("/").pop();
+  const joined = await shell(null, "POST", `/api/hosted/invites/${code}/accept`, {});
+  const lee = setCookie(joined, "clax_session");
+  check(joined.status === 200 && lee, `${mode}: Lee joins and holds a session`, { status: joined.status, text: joined.text.slice(0, 300) });
+  const leePid = (await shell(lee, "GET", "/api/hosted/me")).json?.person?.public_id;
+  const leeShare = async () => {
+    const r = await shell(ada, "PUT", `/api/hosted/artifacts/${c}/shares`, { person: leePid, access: "commenter" });
+    check(r.status === 200 && r.json?.share?.id, `${mode}: the owner shares ${c} with Lee to comment`, r.text.slice(0, 300));
+    return r.json.share.id;
+  };
+  const leeTicket = async () => {
+    const r = await shell(lee, "POST", "/api/hosted/ticket", {});
+    check(r.status === 200 && r.json?.ticket, `${mode}: the instance issues Lee a ticket`, { status: r.status, text: r.text.slice(0, 200) });
+    return r.json.ticket;
+  };
+  const leeComment = (ticket, body) =>
+    send(port, "POST", `/api/artifacts/${c}/threads/${tid}/comments`, { host, origin, "sec-fetch-site": "same-origin", cookie: `clax_session=${lee}`, "x-clax-ticket": ticket, "content-type": "application/json" }, JSON.stringify({ body }));
+  const bodiesNow = async () => (await owner("GET", `/api/artifacts/${c}/threads/${tid}`)).text;
+  const shareId = await leeShare();
+  const held1 = await leeTicket();
+  const leeFirst = await leeComment(held1, "Lee was here");
+  check(leeFirst.status === 201 && leeFirst.headers["x-clax-served-by"] === "shell", `${mode}: Lee's ticketed comment is made at the shell object`, { status: leeFirst.status, by: leeFirst.headers["x-clax-served-by"], text: leeFirst.text.slice(0, 300) });
+  const unshared = await shell(ada, "DELETE", `/api/hosted/artifacts/${c}/shares/${shareId}`);
+  check(unshared.status < 300, `${mode}: the owner removes Lee's share of ${c}`, { status: unshared.status, text: unshared.text.slice(0, 200) });
+  const leeUnshared = await until("Lee's ticketed comment is refused once the share is removed", async () => {
+    const r = await leeComment(held1, "Lee after the share");
+    return r.status >= 400 ? r : null;
+  });
+  check(leeUnshared.headers["x-clax-served-by"] === "shell" && !(await bodiesNow()).includes("Lee after the share"), `${mode}: a removed share is refused a thread write at the shell object, and nothing is written`, { status: leeUnshared.status, text: leeUnshared.text.slice(0, 200) });
+  await leeShare();
+  const held2 = await leeTicket();
+  const leeAgain = await leeComment(held2, "Lee shared again");
+  check(leeAgain.status === 201, `${mode}: shared again, Lee comments`, { status: leeAgain.status, text: leeAgain.text.slice(0, 200) });
+  const revoked = await shell(ada, "DELETE", `/api/people/${leePid}`);
+  check(revoked.status < 300, `${mode}: the owner revokes Lee`, { status: revoked.status, text: revoked.text.slice(0, 200) });
+  const leeRevoked = await until("Lee's ticketed comment is refused once Lee is revoked", async () => {
+    const r = await leeComment(held2, "Lee after the revocation");
+    return r.status >= 400 ? r : null;
+  });
+  check(leeRevoked.headers["x-clax-served-by"] === "shell" && !(await bodiesNow()).includes("Lee after the revocation"), `${mode}: a revoked person is refused a thread write at the shell object, and nothing is written`, { status: leeRevoked.status, text: leeRevoked.text.slice(0, 200) });
+
+  // Once the clax is deleted, its shell object holds no thread store.
+  const removed = await owner("DELETE", `/api/artifacts/${c}`);
+  check(removed.status === 204, `${mode}: the owner deletes ${c}`, { status: removed.status, text: removed.text.slice(0, 200) });
+  await until("the deleted clax's shell object holds no thread store", async () => (await owner("GET", `/_worker/threads?artifact=${c}`)).json?.held === false);
+  check(true, `${mode}: the deleted clax's shell object holds no thread store`);
 }
 
 /** Check 6, last (it leaves the claxen' objects work of their own): an

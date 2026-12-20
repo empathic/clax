@@ -31,7 +31,11 @@
 //    write pinned to a pre-upgrade version taken once), every clax's
 //    documents in its own object once the pass over them completes (a
 //    Logbook's, which nothing read after the upgrade, among them), and a
-//    sign-out that refuses the browser's next request. A site cookie from
+//    sign-out that refuses the browser's next request; every clax's threads
+//    are held by its own shell object once its passes ran. Last, this
+//    checkout's Worker starts once more on a copy of the old state, and a
+//    comment is sent at once with the move of its clax's threads: it is
+//    kept once, and the threads are the shell object's. A site cookie from
 //    before passes holds no pass: each site write is made with the cookie
 //    the holder's browser gets by loading the site with its old one (sent
 //    to sign in, and back with a pass).
@@ -969,12 +973,43 @@ async function writes(w) {
   const samHarbour = await holder("sam", "Harbour log");
   const siteBefore = await w.site(w.ids["Harbour log"], "GET", "/_clax/api/whoami", samHarbour);
   note("Sam's site cookie reads the Harbour log's site before he signs out", siteBefore.status === 200, siteBefore);
+  // Every clax's threads, from before the upgrade and after, held by its
+  // shell object once the passes ran: the replays above read them back
+  // as the old Worker answered.
+  for (const name of ["Tide tables", "Harbour log", "Lee's sketch"]) {
+    const moved = await until(`${name}'s threads move to its shell object`, async () => {
+      const t = await w.app("token", "GET", `/_worker/threads?artifact=${w.ids[name]}`);
+      return t.json?.state === "moved" && t.json?.held === true && t;
+    });
+    note(`${name}'s threads are held by its shell object alone`, true, moved);
+  }
   const out1 = await w.app("sam", "POST", "/api/hosted/signout", {});
   note("Sam signs out", out1.status < 300, out1);
   const after = await w.app("sam", "GET", "/api/inbox");
   note("Sam's browser is refused its next request after signing out", after.status === 401 || after.status === 403, after);
   const siteAfter = await w.site(w.ids["Harbour log"], "GET", "/", samHarbour);
   note("Sam's site cookie is refused its next site request after signing out", siteAfter.status === 401 || siteAfter.status === 302, siteAfter);
+  return out;
+}
+
+/** A comment made while a clax's threads move, on a new Worker started
+ * on the old state: the comment and the move sent at once, the comment
+ * kept once and the threads held by the clax's shell object after. */
+async function racedComment(w) {
+  const out = [];
+  const tide = w.ids["Tide tables"];
+  const thread = `/api/artifacts/${tide}/threads/${w.threads.tideOwner}`;
+  const [c, moved] = await Promise.all([
+    w.app("sam", "POST", `${thread}/comments`, { body: "Written during the move." }),
+    w.app("token", "POST", `/_worker/threads?artifact=${tide}`),
+  ]);
+  out.push({ what: "Sam comments on Tide tables while its threads move", ok: c.status === 201, detail: { status: c.status, text: String(c.text).slice(0, 300) } });
+  out.push({ what: "Tide tables' threads move", ok: moved.status === 200, detail: { status: moved.status, text: String(moved.text).slice(0, 300) } });
+  const read = await w.app("owner", "GET", thread);
+  const kept = (read.json?.thread?.comments ?? []).filter((x) => x.body === "Written during the move.").length;
+  out.push({ what: "the comment written during the move is kept once", ok: read.status === 200 && kept === 1, detail: { status: read.status, text: String(read.text).slice(0, 600) } });
+  const held = await w.app("token", "GET", `/_worker/threads?artifact=${tide}`);
+  out.push({ what: "and Tide tables' threads are held by its shell object", ok: held.json?.state === "moved" && held.json?.held === true, detail: { status: held.status, text: String(held.text).slice(0, 300) } });
   return out;
 }
 
@@ -1051,6 +1086,14 @@ async function main() {
       await running.stop();
       running = null;
     }
+    // A comment racing the move of its clax's threads, on the old state.
+    const raceDir = join(dir, "race");
+    mkdirSync(raceDir, { recursive: true });
+    cpSync(pristine, join(raceDir, "state"), { recursive: true });
+    running = await start(raceDir, configFor(raceDir, "wrangler.json", newBase, vars), "race", port);
+    report.writes.race = await racedComment(w);
+    await running.stop();
+    running = null;
   } finally {
     if (running) await running.stop();
   }

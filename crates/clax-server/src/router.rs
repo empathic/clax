@@ -289,39 +289,6 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         )
         .route("/api/threads", get(threads::list_all))
         .route("/api/working", get(working::roster))
-        .route("/api/artifacts/{aid}/threads", get(threads::list))
-        .route(
-            "/api/artifacts/{aid}/threads/{tid}",
-            get(threads::get).delete(threads::delete),
-        )
-        .route(
-            "/api/artifacts/{aid}/threads/{tid}/clip",
-            get(threads::clip),
-        )
-        .route(
-            "/api/artifacts/{aid}/threads/{tid}/comments",
-            post(threads::comment),
-        )
-        .route(
-            "/api/artifacts/{aid}/threads/{tid}/send",
-            post(threads::send),
-        )
-        .route(
-            "/api/artifacts/{aid}/threads:send",
-            post(threads::send_batch),
-        )
-        .route(
-            "/api/artifacts/{aid}/approves-first",
-            get(threads::approves_first),
-        )
-        .route(
-            "/api/artifacts/{aid}/threads/{tid}/resolve",
-            post(threads::resolve),
-        )
-        .route(
-            "/api/artifacts/{aid}/threads/{tid}/reopen",
-            post(threads::reopen),
-        )
         .route("/api/viewers", get(viewers::lookup))
         .route("/api/resolve", get(resolve::get))
         .route("/api/live/pages", get(live::page))
@@ -411,10 +378,6 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         )
         .route("/api/questions/{qid}/pull", post(questions::pull))
         .route("/api/sessions/{id}/approvals", post(approvals::ask))
-        .route(
-            "/api/sessions/{id}/threads/{tid}/handoff",
-            post(threads::handoff),
-        )
         .route(
             "/api/approvals",
             get(approvals::list).post(approvals::create),
@@ -611,6 +574,52 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         );
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     let api_fast = api_fast.route("/api/_test/events/open", get(events::open_streams));
+    // The thread routes hold their artifact for the request's life, so none
+    // meets a move of its threads (`threads::hold_threads`).
+    let api_fast = api_fast.merge(
+        Router::new()
+            .route("/api/artifacts/{aid}/threads", get(threads::list))
+            .route(
+                "/api/artifacts/{aid}/threads/{tid}",
+                get(threads::get).delete(threads::delete),
+            )
+            .route(
+                "/api/artifacts/{aid}/threads/{tid}/clip",
+                get(threads::clip),
+            )
+            .route(
+                "/api/artifacts/{aid}/threads/{tid}/comments",
+                post(threads::comment),
+            )
+            .route(
+                "/api/artifacts/{aid}/threads/{tid}/send",
+                post(threads::send),
+            )
+            .route(
+                "/api/artifacts/{aid}/threads:send",
+                post(threads::send_batch),
+            )
+            .route(
+                "/api/artifacts/{aid}/approves-first",
+                get(threads::approves_first),
+            )
+            .route(
+                "/api/artifacts/{aid}/threads/{tid}/resolve",
+                post(threads::resolve),
+            )
+            .route(
+                "/api/artifacts/{aid}/threads/{tid}/reopen",
+                post(threads::reopen),
+            )
+            .route(
+                "/api/sessions/{id}/threads/{tid}/handoff",
+                post(threads::handoff),
+            )
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                threads::hold_threads,
+            )),
+    );
     #[cfg(debug_assertions)]
     let api_fast = if state.test_daemon {
         api_fast.layer(axum::middleware::from_fn(test_delay))
@@ -831,10 +840,6 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
             post(assets::upload.layer(asset_limit)),
         )
         .route(
-            "/api/artifacts/{aid}/threads",
-            post(threads::create.layer(DefaultBodyLimit::max(limits::THREAD_BODY_LIMIT))),
-        )
-        .route(
             "/api/remotes/{id}/artifacts/{raid}/threads",
             post(remote_artifacts::create_thread.layer(thread_limit)),
         )
@@ -851,6 +856,17 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/api/live/rules", post(live::add_rule))
         // A join merges pages as moves do.
         .route("/api/live/sites/join", post(sites::join));
+    let api_slow = api_slow.merge(
+        Router::new()
+            .route(
+                "/api/artifacts/{aid}/threads",
+                post(threads::create.layer(DefaultBodyLimit::max(limits::THREAD_BODY_LIMIT))),
+            )
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                threads::hold_threads,
+            )),
+    );
     #[cfg(debug_assertions)]
     let api_slow = if state.test_daemon {
         api_slow.layer(axum::middleware::from_fn(test_delay))

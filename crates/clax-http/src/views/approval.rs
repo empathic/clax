@@ -121,7 +121,8 @@ pub fn card(
         Author::Person(r.author.clone())
     };
     v["content"] = match &r.thread_id {
-        Some(tid) => match st.get_thread(tid)? {
+        // A moved thread is read from its summary and comment digests.
+        Some(tid) => match st.facts_thread(tid)? {
             Some(t) => {
                 let comments: Vec<Value> = t
                     .comments

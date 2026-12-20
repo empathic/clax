@@ -123,6 +123,7 @@ pub mod changelog;
 pub mod clax_admissions;
 pub mod clax_rows;
 pub mod clax_visitors;
+pub mod comment_sends;
 pub mod confirmations;
 pub mod credits;
 pub mod device;
@@ -172,6 +173,10 @@ pub mod shell_access;
 pub mod site;
 pub mod site_sessions;
 pub mod tags;
+pub mod thread_calls;
+pub mod thread_rows;
+pub mod thread_seam;
+pub mod thread_transfer;
 pub mod threads;
 pub mod viewers;
 pub mod visibility;
@@ -703,6 +708,9 @@ impl Store {
             *self.agents_changed.lock().unwrap() = None;
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let out = f(&tx)?;
+            // A store holding moved threads tells the instance their
+            // summaries in the write's own transaction.
+            thread_rows::flush_summaries_in(&tx, &self.now())?;
             // Read before the commit: a job the transaction deleted after
             // changing it is heard of as it was last.
             let jobs = self.jobs.collect(&tx)?;

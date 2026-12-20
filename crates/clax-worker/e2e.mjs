@@ -166,6 +166,9 @@ async function main() {
     });
     const id = artifact.id;
     check(artifact.current_version === 1, "an artifact is published with the owner token", artifact);
+    // Its threads move to its shell object at the next pass, which the
+    // alarm runs at once; then only the planner refresh is due.
+    await until("the new artifact's threads move to its shell object", async () => (await api(base, `/_worker/threads?artifact=${id}`)).state === "moved");
     const optimize = await alarmIn(base);
     check(
       optimize !== null && optimize > 50 * 60_000 && optimize <= 60 * 60_000,
