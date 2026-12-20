@@ -21,6 +21,7 @@ import { appQuery, inspectQuery, parseShellPath, shellPath } from "../route";
 import { type Thread, type Viewer, addComment, createThread, currentViewer, fetchThread, getViewer, listThreads, onViewer, reopenThread, resolveThread, seedViewer, sendBatch, sendToAgent, upsert } from "../threads";
 import { after } from "../clock";
 import { afterPaint, nextFrame } from "./after-paint";
+import { keepPins, pinsShown } from "./pins-model";
 import { EMPTY_SELECTION, type Selection, prune, toggle, unsent } from "./batch-model";
 import { AnchorHandles } from "./anchor-handles";
 import { BlockedSites } from "./blocked";
@@ -82,6 +83,10 @@ export type ViewState = {
   deleted: boolean;
   commenting: boolean;
   panel: boolean;
+  /** The comment pins and the open threads' highlights show in the page:
+   * on by default for every clax, switched for this tab's session only
+   * (`pinsShown`), and on again once the viewer posts a comment. */
+  pins: boolean;
   narrow: boolean;
   threads: Thread[];
   resolved: Record<string, AnchorResult>;
@@ -451,6 +456,7 @@ export class ArtifactController {
       data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
       // The threads open docked 900 px wide and wider; the Clax app's view (`?app=1`) shows none.
       panel: media("(min-width: 900px)") && !appQuery(location.search), narrow: media("(max-width: 480px)"),
+      pins: pinsShown(id),
       threads: [], resolved: {}, draft: null, selected: null, hovered: null, busy: 0,
       notice: null, hint: null, me: null, ask: null, file: startFile, sheet: null, working: [], attention: null,
       decided: null, rally: false, menu: null, askName: null, looked: {}, presence: [], shareWhere: readShareWhere(),
@@ -660,12 +666,12 @@ export class ArtifactController {
       const t = next.threads.find(x => x.id === this.wantThread);
       if (t) { this.wantThread = null; this.openPin(t); this.reveal(t.id); }
     }
-    if (threadIds(prev.threads) !== threadIds(next.threads) || this.shown(prev) !== this.shown(next) || prev.origin !== next.origin) this.resolveAll();
+    if (threadIds(prev.threads) !== threadIds(next.threads) || this.shown(prev) !== this.shown(next) || prev.origin !== next.origin || prev.pins !== next.pins) this.resolveAll();
     if (prev.commenting !== next.commenting) this.send({ type: "clax:comment-mode", on: next.commenting });
     // The app's thread view does not outlast comment mode's end.
     if (prev.commenting && !next.commenting && this.appFocus !== null) { this.appFocus = null; this.sendFocus(); }
     if (prev.draft !== next.draft) this.draftChanged(next.draft, next.deleted);
-    if (prev.hovered !== next.hovered || prev.selected !== next.selected || prev.threads !== next.threads) this.sendFocus();
+    if (prev.hovered !== next.hovered || prev.selected !== next.selected || prev.threads !== next.threads || prev.pins !== next.pins) this.sendFocus();
     this.liveView?.react(prev, next);
     if (prev.draft?.clipToken !== next.draft?.clipToken || prev.draft?.capturing !== next.draft?.capturing) this.armCapture(next.draft);
     if (prev.data !== next.data || prev.origin !== next.origin) this.decideChangelog();
@@ -933,7 +939,7 @@ export class ArtifactController {
   resolveAll(): void {
     if (this.customLive) return;
     const file = this.s.file;
-    this.send({ type: "clax:resolve-anchors", requestId: `r${Date.now()}`, anchors: [...this.s.threads.filter(t => t.anchor.file === file).map(t => ({ id: t.id, anchor: t.anchor, sameVersion: t.version_n === this.shown(), highlight: t.status === "open" })), ...this.app?.anchors() ?? []].map(a => ({ ...a, id: this.anchorIds.handle(a.id) })) });
+    this.send({ type: "clax:resolve-anchors", requestId: `r${Date.now()}`, anchors: [...this.s.threads.filter(t => t.anchor.file === file).map(t => ({ id: t.id, anchor: t.anchor, sameVersion: t.version_n === this.shown(), highlight: t.status === "open" && this.s.pins })), ...this.app?.anchors() ?? []].map(a => ({ ...a, id: this.anchorIds.handle(a.id) })) });
   }
 
   /** Tells the frame which thread's drawn area to outline dashed: the
@@ -941,9 +947,10 @@ export class ArtifactController {
    * (none when it was not sent to this page). In the Clax app (`app`) no
    * shell panel shows or clears the selection: the hovered thread is
    * outlined, else the one the app's thread view shows (`focusThread`); a
-   * thread brought into view flashes its outline (`clax:scroll-to`). */
+   * thread brought into view flashes its outline (`clax:scroll-to`). While
+   * the Pins switch is off (`pins`), none is outlined. */
   private sendFocus(): void {
-    const tid = this.s.hovered ?? (this.app ? this.appFocus : this.s.selected);
+    const tid = !this.s.pins ? null : this.s.hovered ?? (this.app ? this.appFocus : this.s.selected);
     this.send({ type: "clax:focus", id: tid === null ? null : this.anchorIds.known(tid) });
   }
 
@@ -2048,6 +2055,19 @@ export class ArtifactController {
   }
   /** A pin's click: the sidebar opens on its thread. */
   openPin(t: Thread): void { this.set({ panel: true }); this.selectThread(t); }
+  /** A pin's click, tap or Enter: its thread is selected (outlined in the
+   * page) and its card opens over the frame (Pins.svelte); the drawer stays
+   * as it is. */
+  pressPin(t: Thread): void { this.selectThread(t); }
+  /** "Activity →" on a pin's card: the drawer opens on the thread, brought into view. */
+  showInDrawer(t: Thread): void { this.openPin(t); this.reveal(t.id); }
+  /** The top bar's Pins switch: hides or shows every pin and highlight in the page, for this tab's session. */
+  togglePins(): void { this.setPins(!this.s.pins); }
+  private setPins(on: boolean): void {
+    if (on === this.s.pins) return;
+    keepPins(this.id, on);
+    this.set({ pins: on });
+  }
 
   /** Selects `t` and brings it into view: in this page, or on the page it is on
    * (given up with a notice when that page does not greet in `pageWait.ms`). */
@@ -2123,6 +2143,8 @@ export class ArtifactController {
       this.noticeFor(POST_FAILED)(null);
       this.noticeFor(CLIP_DROPPED)(clipError ? `${CLIP_DROPPED}: ${clipError}` : null);
       this.changeThreads(ts => upsert(ts, thread));
+      // The viewer sees what they just made: the pins come back on.
+      this.setPins(true);
       this.set({ selected: thread.id, draft: null, panel: true });
       this.app?.posted(thread);
     } catch (e) {

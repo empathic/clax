@@ -15,6 +15,10 @@
   // blocked the page from other sites (BlockedNotice) sits in the foot too,
   // loaded the first time a page reports one, for a clax still at `self`
   // (and, to whoever may approve, once it is `unrestricted`, to reload).
+  // The pins show while the top bar's Pins switch is on (`s.pins`); their
+  // colours and the card a pin opens (ui/pin-chunk.ts) load after the first
+  // paint, once the artifact has a thread. In comment mode a pin opens no
+  // card (a press there opens the drawer on its thread, as before).
   import type { Component } from "svelte";
   import { fromStore } from "svelte/store";
   import { INDEX_FILE } from "../../../bridge/src/protocol";
@@ -22,7 +26,9 @@
   import { partFailed } from "../conn-notice";
   import { registerShield } from "../caps/gesture";
   import { shellPath } from "../route";
-  import { type ArtifactController, policyOf, viewReady } from "../view/artifact-controller";
+  import { type ArtifactController, type Loaded, type ViewState, policyOf, viewReady } from "../view/artifact-controller";
+  import { afterPaint } from "../view/after-paint";
+  import type { Thread } from "../threads";
   import { permissionsOpen } from "./more-menu.svelte";
   import ApprovalBar from "./ApprovalBar.svelte";
   import ApprovalDialog from "./ApprovalDialog.svelte";
@@ -73,6 +79,18 @@
   let Blocked: typeof import("./BlockedNotice.svelte").default | null = $state(null);
   const blockedShown = $derived(!!s.blocked?.length && !s.blockedDismissed && !s.deleted);
   $effect(() => { if (blockedShown && !Blocked) import("./BlockedNotice.svelte").then(m => { Blocked = m.default; }, partFailed); });
+  // The pins' colours and cards, once their chunk is in.
+  let pinChunk: typeof import("./pin-chunk") | null = $state(null);
+  let pinAsked = false;
+  let unpaint: (() => void) | undefined;
+  $effect(() => {
+    if (pinAsked || !viewReady(s) || !s.threads.length) return;
+    pinAsked = true;
+    unpaint = afterPaint(() => { import("./pin-chunk").then(m => { pinChunk = m; }, () => { pinAsked = false; }); });
+  });
+  $effect(() => () => unpaint?.());
+  const pinStates = $derived.by(() => (pinChunk && viewReady(s) ? pinChunk.pinStates(s) : null));
+  const tones = $derived.by(() => { const m = pinChunk, st = pinStates; return m && st ? new Map([...st].map(([id, x]) => [id, m.pinTone(x)])) : null; });
   // The shield is registered while it is shown, and unregistered as it goes.
   const shield = (el: HTMLElement) => {
     registerShield(el);
@@ -110,8 +128,9 @@
         onPermissions={open ? () => open("policy") : null} onReload={() => ctl.reloadHere()} onDismiss={() => ctl.dismissBlocked()} />
     {/if}
   </div>
-  {#if !s.deleted && !missing}
-    <Pins threads={s.threads} resolved={s.resolved} file={s.file} onit={new Set(s.working.flatMap(w => w.thread_ids))} {addressed} onSelect={t => ctl.openPin(t)} onHover={t => ctl.hover(t)} />
+  {#if !s.deleted && !missing && s.pins}
+    <Pins threads={s.threads} resolved={s.resolved} file={s.file} onit={new Set(s.working.flatMap(w => w.thread_ids))} {addressed} {tones} card={pinChunk && !s.commenting ? pinCard : undefined}
+      onSelect={t => (pinChunk && !s.commenting ? ctl.pressPin(t) : ctl.openPin(t))} onHover={t => ctl.hover(t)} />
   {/if}
   {#if s.draft}
     {@const draft = s.draft}
@@ -129,6 +148,12 @@
   {#if s.ask && !s.native?.includes("ask")}<PromptDialog ask={s.ask} />{/if}
   {#if s.sheet === "keys" && KeysSheet}<KeysSheet onClose={() => ctl.closeSheet()} />{/if}
 {/if}
+
+{#snippet pinCard(t: Thread, n: number, close: () => void)}
+  {#if pinChunk && viewReady(s)}
+    <pinChunk.PinCard {ctl} s={s as ViewState & { data: Loaded }} {t} {n} threadState={pinStates?.get(t.id) ?? { kind: "unsent" }} onClose={close} />
+  {/if}
+{/snippet}
 
 <style>
   /* The stage's static frame: the artifact page's alone, here rather than in

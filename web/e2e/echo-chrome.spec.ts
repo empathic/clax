@@ -456,7 +456,7 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     await page.locator(".thread-card").first().waitFor();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
-    const send = page.getByRole("button", { name: /^Send to / });
+    const send = page.locator("aside.sidebar").getByRole("button", { name: /^Send to / });
     await expect.poll(() => tabsFromPin(send)).toBe(14);
     await frame.locator("#a").click();
     // No stop mounted late, after the count above.
@@ -523,11 +523,13 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     await page.locator(".thread-card").first().waitFor();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
-    const send = page.getByRole("button", { name: /^Send to / });
+    const send = page.locator("aside.sidebar").getByRole("button", { name: /^Send to / });
     await expect.poll(() => tabsFromPin(send)).toBe(14);
     await frame.locator("#b").click();
     await page.keyboard.press("Tab");
     await expect(page.locator("button.thread-pin")).toBeFocused();
+    // Focus on the pin shows its card beside it, inert: Tab walks past it.
+    await expect(page.locator(".pin-card")).toBeVisible();
     // On through the drawer's four layouts, Hide threads and its edge, New
     // comment, Send N unsent, the sidebar's selected tab and its "1 needs
     // you", the card's box, its head and Resolve, until Send has focus; the
@@ -537,7 +539,7 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     await expect(send).toBeFocused();
     const writes = threadWrites(page, artifact.id);
     await page.keyboard.press("Space");
-    await expect(page.locator(".thread-card .act-hint")).toHaveText("Click to send");
+    await expect(page.locator("aside.sidebar .thread-card .act-hint")).toHaveText("Click to send");
     await page.keyboard.press("Escape");
     await page.keyboard.press("Enter");
     await settle(page);

@@ -321,6 +321,15 @@ input, select { line-height: 1.2; }
 .thread-pin:not(:disabled):hover { background-color: var(--pin); border-color: var(--focus); }
 /* A pin that just appeared or moved takes no press (Pins.svelte). */
 .thread-pin.settling { pointer-events: none; }
+/* A pin's card just opened or moving with its pin: its controls take no press, the card itself still holds the pointer (Pins.svelte). */
+.pin-card.settling :is(button, input, textarea, a, select) { pointer-events: none; }
+/* A pin takes the people colour only while its thread waits on a person; while an agent has it, it is neutral; resolved, grey (view/pins-model.ts pinTone). */
+.thread-pin.ag, .thread-pin.ag:not(:disabled):hover { background-color: #fff; color: #1c1b19; }
+.thread-pin.ag { border-color: #85827b; }
+.thread-pin.ag.onit, .thread-pin.ag.onit:not(:disabled):hover { background: linear-gradient(90deg, #fff 50%, #2f6f2a 50%); color: #1c1b19; text-shadow: 0 0 2px #fff; }
+.thread-pin.done, .thread-pin.done:not(:disabled):hover { background-color: var(--band); color: var(--fg); }
+/* The pin whose card is open. */
+.thread-pin.open { outline: 2px solid var(--fg); outline-offset: 1px; }
 .composer { position: absolute; right: 16px; bottom: 16px; width: min(360px, calc(100% - 32px)); background: var(--raised); border: 1px solid var(--border-hover); border-top: 3px solid var(--you); border-radius: var(--radius); padding: 12px; box-shadow: var(--elev-lg); z-index: 5; }
 .composer-quote { margin: 0 0 8px; padding: 4px 8px; font-size: 13px; color: var(--muted); background: var(--comment-hl); border-left: 2px solid var(--you); border-radius: 0 var(--radius-xs) var(--radius-xs) 0; overflow-wrap: anywhere; }
 .composer .clip { max-height: 160px; margin-bottom: 8px; }

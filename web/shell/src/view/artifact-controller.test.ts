@@ -219,6 +219,30 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     ctl.dispose();
   });
 
+  it("the Pins switch takes away the open threads' highlights and the outline, for the tab's session, and a pin's press leaves the drawer as it is", async () => {
+    sessionStorage.clear();
+    const { ctl, frame } = await started({ threads: [thread("t1")] });
+    const posted: { type: string; id?: string | null; anchors?: { highlight?: boolean }[] }[] = [];
+    frame.contentWindow!.postMessage = ((m: { type: string }) => { posted.push(m); }) as Window["postMessage"];
+    hello(frame.contentWindow!);
+    const lastOf = (type: string) => posted.filter(m => m.type === type).at(-1);
+    await vi.waitFor(() => expect(lastOf("clax:resolve-anchors")?.anchors?.[0]?.highlight).toBe(true));
+    ctl.set({ selected: "t1" });
+    await vi.waitFor(() => expect(lastOf("clax:focus")?.id).not.toBeNull());
+    ctl.togglePins();
+    expect(ctl.state.get().pins).toBe(false);
+    await vi.waitFor(() => expect(lastOf("clax:resolve-anchors")?.anchors?.[0]?.highlight).toBe(false));
+    await vi.waitFor(() => expect(lastOf("clax:focus")?.id).toBeNull());
+    expect(sessionStorage.getItem(`clax.pins.${ID}`)).toBe("off");
+    const panel = ctl.state.get().panel;
+    ctl.pressPin(ctl.state.get().threads[0]);
+    expect(ctl.state.get().panel).toBe(panel);
+    ctl.togglePins();
+    await vi.waitFor(() => expect(lastOf("clax:resolve-anchors")?.anchors?.[0]?.highlight).toBe(true));
+    expect(sessionStorage.getItem(`clax.pins.${ID}`)).toBeNull();
+    ctl.dispose();
+  });
+
   it("posts nothing to the frame before its hello but the handshake's own messages, and sends at the hello what it held back", async () => {
     const { ctl, frame } = await started({ threads: [thread("t1")] });
     const posted: { type: string; mode?: string }[] = [];

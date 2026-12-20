@@ -4,9 +4,20 @@
   // `file`, the page the frame shows (the index by default; none when it is
   // null, a document that did not greet). `onHover` hears the thread whose pin
   // the pointer is over, and null when it leaves.
+  // A pin's colour follows `tones` (view/pins-model.ts `pinTone`): the
+  // people colour while its thread waits on a person, neutral while an agent
+  // has it; until the tones are known, the people colour.
+  // Hovering or focusing a pin shows its thread's card beside it (`card`,
+  // the caller's PinCard), which a click, tap or Enter on the pin keeps
+  // until ×, Escape or a press outside it (view/pin-hover.ts). The card
+  // follows its pin as the page scrolls or the stage resizes, and closes
+  // when its pin goes.
+  import type { Snippet } from "svelte";
   import { type AnchorResult, INDEX_FILE } from "../../../bridge/src/protocol";
+  import { after } from "../clock";
   import type { Thread } from "../threads";
-  import { pinPlaces } from "../view/pins-model";
+  import { PinHover, type PinOpen } from "../view/pin-hover";
+  import { type PinTone, cardPlace, pinPlaces } from "../view/pins-model";
   import { ALLOW_DELAY_MS } from "../view/prompt-queue";
 
   type Props = {
@@ -22,9 +33,14 @@
     /** Threads the latest version addressed, by thread ID, with that version:
      * white pins with a green ring and a `vN` flag. */
     addressed?: Map<string, number>;
+    /** Each thread's pin colour, by thread ID, once known. */
+    tones?: Map<string, PinTone> | null;
+    /** A pin's card: the thread, its pin's number, and the card's close. Without it a pin opens no card. */
+    card?: Snippet<[Thread, number, () => void]>;
   };
-  let { threads, resolved, onSelect, onHover, width, file = INDEX_FILE, onit, addressed }: Props = $props();
+  let { threads, resolved, onSelect, onHover, width, file = INDEX_FILE, onit, addressed, tones, card }: Props = $props();
   let measured = $state(0);
+  let tall = $state(0);
   // A pin's title is its first comment as text, Markdown syntax taken
   // away (`view/markdown.ts`, loaded when the pointer first comes to a
   // pin; until then, as typed).
@@ -33,7 +49,7 @@
   // The stage's width, followed while no fixed `width` is given.
   const measure = (el: HTMLElement) => {
     if (width !== undefined) return;
-    const read = () => { measured = el.clientWidth; };
+    const read = () => { measured = el.clientWidth; tall = el.clientHeight; };
     read();
     if (typeof ResizeObserver === "function") {
       const ro = new ResizeObserver(read);
@@ -69,11 +85,75 @@
     const t = setTimeout(() => { tick++; }, ALLOW_DELAY_MS);
     return () => clearTimeout(t);
   });
+  // The card open, and whether it stays. A card shown by focus on its pin
+  // (`byFocus`) is inert until it stays (Enter on the pin): Tab walks past
+  // it as before, and Enter makes it the next stops after its pin.
+  let open = $state<PinOpen>(null);
+  let byFocus = $state(false);
+  const hover = new PinHover(after, o => { open = o; });
+  const openPlace = $derived(open && card ? places.find(p => p.thread.id === open!.tid) ?? null : null);
+  // Its pin gone (resolved, scrolled above the frame, another page): the card goes too.
+  $effect(() => { if (open && !openPlace) hover.close(); });
+  $effect(() => () => hover.close());
+  let cardEl: HTMLElement | undefined = $state();
+  const pinOf = (tid: string) => [...(cardEl?.parentElement?.querySelectorAll<HTMLElement>(".thread-pin") ?? [])].find(b => b.dataset.pin === tid);
+  /** Closes the card; focus left in it goes back to its pin. */
+  const close = () => {
+    const tid = open?.tid;
+    const back = !!tid && !!cardEl?.contains(document.activeElement);
+    const pin = tid ? pinOf(tid) : undefined;
+    hover.close();
+    if (back) pin?.focus();
+  };
+  // A card that stays closes on a press outside it and its pin, Escape, or a
+  // press in the page (focus goes into the frame).
+  $effect(() => {
+    if (!open?.sticky) return;
+    const tid = open.tid;
+    const down = (e: PointerEvent) => {
+      const el = e.target as Element | null;
+      if (el?.closest?.(".pin-card") || (el?.closest?.(".thread-pin") as HTMLElement | null)?.dataset.pin === tid) return;
+      hover.close();
+    };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); close(); } };
+    const blur = () => { if (document.activeElement?.localName === "iframe") hover.close(); };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("keydown", key);
+    addEventListener("blur", blur);
+    return () => { document.removeEventListener("pointerdown", down, true); document.removeEventListener("keydown", key); removeEventListener("blur", blur); };
+  });
+  // A card just opened takes no press for ALLOW_DELAY_MS, nor while its pin
+  // settles (it moves with it), as a pin that just appeared takes none.
+  let fresh = $state(false);
+  let lastTid: string | null = null;
+  $effect(() => {
+    const tid = open?.tid ?? null;
+    if (tid === lastTid) return;
+    lastTid = tid;
+    if (!tid) { fresh = false; return; }
+    fresh = true;
+    const t = setTimeout(() => { fresh = false; }, ALLOW_DELAY_MS);
+    return () => clearTimeout(t);
+  });
+  const toneClass = (id: string) => { const k = tones?.get(id); return k === "agent" ? "ag" : k === "done" ? "done" : undefined; };
 </script>
 
 <div class="pins" {@attach measure}>
   {#each places as p (p.thread.id)}
-    <button class="thread-pin" class:settling={settling.has(p.thread.id)} class:onit={onit?.has(p.thread.id)} class:addressed={addressed?.has(p.thread.id)} data-v={addressed?.has(p.thread.id) ? `v${addressed.get(p.thread.id)}` : undefined} title={(b => (plain ? plain(b) : b))(p.thread.comments[0]?.body ?? "")} aria-label={`Thread ${p.n}`} style:left={`${p.left}px`} style:top={`${p.top}px`}
-      onclick={() => onSelect(p.thread)} onmouseenter={() => { titled(); onHover?.(p.thread); }} onmouseleave={() => onHover?.(null)}>{p.n}</button>
+    {@const isOpen = open?.tid === p.thread.id}
+    <button class={["thread-pin", toneClass(p.thread.id), isOpen && "open"]} data-pin={p.thread.id} aria-expanded={card ? isOpen && !!openPlace : undefined} class:settling={settling.has(p.thread.id)} class:onit={onit?.has(p.thread.id)} class:addressed={addressed?.has(p.thread.id)} data-v={addressed?.has(p.thread.id) ? `v${addressed.get(p.thread.id)}` : undefined} title={(b => (plain ? plain(b) : b))(p.thread.comments[0]?.body ?? "")} aria-label={`Thread ${p.n}`} style:left={`${p.left}px`} style:top={`${p.top}px`}
+      onclick={() => { if (card) hover.press(p.thread.id); onSelect(p.thread); }}
+      onmouseenter={() => { titled(); onHover?.(p.thread); if (card) { byFocus = false; hover.enter(p.thread.id); } }} onmouseleave={() => { onHover?.(null); hover.leave(); }}
+      onfocus={() => { if (card && !open) { byFocus = true; hover.enter(p.thread.id); } }}
+      onblur={e => { if (!(e.relatedTarget as Element | null)?.closest?.(".pin-card")) hover.leave(); }}>{p.n}</button>
+    {#if isOpen && openPlace && card}
+      {@const at = cardPlace(openPlace, width ?? measured, tall)}
+      <div class={["pin-card", (fresh || settling.has(p.thread.id)) && "settling"]} role="dialog" tabindex="-1" inert={byFocus && !open?.sticky} aria-label={`Thread ${p.n}`} bind:this={cardEl} style:left={`${at.left}px`} style:top={`${at.top}px`} style:width={`${at.width}px`} style:max-height={`${at.maxHeight}px`}
+        onmouseenter={() => hover.stay()} onmouseleave={() => hover.leave()} onfocusin={() => hover.keep()} oninput={() => hover.keep()}
+        onfocusout={e => { const to = e.relatedTarget as Element | null; if (!to?.closest?.(".pin-card") && (to?.closest?.(".thread-pin") as HTMLElement | null)?.dataset.pin !== p.thread.id && !open?.sticky) hover.leave(); }}
+        onkeydown={e => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); close(); } }}>
+        {@render card(p.thread, p.n, close)}
+      </div>
+    {/if}
   {/each}
 </div>
