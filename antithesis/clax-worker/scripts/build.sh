@@ -12,9 +12,9 @@ root="$(cd "$here/../.." && pwd)"
 cd "$root"
 bazel="$(command -v bazelisk || command -v bazel)"
 "$bazel" build //crates/clax-worker:bundle //web:dist
-bundle="$("$bazel" cquery --output=files //crates/clax-worker:bundle 2>/dev/null | head -1)"
+bundle="$("$bazel" cquery --output=files //crates/clax-worker:bundle 2>/dev/null | sed -n 1p)"
 # The target's own configuration, not the one tools are built in.
-dist="$("$bazel" cquery --output=files //web:dist 2>/dev/null | grep -v -- '-exec' | head -1)"
+dist="$("$bazel" cquery --output=files //web:dist 2>/dev/null | grep -v -- '-exec' | sed -n 1p)"
 ctx="$root/build/antithesis-worker"
 rm -rf "$ctx"
 mkdir -p "$ctx"
