@@ -64,8 +64,10 @@ describe("railShows", () => {
 describe("Rail", () => {
   it("has one expand control, collapsed, that names the counts and expands the drawer, and a press anywhere else on it does too", () => {
     const { m, button, onOpen } = rail(tl(3, 2));
-    // The keys reach one control; the strip's surface takes the pointer alone.
-    expect(Array.from(m.root.querySelectorAll("button")).filter(b => b.tabIndex >= 0)).toEqual([button]);
+    // The keys reach the expand control, then the counts; the strip's surface takes the pointer alone.
+    const cbs = Array.from(m.root.querySelectorAll<HTMLButtonElement>("button.rail-cb"));
+    expect(cbs.map(b => b.getAttribute("aria-label"))).toEqual(["3 pending. Show the threads", "2 need you. Show the threads"]);
+    expect(Array.from(m.root.querySelectorAll("button")).filter(b => b.tabIndex >= 0)).toEqual([button, ...cbs]);
     expect(button.getAttribute("aria-label")).toBe("Expand activity: 3 pending, 2 need you");
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(button.title).toBe("Expand activity");
@@ -90,7 +92,7 @@ describe("Rail", () => {
       const { m, button, onOpen } = rail(tl(3, 1), { side, pins: pinsSwitch(true, 3, toggle) });
       const sw = m.root.querySelector<HTMLButtonElement>("button.rail-pins")!;
       expect(m.root.querySelector("div.rail")!.classList.contains("has-pins")).toBe(true);
-      expect(Array.from(m.root.querySelectorAll("button")).filter(b => b.tabIndex >= 0)).toEqual([button, sw]);
+      expect(Array.from(m.root.querySelectorAll("button")).filter(b => b.tabIndex >= 0)).toEqual([button, sw, ...m.root.querySelectorAll<HTMLButtonElement>("button.rail-cb")]);
       expect(sw.getAttribute("aria-pressed")).toBe("true");
       expect(sw.getAttribute("aria-label")).toBe("Pins");
       expect(sw.title).toBe("Hide pins on the page");
@@ -161,6 +163,29 @@ describe("Rail", () => {
     m.unmount();
   });
 
+  it("makes each count a button whose fly-out lists its threads, each opening the drawer there; the count itself opens the Threads tab", () => {
+    const t = (id: string, body: string) => ({ id, comments: [{ body }] }) as unknown as Thread;
+    const stateOf = new Map<string, ThreadState>([["a", { kind: "unsent" }], ["b", { kind: "with-agent", working: false }]]);
+    const onShow = vi.fn(), onThreads = vi.fn(), onOpen = vi.fn();
+    const m = mount(Rail, { tl: { lines: versions(1), pending: ["a", "b"], waiting: ["a"], stateOf }, side: "right" as const, working: false, height: 400, onOpen,
+      threads: [t("a", "Tighten the footer"), t("b", "Two columns")], numbers: new Map([["a", 1], ["b", 2]]), onShow, onThreads });
+    const counts = Array.from(m.root.querySelectorAll<HTMLElement>(".rail-count"));
+    expect(counts).toHaveLength(2);
+    const [pend, need] = counts.map(c => c.querySelector<HTMLButtonElement>("button.rail-cb")!);
+    expect(pend.getAttribute("aria-label")).toBe("2 pending. Show the threads");
+    expect(need.getAttribute("aria-label")).toBe("1 needs you. Show the threads");
+    const fly = (c: HTMLElement) => c.querySelector(".rail-fly")!;
+    expect(fly(counts[0]).getAttribute("aria-label")).toBe("2 pending");
+    expect(Array.from(fly(counts[0]).querySelectorAll(".fly-row .fly-q"), e => e.textContent)).toEqual(["Tighten the footer", "Two columns"]);
+    expect(Array.from(fly(counts[1]).querySelectorAll(".fly-row .fly-q"), e => e.textContent)).toEqual(["Tighten the footer"]);
+    flush(() => fly(counts[0]).querySelectorAll<HTMLButtonElement>(".fly-row")[1].click());
+    expect(onShow).toHaveBeenLastCalledWith("b");
+    flush(() => need.click());
+    expect(onThreads).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+    m.unmount();
+  });
+
   it("lists each thread once since a version, at its newest line, with what it needs now; a line of several threads unfolds on a press", () => {
     const at = (m: number) => new Date(2026, 10, 13, 10, m).toISOString();
     const L = (key: string, kind: Line["kind"], m: number, about: string[], more: Partial<Line> = {}): Line => ({ key, at: at(m), kind, who: "Mia", agent: false, mine: true, ids: about, here: about, pending: 2, waiting: 1, ...more });
@@ -174,7 +199,7 @@ describe("Rail", () => {
     const onShow = vi.fn();
     const m = mount(Rail, { tl: { lines, pending: ["a", "b", "c", "d"], waiting: ["a", "c", "d"], stateOf }, side: "right" as const, working: false, height: 400, onOpen: vi.fn(),
       threads: [t("a", "Shorter hero"), t("b", "Bigger chart"), t("c", "Fix typo"), t("d", "New logo")], numbers: new Map([["a", 1], ["b", 2], ["c", 3], ["d", 4]]), now: new Date(2026, 10, 13, 10, 10), onShow });
-    const fly = m.root.querySelector(".rail-fly")!;
+    const fly = m.root.querySelector(".rail-zone .rail-fly")!;
     const since = fly.querySelector(".fly-since")!;
     // Newest first: the line of two threads, then a (its reply, not "commented" and "replied" again), then b.
     expect(Array.from(since.children, e => e.className.split(" ")[0])).toEqual(["fly-line", "fly-row", "fly-row"]);
@@ -361,7 +386,7 @@ describe("the sidebar island with the panel closed", () => {
       posted: null as string | null });
     const ctl = { id: "7q3k9mzx2b4t", state, setNotice: vi.fn(), setStrip: vi.fn(), openCount: () => threads.length, holds: () => true, shown: () => 1,
       togglePanel: vi.fn(() => state.update(x => ({ ...x, panel: !x.panel }))), sendThread: vi.fn(), chooseTarget: vi.fn(),
-      openPin: vi.fn(() => state.update(x => ({ ...x, panel: true }))) };
+      showInDrawer: vi.fn(() => state.update(x => ({ ...x, panel: true }))) };
     return { m: mount(SidebarIsland, { ctl: ctl as never }), ctl };
   }
   const strip = (m: { root: HTMLElement }) => vi.waitFor(() => { flush(); const b = m.root.querySelector<HTMLButtonElement>("button.rail-toggle"); expect(b).not.toBeNull(); return b!; });
@@ -500,7 +525,7 @@ describe("the sidebar island with the panel closed", () => {
       expect(box(m)!.querySelector("p")!.textContent).toMatch(/sent to an agent\.$/);
       expect(Array.from(box(m)!.querySelectorAll(".strip-flag-acts button"))).toEqual([show]);
       flush(() => show.click());
-      expect(ctl.openPin).toHaveBeenCalledTimes(1);
+      expect(ctl.showInDrawer).toHaveBeenCalledWith(expect.objectContaining({ id: thread.id }));
       m.unmount();
     });
 

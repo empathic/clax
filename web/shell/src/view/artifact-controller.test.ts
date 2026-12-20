@@ -1906,4 +1906,32 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(ctl.here(null)).toBe(`/a/${ID}?app=1`);
     ctl.dispose();
   });
+
+  it("names the thread selected in the drawer in its own address, never one a pin's press selected, and no other URL it makes carries it", async () => {
+    history.replaceState(null, "", `/a/${ID}?app=1`);
+    const t1 = thread("t1"), t2 = thread("t2");
+    const { ctl } = await started({ threads: [t1, t2] });
+    await vi.waitFor(() => expect(ctl.state.get().threads).toHaveLength(2));
+    ctl.openPin(t1);
+    expect(location.search).toBe("?app=1&thread=t1");
+    // It does not ride along: other pages, versions and copied links carry app=1 alone.
+    expect(ctl.here(null)).toBe(`/a/${ID}?app=1`);
+    expect(ctl.here(1)).toBe(`/a/${ID}/v/1?app=1`);
+    // A pin's press selects its thread with its card over the page: the address names none.
+    ctl.pressPin(t2);
+    await vi.waitFor(() => expect(location.search).toBe("?app=1"));
+    ctl.showInDrawer(t2);
+    expect(location.search).toBe("?app=1&thread=t2");
+    ctl.dispose();
+    history.replaceState(null, "", `/a/${ID}`);
+  });
+
+  it("drops a thread the address names that the loaded threads do not hold, quietly", async () => {
+    history.replaceState(null, "", `/a/${ID}?thread=gone`);
+    const { ctl } = await started({ threads: [thread("t1")] });
+    await vi.waitFor(() => expect(location.search).toBe(""));
+    expect(ctl.state.get().selected).toBeNull();
+    expect(ctl.state.get().notice ?? null).toBeNull();
+    ctl.dispose();
+  });
 });

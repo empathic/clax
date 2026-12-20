@@ -31,6 +31,7 @@
   import { agentNames, agentShown, barWork, sameNames } from "../view/working-model";
   import { agentMark } from "../view/agent-display";
   import { attachedThreads, pinsSwitch } from "../view/pins-model";
+  import { sidebarView } from "./sidebar-view.svelte";
 
   let { ctl, s }: { ctl: ArtifactController; s: ViewState & { data: Loaded } } = $props();
   // Each input on its own, so the timeline is computed again only when one
@@ -115,10 +116,13 @@
     if (target && target !== s.sendTo) ctl.chooseTarget(target);
     ctl.sendThread(t);
   };
-  // Opens the drawer on thread `tid` (a pin's open: it is selected and brought into view), or as it is.
+  // Opens the drawer on thread `tid` (`showInDrawer`: selected, brought to the
+  // top of the list and its head focused), or as it is.
   const show = (tid: string | null) => {
     const t = tid ? threads.find(x => x.id === tid) : undefined;
-    open(t ? () => ctl.openPin(t) : undefined);
+    if (!t) { open(); return; }
+    motion.mark();
+    ctl.showInDrawer(t);
   };
   // The newest working agent, whose token the strip shows under its counts, titled with the whole sentence.
   const work = $derived(barWork(working, names, numbers, new Date()));
@@ -142,7 +146,7 @@
 
 <aside class="rail" aria-label="Activity" {@attach plot}>
   <Rail {tl} side={drawer.prefs.layout === "left" ? "left" : "right"} working={s.working.length > 0} asking={asking.current} {height} onOpen={() => open()}
-    {threads} {numbers} {fresh} onShow={show} pins={s.deleted ? null : pinsSwitch(s.pins, attachedThreads(s.threads, s.resolved, s.file).length, () => ctl.togglePins())} agent={stripAgent} onAgent={a => { if (work) openAgentCard(work.agent, a); }} />
+    {threads} {numbers} {fresh} onShow={show} onThreads={() => open(() => { sidebarView.set("threads"); ctl.togglePanel(); })} pins={s.deleted ? null : pinsSwitch(s.pins, attachedThreads(s.threads, s.resolved, s.file).length, () => ctl.togglePins())} agent={stripAgent} onAgent={a => { if (work) openAgentCard(work.agent, a); }} />
   <!-- The box's status region is here with the strip, before any box: a region inserted with its text already in it is not announced. -->
   <div class="strip-flag-at" role="status">
     {#if flag}

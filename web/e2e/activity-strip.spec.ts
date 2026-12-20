@@ -112,6 +112,51 @@ test("each version on the strip has its own fly-out with its note and what it ad
   await expect(v2).toBeVisible();
   await v2.locator(".fly-addr .fly-row").click();
   await expect(page.locator("div.drawer")).toBeVisible();
+  // The thread is revealed: its card shows, expanded where it folds, in
+  // view at the top of the list, with focus on its head.
+  const head = page.locator(`div.drawer .thread-card[data-thread="${tid}"] button.card-head`);
+  await expect(head).toHaveCount(1);
+  await expect(head).toBeFocused();
+  await expect(head).toBeInViewport();
+  if (await head.getAttribute("aria-expanded") !== null) await expect(head).toHaveAttribute("aria-expanded", "true");
+});
+
+test("the strip's counts show their threads on hover, a row reveals its thread, and a press on a count opens the Threads tab", async ({ page }) => {
+  const { aid, ids: [tid] } = await fresh("Counts", 1);
+  const other = (await postThread(d.base, aid, "Tighten the footer.")).id;
+  await openArtifact(page, d.base, aid, 1);
+  const counts = page.locator(".viewer aside.rail .rail-count");
+  await expect(counts).toHaveCount(2);
+  const fly = counts.nth(0).locator(".rail-fly");
+  await expect(fly).toBeHidden();
+  await counts.nth(0).hover();
+  await expect(fly).toBeVisible();
+  await expect(fly.locator(".fly-v b")).toHaveText("2 pending");
+  await expect(fly.locator(".fly-row")).toHaveCount(2);
+  await fly.locator(".fly-row").filter({ hasText: "Tighten the footer." }).click();
+  const head = page.locator(`div.drawer .thread-card[data-thread="${other}"] button.card-head`);
+  await expect(head).toBeFocused();
+  // Collapsed again, a press on "need you" opens the drawer on its Threads tab.
+  await page.getByRole("button", { name: "Collapse activity" }).click();
+  await expect(counts).toHaveCount(2);
+  await counts.nth(1).getByRole("button", { name: /need you\. Show the threads$/ }).click();
+  await expect(page.locator("div.drawer").getByRole("tab", { name: /^Threads/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(`div.drawer .thread-card[data-thread="${tid}"]`)).toBeVisible();
+});
+
+test("a thread selected in the drawer is named in the address, so a reload opens on it, revealed", async ({ page }) => {
+  const { aid, ids: [first, second] } = await fresh("Reload", 2);
+  await openArtifact(page, d.base, aid, 1);
+  await strip(page).click();
+  await page.locator("div.drawer").getByRole("tab", { name: /^Threads/ }).click();
+  const card = (tid: string) => page.locator(`div.drawer .thread-card[data-thread="${tid}"]`);
+  await card(first).locator("button.card-head").click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("thread")).toBe(first);
+  await page.reload();
+  await expect(card(first)).toHaveClass(/selected/);
+  await expect(card(first).locator("button.card-head")).toBeInViewport();
+  expect(new URL(page.url()).searchParams.get("thread")).toBe(first);
+  await expect(card(second)).not.toHaveClass(/selected/);
 });
 
 /** No text in `el` is cut: it is as wide as its words. */

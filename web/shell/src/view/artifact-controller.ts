@@ -17,7 +17,7 @@ import { loadWait, onBack } from "../reach";
 import { APPROVE_FAILED, ARTIFACT_FAILED, COPY_FAILED, LOAD_FAILED, OPEN_FAILED, PART_FAILED, POST_FAILED, REOPEN_FAILED, RESOLVE_FAILED, SEND_FAILED, SHEET_FAILED, failureText, report, scopedNotice } from "../failure";
 import { nav } from "../nav";
 import { type SiteHosts, artifactOrigin, pageSrc, startSrc } from "../origin";
-import { appQuery, inspectQuery, parseShellPath, shellPath } from "../route";
+import { appQuery, inspectQuery, parseShellPath, shellPath, threadQuery } from "../route";
 import { type Thread, type Viewer, addComment, createThread, currentViewer, fetchThread, getViewer, listThreads, onViewer, reopenThread, resolveThread, seedViewer, sendBatch, sendToAgent, upsert } from "../threads";
 import { after } from "../clock";
 import { afterPaint, nextFrame } from "./after-paint";
@@ -396,10 +396,15 @@ export class ArtifactController {
   // `pageWait.ms` with a notice.
   private pendingScroll: { thread: Thread; cancel: () => void } | null = null;
   /** The thread the address the view opened at names (`?thread=<id>`, the
-   * inbox's and an `ask` result's links): opened, as a pin's click opens
-   * one, once its page has greeted and the thread is loaded; its card is
-   * then brought into view (`reveal`). */
+   * inbox's and an `ask` result's links, and the view's own address for the
+   * thread selected, `writeThread`): opened, as a pin's click opens one,
+   * once its page has greeted and the thread is loaded, and its card brought
+   * to the top of the drawer's list (`reveal`), focus left where it is; an
+   * ID the loaded threads do not hold is dropped from the address. */
   private wantThread: string | null = new URLSearchParams(location.search).get("thread");
+  /** The thread a pin's press selected (its card open over the page), which
+   * the address does not name. */
+  private pinPressed: string | null = null;
   // The frame's latest known fragment.
   /** @internal (read by app mode's host) */
   frameHash: string;
@@ -593,7 +598,8 @@ export class ArtifactController {
   }
 
   /** The shell URL of the current page in `version` (null: the latest), with
-   * app mode's `?app=1` (`appQuery`). */
+   * app mode's `?app=1` (`appQuery`) and no other query: the thread the
+   * view's own address names (`writeThread`) does not ride along. */
   here(version: number | null, s: ViewState = this.s): string {
     return shellPath(this.id, version, this.pageNow(s), this.shown(s)) + appQuery(location.search);
   }
@@ -696,6 +702,7 @@ export class ArtifactController {
       const t = next.threads.find(x => x.id === this.wantThread);
       if (t) { this.wantThread = null; this.openPin(t); this.reveal(t.id); }
     }
+    if (prev.selected !== next.selected) this.writeThread(next.selected === this.pinPressed ? null : next.selected);
     if (threadIds(prev.threads) !== threadIds(next.threads) || this.shown(prev) !== this.shown(next) || prev.origin !== next.origin || prev.pins !== next.pins) this.resolveAll();
     if (prev.commenting !== next.commenting) this.send({ type: "clax:comment-mode", on: next.commenting });
     // The app's thread view does not outlast comment mode's end.
@@ -1661,7 +1668,15 @@ export class ArtifactController {
    * @internal */
   loadThreads(): Promise<void> {
     const done = this.threadLoad.begin();
-    return report(listThreads(this.id), LOAD_FAILED, this.noticeFor(LOAD_FAILED)).then(done);
+    return report(listThreads(this.id), LOAD_FAILED, this.noticeFor(LOAD_FAILED)).then(r => {
+      done(r);
+      // A thread the address names that is not here (deleted, or never was) is dropped from it, quietly.
+      const want = this.wantThread;
+      if (r !== undefined && want !== null && !this.s.threads.some(t => t.id === want)) {
+        this.wantThread = null;
+        if (new URLSearchParams(location.search).get("thread") === want) this.writeThread(null);
+      }
+    });
   }
 
   private streamAsked = false;
@@ -2096,16 +2111,25 @@ export class ArtifactController {
    * `REVEAL_MS`; dropped when the selection moves on. In the timeline its
    * row's head goes there, above the open card. Only the drawer's card
    * counts: a pin's card shows the same thread over the frame, before the
-   * drawer in the document, and may not have gone yet. */
+   * drawer in the document, and may not have gone yet. With `focus`, its
+   * head takes focus, and takes it again (brought to the top again) should
+   * the drawer, still settling within `REVEAL_MS`, render the card anew and
+   * focus fall to the page's body; once focus is elsewhere, it is left. */
   private reveal(tid: string, focus = false): void {
+    let placed = false;
     const shown = (): boolean => {
       if (this.s.selected !== tid) return true;
       const card = [...document.querySelectorAll<HTMLElement>("aside.sidebar .thread-card")].find(c => c.dataset.thread === tid);
-      if (card) {
+      if (!card) return false;
+      const head = card.querySelector<HTMLElement>("button.card-head");
+      const active = document.activeElement;
+      if (placed && (!focus || (active && active !== document.body && active !== head))) return true;
+      if (!placed || active !== head) {
         toTop(card.closest<HTMLElement>(".tl-thread") ?? card);
-        if (focus) card.querySelector<HTMLElement>("button.card-head")?.focus({ preventScroll: true });
+        if (focus) head?.focus({ preventScroll: true });
       }
-      return !!card;
+      placed = true;
+      return !focus;
     };
     if (shown()) return;
     const watch = new MutationObserver(() => { if (shown()) done(); });
@@ -2122,11 +2146,24 @@ export class ArtifactController {
     this.sendFocus();
   }
   /** A pin's click: the sidebar opens on its thread. */
-  openPin(t: Thread): void { this.set({ panel: true }); this.selectThread(t); }
+  openPin(t: Thread): void {
+    this.pinPressed = null;
+    this.set({ panel: true });
+    this.selectThread(t);
+    this.writeThread(t.id);
+  }
   /** A pin's click, tap or Enter: its thread is selected (outlined in the
    * page) and its card opens over the frame (Pins.svelte); the drawer stays
-   * as it is. */
-  pressPin(t: Thread): void { this.selectThread(t); }
+   * as it is, and so does the address. */
+  pressPin(t: Thread): void { this.pinPressed = t.id; this.selectThread(t); }
+  /** Names thread `tid` (none: null) in this view's address, replacing its
+   * history entry: a reload opens on it. Only the view's own address: no
+   * other URL it makes carries it (`here`, `appQuery`). */
+  private writeThread(tid: string | null): void {
+    if (parseShellPath(location.pathname).kind !== "artifact") return;
+    if (new URLSearchParams(location.search).get("thread") === tid) return;
+    setUrl(location.pathname + threadQuery(location.search, tid) + location.hash);
+  }
   /** "Activity →" on a pin's card: the drawer opens on the thread, brought into view, and focus goes to the thread's head there. */
   showInDrawer(t: Thread): void { this.openPin(t); this.reveal(t.id, true); }
   /** The Pins switch (the Activity drawer's tab row, the more menu): hides or shows every pin and highlight in the page, for this tab's session. */

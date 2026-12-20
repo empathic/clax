@@ -35,6 +35,10 @@
   // on the version's stretch itself opens the drawer as it is. While something new waits unseen (`fresh`: a comment posted, a
   // reply or a version, with the drawer collapsed) a dot pulses on the
   // inner edge at the newest line, still for reduced motion.
+  // Each count is a button: hovering or focusing it opens a fly-out of its
+  // threads ("N pending", "N need you"), each a press away from the drawer
+  // there (`onShow`); a press on the count itself expands the drawer on its
+  // Threads tab (`onThreads`).
   // Where the page has pins to hide (`pins`, `pinsSwitch`), the strip's foot
   // carries the Pins switch, as the open drawer's tab row does: an eye,
   // pressed while the pins show, struck through and dashed while they are
@@ -61,6 +65,8 @@
     agent?: { mark: string; text: string } | null;
     /** A press on the working agent's token opens its card instead of the drawer. */
     onAgent?(anchor: Element): void;
+    /** A press on a count: the drawer expands on its Threads tab. */
+    onThreads?(): void;
     /** The Pins switch, where the page has pins to hide (`pinsSwitch`). */
     pins?: PinsSwitch | null;
   };
@@ -150,6 +156,15 @@
   {/if}
 {/snippet}
 
+<!-- A count's fly-out: its threads, in the timeline's order. -->
+{#snippet countFly(title: string, ids: readonly string[])}
+  <div class="rail-fly" role="group" aria-label={title}>
+    <div class="fly-v"><b>{title}</b></div>
+    <div class="fly-addr">{#each ids as id (id)}{@render mini(id)}{/each}</div>
+    <p class="fly-foot">Click a thread to show it in Activity</p>
+  </div>
+{/snippet}
+
 {#snippet fly(g: Segment)}
   {@const l = g.line}
   {@const addressed = l.ids.filter(id => byId.has(id))}
@@ -195,9 +210,17 @@
       ><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3"/>{#if pins.on}<circle cx="8" cy="8" r="2" fill="currentColor"/>{:else}<path d="M3 13L13 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>{/if}</svg></button>
   {/if}
   {#if any}
-    <span class="rail-n">{pending}</span><span class="rail-cap">pending</span>
+    <div class="rail-count">
+      <button type="button" class="rail-cb" aria-label={`${pending} pending. Show the threads`} onclick={() => (p.onThreads ? p.onThreads() : p.onOpen())}><span class="rail-n">{pending}</span><span class="rail-cap">pending</span></button>
+      {#if pending}{@render countFly(`${pending} pending`, p.tl.pending)}{/if}
+    </div>
     <!-- "needs you" is two lines: on one it does not fit the strip with air on both sides. -->
-    {#if waiting}<span class="rail-n you">{waiting}</span><span class="rail-cap two">{#each needs(waiting).split(" ") as w, i (i)}{#if i}{" "}{/if}<span>{w}</span>{/each}</span>{/if}
+    {#if waiting}
+      <div class="rail-count">
+        <button type="button" class="rail-cb" aria-label={`${waiting} ${needs(waiting)}. Show the threads`} onclick={() => (p.onThreads ? p.onThreads() : p.onOpen())}><span class="rail-n you">{waiting}</span><span class="rail-cap two">{#each needs(waiting).split(" ") as w, i (i)}{#if i}{" "}{/if}<span>{w}</span>{/each}</span></button>
+        {@render countFly(`${waiting} ${needs(waiting)}`, p.tl.waiting)}
+      </div>
+    {/if}
   {:else}
     <span class="rail-quiet">No comments</span>
   {/if}
@@ -254,6 +277,14 @@
     .rail-n.you { margin-top: 4px; font-size: 15px; color: var(--you-ink); }
     .rail-cap { margin: 2px 0 6px; color: var(--muted); }
     .rail-cap.two > span { display: block; }
+    /* A count, a button with its fly-out beside the strip, as a version's stretch has. */
+    div.rail > .rail-count { pointer-events: auto; z-index: 3; }
+    .rail-cb, .rail-cb:not(:disabled):hover { display: flex; flex-direction: column; align-items: center; width: 100%; min-height: 0; padding: 0; background: none; border: 0; border-radius: 0; color: inherit; font: inherit; }
+    .rail-count:hover > .rail-cb, .rail-cb:focus-visible { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+    .rail-cb:focus-visible { outline-offset: -2px; }
+    .rail-count > .rail-fly { top: -6px; }
+    .rail-count:hover > .rail-fly, .rail-count:focus-within > .rail-fly { opacity: 1; visibility: visible; transition: opacity .14s .14s; }
+    @media (prefers-reduced-motion: no-preference) { .rail-count:hover > .rail-fly, .rail-count:focus-within > .rail-fly { transform: none; transition: opacity .14s .14s, transform .14s .14s; } }
     .rail-plot { position: relative; flex: 1; min-height: 0; }
     /* Over the versions' stretches, so the working dot's target takes its press; the rest of the drawing takes none (pointer-events from div.rail > :not(button)). */
     .rail-clip { position: absolute; inset: 0; overflow: hidden; z-index: 1; }

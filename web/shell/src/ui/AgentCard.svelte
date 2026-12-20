@@ -74,7 +74,7 @@
   function openThread(id: string) {
     const t = s.threads.find(x => x.id === id);
     closeAgentCard();
-    if (t) ctl.openPin(t);
+    if (t) ctl.showInDrawer(t);
   }
   // "here now ↑": the people panel, open on this agent's row; the token stays ringed.
   function people() {
