@@ -20,7 +20,7 @@
   // most recent live agent.
   import { COMMENTS_OFF } from "../failure";
   import { relativeTime } from "../format";
-  import { type Thread, anchorLabel as pickLabel, resolvedByLabel } from "../threads";
+  import { type Thread, anchorLabel as pickLabel, anchorTitle, resolvedByLabel } from "../threads";
   import { BOT, botView, sendToBot, withBot } from "../bot/send.svelte";
   import { type ArtifactController, type Loaded, type ViewState, commentsOff } from "../view/artifact-controller";
   import { agentName, historyOf, isOutdated } from "../view/history-model";
@@ -32,6 +32,8 @@
   import { mentionables } from "../view/mention-model";
   import { type HeadFit, headFit } from "../view/pins-model";
   import ThreadCard from "./ThreadCard.svelte";
+  import { sidebarView } from "./sidebar-view.svelte";
+  import { versionAsk } from "./version-ask.svelte";
   import { ticker } from "./ticker.svelte";
   import { focusToastAction, resolvedToast } from "./toasts.svelte";
 
@@ -49,6 +51,16 @@
   let { ctl, s, t, n, threadState, onClose }: Props = $props();
   const clock = ticker(() => needsTicking([t]) || !!s.working.length, () => undefined, 30_000);
   const st = $derived(rowStatus(threadState));
+  // "✓ vN", while version N is listed: a press shows its line in the timeline (the drawer open on it).
+  const shownV = $derived(threadState.kind === "addressed" && s.data.versions.some(v => v.n === threadState.v) ? threadState.v : null);
+  function showV() {
+    if (shownV === null) return;
+    const v = shownV;
+    onClose(false);
+    sidebarView.set("timeline");
+    versionAsk.ask(v);
+    if (!s.panel) ctl.togglePanel();
+  }
   const label = $derived(t.anchor.kind === "artifact" ? "The whole artifact" : pickLabel(t.anchor));
   const agentsByHandle = $derived(agentNames(s.working, s.agents));
   const names = (by: string) => (by.startsWith("agent:") ? agentShown(agentName(by.slice(6)), by.slice(6)) : resolvedByLabel(by, s.me, t.resolved_by_name));
@@ -125,8 +137,16 @@
 
 <div class={["pc-head", fit !== "full" && fit]} bind:this={head}>
   <span class={["thread-num pc-n", t.status === "resolved" && "done"]}>{n}</span>
-  <span class="pc-anchor" title={label}>{label}</span>
-  <span class={["pc-st", st.act && "act"]} title={st.hint}>{st.text}</span>
+  {#if t.anchor.kind === "artifact"}
+    <span class="pc-anchor" title={anchorTitle(t.anchor)}>{label}</span>
+  {:else}
+    <button type="button" class="pc-anchor" title={anchorTitle(t.anchor)} aria-label={`${label}. Show it on the page`} onclick={() => ctl.showAnchor(t)}>{label}</button>
+  {/if}
+  {#if shownV !== null}
+    <button type="button" class="pc-st pc-vlink" title={`Show v${shownV} in the timeline`} aria-label={`${st.hint}. Show v${shownV} in the timeline`} onclick={showV}>{st.text}</button>
+  {:else}
+    <span class={["pc-st", st.act && "act"]} title={st.hint}>{st.text}</span>
+  {/if}
   {#if canResolve}<button type="button" class="pc-res" aria-label={compact ? "Resolve" : undefined} title="Resolve: close this thread, so it stops needing anyone. You can undo it." onclick={resolve}>{#if compact}<span aria-hidden="true">✓</span>{:else}<span aria-hidden="true">✓ </span>Resolve{/if}</button>{/if}
   <button type="button" class="pc-act" aria-label={compact ? "Activity" : undefined} title="Show this thread in Activity" onclick={() => { onClose(false); ctl.showInDrawer(t); }}>{#if compact}<span aria-hidden="true">→</span>{:else}Activity <span aria-hidden="true">→</span>{/if}</button>
   <button type="button" class="pc-x" aria-label="Close" title="Close (Esc)" onclick={() => onClose()}>×</button>
@@ -155,12 +175,19 @@
     .pin-card .pc-n { background: var(--card); color: var(--fg); box-shadow: inset 0 0 0 1.5px var(--border-strong); }
     .pin-card .pc-n.done { background: var(--band); box-shadow: none; }
     .pin-card .pc-anchor { flex: 1; min-width: 0; margin: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
     .pin-card .pc-st { flex: none; padding: 0 7px; border-radius: 999px; font: 600 11.5px/18px var(--font); white-space: nowrap; background: var(--hover); color: var(--muted); }
     .pin-card .pc-st.act { background: var(--comment-hl); color: var(--you-ink); }
+
     /* The head's buttons rest as buttons, a hairline chip each, so they read
        as pressable beside the state pill, which is a filled pill with no edge. */
     .pin-card .pc-head button { flex: none; gap: 4px; min-height: 24px; padding: 2px 7px; border-color: var(--border-hover); border-radius: var(--radius-xs); background: var(--card); font-size: 12px; white-space: nowrap; color: var(--fg); }
     .pin-card .pc-head button:not(:disabled):hover { border-color: var(--border-strong); background: var(--hover); }
+    /* The anchor label and a "✓ vN" pill are buttons that keep their look: the label shrinks to its ellipsis, the pill stays a pill. */
+    .pin-card .pc-head button.pc-anchor, .pin-card .pc-head button.pc-anchor:not(:disabled):hover { display: block; flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pin-card .pc-head button.pc-anchor:not(:disabled):hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+    .pin-card .pc-head button.pc-vlink, .pin-card .pc-head button.pc-vlink:not(:disabled):hover { flex: none; min-height: 0; padding: 0 7px; border: 0; border-radius: 999px; background: var(--hover); color: var(--muted); font: 600 11.5px/18px var(--font); cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
+    .pin-card .pc-head button.pc-vlink:not(:disabled):hover { color: var(--fg); text-decoration-color: currentColor; }
     .pin-card .pc-head .pc-x { width: 24px; padding: 0; font-size: 15px; color: var(--muted); }
     /* Without the anchor label: its place, empty, keeps the pill and buttons at the head's end. */
     .pin-card .pc-head.bare .pc-anchor { visibility: hidden; }

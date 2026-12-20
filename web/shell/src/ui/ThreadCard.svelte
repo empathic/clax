@@ -20,7 +20,7 @@
 <script lang="ts">
   import { type Snippet, tick } from "svelte";
   import { isSubmitKey } from "../view/composer-model";
-  import { type Thread, type Viewer, anchorLabel as pickLabel } from "../threads";
+  import { type Thread, type Viewer, anchorLabel as pickLabel, anchorTitle } from "../threads";
   import { relativeTime } from "../format";
   import { type HistoryEvent, type VersionTag, addressedNote, commentVersion } from "../view/history-model";
   import Clip from "./Clip.svelte";
@@ -32,11 +32,11 @@
   import { failureText } from "../trouble";
   import { POST_FAILED } from "../failure";
   import { guardedAction, keyboardTrail } from "../view/trail";
-  import { elapsed, waitingLabel } from "../waiting";
+  import { waitingLabel } from "../waiting";
   import { clock, midName, whose } from "../view/working-model";
   import { cardLinkLines, linkTag, remoteAuthor, remoteVersion } from "../view/linked-model";
   import type { AgentView } from "../view/working-model";
-  import { type Dest, foldReplies, primary as primaryOf, route as routeOf, sendable, sentLine } from "../view/card-model";
+  import { type Dest, deliveryLine, foldReplies, primary as primaryOf, route as routeOf, sendable } from "../view/card-model";
   import { type Mentionable, type Segment, agentLabel, findMentions, isAgentName, segments } from "../view/mention-model";
   import type { OpenAgent } from "../view/agent-card";
   import AgentName from "./AgentName.svelte";
@@ -258,8 +258,8 @@
   // Sent, but no agent is running to take it: it can be sent on (to ClaxBot,
   // or an agent started since), so the card offers Send again.
   const waiting = $derived(t.status === "open" && t.sent_to_agent ? waitingLabel(t.feedback_state, now) : null);
-  const sent = $derived(sentLine(t));
-  const label = $derived(t.status === "open" && t.sent_to_agent ? (sent && t.feedback_state ? `${sent} · ${elapsed(t.feedback_state.since, now)}` : null) ?? waiting ?? `sent to ${t.owner?.name ? agentLabel(t.owner.name) : "an agent"}` : null);
+  // Where the send is, naming its agent (a button that opens the agent's card).
+  const delivery = $derived(deliveryLine(t, now));
   const offerSend = $derived(sendable(t) && canSend);
   // The caller's own Send (the extension's panel), while the box is empty and the card has no menu of its own.
   const legacySend = $derived(!!sendButton && !dests && offerSend && !reply.trim());
@@ -297,11 +297,11 @@
     {#if fold}
       <button type="button" class="card-head" bind:this={head} aria-expanded={fold.open} aria-controls={body}
         onclick={e => { e.stopPropagation(); toggle(!fold.open); }}
-        ><span class="fold-caret" aria-hidden="true"></span><span class="anchor-label">{anchorLabel(t.anchor)}</span>{@render badge?.()}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}</button
+        ><span class="fold-caret" aria-hidden="true"></span><span class="anchor-label" title={anchorTitle(t.anchor, false)}>{anchorLabel(t.anchor)}</span>{@render badge?.()}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}</button
       >{@render chip()}<span class="muted small when">{when}</span>
     {:else}
       <button type="button" class="card-head" bind:this={head} aria-pressed={selected === t.id} onclick={e => { e.stopPropagation(); onSelect(t); }}
-        >{#if n !== undefined}<span class={["thread-num", t.status === "resolved" && "done"]}>{n}</span>{/if}{#if fresh}<span class="fresh-tag">New</span>{/if}<span class="anchor-label">{anchorLabel(t.anchor)}</span
+        >{#if n !== undefined}<span class={["thread-num", t.status === "resolved" && "done"]}>{n}</span>{/if}{#if fresh}<span class="fresh-tag">New</span>{/if}<span class="anchor-label" title={anchorTitle(t.anchor)}>{anchorLabel(t.anchor)}</span
         >{#if outdated}<span class="vt out">outdated</span>{/if}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}</button
       >{@render chip()}<span class="muted small when">{when}</span>
     {/if}
@@ -344,7 +344,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="thread-q-slot" data-slot-thread={t.id} onclick={e => e.stopPropagation()}></div>
     {#if marker}<p class="st ag"><span class="tok a work sm" aria-hidden="true"></span>{marker.text}<small>{clock(marker.since, now)}</small></p>
-    {:else if label}<p class="st waiting" title={waiting ?? undefined}>{label}</p>{/if}
+    {:else if delivery}<p class="st waiting" title={waiting ?? undefined}>{delivery.before}{#if delivery.agent}<AgentName name={delivery.agent} {onagent} />{/if}{delivery.after}</p>{/if}
     {#if lines.thread}
       <p class={["st link", lines.thread.failed && "failed"]}><span>{lines.thread.text}</span>{#if lines.thread.retry}{@render retryButton()}{/if}</p>
     {/if}

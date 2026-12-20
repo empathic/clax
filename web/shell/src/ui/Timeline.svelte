@@ -24,6 +24,7 @@
   // and a "N new" pill at the list's top counts the lines that arrived
   // above, scrolls up to them when pressed, and clears once they are seen.
   import { type Snippet, tick, untrack } from "svelte";
+  import { versionAsk } from "./version-ask.svelte";
   import type { Thread } from "../threads";
   import { relativeTime } from "../format";
   import { after } from "../clock";
@@ -213,7 +214,7 @@
   let auto: string | null = null;
   const toggle = (id: string, open: boolean) => { if (auto === id) auto = null; if (p.fresh === id) p.onFresh?.(); p.onExpand(id, open); };
   const keeps = (id: string) => {
-    const box = [...(list?.querySelectorAll<HTMLElement>(".tl-row") ?? [])].find(r => r.dataset.row === id)?.parentElement;
+    const box = [...(list?.querySelectorAll<HTMLElement>(".tl-row") ?? [])].find(r => r.dataset.row === id)?.closest<HTMLElement>(".tl-thread");
     return !!box && (box.contains(document.activeElement) || !!box.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.value.trim());
   };
   const selected = $derived(p.selected);
@@ -274,6 +275,21 @@
     return band([...present, ...rows], { top: 0, x0: p.side === "right" ? W : 0, dir: p.side === "right" ? 1 : -1, unit: 4.5 });
   });
   const lines = $derived(strokes(drawn));
+
+  // A thread addressed in a version still listed: its "✓ vN" pill shows that
+  // version's line, its day unfolded, scrolled into view and marked (until
+  // the next such press).
+  let marked: string | null = $state(null);
+  const listed = (v: number) => p.tl.lines.some(l => l.key === `version:${v}`);
+  function showVersion(v: number) {
+    const key = `version:${v}`;
+    const d = ds.find(x => x.lines.some(l => l.key === key));
+    if (d && ds.indexOf(d) > 0 && !unfolded.includes(d.date)) unfolded = [...unfolded, d.date];
+    marked = `line:${key}`;
+    void tick().then(() => list?.querySelector<HTMLElement>(`.tl-line[data-key="line:${key}"]`)?.scrollIntoView?.({ block: "center" }));
+  }
+  // Asked from a pin card: shown once this timeline is here.
+  $effect(() => { if (versionAsk.now !== null) untrack(() => { const v = versionAsk.take(); if (v !== null) showVersion(v); }); });
 </script>
 
 <!-- The chevron a row or a folded day turns as it opens. -->
@@ -290,10 +306,16 @@
     {@const st = rowStatus(p.tl.stateOf.get(id) ?? { kind: "resolved" })}
     {@const open = p.expanded.includes(id)}
     {@const n = p.detached.has(id) ? undefined : p.numbers.get(id)}
+    {@const sv = p.tl.stateOf.get(id)}
+    {@const v = sv?.kind === "addressed" && listed(sv.v) ? sv.v : null}
     <div class={["tl-thread", end && "tl-end", open && "open", p.fresh === id && "fresh"]} data-key={key}>
       {@render p.above?.(t, p.now)}
+      <!-- A "✓ vN" pill is its own control, laid over its place in the row (the row is a button: none may hold another). -->
+      <div class="tl-rowbox">
       <button type="button" class="tl-row" data-row={id} aria-expanded={open} onclick={() => toggle(id, !open)} {@attach !open && seen(untrack(() => id))}
-        >{@render chev()}<span class="tl-n">{#if n !== undefined}<span class="tl-num">{n}</span>{/if}</span><span class="tl-q">{#if p.fresh === id}<span class="fresh-tag">New</span>{/if}{#if p.detached.has(id)}<span class="tl-det">detached</span>{" · "}{/if}{plainText(t.comments[0]?.body ?? "")}</span><span class={["tl-st", st.tone]} title={st.hint}>{st.text}</span></button>
+        >{@render chev()}<span class="tl-n">{#if n !== undefined}<span class="tl-num">{n}</span>{/if}</span><span class="tl-q">{#if p.fresh === id}<span class="fresh-tag">New</span>{/if}{#if p.detached.has(id)}<span class="tl-det">detached</span>{" · "}{/if}{plainText(t.comments[0]?.body ?? "")}</span><span class={["tl-st", st.tone, v !== null && "tl-st-held"]} title={v !== null ? undefined : st.hint}>{st.text}</span></button>
+      {#if v !== null}<button type="button" class={["tl-st", st.tone, "tl-vlink"]} title={`Show v${v} in the timeline`} aria-label={`${st.hint}. Show v${v} in the timeline`} onclick={() => showVersion(v)}>{st.text}</button>{/if}
+      </div>
       {#if open}{@render p.card(t, { order, close: () => toggle(id, false) })}{/if}
     </div>
   {/if}
@@ -312,7 +334,7 @@
     {:else if e.kind === "line"}
       {@const l = e.l}
       {@const x = lineText(l, p.tl.stateOf)}
-      <div class={["tl-line", waits(l) && "wants", e.end && "tl-end"]} data-key={e.key}>
+      <div class={["tl-line", waits(l) && "wants", e.end && "tl-end", marked === e.key && "marked"]} data-key={e.key}>
         <div class="tl-head" data-band={l.key}><p class="tl-text">{x.text}</p><time class="tl-time" datetime={l.at}>{when(d, l)}</time></div>
         {#if x.sub}<p class="tl-sub">{x.sub}</p>{/if}
       </div>
@@ -371,8 +393,8 @@
     .tl-row:not(:disabled):hover { background: var(--card); border-color: var(--border-hover); }
     .tl-row:not(:disabled):active { background: var(--hover); }
     .tl-row[aria-expanded="true"], .tl-row[aria-expanded="true"]:not(:disabled):hover { background: var(--card); border-color: var(--border); border-bottom-color: transparent; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
-    .tl-thread.open:has(> .thread-card:hover) > .tl-row { border-color: var(--border-hover); border-bottom-color: transparent; }
-    .tl-thread.open:has(> .thread-card.selected) > .tl-row { border-color: var(--border-strong); border-bottom-color: transparent; }
+    .tl-thread.open:has(> .thread-card:hover) > .tl-rowbox > .tl-row { border-color: var(--border-hover); border-bottom-color: transparent; }
+    .tl-thread.open:has(> .thread-card.selected) > .tl-rowbox > .tl-row { border-color: var(--border-strong); border-bottom-color: transparent; }
     .tl-row:focus-visible { outline-offset: 0; }
     .tl-row > .tl-chev { color: var(--muted); }
     .tl-row:hover > .tl-chev, .tl-row[aria-expanded="true"] > .tl-chev { color: var(--fg); }
@@ -385,6 +407,13 @@
     /* The state as a pill naming the next move: the viewer's in the notification colour, an agent's in its own, the rest quiet.
        Its words are --muted on --hover at the least: over 4.5:1 in both themes. */
     .tl-st { padding: 0 8px; border-radius: 999px; background: var(--hover); color: var(--muted); font: 500 12px/18px var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    /* The pill's place in the row is kept; the link is laid over it, the row's right padding and border in from its right edge (the row overhangs the box by 8 px). */
+    .tl-rowbox { position: relative; }
+    .tl-st-held { visibility: hidden; }
+    .tl-vlink, .tl-vlink:not(:disabled):hover { position: absolute; right: 1px; top: 50%; transform: translateY(-50%); min-height: 0; border: 0; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
+    .tl-vlink:not(:disabled):hover { color: var(--fg); text-decoration-color: currentColor; }
+    /* A version line a pill showed. */
+    .tl-line.marked > .tl-head { background: var(--accent-tint); box-shadow: 0 0 0 4px var(--accent-tint); border-radius: 2px; }
     .tl-st.act { background: var(--comment-hl); color: var(--you-ink); font-weight: 600; }
     .tl-st.agent { background: var(--accent-tint); color: var(--agent-ink); }
     .tl-det { color: var(--muted); }

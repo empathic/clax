@@ -159,6 +159,29 @@ test("a thread selected in the drawer is named in the address, so a reload opens
   await expect(card(second)).not.toHaveClass(/selected/);
 });
 
+test("a thread's ✓ vN pill shows that version in the timeline, from the pin card and from the timeline's row", async ({ page }) => {
+  const { aid, sid, ids: [tid] } = await fresh("Vlink", 1);
+  await publishNext(d.base, d.token, sid, aid, 1, { note: "Two columns", addresses: [tid] });
+  await openArtifact(page, d.base, aid, 2);
+  await page.locator(`button.thread-pin[data-pin="${tid}"]`).click();
+  const pill = page.locator(".pin-card").getByRole("button", { name: /Show v2 in the timeline$/ });
+  await expect(pill).toHaveText("✓ v2");
+  await pill.click();
+  await expect(page.locator(".pin-card")).toHaveCount(0);
+  const drawer = page.locator("div.drawer");
+  await expect(drawer.getByRole("tab", { name: /^Timeline/ })).toHaveAttribute("aria-selected", "true");
+  const line = drawer.locator('.tl-line[data-key="line:version:2"]');
+  await expect(line).toHaveClass(/marked/);
+  await expect(line).toBeInViewport();
+  // The row's own pill does the same.
+  const link = drawer.locator(`.tl-thread:has(button.tl-row[data-row="${tid}"]) button.tl-vlink`);
+  await expect(link).toHaveAttribute("title", "Show v2 in the timeline");
+  await link.click();
+  await expect(line).toHaveClass(/marked/);
+  await expect(line).toBeInViewport();
+  await walkthroughShot(page, "version-link", { clip: drawer, pad: 0 });
+});
+
 /** No text in `el` is cut: it is as wide as its words. */
 const whole = (el: import("@playwright/test").Locator) => el.evaluate(e => e.scrollWidth <= e.clientWidth + 1);
 /** `inner` lies wholly inside `outer`. */

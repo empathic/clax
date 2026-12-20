@@ -2,7 +2,7 @@ import type { Component } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchTrusted } from "../../bridge/test/trusted";
 import { flush, mount } from "./test/svelte";
-import { type Thread, areaLabel } from "./threads";
+import { type Thread, anchorLabel, anchorTitle, areaLabel } from "./threads";
 import Composer from "./ui/Composer.svelte";
 import Pins from "./ui/Pins.svelte";
 import Sidebar from "./ui/Sidebar.svelte";
@@ -393,5 +393,23 @@ describe("the submit shortcut", () => {
     expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "a" }), "Second reply.");
     expect(onReply).toHaveBeenCalledTimes(2);
     done();
+  });
+});
+
+describe("anchorLabel and anchorTitle", () => {
+  it("label an element by its quote, else its name, else its selector, and say what a press does and that it stays across versions", () => {
+    const el = { ...anchor, quote: null, selector: "#title" };
+    expect(anchorLabel(el)).toBe("#title");
+    expect(anchorTitle(el)).toBe("Anchored to the element #title on the page. Press to show it.\nThe comment stays with this part of the page across versions.");
+    const named = { ...el, name: "Chart under ‘p95’" };
+    expect(anchorLabel(named)).toBe("Chart under ‘p95’");
+    expect(anchorTitle(named)).toMatch(/^Anchored to “Chart under ‘p95’” on the page\. Press to show it\./);
+    expect(anchorLabel(anchor)).toBe("«Goals»");
+    expect(anchorTitle(anchor)).toMatch(/^Anchored to «Goals» on the page\./);
+    expect(anchorTitle({ ...anchor, kind: "range" })).toMatch(/^Anchored to the text «Goals» on the page\./);
+    expect(anchorTitle({ ...el, kind: "area" })).toMatch(/^Anchored to an area drawn in the element #title on the page\./);
+    expect(anchorTitle({ ...el, kind: "custom", custom_name: "Revenue row" })).toMatch(/^Anchored to the part the page names “Revenue row” on the page\./);
+    expect(anchorTitle(el, false)).toBe("Anchored to the element #title on the page.\nThe comment stays with this part of the page across versions.");
+    expect(anchorTitle({ ...el, kind: "artifact", selector: null, file: "" })).toBe("On the whole artifact, not one part of the page.");
   });
 });

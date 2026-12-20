@@ -233,11 +233,12 @@ describe("Sidebar views", () => {
     expect(row(a)!.getAttribute("aria-expanded")).toBe("false");
     expect(row(a)!.querySelector(".tl-n > .tl-num")!.textContent).toMatch(/^\d+$/);
     expect(row(a)!.querySelector(".tl-st")!.className).toBe("tl-st act");
-    expect(row(b)!.querySelector(".tl-st")!.className).toBe("tl-st quiet");
+    // b's "✓ v2" keeps its place in the row; its link is laid over it (the next describe).
+    expect(row(b)!.querySelector(".tl-st")!.className).toBe("tl-st quiet tl-st-held");
     expect(getComputedStyle(row(a)!.querySelector(".tl-n")!).fontSize).toBe("12px");
     flush(() => row(a)!.click());
     expect(row(a)!.getAttribute("aria-expanded")).toBe("true");
-    expect(row(a)!.parentElement!.classList.contains("open")).toBe(true);
+    expect(row(a)!.closest(".tl-thread")!.classList.contains("open")).toBe(true);
     view.unmount();
   });
 
@@ -257,7 +258,7 @@ describe("Sidebar views", () => {
     flush(() => row(b)!.click());
     expect(row(b)!.getAttribute("aria-expanded")).toBe("true");
     expect(card(b)!.textContent).toContain("Done");
-    expect(row(b)!.parentElement!.contains(card(b))).toBe(true);
+    expect(row(b)!.closest(".tl-thread")!.contains(card(b))).toBe(true);
     flush(() => row(b)!.click());
     expect(card(b)).toBeNull();
     view.unmount();
@@ -671,6 +672,27 @@ describe("Sidebar views", () => {
     await loaded(root);
     expect(texts(root)).toEqual(["v1 · published by @claude"]);
     expect(root.querySelector(".timeline .empty-open")!.textContent).toMatch(/^Nothing open\. Press C/);
+    view.unmount();
+  });
+});
+
+describe("A thread's ✓ vN pill", () => {
+  it("shows version N's line in the timeline, marked, while it is listed; plain once it is not", async () => {
+    const { view, root, props, row, b } = setup();
+    await loaded(root);
+    const link = root.querySelector<HTMLButtonElement>(`.tl-thread:has(button.tl-row[data-row="${b.id}"]) button.tl-vlink`)!;
+    expect(link.textContent).toBe("✓ v2");
+    expect(link.title).toBe("Show v2 in the timeline");
+    // The row's own pill keeps its place, out of sight, and the row is still one control.
+    expect(row(b)!.querySelector(".tl-st")!.classList.contains("tl-st-held")).toBe(true);
+    expect(link.closest("button.tl-row")).toBeNull();
+    const line = () => root.querySelector<HTMLElement>('.tl-line[data-key="line:version:2"]')!;
+    expect(line().classList.contains("marked")).toBe(false);
+    flush(() => link.click());
+    expect(line().classList.contains("marked")).toBe(true);
+    // v2 no longer listed: the pill is words again.
+    flush(() => view.update({ ...props, versions: props.versions.slice(0, 1) }));
+    expect(root.querySelector("button.tl-vlink")).toBeNull();
     view.unmount();
   });
 });

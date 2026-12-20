@@ -4,7 +4,8 @@
 // agents included, unless an `@` or the button's menu sends it; a reply on
 // a thread an agent holds goes to that agent.
 import type { Thread } from "../threads";
-import { ANY_AGENT, type Mention, agentLabel, handleOf } from "./mention-model";
+import { elapsed, waitingLabel } from "../waiting";
+import { ANY_AGENT, type Mention, agentLabel, handleOf, isAgentName } from "./mention-model";
 import { RULE, type Route, type RoutePart } from "./route-model";
 
 export type { Route, RoutePart } from "./route-model";
@@ -106,7 +107,35 @@ export function route({ t, text, mentions, chosen }: Pick<CardInput, "t" | "text
 /** The card's line about a send still waiting to be taken, naming where it went. */
 export function sentLine(t: Thread): string | null {
   if (t.status !== "open" || !t.sent_to_agent || t.feedback_state?.state !== "sent") return null;
-  return t.owner?.name ? `Sent to ${agentLabel(t.owner.name)}, waiting for it to pick this up` : `Sent to ${handleOf(ANY_AGENT)}: the first agent free takes it`;
+  return t.owner?.name ? `Sent to ${agentLabel(t.owner.name)}, waiting for it to pick this up` : `Sent to ${handleOf(ANY_AGENT)}: waiting for any agent here`;
+}
+
+/** The card's line about where a sent thread is, naming the agent it went
+ * to where the thread names one (`owner`): the text before the agent's
+ * name, the name (null: none, the line is `before` alone), and the text
+ * after it. "Sent to @claude, waiting for it to pick this up · 1 min",
+ * "sent to @claude, not seen yet · 2 min ago", "seen by @claude"; without
+ * an agent named, the same in neutral words ("seen by the agent"). The
+ * holds and declines say what `waitingLabel` says. Null for a thread that
+ * is not open and sent. */
+export type DeliveryLine = { before: string; agent: string | null; after: string };
+export function deliveryLine(t: Thread, now: Date): DeliveryLine | null {
+  if (t.status !== "open" || !t.sent_to_agent) return null;
+  const s = t.feedback_state;
+  const name = t.owner?.name && isAgentName(t.owner.name) ? t.owner.name : null;
+  const plain = (before: string): DeliveryLine => ({ before, agent: null, after: "" });
+  const named = (before: string, after: string, neutral: string): DeliveryLine => (name ? { before, agent: name, after } : plain(neutral));
+  if (!s) return named("sent to ", "", t.owner?.name ? `sent to ${t.owner.name}` : "sent to an agent");
+  const ago = `${elapsed(s.since, now)}`;
+  const resent = s.resends === 1 ? " · resent once" : s.resends ? ` · resent ${s.resends} times` : "";
+  switch (s.state) {
+    case "sent": return name ? { before: "Sent to ", agent: name, after: `, waiting for it to pick this up · ${ago}` } : plain(`Sent to ${handleOf(ANY_AGENT)}: waiting for any agent here · ${ago}`);
+    case "delivered":
+      if (s.exhausted) return named("sent to ", ", never acknowledged", "delivered, not acknowledged");
+      return named("sent to ", `, not seen yet · ${ago} ago${resent}`, `sent, not seen yet · ${ago} ago${resent}`);
+    case "acknowledged": return named("seen by ", "", "seen by the agent");
+    default: return plain(waitingLabel(s, now) ?? "");
+  }
 }
 
 

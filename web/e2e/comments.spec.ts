@@ -39,7 +39,9 @@ test("element thread: pick, compose, pin, send, agent reply, resolve", async ({ 
   const tid = (await card.getAttribute("data-thread"))!;
   await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${tid}/comments`, { method: "POST", session: s.id, body: JSON.stringify({ body: "Done: two columns.", author_kind: "agent" }) });
   await expect(card.locator(".msg.agent .author")).toContainText("claude");
-  await expect(card.locator(".waiting")).toHaveText("seen by the agent");
+  // Seen, by the agent named: its name opens its card.
+  await expect(card.locator(".waiting")).toHaveText(/^seen by @/);
+  await expect(card.locator(".waiting button.agent-name")).toBeVisible();
   await card.getByRole("button", { name: "Resolve thread" }).click();
   await expect(page.locator(".section-resolved .thread-card")).toHaveCount(1);
   await expect(page.locator(".section-resolved .thread-card .hist")).toContainText("Viewer resolved");

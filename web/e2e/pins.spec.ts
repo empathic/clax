@@ -337,3 +337,21 @@ test("a focused pin shows its card, inert until Enter keeps it; then Tab goes in
   await expect(card).toHaveCount(0);
   await expect(pin).toBeFocused();
 });
+
+test("a pin card's anchor label says what the comment is anchored to, and a press brings that part of the page into view", async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  const low = `<main><div style="height:${DESKTOP.height - 180}px"></div><h2 id="x">Low heading</h2><div style="height:1600px"></div></main>`;
+  const { artifact } = await publish(d.base, d.token, `Anchor label`, { "index.html": low });
+  const tid = (await postThread(d.base, artifact.id, "About the low heading", "#x")).id;
+  const frame = await openArtifact(page, d.base, artifact.id, 1);
+  await page.locator(`button.thread-pin[data-pin="${tid}"]`).click();
+  const label = page.locator(".pin-card .pc-head button.pc-anchor");
+  await expect(label).toHaveAttribute("title", /^Anchored to .* on the page\. Press to show it\.\nThe comment stays with this part of the page across versions\.$/);
+  const y0 = await frame.evaluate(() => scrollY);
+  // The label shows where the head has room beside its pill and buttons (`headFit`); a press works either way.
+  if (await label.isVisible()) await label.click();
+  else await label.dispatchEvent("click");
+  // Brought to the frame's centre: the page scrolls down to it.
+  await expect.poll(() => frame.evaluate(() => scrollY)).toBeGreaterThan(y0 + 50);
+  await expect(page.locator(".pin-card")).toHaveCount(1);
+});

@@ -2174,6 +2174,13 @@ export class ArtifactController {
     this.set({ pins: on });
   }
 
+  /** A thread's anchor label pressed (a pin card's): its part of the page is
+   * scrolled into view and flashes; on another page, that page opens on it
+   * (`selectThread`). The selection and the drawer stay as they are. */
+  showAnchor(t: Thread): void {
+    if (t.anchor.file !== this.s.file) { this.selectThread(t); return; }
+    if (!this.host?.reveal(t.id)) this.send({ type: "clax:scroll-to", anchor: t.anchor, sameVersion: t.version_n === this.shown() });
+  }
   /** Selects `t` and brings it into view: in this page, or on the page it is on
    * (given up with a notice when that page does not greet in `pageWait.ms`). */
   selectThread(t: Thread): void {

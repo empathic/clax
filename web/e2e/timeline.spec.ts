@@ -226,7 +226,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     expect(await aside.evaluate(e => e.scrollTop)).toBeGreaterThan(100);
     expect(await aside.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeGreaterThan(await card.evaluate(e => e.parentElement!.getBoundingClientRect().height));
     // Their place: the row above the card, which nothing changes, on screen.
-    const mark = row(page, await page.locator(".tl-thread:has(+ .tl-thread.open) > .tl-row").getAttribute("data-row") ?? "");
+    const mark = row(page, await page.locator(".tl-thread:has(+ .tl-thread.open) > .tl-rowbox > .tl-row").getAttribute("data-row") ?? "");
     await expect(mark).toBeInViewport();
     const y = async () => (await box(mark)).y;
     const was = await y();

@@ -422,7 +422,7 @@ describe("Sidebar", () => {
         feedback_state: { thread_id: "a", state: "sent", tier: "stop_hook", since: base.created_at, resends: 0, exhausted: false } };
       const view = mount(Sidebar, { versions: [], shown: 1, agent: "claude", threads: [t], resolved: {}, selected: null, onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply: vi.fn() });
       const waiting = () => view.root.querySelector(".waiting")!.textContent;
-      expect(waiting()).toBe("Sent to @agent: the first agent free takes it · 0 s");
+      expect(waiting()).toBe("Sent to @agent: waiting for any agent here · 0 s");
       flush(() => vi.advanceTimersByTime(2000));
       expect(waiting()).toContain("· 2 s");
       view.unmount();

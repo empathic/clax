@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Thread } from "../threads";
-import { type CardInput, type Dest, foldReplies, primary, route, sentLine } from "./card-model";
+import { type CardInput, type Dest, deliveryLine, foldReplies, primary, route, sentLine } from "./card-model";
 import { newComment, waitingSend } from "./route-model";
 import { type Mentionable, findMentions } from "./mention-model";
 
@@ -68,8 +68,27 @@ describe("the card's other lines", () => {
   const sent = (owner: Thread["owner"]) => thread({ sent_to_agent: true, owner, feedback_state: { thread_id: "t1", state: "sent", tier: null, since: "", resends: 0, exhausted: false } });
   it("names where a waiting send went", () => {
     expect(sentLine(sent({ name: "claude", person: null, live: true }))).toBe("Sent to @claude, waiting for it to pick this up");
-    expect(sentLine(sent(undefined))).toBe("Sent to @agent: the first agent free takes it");
+    expect(sentLine(sent(undefined))).toBe("Sent to @agent: waiting for any agent here");
     expect(sentLine(held)).toBeNull();
+  });
+
+  it("names the agent a send went to, seen or not, and says it in neutral words where no agent is named", () => {
+    const now = new Date("2026-11-13T10:02:00Z");
+    const fs = (state: NonNullable<Thread["feedback_state"]>["state"], more: Partial<NonNullable<Thread["feedback_state"]>> = {}) => ({ thread_id: "t1", state, tier: "stop_hook" as const, since: "2026-11-13T10:00:00Z", resends: 0, exhausted: false, ...more });
+    const named = { name: "claude", person: null, live: true };
+    const at = (owner: Thread["owner"], f: ReturnType<typeof fs> | null) => deliveryLine(thread({ sent_to_agent: true, owner, feedback_state: f }), now);
+    const words = (l: ReturnType<typeof deliveryLine>) => (l ? `${l.before}${l.agent ? `@${l.agent}` : ""}${l.after}` : null);
+    expect(at(named, fs("sent"))).toEqual({ before: "Sent to ", agent: "claude", after: ", waiting for it to pick this up · 2 min 0 s" });
+    expect(words(at(undefined, fs("sent")))).toBe("Sent to @agent: waiting for any agent here · 2 min 0 s");
+    expect(words(at(named, fs("delivered", { resends: 1 })))).toBe("sent to @claude, not seen yet · 2 min 0 s ago · resent once");
+    expect(words(at(undefined, fs("delivered")))).toBe("sent, not seen yet · 2 min 0 s ago");
+    expect(words(at(named, fs("delivered", { exhausted: true })))).toBe("sent to @claude, never acknowledged");
+    expect(at(named, fs("acknowledged"))).toEqual({ before: "seen by ", agent: "claude", after: "" });
+    expect(words(at(undefined, fs("acknowledged")))).toBe("seen by the agent");
+    expect(words(at(named, fs("agent_ended")))).toBe("no agent is running to take it: send it to one");
+    expect(words(at(named, null))).toBe("sent to @claude");
+    expect(words(at(undefined, null))).toBe("sent to an agent");
+    expect(deliveryLine(thread({ sent_to_agent: false }), now)).toBeNull();
   });
 
   it("knows a resolve drops a send still waiting, which an undo sends again", () => {
