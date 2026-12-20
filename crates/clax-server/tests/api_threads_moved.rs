@@ -1197,3 +1197,338 @@ async fn an_artifacts_delete_takes_what_the_instance_keeps_of_its_moved_threads(
         .unwrap();
     assert_eq!(left, 0);
 }
+
+/// A kind of thread write a move may meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Write {
+    Create,
+    Comment,
+    AgentReply,
+    Resolve,
+    Reopen,
+    Delete,
+    Send,
+    BatchSend,
+    Handoff,
+}
+
+async fn post(ts: &TestServer, path: &str, b: Value) -> (u16, Value) {
+    let res = ts
+        .authed(ts.client.post(format!("{}{path}", ts.base)))
+        .json(&b)
+        .send()
+        .await
+        .unwrap();
+    body(res).await
+}
+
+/// What write `w` of thread `tid` needs made before the move: the thread
+/// sent to the agent of session `sid` for its reply or handoff, resolved
+/// for a reopen.
+async fn before_move(ts: &TestServer, w: Write, aid: &str, tid: &str) {
+    let (path, b) = match w {
+        Write::AgentReply | Write::Handoff => (
+            format!("/api/artifacts/{aid}/threads/{tid}/send"),
+            json!({}),
+        ),
+        Write::Reopen => (
+            format!("/api/artifacts/{aid}/threads/{tid}/resolve"),
+            json!({}),
+        ),
+        _ => return,
+    };
+    let (status, v) = post(ts, &path, b).await;
+    assert_eq!(status, 200, "{w:?}: {v}");
+}
+
+/// Makes write `w` on thread `tid` of `aid` (an agent's, as session
+/// `sid`): its answer.
+async fn make(ts: &TestServer, w: Write, sid: &str, aid: &str, tid: &str) -> (u16, Value) {
+    let thread = format!("/api/artifacts/{aid}/threads/{tid}");
+    match w {
+        Write::Create => body(ts.create_thread(aid, 1, "Raced in.", None).await).await,
+        Write::Comment => {
+            post(
+                ts,
+                &format!("{thread}/comments"),
+                json!({"body": "Raced in."}),
+            )
+            .await
+        }
+        Write::AgentReply => body(agent_reply(ts, sid, aid, tid).await).await,
+        Write::Resolve => post(ts, &format!("{thread}/resolve"), json!({})).await,
+        Write::Reopen => post(ts, &format!("{thread}/reopen"), json!({})).await,
+        Write::Delete => {
+            let res = ts
+                .authed(ts.client.delete(format!("{}{thread}", ts.base)))
+                .send()
+                .await
+                .unwrap();
+            body(res).await
+        }
+        Write::Send => post(ts, &format!("{thread}/send"), json!({})).await,
+        Write::BatchSend => {
+            post(
+                ts,
+                &format!("/api/artifacts/{aid}/threads:send"),
+                json!({"thread_ids": [tid]}),
+            )
+            .await
+        }
+        Write::Handoff => {
+            post(
+                ts,
+                &format!("/api/sessions/{sid}/threads/{tid}/handoff"),
+                json!({}),
+            )
+            .await
+        }
+    }
+}
+
+/// Bodies of thread `tid`'s comments at `st`.
+fn bodies(st: &Store, tid: &str) -> Vec<String> {
+    st.get_thread(tid)
+        .unwrap()
+        .map(|t| t.comments.into_iter().map(|c| c.body).collect())
+        .unwrap_or_default()
+}
+
+/// Checks that write `w` answered `(status, v)` and was made once, at
+/// the artifact's own store `own`.
+async fn made_once(
+    ts: &TestServer,
+    own: &Store,
+    w: Write,
+    sid: &str,
+    aid: &str,
+    tid: &str,
+    (status, v): (u16, Value),
+) {
+    assert!(status < 300, "{w:?}: {status} {v}");
+    let raced = |b: &Vec<String>| b.iter().filter(|x| *x == "Raced in.").count();
+    match w {
+        Write::Create => {
+            let made: Vec<String> = own
+                .list_threads(&ArtifactId::parse(aid).unwrap(), true, None, 100)
+                .unwrap()
+                .0
+                .into_iter()
+                .filter(|t| t.comments.first().is_some_and(|c| c.body == "Raced in."))
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(made, [v["thread"]["id"].as_str().unwrap()], "{w:?}");
+        }
+        Write::Comment => assert_eq!(raced(&bodies(own, tid)), 1, "{w:?}"),
+        Write::AgentReply => {
+            let b = bodies(own, tid);
+            assert_eq!(
+                b.iter().filter(|x| *x == "On it.").count(),
+                1,
+                "{w:?}: {b:?}"
+            );
+        }
+        Write::Resolve => {
+            assert_eq!(own.get_thread(tid).unwrap().unwrap().status, "resolved");
+        }
+        Write::Reopen => assert_eq!(own.get_thread(tid).unwrap().unwrap().status, "open"),
+        Write::Delete => assert!(own.get_thread(tid).unwrap().is_none(), "{w:?}"),
+        Write::Send | Write::BatchSend => {
+            assert_eq!(handed(ts, sid).await, ["Make it blue."], "{w:?}: delivered");
+            assert!(handed(ts, sid).await.is_empty(), "{w:?}: once");
+        }
+        Write::Handoff => assert!(v["thread"]["owner"].is_null(), "{w:?}: {v}"),
+    }
+    if w != Write::Delete {
+        assert_eq!(bodies(own, tid)[0], "Make it blue.", "{w:?}");
+    }
+}
+
+/// Each kind of thread write that arrives while its artifact's threads
+/// move waits for the move, and is then made once at the threads' own
+/// store: none meets the fence, none is lost, none is made twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_of_each_kind_during_a_move_waits_and_is_made_there_once() {
+    for w in [
+        Write::Create,
+        Write::Comment,
+        Write::AgentReply,
+        Write::Resolve,
+        Write::Reopen,
+        Write::Delete,
+        Write::Send,
+        Write::BatchSend,
+        Write::Handoff,
+    ] {
+        let stores = Stores::kept();
+        let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+        before_move(&ts, w, &aid, &tid).await;
+        let (open, gate) = tokio::sync::oneshot::channel();
+        *stores.gate.lock().unwrap() = Some(gate);
+        begun(&stores, &ts.store, &aid);
+        let ts = Arc::new(ts);
+        // A read finishes the stopped move, and stops at its import.
+        let first = {
+            let (ts, aid) = (ts.clone(), aid.clone());
+            tokio::spawn(async move { list(&ts, &aid).await })
+        };
+        while *stores.imports.lock().unwrap() == 0 && !first.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            *stores.imports.lock().unwrap(),
+            1,
+            "{w:?}: the move is under way"
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let write = {
+            let (ts, sid, aid, tid) = (ts.clone(), sid.clone(), aid.clone(), tid.clone());
+            tokio::spawn(async move {
+                let out = make(&ts, w, &sid, &aid, &tid).await;
+                tx.send(()).unwrap();
+                out
+            })
+        };
+        tokio::task::yield_now().await;
+        assert!(rx.try_recv().is_err(), "{w:?}: it waits for the move");
+        assert_eq!(threads_at(&ts.store, &aid), 1, "{w:?}: still here");
+        open.send(()).unwrap();
+        assert_eq!(first.await.unwrap().status(), 200, "{w:?}");
+        let out = write.await.unwrap();
+        assert_eq!(
+            threads_at(&ts.store, &aid),
+            0,
+            "{w:?}: the instance holds none"
+        );
+        let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
+        made_once(&ts, &own, w, &sid, &aid, &tid, out).await;
+        assert_eq!(*stores.imports.lock().unwrap(), 1, "{w:?}: moved once");
+    }
+}
+
+/// A comment on a live page that arrives while the page's threads move
+/// waits for the move, and is made once at the page's own store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_pages_comment_during_its_move_waits_and_is_made_there_once() {
+    const URL: &str = "http://localhost:5173/users";
+    let stores = Stores::kept();
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let v = ts.viewer(Some("Ana")).await;
+    let (aid, first_tid) = live_comment(&ts, &v.cookie, URL).await;
+    let id = ArtifactId::parse(&aid).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+    own.import_clax(&ts.store.export_clax(&id).unwrap())
+        .unwrap();
+    stores
+        .stores
+        .lock()
+        .unwrap()
+        .insert(aid.clone(), own.clone());
+    let (open, gate) = tokio::sync::oneshot::channel();
+    *stores.gate.lock().unwrap() = Some(gate);
+    begun(&stores, &ts.store, &aid);
+    let ts = Arc::new(ts);
+    let first = {
+        let (ts, aid) = (ts.clone(), aid.clone());
+        tokio::spawn(async move { list(&ts, &aid).await })
+    };
+    while *stores.imports.lock().unwrap() == 0 && !first.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(*stores.imports.lock().unwrap(), 1, "the move is under way");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let comment = {
+        let (ts, cookie) = (ts.clone(), v.cookie.clone());
+        tokio::spawn(async move {
+            let out = live_post(&ts, &cookie, URL, Some(&format!("{:032x}", 7))).await;
+            tx.send(()).unwrap();
+            out
+        })
+    };
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err(), "it waits for the move");
+    open.send(()).unwrap();
+    assert_eq!(first.await.unwrap().status(), 200);
+    let (status, v) = comment.await.unwrap();
+    assert_eq!(status, 201, "{v}");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "the instance holds none");
+    let tid = v["thread"]["id"].as_str().unwrap();
+    let mut both = vec![first_tid, tid.to_string()];
+    both.sort();
+    assert_eq!(listed(&ts, &aid).await, both);
+    assert_eq!(bodies(&own, tid), [format!("A note on {URL}")], "made once");
+    assert_eq!(*stores.imports.lock().unwrap(), 1, "moved once");
+    drop(dir);
+}
+
+/// A merge rule made while one of its pages' threads move re-files each
+/// page's thread onto the rule's page once: neither is lost nor doubled,
+/// wherever its rows are when the move ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refiling_during_a_pages_move_carries_each_thread_once() {
+    const ORIGIN: &str = "http://localhost:5173";
+    let stores = Stores::kept();
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let v = ts.viewer(Some("Ana")).await;
+    let (one, t1) = live_comment(&ts, &v.cookie, &format!("{ORIGIN}/users/1")).await;
+    let (two, t2) = live_comment(&ts, &v.cookie, &format!("{ORIGIN}/users/2")).await;
+    let mut dirs = Vec::new();
+    for aid in [&one, &two] {
+        let id = ArtifactId::parse(aid).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+        own.import_clax(&ts.store.export_clax(&id).unwrap())
+            .unwrap();
+        stores.stores.lock().unwrap().insert(aid.clone(), own);
+        dirs.push(dir);
+    }
+    let (open, gate) = tokio::sync::oneshot::channel();
+    *stores.gate.lock().unwrap() = Some(gate);
+    begun(&stores, &ts.store, &one);
+    let ts = Arc::new(ts);
+    let first = {
+        let (ts, one) = (ts.clone(), one.clone());
+        tokio::spawn(async move { list(&ts, &one).await })
+    };
+    while *stores.imports.lock().unwrap() == 0 && !first.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(*stores.imports.lock().unwrap(), 1, "the move is under way");
+    let rule = {
+        let ts = ts.clone();
+        tokio::spawn(async move {
+            body(
+                ts.post_json(
+                    "/api/live/rules",
+                    json!({"origin": ORIGIN, "pattern": "/users/:id"}),
+                )
+                .await,
+            )
+            .await
+        })
+    };
+    tokio::task::yield_now().await;
+    open.send(()).unwrap();
+    assert_eq!(first.await.unwrap().status(), 200);
+    let (status, merged) = rule.await.unwrap();
+    assert_eq!(status, 201, "{merged}");
+    let page = merged["page"]["artifact_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{merged}"))
+        .to_string();
+    let mut both = vec![t1.clone(), t2.clone()];
+    both.sort();
+    assert_eq!(listed(&ts, &page).await, both, "{merged}");
+    for aid in [&one, &two] {
+        assert!(listed(&ts, aid).await.is_empty(), "{aid}: re-filed away");
+    }
+    let held = stores.store_of(&ArtifactId::parse(&page).unwrap()).unwrap();
+    for t in [&t1, &t2] {
+        assert_eq!(bodies(&held, t).len(), 1, "{t}: once");
+        assert!(ts.store.thread_transfer(t).unwrap().is_none());
+    }
+    drop(dirs);
+}

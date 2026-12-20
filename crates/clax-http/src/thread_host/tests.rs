@@ -883,3 +883,116 @@ async fn a_carry_that_fails_at_any_step_resumes_and_the_thread_crosses_once() {
         }
     }
 }
+
+/// Adds a thread with `comments` more comments to `aid` at `st`; its ID.
+fn more_thread(st: &Store, aid: &ArtifactId, comments: usize) -> String {
+    let anchor: clax_core::anchor::Anchor = serde_json::from_value(json!({
+        "kind": "artifact", "file": ""
+    }))
+    .unwrap();
+    let t = st
+        .create_thread(
+            &AuditCtx::DAEMON,
+            aid,
+            clax_store::threads::NewThread {
+                author_public_id: None,
+                version_n: 1,
+                anchor,
+                author_name: "Alex".into(),
+                body: "another".into(),
+                clip: None,
+                via_page: false,
+            },
+        )
+        .unwrap();
+    for n in 0..comments {
+        st.add_comment(
+            &AuditCtx::DAEMON,
+            &t.id,
+            clax_store::threads::NewComment {
+                author_kind: clax_store::threads::AUTHOR_VIEWER,
+                author_name: "Alex".into(),
+                author_public_id: None,
+                via_session_id: None,
+                body: format!("more {n}"),
+                via_page: false,
+            },
+        )
+        .unwrap();
+    }
+    t.id
+}
+
+/// Each thread of `aid` at `st` with its comments' bodies, by ID.
+fn threads_and_bodies(st: &Store, aid: &ArtifactId) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = st
+        .list_threads(aid, true, None, 100)
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|t| (t.id, t.comments.into_iter().map(|c| c.body).collect()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// A move stopped at any of its steps, by a process that ended there,
+/// is resumed by the next process's first request for the artifact, and
+/// moves every thread and comment once: stopped after the fence, after
+/// the export (its import never made), after the import (its own store
+/// holds them, the instance too), between two pages of the instance's
+/// summaries, and with every summary written but before the forget.
+#[tokio::test]
+async fn a_move_stopped_at_any_step_resumes_and_moves_each_thread_once() {
+    for stop in ["fence", "export", "import", "summaries", "forget"] {
+        let (_d, st, aid) = instance();
+        more_thread(&st, &aid, 2);
+        more_thread(&st, &aid, 0);
+        let before = threads_and_bodies(&st, &aid);
+        assert_eq!(before.len(), 3);
+        let (_o, own) = own_store(&st, &aid);
+        // What the process that stopped made.
+        assert_eq!(st.begin_threads_move(&aid).unwrap(), MoveState::Moving);
+        if stop != "fence" {
+            let rows = st.export_threads(&aid).unwrap();
+            if stop != "export" {
+                own.import_threads(&aid, &rows).unwrap();
+                match stop {
+                    "summaries" => assert!(!st.summarise_moving(&aid, 1).unwrap(), "{stop}"),
+                    "forget" => while !st.summarise_moving(&aid, 1).unwrap() {},
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            st.threads_move_state(&aid).unwrap(),
+            Some(MoveState::Moving),
+            "{stop}"
+        );
+        assert_eq!(thread_count(&st, &aid), 3, "{stop}: still fenced here");
+        // The next process: its first request finishes the move.
+        let fake = FakeThreads::default();
+        fake.serve(&aid, own.clone());
+        let host = MovingThreads::new(fake, st.clone());
+        assert_eq!(host.hold(&aid).await.unwrap().0, Held::There, "{stop}");
+        assert_eq!(
+            st.threads_move_state(&aid).unwrap(),
+            Some(MoveState::Moved),
+            "{stop}"
+        );
+        assert_eq!(
+            thread_count(&st, &aid),
+            0,
+            "{stop}: the instance forgot them"
+        );
+        assert_eq!(threads_and_bodies(&own, &aid), before, "{stop}: each once");
+        for (tid, bodies) in &before {
+            let facts = st.facts_thread(tid).unwrap().unwrap();
+            assert_eq!(facts.comments.len(), bodies.len(), "{stop}: one summary");
+        }
+        // Moved again, and asked again: nothing changes.
+        host.move_threads(&aid).await.unwrap();
+        assert_eq!(host.hold(&aid).await.unwrap().0, Held::There, "{stop}");
+        assert_eq!(threads_and_bodies(&own, &aid), before, "{stop}");
+    }
+}
