@@ -1071,7 +1071,7 @@ pub(crate) async fn carry_transfers(s: &AppState) {
 /// transfer is carried ([`clax_store::thread_transfer`]).
 pub(crate) enum Landed {
     /// At the instance, on `to`.
-    Here(clax_core::model::Thread),
+    Here(Box<clax_core::model::Thread>),
     /// At `to`'s own store, where `to`'s threads moved.
     There,
     /// On neither yet: its transfer is still to carry.
@@ -1088,7 +1088,7 @@ pub(crate) fn landed(st: &Store, to: &str, tid: &str) -> clax_core::Result<Lande
     }
     if let Some(t) = st.get_thread(tid)? {
         return Ok(match t.artifact_id == to {
-            true => Landed::Here(t),
+            true => Landed::Here(Box::new(t)),
             false => Landed::Crossing,
         });
     }

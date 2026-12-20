@@ -999,7 +999,7 @@ async fn brief_there(
         ));
     }
     let codex = s.feedback_ctx().codex_push();
-    Ok(s.store_call(move |st| {
+    s.store_call(move |st| {
         let run = match build {
             true => st
                 .runs_for_thread(&ts[0].id, 1)?
@@ -1013,7 +1013,7 @@ async fn brief_there(
             .expect("one view per thread");
         Ok((t, run))
     })
-    .await?)
+    .await
 }
 
 /// Adds `brief: {by}` to each of `views` (artifact views) started from a

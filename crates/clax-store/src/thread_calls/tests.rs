@@ -630,7 +630,7 @@ fn a_comments_mentions_resolve_at_the_instance_and_reach_its_own_store_once() {
     assert!(ops.iter().any(|o| o.kind == "mention.add"), "{ops:?}");
     assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), ops.len());
     assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), 0, "once");
-    assert_eq!(mentions(&b), [owner.public_id.clone()]);
+    assert_eq!(mentions(&b), std::slice::from_ref(&owner.public_id));
     take_outbox(&a, &b, &aid);
     let people: Vec<String> = a
         .with_read(|c| {

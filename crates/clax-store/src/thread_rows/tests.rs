@@ -287,7 +287,10 @@ fn a_thread_with_a_queued_claxbot_follow_up_moves_and_keeps_its_queue() {
     run_until(&a, &b, &aid, Step::Forget);
     assert_eq!(a.get_thread(&tid).unwrap(), None, "moved");
     assert_eq!(a.follow_ups(&tid).unwrap(), ["*owner"]);
-    assert_eq!(a.waiting_follow_up_threads().unwrap(), [tid.clone()]);
+    assert_eq!(
+        a.waiting_follow_up_threads().unwrap(),
+        std::slice::from_ref(&tid)
+    );
     let f = a.facts_thread(&tid).unwrap().expect("its summary");
     assert_eq!(
         (f.artifact_id.as_str(), f.status.as_str()),
