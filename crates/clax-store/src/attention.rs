@@ -366,13 +366,16 @@ fn summaries_in(
         let (artifact, tid): (String, String) = (r.get(0)?, r.get(1)?);
         let (open, addressed_v, replied): (bool, Option<u32>, bool) =
             (r.get(2)?, r.get(3)?, r.get(4)?);
+        // A resolved thread needs no one: it counts toward nothing here,
+        // and reopening it brings back what it held.
+        if !open {
+            return Ok(());
+        }
         let s = out.entry(artifact).or_default();
-        if open {
-            s.open_in.push(tid.clone());
-            if addressed_v.is_some() {
-                s.addressed_v = s.addressed_v.max(addressed_v);
-                s.addressed.push(tid.clone());
-            }
+        s.open_in.push(tid.clone());
+        if addressed_v.is_some() {
+            s.addressed_v = s.addressed_v.max(addressed_v);
+            s.addressed.push(tid.clone());
         }
         if replied {
             s.new_replies.push(tid);

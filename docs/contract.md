@@ -3612,7 +3612,7 @@ and is then sent with `Cache-Control: private, no-cache` and `Vary: Cookie`:
 | `open_in` | Open threads the viewer is in, oldest first. |
 | `addressed` | Open threads the viewer is in that a version was linked to after the viewer last looked at them (or that it never looked at). |
 | `addressed_v` | The newest version among those links; `null` when `addressed` is empty. |
-| `new_replies` | Threads the viewer is in with a comment by someone else after its last look. |
+| `new_replies` | Open threads the viewer is in with a comment by someone else after its last look. |
 | `seen` | The viewer's seen mark on the artifact, or `null`. |
 | `looked` | The viewer's looked-at marks on the artifact's threads, `{<thread ID>: <time>}`. |
 

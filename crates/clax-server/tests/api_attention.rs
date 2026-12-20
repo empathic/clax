@@ -455,3 +455,72 @@ async fn one_artifacts_attention_and_list_entry_match_the_whole_answers() {
         .unwrap();
     assert_eq!(gone, json!({"artifacts": []}));
 }
+
+/// `path` (`resolve` or `reopen`) on thread `tid`: as the agent of session
+/// `sid` when given, else from the browser whose cookie is `cookie`.
+async fn set_status(ts: &TestServer, aid: &str, tid: &str, path: &str, sid: Option<&str>, cookie: &str) {
+    let url = format!("{}/api/artifacts/{aid}/threads/{tid}/{path}", ts.base);
+    let req = match sid {
+        Some(sid) => ts
+            .authed(ts.client.post(url))
+            .header("x-clax-session", sid)
+            .json(&json!({"as": "agent"})),
+        None => ts
+            .client
+            .post(url)
+            .header("cookie", format!("clax_viewer={cookie}"))
+            .json(&json!({})),
+    };
+    let res = req.send().await.unwrap();
+    assert!(res.status().is_success(), "{path}: {}", res.text().await.unwrap());
+}
+
+/// The viewer's whole-gallery attention on `aid`.
+async fn gallery_att(ts: &TestServer, aid: &str, cookie: &str) -> Value {
+    let v: Value = get_with(ts, "/api/viewers/me/attention", cookie)
+        .await
+        .json()
+        .await
+        .unwrap();
+    v["artifacts"][aid].clone()
+}
+
+#[tokio::test]
+async fn a_resolved_thread_needs_no_one_and_reopening_it_brings_it_back() {
+    let ts = TestServer::spawn().await;
+    let (sid, aid) = artifact(&ts).await;
+    let alex = ts.viewer(Some("Alex")).await;
+    let mia = ts.viewer(Some("Mia")).await;
+    let tid = ts.thread_as(&aid, &alex.cookie, "Two columns").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ts.send_thread(&aid, &tid).await;
+    look(&ts, &aid, &alex.cookie, &[&tid]).await;
+
+    // An agent answers and resolves (`comments_resolve`): its reply is not a
+    // new reply on a thread that no longer needs anyone.
+    ts.reply_as_agent(&sid, &aid, &tid, "Done: two columns.").await;
+    assert_eq!(att(&ts, &aid, &alex.cookie).await["new_replies"], json!([tid]));
+    set_status(&ts, &aid, &tid, "resolve", Some(&sid), "").await;
+    for a in [att(&ts, &aid, &alex.cookie).await, gallery_att(&ts, &aid, &alex.cookie).await] {
+        assert_eq!(a["new_replies"], json!([]), "{a}");
+        assert_eq!(a["addressed"], json!([]), "{a}");
+        assert_eq!(a["open_in"], json!([]), "{a}");
+    }
+    set_status(&ts, &aid, &tid, "reopen", Some(&sid), "").await;
+    for a in [att(&ts, &aid, &alex.cookie).await, gallery_att(&ts, &aid, &alex.cookie).await] {
+        assert_eq!(a["new_replies"], json!([tid]), "reopened, the unread reply is back: {a}");
+        assert_eq!(a["open_in"], json!([tid]), "{a}");
+    }
+
+    // A person resolves a thread with someone else's unread reply on it.
+    look(&ts, &aid, &alex.cookie, &[&tid]).await;
+    ts.reply_as(&aid, &tid, &mia.cookie, "Or three?").await;
+    assert_eq!(att(&ts, &aid, &alex.cookie).await["new_replies"], json!([tid]));
+    set_status(&ts, &aid, &tid, "resolve", None, &ts.local_browser()).await;
+    for a in [att(&ts, &aid, &alex.cookie).await, gallery_att(&ts, &aid, &alex.cookie).await] {
+        assert_eq!(a["new_replies"], json!([]), "{a}");
+        assert_eq!(a["open_in"], json!([]), "{a}");
+    }
+}
