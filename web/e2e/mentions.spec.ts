@@ -75,3 +75,43 @@ test("an agent live on another artifact is listed after this one's, marked elsew
     return ((await r.json()).artifact.participants.agents as { name?: string | null }[]).map(a => a.name);
   }).toContain(name);
 });
+
+test("a long reply grows the box to its cap, then scrolls inside it, the caret in view and the highlights moving with the text", async ({ page }) => {
+  const s = await registerSession(d.base, d.token, "claude", "mentions-cap");
+  const { artifact } = await publishAs(d.base, d.token, s.id, "Mentions cap", { "index.html": "<main><h2>Quarterly goals</h2></main>" });
+  const t = await postThread(d.base, artifact.id, "The goals need a Q4 column.");
+  await openArtifact(page, d.base, artifact.id, 1);
+  await showThreads(page);
+  const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
+  await card.locator(".card-head").click();
+  const box = card.getByRole("combobox", { name: "Reply" });
+  await box.click();
+  // A few lines (Enter posts: they are filled in): it grows, nothing to scroll.
+  await box.fill("One\nTwo\nThree");
+  const metrics = () => box.evaluate(el => {
+    const ta = el as HTMLTextAreaElement;
+    const bk = ta.parentElement!.querySelector<HTMLElement>(".ta-bk")!;
+    const line = parseFloat(getComputedStyle(ta).lineHeight);
+    return { h: ta.clientHeight, sh: ta.scrollHeight, top: ta.scrollTop, bk: bk.scrollTop, line, end: ta.selectionStart === ta.value.length };
+  });
+  let m = await metrics();
+  expect(m.sh).toBeLessThanOrEqual(m.h + 1);
+  // Many more, with a mention among the last: it stops at about eight lines and scrolls, the caret's line in view.
+  await box.fill(["One", "Two", "Three", ...Array.from({ length: 17 }, (_, i) => (i === 15 ? "ask @agent here" : `Line ${i + 4}`))].join("\n"));
+  await box.evaluate(el => { const ta = el as HTMLTextAreaElement; ta.setSelectionRange(ta.value.length, ta.value.length); });
+  await box.pressSequentially(".");
+  await expect.poll(async () => { m = await metrics(); return m.sh > m.h + 1 && m.top > 0; }).toBe(true);
+  expect(m.h).toBeLessThanOrEqual(8 * m.line + 16 + 2);
+  expect(m.top + m.h).toBeGreaterThanOrEqual(m.sh - 2);
+  expect(m.end).toBe(true);
+  // The highlights scroll with the text: the mention's mark lies on its line, inside the box.
+  expect(m.bk).toBe(m.top);
+  const mark = card.locator(".ta-bk mark.ag");
+  await expect(mark).toHaveText("@agent");
+  const [b, k] = [(await box.boundingBox())!, (await mark.boundingBox())!];
+  expect(k.y).toBeGreaterThanOrEqual(b.y);
+  expect(k.y + k.height).toBeLessThanOrEqual(b.y + b.height);
+  // Scrolled back to the top by the viewer, the highlights follow.
+  await box.evaluate(el => { el.scrollTop = 0; });
+  await expect.poll(async () => (await metrics()).bk).toBe(0);
+});

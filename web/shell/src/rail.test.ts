@@ -115,15 +115,57 @@ describe("Rail", () => {
     expect(v3.querySelector(".fly-sub")!.textContent).toBe("Published by claude · current, addressing 1 comment:");
     expect(Array.from(v3.querySelectorAll(".fly-addr .fly-row"), r => r.textContent)).toEqual(["1Make the hero shorter✓ v3"]);
     expect(v3.querySelector(".fly-h")!.textContent).toBe("Since v3");
-    expect(v3.querySelector(".fly-head .fly-t")!.textContent).toBe("Mia commented, sent to no one");
-    flush(() => v3.querySelector<HTMLButtonElement>(".fly-head")!.click());
+    // Since v3: the thread itself, its number, words, what it needs now and when.
+    const since = v3.querySelector(".fly-since .fly-row")!;
+    expect(Array.from(since.children, e => e.textContent)).toEqual(["2", "The button colour", "not sent", "5 min ago"]);
+    expect(since.querySelector(".fly-pill")!.classList.contains("fly-act")).toBe(true);
+    flush(() => v3.querySelector<HTMLButtonElement>(".fly-since .fly-row")!.click());
     expect(onShow).toHaveBeenLastCalledWith("t2");
+    // A thread's row shows no list of its own, under the pointer or not.
+    expect(v3.querySelector(".fly-more")).toBeNull();
     flush(() => v3.querySelector<HTMLButtonElement>(".fly-addr .fly-row")!.click());
     expect(onShow).toHaveBeenLastCalledWith("t1");
     flush(() => zones[1].querySelector<HTMLButtonElement>(".rail-zb")!.click());
     expect(onShow).toHaveBeenLastCalledWith(null);
     expect(zones[2].querySelector(".fly-v b")!.textContent).toBe("First version");
     expect(zones[2].querySelector(".rail-fly")!.textContent).toContain("It addressed no comments.");
+    m.unmount();
+  });
+
+  it("lists each thread once since a version, at its newest line, with what it needs now; a line of several threads unfolds on a press", () => {
+    const at = (m: number) => new Date(2026, 10, 13, 10, m).toISOString();
+    const L = (key: string, kind: Line["kind"], m: number, about: string[], more: Partial<Line> = {}): Line => ({ key, at: at(m), kind, who: "Mia", agent: false, mine: true, ids: about, here: about, pending: 2, waiting: 1, ...more });
+    const lines: Line[] = [
+      ...versions(1),
+      L("made:a", "made", 3, ["a"]), L("followed-up:a2", "followed-up", 4, ["a"]), L("made:b", "made", 5, ["b"]),
+      L("answered:a3", "answered", 6, ["a"], { who: "@claude", agent: true, mine: false }), L("made:c", "made", 7, ["c", "d"]),
+    ];
+    const t = (id: string, body: string) => ({ id, comments: [{ body }] }) as unknown as Thread;
+    const stateOf = new Map<string, ThreadState>([["a", { kind: "answered", agent: "@claude" }], ["b", { kind: "with-agent", working: true }], ["c", { kind: "unsent" }], ["d", { kind: "unsent" }]]);
+    const onShow = vi.fn();
+    const m = mount(Rail, { tl: { lines, pending: ["a", "b", "c", "d"], waiting: ["a", "c", "d"], stateOf }, side: "right" as const, working: false, height: 400, onOpen: vi.fn(),
+      threads: [t("a", "Shorter hero"), t("b", "Bigger chart"), t("c", "Fix typo"), t("d", "New logo")], numbers: new Map([["a", 1], ["b", 2], ["c", 3], ["d", 4]]), now: new Date(2026, 10, 13, 10, 10), onShow });
+    const fly = m.root.querySelector(".rail-fly")!;
+    const since = fly.querySelector(".fly-since")!;
+    // Newest first: the line of two threads, then a (its reply, not "commented" and "replied" again), then b.
+    expect(Array.from(since.children, e => e.className.split(" ")[0])).toEqual(["fly-line", "fly-row", "fly-row"]);
+    expect(Array.from(since.querySelectorAll(":scope > .fly-row"), r => [r.querySelector(".fly-n")!.textContent, r.querySelector(".fly-pill")!.textContent, r.querySelector(".fly-when")!.textContent]))
+      .toEqual([["1", "needs reply", "4 min ago"], ["2", "working", "5 min ago"]]);
+    // The line of two unfolds on a press, never under the pointer, and folds again.
+    const head = since.querySelector<HTMLButtonElement>(".fly-line .fly-head")!;
+    expect(head.querySelector(".fly-t")!.textContent).toBe("You made 2 comments, sent to no one");
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    head.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    flush();
+    expect(since.querySelector(".fly-more")).toBeNull();
+    flush(() => head.click());
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(Array.from(since.querySelectorAll(".fly-more .fly-row"), r => r.querySelector(".fly-q")!.textContent)).toEqual(["Fix typo", "New logo"]);
+    flush(() => since.querySelectorAll<HTMLButtonElement>(".fly-more .fly-row")[1].click());
+    expect(onShow).toHaveBeenLastCalledWith("d");
+    flush(() => head.click());
+    expect(since.querySelector(".fly-more")).toBeNull();
+    expect(fly.querySelector(".fly-foot")!.textContent).toBe("Click a thread to show it in Activity");
     m.unmount();
   });
 

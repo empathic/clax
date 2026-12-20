@@ -14,7 +14,8 @@
   // when its pin goes. It always fits the stage (`cardPlace`, from its
   // content's measured height): beside its pin, flipped above it near the
   // stage's bottom, capped to the room there; its head and reply row stay
-  // in view while its messages scroll (PinCard.svelte).
+  // in view while its messages scroll between them, kept at the newest
+  // unless the viewer scrolls up (`sized`, PinCard.svelte).
   import type { Snippet } from "svelte";
   import { type AnchorResult, INDEX_FILE } from "../../../bridge/src/protocol";
   import { after } from "../clock";
@@ -38,8 +39,8 @@
     addressed?: Map<string, number>;
     /** Each thread's pin colour, by thread ID, once known. */
     tones?: Map<string, PinTone> | null;
-    /** A pin's card: the thread, its pin's number, and the card's close. Without it a pin opens no card. */
-    card?: Snippet<[Thread, number, () => void]>;
+    /** A pin's card: the thread, its pin's number, and the card's close (`back` false where focus goes elsewhere than the pin). Without it a pin opens no card. */
+    card?: Snippet<[Thread, number, (back?: boolean) => void]>;
   };
   let { threads, resolved, onSelect, onHover, width, file = INDEX_FILE, onit, addressed, tones, card }: Props = $props();
   let measured = $state(0);
@@ -100,25 +101,39 @@
   $effect(() => () => hover.close());
   let cardEl: HTMLElement | undefined = $state();
   // The open card's content height, whatever its cap: followed as it grows
-  // (a reply typed, a message arriving) so its place follows too.
+  // (a reply typed and the reply row wrapping, a message arriving) so its
+  // place follows too. Capped, its messages scroll between its head and its
+  // reply row: opened, and while the viewer keeps it at its end, it shows
+  // its newest message whole above the reply row; `data-under` marks content
+  // passing under that row, which only then fades out above it.
   let cardH = $state(0);
   const sized = (el: HTMLElement) => {
-    const read = () => { cardH = el.scrollHeight + (el.offsetHeight - el.clientHeight); };
+    let end = true;
+    const under = () => el.toggleAttribute("data-under", el.scrollTop + el.clientHeight < el.scrollHeight - 1);
+    const read = () => {
+      cardH = el.scrollHeight + (el.offsetHeight - el.clientHeight);
+      if (end) el.scrollTop = el.scrollHeight;
+      under();
+    };
+    const scrolled = () => { end = el.scrollTop + el.clientHeight >= el.scrollHeight - 1; under(); };
     read();
-    if (typeof ResizeObserver !== "function") return;
+    el.addEventListener("scroll", scrolled, { passive: true });
+    if (typeof ResizeObserver !== "function") return () => { el.removeEventListener("scroll", scrolled); cardH = 0; };
     const ro = new ResizeObserver(read);
     ro.observe(el);
-    const watch = () => { for (const k of el.querySelectorAll<HTMLElement>(":scope > *, :scope > .thread-card > *, :scope .reply")) ro.observe(k); };
+    const watch = () => { for (const k of el.querySelectorAll<HTMLElement>(":scope > *, :scope > .thread-card > *, :scope .thread-card .card-body > *, :scope .reply")) ro.observe(k); };
     watch();
     const mo = new MutationObserver(() => { watch(); read(); });
     mo.observe(el, { childList: true, subtree: true });
-    return () => { ro.disconnect(); mo.disconnect(); cardH = 0; };
+    return () => { ro.disconnect(); mo.disconnect(); el.removeEventListener("scroll", scrolled); cardH = 0; };
   };
   const pinOf = (tid: string) => [...(cardEl?.parentElement?.querySelectorAll<HTMLElement>(".thread-pin") ?? [])].find(b => b.dataset.pin === tid);
-  /** Closes the card; focus left in it goes back to its pin. */
-  const close = () => {
+  /** Closes the card; focus left in it goes back to its pin, unless the
+   * caller moves it elsewhere (`to` false: focus on the pin would open its
+   * card again). */
+  const close = (to = true) => {
     const tid = open?.tid;
-    const back = !!tid && !!cardEl?.contains(document.activeElement);
+    const back = to && !!tid && !!cardEl?.contains(document.activeElement);
     const pin = tid ? pinOf(tid) : undefined;
     hover.close();
     if (back) pin?.focus();

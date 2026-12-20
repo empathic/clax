@@ -162,14 +162,36 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     await vi.waitFor(() => expect(ctl.state.get().selected).toBe("t1"));
     expect(ctl.state.get().panel).toBe(true);
     expect(posted.some(m => m.type === "clax:scroll-to")).toBe(true);
-    // The card renders later (the thread list loads after the first paint): it is scrolled to then.
-    const card = document.createElement("article");
-    card.className = "thread-card";
-    card.dataset.thread = "t1";
+    // The card renders later (the thread list loads after the first paint):
+    // the drawer's list is scrolled then, to bring its top near the list's.
+    // A pin's card of the same thread, over the frame, is not it.
+    const cardOf = (cls = "thread-card") => { const c = document.createElement("article"); c.className = cls; c.dataset.thread = "t1"; return c; };
+    const pinCard = document.createElement("div");
+    pinCard.className = "pin-card";
+    pinCard.append(cardOf());
+    document.body.append(pinCard);
+    const list = document.createElement("aside");
+    list.className = "sidebar";
+    list.style.overflowY = "auto";
     const scrolled = vi.fn();
-    card.scrollIntoView = scrolled;
-    document.body.append(card);
+    let top = 40;
+    Object.defineProperty(list, "scrollTop", { get: () => top, set: (v: number) => { top = v; scrolled(v); } });
+    list.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+    document.body.append(list);
+    await Promise.resolve();
+    expect(scrolled).not.toHaveBeenCalled();
+    const card = cardOf();
+    card.getBoundingClientRect = () => ({ top: 500 }) as DOMRect;
+    const head = document.createElement("button");
+    head.className = "card-head";
+    card.append(head);
+    list.append(card);
     await vi.waitFor(() => expect(scrolled).toHaveBeenCalledOnce());
+    // Its top 8 px below the list's; focus stays where it was (only Activity → moves it).
+    expect(top).toBe(40 + 500 - 100 - 8);
+    expect(document.activeElement).not.toBe(head);
+    pinCard.remove();
+    list.remove();
     // Once only: selecting another thread later is the viewer's.
     ctl.selectThread(ctl.state.get().threads[0]);
     await vi.waitFor(() => expect(ctl.state.get().selected).toBe("t0"));

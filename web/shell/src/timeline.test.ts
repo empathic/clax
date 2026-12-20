@@ -204,7 +204,7 @@ describe("Sidebar views", () => {
     expect(lines.map(rowsAfter)).toEqual([[b.id], [], [a.id], []]);
     expect(row(b)!.querySelector(".tl-q")!.textContent).toBe("Starter should be $9");
     expect(row(b)!.querySelector(".tl-st")!.textContent).toBe("✓ v2");
-    expect(row(a)!.querySelector(".tl-st")!.textContent).toBe("Send");
+    expect(row(a)!.querySelector(".tl-st")!.textContent).toBe("not sent");
     expect(row(a)!.querySelector(".tl-st")!.classList.contains("act")).toBe(true);
     // A line whose rows wait on a person carries the mark; the band is drawn beside the list.
     expect(lines.map(l => l.classList.contains("wants"))).toEqual([false, false, true, false]);
@@ -221,7 +221,7 @@ describe("Sidebar views", () => {
     expect(row(gone)!.querySelector(".tl-n")!.textContent).toBe("");
     expect(row(gone)!.querySelector(".tl-q > .tl-det")!.textContent).toBe("detached");
     expect(row(gone)!.querySelector(".tl-q")!.textContent).toBe("detached · Shorter headline");
-    expect(row(gone)!.querySelector(".tl-st")!.textContent).toBe("Send");
+    expect(row(gone)!.querySelector(".tl-st")!.textContent).toBe("not sent");
     expect(row(b)!.querySelector(".tl-det")).toBeNull();
     view.unmount();
   });
@@ -618,6 +618,28 @@ describe("Sidebar views", () => {
     expect(calls.change).toHaveBeenLastCalledWith("threads");
     expect(document.activeElement).toBe(tab("Threads"));
     view.unmount();
+  });
+
+  it("ends the tab row with the Pins switch where it is given: pressed while the pins show, saying how many it hides while off", async () => {
+    const plain = setup();
+    await loaded(plain.root);
+    expect(plain.root.querySelector(".sb-pins")).toBeNull();
+    plain.view.unmount();
+    const toggle = vi.fn();
+    const s = setup({ view: { now: "timeline", onChange: vi.fn(), pins: { on: true, count: 3, toggle } } });
+    await loaded(s.root);
+    const sw = () => s.root.querySelector<HTMLButtonElement>(".sb-tabs > button.sb-pins")!;
+    expect(sw().getAttribute("aria-pressed")).toBe("true");
+    expect(sw().textContent).toBe("Pins");
+    expect(sw().title).toBe("Hide comment pins on the page");
+    flush(() => sw().click());
+    expect(toggle).toHaveBeenCalledTimes(1);
+    s.view.update({ ...s.props, view: { now: "timeline" as const, onChange: vi.fn(), pins: { on: false, count: 3, toggle } } } as typeof s.props);
+    flush();
+    expect(sw().getAttribute("aria-pressed")).toBe("false");
+    expect(sw().textContent).toBe("Pins off · 3");
+    expect(sw().title).toBe("Show comment pins on the page");
+    s.view.unmount();
   });
 
   it("badges the Threads tab with how many threads wait on a person, and says so in its name", async () => {

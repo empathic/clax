@@ -31,7 +31,11 @@
   // week's credits, linking to the page that details them. Where the viewer administers the artifact on
   // a hosted Clax (`onAnalytics`), it lists Analytics…. On a hosted
   // Clax that shows Terms of Service and a Privacy Policy (`legal`), it ends
-  // with links to both and to Clax's source on GitHub. A menu button: opening
+  // with links to both and to Clax's source on GitHub. At every width,
+  // before Open raw (after the phone's items), it lists Hide pins or Show
+  // pins (`pins`, the Pins switch, also in the Activity drawer's tab row)
+  // with how many pins the page has, which closes the menu with focus back
+  // on its button. A menu button: opening
   // focuses the first item; Up, Down, Home and End move between the items;
   // Escape, Open raw and Copy link close it with focus back on the button; a
   // press outside, or Tab or focus leaving it, closes it. The items are out of
@@ -48,9 +52,10 @@
   import { tick } from "svelte";
   import { onHost } from "../transport";
   import { ASKING, asking } from "./asking.svelte";
+  import type { PinsSwitch } from "../view/pins-model";
   import type { PublishOpener, ThreadsItem, UsageItem } from "./more-menu.svelte";
 
-  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null, threads = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?: (() => void) | null; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null; threads?: ThreadsItem | null } = $props();
+  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null, threads = null, pins = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?: (() => void) | null; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null; threads?: ThreadsItem | null; pins?: PinsSwitch | null } = $props();
   let open = $state(false);
   const app = onHost();
   // Phone width, as the bar's `hide-sm` rule draws it; read on each open.
@@ -113,6 +118,7 @@
       {#if narrow && onBot}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onBot.open(); }}>{onBot.label}</button>{/if}
       {#if phone && onFork}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onFork(); }}>Fork…</button>{/if}
       {#if phone && pageHref && /^https?:\/\//.test(pageHref)}<a role="menuitem" tabindex="-1" href={pageHref} target="_blank" rel="noopener noreferrer" onclick={close}>Open page</a>{/if}
+      {#if pins}<button type="button" role="menuitem" tabindex="-1" class="ghost pins-item" aria-label={`${pins.on ? "Hide" : "Show"} pins, ${pins.count} on the page`} onclick={() => { close(); pins.toggle(); }}>{pins.on ? "Hide" : "Show"} pins <span class="usage-n">{pins.count}</span></button>{/if}
       {#if app}
         <!-- The app's bar has Share. -->
       {:else if rawHref}
@@ -148,7 +154,7 @@
   .more-menu > a:hover, .more-menu > button:not([aria-disabled]):hover { background: var(--hover); }
   .more-menu > button[aria-disabled]:hover { background: none; }
   .more-menu > button[aria-disabled] { cursor: default; }
-  .more-menu > a.usage, .more-menu > button.threads-item { display: flex; justify-content: space-between; gap: 12px; }
+  .more-menu > a.usage, .more-menu > button.threads-item, .more-menu > button.pins-item { display: flex; justify-content: space-between; gap: 12px; }
   /* The question's dot, over the button's corner: it takes no room. */
   .more.asks > button.icon::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--you); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
   @media (max-width: 700px) { .more.asks > button.icon::after { display: none; } }

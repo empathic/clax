@@ -7,7 +7,8 @@
   // these: the island draws a floating drawer only once this has loaded.
   // Its controls wider than a phone: a bar with the layout switch (dock
   // left, at the bottom, right, or float over the page) and the collapse
-  // control, and the edges that resize the drawer. The collapse control is
+  // control (the bar's title collapses the drawer too), and the edges that
+  // resize the drawer. The collapse control is
   // the strip's expand control in its other state (Rail.svelte): the same
   // panel icon, its arrow turned, in the same corner, the bar's outer end.
   // Docked left or right the drawer grows out of the strip as the strip's
@@ -211,7 +212,10 @@
   <!-- The bar moves the floating window for a pointer; its move button does for the keys. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="drawer-bar" bind:this={bar} onpointerdown={barDown}>
-    <span class="drawer-title">Activity</span>
+    <!-- The title collapses the drawer as its collapse control does; the
+         rest of the bar still moves the floating window. -->
+    <button type="button" class="ghost drawer-title" title="Collapse activity" onclick={hide}>Activity</button>
+    <span class="drawer-gap"></span>
     {#if p.layout === "float"}
       <button type="button" class="icon ghost drawer-move" aria-label="Move the activity window" title="Drag or use the arrow keys to move"
         onpointerdown={e => drag(e, "move")} onkeydown={e => key(e, "move")}>
@@ -262,7 +266,10 @@
       [data-drawer="float"] .stage-foot { left: calc(var(--float-clear-left, 0px) + 16px); right: calc(var(--float-clear-right, 0px) + 16px); }
       .drawer-bar { display: flex; align-items: center; gap: 2px; flex: none; height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); background: var(--bg); }
       [data-drawer="float"] .drawer .drawer-bar { cursor: move; background: var(--card); touch-action: none; }
-      .drawer-title { flex: 1; min-width: 0; font: 600 13px/1.2 var(--font); color: var(--muted); }
+      /* The title is a button that reads as the bar's label until pointed at or focused. */
+      .drawer-bar button.drawer-title { flex: none; min-width: 0; min-height: 28px; margin-left: -8px; padding: 0 8px; font: 600 13px/1.2 var(--font); color: var(--muted); }
+      .drawer-bar button.drawer-title:not(:disabled):hover, .drawer-bar button.drawer-title:focus-visible { color: var(--fg); }
+      .drawer-gap { flex: 1; align-self: stretch; }
       .drawer-layouts { display: flex; gap: 2px; margin-right: 4px; padding-right: 6px; border-right: 1px solid var(--border); }
       .drawer-bar button.icon { width: 28px; min-height: 28px; color: var(--muted); }
       .drawer-bar button.icon:not(:disabled):hover { color: var(--fg); }

@@ -131,6 +131,12 @@ test("docked right by default, its edge drags and keys resize it, a double click
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Collapse activity" })).toBeFocused();
   expect((await box(drawer(page))).width).toBe(442);
+  // The bar's title collapses it as well, named by what it shows and titled by what it does.
+  const title = drawer(page).getByRole("button", { name: "Activity", exact: true });
+  await expect(title).toHaveAttribute("title", "Collapse activity");
+  await title.click();
+  await expect(drawer(page)).toHaveCount(0);
+  await expect(page.locator(".viewer .rail-toggle")).toBeFocused();
 });
 
 test("docked left, then at the bottom, each resized by its edge and kept across a reload, holding its place before its code loads", async ({ page }) => {
@@ -217,11 +223,11 @@ test("floating over the page, moved by its bar and resized by its edges, kept ac
   await pinOnHeading(page, frame);
   let b = await box(drawer(page));
   expect([b.x + b.width, b.y, b.height]).toEqual([viewer.x + viewer.width - 48, viewer.y + 16, viewer.height - 32]);
-  await drag(page, page.locator(".drawer-title"), -500, 10);
+  await drag(page, page.locator(".drawer-gap"), -500, 10);
   b = await box(drawer(page));
   expect([b.x, b.y]).toEqual([viewer.x + viewer.width - 48 - 392 - 500, viewer.y + 26]);
   // Moved past the viewer's edge, it stops there.
-  await drag(page, page.locator(".drawer-title"), -2000, -400);
+  await drag(page, page.locator(".drawer-gap"), -2000, -400);
   b = await box(drawer(page));
   expect([b.x, b.y]).toEqual([viewer.x, viewer.y]);
   await drag(page, page.getByRole("separator", { name: "Resize activity window height" }), 0, -300);
@@ -281,7 +287,7 @@ test("floating, the window leaves the pins clear by default, and the composer ke
   expect(await onTop(page.locator('[data-grip="corner"]'))).toBe(true);
   expect(await onTop(composer.locator("textarea"))).toBe(true);
   // Moved to the left, the window takes the left's room and the composer goes back to the right.
-  await drag(page, page.locator(".drawer-title"), -900, 0);
+  await drag(page, page.locator(".drawer-gap"), -900, 0);
   const w = await box(drawer(page));
   expect(w.x).toBeLessThan(400);
   await expect.poll(async () => overlaps(await box(composer), await box(drawer(page)))).toBe(false);

@@ -279,21 +279,31 @@ export function lineText(l: Line, stateOf: Map<string, ThreadState>): { text: st
   }
 }
 
-const STALLED_WORDS = { withheld: "approve", declined: "declined", no_access: "no access", agent_ended: "no agent" } as const;
+const STALLED_WORDS = { withheld: "needs approval", declined: "declined", no_access: "no access", agent_ended: "no agent" } as const;
+const STALLED_HINTS = {
+  withheld: "Held until it is approved for the agent",
+  declined: "Its approval was declined: the agent cannot see it",
+  no_access: "The agent no longer has access to it",
+  agent_ended: "The agent it went to has ended",
+} as const;
 
 /** The tone of a row's state pill: `act`, the viewer's move (the only one
  * in the notification colour); `agent`, with an agent; `quiet`, done. */
 export type RowTone = "act" | "agent" | "quiet";
 
-/** The row's state at the right: its words, whether it asks the viewer to act, and its pill's tone. */
-export function rowStatus(s: ThreadState): { text: string; act: boolean; tone: RowTone } {
+/** The thread's state as a pill shows it, never a control: its words (a
+ * state, not a verb, so it does not read as a button), whether it asks the
+ * viewer to act, its tone, and `hint`, what it means, for its title. */
+export function rowStatus(s: ThreadState): { text: string; act: boolean; tone: RowTone; hint: string } {
   switch (s.kind) {
-    case "addressed": return { text: `✓ v${s.v}`, act: false, tone: "quiet" };
-    case "unsent": return { text: "Send", act: true, tone: "act" };
-    case "answered": return { text: "Reply", act: true, tone: "act" };
-    case "with-agent": return { text: s.working ? "working" : "sent", act: false, tone: "agent" };
-    case "stalled": return { text: STALLED_WORDS[s.why], act: true, tone: "act" };
-    case "resolved": return { text: "resolved", act: false, tone: "quiet" };
+    case "addressed": return { text: `✓ v${s.v}`, act: false, tone: "quiet", hint: `Addressed in version ${s.v}` };
+    case "unsent": return { text: "not sent", act: true, tone: "act", hint: "No agent has this thread yet. Send it below, or mention one with @" };
+    case "answered": return { text: "needs reply", act: true, tone: "act", hint: `${s.agent} answered. It waits on your reply` };
+    case "with-agent": return s.working
+      ? { text: "working", act: false, tone: "agent", hint: "An agent is working on it" }
+      : { text: "sent", act: false, tone: "agent", hint: "Sent to an agent, which has not answered yet" };
+    case "stalled": return { text: STALLED_WORDS[s.why], act: true, tone: "act", hint: STALLED_HINTS[s.why] };
+    case "resolved": return { text: "resolved", act: false, tone: "quiet", hint: "Resolved" };
   }
 }
 

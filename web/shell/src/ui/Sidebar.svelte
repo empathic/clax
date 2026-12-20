@@ -17,6 +17,7 @@
   import type { AnchorResult } from "../../../bridge/src/protocol";
   import type { ListedAgent, Participants, Version } from "../api";
   import type { Decided } from "../view/changelog-model";
+  import type { PinsSwitch } from "../view/pins-model";
   import type { SidebarView } from "./sidebar-view.svelte";
   import type { WholeHost } from "../view/whole-comment";
   import { relativeTime } from "../format";
@@ -143,7 +144,7 @@
      * (SidebarViews.svelte), and is named Activity, as the drawer is.
      * Without it (the extension's side panel), the thread list alone, named
      * Comment threads. */
-    view?: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right" };
+    view?: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right"; pins?: PinsSwitch | null };
     /** The New comment box, the working strips, the Addressed group, the
      * views (with `view`) and the selection bar, already loaded (the
      * artifact view's sidebar chunk carries them), so the sidebar renders

@@ -49,14 +49,9 @@
     textarea = el;
     el.focus();
     untrack(() => onFocused?.());
-    grow(el);
   };
 
   const said = $derived(newComment(body, findMentions(body, who)));
-  // The box grows with its text, from its three rows.
-  const grow = (el: HTMLTextAreaElement) => {
-    $effect(() => { void body; el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; });
-  };
   const canPost = $derived(!busy && !!body.trim() && !draft.capturing);
   // Set before the first await, so a second Post or shortcut in the same
   // turn cannot post twice.
@@ -158,7 +153,7 @@
     .composer .ta { margin: 0; border: 1px solid var(--border-hover); border-radius: var(--radius-sm); background: var(--card); }
     .composer .ta:focus-within { border-color: var(--you); }
     .composer .ta textarea, .composer .ta .ta-bk { margin: 0; padding: 8px 10px; font: 400 13.5px/1.5 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; border: 0; width: 100%; box-sizing: border-box; letter-spacing: normal; }
-    .composer .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: calc(3 * 1.5em + 16px); outline: none; overflow: hidden; box-shadow: none; }
+    .composer .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: calc(3 * 1.5em + 16px); outline: none; box-shadow: none; }
     .composer .mm { margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--raised); }
     /* Who hears of it, then Cancel and the button. When they do not fit whole on one line, the buttons wrap under the route line (flex-wrap breaks on each item's whole width) and keep their labels; only a label wider than the box ends in an ellipsis, its whole text in its title. */
     .composer .actions { flex-wrap: wrap; align-items: center; }

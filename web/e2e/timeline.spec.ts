@@ -80,7 +80,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by @claude" })).toHaveCount(1);
     await expect.poll(() => lineOf(page, ids[0])).toMatch(/sent to no one$/);
     await expect(row(page, ids[0])).toHaveAttribute("aria-expanded", "false");
-    await expect(row(page, ids[0]).locator(".tl-st")).toHaveText("Send");
+    await expect(row(page, ids[0]).locator(".tl-st")).toHaveText("not sent");
     // The rows stand for the cards, which open on demand; the list's
     // group headings are a tab away.
     await expect(page.locator(".thread-card")).toHaveCount(0);
@@ -100,7 +100,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await composer.getByRole("button", { name: "Post comment" }).click();
     await expect(composer).toHaveCount(0);
     const [t] = (await api(d.base, d.token, `/api/artifacts/${aid}/threads`)).threads as { id: string }[];
-    await expect(row(page, t.id).locator(".tl-st")).toHaveText("Send");
+    await expect(row(page, t.id).locator(".tl-st")).toHaveText("not sent");
     await expect(row(page, t.id).locator(".tl-q")).toHaveText("Make the colours warmer.");
   });
 
@@ -168,7 +168,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     // The agent answers from outside the page: a newer line, "claude replied".
     await api(d.base, d.token, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Which half?", author_kind: "agent" }) });
     await expect.poll(() => lineOf(page, tid)).toMatch(/^@claude(-\d+)? replied$/);
-    await expect(row(page, tid).locator(".tl-st")).toHaveText("Reply");
+    await expect(row(page, tid).locator(".tl-st")).toHaveText("needs reply");
     await expect(card).toContainText("Which half?");
     await expect(card).toHaveAttribute("data-e2e-kept", "1");
     await expect(row(page, tid)).toHaveAttribute("aria-expanded", "true");

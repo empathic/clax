@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Version } from "../api";
 import type { Comment, Thread } from "../threads";
-import { type News, flagOf, news, segments } from "./strip-model";
+import { type News, flagOf, flyRows, news, segments } from "./strip-model";
 import type { Line, LineKind } from "./timeline-model";
 
 const line = (key: string, kind: LineKind, more: Partial<Line> = {}): Line => ({
@@ -31,6 +31,24 @@ describe("segments", () => {
   it("leaves out a line older than the oldest version, and has none without a version", () => {
     expect(segments([line("v1", "version", { v: 1 }), line("m", "made")]).map(g => g.since.length)).toEqual([0]);
     expect(segments([line("m", "made")])).toEqual([]);
+  });
+});
+
+describe("flyRows", () => {
+  const all = () => true;
+  it("lists a thread once, at its newest line about it alone, newest first", () => {
+    const since = [line("r", "answered", { ids: ["a"] }), line("f", "followed-up", { ids: ["b"] }), line("m2", "made", { ids: ["a"] }), line("m1", "made", { ids: ["b"] })];
+    expect(flyRows(since, all).map(r => (r.kind === "thread" ? [r.id, r.key] : r.key))).toEqual([["a", "r:a"], ["b", "f:b"]]);
+  });
+
+  it("keeps a line of several threads as one row, which does not stand for any one of them", () => {
+    const since = [line("s", "sent", { ids: ["a", "b"] }), line("m", "made", { ids: ["a"] })];
+    expect(flyRows(since, all).map(r => (r.kind === "many" ? ["many", r.ids] : ["thread", r.id]))).toEqual([["many", ["a", "b"]], ["thread", "a"]]);
+  });
+
+  it("leaves out threads it does not know, a line of several left with one is that thread's, and a line left with none is dropped", () => {
+    const since = [line("s", "sent", { ids: ["a", "gone"] }), line("m", "made", { ids: ["gone"] }), line("v", "made", { ids: [] })];
+    expect(flyRows(since, id => id !== "gone")).toEqual([{ kind: "thread", key: "s:a", at: since[0].at, id: "a" }]);
   });
 });
 

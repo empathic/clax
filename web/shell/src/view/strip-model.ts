@@ -29,6 +29,32 @@ export function segments(lines: Line[]): Segment[] {
   return out;
 }
 
+/** A row of a version's fly-out, under "Since vN": one thread (`id`), shown
+ * with its number, its words and its state now, at its newest line in the
+ * stretch; or a line of several threads (`ids`), which unfolds them. */
+export type FlyRow =
+  | { kind: "thread"; key: string; at: string; id: string }
+  | { kind: "many"; key: string; at: string; line: Line; ids: string[] };
+
+/** A stretch's lines (`since`, newest first) as its fly-out lists them,
+ * newest first: a thread once, at its newest line about it alone (what it
+ * needs now says more than "commented" then "replied"); a line of several
+ * threads as one row. Threads `known` does not know are left out, and a line
+ * left with none. */
+export function flyRows(since: readonly Line[], known: (id: string) => boolean): FlyRow[] {
+  const out: FlyRow[] = [];
+  const listed = new Set<string>();
+  for (const l of since) {
+    const ids = l.ids.filter(known);
+    if (ids.length > 1) { out.push({ kind: "many", key: l.key, at: l.at, line: l, ids }); continue; }
+    const id = ids[0];
+    if (id === undefined || listed.has(id)) continue;
+    listed.add(id);
+    out.push({ kind: "thread", key: `${l.key}:${id}`, at: l.at, id });
+  }
+  return out;
+}
+
 /** What happened while the drawer was collapsed. `to`: the handle a thread
  * went to, null for whichever agent takes it. */
 export type News =

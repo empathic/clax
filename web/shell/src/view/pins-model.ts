@@ -26,7 +26,7 @@ export function pinPlaces(threads: Thread[], resolved: Record<string, AnchorResu
 }
 
 /** The open threads on `file` that are not detached: the ones that have, or
- * will have once measured, a pin; what the top bar's Pins switch says it
+ * will have once measured, a pin; what the Pins switch says it
  * hides while it is off. */
 export function attachedThreads(threads: Thread[], resolved: Record<string, AnchorResult>, file: string | null): Thread[] {
   return threads.filter(t => t.status === "open" && t.anchor.file === file && !(resolved[t.id] && !resolved[t.id].found));
@@ -106,13 +106,35 @@ export function cardPlace(pin: { left: number; top: number }, stage: number, hei
   return low(left, CARD_W);
 }
 
-/** The narrowest the pin card's anchor label gets beside its head's worded buttons. */
-export const ANCHOR_MIN = 96;
-/** Whether the pin card's head shows its Resolve and Activity buttons as
- * icons (✓, →) rather than words: when, with the words, the anchor label
- * would be narrower than `ANCHOR_MIN`. `room` is the head's width; `rest`,
- * what its other parts take with the buttons worded, gaps included. */
-export const headCompact = (room: number, rest: number): boolean => room > 0 && room - rest < ANCHOR_MIN;
+/** The narrowest the pin card's anchor label is shown, cut short: narrower,
+ * it would be little more than an ellipsis. */
+export const ANCHOR_MIN = 48;
+/** How the pin card's head fits its width: `full`, the anchor label and the
+ * worded buttons ("✓ Resolve", "Activity →"); `bare`, the worded buttons
+ * without the label (it gives way first: the card's pin already points at
+ * what it is anchored to); `compact`, the buttons as icons (✓, →), only
+ * where even the words alone do not fit. `room` is the head's width; `rest`,
+ * what its parts other than the anchor label take with the buttons worded,
+ * the gaps between them included; `slot`, what the label's place takes
+ * beside its text, empty or not (its gap and margins); `label`, its text's
+ * whole width, which shows whenever it fits, however narrow. */
+export type HeadFit = "full" | "bare" | "compact";
+export function headFit(room: number, rest: number, slot = 0, label = Infinity): HeadFit {
+  const left = room - rest - slot;
+  if (room <= 0 || left >= Math.min(ANCHOR_MIN, label)) return "full";
+  return left >= 0 ? "bare" : "compact";
+}
+
+/** The Pins switch, as the more menu and the Activity drawer show it:
+ * whether the page's pins show, how many pins the page has (shown or not),
+ * and what shows or hides them. */
+export type PinsSwitch = { on: boolean; count: number; toggle(): void };
+/** The switch for a page with `count` pins, or null where it has nothing
+ * to switch: no pin, and the pins on. Off, it is always offered, to turn
+ * them back on. */
+export function pinsSwitch(on: boolean, count: number, toggle: () => void): PinsSwitch | null {
+  return on && !count ? null : { on, count, toggle };
+}
 
 /** Where this tab keeps a clax's Pins switch: sessionStorage, so the switch
  * lasts this tab's session and every clax starts with its pins on. */

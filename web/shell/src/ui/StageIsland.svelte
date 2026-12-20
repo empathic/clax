@@ -15,7 +15,7 @@
   // blocked the page from other sites (BlockedNotice) sits in the foot too,
   // loaded the first time a page reports one, for a clax still at `self`
   // (and, to whoever may approve, once it is `unrestricted`, to reload).
-  // The pins show while the top bar's Pins switch is on (`s.pins`); their
+  // The pins show while the Pins switch is on (`s.pins`); their
   // colours and the card a pin opens (ui/pin-chunk.ts) load after the first
   // paint, once the artifact has a thread. In comment mode a pin opens no
   // card (a press there opens the drawer on its thread, as before).
@@ -151,7 +151,7 @@
   {#if s.sheet === "keys" && KeysSheet}<KeysSheet onClose={() => ctl.closeSheet()} />{/if}
 {/if}
 
-{#snippet pinCard(t: Thread, n: number, close: () => void)}
+{#snippet pinCard(t: Thread, n: number, close: (back?: boolean) => void)}
   {#if pinChunk && viewReady(s)}
     <pinChunk.PinCard {ctl} s={s as ViewState & { data: Loaded }} {t} {n} threadState={pinStates?.get(t.id) ?? { kind: "unsent" }} onClose={close} />
   {/if}

@@ -12,11 +12,14 @@
   // picked). Other keys go to `onkeydown`. `onwant` runs when the box takes
   // the focus or an `@` is typed: the view then loads who an `@` reaches
   // beyond the artifact (`ArtifactController.wantReach`).
+  // The box grows with its text up to its cap (`max-height`, about eight
+  // lines; less where a caller's styles say so), then scrolls inside, the
+  // caret kept in view; the highlights behind the text scroll with it.
   import { type Mentionable, insertMention, mentionOptions, mentionQuery, segments } from "../view/mention-model";
 
   let { value = $bindable(""), who, label, placeholder, rows = 1, attach, onkeydown, oninput, onwant }: {
     value?: string; who: readonly Mentionable[]; label: string; placeholder?: string; rows?: number;
-    /** Runs on the textarea as it mounts (focus, growth). */
+    /** Runs on the textarea as it mounts (focus). */
     attach?: (el: HTMLTextAreaElement) => void | (() => void);
     onkeydown?(e: KeyboardEvent): void; oninput?(e: Event): void; onwant?(): void;
   } = $props();
@@ -52,13 +55,33 @@
     onkeydown?.(e);
   }
   const optId = (i: number) => `${uid}-o${i}`;
+  // Grown to its text, as far as its cap; past it, it scrolls (`capped`
+  // keeps the scrollbar's room in the box and in the highlights alike, so
+  // their lines wrap the same). Measuring from `auto` would move the text,
+  // so its scroll is kept, and the caret's line, which the browser brought
+  // into view as the text changed, stays so.
+  let bk: HTMLDivElement | undefined = $state();
+  let capped = $state(false);
+  const sync = () => { if (box && bk) bk.scrollTop = box.scrollTop; };
+  const grow = (el: HTMLTextAreaElement) => {
+    $effect(() => {
+      void value;
+      const top = el.scrollTop;
+      el.style.height = "auto";
+      const full = el.scrollHeight;
+      el.style.height = `${full}px`;
+      capped = full > el.clientHeight + 1;
+      el.scrollTop = top;
+      sync();
+    });
+  };
 </script>
 
-<div class="ta">
-  <div class="ta-bk" aria-hidden="true">{#each segs as s, i (i)}{#if s.mention}<mark class={s.mention.kind === "person" ? "ps" : "ag"}>{s.text}</mark>{:else}{s.text}{/if}{/each}{"\u200b"}</div>
+<div class={["ta", capped && "capped"]}>
+  <div class="ta-bk" aria-hidden="true" bind:this={bk}>{#each segs as s, i (i)}{#if s.mention}<mark class={s.mention.kind === "person" ? "ps" : "ag"}>{s.text}</mark>{:else}{s.text}{/if}{/each}{"\u200b"}</div>
   <textarea bind:this={box} bind:value aria-label={label} {placeholder} {rows} role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={`${uid}-list`}
-    aria-activedescendant={open && options.length ? optId(sel) : undefined} {@attach attach ?? (() => {})}
-    onkeydown={key} oninput={e => { at(); if (q) onwant?.(); oninput?.(e); }} onkeyup={at} onclick={at} onfocus={() => { closedAt = null; at(); onwant?.(); }} onblur={() => { closedAt = q?.at ?? null; }}></textarea>
+    aria-activedescendant={open && options.length ? optId(sel) : undefined} {@attach grow} {@attach attach ?? (() => {})}
+    onscroll={sync} onkeydown={key} oninput={e => { at(); if (q) onwant?.(); oninput?.(e); }} onkeyup={at} onclick={at} onfocus={() => { closedAt = null; at(); onwant?.(); }} onblur={() => { closedAt = q?.at ?? null; }}></textarea>
 </div>
 <div class="mm" id={`${uid}-list-box`} hidden={!open}>
   <p class="mm-h" id={`${uid}-hint`}>Mention to notify. An agent gets the thread.</p>
@@ -76,6 +99,8 @@
   :global {
     .ta { position: relative; }
     .ta > .ta-bk { position: absolute; inset: 0; color: transparent; pointer-events: none; overflow: hidden; }
+    .ta > textarea { max-height: calc(8 * 1.5em + 16px); overflow-x: hidden; overflow-y: auto; }
+    .ta.capped > textarea, .ta.capped > .ta-bk { scrollbar-gutter: stable; }
     .ta > .ta-bk mark { color: transparent; border-radius: 4px; background: var(--hover); box-shadow: 0 0 0 2px var(--hover); }
     .ta > .ta-bk mark.ag { background: var(--accent-tint); box-shadow: 0 0 0 2px var(--accent-tint); }
     .mm { border-top: 1px solid var(--border); padding: 4px; text-align: start; }

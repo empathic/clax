@@ -312,20 +312,24 @@ describe("lineText", () => {
 });
 
 describe("rowStatus", () => {
-  it("words each state, asks the viewer to act only where the next move is theirs, and tones the pill by whose move it is", () => {
+  it("words each state as a state, asks the viewer to act only where the next move is theirs, and tones the pill by whose move it is", () => {
     const cases: [ThreadState, string, boolean, RowTone][] = [
       [{ kind: "addressed", v: 6 }, "✓ v6", false, "quiet"],
-      [{ kind: "unsent" }, "Send", true, "act"],
-      [{ kind: "answered", agent: "claude" }, "Reply", true, "act"],
+      [{ kind: "unsent" }, "not sent", true, "act"],
+      [{ kind: "answered", agent: "claude" }, "needs reply", true, "act"],
       [{ kind: "with-agent", working: true }, "working", false, "agent"],
       [{ kind: "with-agent", working: false }, "sent", false, "agent"],
       [{ kind: "resolved" }, "resolved", false, "quiet"],
-      [{ kind: "stalled", why: "withheld" }, "approve", true, "act"],
+      [{ kind: "stalled", why: "withheld" }, "needs approval", true, "act"],
       [{ kind: "stalled", why: "declined" }, "declined", true, "act"],
       [{ kind: "stalled", why: "no_access" }, "no access", true, "act"],
       [{ kind: "stalled", why: "agent_ended" }, "no agent", true, "act"],
     ];
-    expect(cases.map(([s]) => rowStatus(s))).toEqual(cases.map(([, text, act, tone]) => ({ text, act, tone })));
+    expect(cases.map(([s]) => { const { text, act, tone } = rowStatus(s); return { text, act, tone }; })).toEqual(cases.map(([, text, act, tone]) => ({ text, act, tone })));
+    // Each says what it means in its title; an unsent thread says how to send it.
+    expect(cases.every(([s]) => rowStatus(s).hint.length > 0)).toBe(true);
+    expect(rowStatus({ kind: "unsent" }).hint).toBe("No agent has this thread yet. Send it below, or mention one with @");
+    expect(rowStatus({ kind: "answered", agent: "@claude" }).hint).toBe("@claude answered. It waits on your reply");
     expect(cases.map(([s]) => [isPending(s), isWaiting(s)])).toEqual([
       [false, false], [true, true], [true, true], [true, false], [true, false], [false, false], [true, true], [true, true], [true, true], [true, true],
     ]);

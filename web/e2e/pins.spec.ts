@@ -1,6 +1,6 @@
 // A pin shows its thread in place: hovered, its card opens beside it and
 // closes once the pointer leaves; pressed, the card stays (reply, resolve,
-// Activity →) until ×, Escape or a press outside. The top bar's Pins switch
+// Activity →) until ×, Escape or a press outside. The Pins switch
 // hides every pin for the tab's session; posting a comment turns them on.
 import { type Page } from "@playwright/test";
 import { test, expect, type Daemon, api, commentModeIn, openArtifact, postThread, publish, publishAs, registerSession } from "./fixtures";
@@ -33,7 +33,9 @@ test("hovering a pin shows its whole thread beside it, without opening the drawe
   await pin.hover();
   await expect(card).toBeVisible();
   await expect(card.locator(".pc-head .pc-anchor")).toContainText("h2");
-  await expect(card.locator(".pc-head .pc-st")).toHaveText("Send");
+  await expect(card.locator(".pc-head .pc-st")).toHaveText("not sent");
+  // A state, not a verb, and its title says what it means and how to act on it.
+  await expect(card.locator(".pc-head .pc-st")).toHaveAttribute("title", "No agent has this thread yet. Send it below, or mention one with @");
   await expect(card).toContainText("Make this two columns.");
   await expect(card.getByRole("combobox", { name: "Reply" })).toBeVisible();
   // Beside the pin, not over it.
@@ -81,12 +83,22 @@ test("Activity → opens the drawer on the thread and closes the card; Resolve r
   const card = page.locator(".pin-card");
   await expect(card).toBeVisible();
   await expect(drawerList(page)).toHaveCount(0);
-  // At the card's width the head keeps its anchor label readable: the two
-  // text buttons are icons, still named, titled, and the label at least 96 px.
-  await expect(card.locator(".pc-head")).toHaveClass(/compact/);
-  expect((await card.locator(".pc-anchor").boundingBox())!.width).toBeGreaterThanOrEqual(96);
-  await expect(card.locator(".pc-head .pc-act")).toHaveText("→");
+  // At the card's width the head's buttons keep their words (the anchor
+  // label gives way first), and rest as buttons: a hairline edge each,
+  // unlike the state pill, which has none.
+  await expect(card.locator(".pc-head")).not.toHaveClass(/compact/);
+  await expect(card.locator(".pc-head .pc-res")).toHaveText(/^✓\s?Resolve$/);
+  await expect(card.locator(".pc-head .pc-act")).toHaveText("Activity →");
   await expect(card.locator(".pc-head .pc-act")).toHaveAttribute("title", "Show this thread in Activity");
+  const edge = (sel: string) => card.locator(sel).evaluate(e => { const c = getComputedStyle(e); return c.borderTopWidth !== "0px" && c.borderTopStyle !== "none" && c.borderTopColor !== "rgba(0, 0, 0, 0)"; });
+  for (const b of [".pc-res", ".pc-act", ".pc-x"]) expect(await edge(`.pc-head ${b}`)).toBe(true);
+  expect(await edge(".pc-head .pc-st")).toBe(false);
+  // The anchor label shows only where it is readable, and never pushes a button out of the card.
+  const head = (await card.locator(".pc-head").boundingBox())!;
+  const x = (await card.locator(".pc-head .pc-x").boundingBox())!;
+  expect(x.x + x.width).toBeLessThanOrEqual(head.x + head.width + 0.5);
+  const label = card.locator(".pc-head .pc-anchor");
+  if (await label.isVisible()) expect((await label.boundingBox())!.width).toBeGreaterThanOrEqual(48);
   await card.getByRole("button", { name: /^Activity/ }).click();
   await expect(card).toHaveCount(0);
   await expect(drawerList(page)).toBeVisible();
@@ -100,6 +112,88 @@ test("Activity → opens the drawer on the thread and closes the card; Resolve r
   await page.keyboard.press("Enter");
   await expect(pin).toHaveCount(1);
 });
+
+/** Whether the card's newest message ends above its reply row, nothing of it under the row or its fade. */
+const newestClear = (page: Page) => page.locator(".pin-card").evaluate(c => {
+  const msgs = c.querySelectorAll(".msg");
+  const last = msgs[msgs.length - 1]?.getBoundingClientRect();
+  const reply = c.querySelector(".reply")?.getBoundingClientRect();
+  return !!last && !!reply && last.bottom <= reply.top && last.top >= c.querySelector(".pc-head")!.getBoundingClientRect().bottom;
+});
+
+test("a card shows its newest message whole above its reply row: at rest nothing fades over it, and capped it opens at its end and stays there as the reply grows", async ({ page }) => {
+  const { artifact, t, pin } = await withThread(page, "Pin newest");
+  await pin.click();
+  const card = page.locator(".pin-card");
+  await expect(card).toBeVisible();
+  // Short, uncapped: the reply row sits after the message and nothing fades over it.
+  await expect.poll(() => newestClear(page)).toBe(true);
+  await expect(card).not.toHaveAttribute("data-under");
+  // The row's shadow eases in: read once it has settled.
+  const fade = () => card.locator(".reply").evaluate(e => / -10px /.test(` ${getComputedStyle(e).boxShadow} `));
+  await expect.poll(fade).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  const long = "A remark long enough to take several lines of the card, so that a few of them fill it past its cap and its messages scroll. ".repeat(3);
+  for (let i = 0; i < 3; i++) await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${t.id}/comments`, { method: "POST", body: JSON.stringify({ body: `${i + 1}. ${long}` }) });
+  await expect(card).toHaveCount(0);
+  await pin.click();
+  await expect(card).toBeVisible();
+  await expect.poll(() => card.evaluate(c => c.scrollHeight > c.clientHeight + 1)).toBe(true);
+  // Capped, it opens at its end: the newest message whole above the reply row.
+  await expect.poll(() => newestClear(page)).toBe(true);
+  await expect(card).not.toHaveAttribute("data-under");
+  // A reply of several lines grows the row (its route and button wrap too); the newest message stays whole above it.
+  await card.getByRole("combobox", { name: "Reply" }).fill("One\nTwo\nThree\nFour");
+  await expect.poll(() => newestClear(page)).toBe(true);
+  // Scrolled up, the messages pass under the row, which says so with its fade.
+  await card.evaluate(c => { c.scrollTop = 0; });
+  await expect(card).toHaveAttribute("data-under", "");
+  await expect.poll(fade).toBe(true);
+});
+
+// Ten threads on ten headings in the page's first screen: in the drawer the
+// last of them is well below its fold, in either tab.
+const MANY = `<main>${Array.from({ length: 10 }, (_, i) => `<h3 id="h${i}" style="margin:0 0 40px">Heading ${i + 1}</h3>`).join("")}<div style="height:1200px"></div></main>`;
+for (const where of ["Threads", "Timeline", "collapsed"] as const) {
+  test(`Activity → brings the thread to the top of the drawer, its card open and its head in view, from a drawer ${where === "collapsed" ? "collapsed" : `open on ${where}`}`, async ({ page }) => {
+    await page.setViewportSize(DESKTOP);
+    const { artifact } = await publish(d.base, d.token, `Pin reveal ${where}`, { "index.html": MANY });
+    let last = "";
+    for (let i = 0; i < 10; i++) last = (await postThread(d.base, artifact.id, `Thread on heading ${i + 1}: ${"a longer remark that takes a few lines in the drawer. ".repeat(3)}`, `#h${i}`)).id;
+    await openArtifact(page, d.base, artifact.id, 1);
+    const pin = page.locator(`button.thread-pin[data-pin="${last}"]`);
+    await expect(pin).toBeVisible();
+    const list = drawerList(page);
+    if (where === "collapsed") {
+      await page.getByRole("button", { name: "Collapse activity" }).click();
+      await expect(list).toHaveCount(0);
+    } else {
+      await list.getByRole("tab", { name: new RegExp(`^${where}`) }).click();
+      await list.evaluate(e => { e.scrollTop = 0; });
+    }
+    await pin.click();
+    await page.locator(".pin-card").getByRole("button", { name: /^Activity/ }).click();
+    await expect(page.locator(".pin-card")).toHaveCount(0);
+    // Its card in the drawer (not the pin card's), open, its head near the top of the drawer's scroll area.
+    const card = list.locator(`.thread-card[data-thread="${last}"]`);
+    await expect(card).toBeVisible();
+    const head = where === "Threads" || where === "collapsed" && await list.getByRole("tab", { name: /^Threads/ }).getAttribute("aria-selected") === "true"
+      ? card : list.locator(`.tl-row[data-row="${last}"]`);
+    await expect(head).toBeVisible();
+    // Focus goes to the thread's head there, not back to the pin, whose focus would open its card again.
+    await expect(card.locator("button.card-head")).toBeFocused();
+    await expect(pin).not.toBeFocused();
+    // Wholly in view, and at the top, or as near it as the list's end allows.
+    await expect.poll(async () => {
+      const [h, l] = [(await head.boundingBox())!, (await list.boundingBox())!];
+      const end = await list.evaluate(e => e.scrollTop >= e.scrollHeight - e.clientHeight - 1);
+      return h.y >= l.y && (h.y - l.y <= 40 || end && h.y + Math.min(h.height, 120) <= l.y + l.height);
+    }).toBe(true);
+    expect(await list.evaluate(e => e.scrollTop)).toBeGreaterThan(0);
+    await expect(page.locator(".pin-card")).toHaveCount(0);
+  });
+}
 
 test("a tall card whose pin is near the stage's foot flips above it and keeps its reply row wholly in view", async ({ page }) => {
   await page.setViewportSize(DESKTOP);
@@ -152,18 +246,32 @@ test("a press inside the agent card a pin's card opened leaves the pin's card op
   await expect(agent).toBeVisible();
 });
 
-test("the Pins switch hides every pin for the tab's session, counts them, and a posted comment turns them back on", async ({ page }) => {
+test("the Pins switch, in the drawer's tab row and the more menu, hides every pin for the tab's session, counts them, and a posted comment turns them back on", async ({ page }) => {
   const { artifact, pin } = await withThread(page, "Pins switch");
-  const sw = page.locator(".topbar button.pins-switch");
-  await expect(sw).toHaveAttribute("aria-pressed", "true");
-  await expect(sw).toHaveText("Pins");
-  await sw.click();
+  // Not in the top bar itself.
+  const named = { name: /^Pins( off · \d+)?$/ };
+  await expect(page.locator(".topbar").getByRole("button", named)).toHaveCount(0);
+  const sw = () => drawerList(page).getByRole("button", named);
+  await expect(sw()).toHaveAttribute("aria-pressed", "true");
+  await expect(sw()).toHaveText("Pins");
+  await sw().click();
   await expect(pin).toHaveCount(0);
-  await expect(sw).toHaveAttribute("aria-pressed", "false");
-  await expect(sw).toHaveText("Pins off · 1");
+  await expect(sw()).toHaveAttribute("aria-pressed", "false");
+  await expect(sw()).toHaveText("Pins off · 1");
   // Kept across a reload in this tab.
   await page.reload();
-  await expect(page.locator(".topbar button.pins-switch")).toHaveText("Pins off · 1");
+  await expect(sw()).toHaveText("Pins off · 1");
+  await expect(page.locator("button.thread-pin")).toHaveCount(0);
+  // With the drawer collapsed, the more menu shows and hides them.
+  await page.getByRole("button", { name: "Collapse activity" }).click();
+  await expect(drawerList(page)).toHaveCount(0);
+  const more = page.getByRole("button", { name: "More", exact: true });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Show pins, 1 on the page" }).click();
+  await expect(page.locator("button.thread-pin")).toHaveCount(1);
+  await expect(more).toBeFocused();
+  await more.click();
+  await page.getByRole("menuitem", { name: "Hide pins, 1 on the page" }).click();
   await expect(page.locator("button.thread-pin")).toHaveCount(0);
   // Comment mode still works while the pins are off, and posting turns them on.
   const f = await openArtifact(page, d.base, artifact.id, 1);
@@ -174,8 +282,9 @@ test("the Pins switch hides every pin for the tab's session, counts them, and a 
   const composer = page.locator(".composer");
   await composer.locator("textarea").fill("Who are we hiring?");
   await composer.getByRole("button", { name: /^Post/ }).click();
-  await expect(page.locator(".topbar button.pins-switch")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("button.thread-pin")).toHaveCount(2);
+  await more.click();
+  await expect(page.getByRole("menuitem", { name: "Hide pins, 2 on the page" })).toBeVisible();
 });
 
 test("a pin is neutral while an agent has its thread, and takes the people colour once the agent answers", async ({ page }) => {

@@ -60,14 +60,15 @@
   // as the page started: `view/deciders.svelte.ts`), and then it is in its
   // place; one that comes later takes the bar's free end, beside the title,
   // so nothing moves. Until the controls show they are laid out, hidden.
-  // Before Comment, the Pins switch (an eye) hides every pin and highlight in
-  // the page for this tab's session, and while off says how many pins it
-  // hides ("Pins off · 12"); 900 px wide and narrower it is the eye alone.
+  // The Pins switch, which hides every pin and highlight in the page for this
+  // tab's session, is not in the bar: it is in the Activity drawer's tab row
+  // (SidebarViews.svelte) and, at every width, the more menu's Hide pins or
+  // Show pins.
   import { tick } from "svelte";
   import { fromStore } from "svelte/store";
   import { COMMENTS_OFF } from "../failure";
   import { type ArtifactController, commentsOff, viewReady } from "../view/artifact-controller";
-  import { attachedThreads } from "../view/pins-model";
+  import { attachedThreads, pinsSwitch } from "../view/pins-model";
   import { after } from "../clock";
   import { BAR_WAIT_MS, barDecided, decided as known } from "../view/deciders.svelte";
   import { analyticsOpen, botOpen, clone, cloneOpen, forkButton, forkOpen, getInClax, inspectable, legal, loading, moreMenu, permissions, permissionsOpen, publish, publishOpen, share, shareOpen, usage, who } from "./more-menu.svelte";
@@ -137,12 +138,6 @@
   <SampleCount {ctl} />
   {#if Who}<Who {ctl} {s} open={ctl.openCount(s)} />{/if}
   {#if s.declarationStale && !s.newer && !s.deleted}<button class="primary reload" onclick={() => ctl.reloadHere()}>Reload</button>{/if}
-  {#if !s.deleted}
-    {@const hidden = s.pins ? 0 : attachedThreads(s.threads, s.resolved, s.file).length}
-    <button class="pins-switch" aria-pressed={s.pins} title={`${s.pins ? "Hide" : "Show"} comment pins on the page`} onclick={() => ctl.togglePins()}
-      ><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3"/>{#if s.pins}<circle cx="8" cy="8" r="2" fill="currentColor"/>{:else}<path d="M3 13L13 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>{/if}</svg
-      ><span class="pins-word">Pins{s.pins ? "" : ` off${hidden ? ` · ${hidden}` : ""}`}</span></button>
-  {/if}
   <button class="comment" data-shell-control="comment" aria-pressed={s.commenting} disabled={s.deleted || !!live || !!s.spectator || off || s.showDraft !== null}
     title={live ? "Comment on the live page with the Clax extension" : s.spectator ? "Commenting is paused while you're viewing" : off ? COMMENTS_OFF : s.showDraft !== null ? "Comments go on published versions" : undefined}
     onclick={() => ctl.toggleComment()}>Comment <span class="kc" aria-hidden="true">C</span></button>
@@ -159,7 +154,7 @@
   <!-- The feedback menu's place while its integration starts, where the page knows it will (its button's box). -->
   <span class="slot" use:late>{#if feedbackMenu.current}<feedbackMenu.current />{:else if known.feedback && feedbackDeciding.current}<span class="fb fb-wait" aria-hidden="true"></span>{/if}</span>
   {#if MoreMenu}
-    <MoreMenu rawHref={s.deleted ? null : ctl.rawHref(s)} canCopy={!!navigator.clipboard && !s.deleted} onCopy={() => ctl.copyLink()} getHref={s.data.artifact.app && !s.deleted ? `/a/${encodeURIComponent(ctl.id)}/get` : null} onVersions={() => ctl.openMenu("versions")} pageHref={live?.page_url} onFork={forkable ? forkOpen.current : null} onClone={live || s.deleted ? null : cloneOpen.current} onShare={s.deleted ? null : shareOpen.current} onPublish={live || s.deleted ? null : publishOpen.current} onPermissions={mayApprove ? permissionsOpen.current : null} onAnalytics={analyticsOpen.current} onPeople={Who ? () => ctl.openMenu("people") : null} onBot={botOpen.current} usage={usage.current} legal={legal.current} inspectHref={inspectable.current && !s.deleted ? `/inspect/${ctl.id}${shown < latest ? `?v=${shown}` : ""}` : null} threads={{ open: s.panel, count: ctl.openCount(s), toggle: () => ctl.togglePanel() }} />
+    <MoreMenu rawHref={s.deleted ? null : ctl.rawHref(s)} canCopy={!!navigator.clipboard && !s.deleted} onCopy={() => ctl.copyLink()} getHref={s.data.artifact.app && !s.deleted ? `/a/${encodeURIComponent(ctl.id)}/get` : null} onVersions={() => ctl.openMenu("versions")} pageHref={live?.page_url} onFork={forkable ? forkOpen.current : null} onClone={live || s.deleted ? null : cloneOpen.current} onShare={s.deleted ? null : shareOpen.current} onPublish={live || s.deleted ? null : publishOpen.current} onPermissions={mayApprove ? permissionsOpen.current : null} onAnalytics={analyticsOpen.current} onPeople={Who ? () => ctl.openMenu("people") : null} onBot={botOpen.current} usage={usage.current} legal={legal.current} inspectHref={inspectable.current && !s.deleted ? `/inspect/${ctl.id}${shown < latest ? `?v=${shown}` : ""}` : null} threads={{ open: s.panel, count: ctl.openCount(s), toggle: () => ctl.togglePanel() }} pins={s.deleted ? null : pinsSwitch(s.pins, attachedThreads(s.threads, s.resolved, s.file).length, () => ctl.togglePins())} />
   {:else}
     <span class="more-slot"></span>
   {/if}
@@ -190,7 +185,7 @@
       .topbar { gap: 8px; }
       .topbar .bar-gap { margin-left: -8px; }
       .topbar .hide-nr, .topbar .kc { display: none; }
-      .topbar .inbox-link .word, .topbar .pins-switch .pins-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .topbar .inbox-link .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     }
   }
   :global(.topbar .tools), :global(.topbar .slot) { display: contents; }
@@ -202,11 +197,6 @@
   /* The feedback menu's button's box (FeedbackMenu.svelte), its count a badge over its corner, so the count moves nothing. */
   :global(.topbar .fb-wait) { flex: none; width: 32px; height: 32px; }
   :global(.topbar .fb .fb-btn .fb-count) { position: absolute; top: -4px; right: -6px; min-width: 16px; padding: 0 4px; font-size: 10.5px; line-height: 16px; }
-  /* The Pins switch: its eye, and its word; dashed while the pins are off. */
-  :global(.topbar .pins-switch) { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-  :global(.topbar .pins-switch svg) { width: 15px; height: 15px; flex: none; }
-  :global(.topbar .pins-switch[aria-pressed="false"]) { color: var(--muted); border-style: dashed; }
-  @media (max-width: 700px) { :global(.topbar .pins-switch .pins-word) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
   /* The title's tags fit what the controls leave them: they are laid out, and show, with the controls. */
   :global(.page:has(.tools.deciding) .ttl > .ttags) { display: none; }
 </style>

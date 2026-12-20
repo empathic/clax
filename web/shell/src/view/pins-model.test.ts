@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnchorResult } from "../../../bridge/src/protocol";
 import type { Thread } from "../threads";
-import { keepPins, pinsShown, ANCHOR_MIN, CARD_GAP, CARD_MAX_H, CARD_MIN_H, CARD_W, PIN_RIGHT_ROOM, attachedThreads, cardPlace, headCompact, pinPlaces, pinTone } from "./pins-model";
+import { keepPins, pinsShown, ANCHOR_MIN, CARD_GAP, CARD_MAX_H, CARD_MIN_H, CARD_W, PIN_RIGHT_ROOM, attachedThreads, cardPlace, headFit, pinPlaces, pinsSwitch, pinTone } from "./pins-model";
 
 const t = (id: string, file = "index.html", status: "open" | "resolved" = "open") => ({ id, status, anchor: { file } }) as unknown as Thread;
 const at = (x: number, y: number, w = 100, h = 20): AnchorResult => ({ id: "x", found: true, method: "selector", rect: { x, y, w, h } }) as AnchorResult;
@@ -91,11 +91,28 @@ describe("cardPlace", () => {
   });
 });
 
-describe("headCompact", () => {
-  it("drops the head's words for icons when they would leave the anchor label less than its least", () => {
-    expect(headCompact(314, 314 - ANCHOR_MIN)).toBe(false);
-    expect(headCompact(314, 315 - ANCHOR_MIN)).toBe(true);
-    expect(headCompact(0, 500)).toBe(false);
+describe("headFit", () => {
+  it("hides the anchor label first, and shows the buttons as icons only where their words alone do not fit", () => {
+    // The label at its least beside the words, in its place (gap and margins).
+    expect(headFit(320, 320 - 12 - ANCHOR_MIN, 12)).toBe("full");
+    expect(headFit(320, 321 - 12 - ANCHOR_MIN, 12)).toBe("bare");
+    // A short label shows whenever it fits whole.
+    expect(headFit(320, 320 - 12 - 30, 12, 30)).toBe("full");
+    expect(headFit(320, 321 - 12 - 30, 12, 30)).toBe("bare");
+    // The words alone, exactly, beside the label's empty place.
+    expect(headFit(320, 308, 12)).toBe("bare");
+    expect(headFit(320, 309, 12)).toBe("compact");
+    // Not measured yet: as it is drawn first.
+    expect(headFit(0, 500)).toBe("full");
+  });
+});
+
+describe("pinsSwitch", () => {
+  it("is offered while the page has pins, and always while they are off, to turn them back on", () => {
+    const toggle = () => {};
+    expect(pinsSwitch(true, 2, toggle)).toEqual({ on: true, count: 2, toggle });
+    expect(pinsSwitch(true, 0, toggle)).toBeNull();
+    expect(pinsSwitch(false, 0, toggle)).toEqual({ on: false, count: 0, toggle });
   });
 });
 

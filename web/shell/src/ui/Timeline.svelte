@@ -282,7 +282,7 @@
 <!-- A row's ID is its key's, so it never changes; read untracked, the watch
      on a collapsed row is not restarted when the list around it is recomputed.
      The row reads as the control it is: a chevron, the thread's number as a
-     neutral chip, its quote, and its state as a pill naming the next move;
+     neutral chip, its quote, and its state as a pill (a state, never a verb);
      only the pill carries colour. Open, the row and its card are one box. -->
 {#snippet row(key: string, id: string, end: boolean)}
   {@const t = byId.get(id)}
@@ -293,7 +293,7 @@
     <div class={["tl-thread", end && "tl-end", open && "open", p.fresh === id && "fresh"]} data-key={key}>
       {@render p.above?.(t, p.now)}
       <button type="button" class="tl-row" data-row={id} aria-expanded={open} onclick={() => toggle(id, !open)} {@attach !open && seen(untrack(() => id))}
-        >{@render chev()}<span class="tl-n">{#if n !== undefined}<span class="tl-num">{n}</span>{/if}</span><span class="tl-q">{#if p.fresh === id}<span class="fresh-tag">New</span>{/if}{#if p.detached.has(id)}<span class="tl-det">detached</span>{" · "}{/if}{plainText(t.comments[0]?.body ?? "")}</span><span class={["tl-st", st.tone]}>{st.text}</span></button>
+        >{@render chev()}<span class="tl-n">{#if n !== undefined}<span class="tl-num">{n}</span>{/if}</span><span class="tl-q">{#if p.fresh === id}<span class="fresh-tag">New</span>{/if}{#if p.detached.has(id)}<span class="tl-det">detached</span>{" · "}{/if}{plainText(t.comments[0]?.body ?? "")}</span><span class={["tl-st", st.tone]} title={st.hint}>{st.text}</span></button>
       {#if open}{@render p.card(t, { order, close: () => toggle(id, false) })}{/if}
     </div>
   {/if}

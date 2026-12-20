@@ -25,17 +25,18 @@
   // Each version drawn owns a stretch of the strip, from its line up to the
   // version above it (the newest, up to the plot's top): hovering it, or
   // focusing its button, opens that version's fly-out beside the strip, with
-  // its note, who published it, the threads it addressed and the lines
-  // since (`segments`, view/strip-model.ts); hovering or focusing a line
-  // there shows its threads, and a press on a line or a thread opens the
-  // drawer there (`onShow`), on the version's stretch itself the drawer as
-  // it is. While something new waits unseen (`fresh`: a comment posted, a
+  // its note, who published it, the threads it addressed and, since it,
+  // each thread once, newest first, with what it needs now, and each line of
+  // several threads (`segments`, `flyRows`, view/strip-model.ts); nothing in
+  // it moves under the pointer: a press on a thread opens the drawer there
+  // (`onShow`), a press on a line of several unfolds them in place, and one
+  // on the version's stretch itself opens the drawer as it is. While something new waits unseen (`fresh`: a comment posted, a
   // reply or a version, with the drawer collapsed) a dot pulses on the
   // inner edge at the newest line, still for reduced motion.
   import { relativeTime } from "../format";
   import type { Thread } from "../threads";
   import { type BandRow, MAX_UNITS, band, strokes } from "../view/band-model";
-  import { type Segment, segments } from "../view/strip-model";
+  import { type Segment, flyRows, segments } from "../view/strip-model";
   import { type Line, type Timeline, days, lineText, rowStatus } from "../view/timeline-model";
 
   type Props = {
@@ -59,6 +60,8 @@
    * start, a line's step, and the extra step at a day's break. */
   const W = 55, UNIT = 4.5, TOP = 16, FIRST = 14, STEP = 18, BREAK = 20;
   const SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  /** The fly-outs' lines of several threads the viewer unfolded, by the line's key: a press unfolds one, never the pointer passing over it. */
+  const unfolded: Record<string, boolean> = $state({});
   const pending = $derived(p.tl.pending.length);
   const waiting = $derived(p.tl.waiting.length);
   const needs = (n: number) => (n === 1 ? "needs you" : "need you");
@@ -123,12 +126,15 @@
   ]);
 </script>
 
-{#snippet mini(id: string)}
+<!-- A thread as the fly-outs show it: its number, its first comment, its
+     state now (what it needs, as a pill) and, under "Since", when its newest
+     line was; a press shows it in the drawer. -->
+{#snippet mini(id: string, at?: string)}
   {@const t = byId.get(id)}
   {@const st = p.tl.stateOf.get(id)}
   {#if t}
     <button type="button" class="fly-row" onclick={() => show(id)}>
-      <span class="fly-n">{p.numbers?.get(id) ?? "·"}</span><span class="fly-q">{(t.comments[0]?.body ?? "").replace(/\s+/g, " ").trim()}</span>{#if st}{@const r = rowStatus(st)}<span class={["fly-pill", r.act && "fly-act"]}>{r.text}</span>{/if}
+      <span class="fly-n">{p.numbers?.get(id) ?? "·"}</span><span class="fly-q">{(t.comments[0]?.body ?? "").replace(/\s+/g, " ").trim()}</span>{#if st}{@const r = rowStatus(st)}<span class={["fly-pill", r.act && "fly-act"]} title={r.hint}>{r.text}</span>{/if}{#if at}<span class="fly-when">{ago(at)}</span>{/if}
     </button>
   {/if}
 {/snippet}
@@ -136,26 +142,32 @@
 {#snippet fly(g: Segment)}
   {@const l = g.line}
   {@const addressed = l.ids.filter(id => byId.has(id))}
+  {@const rows = flyRows(g.since, id => byId.has(id))}
   <div class="rail-fly" role="group" aria-label={`Version ${l.v}`}>
     <div class="fly-v"><span class="fly-chip">v{l.v}</span><b>{l.note || (l.v === 1 ? "First version" : `Version ${l.v}`)}</b><span class="fly-when">{ago(l.at)}</span></div>
     <p class="fly-sub">Published by {l.who}{g.current ? " · current" : ""}{addressed.length ? `, addressing ${plural(addressed.length, "comment")}:` : ". It addressed no comments."}</p>
     {#if addressed.length}<div class="fly-addr">{#each addressed as id (id)}{@render mini(id)}{/each}</div>{/if}
-    {#if g.since.length}
+    {#if rows.length}
       <h4 class="fly-h">Since v{l.v}</h4>
-      {#each g.since as x (x.key)}
-        {@const ids = x.ids.filter(id => byId.has(id))}
-        {@const wants = ids.some(id => { const st = p.tl.stateOf.get(id); return !!st && rowStatus(st).act; })}
-        <div class="fly-line">
-          <button type="button" class="fly-head" onclick={() => show(x.here[0] ?? ids[0] ?? null)}>
-            <span class={["fly-ic", wants && "fly-act"]} aria-hidden="true">{wants ? "●" : "·"}</span><span class="fly-t">{lineText(x, p.tl.stateOf).text}</span><span class="fly-when">{ago(x.at)}</span>
-          </button>
-          {#if ids.length}<div class="fly-more">{#each ids as id (id)}{@render mini(id)}{/each}</div>{/if}
-        </div>
-      {/each}
+      <div class="fly-since">
+        {#each rows as r (r.key)}
+          {#if r.kind === "thread"}
+            {@render mini(r.id, r.at)}
+          {:else}
+            {@const wants = r.ids.some(id => { const st = p.tl.stateOf.get(id); return !!st && rowStatus(st).act; })}
+            <div class="fly-line">
+              <button type="button" class="fly-head" aria-expanded={!!unfolded[r.key]} onclick={() => { unfolded[r.key] = !unfolded[r.key]; }}>
+                <span class={["fly-ic", wants && "fly-act"]} aria-hidden="true">{wants ? "●" : "·"}</span><span class="fly-t">{lineText(r.line, p.tl.stateOf).text}</span><span class="fly-when">{ago(r.at)}<svg class="fly-chev" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2L6.5 5L3.5 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              </button>
+              {#if unfolded[r.key]}<div class="fly-more">{#each r.ids as id (id)}{@render mini(id)}{/each}</div>{/if}
+            </div>
+          {/if}
+        {/each}
+      </div>
     {:else}
       <p class="fly-sub">No comments on v{l.v} since.</p>
     {/if}
-    <p class="fly-foot">Hover a line for its comments · click to open it</p>
+    <p class="fly-foot">Click a thread to show it in Activity</p>
   </div>
 {/snippet}
 
@@ -257,13 +269,15 @@
     .fly-ic { text-align: center; color: var(--muted); } .fly-ic.fly-act { color: var(--you-ink); }
     .fly-t, .fly-q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .fly-when { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
-    .fly-more { max-height: 0; overflow: hidden; opacity: 0; padding: 0 8px 0 30px; }
-    .fly-line:hover > .fly-more, .fly-line:focus-within > .fly-more { max-height: 320px; opacity: 1; }
-    @media (prefers-reduced-motion: no-preference) { .fly-more { transition: max-height .2s ease .18s, opacity .2s ease .18s; } }
-    .fly-row, .fly-row:not(:disabled):hover { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 6px; align-items: center; width: 100%; min-height: 26px; padding: 3px 6px; margin: 0 0 3px;
+    .fly-more { padding: 0 8px 0 30px; }
+    .fly-chev { width: 10px; height: 10px; margin-left: 4px; vertical-align: -1px; } .fly-head[aria-expanded="true"] .fly-chev { transform: rotate(90deg); }
+    .fly-row, .fly-row:not(:disabled):hover { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; grid-auto-columns: auto; grid-auto-flow: column; gap: 6px; align-items: center; width: 100%; min-height: 26px; padding: 3px 6px; margin: 0 0 3px;
       background: none; border: 0; border-radius: 6px; text-align: left; font: 400 12.5px/1.4 var(--font); color: var(--fg); white-space: normal; }
     .fly-row:not(:disabled):hover { background: var(--card); }
-    .fly-n { color: var(--muted); }
+    .fly-n { color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+    /* Under "Since", a thread's row lines up with a line's: number under the line's mark. */
+    .fly-since > .fly-row, .fly-since > .fly-row:not(:disabled):hover { margin: 0; padding: 6px 8px; border-radius: 7px; }
+    .fly-since > .fly-row:not(:disabled):hover { background: var(--hover); }
     .fly-pill { font: 500 11.5px/18px var(--font); padding: 0 8px; border-radius: 999px; background: var(--hover); color: var(--muted); white-space: nowrap; }
     .fly-pill.fly-act { background: var(--comment-hl); color: var(--you-ink); font-weight: 600; }
     .fly-foot { margin: 4px 8px; font-size: 11.5px; color: var(--muted); }

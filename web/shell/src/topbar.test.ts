@@ -209,6 +209,28 @@ describe("Echo top bar parts", () => {
     vi.unstubAllGlobals();
   });
 
+  it("the more menu lists Hide pins or Show pins at every width, with the page's pins, which toggles them and closes the menu with focus back", async () => {
+    const toggle = vi.fn();
+    for (const width of [901, 700]) {
+      stubWidth(width);
+      for (const on of [true, false]) {
+        const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: { open: false, count: 3, toggle: vi.fn() }, pins: { on, count: 4, toggle } });
+        const b = m.root.querySelector<HTMLButtonElement>("button.icon")!;
+        flush(() => b.click());
+        await new Promise(r => setTimeout(r));
+        const item = m.root.querySelector<HTMLElement>("[role=menuitem].pins-item")!;
+        expect(item.textContent!.replace(/\s+/g, " ")).toBe(`${on ? "Hide" : "Show"} pins 4`);
+        expect(item.getAttribute("aria-label")).toBe(`${on ? "Hide" : "Show"} pins, 4 on the page`);
+        flush(() => item.click());
+        expect(m.root.querySelector("[role=menu]")).toBeNull();
+        expect(document.activeElement).toBe(b);
+        m.unmount();
+      }
+    }
+    expect(toggle).toHaveBeenCalledTimes(4);
+    vi.unstubAllGlobals();
+  });
+
   it("the more menu's button stands in for the threads, and carries a dot over its corner while a question waits with the threads hidden", async () => {
     stubWidth(901);
     const html = document.documentElement;

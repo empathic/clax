@@ -84,6 +84,7 @@ test("an agent's reply with the drawer collapsed is told beside the strip, and S
 test("each version on the strip has its own fly-out with its note and what it addressed, and a thread there opens the drawer on it", async ({ page }) => {
   const { aid, sid, ids: [tid] } = await fresh("Versions", 1);
   await publishNext(d.base, d.token, sid, aid, 1, { note: "Two columns", addresses: [tid] });
+  await postThread(d.base, aid, "Tighten the footer.");
   await openArtifact(page, d.base, aid, 2);
   const zones = page.locator(".viewer .rail-zone");
   await expect(zones).toHaveCount(2);
@@ -93,6 +94,11 @@ test("each version on the strip has its own fly-out with its note and what it ad
   await expect(v2).toBeVisible();
   await expect(v2.locator(".fly-v b")).toHaveText("Two columns");
   await expect(v2.locator(".fly-sub").first()).toHaveText(/ · current, addressing 1 comment:$/);
+  // Since v2, the thread posted after it: its words and what it needs, not "commented".
+  const since = v2.locator(".fly-since > .fly-row");
+  await expect(since).toHaveCount(1);
+  await expect(since.locator(".fly-q")).toHaveText("Tighten the footer.");
+  await expect(since.locator(".fly-pill")).toHaveText("not sent");
   await expect(v1).toBeHidden();
   await walkthroughShot(page, "strip-flyout", { clip: page.locator(".viewer"), pad: 0 });
   // Its neighbour has its own.

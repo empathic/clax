@@ -276,6 +276,20 @@ const threadIds = (ts: Thread[]) => ts.map(t => t.id).join(",");
 /** How long a thread the address names waits for its card to render. */
 const REVEAL_MS = 5000;
 
+/** The room kept above an element brought to the top of its scroll area. */
+const TOP_ROOM = 8;
+/** Scrolls `el`'s nearest scrolling ancestor, and only it, so that `el`'s
+ * top sits `TOP_ROOM` below that area's top (as near as its scroll range
+ * allows). */
+function toTop(el: HTMLElement): void {
+  for (let sc = el.parentElement; sc; sc = sc.parentElement) {
+    const o = getComputedStyle(sc).overflowY;
+    if (o !== "auto" && o !== "scroll") continue;
+    sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - TOP_ROOM;
+    return;
+  }
+}
+
 export class ArtifactController {
   readonly state: Store<ViewState>;
   readonly id: string;
@@ -2076,14 +2090,21 @@ export class ArtifactController {
     if (t?.status === "resolved" && Date.now() <= r.until) this.resolveThread(t);
   }
   hover(t: Thread | null): void { this.set({ hovered: t?.id ?? null }); }
-  /** Scrolls thread `tid`'s card into view once it renders (the thread
-   * list loads after the first paint), within `REVEAL_MS`; dropped when the
-   * selection moves on. */
-  private reveal(tid: string): void {
+  /** Brings thread `tid`'s card in the drawer to the top of the drawer's
+   * scroll area once it renders (the thread list loads after the first
+   * paint; in the timeline its row opens on the selection), within
+   * `REVEAL_MS`; dropped when the selection moves on. In the timeline its
+   * row's head goes there, above the open card. Only the drawer's card
+   * counts: a pin's card shows the same thread over the frame, before the
+   * drawer in the document, and may not have gone yet. */
+  private reveal(tid: string, focus = false): void {
     const shown = (): boolean => {
       if (this.s.selected !== tid) return true;
-      const card = [...document.querySelectorAll<HTMLElement>(".thread-card")].find(c => c.dataset.thread === tid);
-      card?.scrollIntoView({ block: "nearest" });
+      const card = [...document.querySelectorAll<HTMLElement>("aside.sidebar .thread-card")].find(c => c.dataset.thread === tid);
+      if (card) {
+        toTop(card.closest<HTMLElement>(".tl-thread") ?? card);
+        if (focus) card.querySelector<HTMLElement>("button.card-head")?.focus({ preventScroll: true });
+      }
       return !!card;
     };
     if (shown()) return;
@@ -2106,9 +2127,9 @@ export class ArtifactController {
    * page) and its card opens over the frame (Pins.svelte); the drawer stays
    * as it is. */
   pressPin(t: Thread): void { this.selectThread(t); }
-  /** "Activity →" on a pin's card: the drawer opens on the thread, brought into view. */
-  showInDrawer(t: Thread): void { this.openPin(t); this.reveal(t.id); }
-  /** The top bar's Pins switch: hides or shows every pin and highlight in the page, for this tab's session. */
+  /** "Activity →" on a pin's card: the drawer opens on the thread, brought into view, and focus goes to the thread's head there. */
+  showInDrawer(t: Thread): void { this.openPin(t); this.reveal(t.id, true); }
+  /** The Pins switch (the Activity drawer's tab row, the more menu): hides or shows every pin and highlight in the page, for this tab's session. */
   togglePins(): void { this.setPins(!this.s.pins); }
   private setPins(on: boolean): void {
     if (on === this.s.pins) return;

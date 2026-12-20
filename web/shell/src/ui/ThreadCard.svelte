@@ -197,10 +197,6 @@
       onSend(t, toOf(a.send));
     })());
   };
-  // The box grows with its text.
-  const grow = (el: HTMLTextAreaElement) => {
-    $effect(() => { void reply; el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; });
-  };
   // Resolve acts on the whole thread, from its head; every resolve shows a
   // toast whose Undo puts the thread back as it was.
   const resolveNow = (e: Event) => {
@@ -362,7 +358,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <form class={["reply", noReply && "bare"]} onclick={e => e.stopPropagation()} onsubmit={e => e.preventDefault()}>
       {#if !noReply}
-        <MentionBox bind:value={reply} {who} onwant={onWant} label="Reply" placeholder="Reply… @agent sends it to an agent" attach={grow} onkeydown={replyKey} oninput={() => onReplyText?.(t, reply)} />
+        <MentionBox bind:value={reply} {who} onwant={onWant} label="Reply" placeholder="Reply… @agent sends it to an agent" onkeydown={replyKey} oninput={() => onReplyText?.(t, reply)} />
       {/if}
       <div class="cbar">
         {#if !noReply}
@@ -489,7 +485,7 @@
     .thread-card .reply.bare .cbar { border-top: 0; padding: 0; justify-content: flex-end; }
     .thread-card .ta { position: relative; }
     .thread-card .ta textarea, .thread-card .ta .ta-bk { margin: 0; padding: 8px 10px; font: 400 13.5px/1.5 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; border: 0; width: 100%; box-sizing: border-box; letter-spacing: normal; }
-    .thread-card .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: 36px; outline: none; overflow: hidden; box-shadow: none; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+    .thread-card .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: 36px; outline: none; box-shadow: none; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
     /* The action row: who hears of it, and the button. When both do not fit whole on one line, the button wraps under the route line (flex-wrap breaks on each item's whole width) and keeps its whole label; only a label wider than the card ends in an ellipsis, its whole text in its title. */
     .thread-card .cbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; border-top: 1px solid var(--border); min-width: 0; }
     .thread-card .cbar > span.route { flex: 1 1 auto; min-width: 0; }

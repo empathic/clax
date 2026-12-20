@@ -11,21 +11,26 @@
   // Threads tabs, directly above the list they switch, and the list: the
   // timeline (Timeline.svelte) or the thread list's sections, which the
   // sidebar gives as `sections`. The Threads tab carries a badge with how
-  // many threads wait on a person, and says so in its name. Loaded apart from the
+  // many threads wait on a person, and says so in its name. At the row's
+  // end, in the artifact view, the Pins switch (`view.pins`, an eye and
+  // "Pins", pressed while the page's pins show) hides every pin and
+  // highlight in the page for the tab's session, and while off says how
+  // many pins it hides ("Pins off · 12"). Loaded apart from the
   // sidebar (Sidebar.svelte's `view`), so the extension's side panel, which
   // shows the thread list alone, carries none of this; the timeline is
   // computed here, once, for the tabs and the list.
   import type { Snippet } from "svelte";
   import type { Version } from "../api";
   import type { Thread, Viewer } from "../threads";
+  import type { PinsSwitch } from "../view/pins-model";
   import { timeline } from "../view/timeline-model";
   import { type Working, sameNames } from "../view/working-model";
   import type { SidebarView } from "./sidebar-view.svelte";
   import Timeline from "./Timeline.svelte";
 
   type Props = {
-    /** The view shown, its switch, and the sidebar's outer edge (right by default). */
-    view: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right" };
+    /** The view shown, its switch, the sidebar's outer edge (right by default), and the Pins switch, where the page has pins to hide. */
+    view: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right"; pins?: PinsSwitch | null };
     threads: Thread[]; versions: Version[]; working?: Working[]; claimed?: readonly string[]; me?: Viewer | null;
     /** Agents by participant handle (`timeline`'s `names`). */
     names?: ReadonlyMap<string, string>;
@@ -92,6 +97,12 @@
         onclick={() => view.onChange(v)} onkeydown={e => key(e, i)}>{LABELS[v]}{#if v === "threads" && needs}<span class="sb-badge" aria-hidden="true">{tl.waiting.length}</span>{/if}</button>
     {/each}
   </div>
+  {#if view.pins}
+    {@const pins = view.pins}
+    <button type="button" class="ghost sb-pins" aria-pressed={pins.on} title={`${pins.on ? "Hide" : "Show"} comment pins on the page`} onclick={() => pins.toggle()}
+      ><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3"/>{#if pins.on}<circle cx="8" cy="8" r="2" fill="currentColor"/>{:else}<path d="M3 13L13 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>{/if}</svg
+      >Pins{pins.on ? "" : ` off${pins.count ? ` · ${pins.count}` : ""}`}</button>
+  {/if}
 </div>
 <div role="tabpanel" class="sb-panel" id="sb-panel" aria-labelledby={`sb-tab-${view.now}`}>
   {#if view.now === "timeline"}
@@ -113,6 +124,12 @@
     .sb-tab { margin-bottom: -1px; border-bottom: 2px solid transparent; font: 600 14px/1.2 var(--font); color: var(--muted); }
     .sb-tab:not(:disabled):hover { background: none; border-color: transparent; color: var(--fg); }
     .sb-tab[aria-selected="true"], .sb-tab[aria-selected="true"]:not(:disabled):hover { color: var(--fg); border-bottom-color: var(--fg); }
+    /* The Pins switch, at the row's end, level with the tabs' words: an eye and its word, quiet; struck through and dashed while the pins are off. */
+    .sb-pins { align-self: center; margin-left: auto; gap: 6px; min-height: 28px; padding: 4px 8px; font: 500 12.5px/1.2 var(--font); color: var(--muted); white-space: nowrap; }
+    .sb-pins svg { width: 15px; height: 15px; flex: none; }
+    .sb-pins:not(:disabled):hover { color: var(--fg); }
+    .sb-pins[aria-pressed="false"] { border-style: dashed; border-color: var(--border-strong); }
+    .sb-pins[aria-pressed="false"]:not(:disabled):hover { border-color: var(--border-strong); }
     .sb-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 999px; background: var(--you); color: var(--on-you); font: 700 11px/18px var(--font); text-align: center; vertical-align: 1px; }
     .sb-panel { display: flex; flex-direction: column; gap: 10px; }
     @media (max-width: 700px) { .sb-tab { min-height: 40px; } }
