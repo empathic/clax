@@ -68,7 +68,9 @@ open to the world, db documents written from a site, a room, threads, an
 inbox, a tag, a deleted artifact), then a fixed list of requests with each
 actor's own cookies and tokens, replayed on this Worker with no new
 sign-in, at once and again after its pass over every artifact completes,
-then a few writes and a sign-out. The
+then a few writes and a sign-out, each clax's threads held by its shell
+object once the passes ran; last, a comment sent at once with the move of
+its clax's threads, on the older state again, kept once. The
 script's header says what it compares and how; a difference the change
 intends goes in its `ALLOWED`, citing where it is documented.
 
