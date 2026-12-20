@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 /// every clax on the Worker has a shell object.
 ///
 /// While [`Stores::kept`] is set the daemon holds every artifact's threads
-/// and moves none, as before moves opened: a test writes its threads and
+/// and moves none, as a local daemon does: a test writes its threads and
 /// reads its answers then, and [`begun`] lets moves go on.
 #[derive(Default)]
 struct Stores {

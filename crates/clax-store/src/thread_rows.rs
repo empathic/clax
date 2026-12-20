@@ -15,7 +15,9 @@
 //! history, agents' feedback, approvals, questions, jobs, queues, remote
 //! links, ClaxBot follow-ups) do not move: what a thread write changes of
 //! them crosses through the outbox, or the move refuses
-//! ([`move_refusal`], [`UNMOVED`]).
+//! ([`move_refusal`]). Every other artifact's threads move: at their
+//! first thread request at the instance and from the host's pass
+//! (`clax_http::thread_host`).
 //!
 //! # The move
 //!
@@ -149,7 +151,7 @@ pub const THREAD_TABLES: &[ClaxTable] = &[
 /// with why: rows the instance keeps for its own reasons. A move refuses
 /// an artifact whose threads some of them reference ([`move_refusal`]),
 /// and what a thread write changes of the others crosses through the
-/// outbox or is listed in [`UNMOVED`].
+/// outbox.
 pub const STAYS: &[(&str, &str)] = &[
     (
         "audit_events",
@@ -277,35 +279,9 @@ pub const STAYS: &[(&str, &str)] = &[
     ),
 ];
 
-/// A change a thread write makes of the instance's own rows that the
-/// outbox does not carry yet, or a reader at the instance that still
-/// reads the thread tables: while any is listed, [`Store::begin_threads_move`]
-/// refuses every artifact, so no thread moves and none of these is lost.
-#[derive(Clone, Copy, Debug)]
-pub struct Unmoved {
-    pub what: &'static str,
-    pub at: &'static str,
-}
-
 /// How many threads one page of a move's summaries writes
 /// ([`Store::summarise_moving`]).
 pub const SUMMARY_PAGE: usize = 50;
-
-/// What the outbox does not carry yet (see [`Unmoved`]): nothing, so
-/// every artifact's threads may move ([`moves_open`]). Delivered: audit
-/// records, a quickstart's stop, an agent reply's inbox items, a look's
-/// read marks, the threads' summaries and comment digests (the instance
-/// reads attention, participants, a publish's inbox items, its
-/// deliveries, sessions' owned threads and who approves first from
-/// them), and a person's comment that may send to agents
-/// (`comment.sends`, decided at the instance). The other way, a publish's
-/// version links ([`link_moved_in`]) and what the instance decides of a
-/// thread's delivery and ownership (`thread.delivery`). The clip and
-/// thread events are read or told from the thread's own store
-/// (`clax_http::thread_host::ThreadHost::clip`,
-/// `clax_http::clax_link::DocsHeard`), and an artifact's delete takes the
-/// instance's summaries of its moved threads.
-pub const UNMOVED: &[Unmoved] = &[];
 
 /// An artifact's thread rows as one store hands them to another
 /// ([`Store::export_threads`]), with the newest viewer fold
@@ -345,12 +321,6 @@ impl ThreadsDue {
             && self.moves.is_empty()
             && self.transfers.is_empty()
     }
-}
-
-/// Whether an artifact's threads may move ([`Store::begin_threads_move`]):
-/// once [`UNMOVED`] lists nothing.
-pub const fn moves_open() -> bool {
-    UNMOVED.is_empty()
 }
 
 /// Where an artifact's thread rows stand at the instance.
@@ -1376,45 +1346,12 @@ impl Store {
         })
     }
 
-    /// Starts (or resumes) moving artifact `aid`'s threads to its own
-    /// store: fences them here ([module docs](self), step 1).
-    ///
-    /// # Errors
-    /// `threads_not_movable` while [`UNMOVED`] lists anything, or for an
-    /// artifact [`move_refusal`] names a reason for: nothing is fenced and
-    /// its threads stay here. `NotFound` for an artifact this store does
-    /// not hold.
-    pub fn begin_threads_move(&self, aid: &ArtifactId) -> Result<MoveState> {
-        if !UNMOVED.is_empty() {
-            return Err(not_movable(format!(
-                "a thread write still changes what the outbox does not carry: {}",
-                UNMOVED
-                    .iter()
-                    .map(|u| u.what)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )));
-        }
-        self.fence_threads(aid)
-    }
-
-    /// [`Store::begin_threads_move`] whatever [`UNMOVED`] lists: for a test
-    /// that moves one artifact's threads before every write effect crosses
-    /// the outbox (the Worker's test routes). [`move_refusal`]'s reasons
-    /// still refuse.
-    ///
-    /// # Errors
-    /// As [`Store::begin_threads_move`], [`UNMOVED`] aside.
-    pub fn begin_threads_move_for_test(&self, aid: &ArtifactId) -> Result<MoveState> {
-        self.fence_threads(aid)
-    }
-
     /// What a pass over every artifact owes, up to `limit` of each kind
     /// ([`ThreadsDue`]): the moves that stopped, the moved artifacts with
-    /// queued operations, the threads crossing between two stores, and,
-    /// when `open`, the artifacts not deleted whose threads have not
-    /// moved, in ID order after `after`.
-    pub fn threads_due(&self, after: Option<&str>, open: bool, limit: usize) -> Result<ThreadsDue> {
+    /// queued operations, the threads crossing between two stores, and
+    /// the artifacts not deleted whose threads have not moved, in ID order
+    /// after `after`.
+    pub fn threads_due(&self, after: Option<&str>, limit: usize) -> Result<ThreadsDue> {
         self.with_read(|c| {
             let ids = |sql: &str, binds: &[&dyn rusqlite::ToSql]| -> Result<Vec<ArtifactId>> {
                 let raw: Vec<String> = c
@@ -1436,17 +1373,13 @@ impl Store {
                 "SELECT DISTINCT artifact_id FROM threads_inbound ORDER BY artifact_id LIMIT ?1",
                 &[&limit],
             )?;
-            let moves = if open {
-                ids(
-                    "SELECT id FROM artifacts
-                      WHERE deleted_at IS NULL AND id > ?1
-                        AND id NOT IN (SELECT artifact_id FROM threads_moved)
-                      ORDER BY id LIMIT ?2",
-                    &[&after.unwrap_or(""), &limit],
-                )?
-            } else {
-                Vec::new()
-            };
+            let moves = ids(
+                "SELECT id FROM artifacts
+                  WHERE deleted_at IS NULL AND id > ?1
+                    AND id NOT IN (SELECT artifact_id FROM threads_moved)
+                  ORDER BY id LIMIT ?2",
+                &[&after.unwrap_or(""), &limit],
+            )?;
             let transfers: Vec<String> = c
                 .prepare(
                     "SELECT thread_id FROM thread_transfers ORDER BY created_at, thread_id LIMIT ?1",
@@ -1462,8 +1395,14 @@ impl Store {
         })
     }
 
-    /// [`Store::begin_threads_move`] without [`UNMOVED`]'s refusal.
-    pub(crate) fn fence_threads(&self, aid: &ArtifactId) -> Result<MoveState> {
+    /// Starts (or resumes) moving artifact `aid`'s threads to its own
+    /// store: fences them here ([module docs](self), step 1).
+    ///
+    /// # Errors
+    /// `threads_not_movable` for an artifact [`move_refusal`] names a
+    /// reason for: nothing is fenced and its threads stay here. `NotFound`
+    /// for an artifact this store does not hold.
+    pub fn begin_threads_move(&self, aid: &ArtifactId) -> Result<MoveState> {
         let now = self.now();
         self.with_tx(|tx| {
             let id = aid.as_str();

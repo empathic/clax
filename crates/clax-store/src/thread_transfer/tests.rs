@@ -46,7 +46,7 @@ fn comment(body: &str) -> NewComment {
 /// Moves page `aid`'s threads from the instance `i` to its own store `c`,
 /// every step of the move.
 fn move_page(i: &Store, c: &Store, aid: &ArtifactId) {
-    i.begin_threads_move_for_test(aid).unwrap();
+    i.begin_threads_move(aid).unwrap();
     let rows = i.export_threads(aid).unwrap();
     c.import_threads(aid, &rows).unwrap();
     i.forget_threads(aid).unwrap();
@@ -308,7 +308,7 @@ fn a_thread_crosses_once_in_each_case() {
         // Re-filed already: no re-filing takes it again until it crossed.
         assert!(matches!(w.refile(), Err(CoreError::Conflict { .. })));
         assert_eq!(
-            w.i.threads_due(None, false, 10).unwrap().transfers,
+            w.i.threads_due(None, 10).unwrap().transfers,
             vec![w.tid.clone()]
         );
         assert!(w.carry_until(Step::Done));

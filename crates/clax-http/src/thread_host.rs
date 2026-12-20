@@ -26,11 +26,9 @@
 //! (lazily, in [`MovingThreads::hold`]) and from the host's timer, a batch
 //! of artifacts at a time ([`pass`], wanted whenever [`next_pass`] finds
 //! something owed), as each clax's access record moves
-//! (`crate::access_host`). Neither begins one while
-//! [`clax_store::thread_rows::UNMOVED`] lists anything (the store refuses
-//! every move until the outbox carries every write effect of a thread);
-//! it lists nothing, so moves are open
-//! ([`clax_store::thread_rows::moves_open`]).
+//! (`crate::access_host`). Every artifact's threads move but those the
+//! store refuses (`clax_store::thread_rows::move_refusal`), which stay
+//! here.
 //!
 //! # The clax's side
 //!
@@ -672,9 +670,9 @@ impl<H: ThreadHost> MovingThreads<H> {
             let lock = self.lock_of(aid);
             let read = lock.clone().read_owned().await;
             match self.state(aid).await? {
-                // Moved at its first request, once moves are open; one the
-                // store refuses stays here.
-                None if !tried && clax_store::thread_rows::moves_open() => {
+                // Moved at its first request; one the store refuses stays
+                // here.
+                None if !tried => {
                     drop(read);
                     tried = true;
                     match self.move_threads(aid).await {
@@ -717,27 +715,11 @@ impl<H: ThreadHost> MovingThreads<H> {
     /// ([`clax_store::thread_rows`]). One moved already is left as it is.
     ///
     /// # Errors
-    /// `threads_not_movable` while the store refuses the move (nothing is
+    /// `threads_not_movable` when the store refuses the move (nothing is
     /// fenced, the threads stay here); the store's and the host's after
     /// the fence, when the move stays begun and the next
     /// [`MovingThreads::hold`] resumes it.
     pub async fn move_threads(&self, aid: &ArtifactId) -> Result<()> {
-        self.move_with(aid, false).await
-    }
-
-    /// [`MovingThreads::move_threads`] whatever
-    /// [`clax_store::thread_rows::UNMOVED`] lists: for a test that moves one
-    /// artifact's threads before every write effect crosses the outbox
-    /// (the Worker's test routes). An artifact
-    /// `clax_store::thread_rows`' own refusals name stays here.
-    ///
-    /// # Errors
-    /// As [`MovingThreads::move_threads`].
-    pub async fn move_threads_for_test(&self, aid: &ArtifactId) -> Result<()> {
-        self.move_with(aid, true).await
-    }
-
-    async fn move_with(&self, aid: &ArtifactId, for_test: bool) -> Result<()> {
         if self.inner.held_here() || self.side == Side::Clax {
             return Ok(());
         }
@@ -745,10 +727,7 @@ impl<H: ThreadHost> MovingThreads<H> {
         let id = aid.clone();
         let begun = self
             .store
-            .call(move |st| match for_test {
-                true => st.begin_threads_move_for_test(&id),
-                false => st.begin_threads_move(&id),
-            })
+            .call(move |st| st.begin_threads_move(&id))
             .await?;
         match begun {
             MoveState::Moved => Ok(()),
@@ -1046,9 +1025,8 @@ impl<H: ThreadHost> MovingThreads<H> {
 /// [`crate::access_host::pass`] is for their access records: finishes up
 /// to `limit` moves that stopped, hands the queued operations of up to
 /// `limit` moved artifacts to their stores, carries up to `limit`
-/// re-filed threads' transfers ([`MovingThreads::carry`]), and, once moves are open
-/// ([`clax_store::thread_rows::moves_open`]), moves up to `limit`
-/// artifacts whose threads have not moved, in ID order after the last
+/// re-filed threads' transfers ([`MovingThreads::carry`]), and moves up
+/// to `limit` artifacts whose threads have not moved, in ID order after the last
 /// one it tried; each that fails or is refused is logged and left for a
 /// later pass. `None` when nothing was owed, else how many it moved or
 /// handed: 0 when every one failed, which [`next_pass`] does not want
@@ -1071,9 +1049,8 @@ pub async fn pass_over<H: ThreadHost>(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let open = clax_store::thread_rows::moves_open();
     let due = match store
-        .call(move |st| st.threads_due(after.as_deref(), open, limit))
+        .call(move |st| st.threads_due(after.as_deref(), limit))
         .await
     {
         Ok(d) => d,
@@ -1150,14 +1127,13 @@ pub async fn next_pass_over<H: ThreadHost>(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let open = clax_store::thread_rows::moves_open();
     // Nothing after the pass's place: the next starts from the first
     // artifact again, as `pass_over` does once it finds nothing.
     let owed = store
         .call(move |st| {
-            let due = st.threads_due(after.as_deref(), open, 1)?;
+            let due = st.threads_due(after.as_deref(), 1)?;
             match (due.is_empty(), after) {
-                (true, Some(_)) => Ok((!st.threads_due(None, open, 1)?.is_empty(), true)),
+                (true, Some(_)) => Ok((!st.threads_due(None, 1)?.is_empty(), true)),
                 (empty, _) => Ok((!empty, false)),
             }
         })

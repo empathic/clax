@@ -232,8 +232,8 @@ fn own_store(st: &Store, aid: &ArtifactId) -> (tempfile::TempDir, Arc<Store>) {
 }
 
 /// Begins a move of `aid` as one does before it stops: fenced, nothing
-/// else (the store refuses to begin one while its outbox carries too
-/// little, so the test writes the fence's row itself).
+/// else (the fence's row written directly, as a process that stopped
+/// right after it left it).
 fn begun(st: &Store, aid: &ArtifactId) {
     rusqlite::Connection::open(st.home().db_path())
         .unwrap()
@@ -568,7 +568,7 @@ impl ThreadHost for WireThreads {
         *self.asked.lock().unwrap() += 1;
         let instance = self.instance.lock().unwrap().clone();
         match instance {
-            Some(i) => i.move_threads_for_test(aid).await,
+            Some(i) => i.move_threads(aid).await,
             None => Err(CoreError::NotFound),
         }
     }
@@ -594,12 +594,10 @@ async fn a_store_of_nothing_but_threads_takes_a_move_over_the_wire_and_answers_f
     // A crash after the import and before the forget: the next import
     // takes the same rows again, and nothing is doubled.
     let id = aid.clone();
-    st.call(move |st| st.begin_threads_move_for_test(&id))
-        .await
-        .unwrap();
+    st.call(move |st| st.begin_threads_move(&id)).await.unwrap();
     let rows = st.export_threads(&aid).unwrap();
     wire.import(&aid, rows).await.unwrap();
-    host.move_threads_for_test(&aid).await.unwrap();
+    host.move_threads(&aid).await.unwrap();
     assert_eq!(st.threads_move_state(&aid).unwrap(), Some(MoveState::Moved));
     assert_eq!(thread_count(&st, &aid), 0);
     assert_eq!(thread_count(&threads, &aid), 1);
@@ -618,7 +616,7 @@ async fn a_store_of_nothing_but_threads_takes_a_move_over_the_wire_and_answers_f
     assert_eq!(held.threads.len(), 1);
     assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
     // Moved again: nothing changes.
-    host.move_threads_for_test(&aid).await.unwrap();
+    host.move_threads(&aid).await.unwrap();
     assert_eq!(thread_count(&threads, &aid), 1);
 }
 
@@ -723,7 +721,6 @@ impl ThreadHost for KeepsThem {
 
 #[tokio::test]
 async fn the_pass_finishes_a_stopped_move_and_moves_the_artifacts_not_moved() {
-    assert!(clax_store::thread_rows::moves_open());
     let (_d, st, aid) = instance();
     let (_o, own) = own_store(&st, &aid);
     let fake = FakeThreads::default();

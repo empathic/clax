@@ -1432,8 +1432,7 @@ fn copy_taken_to_keep(seq: u64, kept: u64) -> Option<u64> {
 ///   /api/artifacts/<ID>/live` (the live layers' socket), `GET
 ///   /api/artifacts/<ID>/stream` (its own stream's socket) and `POST
 ///   /api/artifacts/<ID>/stream/<stream ID>`;
-/// - the reads and writes of its threads ([`thread_route`]), which the Worker sends
-///   it only while [`threads_at_shell`] says so.
+/// - the reads and writes of its threads ([`thread_route`]).
 pub(crate) fn shell_route<'a>(method: &worker::Method, path: &'a str) -> Option<&'a str> {
     use worker::Method::{Get, Post, Put};
     if let Some(aid) = thread_route(method, path) {
@@ -1481,17 +1480,6 @@ pub(crate) fn thread_route<'a>(method: &worker::Method, path: &'a str) -> Option
         _ => return None,
     };
     ArtifactId::parse(aid).is_ok().then_some(aid)
-}
-
-/// Whether the Worker sends a ticketed request of a clax's threads
-/// ([`thread_route`]) to its shell object: once claxen's threads move
-/// (`clax_store::thread_rows::UNMOVED` lists nothing), or with the test
-/// routes on, where a test moves one clax's threads (`POST
-/// /_worker/threads`, `crate::instance`). Otherwise the instance answers
-/// it, as every thread request.
-pub(crate) fn threads_at_shell(env: &Env) -> bool {
-    clax_store::thread_rows::UNMOVED.is_empty()
-        || crate::instance::var(env, "CLAX_TEST_ROUTES") == "1"
 }
 
 /// 404 `not_found` as JSON, as the instance answers an artifact that is

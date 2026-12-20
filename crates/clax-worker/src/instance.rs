@@ -173,8 +173,7 @@
 //! claxen the operations the instance queued for them, and moves the next
 //! [`PASS_BATCH`]; the alarm is set again at once while anything is owed,
 //! or `clax_http::thread_host::PASS_RETRY` after a pass in which every
-//! one failed. While `clax_store::thread_rows::UNMOVED` lists anything,
-//! the pass moves no clax's threads (it lists nothing). `POST /_internal/clax-shell/threads-move`
+//! one failed. `POST /_internal/clax-shell/threads-move`
 //! moves one clax's threads at its shell object's ask.
 //!
 //! # Pushes
@@ -2911,9 +2910,9 @@ impl Host {
     }
 
     /// `/_worker/threads?artifact=<ID>` (the test routes): `POST` moves the
-    /// clax's threads to its shell object now, as a pass would once
-    /// `clax_store::thread_rows::UNMOVED` lists nothing
-    /// (`clax_http::thread_host::MovingThreads::move_threads_for_test`),
+    /// clax's threads to its shell object now, as their first thread
+    /// request or a pass would
+    /// (`clax_http::thread_host::MovingThreads::move_threads`),
     /// answering 409 `threads_not_movable` for one the instance keeps;
     /// `GET` answers `{state, held}`: where its threads stand at the
     /// instance (`null`, `moving` or `moved`), and whether its shell object
@@ -2935,7 +2934,7 @@ impl Host {
             return Response::error("no artifact", 400);
         };
         if req.method() == axum::http::Method::POST {
-            return match inst.app.threads.move_threads_for_test(&aid).await {
+            return match inst.app.threads.move_threads(&aid).await {
                 Ok(()) => Response::ok("moved"),
                 Err(clax_core::CoreError::NotFound) => Response::error("no such clax", 404),
                 Err(e @ clax_core::CoreError::Invalid { .. }) => {

@@ -78,7 +78,7 @@ enum Step {
 
 /// Runs the move of `aid` from `a` to `b`, stopping after `stop`.
 fn run_until(a: &Store, b: &Store, aid: &ArtifactId, stop: Step) {
-    a.fence_threads(aid).unwrap();
+    a.begin_threads_move(aid).unwrap();
     if stop == Step::Fence {
         return;
     }
@@ -158,7 +158,7 @@ fn a_move_stopped_after_any_step_resumes_to_the_same_end() {
         assert_eq!(count(&a, &aid), 0, "{stop:?}");
         // Ending it again changes nothing.
         a.forget_threads(&aid).unwrap();
-        assert_eq!(a.fence_threads(&aid).unwrap(), MoveState::Moved);
+        assert_eq!(a.begin_threads_move(&aid).unwrap(), MoveState::Moved);
         assert!(
             a.export_threads(&aid).is_err(),
             "{stop:?}: no export once moved"
@@ -175,7 +175,7 @@ fn fenced(r: Result<impl std::fmt::Debug>) -> bool {
 fn the_instance_takes_no_write_of_a_fenced_artifacts_threads() {
     let (_d, a, _b, aid, tid) = setup();
     let other = artifact(&a, None);
-    a.fence_threads(&aid).unwrap();
+    a.begin_threads_move(&aid).unwrap();
     let before = held(&a, &aid);
     assert!(fenced(a.add_comment(DAEMON, &tid, viewer_comment("late"))));
     assert!(fenced(a.create_thread(DAEMON, &aid, new_thread("new"))));
@@ -209,7 +209,7 @@ fn deliver_row(st: &Store, tid: &str, cid: &str) -> Result<()> {
 fn no_delivery_is_made_of_a_fenced_artifacts_thread_and_its_move_ends() {
     let (_d, a, b, aid, tid) = setup();
     let cid = a.get_thread(&tid).unwrap().unwrap().comments[0].id.clone();
-    a.fence_threads(&aid).unwrap();
+    a.begin_threads_move(&aid).unwrap();
     assert!(fenced(deliver_row(&a, &tid, &cid)), "no row while it moves");
     let rows = a.export_threads(&aid).unwrap();
     b.import_threads(&aid, &rows).unwrap();
@@ -243,9 +243,7 @@ fn a_clax_that_wrote_its_threads_takes_no_import() {
 }
 
 #[test]
-fn a_move_begins_now_that_the_outbox_carries_every_write_effect_and_refuses_a_kept_one() {
-    assert!(UNMOVED.is_empty());
-    assert!(moves_open());
+fn a_move_begins_for_any_artifact_and_refuses_a_kept_one() {
     let (_d, a, _b, aid, _) = setup();
     assert_eq!(a.begin_threads_move(&aid).unwrap(), MoveState::Moving);
     let (_d2, a, _b2, aid, _) = setup();
@@ -1084,7 +1082,7 @@ fn an_external_artifacts_threads_stay_at_the_instance() {
         Ok(())
     })
     .unwrap();
-    let e = a.fence_threads(&aid).unwrap_err();
+    let e = a.begin_threads_move(&aid).unwrap_err();
     assert!(
         matches!(&e, CoreError::Invalid { code: "threads_not_movable", message } if message.contains("external artifact")),
         "{e:?}"

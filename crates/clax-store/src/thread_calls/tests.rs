@@ -79,7 +79,7 @@ fn setup() -> (
 
 /// Moves `aid`'s threads from `a` to `b`.
 fn moved(a: &Store, b: &Store, aid: &ArtifactId) {
-    a.fence_threads(aid).unwrap();
+    a.begin_threads_move(aid).unwrap();
     b.import_threads(aid, &a.export_threads(aid).unwrap())
         .unwrap();
     a.forget_threads(aid).unwrap();
@@ -761,7 +761,7 @@ fn a_resolve_there_drops_the_undelivered_rows_here() {
 #[test]
 fn a_moves_summaries_are_written_in_pages_that_resume() {
     let (_d, a, b, aid, tids) = setup();
-    a.fence_threads(&aid).unwrap();
+    a.begin_threads_move(&aid).unwrap();
     let count = |st: &Store| -> i64 {
         st.with_read(
             |c| Ok(c.query_row("SELECT count(*) FROM thread_summaries", [], |r| r.get(0))?),
