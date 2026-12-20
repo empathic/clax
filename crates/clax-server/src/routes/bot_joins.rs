@@ -170,7 +170,7 @@ pub fn only_the_senders_words(st: &Store, person: &str, thread_ids: &[String]) -
     };
     let claxbots = format!("{} (for ", clax_http::bot::NAME);
     for tid in thread_ids {
-        let Some(thread) = st.get_thread(tid)? else {
+        let Some(thread) = st.facts_thread(tid)? else {
             return Ok(false);
         };
         let all_theirs = thread.comments.iter().all(|c| {

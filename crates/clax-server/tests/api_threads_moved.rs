@@ -841,6 +841,134 @@ async fn live_comment(ts: &TestServer, cookie: &str, url: &str) -> (String, Stri
     )
 }
 
+/// Posts a comment on live page `url` as viewer `cookie`, made from pick
+/// `pick` when given: `(status, answer)`.
+async fn live_post(ts: &TestServer, cookie: &str, url: &str, pick: Option<&str>) -> (u16, Value) {
+    let mut form = reqwest::multipart::Form::new()
+        .text("url", url.to_string())
+        .text("title", "Users")
+        .text(
+            "anchor",
+            json!({"kind": "element", "selector": "main", "file": "index.html"}).to_string(),
+        )
+        .text("body", format!("A note on {url}"))
+        .text("pending", "[]")
+        .text("snapshot", format!("<!doctype html><p>{url}"));
+    if let Some(p) = pick {
+        form = form.text("pick_id", p.to_string());
+    }
+    let res = ts
+        .client
+        .post(format!("{}/api/live/threads", ts.base))
+        .header("cookie", format!("clax_viewer={cookie}"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    body(res).await
+}
+
+/// A comment on a live page whose threads moved is made at the page's own
+/// store, through a merge rule's path and from an element pick, and
+/// answered as a single store answers it; the same pick sent again finds
+/// the thread it made and writes nothing, there as here.
+#[tokio::test]
+async fn a_comment_on_a_live_page_whose_threads_moved_is_made_there_and_answered_as_at_one_store() {
+    const ORIGIN: &str = "http://localhost:5173";
+    let stores = Stores::kept();
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let v = ts.viewer(Some("Ana")).await;
+    let (status, rule) = body(
+        ts.post_json(
+            "/api/live/rules",
+            json!({"origin": ORIGIN, "pattern": "/users/:id"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 201, "{rule}");
+    let pick = |n: u8| format!("{n:032x}");
+    let at = |n: u32| format!("{ORIGIN}/users/{n}");
+    let here = live_post(&ts, &v.cookie, &at(1), Some(&pick(1))).await;
+    assert_eq!(here.0, 201, "{}", here.1);
+    let here_again = live_post(&ts, &v.cookie, &at(1), Some(&pick(1))).await;
+    assert_eq!(here_again.0, 200, "{}", here_again.1);
+    assert_eq!(here_again.1["thread"]["id"], here.1["thread"]["id"]);
+    let aid = here.1["page"]["artifact_id"].as_str().unwrap().to_string();
+    let id = ArtifactId::parse(&aid).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+    own.import_clax(&ts.store.export_clax(&id).unwrap())
+        .unwrap();
+    stores
+        .stores
+        .lock()
+        .unwrap()
+        .insert(aid.clone(), own.clone());
+    begun(&stores, &ts.store, &aid);
+
+    // The comment finishes the page's move, then is made at its own store.
+    let there = live_post(&ts, &v.cookie, &at(2), Some(&pick(2))).await;
+    assert_eq!(there.0, 201, "{}", there.1);
+    assert_eq!(*stores.imports.lock().unwrap(), 1);
+    assert_eq!(threads_at(&ts.store, &aid), 0, "the instance holds none");
+    assert_eq!(threads_at(&own, &aid), 2, "both at the page's own store");
+    assert_eq!(there.1["page"]["artifact_id"], json!(aid));
+    assert_eq!(there.1["thread"]["page_path"], "/users/2", "{}", there.1);
+    assert_eq!(here.1["thread"]["page_path"], "/users/1", "{}", here.1);
+    assert_eq!(shape(&there.1), shape(&here.1));
+    let tid = there.1["thread"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        own.get_thread(&tid).unwrap().unwrap().comments.len(),
+        1,
+        "made once"
+    );
+
+    let there_again = live_post(&ts, &v.cookie, &at(2), Some(&pick(2))).await;
+    assert_eq!(there_again.0, 200, "{}", there_again.1);
+    assert_eq!(there_again.1["thread"]["id"], json!(tid));
+    assert_eq!(shape(&there_again.1), shape(&here_again.1));
+    assert_eq!(threads_at(&own, &aid), 2, "the repeat wrote nothing");
+    let mut both = vec![here.1["thread"]["id"].as_str().unwrap().to_string(), tid];
+    both.sort();
+    assert_eq!(listed(&ts, &aid).await, both);
+    drop(dir);
+}
+
+/// A publish whose version addresses a moved thread announces the thread
+/// as its own store holds it once the link reached it, as a publish at a
+/// single store announces it: with the new version among `addressed_in`.
+#[tokio::test]
+async fn a_publish_addressing_a_moved_thread_announces_it_with_its_link() {
+    let stores = Stores::kept();
+    let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+    begun(&stores, &ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0);
+    let mut ev = ts.events(&format!("?artifact={aid}&types=thread")).await;
+    let res = ts
+        .authed(
+            ts.client
+                .post(format!("{}/api/artifacts/{aid}/versions", ts.base)),
+        )
+        .header("x-clax-session", &sid)
+        .json(&json!({"if_version": 1, "addresses": [tid], "files": {"index.html": {"content": "<main><h2>Blue</h2></main>", "encoding": "utf8"}}}))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = body(res).await;
+    assert_eq!(status, 201, "{v}");
+    assert_eq!(v["version"]["addresses"], json!([tid]));
+    let e = ev.next_named("thread").await;
+    assert_eq!(e["thread"]["id"], json!(tid), "{e}");
+    assert_eq!(e["thread"]["addressed_in"], json!([2]), "{e}");
+    let (status, t) = body(get(&ts, &aid, &tid).await).await;
+    assert_eq!(status, 200, "{t}");
+    assert_eq!(t["thread"]["addressed_in"], json!([2]), "{t}");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "still moved");
+}
+
 /// The thread IDs the instance's routes list on `aid`, wherever its
 /// threads are held.
 async fn listed(ts: &TestServer, aid: &str) -> Vec<String> {

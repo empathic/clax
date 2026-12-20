@@ -93,7 +93,7 @@ fn gather(s: &AppState, st: &Store, sid: &str, page: Option<&str>) -> clax_core:
         (Some(at), Some(aid)) => {
             let thread_id = match &kept.delivered_thread_id {
                 Some(t) => st
-                    .get_thread(t)?
+                    .facts_thread(t)?
                     .filter(|x| x.artifact_id == aid)
                     .map(|x| x.id),
                 None => None,

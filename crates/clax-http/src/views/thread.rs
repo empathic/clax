@@ -54,6 +54,31 @@ pub fn thread_views(
     thread_views_as(st, threads, codex_push, with_path, &DeliveryViewer::Owner)
 }
 
+/// [`thread_view`] of thread `t` read from its own store, `held` what that
+/// store answered of its thread tables ([`Vis::filter_held_threads`]).
+///
+/// # Errors
+/// The store's.
+pub fn thread_view_held(
+    st: &Store,
+    t: &Thread,
+    held: &ThreadSide,
+    codex_push: bool,
+    with_path: bool,
+) -> clax_core::Result<Value> {
+    Ok(views_and_senders(
+        st,
+        std::slice::from_ref(t),
+        Some(std::slice::from_ref(held)),
+        codex_push,
+        with_path,
+        &DeliveryViewer::Owner,
+    )?
+    .0
+    .pop()
+    .expect("one view per thread"))
+}
+
 /// The views a `thread` event carries, which reach every subscriber of the
 /// artifact: no `clip_path`, and no `feedback_state` (each reader hears
 /// its own in `feedback_state` events, spec 2026-10-08 §10), so a client

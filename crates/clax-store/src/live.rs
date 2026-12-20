@@ -951,6 +951,59 @@ impl Store {
         }
     }
 
+    /// The thread pick `pick` made on live page `id` within [`PICK_TTL`],
+    /// when it still exists: what a store holding the page's threads but
+    /// not its page row ([`crate::thread_rows`]) reads of a repeated pick.
+    ///
+    /// # Errors
+    /// Database errors only.
+    pub fn picked_on_page(&self, id: &ArtifactId, pick: &str) -> Result<Option<String>> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT k.thread_id FROM live_picks k JOIN threads t ON t.id = k.thread_id
+                 WHERE k.artifact_id = ?1 AND t.artifact_id = ?1
+                    AND k.pick_id = ?2 AND k.created_at >= ?3",
+                params![id.as_str(), pick, pick_cutoff(self.now_utc())],
+                |r| r.get(0),
+            )
+            .optional()?)
+        })
+    }
+
+    /// At the instance, what [`Store::create_live_thread_async`] does of
+    /// its `live_path` beyond the thread's own rows, for a thread a store
+    /// of the page's own made there ([`crate::thread_rows`]): the scope
+    /// watches covering `path` on live page `id`'s site now cover the
+    /// page, each recorded under `ctx`. Nothing for an artifact that is not
+    /// a live page.
+    ///
+    /// # Errors
+    /// Database errors only.
+    pub fn watch_live_path(&self, ctx: &AuditCtx, id: &ArtifactId, path: &str) -> Result<()> {
+        self.with_tx(|tx| {
+            let Some(p) = live_page_of_conn(tx, id.as_str())? else {
+                return Ok(());
+            };
+            let key = PageKey {
+                origin: p.origin,
+                path: path.to_string(),
+            };
+            let now = self.now();
+            let watching = materialize(tx, id.as_str(), &key, &now)?;
+            for rec in page_watch_records(
+                tx,
+                &now,
+                id.as_str(),
+                &watching,
+                "scope",
+                Some(Cause::Scope),
+            )? {
+                self.record_audit(tx, ctx, rec)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Whether the live page `id` has addresses waiting for a snapshot.
     ///
     /// # Errors

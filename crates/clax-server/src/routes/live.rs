@@ -4,6 +4,7 @@
 //! shell's origin or a script ([`SameOrigin`]).
 
 use super::assets::multipart_error;
+use super::threads::held;
 use super::threads::{announce_new_thread, mentions_agent, publish_thread};
 use axum::Json;
 use axum::extract::multipart::MultipartRejection;
@@ -17,6 +18,7 @@ use clax_core::{Anchor, ArtifactId, CoreError, Event};
 use clax_http::error::ApiError;
 use clax_http::identity::Identity;
 use clax_http::state::AppState;
+use clax_http::thread_host::Held;
 use clax_http::viewer::{SameOrigin, author};
 use clax_http::views::thread::{thread_view, thread_views};
 use clax_store::Store;
@@ -375,26 +377,53 @@ pub async fn thread(
     let events = s.events.clone();
     let live_ids = s.live_ids.clone();
     let key = pu.key;
-    let a = s
+    // The page, when it exists, is held for the request
+    // (`clax_http::thread_host::MovingThreads::hold`): a move of its
+    // threads waits for it, and one that happened sends the request to
+    // their own store.
+    let (resolved, found) = {
+        let live_ids = live_ids.clone();
+        let key = key.clone();
+        s.store_call(move |st| {
+            touch(&live_ids, st, &key.origin);
+            let resolved = st.resolve_live_key(&key)?;
+            let found = st.find_live_page(&resolved.key)?;
+            Ok((resolved, found))
+        })
+        .await?
+    };
+    let hold = match found {
+        Some(p) => Some(hold_page(&s, ArtifactId::parse(&p.artifact_id)?).await?),
+        None => None,
+    };
+    if let (Some(pick), Some((id, Held::There, _))) = (&pick, &hold)
+        && let Some(made) = held::live_picked(&s, id, pick, with_path).await?
+    {
+        let a = held_answer(&s, id, made, resolved.rule.clone()).await?;
+        return Ok(live_answer(&s, a, clip_error));
+    }
+    let here = !matches!(&hold, Some((_, Held::There, _)));
+    let r = resolved.clone();
+    let path = key.path.clone();
+    let audit_a = audit.clone();
+    let replayed = pick.clone();
+    let page = s
         .store_call_async(move |st| async move {
             let st = &*st;
-            touch(&live_ids, st, &key.origin);
-            let path = key.path.clone();
-            let resolved = st.resolve_live_key(&key)?;
-            let rule = resolved.rule.as_ref();
-            let key = resolved.key.clone();
-            if let Some(pick) = &pick
-                && let Some(r) = replay(st, &ctx, &key, pick, with_path, rule)?
+            let rule = r.rule.as_ref();
+            let key = r.key.clone();
+            if here
+                && let Some(pick) = &replayed
+                && let Some(a) = replay(st, &ctx, &key, pick, with_path, rule)?
             {
-                return Ok(r);
+                return Ok(Err(a));
             }
             // A snapshot of this path settles only addresses of threads
             // made at it (a merged page holds others).
             let pending = st.pending_at_path(&pending, &key.origin, &path)?;
             let e = live_ids
-                .ensure_page(st, &audit, &key, &title, Some(&snapshot), &pending)
+                .ensure_page(st, &audit_a, &key, &title, Some(&snapshot), &pending)
                 .await?;
-            let id = ArtifactId::parse(&e.artifact.id)?;
             if e.new_version {
                 events.publish(Event::Version {
                     artifact_id: e.artifact.id.clone(),
@@ -404,21 +433,62 @@ pub async fn thread(
                     at: Some(e.version.created_at.clone()),
                 });
             }
+            // A linked thread this store holds is announced now; one its
+            // page's own store holds, once the links reach it.
+            let mut elsewhere = Vec::new();
             for tid in &e.linked {
-                if let Some(t) = st.get_thread(tid)? {
-                    publish_thread(&ctx, st, &t);
+                match st.get_thread(tid)? {
+                    Some(t) => publish_thread(&ctx, st, &t),
+                    None => elsewhere.push(tid.clone()),
                 }
             }
-            let (author_name, author_public_id) = author(st, &who)?;
-            let t = NewThread {
-                author_public_id,
-                version_n: e.version.n,
-                anchor,
-                author_name,
-                body,
-                clip,
-                via_page: false,
-            };
+            let author = author(st, &who)?;
+            Ok(Ok((e, elsewhere, author)))
+        })
+        .await?;
+    let (e, elsewhere, (author_name, author_public_id)) = match page {
+        Ok(p) => p,
+        Err(a) => return Ok(live_answer(&s, a, clip_error)),
+    };
+    let id = ArtifactId::parse(&e.artifact.id)?;
+    // A page made by this request is held once it exists.
+    let (held_at, _guard) = match hold {
+        Some((held, at, guard)) if held == id => (at, guard),
+        _ => {
+            let (_, at, guard) = hold_page(&s, id.clone()).await?;
+            (at, guard)
+        }
+    };
+    let t = NewThread {
+        author_public_id,
+        version_n: e.version.n,
+        anchor,
+        author_name,
+        body,
+        clip,
+        via_page: false,
+    };
+    if held_at == Held::There {
+        held::publish_moved(&s, &id, elsewhere).await;
+        let made = held::live_create(
+            &s,
+            audit,
+            &id,
+            t,
+            pick,
+            resolved.live_path.clone(),
+            with_path,
+        )
+        .await?;
+        let a = held_answer(&s, &id, made, resolved.rule.clone()).await?;
+        return Ok(live_answer(&s, a, clip_error));
+    }
+    let ctx = s.feedback_ctx();
+    let a = s
+        .store_call_async(move |st| async move {
+            let st = &*st;
+            let rule = resolved.rule.as_ref();
+            let key = resolved.key.clone();
             let made = st
                 .create_live_thread_async(
                     &audit,
@@ -456,13 +526,59 @@ pub async fn thread(
             })
         })
         .await?;
+    Ok(live_answer(&s, a, clip_error))
+}
+
+/// Holds live page `id`'s threads for a request
+/// ([`clax_http::thread_host::MovingThreads::hold`]).
+async fn hold_page(
+    s: &AppState,
+    id: ArtifactId,
+) -> Result<(ArtifactId, Held, clax_http::thread_host::Guard), ApiError> {
+    let (held, guard) = clax_rt::sendable(s.threads.hold(&id)).await?;
+    Ok((id, held, guard))
+}
+
+/// The [`Answer`] of a thread on live page `id` whose threads their own
+/// store holds ([`held::live_create`], [`held::live_picked`]).
+async fn held_answer(
+    s: &AppState,
+    id: &ArtifactId,
+    made: held::LiveMade,
+    rule: Option<LiveRule>,
+) -> Result<Answer, ApiError> {
+    let (made, view, version, unresolved) = made;
+    let aid = id.clone();
+    let (page, artifact) = s
+        .store_call(move |st| {
+            Ok((
+                st.live_page_of(&aid)?.ok_or(CoreError::NotFound)?,
+                st.get_artifact(&aid)?.ok_or(CoreError::NotFound)?,
+            ))
+        })
+        .await?;
+    Ok(Answer {
+        made,
+        view,
+        page,
+        artifact,
+        version,
+        rule,
+        unresolved,
+    })
+}
+
+/// `POST /api/live/threads`'s answer of `a`: `201` with the thread made,
+/// `clip_error` and `unresolved_mentions`; `200` with the thread a repeated
+/// pick made before.
+fn live_answer(s: &AppState, a: Answer, clip_error: Option<String>) -> (StatusCode, Json<Value>) {
     let mut out = json!({
         "thread": a.view,
-        "page": page_view(&s, &a.page, &a.artifact, a.rule.as_ref()),
+        "page": page_view(s, &a.page, &a.artifact, a.rule.as_ref()),
         "version": a.version,
     });
     if !a.made {
-        return Ok((StatusCode::OK, Json(out)));
+        return (StatusCode::OK, Json(out));
     }
     if let Some(e) = clip_error {
         out["clip_error"] = json!(e);
@@ -470,7 +586,7 @@ pub async fn thread(
     if !a.unresolved.is_empty() {
         out["unresolved_mentions"] = json!(a.unresolved);
     }
-    Ok((StatusCode::CREATED, Json(out)))
+    (StatusCode::CREATED, Json(out))
 }
 
 /// The fields of a `POST /api/live/snapshots`.
@@ -587,21 +703,28 @@ pub async fn snapshot(
                 title: Some(a.title.clone()),
                 at: Some(v.created_at.clone()),
             });
+            // Its page's own store's threads are announced once the links
+            // reach it.
+            let mut elsewhere = Vec::new();
             for tid in &linked {
-                if let Some(t) = st.get_thread(tid)? {
-                    publish_thread(&ctx, st, &t);
+                match st.get_thread(tid)? {
+                    Some(t) => publish_thread(&ctx, st, &t),
+                    None => elsewhere.push(tid.clone()),
                 }
             }
-            Ok(Some((p, a, v.n, linked, resolved.rule)))
+            Ok(Some((p, a, v.n, linked, resolved.rule, elsewhere)))
         })
         .await?;
-    let Some((page, artifact, n, linked, rule)) = done else {
+    let Some((page, artifact, n, linked, rule, elsewhere)) = done else {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "nothing_pending",
             "none of the named threads has an address waiting for a snapshot",
         ));
     };
+    if let Ok(id) = ArtifactId::parse(&page.artifact_id) {
+        held::publish_moved(&s, &id, elsewhere).await;
+    }
     Ok(Json(json!({
         "page": page_view(&s, &page, &artifact, rule.as_ref()),
         "version": n,

@@ -1670,7 +1670,8 @@ pub async fn publish(
     let vf = VisFor::of(&a.caller, &s);
     let drafts = s.drafts.clone();
     let mut scan = LegacyScan::of(&p);
-    let (artifact, version, warnings) = s
+    let threads_of = id.clone();
+    let (artifact, version, warnings, elsewhere) = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let session = publishing_session(st, &session, grant.as_deref())?;
@@ -1683,7 +1684,7 @@ pub async fn publish(
                 Some(&id),
                 &vf.build(st)?,
             )? {
-                return Ok((a, v, Vec::new()));
+                return Ok((a, v, Vec::new(), Vec::new()));
             }
             // Read before the clear below: the threads this session was
             // working on are linked to the new version.
@@ -1716,16 +1717,21 @@ pub async fn publish(
                 title: Some(artifact.title.clone()),
                 at: Some(version.created_at.clone()),
             });
+            // A thread its own store holds is announced once the links
+            // reach it.
+            let mut elsewhere = Vec::new();
             for tid in &version.addresses {
-                if let Some(t) = st.get_thread(tid)? {
-                    crate::routes::threads::publish_thread(&ctx, st, &t);
+                match st.get_thread(tid)? {
+                    Some(t) => crate::routes::threads::publish_thread(&ctx, st, &t),
+                    None => elsewhere.push(tid.clone()),
                 }
             }
             let warnings = legacy_warnings(st, scan, &artifact, &version).await?;
             let (a, v) = vis.filter_published(st, &artifact, &version)?;
-            Ok((a, v, warnings))
+            Ok((a, v, warnings, elsewhere))
         })
         .await?;
+    crate::routes::threads::held::publish_moved(&s, &threads_of, elsewhere).await;
     // A public twin that follows new versions gets this one.
     if let Ok(id) = clax_core::ArtifactId::parse(artifact["id"].as_str().unwrap_or_default()) {
         crate::public::after_publish(&s, &id);

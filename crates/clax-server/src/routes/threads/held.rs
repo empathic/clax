@@ -24,7 +24,7 @@
 
 use super::*;
 use clax_http::thread_host::{HeldThere, ThreadHost};
-use clax_http::views::thread::{Vis, thread_event_views_held};
+use clax_http::views::thread::{Vis, thread_event_views_held, thread_view_held};
 use clax_store::thread_calls::{
     SessionSnapshot, ThreadCall, ThreadSide, ThreadWrite, ThreadWriteCall, WireKey, WriteDone,
 };
@@ -249,6 +249,8 @@ pub(super) async fn create(
         via_page: t.via_page,
         hidden,
         key: wire_key(&key),
+        pick: None,
+        live_path: None,
     };
     let (done, touched) = write_there(&s, &id, audit, Some(t.version_n), write).await?;
     let held = done.thread.ok_or(CoreError::NotFound)?;
@@ -694,4 +696,148 @@ pub(super) async fn delete(
         Outcome::Done(json!({"deleted": true, "thread_id": t.id})),
         StatusCode::OK,
     ))
+}
+
+/// What `POST /api/live/threads` answers of a thread on a live page whose
+/// threads their own store holds: whether the request made it (`false`:
+/// its pick made it before), its view as the owner reads it, the version
+/// it was made on, and the `@name`s that reached no live agent.
+pub(crate) type LiveMade = (bool, Value, u32, Vec<String>);
+
+/// The thread pick `pick` made on live page `id` whose threads their own
+/// store holds, as [`super::super::live`]'s replay reads it at a single
+/// store: `None` when the pick made none, or made it over
+/// [`clax_store::live::PICK_TTL`] ago.
+///
+/// # Errors
+/// The host's.
+pub(crate) async fn live_picked(
+    s: &AppState,
+    id: &ArtifactId,
+    pick: &str,
+    with_path: bool,
+) -> Result<Option<LiveMade>, ApiError> {
+    let (mut ts, mut sides, _) = held_threads(
+        s,
+        id,
+        ThreadCall::Picked {
+            pick_id: pick.to_string(),
+        },
+    )
+    .await?;
+    let Some(t) = ts.pop() else {
+        return Ok(None);
+    };
+    let side = sides.pop().unwrap_or_default();
+    let codex = s.feedback_ctx().codex_push();
+    let view = s
+        .store_call(move |st| thread_view_held(st, &t, &side, codex, with_path).map(|v| (v, t)))
+        .await?;
+    Ok(Some((false, view.0, view.1.version_n, Vec::new())))
+}
+
+/// `POST /api/live/threads`'s new thread `t` on live page `id`, whose
+/// threads their own store holds, made there by one typed write
+/// ([`ThreadWrite::Create`] with the request's `pick` and `live_path`)
+/// under `audit`, then what follows it here: the outbox applied (the
+/// thread's sends are decided at the instance from it), the scope
+/// watches covering `live_path` ([`Store::watch_live_path`]) and the
+/// thread's event. A pick that made a thread already answers that
+/// thread, writing nothing.
+///
+/// # Errors
+/// The write's refusal, as a single store's; the host's.
+pub(crate) async fn live_create(
+    s: &AppState,
+    audit: AuditCtx,
+    id: &ArtifactId,
+    t: clax_store::threads::NewThread,
+    pick: Option<String>,
+    live_path: Option<String>,
+    with_path: bool,
+) -> Result<LiveMade, ApiError> {
+    use base64::Engine as _;
+    let body = t.body.clone();
+    let version_n = t.version_n;
+    let write = ThreadWrite::Create {
+        version_n,
+        anchor: Box::new(t.anchor),
+        author_name: t.author_name,
+        author_public_id: t.author_public_id,
+        body: t.body,
+        clip: t
+            .clip
+            .map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
+        via_page: t.via_page,
+        hidden: Vec::new(),
+        key: None,
+        pick,
+        live_path: live_path.clone(),
+    };
+    let (done, touched) = write_there(s, id, audit.clone(), Some(version_n), write).await?;
+    let made = done.before.is_none();
+    let held = done.thread.ok_or(CoreError::NotFound)?;
+    // The instance made the new thread's sends as it took the write's
+    // outbox; a clax's own server names no unresolved `@name`.
+    let named = (made && !s.ticket_gate).then_some(body);
+    let ctx = s.feedback_ctx();
+    let aid = id.clone();
+    let out = s
+        .store_call(move |st| {
+            let (mut t, mut side) = taken(st, held)?;
+            if made {
+                if let Some(path) = &live_path {
+                    st.watch_live_path(&audit, &aid, path)?;
+                }
+                delivered(st, &mut t, &mut side)?;
+                publish_held(&ctx, st, &t, &side);
+                apply(&ctx, st, &touched);
+            }
+            let unresolved = match &named {
+                Some(b) => st.unresolved_named(&aid, b, true)?,
+                None => Vec::new(),
+            };
+            let view = thread_view_held(st, &t, &side, ctx.codex_push(), with_path)?;
+            Ok((made, view, t.version_n, unresolved))
+        })
+        .await?;
+    Ok(out)
+}
+
+/// Publishes each of `tids`, threads of artifact `id` its own store
+/// holds, as that store holds them: the threads a version linked, whose
+/// rows this server's store no longer has. The version's links reach that
+/// store first ([`clax_http::thread_host::MovingThreads::hand_inbound`]).
+/// A thread that is gone is skipped; a failure is logged, as
+/// [`publish_held`] logs one: what changed is written, and only its event
+/// is lost.
+pub(crate) async fn publish_moved(s: &AppState, id: &ArtifactId, tids: Vec<String>) {
+    if tids.is_empty() {
+        return;
+    }
+    if let Err(e) = clax_rt::sendable(s.threads.hand_inbound(id)).await {
+        tracing::warn!(artifact = id.as_str(), error = %e, "a version's links did not reach its threads' store; its threads' changes were not announced");
+        return;
+    }
+    let ctx = s.feedback_ctx();
+    for tid in tids {
+        let (t, side) = match held_one(s, id, &tid).await {
+            Ok(found) => found,
+            Err(e) if e.status == StatusCode::NOT_FOUND => continue,
+            Err(e) => {
+                tracing::warn!(thread = tid.as_str(), error = %e.message, "a thread's change was not announced");
+                continue;
+            }
+        };
+        let ctx = ctx.clone();
+        let published = s
+            .store_call(move |st| {
+                publish_held(&ctx, st, &t, &side);
+                Ok(())
+            })
+            .await;
+        if let Err(e) = published {
+            tracing::warn!(thread = tid.as_str(), error = %e.message, "a thread's change was not announced");
+        }
+    }
 }

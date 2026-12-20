@@ -229,6 +229,8 @@ fn new_thread(body: &str, key: Option<WireKey>) -> ThreadWrite {
         via_page: false,
         hidden: Vec::new(),
         key,
+        pick: None,
+        live_path: None,
     }
 }
 

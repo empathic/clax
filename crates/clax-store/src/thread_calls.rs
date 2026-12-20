@@ -46,6 +46,10 @@ pub enum ThreadCall {
         cursor: Option<String>,
         limit: usize,
     },
+    /// The thread pick `pick_id` made on the artifact, a live page, within
+    /// [`crate::live::PICK_TTL`], when it still exists
+    /// ([`Store::picked_on_page`]): one thread, or none.
+    Picked { pick_id: String },
 }
 
 /// The answer to a [`ThreadCall`]: the threads read, in order, and the
@@ -289,6 +293,10 @@ impl Store {
                 cursor,
                 limit,
             } => self.list_threads(aid, *include_resolved, cursor.as_deref(), *limit)?,
+            ThreadCall::Picked { pick_id } => match self.picked_on_page(aid, pick_id)? {
+                Some(tid) => (self.get_thread(&tid)?.into_iter().collect(), None),
+                None => (Vec::new(), None),
+            },
         };
         let threads = self.with_read(|c| held_in(c, threads))?;
         Ok(HeldThreads { threads, next })
@@ -435,7 +443,10 @@ pub struct ThreadWriteCall {
 #[serde(tag = "write", rename_all = "snake_case")]
 pub enum ThreadWrite {
     /// A new thread ([`Store::create_thread_keyed_async`]); `clip` is the
-    /// PNG's bytes, base64.
+    /// PNG's bytes, base64. On a live page, `pick` and `live_path` are
+    /// [`Store::create_live_thread_async`]'s: a pick that made a thread
+    /// already answers that thread ([`WriteDone::before`]), writing
+    /// nothing; neither goes with `hidden` or `key`.
     Create {
         version_n: u32,
         anchor: Box<clax_core::Anchor>,
@@ -449,6 +460,10 @@ pub enum ThreadWrite {
         hidden: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<WireKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pick: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_path: Option<String>,
     },
     /// A viewer's comment ([`Store::add_comment_keyed`]).
     Comment {
@@ -613,6 +628,8 @@ impl Store {
                 via_page,
                 hidden,
                 key,
+                pick,
+                live_path,
             } => {
                 use base64::Engine as _;
                 let clip = match clip {
@@ -634,6 +651,52 @@ impl Store {
                     clip,
                     via_page,
                 };
+                let picked = |pick: &str| -> Result<Option<(String, String)>> {
+                    let Some(tid) = self.picked_on_page(aid, pick)? else {
+                        return Ok(None);
+                    };
+                    let first = self
+                        .get_thread(&tid)?
+                        .and_then(|t| t.comments.first().map(|c| c.id.clone()))
+                        .unwrap_or_default();
+                    Ok(Some((tid, first)))
+                };
+                if pick.is_some() || live_path.is_some() {
+                    if !hidden.is_empty() || key.is_some() {
+                        return Err(CoreError::invalid(
+                            "invalid_args",
+                            "a live page's thread is written with no hidden files and no key",
+                        ));
+                    }
+                    if let Some(p) = &pick
+                        && let Some((tid, cid)) = picked(p)?
+                    {
+                        done.thread = after(&tid)?;
+                        done.before = Some((tid, cid));
+                        return Ok(done);
+                    }
+                    match self
+                        .create_live_thread_async(
+                            &ctx,
+                            aid,
+                            t,
+                            pick.as_deref(),
+                            live_path.as_deref(),
+                        )
+                        .await?
+                    {
+                        Some(t) => done.thread = Some(held(t)?),
+                        None => {
+                            // The pick made a thread in a write that raced
+                            // this one.
+                            let p = pick.as_deref().unwrap_or_default();
+                            let (tid, cid) = picked(p)?.ok_or(CoreError::NotFound)?;
+                            done.thread = after(&tid)?;
+                            done.before = Some((tid, cid));
+                        }
+                    }
+                    return Ok(done);
+                }
                 match self
                     .create_thread_keyed_async(
                         &ctx,

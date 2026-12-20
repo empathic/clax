@@ -809,6 +809,9 @@ pub async fn commit(
                         .await
                     {
                         Ok(c) => {
+                            // A thread its own store holds is announced
+                            // once the links reach it.
+                            let mut elsewhere = Vec::new();
                             if let Some(made) = &c.made {
                                 after_publish_step(
                                     &events,
@@ -826,8 +829,11 @@ pub async fn commit(
                                         None => Ok(()),
                                     },
                                     |tid| {
-                                        if let Some(t) = st.get_thread(tid)? {
-                                            crate::routes::threads::publish_thread(&ctx, st, &t);
+                                        match st.get_thread(tid)? {
+                                            Some(t) => {
+                                                crate::routes::threads::publish_thread(&ctx, st, &t)
+                                            }
+                                            None => elsewhere.push(tid.to_string()),
                                         }
                                         Ok(())
                                     },
@@ -850,14 +856,16 @@ pub async fn commit(
                                     "replayed": c.replayed, "version": c.step.version_n,
                                 }),
                                 c.made.map(|m| m.artifact.id),
+                                elsewhere,
                             )))
                         }
                         Err(e) => Ok(Err(step_refused(st, e)?)),
                     }
                 })
                 .await??;
-            let (v, made) = out;
+            let (v, made, elsewhere) = out;
             if let Some(aid) = made.and_then(|a| ArtifactId::parse(&a).ok()) {
+                crate::routes::threads::held::publish_moved(&s, &aid, elsewhere).await;
                 crate::public::after_publish(&s, &aid);
             }
             v

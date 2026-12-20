@@ -208,7 +208,7 @@ impl Store {
                 "UPDATE sessions SET delivered_at = ?2, delivered_artifact_id = ?3,
                     delivered_thread_id = ?4, delivered_since_turn = 1,
                     delivered_written_at = (
-                        SELECT c.created_at FROM comments c
+                        SELECT c.created_at FROM comment_facts c
                         WHERE c.id = ?5 AND c.author_kind = ?6 AND c.via_page = 0
                           AND c.author_public_id = COALESCE(
                               sessions.person,

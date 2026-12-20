@@ -115,7 +115,9 @@
 //     writes through the instance and ticketed writes at the shell object
 //     are made at its store; a clip is read from there; a ticketed comment
 //     naming `@agent` reaches a watching agent's session once, and the
-//     instance's gallery topic carries the thread it changed; once the clax is
+//     instance's gallery topic carries the thread it changed; a comment on a
+//     live page moves the page's threads to its shell object, a later one is
+//     made there and a repeated pick finds it; once the clax is
 //     deleted its shell object holds no thread store.
 //
 // Requests go to wrangler's 127.0.0.1 with the `Host` set explicitly
@@ -789,6 +791,26 @@ async function shellThreads({ mode, port, host, origin, owner, shell, ada, publi
   const heard = await until("the instance's gallery hears the thread the ticketed comment changed", async () => stream.events.find((e) => e.name === "thread" && e.data.thread_id === tid && e.data.comments >= 4));
   check(heard.data.artifact_id === c, `${mode}: the instance's stream carries the thread change written at the shell object`, heard.data);
   stream.close();
+
+  // A comment on a live page, through the instance: the page's threads
+  // move to its shell object at its first comment, a later one is made
+  // there, and the same element pick sent again finds the thread it made.
+  const liveUrl = "http://localhost:5173/notes";
+  const liveForm = (body, pick) => form({ url: liveUrl, title: "Notes", anchor: JSON.stringify(anchor), body, pending: "[]", snapshot: `<!doctype html><p>${body}`, pick_id: pick });
+  const firstLive = await multipart("POST", "/api/live/threads", liveForm("First on the live page", "0".repeat(31) + "1"));
+  const page = firstLive.json?.page?.artifact_id;
+  check(firstLive.status === 201 && page && firstLive.json?.thread?.id, `${mode}: the owner comments on a live page`, { status: firstLive.status, text: firstLive.text.slice(0, 300) });
+  const pageState = await owner("GET", `/_worker/threads?artifact=${page}`);
+  check(pageState.json?.state === "moved" && pageState.json?.held === true, `${mode}: the live page's threads are held by its shell object`, pageState.text);
+  const pick = "0".repeat(31) + "2";
+  const secondLive = await multipart("POST", "/api/live/threads", liveForm("Second on the live page", pick));
+  const liveTid = secondLive.json?.thread?.id;
+  check(secondLive.status === 201 && liveTid && secondLive.json?.page?.artifact_id === page, `${mode}: a comment on the live page whose threads moved is made at its shell object`, { status: secondLive.status, text: secondLive.text.slice(0, 300) });
+  const repeated = await multipart("POST", "/api/live/threads", liveForm("Second on the live page", pick));
+  check(repeated.status === 200 && repeated.json?.thread?.id === liveTid, `${mode}: the same pick sent again answers the thread it made`, { status: repeated.status, text: repeated.text.slice(0, 300) });
+  const liveList = await owner("GET", `/api/artifacts/${page}/threads`);
+  const liveBodies = (liveList.json?.threads ?? []).map((t) => t.comments?.[0]?.body);
+  check(liveList.status === 200 && liveBodies.length === 2 && liveBodies.includes("Second on the live page"), `${mode}: the live page's threads, each once, read from its shell object`, { status: liveList.status, text: liveList.text.slice(0, 400) });
 
   // Once the clax is deleted, its shell object holds no thread store.
   const removed = await owner("DELETE", `/api/artifacts/${c}`);

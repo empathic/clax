@@ -39,7 +39,7 @@ use clax_store::threads::{
 use clax_store::{SendTarget, Store};
 use serde::Deserialize;
 
-mod held;
+pub(crate) mod held;
 use serde_json::{Value, json};
 
 pub const GUIDANCE_REPLY: &str = "This thread was not sent to you. Only threads the person sends to the agent accept agent replies; leave plain threads to people. Nothing was written.";
