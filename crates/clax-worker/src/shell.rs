@@ -736,6 +736,14 @@ impl ThreadHost for OwnThreads {
         .written()
     }
 
+    async fn carry(
+        &self,
+        aid: &ArtifactId,
+        step: clax_store::thread_transfer::CarryStep,
+    ) -> clax_core::Result<clax_store::thread_transfer::Carried> {
+        self.op(aid, ThreadOp::Carry { step }).await?.carried()
+    }
+
     async fn holds(&self, aid: &ArtifactId) -> clax_core::Result<bool> {
         match self.op(aid, ThreadOp::Holds).await {
             Err(CoreError::NotFound) => Ok(false),
@@ -884,6 +892,14 @@ impl ThreadHost for WorkerThreads {
         )
         .await?
         .written()
+    }
+
+    async fn carry(
+        &self,
+        aid: &ArtifactId,
+        step: clax_store::thread_transfer::CarryStep,
+    ) -> clax_core::Result<clax_store::thread_transfer::Carried> {
+        self.op(aid, ThreadOp::Carry { step }).await?.carried()
     }
 
     async fn holds(&self, aid: &ArtifactId) -> clax_core::Result<bool> {

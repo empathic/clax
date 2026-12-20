@@ -39,6 +39,12 @@
 //! artifact's own store wrote a thread row (`threads_held.written`), it
 //! refuses any import, so a late resend never overwrites its record.
 //!
+//! A live page's threads move as any clax's. Re-filing one onto another
+//! page whose threads another store holds carries that one thread between
+//! the two stores, once ([`crate::thread_transfer`]), and the instance's
+//! readers of a site's threads (`crate::site`, `crate::live`,
+//! `crate::joined`) read a moved thread's summary where its row is gone.
+//!
 //! # The outbox
 //!
 //! In the artifact's own store, a thread write of a held artifact writes,
@@ -258,6 +264,16 @@ pub const STAYS: &[(&str, &str)] = &[
         "questions",
         "an agent's questions, the instance's: a question names the thread it was asked in",
     ),
+    (
+        "thread_transfers",
+        "at the instance, a re-filed thread crossing between two pages' stores \
+         (crate::thread_transfer)",
+    ),
+    (
+        "thread_parcels",
+        "at the store a re-filed thread left, its rows until its new page's store took them \
+         (crate::thread_transfer)",
+    ),
 ];
 
 /// A change a thread write makes of the instance's own rows that the
@@ -330,11 +346,17 @@ pub struct ThreadsDue {
     pub inbound: Vec<ArtifactId>,
     /// Artifacts whose threads have not moved.
     pub moves: Vec<ArtifactId>,
+    /// Threads a re-filing left crossing between two stores
+    /// ([`crate::thread_transfer`]).
+    pub transfers: Vec<String>,
 }
 
 impl ThreadsDue {
     pub fn is_empty(&self) -> bool {
-        self.resumes.is_empty() && self.inbound.is_empty() && self.moves.is_empty()
+        self.resumes.is_empty()
+            && self.inbound.is_empty()
+            && self.moves.is_empty()
+            && self.transfers.is_empty()
     }
 }
 
@@ -743,7 +765,7 @@ pub(crate) fn set_delivery_in(
 /// the thread is gone), in `tx`. With `keep_delivery`, a summary the
 /// instance had keeps its `sent_to_agent` and `target_session_id`
 /// ([`SummaryFacts`]).
-fn put_summary_in(
+pub(crate) fn put_summary_in(
     tx: &Connection,
     tid: &str,
     summary: Option<&ThreadSummary>,
@@ -1070,7 +1092,10 @@ fn not_movable(msg: String) -> CoreError {
 
 /// Why artifact `aid`'s threads cannot move, whatever the outbox carries:
 /// rows the instance keeps that reference them by a foreign key or a
-/// cascade, or that only the instance can serve (`None`: none).
+/// cascade, or that only the instance can serve (`None`: none). A live
+/// page's threads move: a re-filing carries a thread between two pages'
+/// stores ([`crate::thread_transfer`]), and the instance reads the sites'
+/// threads through their summaries too (`thread_facts`).
 pub(crate) fn move_refusal(c: &Connection, aid: &str) -> Result<Option<String>> {
     let checks: &[(&str, &str)] = &[
         // Not a clax: a deployer's record, whose content Clax never
@@ -1080,14 +1105,6 @@ pub(crate) fn move_refusal(c: &Connection, aid: &str) -> Result<Option<String>> 
             "an external artifact's (its threads are a queue's reports, the instance's)",
             "SELECT EXISTS (SELECT 1 FROM external_artifacts WHERE artifact_id = ?1)
                  OR EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND queue_id IS NOT NULL)",
-        ),
-        (
-            "a live page's (its threads move between pages, link to its next snapshot \
-             and are counted for joined sites by the instance's own rows: live.rs, site.rs, \
-             joined.rs)",
-            "SELECT EXISTS (SELECT 1 FROM live_pages WHERE artifact_id = ?1)
-                 OR EXISTS (SELECT 1 FROM live_pending WHERE artifact_id = ?1)
-                 OR EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND live_path IS NOT NULL)",
         ),
     ];
     let mut why = Vec::new();
@@ -1350,8 +1367,9 @@ impl Store {
 
     /// What a pass over every artifact owes, up to `limit` of each kind
     /// ([`ThreadsDue`]): the moves that stopped, the moved artifacts with
-    /// queued operations, and, when `open`, the artifacts not deleted
-    /// whose threads have not moved, in ID order after `after`.
+    /// queued operations, the threads crossing between two stores, and,
+    /// when `open`, the artifacts not deleted whose threads have not
+    /// moved, in ID order after `after`.
     pub fn threads_due(&self, after: Option<&str>, open: bool, limit: usize) -> Result<ThreadsDue> {
         self.with_read(|c| {
             let ids = |sql: &str, binds: &[&dyn rusqlite::ToSql]| -> Result<Vec<ArtifactId>> {
@@ -1385,10 +1403,17 @@ impl Store {
             } else {
                 Vec::new()
             };
+            let transfers: Vec<String> = c
+                .prepare(
+                    "SELECT thread_id FROM thread_transfers ORDER BY created_at, thread_id LIMIT ?1",
+                )?
+                .query_map(params![limit], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
             Ok(ThreadsDue {
                 resumes,
                 inbound,
                 moves,
+                transfers,
             })
         })
     }
@@ -1794,13 +1819,20 @@ impl Store {
                         }
                         let l: Link = serde_json::from_value(op.body.clone())
                             .map_err(|e| bad(&e.to_string()))?;
-                        let ours: bool = tx.query_row(
-                            "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1 AND artifact_id = ?2)",
-                            params![l.thread_id, id],
-                            |r| r.get(0),
-                        )?;
-                        if !ours {
-                            return Err(bad("a thread of another artifact"));
+                        let of: Option<String> = tx
+                            .query_row(
+                                "SELECT artifact_id FROM threads WHERE id = ?1",
+                                params![l.thread_id],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        match of.as_deref() {
+                            Some(a) if a != id => return Err(bad("a thread of another artifact")),
+                            Some(_) => {}
+                            // Re-filed onto another page since
+                            // (crate::thread_transfer): the link was to a
+                            // version of this page, which it left.
+                            None => {}
                         }
                         tx.execute(
                             "INSERT OR IGNORE INTO version_threads
@@ -1981,7 +2013,9 @@ impl Store {
                         |r| r.get(0),
                     )
                     .optional()?;
-                if known.as_deref().is_some_and(|a| a != aid) {
+                if known.as_deref().is_some_and(|a| a != aid)
+                    && !crate::thread_transfer::crossing_to_in(tx, &g.thread_id, aid)?
+                {
                     return Err(bad("a thread of another artifact"));
                 }
                 if op.kind == "thread.resolve" {
@@ -2085,7 +2119,11 @@ impl Store {
                     )
                     .optional()?;
                 let ours = |a: &str| a == aid;
-                if theirs.as_deref().is_some_and(|a| !ours(a))
+                // A thread re-filed onto this artifact's page, which its
+                // store took in before the instance marked it arrived
+                // (crate::thread_transfer), is this artifact's.
+                let crossing = crate::thread_transfer::crossing_to_in(tx, &m.thread_id, aid)?;
+                if theirs.as_deref().is_some_and(|a| !ours(a) && !crossing)
                     || m.summary
                         .as_ref()
                         .is_some_and(|s| !ours(&s.artifact_id) || s.thread_id != m.thread_id)

@@ -55,6 +55,7 @@ use clax_store::thread_calls::{HeldThreads, ThreadCall, ThreadWriteCall, WriteDo
 use clax_store::thread_rows::ClaxOp;
 use clax_store::thread_rows::MoveState;
 use clax_store::thread_rows::ThreadExport;
+use clax_store::thread_transfer::{Carried, CarryStep};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -142,6 +143,15 @@ pub trait ThreadHost: Send + Sync {
             "this host does not ask the instance to move threads",
         ))
     }
+
+    /// Makes `step` of a re-filed thread's transfer at artifact `aid`'s own
+    /// store ([`clax_store::Store::carry_step`] there).
+    async fn carry(&self, _aid: &ArtifactId, _step: CarryStep) -> Result<Carried> {
+        Err(CoreError::invalid(
+            "threads_elsewhere",
+            "this host carries no thread between stores",
+        ))
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -194,6 +204,10 @@ impl<T: ThreadHost + ?Sized> ThreadHost for Arc<T> {
     async fn wrote(&self, aid: &ArtifactId) -> Result<()> {
         (**self).wrote(aid).await
     }
+
+    async fn carry(&self, aid: &ArtifactId, step: CarryStep) -> Result<Carried> {
+        (**self).carry(aid, step).await
+    }
 }
 
 /// One call on an artifact's thread store, as a host sends it to the
@@ -219,6 +233,8 @@ pub enum ThreadOp {
     Holds,
     /// [`ThreadHost::write`], answered by [`serve_async`] alone.
     Write { call: Box<ThreadWriteCall> },
+    /// [`ThreadHost::carry`].
+    Carry { step: CarryStep },
 }
 
 /// A thread store's answer to a [`ThreadOp`].
@@ -241,6 +257,8 @@ pub enum ThreadReply {
     Written { done: Box<WriteDone> },
     /// A write refused, as its store refused it ([`Refusal`]).
     Refused { refusal: Refusal },
+    /// What a step of a thread's transfer did.
+    Carried { carried: Carried },
 }
 
 /// A thread write's refusal as it crosses to its caller, which answers the
@@ -348,6 +366,13 @@ impl ThreadReply {
         }
     }
 
+    pub fn carried(self) -> Result<Carried> {
+        match self {
+            ThreadReply::Carried { carried } => Ok(carried),
+            _ => Err(unexpected("a transfer's step")),
+        }
+    }
+
     pub fn written(self) -> Result<WriteDone> {
         match self {
             ThreadReply::Written { done } => Ok(*done),
@@ -391,6 +416,9 @@ pub fn serve(st: &Store, aid: &ArtifactId, op: ThreadOp) -> Result<ThreadReply> 
         ThreadOp::Holds => ThreadReply::Holds {
             holds: st.threads_held(aid)?,
         },
+        ThreadOp::Carry { step } => ThreadReply::Carried {
+            carried: st.carry_step(aid, &step)?,
+        },
         ThreadOp::Write { .. } => {
             return Err(CoreError::invalid(
                 "thread_write",
@@ -431,6 +459,9 @@ pub type Threads = MovingThreads<Arc<dyn ThreadHost>>;
 
 /// Most operations one call hands or takes.
 pub const OPS_PER_CALL: usize = 100;
+
+/// Most transfers [`MovingThreads::carry_transfers`] reads at once.
+pub const TRANSFERS_PER_CALL: usize = 50;
 
 /// How long after a [`pass`] in which every artifact it tried failed the
 /// next is wanted ([`next_pass`]).
@@ -527,6 +558,8 @@ pub struct MovingThreads<H: ThreadHost> {
     after: Mutex<Option<String>>,
     /// When the last [`pass`] ran, if every artifact it tried failed.
     failed_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
+    /// Held while a re-filed thread's transfer is carried: one at a time.
+    carrying: tokio::sync::Mutex<()>,
 }
 
 impl<H: ThreadHost> MovingThreads<H> {
@@ -539,6 +572,7 @@ impl<H: ThreadHost> MovingThreads<H> {
             marks: Mutex::new(HashMap::new()),
             after: Mutex::new(None),
             failed_at: Mutex::new(None),
+            carrying: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -814,6 +848,142 @@ impl<H: ThreadHost> MovingThreads<H> {
         self.hand_inbound(aid).await
     }
 
+    /// Carries every re-filed thread's transfer not finished
+    /// ([`clax_store::thread_transfer`]), oldest first, a batch of
+    /// [`TRANSFERS_PER_CALL`] at a time; how many it carried. Nothing on a
+    /// host whose store holds every artifact's threads (a re-filing there
+    /// writes no transfer) or on a clax's own server.
+    ///
+    /// # Errors
+    /// The store's and the host's: the transfer that failed, and those
+    /// after it, stay for the next call or [`pass`], which resume them.
+    pub async fn carry_transfers(&self) -> Result<usize> {
+        if self.inner.held_here() || self.side == Side::Clax {
+            return Ok(0);
+        }
+        let mut done = 0;
+        loop {
+            let tids = self
+                .store
+                .call(|st| st.thread_transfers_due(TRANSFERS_PER_CALL))
+                .await?;
+            let full = tids.len() == TRANSFERS_PER_CALL;
+            for tid in &tids {
+                self.carry(tid).await?;
+                done += 1;
+            }
+            if !full {
+                return Ok(done);
+            }
+        }
+    }
+
+    /// Carries thread `tid`'s transfer, alone on both its pages (no move
+    /// of either runs meanwhile, and one begun finishes first), each step
+    /// idempotent, so a transfer that stopped resumes here: its rows taken
+    /// out where they are (the instance's store, or the page's own once its
+    /// threads moved), made the new page's, taken in where the new page's
+    /// threads are, the arrival marked, the parcel dropped, the transfer
+    /// done. Before the rows leave a page's own store, what the instance
+    /// queued for it is handed over and its outbox taken after, so nothing
+    /// either way names the thread on the page it left once it arrived.
+    ///
+    /// # Errors
+    /// The store's and the host's; the transfer stays, at the step it
+    /// reached.
+    pub async fn carry(&self, tid: &str) -> Result<()> {
+        let _one = self.carrying.lock().await;
+        let id = tid.to_string();
+        let Some(t) = self.store.call(move |st| st.thread_transfer(&id)).await? else {
+            return Ok(());
+        };
+        let mut pages = vec![t.from.clone(), t.to.clone()];
+        pages.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        pages.dedup();
+        let mut alone = Vec::new();
+        for page in &pages {
+            alone.push(self.lock_of(page).write_owned().await);
+        }
+        for page in &pages {
+            if self.state(page).await? == Some(MoveState::Moving) {
+                self.finish(page).await?;
+            }
+        }
+        let from_there = self.state(&t.from).await? == Some(MoveState::Moved);
+        let to_there = self.state(&t.to).await? == Some(MoveState::Moved);
+        if !t.arrived {
+            // A parcel the instance's store kept before the page's threads
+            // moved is the one to carry.
+            let xid = t.transfer_id.clone();
+            let kept = self.store.call(move |st| st.thread_parcel(&xid)).await?;
+            let parcel = match kept {
+                Some(p) => Some(p),
+                None if from_there => {
+                    self.catch_up(&t.from).await?;
+                    let step = CarryStep::TakeOut {
+                        transfer_id: t.transfer_id.clone(),
+                        thread_id: t.thread_id.clone(),
+                    };
+                    match self.inner.carry(&t.from, step).await? {
+                        Carried::Parcel { parcel } => parcel.map(|p| *p),
+                        Carried::Done => return Err(unexpected("a parcel")),
+                    }
+                }
+                None => {
+                    let (from, xid, id) =
+                        (t.from.clone(), t.transfer_id.clone(), t.thread_id.clone());
+                    self.store
+                        .call(move |st| st.take_thread_out(&from, &xid, &id))
+                        .await?
+                }
+            };
+            let Some(mut parcel) = parcel else {
+                // Deleted before it was taken out: nothing crosses.
+                let id = t.thread_id.clone();
+                return self
+                    .store
+                    .call(move |st| st.thread_transfer_done(&id))
+                    .await;
+            };
+            if from_there {
+                self.take_outbox(&t.from).await?;
+            }
+            t.rewrite.apply(&mut parcel)?;
+            if to_there {
+                self.catch_up(&t.to).await?;
+                let step = CarryStep::TakeIn {
+                    parcel: Box::new(parcel),
+                };
+                self.inner.carry(&t.to, step).await?;
+            } else {
+                let to = t.to.clone();
+                self.store
+                    .call(move |st| st.take_thread_in(&to, &parcel))
+                    .await?;
+            }
+            let id = t.thread_id.clone();
+            self.store.call(move |st| st.thread_arrived(&id)).await?;
+        }
+        if to_there {
+            self.hand_inbound(&t.to).await?;
+            self.take_outbox(&t.to).await?;
+        }
+        let xid = t.transfer_id.clone();
+        self.store
+            .call(move |st| st.drop_thread_parcel(&xid))
+            .await?;
+        if from_there {
+            let step = CarryStep::DropParcel {
+                transfer_id: t.transfer_id.clone(),
+            };
+            self.inner.carry(&t.from, step).await?;
+        }
+        let id = t.thread_id.clone();
+        self.store
+            .call(move |st| st.thread_transfer_done(&id))
+            .await
+    }
+
     /// Steps 2 to 4 of a begun move; the caller holds the artifact alone.
     async fn finish(&self, aid: &ArtifactId) -> Result<()> {
         if self.state(aid).await? != Some(MoveState::Moving) {
@@ -830,7 +1000,8 @@ impl<H: ThreadHost> MovingThreads<H> {
 /// One step of the pass over every artifact, as
 /// [`crate::access_host::pass`] is for their access records: finishes up
 /// to `limit` moves that stopped, hands the queued operations of up to
-/// `limit` moved artifacts to their stores, and, once moves are open
+/// `limit` moved artifacts to their stores, carries up to `limit`
+/// re-filed threads' transfers ([`MovingThreads::carry`]), and, once moves are open
 /// ([`clax_store::thread_rows::moves_open`]), moves up to `limit`
 /// artifacts whose threads have not moved, in ID order after the last
 /// one it tried; each that fails or is refused is logged and left for a
@@ -885,6 +1056,14 @@ pub async fn pass_over<H: ThreadHost>(
             Ok(()) => done += 1,
             Err(e) => {
                 tracing::warn!(artifact = aid.as_str(), error = %e, "a moved artifact's queued thread operations were not handed")
+            }
+        }
+    }
+    for tid in &due.transfers {
+        match clax_rt::sendable(threads.carry(tid)).await {
+            Ok(()) => done += 1,
+            Err(e) => {
+                tracing::warn!(thread = tid.as_str(), error = %e, "a re-filed thread did not cross to its new page's store")
             }
         }
     }

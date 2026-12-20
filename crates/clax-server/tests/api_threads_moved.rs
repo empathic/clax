@@ -99,6 +99,22 @@ impl ThreadHost for Stores {
         Ok(serde_json::from_value(serde_json::to_value(&held).unwrap()).unwrap())
     }
 
+    async fn carry(
+        &self,
+        aid: &ArtifactId,
+        step: clax_store::thread_transfer::CarryStep,
+    ) -> Result<clax_store::thread_transfer::Carried> {
+        use clax_http::thread_host::{ThreadOp, ThreadReply, serve_async};
+        // Over the wire, as JSON, both ways.
+        let op: ThreadOp =
+            serde_json::from_value(serde_json::to_value(ThreadOp::Carry { step }).unwrap())
+                .unwrap();
+        let reply = serve_async(self.store_of(aid)?, aid.clone(), op).await?;
+        let reply: ThreadReply =
+            serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
+        reply.carried()
+    }
+
     async fn write(&self, aid: &ArtifactId, call: ThreadWriteCall) -> Result<WriteDone> {
         use clax_http::thread_host::{ThreadOp, ThreadReply, serve_async};
         // Over the wire, as JSON, both ways.
@@ -686,4 +702,133 @@ async fn a_moved_thread_goes_to_claxbot_and_a_comment_queues_a_follow_up() {
     assert_eq!(v["run"], json!({"id": rid, "queued": true}), "{v}");
     assert_eq!(ts.store.follow_ups(&tid).unwrap(), ["*owner"]);
     assert_eq!(threads_at(&ts.store, &aid), 0, "still moved");
+}
+
+/// Posts a comment on live page `url` as viewer `cookie`; answers `(page
+/// artifact ID, thread ID)`.
+async fn live_comment(ts: &TestServer, cookie: &str, url: &str) -> (String, String) {
+    let form = reqwest::multipart::Form::new()
+        .text("url", url.to_string())
+        .text("title", "Users")
+        .text(
+            "anchor",
+            json!({"kind": "element", "selector": "main", "file": "index.html"}).to_string(),
+        )
+        .text("body", format!("A note on {url}"))
+        .text("pending", "[]")
+        .text("snapshot", format!("<!doctype html><p>{url}"));
+    let res = ts
+        .client
+        .post(format!("{}/api/live/threads", ts.base))
+        .header("cookie", format!("clax_viewer={cookie}"))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 201, "{url}");
+    let v: Value = res.json().await.unwrap();
+    (
+        v["page"]["artifact_id"].as_str().unwrap().into(),
+        v["thread"]["id"].as_str().unwrap().into(),
+    )
+}
+
+/// The thread IDs the instance's routes list on `aid`, wherever its
+/// threads are held.
+async fn listed(ts: &TestServer, aid: &str) -> Vec<String> {
+    let (status, v) = body(list(ts, aid).await).await;
+    assert_eq!(status, 200, "{v}");
+    let mut ids: Vec<String> = v["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// A merge rule over two live pages whose threads moved to their own
+/// stores re-files both threads onto the rule's page: each crosses from
+/// its page's own store to the instance, which holds the new page's, once;
+/// deleting the rule sends each back to its own page's store, once. The
+/// routes list them on the page they are on throughout.
+#[tokio::test]
+async fn a_merge_and_unmerge_of_live_pages_whose_threads_moved_carries_each_thread_once() {
+    const ORIGIN: &str = "http://localhost:5173";
+    let stores = Arc::new(Stores::default());
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let v = ts.viewer(Some("Ana")).await;
+    let (one, t1) = live_comment(&ts, &v.cookie, &format!("{ORIGIN}/users/1")).await;
+    let (two, t2) = live_comment(&ts, &v.cookie, &format!("{ORIGIN}/users/2")).await;
+    let mut dirs = Vec::new();
+    for aid in [&one, &two] {
+        let id = ArtifactId::parse(aid).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+        own.import_clax(&ts.store.export_clax(&id).unwrap())
+            .unwrap();
+        stores.stores.lock().unwrap().insert(aid.clone(), own);
+        dirs.push(dir);
+        begun(&ts.store, aid);
+    }
+    // The first thread request on each finishes its move.
+    assert_eq!(listed(&ts, &one).await, vec![t1.clone()]);
+    assert_eq!(listed(&ts, &two).await, vec![t2.clone()]);
+    assert_eq!(*stores.imports.lock().unwrap(), 2);
+    let own = |aid: &str| stores.store_of(&ArtifactId::parse(aid).unwrap()).unwrap();
+    assert_eq!(threads_at(&ts.store, &one), 0);
+    assert_eq!(threads_at(&own(&one), &one), 1);
+
+    let res = ts
+        .post_json(
+            "/api/live/rules",
+            json!({"origin": ORIGIN, "pattern": "/users/:id"}),
+        )
+        .await;
+    let (status, merged) = body(res).await;
+    assert_eq!(status, 201, "{merged}");
+    assert_eq!(merged["remaining"], 0, "{merged}");
+    let page = merged["page"]["artifact_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{merged}"))
+        .to_string();
+    let mut both = vec![t1.clone(), t2.clone()];
+    both.sort();
+    // Carried before the answer: on the instance, which holds the rule's
+    // page's threads, and on no page's own store.
+    assert_eq!(threads_at(&ts.store, &page), 2);
+    assert_eq!(threads_at(&own(&one), &one), 0);
+    assert_eq!(threads_at(&own(&two), &two), 0);
+    assert_eq!(listed(&ts, &page).await, both);
+    for t in [&t1, &t2] {
+        let th = ts.store.get_thread(t).unwrap().unwrap();
+        assert_eq!(th.comments.len(), 1, "carried once");
+        assert!(ts.store.thread_transfer(t).unwrap().is_none());
+    }
+
+    let rule = merged["rule"]["id"].as_str().unwrap();
+    let res = ts
+        .authed(
+            ts.client
+                .delete(format!("{}/api/live/rules/{rule}", ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    let (status, back) = body(res).await;
+    assert_eq!(status, 200, "{back}");
+    assert_eq!(back["remaining"], 0, "{back}");
+    // Each back on its own page's store, once.
+    assert_eq!(threads_at(&ts.store, &page), 0);
+    for (aid, t) in [(&one, &t1), (&two, &t2)] {
+        assert_eq!(threads_at(&ts.store, aid), 0);
+        let st = own(aid);
+        assert_eq!(threads_at(&st, aid), 1);
+        assert_eq!(st.get_thread(t).unwrap().unwrap().comments.len(), 1);
+        assert_eq!(listed(&ts, aid).await, vec![t.clone()]);
+        assert!(ts.store.thread_transfer(t).unwrap().is_none());
+    }
+    drop(dirs);
 }

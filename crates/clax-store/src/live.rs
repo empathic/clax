@@ -312,8 +312,12 @@ pub(super) fn materialize(
 }
 
 /// The paths of the threads of live page `?1` made at another path than
-/// the page's (a merge rule's canonical page).
-pub(crate) const THREAD_PATHS_OF_PAGE: &str = "SELECT DISTINCT live_path FROM threads
+/// the page's (a merge rule's canonical page), held or summarised
+/// (`crate::thread_rows`).
+pub(crate) const THREAD_PATHS_OF_PAGE: &str = "SELECT live_path FROM threads
+    WHERE artifact_id = ?1 AND live_path IS NOT NULL
+    UNION
+    SELECT live_path FROM thread_summaries
     WHERE artifact_id = ?1 AND live_path IS NOT NULL";
 
 /// The keys a scope watch may cover the live page `p` by: its own, and

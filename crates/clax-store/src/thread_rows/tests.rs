@@ -974,8 +974,11 @@ fn a_clax_takes_no_handed_operation_of_another_artifact_or_kind() {
     assert!(b.addressed_in(&tid).unwrap().is_empty());
 }
 
+/// A live page's threads move as any artifact's do: a re-filing carries
+/// each thread between the stores of its two pages
+/// (`crate::thread_transfer`).
 #[test]
-fn a_live_pages_threads_never_move() {
+fn a_live_page_is_no_reason_to_refuse_a_move() {
     let (_d, a, _b, aid, _tid) = setup();
     a.with_tx(|tx| {
         tx.execute(
@@ -986,12 +989,11 @@ fn a_live_pages_threads_never_move() {
         Ok(())
     })
     .unwrap();
-    let e = a.fence_threads(&aid).unwrap_err();
-    assert!(
-        matches!(&e, CoreError::Invalid { code: "threads_not_movable", message } if message.contains("live page")),
-        "{e:?}"
+    assert_eq!(
+        a.with_read(|c| super::move_refusal(c, aid.as_str()))
+            .unwrap(),
+        None
     );
-    assert_eq!(a.threads_move_state(&aid).unwrap(), None);
 }
 
 #[test]

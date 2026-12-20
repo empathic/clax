@@ -824,7 +824,7 @@ impl RefileCtx {
 
     pub(crate) async fn discard_if_empty(&self, st: &Store, aid: &str) -> clax_core::Result<()> {
         let id = ArtifactId::parse(aid)?;
-        if !st.list_threads(&id, true, None, 1)?.0.is_empty() {
+        if !st.list_threads(&id, true, None, 1)?.0.is_empty() || st.threads_crossing_to(&id)? {
             return Ok(());
         }
         st.delete_artifact_async(&self.audit, &id).await?;
@@ -834,6 +834,18 @@ impl RefileCtx {
         });
         self.live_ids.remove(aid);
         Ok(())
+    }
+}
+
+/// Carries the transfers of re-filed threads between two pages' stores
+/// ([`clax_http::thread_host::MovingThreads::carry_transfers`]): before a
+/// re-filing, so none of its threads is still crossing, and after it, so
+/// the threads it re-filed are on their new page's store when the answer
+/// goes. A transfer that fails is logged and left for the host's pass,
+/// which resumes it.
+pub(crate) async fn carry_transfers(s: &AppState) {
+    if let Err(e) = clax_rt::sendable(s.threads.carry_transfers()).await {
+        tracing::warn!(error = %e, "a re-filed thread did not cross to its new page's store yet");
     }
 }
 
@@ -952,6 +964,7 @@ pub async fn move_thread(
     let tid = super::artifacts::path(p)?;
     let b = super::artifacts::body(body)?;
     let pu = page_url(&b.page_url)?;
+    carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit);
     let with_path = who.token;
     let (view, page, artifact, rule, moved) = s
@@ -997,6 +1010,7 @@ pub async fn move_thread(
             Ok((view, page, artifact, r.rule, !done.moved.is_empty()))
         })
         .await?;
+    carry_transfers(&s).await;
     Ok(Json(json!({
         "thread": view,
         "page": page_view(&s, &page, &artifact, rule.as_ref()),
@@ -1062,6 +1076,7 @@ pub async fn add_rule(
             "the pattern is not a path as the URL parser writes it",
         ));
     }
+    carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit);
     let (rule, created, page, moved, remaining) = s
         .store_call_async(move |st| async move {
@@ -1099,6 +1114,7 @@ pub async fn add_rule(
             Ok((rule, created, Some(page_of(st, &to)?), moved, remaining))
         })
         .await?;
+    carry_transfers(&s).await;
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -1133,6 +1149,7 @@ pub async fn delete_rule(
     p: Result<axum::extract::Path<String>, axum::extract::rejection::PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = super::artifacts::path(p)?;
+    carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit);
     let (rule, moved, remaining, deleting) = s
         .store_call_async(move |st| async move {
@@ -1189,6 +1206,7 @@ pub async fn delete_rule(
             Ok((rule, moved, remaining, deleting))
         })
         .await?;
+    carry_transfers(&s).await;
     let mut rule = rule_view(&rule);
     rule["deleting"] = json!(deleting);
     Ok(Json(

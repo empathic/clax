@@ -71,27 +71,48 @@ pub(crate) const PENDING_SITE_PAGES: &str =
     WHERE s.site = COALESCE((SELECT site FROM live_sites WHERE origin = ?1), ?1)
         AND p.origin <> s.site AND a.deleted_at IS NULL";
 /// The threads of the pages of `?1` (a JSON array of artifact IDs), without
-/// comments: ID, page, `live_path` and anchor.
-pub(crate) const REFILE_CANDIDATES: &str = "SELECT t.id, t.artifact_id, t.live_path, t.anchor_json
+/// comments: ID, page, `live_path` and anchor (and creation time), those
+/// the instance holds and those it keeps a summary of
+/// (`crate::thread_rows`).
+pub(crate) const REFILE_CANDIDATES: &str =
+    "SELECT t.id, t.artifact_id, t.live_path, t.anchor_json, t.created_at
     FROM threads t JOIN artifacts a ON a.id = t.artifact_id
     WHERE a.deleted_at IS NULL AND t.artifact_id IN (SELECT value FROM json_each(?1))
-    ORDER BY t.created_at, t.id";
+    UNION ALL
+    SELECT t.thread_id, t.artifact_id, t.live_path, t.anchor_json, t.created_at
+    FROM thread_summaries t JOIN artifacts a ON a.id = t.artifact_id
+    WHERE a.deleted_at IS NULL AND t.artifact_id IN (SELECT value FROM json_each(?1))
+    ORDER BY 5, 1";
 /// The threads of the canonical page `?1` made at another path than the
 /// pattern's own (merged there, made at a path a rule mapped, or moved to
-/// such a URL): ID, page, `live_path` and anchor. A thread made at, or
-/// moved onto, the pattern's own path has no `live_path` and stays.
-pub(crate) const TO_UNMERGE: &str = "SELECT t.id, t.artifact_id, t.live_path, t.anchor_json
-    FROM threads t WHERE t.artifact_id = ?1 AND t.live_path IS NOT NULL
-    ORDER BY t.created_at, t.id";
+/// such a URL): ID, page, `live_path` and anchor (and creation time), held
+/// or summarised. A thread made at, or moved onto, the pattern's own path
+/// has no `live_path` and stays.
+pub(crate) const TO_UNMERGE: &str = "SELECT id, artifact_id, live_path, anchor_json, created_at
+    FROM threads WHERE artifact_id = ?1 AND live_path IS NOT NULL
+    UNION ALL
+    SELECT thread_id, artifact_id, live_path, anchor_json, created_at
+    FROM thread_summaries WHERE artifact_id = ?1 AND live_path IS NOT NULL
+    ORDER BY 5, 1";
 /// Of the threads of `?1` (a JSON array), those on a live page of origin
-/// `?2` made at path `?3` (their `live_path`, else their page's path).
+/// `?2` made at path `?3` (their `live_path`, else their page's path),
+/// held or summarised.
 pub(crate) const PENDING_AT_PATH: &str = "SELECT t.id FROM json_each(?1) j
     CROSS JOIN threads t ON t.id = j.value
     JOIN live_pages p ON p.artifact_id = t.artifact_id
+    WHERE p.origin = ?2 AND COALESCE(t.live_path, p.path) = ?3
+    UNION ALL
+    SELECT t.thread_id FROM json_each(?1) j
+    CROSS JOIN thread_summaries t ON t.thread_id = j.value
+    JOIN live_pages p ON p.artifact_id = t.artifact_id
     WHERE p.origin = ?2 AND COALESCE(t.live_path, p.path) = ?3";
-/// The version links of thread `?1`.
+/// The version links of thread `?1`: its own rows', or, for a thread
+/// another store holds, its summary's (with no source).
 pub(crate) const LINKS_OF_THREAD: &str =
-    "SELECT artifact_id, version_n, source, created_at FROM version_threads WHERE thread_id = ?1";
+    "SELECT artifact_id, version_n, source, created_at FROM version_threads WHERE thread_id = ?1
+    UNION ALL
+    SELECT s.artifact_id, v.version_n, '', v.created_at FROM thread_summary_versions v
+    JOIN thread_summaries s ON s.thread_id = v.thread_id WHERE v.thread_id = ?1";
 /// A moved thread's pending address follows it to page `?2`.
 pub(crate) const PENDING_TO: &str = "UPDATE live_pending SET artifact_id = ?2 WHERE thread_id = ?1";
 /// A moved thread's pick follows it to page `?2`...
@@ -114,6 +135,7 @@ pub(crate) const TARGETS_TO: &str =
     "INSERT OR IGNORE INTO watches (session_id, artifact_id, replies_armed, created_at, source)
     SELECT x.sid, ?2, 1, ?3, 'direct' FROM
         (SELECT target_session_id AS sid FROM threads WHERE id = ?1
+         UNION SELECT target_session_id FROM thread_summaries WHERE thread_id = ?1
          UNION SELECT target_session_id FROM feedback
             WHERE thread_id = ?1 AND acknowledged_at IS NULL) x
     CROSS JOIN sessions s ON s.id = x.sid
@@ -300,7 +322,11 @@ fn plan_refile(
             .query_row(
                 "SELECT t.artifact_id, t.version_n, t.anchor_json, t.has_clip, t.live_path
                  FROM threads t JOIN artifacts a ON a.id = t.artifact_id
-                 WHERE t.id = ?1 AND a.deleted_at IS NULL",
+                 WHERE t.id = ?1 AND a.deleted_at IS NULL
+                 UNION ALL
+                 SELECT t.artifact_id, t.version_n, t.anchor_json, t.has_clip, t.live_path
+                 FROM thread_summaries t JOIN artifacts a ON a.id = t.artifact_id
+                 WHERE t.thread_id = ?1 AND a.deleted_at IS NULL",
                 params![m.thread_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -308,6 +334,11 @@ fn plan_refile(
         let Some((from, version_n, anchor_json, has_clip, live_path)) = row else {
             return Err(CoreError::NotFound);
         };
+        // Still crossing from an earlier re-filing: the caller carries it
+        // first (crate::thread_transfer).
+        if super::thread_transfer::pending_in(c, &m.thread_id)? {
+            return Err(CoreError::Conflict { current: 0 });
+        }
         let Some(page) = super::live::live_page_of_conn(c, &from)? else {
             return Err(CoreError::invalid(
                 "not_live",
@@ -620,12 +651,14 @@ fn commit_refile(
         for p in &group {
             let from: Option<String> = tx
                 .query_row(
-                    "SELECT artifact_id FROM threads WHERE id = ?1",
+                    "SELECT artifact_id FROM thread_facts WHERE id = ?1",
                     params![p.tid],
                     |r| r.get(0),
                 )
                 .optional()?;
-            if from.as_deref() != Some(p.from.as_str()) {
+            if from.as_deref() != Some(p.from.as_str())
+                || super::thread_transfer::pending_in(tx, &p.tid)?
+            {
                 return Err(conflict());
             }
             if p.from != to.artifact_id
@@ -672,26 +705,41 @@ fn commit_refile(
         for p in group {
             let mut carried = Vec::new();
             let mut version_n = p.version_n;
+            // Both pages' threads are the instance's: the thread's rows are
+            // rewritten here; else they cross between the two pages' stores
+            // after this commits (crate::thread_transfer).
+            let in_place = !super::thread_rows::moved_in(tx, &p.from)?
+                && !super::thread_rows::moved_in(tx, &to.artifact_id)?;
+            let mut relinked = None;
             if p.from != to.artifact_id {
                 version_n = *map
                     .get(&(p.from.clone(), p.version_n))
                     .ok_or_else(conflict)?;
-                tx.execute(
-                    "DELETE FROM version_threads WHERE thread_id = ?1",
-                    params![p.tid],
-                )?;
-                for (a, ln, source, at) in g.links.remove(&p.tid).unwrap_or_default() {
-                    let ln = *map.get(&(a, ln)).ok_or_else(conflict)?;
+                let mut renumbered = Vec::new();
+                if in_place {
                     tx.execute(
-                        "INSERT OR IGNORE INTO version_threads
-                            (artifact_id, version_n, thread_id, source, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![to.artifact_id, ln, p.tid, source, at],
+                        "DELETE FROM version_threads WHERE thread_id = ?1",
+                        params![p.tid],
                     )?;
                 }
-                tx.execute(PENDING_TO, params![p.tid, to.artifact_id])?;
-                tx.execute(PICKS_TO, params![p.tid, to.artifact_id])?;
-                tx.execute(PICKS_LEFT, params![p.tid, to.artifact_id])?;
+                for (a, ln, source, at) in g.links.remove(&p.tid).unwrap_or_default() {
+                    let m = *map.get(&(a, ln)).ok_or_else(conflict)?;
+                    renumbered.push((ln, m));
+                    if in_place {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO version_threads
+                                (artifact_id, version_n, thread_id, source, created_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![to.artifact_id, m, p.tid, source, at],
+                        )?;
+                    }
+                }
+                relinked = Some(renumbered);
+                if in_place {
+                    tx.execute(PENDING_TO, params![p.tid, to.artifact_id])?;
+                    tx.execute(PICKS_TO, params![p.tid, to.artifact_id])?;
+                    tx.execute(PICKS_LEFT, params![p.tid, to.artifact_id])?;
+                }
                 // Its agents keep hearing of it on its new page.
                 carried = carry_watches(tx, WATCHES_TO, &p.from, &to.artifact_id, &now)?;
                 carried.extend(carry_watches(
@@ -724,36 +772,53 @@ fn commit_refile(
             let watching = materialize(tx, &to.artifact_id, &key, &now)?;
             let mut anchor = p.anchor.clone();
             anchor.route = p.route.clone();
-            tx.execute(
-                "UPDATE threads SET artifact_id = ?2, version_n = ?3, anchor_json = ?4,
-                    live_path = ?5 WHERE id = ?1",
-                params![
-                    p.tid,
-                    to.artifact_id,
-                    version_n,
-                    serde_json::to_string(&anchor).expect("anchors serialise"),
-                    p.live_path
-                ],
-            )?;
+            let anchor_json = serde_json::to_string(&anchor).expect("anchors serialise");
             let move_id = new_ulid();
             let to_url = thread_url(&to, p.live_path.as_deref(), p.route.as_deref());
-            tx.execute(
-                "INSERT INTO thread_moves (id, thread_id, from_artifact_id, from_url,
-                    to_artifact_id, to_url, moved_by, kind, rule_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    move_id,
-                    p.tid,
-                    p.from,
-                    p.from_url,
-                    to.artifact_id,
-                    to_url,
-                    how.by,
-                    how.kind,
-                    how.rule_id,
-                    now
-                ],
-            )?;
+            if in_place {
+                tx.execute(
+                    "UPDATE threads SET artifact_id = ?2, version_n = ?3, anchor_json = ?4,
+                        live_path = ?5 WHERE id = ?1",
+                    params![p.tid, to.artifact_id, version_n, anchor_json, p.live_path],
+                )?;
+                tx.execute(
+                    "INSERT INTO thread_moves (id, thread_id, from_artifact_id, from_url,
+                        to_artifact_id, to_url, moved_by, kind, rule_id, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        move_id,
+                        p.tid,
+                        p.from,
+                        p.from_url,
+                        to.artifact_id,
+                        to_url,
+                        how.by,
+                        how.kind,
+                        how.rule_id,
+                        now
+                    ],
+                )?;
+            } else {
+                let rewrite = super::thread_transfer::Rewrite {
+                    to: to.artifact_id.clone(),
+                    version_n,
+                    anchor_json,
+                    live_path: p.live_path.clone(),
+                    versions: relinked,
+                    moved: super::thread_transfer::MoveRow {
+                        id: move_id.clone(),
+                        from_artifact_id: p.from.clone(),
+                        from_url: p.from_url.clone(),
+                        to_artifact_id: to.artifact_id.clone(),
+                        to_url: to_url.clone(),
+                        moved_by: how.by.clone(),
+                        kind: how.kind.to_string(),
+                        rule_id: how.rule_id.clone(),
+                        created_at: now.clone(),
+                    },
+                };
+                super::thread_transfer::plan_in(tx, &p.tid, &p.from, &rewrite, &now)?;
+            }
             let rec = move_record(&MoveFacts {
                 at: &now,
                 move_id: &move_id,
@@ -807,7 +872,15 @@ pub(super) fn candidates(c: &Connection, sql: &str, arg: &str) -> Result<Vec<Can
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        // A thread a re-filing is still carrying is re-filed already
+        // (crate::thread_transfer).
+        if !super::thread_transfer::pending_in(c, &row.0)? {
+            kept.push(row);
+        }
+    }
+    Ok(kept
         .into_iter()
         .map(|(id, aid, live_path, anchor)| {
             let route = serde_json::from_str::<Anchor>(&anchor)

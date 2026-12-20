@@ -23,6 +23,10 @@ pub struct FakeThreads {
     pub fail_hands: Mutex<usize>,
     /// When set, an import waits for it before it is taken in.
     pub gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// Steps of transfers that fail once each, by their name (`take_out`,
+    /// `take_in`, `drop_parcel`): `true` once the store made the step (its
+    /// answer lost), `false` before.
+    pub carry_faults: Mutex<Vec<(&'static str, bool)>>,
 }
 
 impl FakeThreads {
@@ -117,6 +121,34 @@ impl ThreadHost for FakeThreads {
         self.store_of(aid)?
             .call(move |st| st.serve_thread_call(&id, &call))
             .await
+    }
+
+    async fn carry(&self, aid: &ArtifactId, step: CarryStep) -> Result<Carried> {
+        let name = match &step {
+            CarryStep::TakeOut { .. } => "take_out",
+            CarryStep::TakeIn { .. } => "take_in",
+            CarryStep::DropParcel { .. } => "drop_parcel",
+        };
+        let fault = {
+            let mut faults = self.carry_faults.lock().unwrap();
+            faults
+                .iter()
+                .position(|(n, _)| *n == name)
+                .map(|i| faults.remove(i).1)
+        };
+        let lost = || CoreError::Io(std::io::Error::other(format!("the {name} failed")));
+        if fault == Some(false) {
+            return Err(lost());
+        }
+        let id = aid.clone();
+        let done = self
+            .store_of(aid)?
+            .call(move |st| st.carry_step(&id, &step))
+            .await?;
+        if fault == Some(true) {
+            return Err(lost());
+        }
+        Ok(done)
     }
 
     async fn import(&self, aid: &ArtifactId, rows: ThreadExport) -> Result<()> {
@@ -515,6 +547,10 @@ impl ThreadHost for WireThreads {
         self.op(aid, ThreadOp::Holds).await?.holds()
     }
 
+    async fn carry(&self, aid: &ArtifactId, step: CarryStep) -> Result<Carried> {
+        self.op(aid, ThreadOp::Carry { step }).await?.carried()
+    }
+
     async fn ensure_moved(&self, aid: &ArtifactId) -> Result<()> {
         *self.asked.lock().unwrap() += 1;
         let instance = self.instance.lock().unwrap().clone();
@@ -654,6 +690,9 @@ impl ThreadHost for KeepsThem {
     async fn holds(&self, aid: &ArtifactId) -> Result<bool> {
         self.0.holds(aid).await
     }
+    async fn carry(&self, aid: &ArtifactId, step: CarryStep) -> Result<Carried> {
+        self.0.carry(aid, step).await
+    }
     async fn ensure_moved(&self, aid: &ArtifactId) -> Result<()> {
         self.1.move_threads(aid).await
     }
@@ -712,4 +751,104 @@ async fn the_pass_is_wanted_again_for_operations_queued_after_one_found_nothing(
     assert_eq!(pass_over(&host, &st, 10).await, Some(1));
     assert_eq!(own.addressed_in(&tid).unwrap(), [2, 3]);
     assert_eq!(next_pass_over(&host, &st).await, None);
+}
+
+/// Two live pages of `st`, `/a` with a thread and `/b`, each with a store
+/// of its own in `fake` to which its threads moved: `(a, b, thread,
+/// directories)`.
+async fn two_moved_pages(
+    st: &Arc<Store>,
+    fake: &FakeThreads,
+) -> (ArtifactId, ArtifactId, String, Vec<tempfile::TempDir>) {
+    let page = |path: &str| {
+        let key = clax_core::live::PageKey {
+            origin: "http://localhost:5173".into(),
+            path: path.into(),
+        };
+        let e = st
+            .ensure_live_page(&AuditCtx::DAEMON, &key, path, Some(b"<p>page"))
+            .unwrap();
+        ArtifactId::parse(&e.artifact.id).unwrap()
+    };
+    let (a, b) = (page("/a"), page("/b"));
+    let anchor: clax_core::anchor::Anchor =
+        serde_json::from_value(json!({"kind": "artifact", "file": ""})).unwrap();
+    let t = st
+        .create_thread(
+            &AuditCtx::DAEMON,
+            &a,
+            clax_store::threads::NewThread {
+                author_public_id: None,
+                version_n: 1,
+                anchor,
+                author_name: "Alex".into(),
+                body: "hello".into(),
+                clip: None,
+                via_page: false,
+            },
+        )
+        .unwrap();
+    let mut dirs = Vec::new();
+    for aid in [&a, &b] {
+        let (d, own) = own_store(st, aid);
+        fake.serve(aid, own);
+        dirs.push(d);
+    }
+    (a, b, t.id, dirs)
+}
+
+/// A re-filed thread between two pages whose threads moved crosses from
+/// the one's store to the other's once, whichever step fails and whether
+/// the store made it before the failure: the carry that failed leaves the
+/// transfer, and the next resumes it.
+#[tokio::test]
+async fn a_carry_that_fails_at_any_step_resumes_and_the_thread_crosses_once() {
+    for step in ["take_out", "take_in", "drop_parcel"] {
+        for made in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let st = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+            let fake = FakeThreads::default();
+            let (a, b, tid, _dirs) = two_moved_pages(&st, &fake).await;
+            let host = MovingThreads::new(fake, st.clone());
+            for aid in [&a, &b] {
+                begun(&st, aid);
+                drop(host.hold(aid).await.unwrap());
+            }
+            st.refile_threads(
+                &AuditCtx::DAEMON,
+                &[(
+                    b.to_string(),
+                    clax_store::site::Refile {
+                        thread_id: tid.clone(),
+                        live_path: None,
+                        route: None,
+                    },
+                )],
+                &clax_store::site::MoveBy {
+                    by: "viewer:u_x".into(),
+                    kind: clax_store::site::KIND_MOVE,
+                    rule_id: None,
+                },
+                &[],
+            )
+            .unwrap();
+            host.host().carry_faults.lock().unwrap().push((step, made));
+            assert!(host.carry_transfers().await.is_err(), "{step} {made}");
+            assert!(st.thread_transfer(&tid).unwrap().is_some());
+            assert_eq!(host.carry_transfers().await.unwrap(), 1, "{step} {made}");
+            assert_eq!(host.carry_transfers().await.unwrap(), 0);
+            assert!(st.thread_transfer(&tid).unwrap().is_none());
+            let (own_a, own_b) = (
+                host.host().store_of(&a).unwrap(),
+                host.host().store_of(&b).unwrap(),
+            );
+            assert_eq!(thread_count(&own_a, &a), 0, "{step} {made}");
+            assert_eq!(thread_count(&own_b, &b), 1, "{step} {made}");
+            let t = own_b.get_thread(&tid).unwrap().unwrap();
+            assert_eq!(t.comments.len(), 1, "{step} {made}");
+            assert_eq!(t.artifact_id, b.as_str());
+            let facts = st.facts_thread(&tid).unwrap().unwrap();
+            assert_eq!(facts.artifact_id, b.as_str(), "{step} {made}");
+        }
+    }
 }

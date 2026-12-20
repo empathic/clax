@@ -3004,6 +3004,14 @@ pub const MIGRATIONS: &[&str] = &[
     // A comment written before keeps NULL in all four and is read through
     // its session's row.
     //
+    // A live page's thread re-filed onto another page whose threads another
+    // store holds crosses between the two stores (`crate::thread_transfer`):
+    // at the instance, `thread_transfers` keeps each transfer from the
+    // re-filing's transaction until it is done, with what the thread's rows
+    // become on its new page; at the store it leaves, `thread_parcels`
+    // keeps its rows, taken out in one transaction, until the store it goes
+    // to took them in.
+    //
     // `threads_moved` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE threads_moved (
         artifact_id TEXT PRIMARY KEY,
@@ -3291,7 +3299,23 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE comments ADD COLUMN session_harness TEXT;
     ALTER TABLE comments ADD COLUMN session_person TEXT;
     ALTER TABLE comments ADD COLUMN session_name TEXT;
-    ALTER TABLE comments ADD COLUMN session_person_name TEXT;",
+    ALTER TABLE comments ADD COLUMN session_person_name TEXT;
+    CREATE TABLE thread_transfers (
+        thread_id TEXT PRIMARY KEY,
+        transfer_id TEXT NOT NULL UNIQUE,
+        from_artifact_id TEXT NOT NULL,
+        to_artifact_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('planned', 'arrived')),
+        rewrite_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE thread_parcels (
+        transfer_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        rows_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -4639,7 +4663,9 @@ mod tests {
          ALTER TABLE comments DROP COLUMN session_harness;
          ALTER TABLE comments DROP COLUMN session_person;
          ALTER TABLE comments DROP COLUMN session_name;
-         ALTER TABLE comments DROP COLUMN session_person_name;";
+         ALTER TABLE comments DROP COLUMN session_person_name;
+         DROP TABLE thread_transfers;
+         DROP TABLE thread_parcels;";
     use crate::Store;
     use crate::test_util::DAEMON;
     use clax_core::{Home, is_public_id};
@@ -7581,14 +7607,16 @@ mod tests {
         assert!(super::has_mark(&c, &super::Mark::Marker("site_sessions_dropped")).unwrap());
         assert!(super::has_mark(&c, &super::Mark::Column("artifacts", "site_access")).unwrap());
         // Migration 81, which the same open runs, makes
-        // `clax_visitor_bridge` empty.
+        // `clax_visitor_bridge` empty; migration 82 makes its tables, empty.
+        let had: std::collections::HashSet<String> =
+            before.iter().map(|(t, _)| t.clone()).collect();
         let after: Vec<_> = every_row(&c)
             .into_iter()
-            .filter(|(t, _)| {
+            .filter(|(t, rows)| {
                 !matches!(
                     t.as_str(),
                     "install" | "migration_marks" | "clax_visitor_bridge"
-                )
+                ) && (had.contains(t) || !rows.is_empty())
             })
             .collect();
         assert_eq!(after, before, "every other row kept");
