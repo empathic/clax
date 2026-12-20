@@ -18,7 +18,7 @@ fn insert_link(
     if super::thread_rows::moved_in(tx, aid)? {
         // Its threads are in their own store: linked there, and in what
         // the instance keeps of them.
-        return super::thread_rows::link_moved_in(tx, aid, n, tid, source.as_str(), now);
+        return super::thread_rows::link_moved_in(tx, aid, n, tid, source.as_str(), now, false);
     }
     tx.execute(
         "INSERT OR IGNORE INTO version_threads (artifact_id, version_n, thread_id, source, created_at)

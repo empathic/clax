@@ -61,13 +61,15 @@ impl LiveIds {
     }
 
     /// [`Store::ensure_live_page_linking_async`] (a version it writes links the
-    /// threads of `pending` still pending on the page), recording the page
+    /// threads of `pending` still pending on the page, `held` of them where
+    /// the page's own store holds its threads), recording the page
     /// in this set before anything announces it; the store records the
     /// changes under `ctx`. Every server path that finds or creates a
     /// live page goes through here, so none can leave one out of the set.
     ///
     /// # Errors
     /// The store's.
+    #[allow(clippy::too_many_arguments)]
     pub async fn ensure_page(
         &self,
         st: &Store,
@@ -76,9 +78,10 @@ impl LiveIds {
         title: &str,
         snapshot: Option<&[u8]>,
         pending: &[String],
+        held: &[String],
     ) -> clax_core::Result<EnsuredPage> {
         let e = st
-            .ensure_live_page_linking_async(ctx, key, title, snapshot, pending)
+            .ensure_live_page_linking_async(ctx, key, title, snapshot, pending, held)
             .await?;
         self.insert(&e.artifact.id, &e.origin);
         Ok(e)
@@ -324,6 +327,7 @@ mod store_tests {
             &key("/"),
             "t",
             Some(b"<p>"),
+            &[],
             &[],
         ))
         .unwrap();

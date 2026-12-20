@@ -911,7 +911,9 @@ pub(crate) fn thread_of_in(c: &Connection, aid: &str, tid: &str) -> Result<bool>
 /// `version.link` operation for the artifact's own store
 /// (`threads_inbound`), which the host hands it before its next request
 /// ([`Store::apply_thread_ops`] there). A link the summary has already is
-/// made again by nothing.
+/// made again by nothing. `pending`: the link settles the thread's pending
+/// address there (a live page's snapshot, [`crate::live`]), whose source
+/// it takes, `source` when the address is gone.
 pub(crate) fn link_moved_in(
     tx: &Connection,
     aid: &str,
@@ -919,6 +921,7 @@ pub(crate) fn link_moved_in(
     tid: &str,
     source: &str,
     now: &str,
+    pending: bool,
 ) -> Result<()> {
     let made = tx.execute(
         "INSERT OR IGNORE INTO thread_summary_versions (thread_id, version_n, created_at, ord)
@@ -934,9 +937,12 @@ pub(crate) fn link_moved_in(
     if summarised && made == 0 {
         return Ok(());
     }
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "version_n": n, "thread_id": tid, "source": source, "at": now,
     });
+    if pending {
+        body["pending"] = serde_json::json!(true);
+    }
     tx.execute(
         "INSERT INTO threads_inbound (op_id, artifact_id, kind, body_json, created_at)
          VALUES (?1, ?2, 'version.link', ?3, ?4)",
@@ -1758,7 +1764,10 @@ impl Store {
     /// their order, in one transaction, each once by its ID or `seq` (as
     /// [`Store::apply_clax_ops`]). Answers how many it applied. A
     /// `version.link` links a version to one of the artifact's threads, as
-    /// a publish at the instance does where nothing moved.
+    /// a publish at the instance does where nothing moved; one marked
+    /// `pending` (a live page's snapshot) settles the thread's pending
+    /// address, linking it with that address's source, as a snapshot at
+    /// the instance does.
     ///
     /// # Errors
     /// `NotFound` when this store does not hold the artifact's threads;
@@ -1799,6 +1808,8 @@ impl Store {
                             thread_id: String,
                             source: String,
                             at: String,
+                            #[serde(default)]
+                            pending: bool,
                         }
                         let l: Link = serde_json::from_value(op.body.clone())
                             .map_err(|e| bad(&e.to_string()))?;
@@ -1820,9 +1831,17 @@ impl Store {
                         tx.execute(
                             "INSERT OR IGNORE INTO version_threads
                                (artifact_id, version_n, thread_id, source, created_at)
-                             VALUES (?1, ?2, ?3, ?4, ?5)",
-                            params![id, l.version_n, l.thread_id, l.source, l.at],
+                             VALUES (?1, ?2, ?3, CASE WHEN ?6 THEN COALESCE(
+                                 (SELECT source FROM live_pending
+                                   WHERE artifact_id = ?1 AND thread_id = ?3), ?4) ELSE ?4 END, ?5)",
+                            params![id, l.version_n, l.thread_id, l.source, l.at, l.pending],
                         )?;
+                        if l.pending {
+                            tx.execute(
+                                "DELETE FROM live_pending WHERE artifact_id = ?1 AND thread_id = ?2",
+                                params![id, l.thread_id],
+                            )?;
+                        }
                     }
                     "thread.delivery" => {
                         #[derive(Deserialize)]

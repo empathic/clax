@@ -147,14 +147,34 @@ fn any_pending(c: &Connection, id: &ArtifactId, tids: &[String]) -> Result<bool>
 /// Links the pending addresses of the live page `id` (only those of the
 /// threads `only` names, when given) to its version `n`, each with its
 /// source, and deletes them; returns the linked thread IDs, oldest address
-/// first.
+/// first. Once the page's threads moved to its own store
+/// ([`crate::thread_rows`]), which holds their pending addresses, the
+/// threads linked are those of `held` (each read pending there by the
+/// caller) that `only` names: each linked in what the instance keeps of
+/// it and by a `version.link` for that store, which settles its address
+/// there ([`crate::thread_rows::link_moved_in`]), in `held`'s order.
 fn link_pending_in(
     tx: &Transaction<'_>,
     id: &ArtifactId,
     n: u32,
     only: Option<&[String]>,
+    held: &[String],
     now: &str,
 ) -> Result<Vec<String>> {
+    if super::thread_rows::moved_in(tx, id.as_str())? {
+        let mut ids = Vec::new();
+        for tid in held {
+            if only.is_some_and(|o| !o.contains(tid))
+                || !super::thread_rows::thread_of_in(tx, id.as_str(), tid)?
+                || ids.contains(tid)
+            {
+                continue;
+            }
+            super::thread_rows::link_moved_in(tx, id.as_str(), n, tid, "explicit", now, true)?;
+            ids.push(tid.clone());
+        }
+        return Ok(ids);
+    }
     let only = only.map(|t| serde_json::to_string(t).expect("strings serialise"));
     let ids: Vec<String> = {
         let mut st = tx.prepare(
@@ -483,7 +503,7 @@ impl Store {
         title: &str,
         snapshot: Option<&[u8]>,
     ) -> Result<EnsuredPage> {
-        self.block_on(self.ensure_live_page_linking_async(ctx, key, title, snapshot, &[]))
+        self.block_on(self.ensure_live_page_linking_async(ctx, key, title, snapshot, &[], &[]))
     }
 
     /// [`Store::ensure_live_page`], awaiting its content store.
@@ -494,7 +514,7 @@ impl Store {
         title: &str,
         snapshot: Option<&[u8]>,
     ) -> Result<EnsuredPage> {
-        self.ensure_live_page_linking_async(ctx, key, title, snapshot, &[])
+        self.ensure_live_page_linking_async(ctx, key, title, snapshot, &[], &[])
             .await
     }
 
@@ -502,6 +522,8 @@ impl Store {
     /// it the threads of `pending` still pending on the page, in the
     /// version's transaction (spec L11, as ruled 2026-10-05: a snapshot names
     /// the pending threads it covers); other pending addresses stay pending.
+    /// `held`: of `pending`, those whose address the page's own store holds
+    /// pending, once its threads moved there ([`crate::thread_rows`]).
     pub fn ensure_live_page_linking(
         &self,
         ctx: &AuditCtx,
@@ -509,8 +531,9 @@ impl Store {
         title: &str,
         snapshot: Option<&[u8]>,
         pending: &[String],
+        held: &[String],
     ) -> Result<EnsuredPage> {
-        self.block_on(self.ensure_live_page_linking_async(ctx, key, title, snapshot, pending))
+        self.block_on(self.ensure_live_page_linking_async(ctx, key, title, snapshot, pending, held))
     }
 
     /// [`Store::ensure_live_page_linking`], awaiting its content store.
@@ -521,6 +544,7 @@ impl Store {
         title: &str,
         snapshot: Option<&[u8]>,
         pending: &[String],
+        held: &[String],
     ) -> Result<EnsuredPage> {
         let (id, created, origin) = self.with_tx(|tx| {
             if let Some(p) = page_by_key(tx, key)? {
@@ -581,14 +605,14 @@ impl Store {
                 .map(<[u8]>::to_vec)
                 .unwrap_or_else(|| placeholder_html(key).into_bytes());
             match self
-                .write_snapshot_async(ctx, &id, 0, title, &html, pending)
+                .write_snapshot_async(ctx, &id, 0, title, &html, pending, held)
                 .await
             {
                 Ok((v, linked)) => (v, true, linked),
                 // Another first call wrote version 1 meanwhile: build on it.
                 Err(CoreError::Conflict { .. }) => match snapshot {
                     Some(s) => {
-                        self.snapshot_linking_async(ctx, &id, title, s, false, pending)
+                        self.snapshot_linking_async(ctx, &id, title, s, false, pending, held)
                             .await?
                     }
                     None => unchanged(1)?,
@@ -596,7 +620,7 @@ impl Store {
                 Err(e) => return Err(e),
             }
         } else if let Some(s) = snapshot {
-            self.snapshot_linking_async(ctx, &id, title, s, false, pending)
+            self.snapshot_linking_async(ctx, &id, title, s, false, pending, held)
                 .await?
         } else {
             unchanged(current)?
@@ -644,14 +668,16 @@ impl Store {
         html: &[u8],
         force: bool,
     ) -> Result<(Version, bool)> {
-        self.snapshot_linking_async(ctx, id, title, html, force, &[])
+        self.snapshot_linking_async(ctx, id, title, html, force, &[], &[])
             .await
             .map(|(v, new, _)| (v, new))
     }
 
     /// [`Store::store_snapshot_async`], linking to a version it writes the
     /// threads of `pending` still pending on the page, in the version's
-    /// transaction; also returns the linked thread IDs.
+    /// transaction (of them, `held` where the page's own store holds its
+    /// threads' addresses); also returns the linked thread IDs.
+    #[allow(clippy::too_many_arguments)]
     async fn snapshot_linking_async(
         &self,
         ctx: &AuditCtx,
@@ -660,6 +686,7 @@ impl Store {
         html: &[u8],
         force: bool,
         pending: &[String],
+        held: &[String],
     ) -> Result<(Version, bool, Vec<String>)> {
         let mut attempt = 1;
         loop {
@@ -687,7 +714,7 @@ impl Store {
                 }
             }
             match self
-                .write_snapshot_async(ctx, id, a.current_version, title, html, pending)
+                .write_snapshot_async(ctx, id, a.current_version, title, html, pending, held)
                 .await
             {
                 Ok((v, linked)) => return Ok((v, true, linked)),
@@ -724,7 +751,7 @@ impl Store {
     #[cfg(test)]
     #[warn(clippy::disallowed_methods)]
     pub(crate) fn link_pending(&self, id: &ArtifactId, n: u32) -> Result<Vec<String>> {
-        self.with_tx(|tx| link_pending_in(tx, id, n, None, &self.now()))
+        self.with_tx(|tx| link_pending_in(tx, id, n, None, &[], &self.now()))
     }
 
     /// Stores `html` as a new version of the live page `id` (even when
@@ -735,7 +762,9 @@ impl Store {
     /// version and the linked thread IDs (oldest address first), or `None`,
     /// writing nothing, when none of `pending` is pending. Other pending
     /// addresses stay pending. The version is recorded as `live.snapshot`
-    /// under `ctx`.
+    /// under `ctx`. Once the page's threads moved to its own store, which
+    /// holds their pending addresses, `held` names those of `pending` the
+    /// caller read pending there ([`crate::thread_rows`]).
     ///
     /// # Errors
     /// As [`Store::store_snapshot`].
@@ -746,8 +775,9 @@ impl Store {
         title: &str,
         html: &[u8],
         pending: &[String],
+        held: &[String],
     ) -> Result<Option<(Version, Vec<String>)>> {
-        self.block_on(self.snapshot_pending_async(ctx, id, title, html, pending))
+        self.block_on(self.snapshot_pending_async(ctx, id, title, html, pending, held))
     }
 
     /// [`Store::snapshot_pending`], awaiting its content store.
@@ -758,9 +788,10 @@ impl Store {
         title: &str,
         html: &[u8],
         pending: &[String],
+        held: &[String],
     ) -> Result<Option<(Version, Vec<String>)>> {
         const NONE_PENDING: &str = "nothing_pending";
-        if !self.with_read(|c| any_pending(c, id, pending))? {
+        if held.is_empty() && !self.with_read(|c| any_pending(c, id, pending))? {
             return Ok(None);
         }
         let mut attempt = 1;
@@ -782,7 +813,7 @@ impl Store {
                     &BTreeMap::new(),
                     None,
                     |tx, n| {
-                        let linked = link_pending_in(tx, id, n, Some(pending), &self.now())?;
+                        let linked = link_pending_in(tx, id, n, Some(pending), held, &self.now())?;
                         if linked.is_empty() {
                             // Rolls the version back: nothing named is pending now.
                             return Err(CoreError::invalid(NONE_PENDING, "nothing pending"));
@@ -1242,7 +1273,10 @@ impl Store {
 
     /// Writes `html` as version `expected + 1` (its only file), noted
     /// `snapshot`, linking to it, in its transaction, the threads of
-    /// `pending` still pending on the page; returns them with the version.
+    /// `pending` still pending on the page (of them, `held` where the
+    /// page's own store holds its threads' addresses); returns them with
+    /// the version.
+    #[allow(clippy::too_many_arguments)]
     async fn write_snapshot_async(
         &self,
         ctx: &AuditCtx,
@@ -1251,11 +1285,12 @@ impl Store {
         title: &str,
         html: &[u8],
         pending: &[String],
+        held: &[String],
     ) -> Result<(Version, Vec<String>)> {
         let p = snapshot_publish(expected, title, html)?;
         let (_, v, linked) = self
             .write_version_then_async(ctx, id, expected, &p, &BTreeMap::new(), None, |tx, n| {
-                link_pending_in(tx, id, n, Some(pending), &self.now())
+                link_pending_in(tx, id, n, Some(pending), held, &self.now())
             })
             .await?;
         Ok((v, linked))
@@ -1672,6 +1707,7 @@ mod tests {
                 "p",
                 b"<p>1",
                 &[b.clone(), a.clone(), c.clone()],
+                &[],
             )
             .unwrap()
             .expect("two named threads are pending");
@@ -1691,13 +1727,13 @@ mod tests {
         st.mark_pending(&id, &a, "explicit", "claude").unwrap();
         st.mark_pending(&id, &b, "explicit", "claude").unwrap();
         let (_, linked) = st
-            .snapshot_pending(DAEMON, &id, "p", b"<p>1", std::slice::from_ref(&a))
+            .snapshot_pending(DAEMON, &id, "p", b"<p>1", std::slice::from_ref(&a), &[])
             .unwrap()
             .unwrap();
         assert_eq!(linked, vec![a.clone()]);
         assert_eq!(st.pending_address(&b).unwrap().unwrap().0, "claude");
         let (v, linked) = st
-            .snapshot_pending(DAEMON, &id, "p", b"<p>1", std::slice::from_ref(&b))
+            .snapshot_pending(DAEMON, &id, "p", b"<p>1", std::slice::from_ref(&b), &[])
             .unwrap()
             .unwrap();
         assert_eq!((v.n, linked), (3, vec![b.clone()]));
@@ -1710,12 +1746,12 @@ mod tests {
         let b = another_thread(&st, &id);
         st.mark_pending(&id, &b, "explicit", "claude").unwrap();
         assert!(
-            st.snapshot_pending(DAEMON, &id, "p", b"<p>1", std::slice::from_ref(&a))
+            st.snapshot_pending(DAEMON, &id, "p", b"<p>1", std::slice::from_ref(&a), &[])
                 .unwrap()
                 .is_none()
         );
         assert!(
-            st.snapshot_pending(DAEMON, &id, "p", b"<p>1", &[])
+            st.snapshot_pending(DAEMON, &id, "p", b"<p>1", &[], &[])
                 .unwrap()
                 .is_none()
         );

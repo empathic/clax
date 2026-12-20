@@ -1684,6 +1684,7 @@ mod tests {
             "/a",
             Some(b"<p>a2"),
             std::slice::from_ref(&t.id),
+            &[],
         )
         .unwrap();
         st.mark_pending(&a, &t.id, "explicit", "claude").unwrap();

@@ -403,6 +403,11 @@ pub async fn thread(
         return Ok(live_answer(&s, a, clip_error));
     }
     let here = !matches!(&hold, Some((_, Held::There, _)));
+    // Addresses pending at the page's own store, once its threads moved.
+    let held_pend = match &hold {
+        Some((id, Held::There, _)) => held_pending(&s, id, &pending).await?,
+        _ => Vec::new(),
+    };
     let r = resolved.clone();
     let path = key.path.clone();
     let audit_a = audit.clone();
@@ -421,8 +426,12 @@ pub async fn thread(
             // A snapshot of this path settles only addresses of threads
             // made at it (a merged page holds others).
             let pending = st.pending_at_path(&pending, &key.origin, &path)?;
+            let held: Vec<String> = held_pend
+                .into_iter()
+                .filter(|t| pending.contains(t))
+                .collect();
             let e = live_ids
-                .ensure_page(st, &audit_a, &key, &title, Some(&snapshot), &pending)
+                .ensure_page(st, &audit_a, &key, &title, Some(&snapshot), &pending, &held)
                 .await?;
             if e.new_version {
                 events.publish(Event::Version {
@@ -678,19 +687,39 @@ pub async fn snapshot(
     let ctx = s.feedback_ctx();
     let events = s.events.clone();
     let key = pu.key;
+    let path = key.path.clone();
+    let (resolved, found) = s
+        .store_call(move |st| {
+            let resolved = st.resolve_live_key(&key)?;
+            let found = st.find_live_page(&resolved.key)?;
+            Ok((resolved, found))
+        })
+        .await?;
+    // The page is held for the request: once its threads moved, the
+    // addresses it settles are read pending at its own store.
+    let hold = match &found {
+        Some(p) => Some(hold_page(&s, ArtifactId::parse(&p.artifact_id)?).await?),
+        None => None,
+    };
+    let held_pend = match &hold {
+        Some((id, Held::There, _)) => held_pending(&s, id, &f.pending).await?,
+        _ => Vec::new(),
+    };
     let done = s
         .store_call_async(move |st| async move {
             let st = &*st;
-            let path = key.path.clone();
-            let resolved = st.resolve_live_key(&key)?;
-            let Some(p) = st.find_live_page(&resolved.key)? else {
+            let Some(p) = found else {
                 return Ok(None);
             };
             let id = ArtifactId::parse(&p.artifact_id)?;
             // Only addresses of threads made at this path (see `thread`).
             let pending = st.pending_at_path(&f.pending, &p.origin, &path)?;
+            let held: Vec<String> = held_pend
+                .into_iter()
+                .filter(|t| pending.contains(t))
+                .collect();
             let Some((v, linked)) = st
-                .snapshot_pending_async(&audit, &id, &title, &f.snapshot, &pending)
+                .snapshot_pending_async(&audit, &id, &title, &f.snapshot, &pending, &held)
                 .await?
             else {
                 return Ok(None);
@@ -725,11 +754,34 @@ pub async fn snapshot(
     if let Ok(id) = ArtifactId::parse(&page.artifact_id) {
         held::publish_moved(&s, &id, elsewhere).await;
     }
+    drop(hold);
     Ok(Json(json!({
         "page": page_view(&s, &page, &artifact, rule.as_ref()),
         "version": n,
         "linked": linked,
     })))
+}
+
+/// Of `pending`, the threads of live page `id`, whose threads their own
+/// store holds, that have an agent's address pending there, read there.
+///
+/// # Errors
+/// The host's.
+async fn held_pending(
+    s: &AppState,
+    id: &ArtifactId,
+    pending: &[String],
+) -> Result<Vec<String>, ApiError> {
+    let mut out = Vec::new();
+    for tid in pending {
+        match held::held_one(s, id, tid).await {
+            Ok((_, side)) if side.addressed_pending.is_some() => out.push(tid.clone()),
+            Ok(_) => {}
+            Err(e) if e.status == StatusCode::NOT_FOUND => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
 }
 
 /// The owner, by the token or the Clax extension: who may move threads,
@@ -1115,7 +1167,7 @@ pub(crate) async fn target_page(
     title: &str,
 ) -> clax_core::Result<(String, bool)> {
     let e = live_ids
-        .ensure_page(st, audit, key, title, None, &[])
+        .ensure_page(st, audit, key, title, None, &[], &[])
         .await?;
     if e.new_version {
         events.publish(Event::Version {

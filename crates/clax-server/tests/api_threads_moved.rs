@@ -1870,3 +1870,127 @@ async fn a_brief_repeated_under_its_key_after_its_threads_moved_answers_the_firs
     assert_eq!(again["url"], first["url"]);
     drop(dir);
 }
+
+/// An agent's address of a thread on a live page whose threads moved is
+/// pending at the page's own store, and is settled there by the page's
+/// next snapshot as at one store: by `POST /api/live/snapshots`, then by a
+/// comment's snapshot (`POST /api/live/threads`), each linking the thread
+/// to the version it wrote, with the address's source.
+#[tokio::test]
+async fn a_moved_live_pages_pending_address_is_settled_by_its_next_snapshot() {
+    const URL: &str = "http://localhost:5173/users";
+    let stores = Stores::kept();
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let v = ts.viewer(Some("Ana")).await;
+    let (aid, tid) = live_comment(&ts, &v.cookie, URL).await;
+    let sid = ts.register_session("claude", "pending-moved").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let res = ts
+        .authed(
+            ts.client
+                .put(format!("{}/api/sessions/{sid}/watches/{aid}", ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    ts.send_thread(&aid, &tid).await;
+    let id = ArtifactId::parse(&aid).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+    own.import_clax(&ts.store.export_clax(&id).unwrap())
+        .unwrap();
+    stores
+        .stores
+        .lock()
+        .unwrap()
+        .insert(aid.clone(), own.clone());
+    begun(&stores, &ts.store, &aid);
+    assert_eq!(listed(&ts, &aid).await, vec![tid.clone()], "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
+    let address = || async {
+        let res = ts
+            .authed(ts.client.post(format!(
+                "{}/api/artifacts/{aid}/threads/{tid}/comments",
+                ts.base
+            )))
+            .header("x-clax-session", &sid)
+            .json(&json!({"body": "Fixed", "author_kind": "agent", "addressed": true}))
+            .send()
+            .await
+            .unwrap();
+        let (status, v) = body(res).await;
+        assert_eq!(status, 201, "{v}");
+    };
+    let thread = || async {
+        let (status, t) = body(get(&ts, &aid, &tid).await).await;
+        assert_eq!(status, 200, "{t}");
+        t["thread"].clone()
+    };
+
+    address().await;
+    assert!(!thread().await["addressed_pending"].is_null());
+    let form = reqwest::multipart::Form::new()
+        .text("url", URL)
+        .text("title", "Users")
+        .text("pending", json!([tid]).to_string())
+        .text("snapshot", "<!doctype html><p>after");
+    let res = ts
+        .client
+        .post(format!("{}/api/live/snapshots", ts.base))
+        .header("cookie", format!("clax_viewer={}", v.cookie))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    let (status, s) = body(res).await;
+    assert_eq!(status, 200, "{s}");
+    assert_eq!(s["linked"], json!([tid]), "{s}");
+    let n = s["version"].as_u64().unwrap();
+    let t = thread().await;
+    assert!(t["addressed_pending"].is_null(), "settled: {t}");
+    assert_eq!(t["addressed_in"], json!([n]), "{t}");
+    let source: String = rusqlite::Connection::open(own.home().db_path())
+        .unwrap()
+        .query_row(
+            "SELECT source FROM version_threads WHERE thread_id = ?1 AND version_n = ?2",
+            rusqlite::params![tid, n],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(source, "explicit");
+
+    // Addressed again: a comment's snapshot settles it.
+    address().await;
+    let mut form = reqwest::multipart::Form::new()
+        .text("url", URL)
+        .text("title", "Users")
+        .text(
+            "anchor",
+            json!({"kind": "element", "selector": "main", "file": "index.html"}).to_string(),
+        )
+        .text("body", "And the header.")
+        .text("pending", json!([tid]).to_string())
+        .text("snapshot", "<!doctype html><p>after again");
+    form = form.text("pick_id", format!("{:032x}", 9));
+    let res = ts
+        .client
+        .post(format!("{}/api/live/threads", ts.base))
+        .header("cookie", format!("clax_viewer={}", v.cookie))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    let (status, c) = body(res).await;
+    assert_eq!(status, 201, "{c}");
+    let m = c["version"].as_u64().unwrap();
+    assert!(m > n, "{c}");
+    let t = thread().await;
+    assert!(t["addressed_pending"].is_null(), "settled: {t}");
+    assert_eq!(t["addressed_in"], json!([n, m]), "{t}");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "still moved");
+    drop(dir);
+}
