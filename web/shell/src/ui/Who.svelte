@@ -17,7 +17,7 @@
   import { presenceMap, roster, viewingLabel } from "../view/presence-model";
   import { withPeople } from "../view/agent-display";
   import { partFailed } from "../conn-notice";
-  import { agentNames, summary } from "../view/working-model";
+  import { agentNames, agentShown, summary } from "../view/working-model";
   import Roster from "./Roster.svelte";
   import { botPart } from "./more-menu.svelte";
   import { ticker } from "./ticker.svelte";
@@ -84,7 +84,7 @@
   }
   const sum = $derived(summary({
     working: p.s.working, names, mine: new Set(p.s.attention?.open_in ?? []), open: p.open, now: tick.now,
-    idle: parts.agents.filter(a => a.live && !busy.has(a.handle)).map(a => names.get(a.handle) ?? a.harness), addressed: p.s.decided?.line ?? null, published: p.s.deleted ? null : p.s.newer, rally: p.s.rally, live: !!p.s.data.artifact.live,
+    idle: parts.agents.filter(a => a.live && !busy.has(a.handle)).map(a => agentShown(names.get(a.handle) ?? a.harness, a.harness)), addressed: p.s.decided?.line ?? null, published: p.s.deleted ? null : p.s.newer, rally: p.s.rally, live: !!p.s.data.artifact.live,
   }));
 </script>
 

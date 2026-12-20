@@ -38,10 +38,15 @@ export function stayed(before: readonly string[], after: readonly string[]): Set
 /** The scroller's top after an update, given its top `now` and where the
  * entries are now (`after`, px from the scroller's top edge). At the top of
  * the list it stays where it was, so new lines appear above what was read.
- * Away from it, the first mark that is still shown and did not move is put
- * back where it was on screen; with none, the top stays where it was. */
-export function heldTop(was: Place, now: number, after: ReadonlyMap<string, number>): number {
+ * Away from it, the entry that holds focus (`focused`, by key: a row whose
+ * card is being typed in), when it was in view and is still shown, is put
+ * back where it was on screen though it moved; else the first mark that is
+ * still shown and did not move; with none, the top stays where it was. */
+export function heldTop(was: Place, now: number, after: ReadonlyMap<string, number>, focused?: string): number {
   if (was.atTop) return was.top;
+  const f = focused === undefined ? undefined : was.marks.find(m => m.key === focused);
+  const fy = f && after.get(f.key);
+  if (f && fy !== undefined) return Math.max(0, now + (fy - f.y));
   const still = stayed(was.order, [...after.keys()]);
   for (const m of was.marks) {
     const y = after.get(m.key);

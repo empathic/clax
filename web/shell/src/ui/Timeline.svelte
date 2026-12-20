@@ -36,6 +36,9 @@
 
   type Props = {
     tl: Timeline; threads: Thread[]; now: Date; selected: string | null;
+    /** The thread this viewer just posted: its row says New until opened or
+     * closed by hand (`onFresh`), or the mark is let go elsewhere. */
+    fresh?: string | null; onFresh?(): void;
     /** The pins' numbers; the threads the thread list puts under Detached. */
     numbers: Map<string, number>; detached: ReadonlySet<string>;
     /** The sidebar's outer edge, where the band is drawn. */
@@ -174,7 +177,11 @@
       if (was && s) {
         const edge = s.getBoundingClientRect().top;
         const tops = new Map(keyed().map(e => [e.dataset.key!, e.getBoundingClientRect().top - edge]));
-        const top = heldTop(was, s.scrollTop, tops);
+        // The row whose card is being typed in (its reply box, after a post
+        // moved it up) stays where it was on screen; a row only opened or
+        // read moves up under the "N new" pill, the list holding its place.
+        const typing = held?.isConnected && held.matches("textarea, input, [contenteditable]") ? heldRow : undefined;
+        const top = heldTop(was, s.scrollTop, tops, typing ? `row:${typing}` : undefined);
         if (Math.abs(top - s.scrollTop) >= 1) s.scrollTop = top;
       }
       look();
@@ -204,7 +211,7 @@
   // by hand. When the selection moves to another thread it closes again,
   // unless its card holds focus or a reply draft.
   let auto: string | null = null;
-  const toggle = (id: string, open: boolean) => { if (auto === id) auto = null; p.onExpand(id, open); };
+  const toggle = (id: string, open: boolean) => { if (auto === id) auto = null; if (p.fresh === id) p.onFresh?.(); p.onExpand(id, open); };
   const keeps = (id: string) => {
     const box = [...(list?.querySelectorAll<HTMLElement>(".tl-row") ?? [])].find(r => r.dataset.row === id)?.parentElement;
     return !!box && (box.contains(document.activeElement) || !!box.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.value.trim());
@@ -283,10 +290,10 @@
     {@const st = rowStatus(p.tl.stateOf.get(id) ?? { kind: "resolved" })}
     {@const open = p.expanded.includes(id)}
     {@const n = p.detached.has(id) ? undefined : p.numbers.get(id)}
-    <div class={["tl-thread", end && "tl-end", open && "open"]} data-key={key}>
+    <div class={["tl-thread", end && "tl-end", open && "open", p.fresh === id && "fresh"]} data-key={key}>
       {@render p.above?.(t, p.now)}
       <button type="button" class="tl-row" data-row={id} aria-expanded={open} onclick={() => toggle(id, !open)} {@attach !open && seen(untrack(() => id))}
-        >{@render chev()}<span class="tl-n">{#if n !== undefined}<span class="tl-num">{n}</span>{/if}</span><span class="tl-q">{#if p.detached.has(id)}<span class="tl-det">detached</span>{" · "}{/if}{plainText(t.comments[0]?.body ?? "")}</span><span class={["tl-st", st.tone]}>{st.text}</span></button>
+        >{@render chev()}<span class="tl-n">{#if n !== undefined}<span class="tl-num">{n}</span>{/if}</span><span class="tl-q">{#if p.fresh === id}<span class="fresh-tag">New</span>{/if}{#if p.detached.has(id)}<span class="tl-det">detached</span>{" · "}{/if}{plainText(t.comments[0]?.body ?? "")}</span><span class={["tl-st", st.tone]}>{st.text}</span></button>
       {#if open}{@render p.card(t, { order, close: () => toggle(id, false) })}{/if}
     </div>
   {/if}
@@ -357,6 +364,8 @@
        on hover and press, the focus ring. The number column is one width for
        every row, so every quote starts at the same x. Open, the row and its
        card are one box. */
+    /* The thread this viewer just posted, until they act on it (ThreadCard.svelte draws the same tag on its card). */
+    .tl-row .fresh-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 999px; background: var(--you); color: var(--on-you); font: 600 10.5px/16px var(--font); vertical-align: 1px; }
     .tl-row { display: grid; grid-template-columns: 12px 24px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: calc(100% + 16px); margin: 0 -8px; min-height: 32px; padding: 4px 8px;
       background: none; border: 1px solid transparent; border-radius: var(--radius-sm); text-align: left; font: 400 13px/1.45 var(--font); color: var(--muted); }
     .tl-row:not(:disabled):hover { background: var(--card); border-color: var(--border-hover); }

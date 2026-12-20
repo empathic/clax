@@ -205,7 +205,7 @@ describe("the shell's marked controls", () => {
       const bar = m.root.querySelectorAll<HTMLElement>("button.send-unsent");
       expect(bar).toHaveLength(1);
       expect(bar[0].getAttribute("data-shell-control")).toBe("send");
-      expect(bar[0].textContent).toBe("Send 2 unsent to codex");
+      expect(bar[0].textContent).toBe("Send 2 unsent to @codex");
       m.unmount();
     });
   });

@@ -4,12 +4,14 @@
 // - `@agent` sends the thread on: to its owner agent while that agent is
 //   live, else to every live agent on the artifact (its owner and
 //   watchers), the first of which to take it becomes its owner;
-// - `@name`, a live agent's name in any case, sends it to that agent;
+// - `@name`, a live agent's name in any case, sends it to that agent,
+//   whether or not it is on the artifact yet, when it may read it
+//   (`resolve_named`; `GET /api/agents?artifact=` lists those agents);
 // - `@Display Name`, a person's whole display name, records a mention of
 //   them (their inbox), and sends nothing to an agent.
 // An agent is written as its handle, `@` and its name, everywhere the card
 // names it: the text a person reads is the text that sends to it.
-import type { Participants } from "../api";
+import type { ListedAgent, Participants } from "../api";
 import { type AgentView, harnessLabel } from "./working-model";
 
 /** The word `@agent` is, as typed. */
@@ -19,7 +21,7 @@ export const ANY_AGENT = "agent";
  * or a person by their display name. `detail` is the line the @ menu shows. */
 export type Mentionable =
   | { kind: "any"; name: typeof ANY_AGENT; detail: string }
-  | { kind: "agent"; name: string; handle: string; detail: string; live: boolean }
+  | { kind: "agent"; name: string; handle: string; detail: string; live: boolean; elsewhere?: boolean }
   | { kind: "person"; name: string; publicId: string; detail: string };
 
 /** One mention in a text: `[start, end)` covers the `@` and the name. */
@@ -57,8 +59,8 @@ export function findMentions(text: string, who: readonly Mentionable[]): Mention
     const run = text.slice(i + 1, i + 1 + len);
     const bare = run.replace(/\.+$/, "");
     if (!alnum(before)) {
-      // `@agent`: not after a word character or a full stop (`mentions_agent`).
-      if (any && before !== "_" && before !== "-" && before !== "." && bare.toLowerCase() === ANY_AGENT && !word(text[i + 1 + bare.length + (bare.length < run.length ? 1 : 0)])) {
+      // `@agent`, in lower case only: not after a word character or a full stop (`mentions_agent`, which matches it case-sensitively).
+      if (any && before !== "_" && before !== "-" && before !== "." && bare === ANY_AGENT && !word(text[i + 1 + bare.length + (bare.length < run.length ? 1 : 0)])) {
         out.push({ start: i, end: i + 1 + bare.length, who: any });
         continue;
       }
@@ -111,11 +113,15 @@ export function insertMention(text: string, at: number, caret: number, who: Ment
 }
 
 /** Who can be mentioned on an artifact: `@agent`, then each live agent with
- * a name, this viewer's first (as the daemon lists them), then the people
- * with a display name other than this viewer. ClaxBot (`builtin`) is not
- * here: an `@` does not reach it; the Send menu does. `mine` tells this
- * viewer's agents (`sendsFor`'s rule); `working`, the handles at work now. */
-export function mentionables(agents: readonly AgentView[], people: Participants["people"] = [], opts: { me?: string | null; working?: ReadonlySet<string> } = {}): Mentionable[] {
+ * a name on it, this viewer's first (as the daemon lists them), then the
+ * live agents not on it that an `@` still reaches (`reach`, from `GET
+ * /api/agents?artifact=`: the daemon sends to them and gives them a watch),
+ * marked `elsewhere`, this viewer's first (`owner`: the viewer is the
+ * owner, whose agents the daemon lists without a person), then the people with a display
+ * name other than this viewer. ClaxBot (`builtin`) is not here: an `@` does
+ * not reach it; the Send menu does. `mine` tells this viewer's agents
+ * (`sendsFor`'s rule); `working`, the handles at work now. */
+export function mentionables(agents: readonly AgentView[], people: Participants["people"] = [], opts: { me?: string | null; working?: ReadonlySet<string>; reach?: readonly ListedAgent[] | null; owner?: boolean } = {}): Mentionable[] {
   const any: Mentionable = { kind: "any", name: ANY_AGENT, detail: "Any agent on this clax: the first one free takes it" };
   const live = agents.filter(a => a.live && !a.builtin && a.name && isAgentName(a.name));
   const own = (a: AgentView) => !a.person || (opts.me === undefined ? !!a.person.owner : a.person.public_id === opts.me);
@@ -123,6 +129,18 @@ export function mentionables(agents: readonly AgentView[], people: Participants[
     kind: "agent", name: a.name!, handle: a.handle, live: true,
     detail: [own(a) ? "Your agent" : `${a.person?.name ?? "Another person"}'s agent`, a.via ? `via ${a.via}` : harnessLabel(a.harness), opts.working?.has(a.handle) ? "working" : "idle"].join(" · "),
   }));
+  // An agent the daemon lists without a person is the owner's (this
+  // viewer's when `owner`); with one, that person's.
+  const here = new Set(live.map(a => a.name!.toLowerCase()));
+  const away = (opts.reach ?? []).filter(a => a.live && !a.builtin && a.name && isAgentName(a.name) && !here.has(a.name.toLowerCase()));
+  const ownL = (a: ListedAgent) => (a.person === null ? !!opts.owner : !!opts.me && a.person === opts.me);
+  const whose = (a: ListedAgent) => (ownL(a) ? "Your agent" : `${people.find(p => p.public_id === a.person)?.display_name?.trim() || (a.person === null ? "The owner" : "Another person")}'s agent`);
+  const listed = new Set<string>();
+  for (const a of [...away.filter(ownL), ...away.filter(x => !ownL(x))]) {
+    if (listed.has(a.name!.toLowerCase())) continue;
+    listed.add(a.name!.toLowerCase());
+    ag.push({ kind: "agent", name: a.name!, handle: a.handle ?? a.name!, live: true, elsewhere: true, detail: [whose(a), a.harness ? harnessLabel(a.harness) : null, "not on this artifact"].filter(Boolean).join(" · ") });
+  }
   const seen = new Set<string>();
   const ps: Mentionable[] = [];
   for (const p of people) {

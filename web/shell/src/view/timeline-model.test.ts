@@ -78,8 +78,8 @@ describe("timeline", () => {
     const base = { sent_to_agent: true, sends: [send("b1", AT(2), 1)] };
     const answered = run([thread("a", { ...base, comments })]);
     expect(shape(answered)).toEqual([V1, ["sent", ["a"], [], 1, 0], ["answered", ["a"], ["a"], 1, 1]]);
-    expect(answered.lines[2]).toMatchObject({ who: "claude", agent: true });
-    expect(answered.stateOf.get("a")).toEqual({ kind: "answered", agent: "claude" });
+    expect(answered.lines[2]).toMatchObject({ who: "@claude", agent: true });
+    expect(answered.stateOf.get("a")).toEqual({ kind: "answered", agent: "@claude" });
     expect(answered.waiting).toEqual(["a"]);
 
     const replied = run([thread("a", { ...base, comments: [...comments, C("a.4", "viewer", AT(4))] })]);
@@ -105,7 +105,7 @@ describe("timeline", () => {
       thread("b", { comments: [C("b.1", "viewer", AT(2))], status: "resolved", resolved_by: "agent:claude", resolved_at: AT(4) }),
     ]);
     expect(shape(tl)).toEqual([V1, ["made", ["a", "b"], [], 2, 2], ["resolved", ["a"], ["a"], 1, 1], ["resolved", ["b"], ["b"], 0, 0]]);
-    expect(tl.lines.slice(2).map(l => [l.who, l.agent, l.mine])).toEqual([["Alex", false, true], ["claude", true, false]]);
+    expect(tl.lines.slice(2).map(l => [l.who, l.agent, l.mine])).toEqual([["Alex", false, true], ["@claude", true, false]]);
     expect(tl.stateOf.get("a")).toEqual({ kind: "resolved" });
   });
 
@@ -113,7 +113,12 @@ describe("timeline", () => {
     const ts = ["a", "b"].map((id, i) => thread(id, { comments: [C(`${id}.1`, "viewer", AT(i + 1))], sent_to_agent: true, addressed_in: [2] }));
     const tl = run(ts, [v1, version(2, AT(3), ["a", "b"], "Tighter header")]);
     expect(shape(tl)).toEqual([V1, ["made", ["a", "b"], [], 2, 0], ["version", ["a", "b"], ["a", "b"], 0, 0]]);
-    expect(tl.lines[2]).toMatchObject({ who: "claude", agent: true, v: 2, note: "Tighter header" });
+    expect(tl.lines[2]).toMatchObject({ who: "@claude", agent: true, v: 2, note: "Tighter header" });
+  });
+
+  it("names a version by its publisher's agent name when the shell knows the handle", () => {
+    const tl = timeline({ threads: [], versions: [v1, { ...version(2, AT(3), [], "Tighter header"), agent: "a_1" }], working: [], claimed: [], names: new Map([["a_1", "launch-plan"]]) });
+    expect(tl.lines.find(l => l.kind === "version" && l.v === 2)).toMatchObject({ who: "@launch-plan" });
   });
 
   it("lists a thread only under its newest line", () => {

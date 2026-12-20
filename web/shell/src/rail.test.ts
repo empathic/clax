@@ -410,7 +410,8 @@ describe("the sidebar island with the panel closed", () => {
 
     it("says a comment it posted is sent to no one, offers to send it and to show it, and marks the strip", async () => {
       const { m, ctl } = await posted();
-      expect(box(m)!.getAttribute("role")).toBe("status");
+      // Announced in the strip's status region, there before the box.
+      expect(box(m)!.parentElement!.getAttribute("role")).toBe("status");
       expect(box(m)!.querySelector("p")!.textContent).toMatch(/^(Comment 1|Your comment) posted\. Not sent to anyone yet\.$/);
       expect(m.root.querySelector(".rail-new.on")).not.toBeNull();
       const [send, show] = Array.from(box(m)!.querySelectorAll<HTMLButtonElement>(".strip-flag-acts button"));

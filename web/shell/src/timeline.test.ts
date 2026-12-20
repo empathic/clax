@@ -197,7 +197,7 @@ describe("Sidebar views", () => {
     expect(root.querySelector(".section-open")).toBeNull();
     expect(root.querySelector(".section-resolved")).toBeNull();
     expect(root.querySelector(".tl-day")!.textContent).toBe("Today");
-    expect(texts(root)).toEqual(["v2 · published by claude", "You sent a comment", "Mia commented, sent to no one", "v1 · published by claude"]);
+    expect(texts(root)).toEqual(["v2 · published by @claude", "You sent a comment", "Mia commented, sent to no one", "v1 · published by @claude"]);
     const lines = Array.from(root.querySelectorAll(".tl-line"));
     // A line's rows follow its head, up to the next line or day.
     const rowsAfter = (l: Element) => { const out: (string | null)[] = []; for (let e = l.nextElementSibling; e?.classList.contains("tl-thread"); e = e.nextElementSibling) out.push(e.querySelector("button.tl-row")!.getAttribute("data-row")); return out; };
@@ -450,11 +450,11 @@ describe("Sidebar views", () => {
     const fold = root.querySelector<HTMLButtonElement>("button.tl-fold")!;
     expect(fold.textContent).toBe("Yesterday · 1 version · 2 comments · 1 resolved");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(texts(root)).toEqual(["v2 · published by claude"]);
+    expect(texts(root)).toEqual(["v2 · published by @claude"]);
     expect(row(c)).not.toBeNull();
     expect(row(d)).toBeNull();
     flush(() => fold.click());
-    expect(texts(root)).toEqual(["v2 · published by claude", "You resolved a comment", "Mia made 2 comments, 1 not sent", "v1 · published by claude"]);
+    expect(texts(root)).toEqual(["v2 · published by @claude", "You resolved a comment", "Mia made 2 comments, 1 not sent", "v1 · published by @claude"]);
     expect(row(d)).not.toBeNull();
     // Its heading folds it again.
     flush(() => root.querySelector<HTMLButtonElement>('button.tl-fold[aria-expanded="true"]')!.click());
@@ -647,7 +647,7 @@ describe("Sidebar views", () => {
   it("with no threads, follows the v1 line with the Open section's hint", async () => {
     const { view, root } = setup({ threads: [], versions: [version(1, at(13, 9))] });
     await loaded(root);
-    expect(texts(root)).toEqual(["v1 · published by claude"]);
+    expect(texts(root)).toEqual(["v1 · published by @claude"]);
     expect(root.querySelector(".timeline .empty-open")!.textContent).toMatch(/^Nothing open\. Press C/);
     view.unmount();
   });

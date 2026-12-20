@@ -7,6 +7,8 @@
 import type { Version } from "../api";
 import type { Thread } from "../threads";
 import { agentName } from "./history-model";
+import { agentLabel } from "./mention-model";
+import { agentShown } from "./working-model";
 import type { Line } from "./timeline-model";
 
 /** A version's stretch of the strip: its line, the lines after it up to the
@@ -38,10 +40,14 @@ export type News =
 /** The threads and versions the strip last saw. */
 export type Seen = { threads: readonly Thread[]; versions: readonly Version[] };
 
-/** An agent's name as it is written: its handle, after an @. */
-const handle = (h: string) => `@${h}`;
+/** Agents by participant handle, as the shell names them (working-model.ts `agentNames`). */
+export type Names = ReadonlyMap<string, string>;
+const none: Names = new Map();
+/** The agent with participant handle `h`, as a person reads it: `@` and its name. */
+const handle = (h: string, names: Names) => agentShown(names.get(h) ?? h);
 /** Who answers on a thread: the agent that owns it, else the comment's author. */
-const replier = (t: Thread, name: string) => handle(t.owner?.handle || name);
+const replier = (t: Thread, c: Thread["comments"][number], names: Names) =>
+  t.owner?.name ? agentLabel(t.owner.name) : t.owner?.handle ? handle(t.owner.handle, names) : agentLabel(c.agent?.name ?? c.author_name);
 
 /** What changed from `before` to `after` that the strip tells of: a thread
  * newly sent, an agent's new comment on a thread already there, a version
@@ -49,7 +55,7 @@ const replier = (t: Thread, name: string) => handle(t.owner?.handle || name);
  * (`ViewState.posted`): a thread new to the strip is someone else's, or one
  * this view posts, and either way not news here. Threads first, in their
  * order, then the newest new version. */
-export function news(before: Seen, after: Seen): News[] {
+export function news(before: Seen, after: Seen, names: Names = none): News[] {
   const out: News[] = [];
   const was = new Map(before.threads.map(t => [t.id, t]));
   for (const t of after.threads) {
@@ -58,11 +64,11 @@ export function news(before: Seen, after: Seen): News[] {
     if (t.sent_to_agent && !b.sent_to_agent) out.push({ kind: "sent", tid: t.id, to: t.owner?.handle ?? null });
     const known = new Set(b.comments.map(c => c.id));
     const reply = [...t.comments].reverse().find(c => !known.has(c.id) && c.author_kind === "agent");
-    if (reply) out.push({ kind: "replied", tid: t.id, who: replier(t, reply.author_name) });
+    if (reply) out.push({ kind: "replied", tid: t.id, who: replier(t, reply, names) });
   }
   const top = before.versions.reduce((n, v) => Math.max(n, v.n), 0);
   const v = after.versions.filter(x => x.n > top).sort((a, b) => b.n - a.n)[0];
-  if (v && top > 0) out.push({ kind: "published", v: v.n, who: v.agent ? handle(v.agent) : agentName(v.agent_harness), note: v.note ?? null });
+  if (v && top > 0) out.push({ kind: "published", v: v.n, who: v.agent ? handle(v.agent, names) : agentName(v.agent_harness), note: v.note ?? null });
   return out;
 }
 
@@ -72,9 +78,9 @@ export type Flag = { text: string; tid: string | null; send: boolean };
 
 /** The box for `n`. `num`: a thread's pin number, when it has one; `thread`:
  * the thread, as it is now. A posted thread that is already sent says so. */
-export function flagOf(n: News, num: (tid: string) => number | undefined, thread: (tid: string) => Thread | undefined): Flag {
+export function flagOf(n: News, num: (tid: string) => number | undefined, thread: (tid: string) => Thread | undefined, names: Names = none): Flag {
   const name = (tid: string) => { const k = num(tid); return k === undefined ? "Your comment" : `Comment ${k}`; };
-  const to = (h: string | null) => (h ? handle(h) : "an agent");
+  const to = (h: string | null) => (h ? handle(h, names) : "an agent");
   switch (n.kind) {
     case "posted": {
       const t = thread(n.tid);

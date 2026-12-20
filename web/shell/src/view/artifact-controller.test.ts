@@ -1280,6 +1280,35 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     ctl.dispose();
   });
 
+  it("Undo of a resolve waits for the resolve in flight, and sends again only where the thread was going", async () => {
+    const waiting = { state: "sent", since: "2026-09-30T11:00:00.000Z" } as Thread["feedback_state"];
+    const open = thread("t9", { sent_to_agent: true, feedback_state: waiting, owner: { name: "web", person: null, live: true } });
+    const { ctl } = await started({ threads: [open] });
+    await vi.waitFor(() => expect(ctl.state.get().threads).toHaveLength(1));
+    const base = fetch as unknown as ReturnType<typeof vi.fn>;
+    const calls: string[] = [];
+    let answer = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/threads/t9/resolve")) { calls.push("resolve"); await new Promise<void>(r => { answer = r; }); calls.push("resolved"); return new Response(JSON.stringify({ thread: { ...open, status: "resolved" } })); }
+      if (url.endsWith("/threads/t9/reopen")) { calls.push("reopen"); return new Response(JSON.stringify({ thread: { ...open, feedback_state: null } })); }
+      if (url.endsWith("/threads/t9/send")) { calls.push(`send ${init?.body}`); return new Response(JSON.stringify({ thread: open })); }
+      return base(url, init);
+    }));
+    ctl.resolveThread(open);
+    await vi.waitFor(() => expect(calls).toEqual(["resolve"]));
+    const undone = ctl.undoResolve(open);
+    await Promise.resolve();
+    expect(calls).toEqual(["resolve"]);
+    answer();
+    await undone;
+    // The reopen came after the resolve's answer, and the thread ends open.
+    expect(calls).toEqual(["resolve", "resolved", "reopen"]);
+    expect(ctl.state.get().threads[0].status).toBe("open");
+    // Its owner had no handle in this view: no send with no target (it would reach every agent).
+    expect(calls.some(c => c.startsWith("send"))).toBe(false);
+    ctl.dispose();
+  });
+
   it("answers a reply's post with a promise that rejects on failure, for the reply box to say why, and shows no stage banner for it", async () => {
     const open = thread("t9");
     const { ctl } = await started({ threads: [open] });
@@ -1616,6 +1645,10 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     // A browser's view: the posted thread is selected, and its area outlined.
     expect(await focusAfter(() => ctl.submitDraft("first", draft("p1")))).not.toBeNull();
     expect(ctl.state.get().selected).toBe("t9");
+    // With the drawer open, the new thread is marked New until the viewer acts on a thread.
+    expect(ctl.state.get().fresh).toBe("t9");
+    ctl.selectThread(t9);
+    expect(ctl.state.get().fresh).toBeNull();
     expect(await focusAfter(() => ctl.set({ selected: null }))).toBeNull();
     // App mode: the posted thread is selected, but no panel shows it, so nothing stays outlined.
     ctl.app = { welcome: () => ({ app: true as const }), posted: vi.fn(), dropped: () => {}, anchors: () => [] };

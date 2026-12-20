@@ -41,7 +41,7 @@ test("at phone width the bar keeps the mark, title, Comment and the more menu in
   await expect(page.locator(".topbar .vbtn")).toBeHidden();
   expect((await page.locator(".topbar").boundingBox())!.height).toBe(56);
   const tabs = page.getByRole("group", { name: "Page or activity" });
-  await tabs.getByRole("button", { name: /Threads/ }).click();
+  await tabs.getByRole("button", { name: /Activity/ }).click();
   await expect(page.locator("aside.sidebar")).toBeVisible();
   // The tabs come after the threads in the document, as on the screen.
   expect(await page.evaluate(() => {

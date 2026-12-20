@@ -93,7 +93,7 @@ test("Mia's comment to Sam's agent waits for Sam's approval, which only those co
     await asLocalViewer(visitorCtx, d, new URL(mia.lan).hostname);
     const visitor = await visitorCtx.newPage();
     await visitor.goto(threadPage(mia.lan, aid, tid));
-    await expect(visitor.locator(`.thread-card[data-thread="${tid}"] .waiting`)).toHaveText("sent to sam-notes");
+    await expect(visitor.locator(`.thread-card[data-thread="${tid}"] .waiting`)).toHaveText("sent to @sam-notes");
     await expect.poll(() => agent!.waitBriefly()).toContain("is withheld until your person approves it");
     expect(agent.seen).not.toContain("Q4 column");
     expect(agent.seen).not.toContain("Sam's approval");
@@ -169,7 +169,7 @@ test("Mia declines Sam's comment: those concerned read it declined by Mia, a vis
     const owner = await ownerCtx.newPage();
     await expect(await waiting(owner, d.base)).toHaveText("declined by Mia");
     await asLocalViewer(visitorCtx, d, new URL(mia.lan).hostname);
-    await expect(await waiting(await visitorCtx.newPage(), mia.lan)).toHaveText("sent to mia-notes");
+    await expect(await waiting(await visitorCtx.newPage(), mia.lan)).toHaveText("sent to @mia-notes");
     expect(miaAgent.seen).not.toContain("bigger chart");
 
     // The owner's comment reaches Mia's agent (Mia said yes to the owner's
@@ -181,12 +181,12 @@ test("Mia declines Sam's comment: those concerned read it declined by Mia, a vis
     await miaAgent.call("comments_reply", { url_or_id: aid, thread_id: ownersTid, text: "Added a legend." });
     await owner.goto(threadPage(d.base, aid, ownersTid));
     const reply = (p: Page) => p.locator(`.thread-card[data-thread="${ownersTid}"] .msg.agent .author`);
-    await expect(reply(owner)).toHaveText(/^mia-notes \(Mia's agent, via \S.*\)$/);
+    await expect(reply(owner)).toHaveText("@mia-notes · Mia");
     // Mia's browser, at the LAN address, has the threads but not the page
     // (an artifact's site is this machine's): she opens the card herself.
     await mia.page.goto(threadPage(mia.lan, aid, ownersTid));
     await mia.page.locator(`.thread-card[data-thread="${ownersTid}"] button.card-head`).click();
-    await expect(reply(mia.page)).toHaveText(/^mia-notes \(agent, via \S.*\)$/);
+    await expect(reply(mia.page)).toHaveText("@mia-notes");
 
     // Each agent reads the delivery state of the threads sent to it alone.
     const stateOf = async (a: Agent, t: string) => {

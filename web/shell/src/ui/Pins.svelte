@@ -11,7 +11,10 @@
   // the caller's PinCard), which a click, tap or Enter on the pin keeps
   // until ×, Escape or a press outside it (view/pin-hover.ts). The card
   // follows its pin as the page scrolls or the stage resizes, and closes
-  // when its pin goes.
+  // when its pin goes. It always fits the stage (`cardPlace`, from its
+  // content's measured height): beside its pin, flipped above it near the
+  // stage's bottom, capped to the room there; its head and reply row stay
+  // in view while its messages scroll (PinCard.svelte).
   import type { Snippet } from "svelte";
   import { type AnchorResult, INDEX_FILE } from "../../../bridge/src/protocol";
   import { after } from "../clock";
@@ -96,6 +99,21 @@
   $effect(() => { if (open && !openPlace) hover.close(); });
   $effect(() => () => hover.close());
   let cardEl: HTMLElement | undefined = $state();
+  // The open card's content height, whatever its cap: followed as it grows
+  // (a reply typed, a message arriving) so its place follows too.
+  let cardH = $state(0);
+  const sized = (el: HTMLElement) => {
+    const read = () => { cardH = el.scrollHeight + (el.offsetHeight - el.clientHeight); };
+    read();
+    if (typeof ResizeObserver !== "function") return;
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    const watch = () => { for (const k of el.querySelectorAll<HTMLElement>(":scope > *, :scope > .thread-card > *, :scope .reply")) ro.observe(k); };
+    watch();
+    const mo = new MutationObserver(() => { watch(); read(); });
+    mo.observe(el, { childList: true, subtree: true });
+    return () => { ro.disconnect(); mo.disconnect(); cardH = 0; };
+  };
   const pinOf = (tid: string) => [...(cardEl?.parentElement?.querySelectorAll<HTMLElement>(".thread-pin") ?? [])].find(b => b.dataset.pin === tid);
   /** Closes the card; focus left in it goes back to its pin. */
   const close = () => {
@@ -105,14 +123,15 @@
     hover.close();
     if (back) pin?.focus();
   };
-  // A card that stays closes on a press outside it and its pin, Escape, or a
-  // press in the page (focus goes into the frame).
+  // A card that stays closes on a press outside it, its pin and the popovers
+  // it opened, Escape, or a press in the page (focus goes into the frame).
   $effect(() => {
     if (!open?.sticky) return;
     const tid = open.tid;
     const down = (e: PointerEvent) => {
       const el = e.target as Element | null;
-      if (el?.closest?.(".pin-card") || (el?.closest?.(".thread-pin") as HTMLElement | null)?.dataset.pin === tid) return;
+      // The shell's popovers the card opens over the page (an agent's card, the resolve's Undo toast) count as inside it.
+      if (el?.closest?.(".pin-card, .agent-card, .toast-host") || (el?.closest?.(".thread-pin") as HTMLElement | null)?.dataset.pin === tid) return;
       hover.close();
     };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); close(); } };
@@ -147,8 +166,8 @@
       onfocus={() => { if (card && !open) { byFocus = true; hover.enter(p.thread.id); } }}
       onblur={e => { if (!(e.relatedTarget as Element | null)?.closest?.(".pin-card")) hover.leave(); }}>{p.n}</button>
     {#if isOpen && openPlace && card}
-      {@const at = cardPlace(openPlace, width ?? measured, tall)}
-      <div class={["pin-card", (fresh || settling.has(p.thread.id)) && "settling"]} role="dialog" tabindex="-1" inert={byFocus && !open?.sticky} aria-label={`Thread ${p.n}`} bind:this={cardEl} style:left={`${at.left}px`} style:top={`${at.top}px`} style:width={`${at.width}px`} style:max-height={`${at.maxHeight}px`}
+      {@const at = cardPlace(openPlace, width ?? measured, tall, cardH)}
+      <div class={["pin-card", (fresh || settling.has(p.thread.id)) && "settling"]} role="dialog" tabindex="-1" inert={byFocus && !open?.sticky} aria-label={`Thread ${p.n}`} bind:this={cardEl} {@attach sized} style:left={`${at.left}px`} style:top={`${at.top}px`} style:width={`${at.width}px`} style:max-height={`${at.maxHeight}px`}
         onmouseenter={() => hover.stay()} onmouseleave={() => hover.leave()} onfocusin={() => hover.keep()} oninput={() => hover.keep()}
         onfocusout={e => { const to = e.relatedTarget as Element | null; if (!to?.closest?.(".pin-card") && (to?.closest?.(".thread-pin") as HTMLElement | null)?.dataset.pin !== p.thread.id && !open?.sticky) hover.leave(); }}
         onkeydown={e => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); close(); } }}>

@@ -81,7 +81,7 @@ describe("PeoplePanel's agents", () => {
     await settle();
     expect(calls).toContain("/api/agents");
     const rows = [...v.root.querySelectorAll(".prow.agent")];
-    expect(rows.map(r => r.querySelector("b")!.textContent)).toEqual(["clax-claude", "sam-web · Sam", "quarterly-fix-chart"]);
+    expect(rows.map(r => r.querySelector("b")!.textContent)).toEqual(["@clax-claude", "@sam-web · Sam", "@quarterly-fix-chart"]);
     expect(rows[0].querySelector("p")!.textContent).toBe("Waiting on you 12 min (1 question)");
     // The owner sees Sam's agent's block in full: it waits on Sam, not on the owner.
     expect(rows[1].querySelector("p")!.textContent).toBe("Waiting on Sam 10 min (1 approval)");
@@ -102,7 +102,7 @@ describe("PeoplePanel's agents", () => {
     await settle();
     expect([...v.root.querySelectorAll(".people h3")].map(h => h.textContent)).toEqual(["People · 0", "Agents · 1", "Earlier · 1"]);
     const rows = [...v.root.querySelectorAll(".prow.agent")];
-    expect(rows.map(r => r.querySelector("b")!.textContent)).toEqual(["clax-claude", "sam-helper · Sam"]);
+    expect(rows.map(r => r.querySelector("b")!.textContent)).toEqual(["@clax-claude", "@sam-helper · Sam"]);
     expect(rows[0].querySelector("p")!.textContent).toBe("Idle.");
     expect(rows[1].querySelector("p")!.textContent).toBe("Ended. Addressed #1 in v2.");
     expect(rows[1].classList.contains("ended")).toBe(true);
@@ -129,7 +129,7 @@ describe("PeoplePanel's agents that comments do not wake", () => {
     await settle();
     // The ended agent (`a_old`) is listed last, under Earlier.
     const rows = [...v.root.querySelectorAll(".prow.agent")];
-    expect(rows.map(r => r.querySelector("b")?.textContent)).toEqual(["web", "api", "chan", "old"]);
+    expect(rows.map(r => r.querySelector("b")?.textContent)).toEqual(["@web", "@api", "@chan", "@old"]);
     expect(rows.map(r => r.querySelector(".nowake")?.textContent ?? null)).toEqual(["Won't be woken by your comments until it next acts.", null, "May not be woken by your comments: Claude Code does not confirm its channel.", null]);
     v.unmount();
   });
@@ -163,7 +163,7 @@ describe("PeoplePanel's raise for the artifact's creator", () => {
     const v = mount(PeoplePanel, { ctl: ctl as never, s: { ...s, me: { public_id: SAM.public_id, display_name: "Sam", created_at: "x" }, agents, data: { artifact: { id: "notes", participants: { people: [], agents } }, versions: [] } } as never, onClose: vi.fn() });
     return { v, calls };
   }
-  const row = (v: { root: Element }, name: string) => [...v.root.querySelectorAll(".prow.agent")].find(r => r.querySelector("b")!.textContent!.startsWith(name))!;
+  const row = (v: { root: Element }, name: string) => [...v.root.querySelectorAll(".prow.agent")].find(r => r.querySelector("b")!.textContent!.replace(/^@/, "").startsWith(name))!;
   const box = (el: Element, label: string) => [...el.querySelectorAll("label")].find(l => l.textContent!.trim() === label)!.querySelector("input")!;
 
   it("offers the creator the actions they hold here, on the agents a raise reaches, and sets their own raise", async () => {

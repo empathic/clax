@@ -349,7 +349,8 @@ describe("the submit shortcut", () => {
     const status = m.root.querySelector<HTMLElement>("[role=status]")!;
     expect(status.textContent).toBe("Taking the screenshot…");
     expect(status.id).not.toBe("");
-    expect(postButton.getAttribute("aria-describedby")).toBe(status.id);
+    // The status line first, then who hears of it (the route line, read with the button).
+    expect(postButton.getAttribute("aria-describedby")!.split(" ")).toEqual([status.id, m.root.querySelector(".route")!.id]);
     const ta = m.root.querySelector("textarea")!;
     flush(() => { ta.value = "Ship it"; ta.dispatchEvent(new Event("input", { bubbles: true })); });
     flush(() => { postButton.click(); });
@@ -357,7 +358,7 @@ describe("the submit shortcut", () => {
     expect(status.textContent).toBe("Posting once the screenshot is taken…");
     m.update({ draft: { ...d, capturing: false, clipToken: undefined, clipError: "blank" }, onCancel: vi.fn(), onSubmit });
     expect(m.root.querySelector("[role=status]")!.textContent).toBe("No screenshot: blank");
-    expect(postButton.hasAttribute("aria-describedby")).toBe(false);
+    expect(postButton.getAttribute("aria-describedby")).toBe(m.root.querySelector(".route")!.id);
     m.done();
   });
 

@@ -20,8 +20,8 @@
   // (view/mention-model.ts `mentionables`); mentions are highlighted as
   // typed, `@` opens a list of them, and the line beside the button says who
   // will hear of the comment, as the daemon routes a new thread.
-  type Props = { draft: Draft; onCancel(): void; onSubmit(body: string): Promise<void>; onText?(text: string): void; onFocused?(): void; onDropped?(): void; send?: boolean; inline?(e: unknown): string; who?: readonly Mentionable[] };
-  let { draft, onCancel, onSubmit, onText, onFocused, onDropped, send, inline, who = [] }: Props = $props();
+  type Props = { draft: Draft; onCancel(): void; onSubmit(body: string): Promise<void>; onText?(text: string): void; onFocused?(): void; onDropped?(): void; send?: boolean; inline?(e: unknown): string; who?: readonly Mentionable[]; onWant?(): void };
+  let { draft, onCancel, onSubmit, onText, onFocused, onDropped, send, inline, who = [], onWant }: Props = $props();
   const uid = $props.id();
   let body = $state("");
   let busy = $state(false);
@@ -130,7 +130,7 @@
   {:else}
     <p class="muted small" id={`${uid}-status`} role="status">{status}</p>
   {/if}
-  <MentionBox bind:value={body} {who} label="Comment" rows={3} placeholder="Comment… @agent sends it to an agent" attach={focus}
+  <MentionBox bind:value={body} {who} onwant={onWant} label="Comment" rows={3} placeholder="Comment… @agent sends it to an agent" attach={focus}
     oninput={e => { const v = (e.target as HTMLTextAreaElement).value; drop(); body = v; onText?.(v); }}
     onkeydown={e => {
       if (e.key === "Escape") onCancel();
@@ -140,13 +140,15 @@
       }
     }} />
   <div class="actions">
-    <RouteLine r={said.route} />
+    <RouteLine r={said.route} id={`${uid}-route`} />
+    <span class="btns">
     <button type="button" onclick={onCancel}>Cancel</button>
     <!-- While the screenshot is taken, Post stays focusable (Tab order does
          not change) and waits: pressing it queues the post, which the status
          line it is described by announces. -->
     <button type="submit" class="primary" onclick={e => { if (!guard(e, () => {})) e.preventDefault(); }} title={draft.capturing ? "Posts once the screenshot is taken" : `${send ? "Send" : said.label} (${submitKeysLabel()})`} disabled={busy || !body.trim()}
-      aria-disabled={draft.capturing ? "true" : undefined} aria-describedby={draft.capturing && !clipUrl ? `${uid}-status` : undefined}>{send ? "Send" : said.label}</button>
+      aria-disabled={draft.capturing ? "true" : undefined} aria-describedby={draft.capturing && !clipUrl ? `${uid}-status ${uid}-route` : `${uid}-route`}>{send ? "Send" : said.label}</button>
+    </span>
   </div>
   <p class="act-hint" class:act-failed={!hint && !!failed} role="status">{hint ?? failed ?? ""}</p>
 </form>
@@ -158,6 +160,12 @@
     .composer .ta textarea, .composer .ta .ta-bk { margin: 0; padding: 8px 10px; font: 400 13.5px/1.5 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; border: 0; width: 100%; box-sizing: border-box; letter-spacing: normal; }
     .composer .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: calc(3 * 1.5em + 16px); outline: none; overflow: hidden; box-shadow: none; }
     .composer .mm { margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--raised); }
-    .composer .actions { align-items: center; }
+    /* Who hears of it, then Cancel and the button. When they do not fit whole on one line, the buttons wrap under the route line (flex-wrap breaks on each item's whole width) and keep their labels; only a label wider than the box ends in an ellipsis, its whole text in its title. */
+    .composer .actions { flex-wrap: wrap; align-items: center; }
+    .composer .actions > span.route { flex: 1 1 auto; min-width: 0; }
+    .composer .actions .btns { display: flex; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: auto; }
+    .composer .actions .btns > button { flex: none; }
+    /* A block, so its text ends in an ellipsis (a centred flex button clips both ends). */
+    .composer .actions .btns > button.primary { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   }
 </style>

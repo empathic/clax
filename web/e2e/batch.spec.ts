@@ -36,9 +36,9 @@ const panel = async (page: import("@playwright/test").Page) => {
     // One live agent of the viewer's: the Send names it and goes at once.
     // The caret is there for ClaxBot alone, which the daemon lists as a
     // built-in agent, not configured here (spec 2026-10-21-claxbot §6.4).
-    await expect(bar.getByRole("button", { name: "Send 3 to claude" })).toBeVisible();
+    await expect(bar.getByRole("button", { name: "Send 3 to @claude" })).toBeVisible();
     await expect(bar.getByRole("button", { name: "Choose the agent" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Send 4 unsent to claude" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send 4 unsent to @claude" })).toBeVisible();
     await bar.getByLabel("Note for the agent (optional)").fill("Before the demo");
     await bar.getByLabel("Note for the agent (optional)").press("ControlOrMeta+Enter");
     await expect(bar).toHaveCount(0);
@@ -47,7 +47,7 @@ const panel = async (page: import("@playwright/test").Page) => {
     expect(got.feedback.map((f: { thread_id: string }) => f.thread_id)).toEqual(ids.slice(0, 3).reverse());
     expect(got.text.split("\n")[1]).toBe(`[clax] 3 comments on "Batch", sent together by Viewer. Note: "Before the demo"`);
     await expect(page.locator(`.thread-card[data-thread="${ids[1]}"] .hist`)).toContainText("sent it with 2 others · “Before the demo”");
-    await page.getByRole("button", { name: "Send 1 unsent to claude" }).click();
+    await page.getByRole("button", { name: "Send 1 unsent to @claude" }).click();
     await expect(page.getByRole("button", { name: /unsent to/ })).toHaveCount(0);
   });
 
@@ -59,10 +59,10 @@ const panel = async (page: import("@playwright/test").Page) => {
     await panel(page);
     const card = page.locator(`.thread-card[data-thread="${ids[0]}"]`);
     await card.getByRole("button", { name: "Choose who it goes to" }).click();
-    await card.getByRole("menuitemradio", { name: "codex" }).click();
+    await card.getByRole("menuitemradio", { name: /^@?codex/ }).click();
     // The click only starts the send; the rows exist once it is answered.
     const sent = page.waitForResponse(r => r.url().endsWith(`/threads/${ids[0]}/send`));
-    await card.getByRole("button", { name: "Send to codex" }).click();
+    await card.getByRole("button", { name: /^Send to @?codex/ }).click();
     expect((await sent).ok()).toBe(true);
     expect((await api(d.base, d.token, `/api/sessions/${other.id}/feedback?tier=piggyback`)).feedback).toHaveLength(1);
     expect((await api(d.base, d.token, `/api/sessions/${sid}/feedback?tier=piggyback`)).feedback).toHaveLength(0);

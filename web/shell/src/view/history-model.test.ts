@@ -33,17 +33,25 @@ describe("history-model", () => {
     const codex = { ...C("2", "agent", "codex", "2026-09-30T11:30:00.000Z"), via_harness: "codex" };
     const t = T({ comments: [C("1", "viewer", "alex", "2026-09-30T10:30:00.000Z"), codex], addressed_in: [3] });
     // Version 3 is a live page's snapshot: no agent published it.
-    expect(historyOf(t, vs, names).find(e => e.verb === "addressed it")?.who).toBe("codex");
+    expect(historyOf(t, vs, names).find(e => e.verb === "addressed it")?.who).toBe("@codex");
     // A version an agent published keeps its own name.
-    expect(historyOf(t, [...vs.slice(0, 2), { ...vs[2], agent_harness: "claude" }], names).find(e => e.verb === "addressed it")?.who).toBe("claude");
+    expect(historyOf(t, [...vs.slice(0, 2), { ...vs[2], agent_harness: "claude" }], names).find(e => e.verb === "addressed it")?.who).toBe("@claude");
     // With no agent reply, the agent stays unnamed.
     expect(historyOf(T({ addressed_in: [3] }), vs, names).find(e => e.verb === "addressed it")?.who).toBe("agent");
+  });
+
+  it("names a version's publisher by its agent's name, as the timeline does", () => {
+    const t = T({ addressed_in: [3] });
+    const published = [...vs.slice(0, 2), { ...vs[2], agent: "a_1", agent_harness: "claude" }];
+    expect(historyOf(t, published, names, { agents: new Map([["a_1", "launch-plan"]]) }).find(e => e.verb === "addressed it")?.who).toBe("@launch-plan");
+    // A handle the shell cannot name falls back to the harness.
+    expect(historyOf(t, published, names, { agents: new Map() }).find(e => e.verb === "addressed it")?.who).toBe("@claude");
   });
 
   it("shows an address waiting for a live page's next snapshot", () => {
     const t = { ...T({ comments: [C("1", "viewer", "alex", "2026-10-05T10:00:00.000Z")] }), addressed_pending: { harness: "claude", at: "2026-10-05T10:05:00.000Z" } };
     const h = historyOf(t, [], by => by);
-    expect(h.at(-1)).toEqual({ v: null, who: "claude", agent: true, verb: "addressed it · waiting for a snapshot" });
+    expect(h.at(-1)).toEqual({ v: null, who: "@claude", agent: true, verb: "addressed it · waiting for a snapshot" });
     expect(historyOf({ ...t, status: "resolved" }, [], by => by).some(e => e.verb.includes("waiting"))).toBe(false);
   });
 
@@ -62,7 +70,7 @@ describe("history-model", () => {
     const withAgent = vs.map(v => ({ ...v, agent: "a_1", agent_harness: "claude" }));
     const reply = C("2", "agent", "Agent", "2026-09-30T11:20:00.000Z");
     const t = T({ comments: [C("1", "viewer", "alex", "2026-09-30T10:30:00.000Z"), reply], addressed_in: [3] });
-    expect(historyOf(t, withAgent, names)).toEqual([{ v: 3, who: "claude", agent: true, verb: "addressed it" }]);
+    expect(historyOf(t, withAgent, names)).toEqual([{ v: 3, who: "@claude", agent: true, verb: "addressed it" }]);
     expect(addressedNote(t, reply, withAgent)).toBe(3);
     expect(addressedNote(t, t.comments[0], withAgent)).toBeNull();
   });

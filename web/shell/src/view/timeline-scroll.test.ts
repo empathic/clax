@@ -27,6 +27,15 @@ describe("heldTop", () => {
     expect(heldTop(away, 500, after)).toBe(450);
   });
 
+  it("keeps the row focus is in where it was on screen, though a post moved it up to a newer line", () => {
+    // b, whose card is being typed in, moved to the top under l4: the scroller follows it there.
+    const after = new Map([["day", -480], ["l4", -460], ["b", -440], ["l3", -400], ["a", -380], ["l2", -200], ["c", 10], ["l1", 70]]);
+    expect(heldTop(away, 500, after, "b")).toBe(50);
+    // A focused entry that was out of view, or is gone, holds nothing.
+    expect(heldTop(away, 500, after, "a")).toBe(450);
+    expect(heldTop(away, 500, new Map([["c", 10]]), "b")).toBe(450);
+  });
+
   it("undoes the browser's own adjustment: it measures from where the scroller is now", () => {
     const after = new Map([["day", -400], ["l3", -320], ["a", -300], ["l2", -120], ["b", 170], ["c", 220], ["l1", 280]]);
     // The browser already scrolled to 420; b stands 160 px lower than it was.

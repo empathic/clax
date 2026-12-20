@@ -41,5 +41,5 @@ test("many idle agents fit the top bar: they are counted, and nothing scrolls si
   await page.emulateMedia({ colorScheme: "light" });
   // Ended sessions leave the idle list.
   for (const sid of sids.slice(2)) await api(d.base, d.token, `/api/sessions/${sid}`, { method: "PATCH", body: JSON.stringify({ ended: true }) });
-  await expect(l2).toHaveText(/ · clax-multi-person-reviewer-[12], clax-multi-person-reviewer-[12] idle$/);
+  await expect(l2).toHaveText(/ · @clax-multi-person-reviewer-[12], @clax-multi-person-reviewer-[12] idle$/);
 });

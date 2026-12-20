@@ -18,7 +18,7 @@
   import type { ArtifactController, Loaded, ViewState } from "../view/artifact-controller";
   import { agentCard, resolveAgent } from "../view/agent-card-model";
   import { agentMark } from "../view/agent-display";
-  import { agentNames } from "../view/working-model";
+  import { agentNames, agentShown } from "../view/working-model";
   import { agentCardState, closeAgentCard, focusPeopleRow } from "./agent-card.svelte";
   import { ticker } from "./ticker.svelte";
 
@@ -31,6 +31,8 @@
   const card = $derived(handle ? agentCard({ handle, agents: s.agents, names, working: s.working, threads: s.threads, numbers, me: s.me?.public_id ?? null, now: tick.now }) : null);
   const shown = $derived(card?.name ?? agentCardState.key?.replace(/^@/, "") ?? "");
   const harness = $derived(handle ? s.agents.find(a => a.handle === handle)?.harness ?? s.working.find(w => w.agent === handle)?.harness ?? "" : "");
+  // Its name as every other place writes it (`agentShown`: `@name`).
+  const label = $derived(agentShown(shown, harness));
 
   // Placed under its anchor, or over it where the window has no room below;
   // kept inside the window.
@@ -87,14 +89,14 @@
 
 {#snippet tref(t: { id: string; n: number | null })}<button type="button" class="tref" onclick={() => openThread(t.id)}>{t.n === null ? "a thread" : `#${t.n}`}</button>{/snippet}
 
-<div class="agent-card" role="dialog" aria-label={`@${shown}`} tabindex="-1" bind:this={box} style:left={`${left}px`} style:top={`${top}px`}>
+<div class="agent-card" role="dialog" aria-label={label} tabindex="-1" bind:this={box} style:left={`${left}px`} style:top={`${top}px`}>
   <header>
     <span class="tok a sm" class:work={!!card?.working} aria-hidden="true">{agentMark(card?.name ?? shown, harness)}</span>
-    <h3>@{shown}</h3>
+    <h3>{label}</h3>
     <button type="button" class="ghost x" aria-label="Close" onclick={() => closeAgentCard(true)}>×</button>
   </header>
   {#if card}
-    <p class="who">{[card.whose, card.harness].filter(Boolean).join(" · ")}{#if card.whose || card.harness}{" · "}{/if}{#if card.here}<button type="button" class="uplink" title={`Show @${card.name} in People and agents, in the top bar`} onclick={people}>here now ↑</button>{:else}not here{/if}</p>
+    <p class="who">{[card.whose, card.harness].filter(Boolean).join(" · ")}{#if card.whose || card.harness}{" · "}{/if}{#if card.here}<button type="button" class="uplink" title={`Show ${label} in People and agents, in the top bar`} onclick={people}>here now ↑</button>{:else}not here{/if}</p>
     {#if card.working}
       <div class="now">
         <b>Working{#if card.working.threads.length}{" on "}{#each card.working.threads as t, i (t.id)}{#if i}{", "}{/if}{@render tref(t)}{/each}{/if}</b>{` · ${card.working.elapsed}`}

@@ -3,8 +3,8 @@
 // gives it.
 import { type Anchor, type AnchorResult, INDEX_FILE, type ShellToBridge } from "../../../bridge/src/protocol";
 import { approveCapabilities } from "../caps/approval";
-import { ApiError, type Artifact, type Attention, type ContentSecurityPolicy, type PendingCapabilities, type SampleStatus, type TagRef, type Version, getArtifact, getToken } from "../api";
-import { getDrafts, getSampleStatus, putLooked, putSeen } from "./view-api";
+import { ApiError, type Artifact, type Attention, type ContentSecurityPolicy, type PendingCapabilities, type SampleStatus, type ListedAgent, type TagRef, type Version, getArtifact, getToken } from "../api";
+import { getDrafts, getSampleStatus, putLooked, putSeen, reachableAgents } from "./view-api";
 import { acceptByeFromFrame, acceptFromFrame, acceptSiteState, helloMatches, sendToFrame } from "../bridge-link";
 import type { Declared } from "../caps/availability";
 import { pageAnchor } from "../caps/comments";
@@ -92,6 +92,11 @@ export type ViewState = {
    * collapsed to its strip, which says so beside it (ShellRail.svelte); null
    * until then. */
   posted?: string | null;
+  /** The thread this view's composer last posted while the drawer was open:
+   * its timeline row and its card say New until the viewer acts on it (opens
+   * or closes its row, selects or replies on a thread) or collapses the
+   * drawer; null until then. */
+  fresh?: string | null;
   narrow: boolean;
   threads: Thread[];
   resolved: Record<string, AnchorResult>;
@@ -139,6 +144,10 @@ export type ViewState = {
   /** The artifact's agents, live first and most recently active first, as
    * the daemon lists them: from the load, then from each refetch. */
   agents: AgentView[];
+  /** The live agents an `@name` written here reaches (`GET
+   * /api/agents?artifact=`), those not on the artifact included: null until
+   * a composer first asks (`wantReach`), then refetched with the agents. */
+  reach: ListedAgent[] | null;
   /** The threads ticked for a batch send (spec §8), in the order ticked. */
   selection: Selection;
   /** The note the selection bar sends with the batch. */
@@ -346,6 +355,8 @@ export class ArtifactController {
   // it: comment mode, off while that composer is open, comes back on when it
   // closes.
   private resumeAfter: string | null = null;
+  /** The resolves in flight, by thread ID, until their answer is saved (`undoResolve` waits for one). */
+  private resolving = new Map<string, Promise<void>>();
   // What the open composer holds, so a page's open never replaces typed text.
   /** @internal (read by app mode's host) */
   composerText = "";
@@ -465,7 +476,7 @@ export class ArtifactController {
       threads: [], resolved: {}, draft: null, selected: null, hovered: null, busy: 0,
       notice: null, hint: null, me: null, ask: null, file: startFile, sheet: null, working: [], attention: null,
       decided: null, rally: false, menu: null, askName: null, looked: {}, presence: [], shareWhere: readShareWhere(),
-      agents: [], selection: EMPTY_SELECTION, batchNote: "", batchBusy: false, sendTo: null, sampleCalls: null,
+      agents: [], reach: null, selection: EMPTY_SELECTION, batchNote: "", batchBusy: false, sendTo: null, sampleCalls: null,
       spectator: null, viewing: null,
       drafts: [], showDraft: null, draftChanged: null, tags: null, blocked: [], blockedDismissed: false, policy: null,
     });
@@ -1733,6 +1744,8 @@ export class ArtifactController {
   /** The agents a refetch with ticket `t` answered, unless a later refetch's answer is in. */
   /** @internal */
   agentsFetched(t: number, agents: AgentView[]): void {
+    // Who an `@name` reaches follows the agents, once a composer asked.
+    if (this.reachWanted) this.refreshReach();
     if (t < this.agentsAt) return;
     this.agentsAt = t;
     this.agentsChanged(agents);
@@ -1752,6 +1765,27 @@ export class ArtifactController {
     getArtifact(this.id).then(d => this.agentsFetched(t, d.artifact.participants?.agents ?? []), () => {}).finally(() => {
       this.agentsFetch = false;
       if (this.agentsAgain) { this.agentsAgain = false; this.refreshAgents(); }
+    });
+  }
+
+  private reachWanted = false;
+  private reachFetch = false;
+  private reachAgain = false;
+  /** A composer opened or an `@` was typed: the agents an `@name` reaches
+   * are fetched the first time, and from then on with each refetch of the
+   * artifact's agents, one request at a time. Not on first paint. */
+  wantReach(): void {
+    if (this.reachWanted || this.disposed) return;
+    this.reachWanted = true;
+    this.refreshReach();
+  }
+  private refreshReach(): void {
+    if (this.disposed) return;
+    if (this.reachFetch) { this.reachAgain = true; return; }
+    this.reachFetch = true;
+    reachableAgents(this.id).then(reach => { if (!this.disposed) this.set({ reach }); }, () => {}).finally(() => {
+      this.reachFetch = false;
+      if (this.reachAgain) { this.reachAgain = false; this.refreshReach(); }
     });
   }
 
@@ -1793,8 +1827,10 @@ export class ArtifactController {
     throw e;
   }
 
-  private saveThread(p: Promise<Thread>, prefix: string): void {
-    void report(this.whileBusy(p.catch(e => this.refused(e))), prefix, this.noticeFor(prefix)).then(t => { if (t) this.saved(t); });
+  private saveThread(p: Promise<Thread>, prefix: string): void { void this.saving(p, prefix); }
+  /** Saves `p`'s thread into the view once it answers; settles once it has (or failed, said in the notice). */
+  private saving(p: Promise<Thread>, prefix: string): Promise<void> {
+    return report(this.whileBusy(p.catch(e => this.refused(e))), prefix, this.noticeFor(prefix)).then(t => { if (t) this.saved(t); });
   }
 
   /** A write's answer, `t`, joins the view. */
@@ -1868,7 +1904,9 @@ export class ArtifactController {
     const t = ++this.clock;
     getDrafts(this.id).then(list => { if (!this.disposed && this.draftsAt < t) this.draftsChanged(list); }, () => {});
   }
-  togglePanel(): void { this.set(s => ({ panel: !s.panel })); }
+  togglePanel(): void { this.set(s => ({ panel: !s.panel, fresh: null })); }
+  /** The viewer acted on the thread marked New (`fresh`): the mark goes. */
+  freshSeen(): void { if (this.s.fresh) this.set({ fresh: null }); }
   /** Whether the collapsed drawer's strip shows now (the sidebar island's
    * `railShows`): a comment posted while it does leaves the drawer collapsed. */
   private strip = false;
@@ -2081,7 +2119,7 @@ export class ArtifactController {
   /** Selects `t` and brings it into view: in this page, or on the page it is on
    * (given up with a notice when that page does not greet in `pageWait.ms`). */
   selectThread(t: Thread): void {
-    this.set({ selected: t.id });
+    this.set({ selected: t.id, fresh: null });
     this.look(t);
     this.clearPending();
     if (t.anchor.file === this.s.file) {
@@ -2120,7 +2158,12 @@ export class ArtifactController {
    * asked for its name (the people menu, `askName`), and the thread reopens
    * once it has one. */
   resolveThread(t: Thread): void {
-    if (t.status === "open") { this.saveThread(resolveThread(this.id, t.id), RESOLVE_FAILED); return; }
+    if (t.status === "open") {
+      // An Undo pressed while this is in flight waits for it (`undoResolve`), so its late answer cannot resolve the thread again.
+      const done = this.saving(resolveThread(this.id, t.id), RESOLVE_FAILED).finally(() => { if (this.resolving.get(t.id) === done) this.resolving.delete(t.id); });
+      this.resolving.set(t.id, done);
+      return;
+    }
     void getToken().then(k => {
       if (k || this.s.me?.display_name) { this.saveThread(reopenThread(this.id, t.id, k), REOPEN_FAILED); return; }
       this.reopenAfterName = { id: t.id, until: Date.now() + REOPEN_NAME_MS };
@@ -2132,18 +2175,24 @@ export class ArtifactController {
    * taken (the daemon deletes a resolved thread's undelivered rows), sends
    * it again to the agent it was for, so it reads as it did. Reopening is
    * the daemon's reopen, which lets the owner shell (its token) or a named
-   * viewer; a viewer with neither is told why it failed. */
+   * viewer; a viewer with neither is told why it failed. Pressed while the
+   * resolve is still in flight, it waits for that first. */
   async undoResolve(before: Thread): Promise<void> {
+    await this.resolving.get(before.id);
     const k = await getToken();
     const t = await report(this.whileBusy(reopenThread(this.id, before.id, k).catch(e => this.refused(e))), REOPEN_FAILED, this.noticeFor(REOPEN_FAILED));
     if (!t) return;
     this.saved(t);
-    if (waitingSend(before)) this.sendThread(t, before.owner?.handle ?? null);
+    // Sent again where it was going: to no agent in particular when it had
+    // no owner, else to its owner by handle; an owner this view cannot name
+    // is not guessed at (a send with no target would reach every agent).
+    if (waitingSend(before) && (!before.owner || before.owner.handle)) this.sendThread(t, before.owner?.handle ?? null);
   }
   /** Posts `body` as a reply on `t`. A failure rejects, for the reply box
    * to say why beside it and keep the text; the stage says nothing, but
    * for a `comments_off` refusal, which takes the reply box away. */
   async reply(t: Thread, body: string): Promise<void> {
+    this.freshSeen();
     this.saved(await this.whileBusy(addComment(this.id, t.id, body).catch(e => {
       if (e instanceof ApiError && e.code === "comments_off") this.noticeFor(POST_FAILED)(failureText(POST_FAILED, e));
       return this.refused(e);
@@ -2169,8 +2218,9 @@ export class ArtifactController {
       // The viewer sees what they just made: the pins come back on.
       this.setPins(true);
       // Collapsed to its strip, the drawer stays so, and the strip says what
-      // was posted (`posted`); else the drawer opens on the new thread.
-      this.set(this.strip && !this.s.panel ? { selected: thread.id, draft: null, posted: thread.id } : { selected: thread.id, draft: null, panel: true });
+      // was posted (`posted`); else the drawer opens on the new thread, its
+      // row and card marked New (`fresh`).
+      this.set(this.strip && !this.s.panel ? { selected: thread.id, draft: null, posted: thread.id, fresh: null } : { selected: thread.id, draft: null, panel: true, fresh: thread.id });
       this.app?.posted(thread);
     } catch (e) {
       void report(Promise.reject(e), POST_FAILED, this.noticeFor(POST_FAILED));

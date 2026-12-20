@@ -138,7 +138,7 @@
     {#key draft.pickId}
       <Composer {draft} onText={v => ctl.composerInput(v)} onFocused={() => ctl.composerFocused(draft.pickId)}
         onCancel={() => ctl.cancelDraft()} onSubmit={body => ctl.submitDraft(body, draft)} onDropped={() => ctl.app?.dropped()} send={!!ctl.app}
-        who={mentionables(s.agents ?? [], s.data?.artifact.participants?.people, { me: s.me?.public_id })} />
+        who={mentionables(s.agents ?? [], s.data?.artifact.participants?.people, { me: s.me?.public_id, owner: !!s.me?.owner, reach: s.reach, working: new Set(s.working.map(w => w.agent)) })} onWant={() => ctl.wantReach()} />
     {/key}
   {/if}
   {#if s.notice && !s.native?.includes("notice")}

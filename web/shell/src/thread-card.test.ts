@@ -144,18 +144,36 @@ describe("ThreadCard's mentions", () => {
     m.unmount();
   });
 
+  it("leaves a mention inside a link's text as text: no button inside a link", async () => {
+    const t = thread({ comments: [comment("c1", "viewer", "Alex", "See [@claude's notes](https://example.com/notes) and @claude")] });
+    const m = mount(ThreadCard, props(t));
+    const body = await waitFor(() => m.root.querySelector(".md.body a") && m.root.querySelector(".md.body"), "the comment's link");
+    expect(body.querySelector("a")!.textContent).toBe("@claude's notes");
+    expect(body.querySelector("a button, a .mention")).toBeNull();
+    expect(body.querySelectorAll("button.agent-name.mention")).toHaveLength(1);
+    m.unmount();
+  });
+
   it("writes the owner agent and an agent's reply as handles that open the agent", () => {
     const onagent = vi.fn();
     const reply = { ...comment("c2", "agent", "claude", "Done."), agent: { name: "claude", person: null, person_name: "" } };
     const t = thread({ sent_to_agent: true, owner: { name: "claude", handle: "s_c", person: null, live: true }, comments: [comment("c1", "viewer", "Alex", "Fix it"), reply] as Thread["comments"] });
-    const m = mount(ThreadCard, props(t, { onagent }));
+    const m = mount(ThreadCard, props(t, { onagent, me: { owner: true, public_id: "p_owner" } }));
     const chip = m.root.querySelector<HTMLButtonElement>(".owner-chip button.agent-name")!;
     expect(chip.textContent).toBe("@claude");
     const author = m.root.querySelectorAll(".msg")[1].querySelector<HTMLButtonElement>(".author button.agent-name")!;
     expect(author.textContent).toBe("@claude");
+    // One compact element: whose and harness are the agent card's, and its title's.
+    expect(m.root.querySelectorAll(".msg")[1].querySelector(".author")!.textContent).toBe("@claude");
+    expect(author.title).toMatch(/^@claude \(agent, via /);
     author.click();
     expect(onagent).toHaveBeenCalledWith("claude", author);
     m.unmount();
+    // Another person's agent: its person after it, as the owner chip writes it.
+    const sams = { ...comment("c3", "agent", "sam-notes", "Done there."), agent: { name: "sam-notes", person: "p_sam", person_name: "Sam" } };
+    const m2 = mount(ThreadCard, props(thread({ comments: [comment("c1", "viewer", "Alex", "Fix it"), sams] as Thread["comments"] }), { onagent, me: { owner: true, public_id: "p_owner" } }));
+    expect(m2.root.querySelectorAll(".msg")[1].querySelector(".author")!.textContent).toBe("@sam-notes · Sam");
+    m2.unmount();
   });
 
   it("opens the @ list under the box as @ is typed, filters it, and picks with the keys or a click", () => {
@@ -193,5 +211,22 @@ describe("ThreadCard's mentions", () => {
     expect(box.value).toBe("Ask @web, @Mia ");
     expect(m.root.querySelector(".ta-bk mark.ps")!.textContent).toBe("@Mia");
     m.unmount();
+  });
+});
+
+describe("the toast's host", () => {
+  it("mounts its status region empty, and shows the first toast in it after", async () => {
+    const id = showToast({ text: "✓ Thread 2 resolved" });
+    const host = await waitFor(() => document.querySelector<HTMLElement>("body > .toast-host"), "the toast's host");
+    // A region inserted with its text already in it is not announced.
+    expect(host.getAttribute("role")).toBe("status");
+    expect(host.textContent!.trim()).toBe("");
+    expect(toast.current).toBeNull();
+    await waitFor(() => host.querySelector(".toast-text")?.textContent === "✓ Thread 2 resolved", "the first toast in the host");
+    // Once the host is there, a toast shows at once.
+    showToast({ text: "next" });
+    expect(toast.current?.text).toBe("next");
+    dismissToast();
+    expect(id).toBeGreaterThan(0);
   });
 });

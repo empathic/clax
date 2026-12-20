@@ -105,10 +105,10 @@ test("the inbox groups by agent, threads name their owners and wait for approval
     const card = o.locator(`.thread-card[data-thread="${tid}"]`);
     await card.getByRole("button", { name: "Choose who it goes to" }).click();
     const menu = card.getByRole("menu");
-    // ClaxBot, Clax's own agent, is listed first for the owner, under Clax.
-    await expect(menu.getByRole("group")).toHaveCount(3);
+    // ClaxBot, Clax's own agent, is listed first for the owner, under Clax; No one is last.
+    await expect(menu.getByRole("group")).toHaveCount(4);
     await expect(menu.locator(".send-group-h")).toHaveText(["Clax", "Your agents", "Sam's agents"]);
-    expect((await menu.getByRole("group", { name: "Your agents" }).locator(".send-name").allTextContents()).sort()).toEqual(["claude", "codex"]);
+    expect((await menu.getByRole("group", { name: "Your agents" }).locator(".send-name").allTextContents()).sort()).toEqual(["@claude", "@codex"]);
     const samItem = menu.getByRole("group", { name: "Sam's agents" }).getByRole("menuitemradio");
     await expect(samItem.locator(".send-name")).toHaveText("@sam-notes");
     await expect(samItem.locator(".send-first")).toHaveText("Sam approves first");
@@ -134,7 +134,7 @@ test("the inbox groups by agent, threads name their owners and wait for approval
     await l.goto(`${lan}/a/${aid}?thread=${t2}`);
     const lanCard = l.locator(`.thread-card[data-thread="${t2}"]`);
     const lanSend = lanCard.locator(".split .go");
-    await expect(lanSend).toHaveText(/^Send to (claude|codex)$/);
+    await expect(lanSend).toHaveText(/^Send to @(claude|codex)$/);
     await lanCard.getByRole("button", { name: "Choose who it goes to" }).click();
     const lanMenu = lanCard.getByRole("menu");
     await expect(lanMenu.locator(".send-group-h")).toHaveCount(2);
@@ -145,7 +145,7 @@ test("the inbox groups by agent, threads name their owners and wait for approval
     await expect(l.locator(".thread-approval")).toHaveCount(0);
     // The thread waiting for Sam reads only that it was sent, to whom, to a
     // LAN viewer (owner decision 2026-10-14, "Only \"sent\"").
-    await expect(l.locator(`.thread-card[data-thread="${tid}"] .waiting`)).toHaveText("sent to sam-notes");
+    await expect(l.locator(`.thread-card[data-thread="${tid}"] .waiting`)).toHaveText("sent to @sam-notes");
 
     // Sam's browser: his approval card above the thread, and his agent by name only.
     const s = await samCtx.newPage();
@@ -157,7 +157,7 @@ test("the inbox groups by agent, threads name their owners and wait for approval
     await expect(above).toContainText("The goals need a Q4 column.");
     expect(await above.evaluate((a, id) => a.closest(".thread-approval")!.nextElementSibling?.getAttribute("data-thread") === id, tid)).toBe(true);
     await expect(samCard.locator(".waiting")).toHaveText("waiting for your approval");
-    await expect(samCard.locator(".owner-chip")).toHaveText("sam-notes");
+    await expect(samCard.locator(".owner-chip")).toHaveText("@sam-notes");
     await above.getByRole("button", { name: "Allow this thread, including later replies" }).click();
     await expect(samCard.locator(".waiting")).not.toHaveText(/approval/);
   } finally {

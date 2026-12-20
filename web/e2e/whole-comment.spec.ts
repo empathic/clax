@@ -50,7 +50,7 @@ test("a whole-artifact comment from the threads panel goes through the comment l
   expect(stored.thread.version_n).toBe(1);
 
   await card.getByRole("button", { name: /^Send to / }).click();
-  await expect(card.locator(".waiting")).toContainText("sent, waiting for the agent");
+  await expect(card.locator(".waiting")).toContainText(/^Sent to @/);
   const fb = await api(d.base, d.token, `/api/sessions/${s.id}/feedback?tier=piggyback`);
   expect(fb.feedback).toHaveLength(1);
   expect(fb.feedback[0]).toMatchObject({ thread_id: tid, author: "Alex", version: 1, clip_path: null, anchor: { kind: "artifact" } });

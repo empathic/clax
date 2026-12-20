@@ -6,10 +6,19 @@
    * page's life: a card drawn again (a new reply, a switch of view, a pin's
    * card) keeps them unfolded. */
   const earlierShown = new SvelteSet<string>();
+  /** How long after a key posts from a reply box its thread's card takes
+   * focus back into the box, when focus went nowhere else. */
+  export const KEEP_REPLY_MS = 3000;
+  /** The thread whose reply box a key posted from, until `until` (the shell's
+   * clock): the post moves its card in a keyed list (the Threads tab's order
+   * is by last activity) or mounts it anew (a timeline row moved to another
+   * day), and a moved or replaced node loses focus, so the next keys would
+   * reach the shell's shortcuts. A press anywhere ends it. */
+  let keepReply: { id: string; until: number } | null = null;
 </script>
 
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { type Snippet, tick } from "svelte";
   import { isSubmitKey } from "../view/composer-model";
   import { type Thread, type Viewer, anchorLabel as pickLabel } from "../threads";
   import { relativeTime } from "../format";
@@ -18,7 +27,7 @@
   import Markdown from "./Markdown.svelte";
   import { plainText } from "../view/md-load.svelte";
   import { SEEN_AFTER_MS, authorLabel, pageLabel } from "../view/sidebar-model";
-  import { after } from "../clock";
+  import { after, now as clockNow } from "../clock";
   import { connKept } from "../conn-notice";
   import { failureText } from "../trouble";
   import { POST_FAILED } from "../failure";
@@ -34,7 +43,7 @@
   import Clamp from "./Clamp.svelte";
   import MentionBox from "./MentionBox.svelte";
   import RouteLine from "./RouteLine.svelte";
-  import { showToast } from "./toasts.svelte";
+  import { resolvedToast } from "./toasts.svelte";
 
   type Props = {
     t: Thread; n?: number; now: Date; me?: Viewer | null; selected: string | null; file: string | null;
@@ -47,12 +56,16 @@
     /** Who an `@` can name here (view/mention-model.ts `mentionables`): the
      * composer reads its mentions as the daemon routes them. */
     who?: Mentionable[];
+    /** The reply box took the focus or an `@` was typed in it (MentionBox `onwant`). */
+    onWant?(): void;
     /** The agents a Send can go to, the caller's own target (null: none
      * chosen; with live agents only other people's, the button opens its
      * menu), and `onChoose`, which remembers an agent chosen in the
      * composer's ▾ menu as that target. Without it, the card's Send goes to
      * the caller's target as `Send to @<agent>` (or `send`). */
     dests?: { agents: AgentView[]; target: string | null; names?: Map<string, string>; me?: string | null; own?: string | null; aid?: string; onChoose?(handle: string): void };
+    /** The thread this viewer just posted: its head says New. */
+    fresh?: boolean;
     /** When the thread was opened, relative to now. */
     when: string;
     /** An agent working on the thread now: replaces the waiting line. */
@@ -102,7 +115,7 @@
     onagent?: OpenAgent;
     onSelect(t: Thread): void; onSend(t: Thread, to?: string | null): void; onResolve(t: Thread): void; onReply(t: Thread, body: string): void | Promise<unknown>; onHover?(t: Thread | null): void;
   };
-  let { t, n, now, me, selected, file, history, outdated, agent, who = [], dests, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noSend = false, writers, onReplyText, draft = "", onagent, onSelect, onSend, onResolve, onUndo, onReply, onHover }: Props = $props();
+  let { t, n, now, me, selected, file, fresh = false, history, outdated, agent, who = [], onWant, dests, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noSend = false, writers, onReplyText, draft = "", onagent, onSelect, onSend, onResolve, onUndo, onReply, onHover }: Props = $props();
   // A thread whose link ended is history here: read-only.
   const readOnly = $derived(ro || !!t.linked?.unlinked);
   const tag = $derived(linkTag(t));
@@ -194,7 +207,7 @@
     hint = guardedAction(e, "resolve", () => {
       const before = t;
       onResolve(t);
-      showToast({ text: `✓ Thread${n !== undefined ? ` ${n}` : ""} resolved`, action: { label: "Undo", run: () => (onUndo ? onUndo(before) : onResolve({ ...before, status: "resolved" })) } });
+      resolvedToast(n, () => (onUndo ? onUndo(before) : onResolve({ ...before, status: "resolved" })));
     });
   };
   // A reply left unsent goes with the card (the thread resolved, filtered
@@ -210,8 +223,24 @@
   const replyKey = (e: KeyboardEvent) => {
     if (!isSubmitKey(e) && !(e.key === "Enter" && !e.isComposing && !e.shiftKey)) return;
     e.preventDefault();
-    if (reply.trim()) go(e);
+    if (!reply.trim()) return;
+    keepReply = { id: t.id, until: clockNow() + KEEP_REPLY_MS };
+    addEventListener("pointerdown", () => { keepReply = null; }, { once: true, capture: true });
+    go(e);
   };
+  // Focus back into this thread's box after a post from its keys (`keepReply`),
+  // once the card moved or mounted, and only while focus is nowhere else.
+  const keepFocus = () => {
+    const k = keepReply;
+    if (!k || k.id !== t.id || clockNow() > k.until) return;
+    const a = document.activeElement;
+    if (a && a !== document.body) return;
+    const box = card?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]');
+    if (!box) return;
+    box.focus({ preventScroll: true });
+    box.scrollIntoView?.({ block: "nearest" });
+  };
+  $effect(() => { void t; void reply; keepFocus(); void tick().then(keepFocus); });
   // A folded card is not looked at: what is in the fold has not been read.
   const seen = (el: HTMLElement) => {
     if (!onSeen || !open || typeof IntersectionObserver !== "function") return;
@@ -247,6 +276,8 @@
   // viewer unknown is taken for the owner); the person shows on hover.
   const owner = $derived(t.owner?.live ? t.owner : null);
   const mine = $derived(!!owner && (me && !me.owner ? owner.person === me.public_id : owner.person === null));
+  /** Comment `c`'s agent is this viewer's (the owner's agents have no person), as `authorLabel` reads it. */
+  const agentMine = (c: Thread["comments"][number]) => (c.agent?.person === null ? !!me?.owner : c.agent?.person === me?.public_id);
   const open = $derived(!fold || fold.open);
   const replies = $derived(t.comments.length - 1);
   /** Folds or opens the card; focus left inside what folds goes to its head. */
@@ -274,7 +305,7 @@
       >{@render chip()}<span class="muted small when">{when}</span>
     {:else}
       <button type="button" class="card-head" bind:this={head} aria-pressed={selected === t.id} onclick={e => { e.stopPropagation(); onSelect(t); }}
-        >{#if n !== undefined}<span class="thread-num">{n}</span>{/if}<span class="anchor-label">{anchorLabel(t.anchor)}</span
+        >{#if n !== undefined}<span class={["thread-num", t.status === "resolved" && "done"]}>{n}</span>{/if}{#if fresh}<span class="fresh-tag">New</span>{/if}<span class="anchor-label">{anchorLabel(t.anchor)}</span
         >{#if outdated}<span class="vt out">outdated</span>{/if}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}</button
       >{@render chip()}<span class="muted small when">{when}</span>
     {/if}
@@ -302,9 +333,10 @@
       {@const ra = remoteAuthor(c)}
       {@const cs = lines.comments.get(c.id)}
       {@const al = authorLabel(c, me)}
+      <!-- An agent's reply is signed as its owner chip is: `@name`, which opens the agent's card (whose it is, its harness), with its person after it when it is not this viewer's; the whole label is its title. -->
       {@const an = !ra && c.author_kind === "agent" && c.agent?.name && isAgentName(c.agent.name) && al.startsWith(c.agent.name) ? c.agent.name : null}
       <div class={["msg", c.author_kind === "agent" ? "agent" : "you"]}>
-        <p class="by"><b class="author">{#if ra}{ra.name}{:else if an}<AgentName name={an} {onagent} />{al.slice(an.length)}{:else}{al}{/if}{#if ra}<span class="link-tag sm" title={`On ${ra.remote}`}>{ra.remote}</span>{/if}{#if note}<span class="addressed muted">{` · addressed in v${note}`}</span>{/if}{#if c.via_page}<span class="via-page muted small">{" · via the page"}</span>{/if}</b
+        <p class="by"><b class="author">{#if ra}{ra.name}{:else if an}<AgentName name={an} {onagent} title={`${agentLabel(an)}${al.slice(an.length)}`} />{#if !agentMine(c)}<span class="op">{` · ${midName(c.agent?.person_name ?? "")}`}</span>{/if}{:else}{al}{/if}{#if ra}<span class="link-tag sm" title={`On ${ra.remote}`}>{ra.remote}</span>{/if}{#if note}<span class="addressed muted"><span class="sep">{" · "}</span>{`addressed in v${note}`}</span>{/if}{#if c.via_page}<span class="via-page muted small">{" · via the page"}</span>{/if}</b
           >{#if v !== null}<span class="vt">v{v}</span>{/if}<time class="muted small" datetime={c.created_at} title={new Date(c.created_at).toLocaleString()}>{relativeTime(c.created_at, now)}</time></p>
         <Clamp id={c.id}><Markdown text={c.body} class="body" marks={who.length ? s => segments(s, who) : undefined} mark={mention} /></Clamp>
         {#if cs}<p class={["link-state small", cs.failed && "failed"]}><span>{cs.text}</span>{#if cs.retry}{@render retryButton()}{/if}</p>{/if}
@@ -330,16 +362,16 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <form class={["reply", noReply && "bare"]} onclick={e => e.stopPropagation()} onsubmit={e => e.preventDefault()}>
       {#if !noReply}
-        <MentionBox bind:value={reply} {who} label="Reply" placeholder="Reply… @agent sends it to an agent" attach={grow} onkeydown={replyKey} oninput={() => onReplyText?.(t, reply)} />
+        <MentionBox bind:value={reply} {who} onwant={onWant} label="Reply" placeholder="Reply… @agent sends it to an agent" attach={grow} onkeydown={replyKey} oninput={() => onReplyText?.(t, reply)} />
       {/if}
       <div class="cbar">
         {#if !noReply}
-          <RouteLine r={routeLine} />
+          <RouteLine r={routeLine} id={`${uid}-route`} />
         {/if}
         {#if legacySend}{@render sendButton!(guardSend)}{:else}
         <span class="split">
           <button type="button" class="primary go" data-shell-control={action.send || action.pick ? "send" : undefined} disabled={action.disabled}
-            aria-haspopup={action.pick ? "menu" : undefined} aria-expanded={action.pick ? menuOpen : undefined} onclick={go}>{action.label}</button>
+            aria-haspopup={action.pick ? "menu" : undefined} aria-expanded={action.pick ? menuOpen : undefined} aria-describedby={noReply ? undefined : `${uid}-route`} title={action.label} onclick={go}>{action.label}</button>
           {#if dests && offerSend}
             <button type="button" class="primary dd" aria-label="Choose who it goes to" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => { menuOpen = !menuOpen; }}>▾</button>
           {/if}
@@ -388,6 +420,9 @@
     .thread-card:hover { border-color: var(--border-hover); }
     .thread-q-slot:empty { display: none; }
     .thread-card.selected { border-color: var(--border-strong); box-shadow: var(--elev); }
+    /* What this viewer just posted, until they act on it: a small tag in the people colour. */
+    .fresh-tag { flex: none; display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 999px; background: var(--you); color: var(--on-you); font: 600 10.5px/16px var(--font); vertical-align: 1px; }
+    .thread-card .card-head .fresh-tag { margin-right: 0; }
     .thread-card.far:not(.folded) { cursor: auto; }
     .thread-card header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-width: 0; }
     .thread-card .card-head { display: flex; gap: 8px; align-items: center; flex: 1 1 auto; width: auto; min-width: 0; min-height: 0; background: none; border: 0; padding: 0; color: var(--muted); text-align: left; font: 400 12.5px var(--font); }
@@ -396,6 +431,9 @@
     /* Resolve acts on the thread, so it sits in the thread's head, apart from the reply box. */
     .thread-card header .res { flex: none; min-height: 24px; padding: 2px 9px; font-size: 12px; color: var(--fg); white-space: nowrap; }
     /* The agent's name gives way; its person stays whole (phones have no hover). */
+    /* A thread's number on its card is neutral (only pins take the people colour, view/pins-model.ts pinTone); resolved, grey. */
+    .thread-card .card-head .thread-num { background: var(--card); color: var(--fg); box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+    .thread-card .card-head .thread-num.done { background: var(--band); box-shadow: none; }
     .thread-card .owner-chip { display: inline-flex; flex: 0 1 auto; max-width: 55%; min-width: 0; overflow: hidden; white-space: nowrap; padding: 0 7px; border-radius: 999px; font: 600 11.5px/18px var(--font); color: var(--agent-ink); background: var(--accent-tint); }
     .thread-card .md .mention { padding: 0 3px; border-radius: var(--radius-xs, 4px); background: var(--hover); font-weight: 600; }
     .thread-card .md .mention.ag { background: var(--accent-tint); color: var(--agent-ink); }
@@ -417,6 +455,11 @@
     .msg.agent .by { justify-content: flex-end; }
     .msg .by .vt { align-self: center; }
     .msg .author { font: 600 13px/20px var(--font); }
+    .msg .author { min-width: 0; max-width: 100%; }
+    .msg .author .op { font-weight: 400; color: var(--muted); }
+    /* An agent's name ends in an ellipsis only when it is wider than the card (its title has it whole); what follows it wraps as a whole. */
+    .msg .author > button.agent-name { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+    .msg .author .op, .msg .author .addressed, .msg .author .via-page { white-space: nowrap; }
     .msg .body { margin: 0; font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
     .msg .clamp { font-size: 13.5px; line-height: 1.55; }
     .msg.agent button.more { justify-self: end; margin: 0 -6px 0 0; }
@@ -447,13 +490,16 @@
     .thread-card .ta { position: relative; }
     .thread-card .ta textarea, .thread-card .ta .ta-bk { margin: 0; padding: 8px 10px; font: 400 13.5px/1.5 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; border: 0; width: 100%; box-sizing: border-box; letter-spacing: normal; }
     .thread-card .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: 36px; outline: none; overflow: hidden; box-shadow: none; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
-    .thread-card .cbar { display: flex; align-items: center; gap: 6px; padding: 6px; border-top: 1px solid var(--border); min-width: 0; }
-    /* Who hears of it, in the action row's quiet corner: a dot and a few words, the rule in full on hover. */
-    .thread-card .split { display: inline-flex; position: relative; flex: none; margin-left: auto; }
+    /* The action row: who hears of it, and the button. When both do not fit whole on one line, the button wraps under the route line (flex-wrap breaks on each item's whole width) and keeps its whole label; only a label wider than the card ends in an ellipsis, its whole text in its title. */
+    .thread-card .cbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; border-top: 1px solid var(--border); min-width: 0; }
+    .thread-card .cbar > span.route { flex: 1 1 auto; min-width: 0; }
+    .thread-card .split { display: inline-flex; position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: auto; }
+    /* A block, so its text can end in an ellipsis (a flex button clips it at both ends). */
+    .thread-card .split .go { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .thread-card .split button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); white-space: nowrap; }
     .thread-card .split button.primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
     .thread-card .split .go:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-    .thread-card .split .dd { min-width: 28px; padding: 0 6px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: color-mix(in srgb, var(--on-accent) 35%, transparent); }
+    .thread-card .split .dd { flex: none; min-width: 28px; padding: 0 6px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: color-mix(in srgb, var(--on-accent) 35%, transparent); }
     .thread-card .link-tag { display: inline-flex; flex: none; align-items: center; padding: 0 7px; border-radius: 999px; font: 600 11px/18px var(--font); color: var(--muted); background: var(--hover); border: 1px solid var(--border); white-space: nowrap; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
     .thread-card .link-tag.unlinked { font-weight: 500; font-style: italic; }
     .thread-card .link-tag.sm { margin-left: 6px; font-size: 10.5px; line-height: 16px; vertical-align: 1px; max-width: none; }

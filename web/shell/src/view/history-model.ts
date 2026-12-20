@@ -10,7 +10,7 @@
 import type { AnchorResult } from "../../../bridge/src/protocol";
 import type { Version } from "../api";
 import type { Comment, Thread } from "../threads";
-import { harnessName } from "./working-model";
+import { agentShown, harnessName } from "./working-model";
 
 export type HistoryEvent = { v: number | null; who: string; agent: boolean; verb: string };
 
@@ -18,7 +18,7 @@ export type HistoryEvent = { v: number | null; who: string; agent: boolean; verb
 export const agentName = (h: string | null | undefined): string => (h ? harnessName(h) : "agent");
 
 /** What a version tag needs of a version (all the side panel has of another page's). */
-export type VersionTag = Pick<Version, "n" | "created_at" | "agent_harness">;
+export type VersionTag = Pick<Version, "n" | "created_at" | "agent_harness"> & Pick<Partial<Version>, "agent">;
 
 export function versionAt(versions: VersionTag[], iso: string): number {
   let n = 1;
@@ -27,8 +27,10 @@ export function versionAt(versions: VersionTag[], iso: string): number {
 }
 
 /** `names` turns a `resolved_by` value (`viewer:<public_id>`, `agent:<harness>`) into a name.
- * `more.working` names the agent working on the open thread now: the line ends with it. */
-export function historyOf(t: Thread, versions: VersionTag[], names: (by: string) => string, more: { working?: string | null } = {}): HistoryEvent[] {
+ * `more.working` names the agent working on the open thread now: the line ends with it.
+ * `more.agents` names agents by participant handle: a version's publisher reads as its
+ * name (@name, as the timeline writes it), else as the reply's agent's, else as its harness. */
+export function historyOf(t: Thread, versions: VersionTag[], names: (by: string) => string, more: { working?: string | null; agents?: ReadonlyMap<string, string> } = {}): HistoryEvent[] {
   const out: { at: string; e: HistoryEvent }[] = [];
   // A person's event is tagged with the version current then; with no
   // versions known (another page's, not loaded yet), with none.
@@ -42,14 +44,18 @@ export function historyOf(t: Thread, versions: VersionTag[], names: (by: string)
   // A version no agent published (a live page's snapshot) is named by the
   // agent whose reply addressed the thread: the last one before it, else the first.
   const agentReplies = t.comments.filter(c => c.author_kind === "agent" && c.via_harness);
-  const replier = (at: string) => (agentReplies.filter(c => c.created_at <= at).at(-1) ?? agentReplies[0])?.via_harness;
+  const replier = (at: string) => agentReplies.filter(c => c.created_at <= at).at(-1) ?? agentReplies[0];
+  const shown = (name: string, harness?: string | null) => (name === "agent" ? name : agentShown(name, harness ?? undefined));
   for (const n of t.addressed_in ?? []) {
     const v = versions.find(x => x.n === n);
-    out.push({ at: v?.created_at ?? "", e: { v: n, who: agentName(v?.agent_harness ?? replier(v?.created_at ?? "~")), agent: true, verb: "addressed it" } });
+    const c = replier(v?.created_at ?? "~");
+    const harness = v?.agent_harness ?? c?.via_harness;
+    const named = (v?.agent && more.agents?.get(v.agent)) || (c?.agent?.name && (!v?.agent_harness || v.agent_harness === c.via_harness) ? c.agent.name : null);
+    out.push({ at: v?.created_at ?? "", e: { v: n, who: named ? shown(named, harness) : shown(agentName(harness), harness), agent: true, verb: "addressed it" } });
   }
   // A live page's address waits for the page's next snapshot to name a version.
   if (t.addressed_pending && t.status === "open") {
-    out.push({ at: t.addressed_pending.at, e: { v: null, who: agentName(t.addressed_pending.harness), agent: true, verb: "addressed it · waiting for a snapshot" } });
+    out.push({ at: t.addressed_pending.at, e: { v: null, who: shown(agentName(t.addressed_pending.harness), t.addressed_pending.harness), agent: true, verb: "addressed it · waiting for a snapshot" } });
   }
   if (t.status === "resolved" && t.resolved_by && t.resolved_at) {
     const agent = t.resolved_by.startsWith("agent:");

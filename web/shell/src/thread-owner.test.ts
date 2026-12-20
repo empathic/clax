@@ -199,7 +199,7 @@ describe("the Send target (spec 2026-10-08 §10, §11)", () => {
   it("names another person's agent as its handle on the card's button, and with its person on the unsent bar", () => {
     const m = render([unsent], { me: OWNER, agents: [sams, mine], sendTo: "a_sam", onSendUnsent: vi.fn() });
     expect(button(m.root).textContent).toBe("Send to @sam-notes");
-    expect(m.root.querySelector(".send-unsent")!.textContent).toBe("Send 1 unsent to sam-notes (Sam's)");
+    expect(m.root.querySelector(".send-unsent")!.textContent).toBe("Send 1 unsent to @sam-notes (Sam's)");
     m.unmount();
     const own = render([unsent], { me: OWNER, agents: [sams, mine], sendTo: "a_cx", onSendUnsent: vi.fn() });
     expect(button(own.root).textContent).toBe("Send to @codex");

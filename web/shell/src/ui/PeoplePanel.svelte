@@ -18,7 +18,7 @@
   import { agentMark } from "../view/agent-display";
   import type { ArtifactController, Loaded, ViewState } from "../view/artifact-controller";
   import { personLine, roster } from "../view/presence-model";
-  import { agentNames, clock, midName, newestFirst, stripText, whose } from "../view/working-model";
+  import { agentNames, agentShown, clock, midName, newestFirst, stripText, whose } from "../view/working-model";
   import type { PeopleRaises, RosterAgent } from "../api";
   import type RaiseHereT from "./RaiseHere.svelte";
   import { blockedOn, waitedFor } from "../people/strip";
@@ -187,7 +187,7 @@
       {@const name = names.get(a.handle) ?? a.harness}
       <div class="prow agent ended">
         <span class="tok a" aria-hidden="true">{agentMark(names.get(a.handle), a.harness)}</span>
-        <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}>{theirs(a.handle) ? `${name} · ${midName(personOf(a.handle)!.name)}` : name}</b>
+        <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}>{theirs(a.handle) ? `${agentShown(name, a.harness)} · ${midName(personOf(a.handle)!.name)}` : agentShown(name, a.harness)}</b>
         <p class="muted">{idleLine(a.handle, true)}</p>
       </div>
     {/each}
@@ -198,11 +198,11 @@
     {@const held = waiting(a.handle, name)}
     <div class={["prow agent", agentCardState.focus === a.handle && "on"]} data-handle={a.handle}>
       <span class={["tok a", w && "work"]} aria-hidden="true">{agentMark(names.get(a.handle), a.harness)}</span>
-      <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}><button type="button" class="aname" aria-haspopup="dialog" onclick={e => openAgentCard(a.handle, e.currentTarget)}>{theirs(a.handle) ? `${name} · ${midName(personOf(a.handle)!.name)}` : name}</button></b>
+      <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}><button type="button" class="aname" aria-haspopup="dialog" onclick={e => openAgentCard(a.handle, e.currentTarget)}>{theirs(a.handle) ? `${agentShown(name, a.harness)} · ${midName(personOf(a.handle)!.name)}` : agentShown(name, a.harness)}</button></b>
       {#if held}
         <p class="on">{held}</p>
       {:else if w}
-        <p><span class="on">{onWhat(stripText(w, names, numbers, mine), name)}</span> · {clock(w.started_at, tick.now)}</p>
+        <p><span class="on">{onWhat(stripText(w, names, numbers, mine), agentShown(name, w.harness))}</span> · {clock(w.started_at, tick.now)}</p>
         {#if !s.commenting}<HaikuLine seed={w.key} />{/if}
       {:else}
         <p>{idleLine(a.handle)}</p>

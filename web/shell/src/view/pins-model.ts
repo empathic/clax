@@ -53,31 +53,66 @@ export const CARD_GAP = 8;
 export const CARD_NARROW = 520;
 
 export type CardPlace = { left: number; top: number; width: number; maxHeight: number };
-/** At least this much of the card shows below its top, where the stage is tall enough. */
+/** The card's height assumed until it is measured. */
 export const CARD_MIN_H = 240;
 /** The card's tallest, where the stage has room. */
 export const CARD_MAX_H = 460;
+/** Below this much room on either side of its pin, a card under the pins
+ * of a narrow stage may cover its pin rather than shrink further. */
+const CARD_LEAST_H = 120;
 
 /** Where a pin's card goes in a stage `stage` wide and `height` tall (0
- * while unmeasured): beside the pin (`pin`, its top left; pins are 22 px),
- * to its right where it fits, else to its left, else against the stage's
- * left edge; its top level with the pin's, moved up so at least
- * `CARD_MIN_H` of it shows, never above the stage. In a stage narrower
- * than `CARD_NARROW` it spans the stage, under the pin. */
-export function cardPlace(pin: { left: number; top: number }, stage: number, height: number): CardPlace {
-  const fit = (top: number) => (height > 0 ? Math.max(CARD_GAP, Math.min(top, height - CARD_MIN_H - CARD_GAP)) : Math.max(CARD_GAP, top));
-  const room = (top: number) => (height > 0 ? Math.min(CARD_MAX_H, Math.max(120, height - top - CARD_GAP)) : CARD_MAX_H);
+ * while unmeasured), its content `cardH` tall (0 while unmeasured:
+ * `CARD_MIN_H` is assumed), so that the whole card is always inside the
+ * stage, its height capped to the room there (`maxHeight`; its messages
+ * scroll within it).
+ *
+ * Beside the pin (`pin`, its top left; pins are 22 px): to its right where
+ * it fits, else to its left, else against the stage's left edge. Its top is
+ * level with the pin's where the card fits below that; else, flipped, its
+ * bottom is level with the pin's where it fits above that; else it sits as
+ * low as it fits, as tall as the stage allows.
+ *
+ * In a stage narrower than `CARD_NARROW` it spans the stage, under the pin
+ * where it fits there, else over the pin where there is more room above,
+ * capped to the larger room; with less than `CARD_LEAST_H` on either side it
+ * sits as low as it fits, over the pin. */
+export function cardPlace(pin: { left: number; top: number }, stage: number, height: number, cardH = 0): CardPlace {
+  const cap = height > 0 ? Math.max(0, Math.min(CARD_MAX_H, height - 2 * CARD_GAP)) : CARD_MAX_H;
+  const h = Math.min(cardH > 0 ? cardH : CARD_MIN_H, cap);
+  const bottom = height - CARD_GAP;
+  /** The card at `top`, as tall as it may be from there. */
+  const at = (left: number, width: number, top: number, room = bottom - top): CardPlace =>
+    ({ left, top, width, maxHeight: height > 0 ? Math.max(0, Math.min(CARD_MAX_H, room)) : CARD_MAX_H });
+  const low = (left: number, width: number) => at(left, width, Math.max(CARD_GAP, bottom - h));
   if (stage > 0 && stage < CARD_NARROW) {
-    const top = fit(pin.top + 26);
-    return { left: CARD_GAP, top, width: stage - 2 * CARD_GAP, maxHeight: room(top) };
+    const width = stage - 2 * CARD_GAP;
+    const under = pin.top + 26;
+    if (height <= 0) return at(CARD_GAP, width, under);
+    const below = bottom - under, above = pin.top - 4 - CARD_GAP;
+    if (h <= below) return at(CARD_GAP, width, under);
+    if (Math.max(below, above) < Math.min(h, CARD_LEAST_H)) return low(CARD_GAP, width);
+    if (above > below) { const tall = Math.min(h, above); return at(CARD_GAP, width, pin.top - 4 - tall, above); }
+    return at(CARD_GAP, width, under);
   }
   const right = pin.left + 22 + CARD_GAP;
   const left = stage <= 0 || right + CARD_W + CARD_GAP <= stage ? right
     : pin.left - CARD_GAP - CARD_W >= CARD_GAP ? pin.left - CARD_GAP - CARD_W
     : CARD_GAP;
-  const top = fit(pin.top - 4);
-  return { left, top, width: CARD_W, maxHeight: room(top) };
+  const level = Math.max(CARD_GAP, pin.top - 4);
+  if (height <= 0 || level + h <= bottom) return at(left, CARD_W, level);
+  const flipped = pin.top + 26 - h;
+  if (flipped >= CARD_GAP) return at(left, CARD_W, flipped);
+  return low(left, CARD_W);
 }
+
+/** The narrowest the pin card's anchor label gets beside its head's worded buttons. */
+export const ANCHOR_MIN = 96;
+/** Whether the pin card's head shows its Resolve and Activity buttons as
+ * icons (✓, →) rather than words: when, with the words, the anchor label
+ * would be narrower than `ANCHOR_MIN`. `room` is the head's width; `rest`,
+ * what its other parts take with the buttons worded, gaps included. */
+export const headCompact = (room: number, rest: number): boolean => room > 0 && room - rest < ANCHOR_MIN;
 
 /** Where this tab keeps a clax's Pins switch: sessionStorage, so the switch
  * lasts this tab's session and every clax starts with its pins on. */

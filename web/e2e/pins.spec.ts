@@ -35,7 +35,7 @@ test("hovering a pin shows its whole thread beside it, without opening the drawe
   await expect(card.locator(".pc-head .pc-anchor")).toContainText("h2");
   await expect(card.locator(".pc-head .pc-st")).toHaveText("Send");
   await expect(card).toContainText("Make this two columns.");
-  await expect(card.getByRole("textbox", { name: "Reply" })).toBeVisible();
+  await expect(card.getByRole("combobox", { name: "Reply" })).toBeVisible();
   // Beside the pin, not over it.
   const p = (await pin.boundingBox())!, c = (await card.boundingBox())!;
   expect(c.x >= p.x + p.width || c.x + c.width <= p.x).toBe(true);
@@ -65,7 +65,7 @@ test("a pressed pin's card stays, follows its pin as the page scrolls, replies t
   await expect.poll(async () => (await pin.boundingBox())?.y).not.toBe(pinBefore);
   await expect.poll(async () => Math.round((await card.boundingBox())!.y - before)).toBe(Math.round((await pin.boundingBox())!.y - pinBefore));
   // A reply from the card posts on the thread.
-  const box = card.getByRole("textbox", { name: "Reply" });
+  const box = card.getByRole("combobox", { name: "Reply" });
   await box.fill("And a third column.");
   await card.getByRole("button", { name: "Reply", exact: true }).click();
   await expect(card.locator(".msg")).toHaveCount(2);
@@ -81,13 +81,75 @@ test("Activity → opens the drawer on the thread and closes the card; Resolve r
   const card = page.locator(".pin-card");
   await expect(card).toBeVisible();
   await expect(drawerList(page)).toHaveCount(0);
+  // At the card's width the head keeps its anchor label readable: the two
+  // text buttons are icons, still named, titled, and the label at least 96 px.
+  await expect(card.locator(".pc-head")).toHaveClass(/compact/);
+  expect((await card.locator(".pc-anchor").boundingBox())!.width).toBeGreaterThanOrEqual(96);
+  await expect(card.locator(".pc-head .pc-act")).toHaveText("→");
+  await expect(card.locator(".pc-head .pc-act")).toHaveAttribute("title", "Show this thread in Activity");
   await card.getByRole("button", { name: /^Activity/ }).click();
   await expect(card).toHaveCount(0);
   await expect(drawerList(page)).toBeVisible();
   await pin.click();
-  await card.locator(".pc-head").getByRole("button", { name: "✓ Resolve" }).click();
+  await card.locator(".pc-head").getByRole("button", { name: "Resolve" }).click();
   await expect(card).toHaveCount(0);
   await expect(pin).toHaveCount(0);
+  // Focus goes to the toast's Undo, not to <body>: Enter undoes it.
+  const undo = page.locator(".toast-host .toast-act");
+  await expect(undo).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(pin).toHaveCount(1);
+});
+
+test("a tall card whose pin is near the stage's foot flips above it and keeps its reply row wholly in view", async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  const low = `<main><div style="height:${DESKTOP.height - 150}px"></div><h2>Low heading</h2></main>`;
+  const { artifact } = await publish(d.base, d.token, "Pin low", { "index.html": low });
+  const t = await postThread(d.base, artifact.id, "This heading needs a better name.");
+  for (const body of ["Something shorter, maybe.", "Or a question instead of a statement?", "Whatever we pick, keep it under five words.", "And lower case, as the others are."]) {
+    await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${t.id}/comments`, { method: "POST", body: JSON.stringify({ body }) });
+  }
+  await openArtifact(page, d.base, artifact.id, 1);
+  const pin = page.locator("button.thread-pin");
+  await expect(pin).toHaveCount(1);
+  await pin.click();
+  const card = page.locator(".pin-card");
+  await expect(card).toBeVisible();
+  const go = card.locator(".split .go");
+  await expect(go).toBeVisible();
+  const p = (await pin.boundingBox())!;
+  expect(p.y + p.height).toBeGreaterThan(DESKTOP.height - 120);
+  // Above its pin rather than cut by the window's foot, and wholly inside it.
+  await expect.poll(async () => { const c = (await card.boundingBox())!; return c.y >= 0 && c.y + c.height <= DESKTOP.height; }).toBe(true);
+  const c = (await card.boundingBox())!;
+  expect(c.y + c.height).toBeLessThanOrEqual(p.y + p.height + 8);
+  const b = (await go.boundingBox())!;
+  expect(b.y).toBeGreaterThanOrEqual(c.y);
+  expect(b.y + b.height).toBeLessThanOrEqual(Math.min(c.y + c.height, DESKTOP.height));
+  // Its head and its reply box stay in view while the messages scroll.
+  await card.evaluate(el => { el.scrollTop = 0; });
+  const head = card.locator(".pc-head");
+  const box = card.getByRole("combobox", { name: "Reply" });
+  const top = (await head.boundingBox())!.y;
+  await card.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  expect((await head.boundingBox())!.y).toBe(top);
+  const r = (await box.boundingBox())!;
+  expect(r.y + r.height).toBeLessThanOrEqual(c.y + c.height);
+});
+
+test("a press inside the agent card a pin's card opened leaves the pin's card open", async ({ page }) => {
+  const s = await registerSession(d.base, d.token, "claude", "pin-agent-card");
+  const { pin, artifact, t } = await withThread(page, "Pin agent card", DESKTOP, s.id);
+  await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${t.id}/send`, { method: "POST", body: "{}" });
+  await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${t.id}/comments`, { method: "POST", session: s.id, body: JSON.stringify({ body: "Two columns now.", author_kind: "agent" }) });
+  await pin.click();
+  const card = page.locator(".pin-card");
+  await card.locator(".msg.agent .author button.agent-name").click();
+  const agent = page.locator(".agent-card");
+  await expect(agent).toBeVisible();
+  await agent.locator("h3").click();
+  await expect(card).toBeVisible();
+  await expect(agent).toBeVisible();
 });
 
 test("the Pins switch hides every pin for the tab's session, counts them, and a posted comment turns them back on", async ({ page }) => {

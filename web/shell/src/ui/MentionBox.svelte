@@ -9,14 +9,16 @@
   // as typed. ArrowDown and ArrowUp move through it, Enter or Tab picks,
   // Escape closes it (until the next @), a click picks. The textarea is the
   // list's combobox (`aria-activedescendant` names the option shown as
-  // picked). Other keys go to `onkeydown`.
+  // picked). Other keys go to `onkeydown`. `onwant` runs when the box takes
+  // the focus or an `@` is typed: the view then loads who an `@` reaches
+  // beyond the artifact (`ArtifactController.wantReach`).
   import { type Mentionable, insertMention, mentionOptions, mentionQuery, segments } from "../view/mention-model";
 
-  let { value = $bindable(""), who, label, placeholder, rows = 1, attach, onkeydown, oninput }: {
+  let { value = $bindable(""), who, label, placeholder, rows = 1, attach, onkeydown, oninput, onwant }: {
     value?: string; who: readonly Mentionable[]; label: string; placeholder?: string; rows?: number;
     /** Runs on the textarea as it mounts (focus, growth). */
     attach?: (el: HTMLTextAreaElement) => void | (() => void);
-    onkeydown?(e: KeyboardEvent): void; oninput?(e: Event): void;
+    onkeydown?(e: KeyboardEvent): void; oninput?(e: Event): void; onwant?(): void;
   } = $props();
   const uid = $props.id();
   let box: HTMLTextAreaElement | undefined = $state();
@@ -56,7 +58,7 @@
   <div class="ta-bk" aria-hidden="true">{#each segs as s, i (i)}{#if s.mention}<mark class={s.mention.kind === "person" ? "ps" : "ag"}>{s.text}</mark>{:else}{s.text}{/if}{/each}{"\u200b"}</div>
   <textarea bind:this={box} bind:value aria-label={label} {placeholder} {rows} role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={`${uid}-list`}
     aria-activedescendant={open && options.length ? optId(sel) : undefined} {@attach attach ?? (() => {})}
-    onkeydown={key} oninput={e => { at(); oninput?.(e); }} onkeyup={at} onclick={at} onfocus={() => { closedAt = null; at(); }} onblur={() => { closedAt = q?.at ?? null; }}></textarea>
+    onkeydown={key} oninput={e => { at(); if (q) onwant?.(); oninput?.(e); }} onkeyup={at} onclick={at} onfocus={() => { closedAt = null; at(); onwant?.(); }} onblur={() => { closedAt = q?.at ?? null; }}></textarea>
 </div>
 <div class="mm" id={`${uid}-list-box`} hidden={!open}>
   <p class="mm-h" id={`${uid}-hint`}>Mention to notify. An agent gets the thread.</p>
@@ -64,7 +66,7 @@
     {#each open ? options : [] as o, i (o.kind + o.name)}
       <!-- The textarea keeps the focus: a press on an option picks it without taking the focus away. -->
       <li role="option" id={optId(i)} tabindex="-1" aria-selected={i === sel} class="mm-o" onpointerdown={e => e.preventDefault()} onclick={() => pick(o)} onkeydown={() => {}}>
-        <span class={["av", o.kind !== "person" && "ag"]} aria-hidden="true"></span><b>@{o.name}</b><span class="d">{o.detail}</span></li>
+        <span class={["av", o.kind !== "person" && "ag", o.kind === "agent" && o.elsewhere && "away"]} aria-hidden="true"></span><b>@{o.name}</b><span class="d">{o.detail}</span></li>
     {/each}
   </ul>
   {#if open && !options.length}<p class="mm-h">No one by that name</p>{/if}
@@ -86,5 +88,7 @@
     .mm .mm-o .d { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mm .mm-o .av { width: 10px; height: 10px; border-radius: 50%; background: var(--you); }
     .mm .mm-o .av.ag { background: var(--agent); }
+    /* An agent not on this artifact, which an @ brings here: its dot hollow. */
+    .mm .mm-o .av.ag.away { background: transparent; box-shadow: inset 0 0 0 2px var(--agent); }
   }
 </style>

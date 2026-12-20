@@ -46,9 +46,9 @@ describe("Panel", () => {
     });
     const t = { ...thread, comments: [...thread.comments, reply("c2", null, "Alex", "clax-web"), reply("c3", "u_sam", "Sam", "sam-notes")] };
     const { container } = render(Panel, { props: { link: link(state({ threads: [t as never] })) as never, now: new Date("2026-10-05T10:01:00.000Z") } });
-    // Each agent as its handle, a button that opens it.
-    const authors = Array.from(container.querySelectorAll(".msg.agent .author"), a => [a.querySelector("button.agent-name")?.textContent, a.textContent]);
-    expect(authors).toEqual([["@clax-web", "@clax-web (agent, via claude)"], ["@sam-notes", "@sam-notes (Sam's agent, via claude)"]]);
+    // Each agent as its handle, a button that opens it, another person's with that person; whose and harness in its title.
+    const authors = Array.from(container.querySelectorAll(".msg.agent .author"), a => [a.querySelector("button.agent-name")?.textContent, a.textContent, a.querySelector("button.agent-name")?.getAttribute("title")]);
+    expect(authors).toEqual([["@clax-web", "@clax-web", "@clax-web (agent, via claude)"], ["@sam-notes", "@sam-notes · Sam", "@sam-notes (Sam's agent, via claude)"]]);
   });
 
   it("asks for the owner's name while the owner has none", async () => {

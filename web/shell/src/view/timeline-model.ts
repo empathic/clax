@@ -7,7 +7,7 @@
 import type { Version } from "../api";
 import { type Comment, type Thread, type Viewer, resolvedByLabel } from "../threads";
 import { agentName } from "./history-model";
-import type { Working } from "./working-model";
+import { type Working, agentShown } from "./working-model";
 
 /** A thread's state. Pending: unsent, with-agent, answered, stalled; of
  * those, unsent, answered and stalled wait on a person. Addressed is not
@@ -34,7 +34,8 @@ export type Line = {
 /** `lines` oldest first; `pending` and `waiting` (thread IDs, now) newest first. */
 export type Timeline = { lines: Line[]; pending: string[]; waiting: string[]; stateOf: Map<string, ThreadState> };
 /** `claimed`: the threads ClaxBot took; `me`: the viewer, for "You". */
-export type TimelineInput = { threads: Thread[]; versions: Version[]; working: Working[]; claimed: readonly string[]; me?: Viewer | null };
+/** `names`: agents by participant handle, so a version reads as its publisher's name. */
+export type TimelineInput = { threads: Thread[]; versions: Version[]; working: Working[]; claimed: readonly string[]; me?: Viewer | null; names?: ReadonlyMap<string, string> };
 
 export const isPending = (s: ThreadState): boolean => s.kind === "unsent" || s.kind === "with-agent" || s.kind === "answered" || s.kind === "stalled";
 export const isWaiting = (s: ThreadState): boolean => s.kind === "unsent" || s.kind === "answered" || s.kind === "stalled";
@@ -97,7 +98,7 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
         seg++; answered = false; sent = implicit;
         s = implicit ? { kind: "with-agent", working: false } : { kind: "unsent" };
         // A thread with no comment has no one who made it: no line.
-        if (f.c) lines.push({ key: `made:${t.id}`, at: f.at, kind: "made", who: f.c.author_name, agent: f.c.author_kind === "agent", mine: mine(f.c), ids: [t.id] });
+        if (f.c) lines.push({ key: `made:${t.id}`, at: f.at, kind: "made", who: f.c.author_kind === "agent" ? agentShown(f.c.agent?.name ?? f.c.author_name, f.c.via_harness ?? undefined) : f.c.author_name, agent: f.c.author_kind === "agent", mine: mine(f.c), ids: [t.id] });
         break;
       case "sent":
         sent = true; s = { kind: "with-agent", working: false };
@@ -110,7 +111,7 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
       case "agent":
         if (stretchAddressed[seg] || answered) break;
         answered = true;
-        s = { kind: "answered", agent: agentName(f.c.via_harness) };
+        s = { kind: "answered", agent: agentShown(f.c.agent?.name ?? agentName(f.c.via_harness), f.c.via_harness ?? undefined) };
         lines.push({ key: `answered:${f.c.id}`, at: f.at, kind: "answered", who: s.agent, agent: true, mine: false, ids: [t.id] });
         break;
       case "addressed":
@@ -119,7 +120,7 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
       case "resolved":
         s = { kind: "resolved" };
         resolved = true;
-        if (f.line) lines.push({ key: `resolved:${t.id}`, at: f.at, kind: "resolved", who: resolvedByLabel(f.by, me, t.resolved_by_name), agent: f.by.startsWith("agent:"), mine: !!me && f.by === `viewer:${me.public_id}`, ids: [t.id] });
+        if (f.line) lines.push({ key: `resolved:${t.id}`, at: f.at, kind: "resolved", who: f.by.startsWith("agent:") ? agentShown(resolvedByLabel(f.by, me, t.resolved_by_name), f.by.slice(6)) : resolvedByLabel(f.by, me, t.resolved_by_name), agent: f.by.startsWith("agent:"), mine: !!me && f.by === `viewer:${me.public_id}`, ids: [t.id] });
         break;
     }
     // A thread still resolved stays so: a later fact writes its line but
@@ -159,7 +160,7 @@ export function timeline(i: TimelineInput): Timeline {
   const raw: Raw[] = [];
   const versionLine = new Map<number, Raw>();
   for (const v of [...i.versions].sort((a, b) => a.n - b.n)) {
-    const line: Raw = { key: `version:${v.n}`, at: v.created_at, kind: "version", who: agentName(v.agent_harness), agent: true, mine: false, v: v.n, note: v.note ?? null, ids: (v.addresses ?? []).filter(id => known.has(id)) };
+    const line: Raw = { key: `version:${v.n}`, at: v.created_at, kind: "version", who: agentShown((v.agent && i.names?.get(v.agent)) || agentName(v.agent_harness), v.agent_harness ?? undefined), agent: true, mine: false, v: v.n, note: v.note ?? null, ids: (v.addresses ?? []).filter(id => known.has(id)) };
     versionLine.set(v.n, line);
     raw.push(line);
   }

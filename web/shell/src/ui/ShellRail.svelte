@@ -27,7 +27,7 @@
   import Rail from "./Rail.svelte";
   import StripFlag from "./StripFlag.svelte";
   import { openAgentCard } from "./agent-card.svelte";
-  import { newestFirst } from "../view/working-model";
+  import { agentNames, agentShown, newestFirst, sameNames } from "../view/working-model";
 
   let { ctl, s }: { ctl: ArtifactController; s: ViewState & { data: Loaded } } = $props();
   // Each input on its own, so the timeline is computed again only when one
@@ -37,7 +37,11 @@
   const working = $derived(s.working);
   const claimed = $derived(botView.claimed);
   const me = $derived(s.me);
-  const tl = $derived(timeline({ threads, versions, working, claimed, me }));
+  // Agents by handle, as the shell names them (ClaxBot too): the box writes each as `@name`,
+  // the timeline a version's publisher. An equal map keeps the last one (`sameNames`).
+  let lastNames: Map<string, string> | undefined;
+  const names = $derived((lastNames = sameNames(lastNames, new Map(agentNames(working, s.agents)).set(BOT, "ClaxBot"))));
+  const tl = $derived(timeline({ threads, versions, working, claimed, me, names }));
   let height = $state(0);
   let box: HTMLElement | undefined;
   // Expanding puts the drawer in the strip's place, taking the strip's
@@ -79,14 +83,18 @@
   let seen: Seen = { threads, versions };
   // svelte-ignore state_referenced_locally
   let told = posted;
-  const tell = (n: News) => {
-    flag = { ...flagOf(n, id => numbers.get(id), id => threads.find(t => t.id === id)), key: ++key };
+  // Where the box's own Send went: a thread sent to no agent in particular
+  // has no owner until one takes it, so the box names the agent it went to.
+  let sentTo: { tid: string; to: string } | null = null;
+  const tell = (x: News) => {
+    const n = x.kind === "sent" && !x.to && sentTo?.tid === x.tid ? { ...x, to: sentTo.to } : x;
+    flag = { ...flagOf(n, id => numbers.get(id), id => threads.find(t => t.id === id), names), key: ++key };
     fresh = true;
   };
   $effect(() => {
     const now: Seen = { threads, versions };
     const mine = posted;
-    const list = news(seen, now);
+    const list = news(seen, now, untrack(() => names));
     seen = now;
     untrack(() => {
       // This view's post leads; a send tells only of the thread the box is about.
@@ -99,6 +107,7 @@
   const send = (tid: string | null) => {
     const t = threads.find(x => x.id === tid);
     if (!t) return;
+    sentTo = target ? { tid: t.id, to: target } : null;
     if (target === BOT) { void sendToBot(ctl, [t.id]); return; }
     if (target && target !== s.sendTo) ctl.chooseTarget(target);
     ctl.sendThread(t);
@@ -124,8 +133,11 @@
 <aside class="rail" aria-label="Activity" {@attach plot}>
   <Rail {tl} side={drawer.prefs.layout === "left" ? "left" : "right"} working={s.working.length > 0} asking={asking.current} {height} onOpen={() => open()}
     {threads} {numbers} {fresh} onShow={show} onAgent={a => { const w = newestFirst(s.working)[0]; if (w) openAgentCard(w.agent, a); }} />
-  {#if flag}
-    <StripFlag {flag} side={drawer.prefs.layout === "left" ? "left" : "right"} sendLabel={`Send to @${target ?? "agent"}`}
-      onSend={() => send(flag?.tid ?? null)} onShow={() => show(flag?.tid ?? null)} onGone={() => { flag = null; }} />
-  {/if}
+  <!-- The box's status region is here with the strip, before any box: a region inserted with its text already in it is not announced. -->
+  <div class="strip-flag-at" role="status">
+    {#if flag}
+      <StripFlag {flag} side={drawer.prefs.layout === "left" ? "left" : "right"} sendLabel={`Send to ${target ? agentShown(names.get(target) ?? target) : "@agent"}`}
+        onSend={() => send(flag?.tid ?? null)} onShow={() => show(flag?.tid ?? null)} onGone={() => { flag = null; }} />
+    {/if}
+  </div>
 </aside>

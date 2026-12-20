@@ -682,7 +682,8 @@ test.describe("on a narrow window, an artifact without threads", () => {
     expect.soft(shiftTotal(shifts), formatShifts(shifts)).toBe(0);
     expect.soft(holds(stages)).toEqual([]);
     expect.soft(stages.at(-1)!.places.stage?.w, "the stage's width").toBe(820 - 56);
-    expect.soft(await page.locator(".viewer > :is(.rail, .rail-held)").count(), "a strip").toBe(1);
+    // The strip is drawn in the sidebar's island (.viewer > .island), the held one beside it.
+    await expect.soft(page.locator(".viewer :is(aside.rail, .rail-held)"), "a strip").toHaveCount(1);
     await expect(page.locator(".viewer .rail-quiet")).toHaveText("No comments");
   });
 });

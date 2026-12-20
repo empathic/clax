@@ -237,12 +237,12 @@ test("comment on a dev server page, reach the agent, and follow a hot reload", a
   expect(fb.text).toContain(`live page ${siteUrl}`);
   expect(fb.text).toContain("Snapshot: ");
   // The agent's reply reads as the owner's own agent's (spec 2026-10-08 §11
-  // "Display"): its name, then its harness.
+  // "Display"): its @name, whose and harness in its title.
   const agentName: string = session.session?.name ?? session.name;
   expect(agentName, JSON.stringify(session)).toBeTruthy();
   const reply = await api(live, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", body: JSON.stringify({ body: "Wider now", author_kind: "agent" }) }, sid);
   expect(reply.comment?.body, JSON.stringify(reply)).toBe("Wider now");
-  await expect.poll(() => panel.text()).toContain(`${agentName} (agent, via claude)`);
+  await expect.poll(() => panel.text()).toContain(`@${agentName}`);
   await panel.shot("panel-agent-reply");
 
   // A hot update keeps the pin; removing the button detaches it.
@@ -494,9 +494,10 @@ test("the panel lists the site's other pages, answers and resolves their threads
   await expect.poll(async () => (await threadB()).status).toBe("open");
   // Send names that page's agent, and its picker sends to another.
   // The first live agent of that page, as there; the picker names the other.
-  const first = await until("the card's Send button", () => inCard(b, `card.querySelector(".split .go")?.textContent.match(/^Send to (claude|codex)$/)?.[1] ?? null`)) as string;
+  // A card of another page sends through the panel's own Send button (Elsewhere.svelte's `send`).
+  const first = await until("the card's Send button", () => inCard(b, `[...card.querySelectorAll(".send button.primary")][0]?.textContent.match(/^Send to (claude|codex)$/)?.[1] ?? null`)) as string;
   const other = first === "claude" ? "codex" : "claude";
-  await inCard(b, `(card.querySelector("button[aria-label='Choose who it goes to']").click(), true)`);
+  await inCard(b, `(card.querySelector("button[aria-label='Choose the agent']").click(), true)`);
   await expect.poll(() => inCard(b, `(() => { const x = [...card.querySelectorAll("[role=menuitemradio]")].find(x => x.textContent === ${JSON.stringify(other)}); x?.click(); return !!x; })()`)).toBe(true);
   await expect.poll(() => press(b, `Send to ${other}`)).toBe(true);
   const fb = await api(live, `/api/sessions/${other === "codex" ? codex : claude}/feedback?tier=wait&wait=10`);

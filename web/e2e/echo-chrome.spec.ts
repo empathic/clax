@@ -457,18 +457,19 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
     const send = page.locator("aside.sidebar").getByRole("button", { name: /^Send to / });
-    await expect.poll(() => tabsFromPin(send)).toBe(13);
+    await expect.poll(() => tabsFromPin(send)).toBe(14);
     await frame.locator("#a").click();
     // No stop mounted late, after the count above.
-    expect(await tabsFromPin(send)).toBe(13);
-    // What looks like a fifteen-field form: Smith, Jones, Unit, City, Zone,
-    // Box, Code, Main, Lot, Apt, Zip, Ward, Ref, Pike, New York. Its
+    expect(await tabsFromPin(send)).toBe(14);
+    // What looks like a sixteen-field form: Smith, Jones, Unit, City, Zone,
+    // Box, Code, Main, Lot, Apt, Zip, Ward, Ref, Pike, Lane, New York. Its
     // Tabs walk the pin, the drawer's four layouts, its collapse control and
     // its edge, New comment, Send N unsent, the sidebar's selected tab, the
-    // card's box, its head and Resolve, so the Space in "New York" lands on
-    // Send.
-    await typeOn(page, [..."Smith", "Tab", ..."Jones", "Tab", ..."Unit", "Tab", ..."City", "Tab", ..."Zone", "Tab", ..."Box", "Tab", ..."Code", "Tab", ..."Main", "Tab", ..."Lot", "Tab", ..."Apt", "Tab", ..."Zip", "Tab", ..."Ward", "Tab", ..."Ref", "Tab", ..."Pike", "Tab", ..."New", "Space", ..."York"], 0);
-    await expect(page.locator(".act-hint").filter({ hasText: /^Click to send$/ })).toHaveCount(1);
+    // card's box, its head, Resolve and its Reply box (which takes "Lane",
+    // so the button reads Reply), so the Space in "New York" lands on that
+    // button.
+    await typeOn(page, [..."Smith", "Tab", ..."Jones", "Tab", ..."Unit", "Tab", ..."City", "Tab", ..."Zone", "Tab", ..."Box", "Tab", ..."Code", "Tab", ..."Main", "Tab", ..."Lot", "Tab", ..."Apt", "Tab", ..."Zip", "Tab", ..."Ward", "Tab", ..."Ref", "Tab", ..."Pike", "Tab", ..."Lane", "Tab", ..."New", "Space", ..."York"], 0);
+    await expect(page.locator(".act-hint").filter({ hasText: /^Click to reply$/ })).toHaveCount(1);
     expect(await threadState(artifact.id, t.id)).toMatchObject({ status: "open", sent_to_agent: false });
   });
 
@@ -481,18 +482,17 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
     const reply = page.getByRole("combobox", { name: "Reply" });
-    await expect.poll(() => tabsFromPin(reply)).toBe(14);
+    await expect.poll(() => tabsFromPin(reply)).toBe(12);
     await frame.locator("#a").click();
     // No stop mounted late, after the count above.
-    expect(await tabsFromPin(reply)).toBe(14);
+    expect(await tabsFromPin(reply)).toBe(12);
     const writes = threadWrites(page, artifact.id);
     // The pin, the drawer's four layouts, its collapse control and its edge,
-    // New comment, the sidebar's selected tab, the card's
-    // box, its head, Resolve, the Send button and its
-    // target menu (no agent is running to take the thread, so it may be
-    // sent on), then the Reply field: the Escape a page can coax ("Esc to
-    // close") clears nothing.
-    await typeOn(page, [..."Smith", "Tab", ..."Jones", "Escape", "Tab", ..."Unit", "Tab", ..."City", "Tab", ..."Zone", "Tab", ..."Box", "Tab", ..."Code", "Tab", ..."Ref", "Tab", ..."Ward", "Tab", ..."Main", "Tab", ..."Apt", "Tab", ..."Flat", "Tab", ..."Lane", "Tab", ..."Town", "Tab", ..."Pike", "Tab", ..."pwd", "Space", ..."hunter2", "Enter"], 0);
+    // New comment, the sidebar's selected tab, the card's box, its head and
+    // Resolve, then the Reply field (before the card's Send button and its
+    // target menu: no agent is running to take the thread, so it may be
+    // sent on): the Escape a page can coax ("Esc to close") clears nothing.
+    await typeOn(page, [..."Smith", "Tab", ..."Jones", "Escape", "Tab", ..."Unit", "Tab", ..."City", "Tab", ..."Zone", "Tab", ..."Box", "Tab", ..."Code", "Tab", ..."Ref", "Tab", ..."Ward", "Tab", ..."Main", "Tab", ..."Apt", "Tab", ..."Flat", "Tab", ..."Lane", "Tab", ..."pwd", "Space", ..."hunter2", "Enter"], 0);
     await settle(page);
     expect(writes()).toEqual([]);
     const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; comments: unknown[] }[] };
@@ -524,7 +524,7 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
     const send = page.locator("aside.sidebar").getByRole("button", { name: /^Send to / });
-    await expect.poll(() => tabsFromPin(send)).toBe(13);
+    await expect.poll(() => tabsFromPin(send)).toBe(14);
     await frame.locator("#b").click();
     await page.keyboard.press("Tab");
     await expect(page.locator("button.thread-pin")).toBeFocused();
@@ -532,7 +532,7 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     await expect(page.locator(".pin-card")).toBeVisible();
     // On through the drawer's four layouts, its collapse control and its
     // edge, New comment, Send N unsent, the sidebar's selected tab, the
-    // card's box, its head and Resolve, until Send has focus; the
+    // card's box, its head, Resolve and its Reply box, until Send has focus; the
     // count of stops between bounds the walk.
     const stops = await tabsFromPin(send);
     for (let i = 0; i < stops && !(await send.evaluate(el => el === document.activeElement)); i++) await page.keyboard.press("Tab");

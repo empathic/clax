@@ -4,7 +4,7 @@
 // live agent to build it, which the brief is sent to (the send gives the
 // agent its watch). With no live agent, a prompt to paste into one. Loaded
 // with the dialog, on the first press of New.
-import { getToken } from "../api";
+import { type ListedAgent, getToken } from "../api";
 import { readError, reasonText } from "../trouble";
 
 /** The longest title the daemon takes, in characters. */
@@ -17,10 +17,7 @@ export const MAX_BRIEF = 10_000;
  * started (spec 2026-10-21-claxbot §6.4). */
 export type Started = { artifact: { id: string; title: string }; url: string; thread: { id: string }; run?: { id: string } | null };
 
-/** One agent as `GET /api/agents` lists it: another person's agent has no
- * handle there, only its name. `person` is its person's public ID; null for
- * the owner's agents. */
-export type ListedAgent = { handle: string | null; name: string | null; person: string | null; live: boolean; harness?: string | null; builtin?: boolean };
+export type { ListedAgent };
 
 /** An agent the dialog offers: `to` is what the send names (its handle, else
  * its name); `who` is "Sam's agent" for another person's, else null. */

@@ -168,6 +168,10 @@ export function getToken(): Promise<string | null> {
   }
   return tokenPromise;
 }
+/** One agent as `GET /api/agents` lists it: another person's agent has no
+ * handle there, only its name. `person` is its person's public ID; null for
+ * the owner's agents. */
+export type ListedAgent = { handle: string | null; name: string | null; person: string | null; live: boolean; harness?: string | null; builtin?: boolean; state?: string };
 export async function patchArtifact(id: string, patch: Partial<Pick<Artifact, "title" | "description" | "icon" | "pinned">>, token: string): Promise<Artifact> {
   return (await json<{ artifact: Artifact }>(await fetch(`/api/artifacts/${id}`, { method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(patch) }))).artifact;
 }

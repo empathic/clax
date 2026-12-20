@@ -29,7 +29,7 @@ test("an agent's card opens from the strip, the roster and the people panel, and
 
   // From the working strip.
   const name = page.locator(".strip .strip-name");
-  await expect(name).toHaveText(n);
+  await expect(name).toHaveText(`@${n}`);
   await name.click();
   const card = page.locator(".agent-card");
   await expect(card).toBeVisible();

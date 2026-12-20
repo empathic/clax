@@ -60,6 +60,13 @@ describe("news", () => {
       .toEqual([{ kind: "published", v: 2, who: "@claude", note: "Two columns" }]);
     expect(news({ threads: [], versions: [] }, after)).toEqual([]);
   });
+
+  it("names an agent by participant handle as the shell names it, after an @", () => {
+    const names = new Map([["a_1111aaaa", "claude"]]);
+    const after = { threads: [], versions: [version(1), version(2, { agent: "a_1111aaaa", note: null })] };
+    expect(news({ threads: [], versions: [version(1)] }, after, names)).toEqual([{ kind: "published", v: 2, who: "@claude", note: null }]);
+    expect(flagOf({ kind: "sent", tid: "a", to: "a_1111aaaa" }, () => 4, () => undefined, names).text).toBe("Comment 4 sent to @claude.");
+  });
 });
 
 describe("flagOf", () => {

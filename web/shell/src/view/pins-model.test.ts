@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnchorResult } from "../../../bridge/src/protocol";
 import type { Thread } from "../threads";
-import { keepPins, pinsShown, CARD_GAP, CARD_MAX_H, CARD_MIN_H, CARD_W, PIN_RIGHT_ROOM, attachedThreads, cardPlace, pinPlaces, pinTone } from "./pins-model";
+import { keepPins, pinsShown, ANCHOR_MIN, CARD_GAP, CARD_MAX_H, CARD_MIN_H, CARD_W, PIN_RIGHT_ROOM, attachedThreads, cardPlace, headCompact, pinPlaces, pinTone } from "./pins-model";
 
 const t = (id: string, file = "index.html", status: "open" | "resolved" = "open") => ({ id, status, anchor: { file } }) as unknown as Thread;
 const at = (x: number, y: number, w = 100, h = 20): AnchorResult => ({ id: "x", found: true, method: "selector", rect: { x, y, w, h } }) as AnchorResult;
@@ -51,12 +51,51 @@ describe("cardPlace", () => {
     expect(cardPlace({ left: 1000, top: 200 }, 1200, 900).left).toBe(1000 - CARD_GAP - CARD_W);
     expect(cardPlace({ left: 300, top: 200 }, 640, 900).left).toBe(CARD_GAP);
   });
-  it("moves up near the stage's foot so enough of it shows, never above the stage", () => {
-    expect(cardPlace({ left: 100, top: 850 }, 1200, 900).top).toBe(900 - CARD_MIN_H - CARD_GAP);
-    expect(cardPlace({ left: 100, top: 100 }, 1200, 200).top).toBe(CARD_GAP);
+  /** The card, wholly inside a stage `height` tall. */
+  const inside = (c: { top: number; maxHeight: number }, height: number, cardH: number) =>
+    c.top >= CARD_GAP && c.top + Math.min(cardH, c.maxHeight) <= height - CARD_GAP;
+  it("flips above its pin near the stage's foot, its bottom level with the pin's", () => {
+    const c = cardPlace({ left: 100, top: 780 }, 1200, 840, 400);
+    expect(c.top + 400).toBe(780 + 22 + 4);
+    expect(inside(c, 840, 400)).toBe(true);
+    // Unmeasured, it is taken as CARD_MIN_H tall.
+    expect(cardPlace({ left: 100, top: 850 }, 1200, 900).top).toBe(850 + 26 - CARD_MIN_H);
   });
-  it("spans a narrow stage under its pin", () => {
+  it("stays level with its pin while it fits below, and grows to the room there", () => {
+    const c = cardPlace({ left: 100, top: 300 }, 1200, 840, 400);
+    expect(c).toMatchObject({ top: 296, maxHeight: CARD_MAX_H });
+    expect(cardPlace({ left: 100, top: 300 }, 1200, 700, 300).maxHeight).toBe(700 - CARD_GAP - 296);
+  });
+  it("fits neither side: sits as low as it fits, capped to the stage, never above it", () => {
+    const c = cardPlace({ left: 100, top: 250 }, 1200, 500, 470);
+    expect(c.top).toBe(500 - CARD_GAP - CARD_MAX_H);
+    expect(c.maxHeight).toBe(CARD_MAX_H);
+    expect(inside(c, 500, 470)).toBe(true);
+    expect(cardPlace({ left: 100, top: 100 }, 1200, 200).top).toBe(CARD_GAP);
+    expect(cardPlace({ left: 100, top: 100 }, 1200, 200).maxHeight).toBe(200 - 2 * CARD_GAP);
+  });
+  it("is always wholly inside the stage, whatever its pin's place and its height", () => {
+    for (const height of [300, 500, 840, 1200]) for (const top of [0, 40, 150, 260, 420, 700, 1100]) for (const cardH of [0, 120, 260, 460, 900]) {
+      if (top > height) continue;
+      for (const stage of [390, 1200]) {
+        const c = cardPlace({ left: 200, top }, stage, height, cardH);
+        expect(inside(c, height, cardH || CARD_MIN_H), JSON.stringify({ height, top, cardH, stage, c })).toBe(true);
+      }
+    }
+  });
+  it("spans a narrow stage under its pin, over it where there is more room above", () => {
     expect(cardPlace({ left: 300, top: 40 }, 390, 800)).toMatchObject({ left: CARD_GAP, top: 66, width: 390 - 2 * CARD_GAP });
+    const c = cardPlace({ left: 300, top: 700 }, 390, 800, 400);
+    expect(c.top + 400).toBe(700 - 4);
+    expect(c.maxHeight).toBe(CARD_MAX_H);
+  });
+});
+
+describe("headCompact", () => {
+  it("drops the head's words for icons when they would leave the anchor label less than its least", () => {
+    expect(headCompact(314, 314 - ANCHOR_MIN)).toBe(false);
+    expect(headCompact(314, 315 - ANCHOR_MIN)).toBe(true);
+    expect(headCompact(0, 500)).toBe(false);
   });
 });
 

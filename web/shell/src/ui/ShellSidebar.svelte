@@ -113,9 +113,9 @@
 {/snippet}
 
 <DrawerChrome onClose={() => ctl.togglePanel()}>
-<Sidebar threads={s.threads} resolved={s.resolved} selected={s.selected} file={pageFile} holds={f => ctl.holds(f, s)} me={s.me}
+<Sidebar threads={s.threads} resolved={s.resolved} selected={s.selected} fresh={s.fresh ?? null} onFresh={() => ctl.freshSeen()} file={pageFile} holds={f => ctl.holds(f, s)} me={s.me}
   versions={s.data.versions} shown={ctl.shown(s)} agent={s.data.artifact.owner_name || s.data.artifact.owner_harness || "agent"}
-  working={s.working} commenting={s.commenting} {agents} people={s.data.artifact.participants?.people} mine={s.attention?.open_in ?? []}
+  working={s.working} commenting={s.commenting} {agents} people={s.data.artifact.participants?.people} reach={s.reach} onWant={() => ctl.wantReach()} mine={s.attention?.open_in ?? []}
   decided={s.decided} onSeen={t => ctl.look(t)} {clip}
   onSelect={t => ctl.selectThread(t)} onHover={t => ctl.hover(t)} onSend={(t, to) => (to === undefined ? go(() => [t.id], () => ctl.sendThread(t)) : sendTo(t, to))}
   onResolve={t => ctl.resolveThread(t)} onUndo={t => void ctl.undoResolve(t)} onReply={(t, body) => ctl.reply(t, body)}

@@ -38,7 +38,7 @@ async function commentAs(page: Page, aid: string, name: string, body: string): P
     await showThreads(page);
     const group = page.locator(".section-addressed");
     await expect(group.locator("h2")).toContainText("Addressed in v2");
-    await expect(group.locator(".hist")).toContainText("v2 claude addressed it");
+    await expect(group.locator(".hist")).toContainText("v2 @claude addressed it");
     await expect(page.locator(".thread-pin.addressed")).toHaveAttribute("data-v", "v2");
     await lookedMarks(page);
     await page.reload();

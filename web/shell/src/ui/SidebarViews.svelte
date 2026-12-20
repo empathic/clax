@@ -19,7 +19,7 @@
   import type { Version } from "../api";
   import type { Thread, Viewer } from "../threads";
   import { timeline } from "../view/timeline-model";
-  import type { Working } from "../view/working-model";
+  import { type Working, sameNames } from "../view/working-model";
   import type { SidebarView } from "./sidebar-view.svelte";
   import Timeline from "./Timeline.svelte";
 
@@ -27,9 +27,13 @@
     /** The view shown, its switch, and the sidebar's outer edge (right by default). */
     view: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right" };
     threads: Thread[]; versions: Version[]; working?: Working[]; claimed?: readonly string[]; me?: Viewer | null;
+    /** Agents by participant handle (`timeline`'s `names`). */
+    names?: ReadonlyMap<string, string>;
     /** The sidebar's clock. */
     now: Date;
     selected: string | null;
+    /** The thread marked New, and `onFresh`, which hears the viewer open or close its row. */
+    fresh?: string | null; onFresh?(): void;
     /** The pins' numbers; the threads the thread list puts under Detached. */
     numbers: Map<string, number>; detached: Thread[];
     /** What goes above a thread's row, open or not. */
@@ -51,7 +55,9 @@
   const working = $derived(p.working ?? NONE);
   const claimed = $derived(p.claimed ?? NONE);
   const me = $derived(p.me);
-  const tl = $derived(timeline({ threads, versions, working, claimed, me }));
+  let lastNames: ReadonlyMap<string, string> | undefined;
+  const names = $derived((lastNames = sameNames(lastNames, p.names)));
+  const tl = $derived(timeline({ threads, versions, working, claimed, me, names }));
   const detached = $derived(new Set(p.detached.map(t => t.id)));
   const VIEWS = ["timeline", "threads"] as const;
   const LABELS = { timeline: "Timeline", threads: "Threads" };
@@ -90,7 +96,7 @@
 <div role="tabpanel" class="sb-panel" id="sb-panel" aria-labelledby={`sb-tab-${view.now}`}>
   {#if view.now === "timeline"}
     {#if p.note}<p class="muted small no-reply">{p.note}</p>{/if}
-    <Timeline {tl} threads={p.threads} now={p.now} selected={p.selected} numbers={p.numbers} {detached} side={phone ? "right" : view.side ?? "right"}
+    <Timeline {tl} threads={p.threads} now={p.now} selected={p.selected} fresh={p.fresh ?? null} onFresh={p.onFresh} numbers={p.numbers} {detached} side={phone ? "right" : view.side ?? "right"}
       {expanded} onExpand={expand} card={p.card} above={p.above} onSeen={p.onSeen} empty={p.empty} />
   {:else}
     {@render p.sections()}

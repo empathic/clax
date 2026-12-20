@@ -77,7 +77,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await openArtifact(page, d.base, aid, 1);
     await expect(tab(page, "Timeline")).toHaveAttribute("aria-selected", "true");
     await expect(tab(page, "Threads")).toHaveAttribute("aria-selected", "false");
-    await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by claude" })).toHaveCount(1);
+    await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by @claude" })).toHaveCount(1);
     await expect.poll(() => lineOf(page, ids[0])).toMatch(/sent to no one$/);
     await expect(row(page, ids[0])).toHaveAttribute("aria-expanded", "false");
     await expect(row(page, ids[0]).locator(".tl-st")).toHaveText("Send");
@@ -167,7 +167,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect.poll(() => lineOf(page, tid)).toBe("Viewer commented");
     // The agent answers from outside the page: a newer line, "claude replied".
     await api(d.base, d.token, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Which half?", author_kind: "agent" }) });
-    await expect.poll(() => lineOf(page, tid)).toMatch(/^claude(-\d+)? replied$/);
+    await expect.poll(() => lineOf(page, tid)).toMatch(/^@claude(-\d+)? replied$/);
     await expect(row(page, tid).locator(".tl-st")).toHaveText("Reply");
     await expect(card).toContainText("Which half?");
     await expect(card).toHaveAttribute("data-e2e-kept", "1");
@@ -196,7 +196,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect(row(page, tid)).toBeFocused();
     await row(page, tid).evaluate(e => { e.dataset.e2eKept = "1"; });
     await api(d.base, d.token, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Which part?", author_kind: "agent" }) });
-    await expect.poll(() => lineOf(page, tid)).toMatch(/^claude(-\d+)? replied$/);
+    await expect.poll(() => lineOf(page, tid)).toMatch(/^@claude(-\d+)? replied$/);
     await expect(row(page, tid)).toHaveAttribute("data-e2e-kept", "1");
     await expect(row(page, tid)).toBeFocused();
   });
@@ -236,7 +236,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
 
     // The agent answers the open thread: its row and card move up to the newer line, the list stays.
     await api(d.base, d.token, `/api/artifacts/${aid}/threads/${open}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Which part?", author_kind: "agent" }) });
-    await expect.poll(() => lineOf(page, open)).toMatch(/^claude(-\d+)? replied$/);
+    await expect.poll(() => lineOf(page, open)).toMatch(/^@claude(-\d+)? replied$/);
     await held();
     await expect(row(page, open)).toHaveAttribute("aria-expanded", "true");
     await expect(card).toContainText("Which part?");
@@ -370,7 +370,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await prefer(page, TIMELINE);
     const { aid } = await fresh(`Empty`, 0);
     await openArtifact(page, d.base, aid, 1);
-    await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by claude" })).toHaveCount(1);
+    await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by @claude" })).toHaveCount(1);
     await page.getByRole("button", { name: "Collapse activity" }).click();
     await expect(page.locator("div.drawer")).toHaveCount(0);
     await expect(page.locator("aside.rail .rail-quiet")).toHaveText("No comments");

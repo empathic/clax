@@ -69,8 +69,10 @@ test("a comment posted with the drawer collapsed leaves it collapsed: the strip 
 
 test("an agent's reply with the drawer collapsed is told beside the strip, and Show opens the drawer on its thread", async ({ page }) => {
   const { aid, sid, ids: [tid] } = await fresh("Reply", 1);
+  // An agent replies only on a thread sent to it.
+  await api(d.base, d.token, `/api/artifacts/${aid}/threads/${tid}/send`, { method: "POST", body: "{}" });
   await openArtifact(page, d.base, aid, 1);
-  await expect(strip(page)).toHaveAccessibleName("Expand activity: 1 pending, 1 needs you");
+  await expect(strip(page)).toHaveAccessibleName("Expand activity: 1 pending");
   await api(d.base, d.token, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Two columns from 720 px up.", author_kind: "agent" }) });
   await expect(flag(page).locator("p")).toHaveText(/ replied on comment 1\.$/);
   await expect(page.locator("div.drawer")).toHaveCount(0);
@@ -105,3 +107,48 @@ test("each version on the strip has its own fly-out with its note and what it ad
   await v2.locator(".fly-addr .fly-row").click();
   await expect(page.locator("div.drawer")).toBeVisible();
 });
+
+/** No text in `el` is cut: it is as wide as its words. */
+const whole = (el: import("@playwright/test").Locator) => el.evaluate(e => e.scrollWidth <= e.clientWidth + 1);
+/** `inner` lies wholly inside `outer`. */
+async function inside(inner: import("@playwright/test").Locator, outer: import("@playwright/test").Locator) {
+  const [a, b] = [(await inner.boundingBox())!, (await outer.boundingBox())!];
+  expect(a.x).toBeGreaterThanOrEqual(b.x);
+  expect(a.x + a.width).toBeLessThanOrEqual(b.x + b.width + 0.5);
+}
+
+for (const layout of ["right", "left"] as const) {
+  test(`with a long agent name, docked ${layout}, the composer's row and the strip's box keep every label whole and inside`, async ({ page }) => {
+    const res = await fetch(`${d.base}/api/sessions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${d.token}` },
+      body: JSON.stringify({ harness: "claude", harness_session_id: `strip-long-${layout}`, cwd: "/tmp/launch", repo: "launch-site", branch: "ux/q1-plan-review" }) });
+    const s = (await res.json()).session as { id: string; name: string };
+    const { artifact } = await publishAs(d.base, d.token, s.id, `Long ${layout}`, { "index.html": PAGE });
+    await page.addInitScript(l => { localStorage.setItem("clax.drawer", JSON.stringify({ layout: l })); }, layout);
+    const frame = await openArtifact(page, d.base, artifact.id, 1);
+    await expect(strip(page)).toBeVisible();
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await commentModeIn(frame);
+    await frame.locator("h2").hover();
+    await frame.locator("h2").click();
+    const composer = page.locator(".composer");
+    const box = composer.locator("textarea");
+    // The route line keeps its words; the button keeps its label, inside the box.
+    for (const text of ["Make this two columns.", `@${s.name} make this two columns.`]) {
+      await box.fill(text);
+      expect(await whole(composer.locator(".route .rt"))).toBe(true);
+      await inside(composer.locator("button.primary"), composer);
+    }
+    await expect(composer.locator("button.primary")).toHaveAttribute("title", new RegExp(`^Post & send to @${s.name} `));
+    await box.fill("Make this two columns.");
+    await composer.getByRole("button", { name: "Post comment" }).click();
+    // The box beside the strip holds its buttons.
+    const send = flag(page).getByRole("button", { name: `Send to @${s.name}` });
+    await expect(send).toBeVisible();
+    await inside(send, flag(page));
+    await inside(flag(page).getByRole("button", { name: "Show" }), flag(page));
+    expect(await whole(send)).toBe(true);
+    const f = (await flag(page).boundingBox())!;
+    expect(f.x).toBeGreaterThanOrEqual(0);
+    expect(f.x + f.width).toBeLessThanOrEqual(820);
+  });
+}

@@ -11,11 +11,12 @@ const who = [any, web, web2, mia, jun];
 const names = (text: string) => findMentions(text, who).map(m => [text.slice(m.start, m.end), m.who.kind]);
 
 describe("findMentions, as the daemon reads them", () => {
-  it("reads @agent as a word, not inside an address or a longer word", () => {
+  it("reads @agent, in lower case only, as a word, not inside an address or a longer word", () => {
     expect(names("@agent please")).toEqual([["@agent", "any"]]);
     expect(names("thanks @agent.")).toEqual([["@agent", "any"]]);
-    expect(names("(@AGENT)")).toEqual([["@AGENT", "any"]]);
-    for (const none of ["me@agent.dev", "@agents", "@agent_x", "@agent-x", "x.@agent", "@agent.x"]) expect(names(none)).toEqual([]);
+    expect(names("(@agent)")).toEqual([["@agent", "any"]]);
+    // The daemon matches `@agent` case-sensitively: `@Agent` sends to no one, so it is no mention.
+    for (const none of ["@Agent fix this", "(@AGENT)", "me@agent.dev", "@agents", "@agent_x", "@agent-x", "x.@agent", "@agent.x"]) expect(names(none)).toEqual([]);
   });
 
   it("reads a live agent's whole name in any case at a boundary, a sentence's full stop ending it", () => {
@@ -72,6 +73,32 @@ describe("mentionables", () => {
     expect(list.map(m => `${m.kind}:${m.name}`)).toEqual(["any:agent", "agent:web", "agent:sam-notes", "person:Mia"]);
     expect(list[1].detail).toBe("Your agent · Claude Code · working");
     expect(list[2].detail).toBe("Sam's agent · Claude Code · idle");
+  });
+
+  it("lists the agents an @ reaches beyond the artifact after those on it, marked elsewhere, this viewer's first", () => {
+    const here = [agent({ handle: "s1", name: "web" })];
+    const reach = [
+      { handle: null, name: "notes", person: "u_s", live: true },
+      { handle: "s1", name: "WEB", person: null, live: true, harness: "claude" },
+      { handle: "s5", name: "docs", person: null, live: true, harness: "codex" },
+      { handle: "s6", name: "gone", person: null, live: false },
+      { handle: "bot", name: "claxbot", person: null, live: true, builtin: true },
+      { handle: "s7", name: "Claude Code", person: null, live: true },
+    ];
+    const list = mentionables(here, [{ public_id: "u_s", display_name: "Sam", seen: null }], { me: "u_me", owner: true, reach });
+    expect(list.map(m => `${m.kind}:${m.name}${m.kind === "agent" && m.elsewhere ? " (elsewhere)" : ""}`)).toEqual(["any:agent", "agent:web", "agent:docs (elsewhere)", "agent:notes (elsewhere)", "person:Sam"]);
+    expect(list[2]).toMatchObject({ handle: "s5", detail: "Your agent · Codex · not on this artifact" });
+    // Another person's agent comes without a handle: its name stands for it.
+    expect(list[3]).toMatchObject({ handle: "notes", detail: "Sam's agent · not on this artifact" });
+  });
+
+  it("takes the owner's agents as another's for a connected person, and reads their mentions as the daemon routes them", () => {
+    const reach = [{ handle: null, name: "web", person: null, live: true }, { handle: "s2", name: "mine", person: "u_me", live: true }];
+    const list = mentionables([], [], { me: "u_me", owner: false, reach });
+    expect(list.map(m => [m.name, m.detail])).toEqual([["agent", list[0].detail], ["mine", "Your agent · not on this artifact"], ["web", "The owner's agent · not on this artifact"]]);
+    expect(findMentions("@web please", list).map(m => m.who.name)).toEqual(["web"]);
+    // Without the listing, only the artifact's own agents are named.
+    expect(findMentions("@web please", mentionables([], []))).toEqual([]);
   });
 
   it("writes an agent as its handle when its name has a name's form", () => {

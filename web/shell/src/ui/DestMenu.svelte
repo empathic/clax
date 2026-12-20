@@ -79,7 +79,7 @@
     .dest-menu [role="group"] { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
     .dest-menu .send-group-h { margin: 4px 12px 2px; font: 600 11.5px var(--font); color: var(--muted); }
     .dest-menu button { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 0 8px; border: 0; border-radius: 0; min-height: 32px; text-align: start; color: var(--fg); }
-    .dest-menu button[aria-checked="true"]::before { content: "✓"; margin-right: -2px; }
+    .dest-menu button[aria-checked="true"]::before { content: "✓" / ""; margin-right: -2px; }
     .dest-menu .send-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
     .dest-menu :is(.send-person, .send-first) { font: 400 11.5px var(--font); color: var(--muted); }
     .dest-menu .send-person + .send-first::before { content: "· "; }

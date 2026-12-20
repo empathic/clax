@@ -177,6 +177,7 @@
       <svg width={W} height={p.height}>
         <path class="rail-mark" d={tally.agents} /><path class="rail-mark waits" d={tally.waits} />
         <circle class={["rail-dot", p.working && "on"]} cx={x0 - dir * (marks * UNIT + 6)} cy="8" r="2" />
+        <!-- The dot's hit area is a pointer shortcut, kept out of the Tab order: the keyboard reaches the working agent's card from the top bar's roster (People and agents, its agent's name: PeoplePanel.svelte) and, with the drawer open, from its working strip (WorkingStrip.svelte's buttons). -->
         {#if p.working && p.onAgent}<circle class="rail-dot-hit" role="presentation" cx={x0 - dir * (marks * UNIT + 6)} cy="8" r="8" onclick={e => { e.stopPropagation(); p.onAgent?.(e.currentTarget); }}><title>Who is working</title></circle>{/if}
         <circle class={["rail-q", p.asking && "on"]} cx={right ? 7 : W - 7} cy="8" r="3.5" />
         <path class="rail-band-a" d={drawn.agent} /><path class="rail-band-w" d={drawn.waiting} /><path class="rail-spine" d={lines.spine} /><path class="rail-tick" d={lines.ticks} /><path class="rail-gap" d={gaps} />
@@ -212,13 +213,15 @@
     .rail-toggle svg { width: 18px; height: 18px; }
     /* Inside the strip, which clips what passes its edge. */
     .rail-toggle:focus-visible { outline-offset: -2px; }
-    .rail-quiet { margin: 0 4px 8px; color: var(--muted); }
+    /* "comments" fits the strip's 56 px with a little air on both sides. */
+    .rail-quiet { margin: 0 2px 8px; font-size: 10.5px; color: var(--muted); }
     .rail-n { font: 600 22px/1 var(--font); font-variant-numeric: tabular-nums; }
     .rail-n.you { margin-top: 4px; font-size: 15px; color: var(--you-ink); }
     .rail-cap { margin: 2px 0 6px; color: var(--muted); }
     .rail-cap.two > span { display: block; }
     .rail-plot { position: relative; flex: 1; min-height: 0; }
-    .rail-clip { position: absolute; inset: 0; overflow: hidden; }
+    /* Over the versions' stretches, so the working dot's target takes its press; the rest of the drawing takes none (pointer-events from div.rail > :not(button)). */
+    .rail-clip { position: absolute; inset: 0; overflow: hidden; z-index: 1; }
     .rail-clip > svg { position: absolute; left: 0; top: 0; overflow: visible; }
     .rail-mark, .rail-band-a { fill: var(--band); } .rail-mark.waits, .rail-band-w { fill: var(--you); }
     .rail-spine, .rail-tick, .rail-gap { fill: none; stroke-width: 1; }

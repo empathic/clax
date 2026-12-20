@@ -107,7 +107,7 @@ describe("Sidebar", () => {
     expect(Array.from(root.querySelectorAll(".section-addressed .thread-card"), c => c.getAttribute("data-thread"))).toEqual(["a"]);
     expect(Array.from(root.querySelectorAll(".section-open .thread-card"), c => c.getAttribute("data-thread"))).toEqual(["b"]);
     expect(root.querySelector(".section-addressed .msg.agent .author")!.textContent).toBe("claude · addressed in v2");
-    expect(root.querySelector(".section-addressed .hist")!.textContent).toContain("v2 claude addressed it");
+    expect(root.querySelector(".section-addressed .hist")!.textContent).toContain("v2 @claude addressed it");
     view.unmount();
     root.remove();
   });
@@ -151,7 +151,7 @@ describe("Sidebar", () => {
     document.body.appendChild(root);
     const view = mount(Sidebar, { versions: [], shown: 1, agent: "claude", threads, resolved: {}, me, now: new Date(base.created_at), selected: null, onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply: vi.fn() }, root);
     expect(Array.from(root.querySelectorAll(".hist .ev:last-child")).map(e => e.textContent)).toEqual([
-      "Alex resolved", "Viewer resolved", "Viewer resolved", "codex resolved", "Mia resolved",
+      "Alex resolved", "Viewer resolved", "Viewer resolved", "@codex resolved", "Mia resolved",
     ]);
     for (const h of root.querySelectorAll(".hist")) expect(h.textContent).not.toContain("u_");
     view.unmount();
@@ -440,10 +440,10 @@ describe("Sidebar", () => {
       agents: [{ handle: "a_1111aaaa", harness: "claude", live: true }], onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply: vi.fn() };
     const view = mount(Sidebar, { ...props, working: [w] });
     const st = view.root.querySelector(".thread-card .st.ag")!;
-    expect(st.firstChild!.nextSibling!.textContent).toBe("claude is working on it");
+    expect(st.firstChild!.nextSibling!.textContent).toBe("@claude is working on it");
     expect(st.querySelector("small")!.textContent).toBe("0:42");
     expect(view.root.querySelector(".thread-card .waiting")).toBeNull();
-    expect(view.root.querySelector(".hist")!.textContent).toContain("claude working on it");
+    expect(view.root.querySelector(".hist")!.textContent).toContain("@claude working on it");
     view.update({ ...props, working: [] });
     expect(view.root.querySelector(".thread-card .st.ag")).toBeNull();
     expect(view.root.querySelector(".thread-card .waiting")).not.toBeNull();
@@ -505,7 +505,7 @@ describe("Sidebar", () => {
       const onSendUnsent = vi.fn();
       const { root, done } = render({ agents: two, sendTo: "a_cx", onSendUnsent });
       const b = root.querySelector<HTMLButtonElement>(".send-unsent")!;
-      expect(b.textContent).toBe("Send 2 unsent to codex");
+      expect(b.textContent).toBe("Send 2 unsent to @codex");
       flush(() => b.click());
       expect(onSendUnsent).toHaveBeenCalledOnce();
       done();

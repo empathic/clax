@@ -46,7 +46,7 @@ async function draftFrame(page: Page, aid: string, token = "[A-Za-z0-9_-]{22}"):
     await expect(banner).toContainText(`${who} is drafting…`);
     await expect(banner).toContainText("rewording the plan");
     // Drafting is working: the top bar does not call the agent idle.
-    await expect(page.locator(".who .sum b.l1")).toHaveText(`${who} working`);
+    await expect(page.locator(".who .sum b.l1")).toHaveText(`@${who} working`);
     await expect(page.locator(".who .sum")).not.toContainText("idle");
     // A draft never welcomes an unnamed caller: the listing refuses no credential.
     expect((await fetch(`${d.base}/api/artifacts/${artifact.id}/drafts`)).status).toBe(403);
