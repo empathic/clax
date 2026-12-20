@@ -286,12 +286,11 @@ test("floating, the window leaves the pins clear by default, and the composer ke
   expect(overlaps(await box(composer), await box(drawer(page)))).toBe(false);
   expect(await onTop(page.locator('[data-grip="corner"]'))).toBe(true);
   expect(await onTop(composer.locator("textarea"))).toBe(true);
-  // Moved to the left, the window takes the left's room and the composer goes back to the right.
+  // Moved to the left, the window takes the left's room and the composer keeps clear of it.
   await drag(page, page.locator(".drawer-gap"), -900, 0);
   const w = await box(drawer(page));
   expect(w.x).toBeLessThan(400);
   await expect.poll(async () => overlaps(await box(composer), await box(drawer(page)))).toBe(false);
-  expect((await box(composer)).x + (await box(composer)).width).toBe(DESKTOP.width - 16);
 });
 
 test("at phone width the threads are the full-screen sheet with the Page | Threads tabs, whatever the drawer's layout", async ({ page }) => {

@@ -174,10 +174,11 @@ async function firstPick(page: Page, f: Frame) {
     await page.mouse.up();
     await expect(hint(page)).toHaveText("Move the pointer to pick");
     await expect(composer(page)).toHaveCount(0);
-    // After a move, a drag over the empty area draws an area.
-    await page.mouse.move(at.x - 200, at.y - 150, { steps: 6 });
+    // After a move, a drag over the page's empty lower part draws an area.
+    const fb = (await page.locator("iframe.frame").boundingBox())!;
+    await page.mouse.move(fb.x + 300, fb.y + 380, { steps: 6 });
     await page.mouse.down();
-    await page.mouse.move(at.x - 60, at.y - 60, { steps: 6 });
+    await page.mouse.move(fb.x + 440, fb.y + 470, { steps: 6 });
     await page.mouse.up();
     await expect(quote(page)).toHaveText(/^Area in/);
   });
