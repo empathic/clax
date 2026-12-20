@@ -58,7 +58,7 @@ const panel = async (page: import("@playwright/test").Page) => {
     await openArtifact(page, d.base, aid, 1);
     await panel(page);
     const card = page.locator(`.thread-card[data-thread="${ids[0]}"]`);
-    await card.getByRole("button", { name: "Choose the agent" }).click();
+    await card.getByRole("button", { name: "Choose who it goes to" }).click();
     await card.getByRole("menuitemradio", { name: "codex" }).click();
     // The click only starts the send; the rows exist once it is answered.
     const sent = page.waitForResponse(r => r.url().endsWith(`/threads/${ids[0]}/send`));
@@ -77,8 +77,8 @@ const panel = async (page: import("@playwright/test").Page) => {
     await openArtifact(page, d.base, aid, 1);
     await panel(page);
     const card = page.locator(`.thread-card[data-thread="${ids[0]}"]`);
-    // The caret is ClaxBot's alone, listed and not configured here.
-    await expect(card.getByRole("button", { name: "Choose the agent" })).toBeVisible();
+    // The card's menu is there: any agent, ClaxBot (listed and not configured here), no one.
+    await expect(card.getByRole("button", { name: "Choose who it goes to" })).toBeVisible();
     const sent = page.waitForRequest(r => r.url().endsWith(`/threads/${ids[0]}/send`));
     await card.getByRole("button", { name: /^Send to / }).click();
     expect((await sent).postData() ?? "").not.toContain("\"to\"");

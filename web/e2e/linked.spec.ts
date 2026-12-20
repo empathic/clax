@@ -140,7 +140,7 @@ test("a public comment comes down tagged, a local reply goes up, and an outage s
     // A reply made here appears on the hosted page.
     await page.reload();
     await threads(page);
-    await card.locator("input[aria-label=Reply]").fill("The 24th. I have updated the page.");
+    await card.locator("textarea[aria-label=Reply]").fill("The 24th. I have updated the page.");
     await card.getByRole("button", { name: "Reply", exact: true }).click();
     await until("the reply reaches the public thread", async () => {
       const r = await owner.evaluate(async id => (await (await fetch(`/api/artifacts/${id}/threads`)).json()), raid) as { threads: { comments: { body: string }[] }[] };
@@ -157,7 +157,7 @@ test("a public comment comes down tagged, a local reply goes up, and an outage s
     hostedUp = false;
     await page.reload();
     await threads(page);
-    await card.locator("input[aria-label=Reply]").fill("Also: the launch email goes out at 9.");
+    await card.locator("textarea[aria-label=Reply]").fill("Also: the launch email goes out at 9.");
     await card.getByRole("button", { name: "Reply", exact: true }).click();
     // Queued here at once, whatever the remote does.
     await until("the reply is queued", async () => {

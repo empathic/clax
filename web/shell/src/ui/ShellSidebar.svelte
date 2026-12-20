@@ -65,6 +65,8 @@
     if (target && target !== s.sendTo) ctl.chooseTarget(target);
     send();
   };
+  // A card's Send to the destination its menu chose: that agent, or any (null), for this thread alone.
+  const sendTo = (t: Thread, to: string | null) => { if (to === BOT) void sendToBot(ctl, [t.id]); else ctl.sendThread(t, to); };
   const choose = (h: string) => { botView.choose(ctl.id, h === BOT); if (h !== BOT) ctl.chooseTarget(h); };
   // A thread sent to the agent that no agent is running to take, and that
   // ClaxBot has not taken: ClaxBot offers to, where it is available to
@@ -113,10 +115,10 @@
 <DrawerChrome onClose={() => ctl.togglePanel()}>
 <Sidebar threads={s.threads} resolved={s.resolved} selected={s.selected} file={pageFile} holds={f => ctl.holds(f, s)} me={s.me}
   versions={s.data.versions} shown={ctl.shown(s)} agent={s.data.artifact.owner_name || s.data.artifact.owner_harness || "agent"}
-  working={s.working} commenting={s.commenting} {agents} mine={s.attention?.open_in ?? []}
+  working={s.working} commenting={s.commenting} {agents} people={s.data.artifact.participants?.people} mine={s.attention?.open_in ?? []}
   decided={s.decided} onSeen={t => ctl.look(t)} {clip}
-  onSelect={t => ctl.selectThread(t)} onHover={t => ctl.hover(t)} onSend={t => go(() => [t.id], () => ctl.sendThread(t))}
-  onResolve={t => ctl.resolveThread(t)} onReply={(t, body) => ctl.reply(t, body)}
+  onSelect={t => ctl.selectThread(t)} onHover={t => ctl.hover(t)} onSend={(t, to) => (to === undefined ? go(() => [t.id], () => ctl.sendThread(t)) : sendTo(t, to))}
+  onResolve={t => ctl.resolveThread(t)} onUndo={t => void ctl.undoResolve(t)} onReply={(t, body) => ctl.reply(t, body)}
   selection={s.selection} batchNote={s.batchNote} batchBusy={s.batchBusy} sendTo={target}
   onToggle={(t, shift, order) => ctl.toggleSelect(t, shift, order)} onClear={() => ctl.clearSelection()} onNote={v => ctl.setBatchNote(v)}
   compose={s.spectator || commentsOff(s) ? undefined : { version: ctl.shown(s), host: ctl }} readOnly={!!s.spectator} noReply={commentsOff(s) ? `${COMMENTS_OFF}.` : undefined}

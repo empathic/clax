@@ -34,7 +34,7 @@ async function pickHeading(page: Page, id: string) {
 /** Types `text` into thread `tid`'s reply box, reached by a pointer first (the
  * shell takes a reply's key only after a pointer pressed in it). */
 async function typeReply(page: Page, tid: string, text: string) {
-  const reply = page.locator(`.thread-card[data-thread="${tid}"]`).getByRole("textbox", { name: "Reply" });
+  const reply = page.locator(`.thread-card[data-thread="${tid}"]`).getByRole("combobox", { name: "Reply" });
   await reach(page, reply);
   await reply.click();
   await page.keyboard.type(text);

@@ -69,18 +69,18 @@ test("Mia's comment to Sam's agent waits for Sam's approval, which only those co
     const ownersTid = await ownerThread(d, aid, "The owner's own note.");
     await mia.page.goto(threadPage(mia.lan, aid, ownersTid));
     const ownersCard = mia.page.locator(`.thread-card[data-thread="${ownersTid}"]`);
-    await ownersCard.getByRole("button", { name: "Choose the agent" }).click();
+    await ownersCard.getByRole("button", { name: "Choose who it goes to" }).click();
     const ownersItem = ownersCard.getByRole("menu").getByRole("group", { name: "Sam's agents" }).getByRole("menuitemradio");
-    await expect(ownersItem.locator(".send-name")).toHaveText("sam-notes");
+    await expect(ownersItem.locator(".send-name")).toHaveText("@sam-notes");
     await expect(ownersItem.locator(".send-first")).toHaveCount(0);
     await mia.page.keyboard.press("Escape");
     await mia.page.goto(threadPage(mia.lan, aid, tid));
     const miasCard = mia.page.locator(`.thread-card[data-thread="${tid}"]`);
-    await miasCard.getByRole("button", { name: "Choose the agent" }).click();
+    await miasCard.getByRole("button", { name: "Choose who it goes to" }).click();
     const item = miasCard.getByRole("menu").getByRole("group", { name: "Sam's agents" }).getByRole("menuitemradio");
     await expect(item.locator(".send-first")).toHaveText("Sam approves first");
     await item.click();
-    await miasCard.getByRole("button", { name: "Send to sam-notes (Sam's)" }).click();
+    await miasCard.getByRole("button", { name: "Send to @sam-notes" }).click();
     await expect(miasCard.locator(".waiting")).toHaveText("waiting for Sam's approval");
 
     // The owner reads whose approval it waits for; a visitor reads only

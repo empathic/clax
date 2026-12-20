@@ -103,22 +103,22 @@ test("the inbox groups by agent, threads name their owners and wait for approval
     const tid = (await (await fetch(`${d.base}/api/artifacts/${aid}/threads`, { method: "POST", body: form, headers: { cookie: asOwner.cookie, origin: d.base } })).json()).thread.id as string;
     await o.goto(`${d.base}/a/${aid}?thread=${tid}`);
     const card = o.locator(`.thread-card[data-thread="${tid}"]`);
-    await card.getByRole("button", { name: "Choose the agent" }).click();
+    await card.getByRole("button", { name: "Choose who it goes to" }).click();
     const menu = card.getByRole("menu");
     // ClaxBot, Clax's own agent, is listed first for the owner, under Clax.
     await expect(menu.getByRole("group")).toHaveCount(3);
     await expect(menu.locator(".send-group-h")).toHaveText(["Clax", "Your agents", "Sam's agents"]);
     expect((await menu.getByRole("group", { name: "Your agents" }).locator(".send-name").allTextContents()).sort()).toEqual(["claude", "codex"]);
     const samItem = menu.getByRole("group", { name: "Sam's agents" }).getByRole("menuitemradio");
-    await expect(samItem.locator(".send-name")).toHaveText("sam-notes");
+    await expect(samItem.locator(".send-name")).toHaveText("@sam-notes");
     await expect(samItem.locator(".send-first")).toHaveText("Sam approves first");
     await samItem.click();
-    // Chosen, the button names Sam's agent with Sam.
-    await card.getByRole("button", { name: "Send to sam-notes (Sam's)" }).click();
+    // Chosen, the button names Sam's agent by its handle.
+    await card.getByRole("button", { name: "Send to @sam-notes" }).click();
     // Sent, it waits for Sam, and names its owner with Sam's name.
     await expect(card.locator(".waiting")).toHaveText("waiting for Sam's approval");
-    await expect(card.locator(".owner-chip")).toHaveText("sam-notes · Sam");
-    await expect(card.locator(".owner-chip")).toHaveAttribute("title", "sam-notes, Sam's agent");
+    await expect(card.locator(".owner-chip")).toHaveText("@sam-notes · Sam");
+    await expect(card.locator(".owner-chip")).toHaveAttribute("title", "@sam-notes, Sam's agent");
 
     // A LAN viewer has no agents of its own: one press sends to the
     // owner's newest live agent, named on the button (single-owner
@@ -133,9 +133,9 @@ test("the inbox groups by agent, threads name their owners and wait for approval
     l.on("response", r => { if (r.url().includes("/approves-first")) refused.push(r.status()); });
     await l.goto(`${lan}/a/${aid}?thread=${t2}`);
     const lanCard = l.locator(`.thread-card[data-thread="${t2}"]`);
-    const lanSend = lanCard.locator(".send > button.primary:not(.caret)");
+    const lanSend = lanCard.locator(".split .go");
     await expect(lanSend).toHaveText(/^Send to (claude|codex)$/);
-    await lanCard.getByRole("button", { name: "Choose the agent" }).click();
+    await lanCard.getByRole("button", { name: "Choose who it goes to" }).click();
     const lanMenu = lanCard.getByRole("menu");
     await expect(lanMenu.locator(".send-group-h")).toHaveCount(2);
     expect(await lanMenu.locator(".send-group-h").allTextContents()).toEqual(["Alex's agents", "Sam's agents"]);

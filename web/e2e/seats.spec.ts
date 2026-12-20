@@ -48,8 +48,8 @@ test("a viewer beyond the live seats is a read-only spectator until a seat frees
   await showThreads(bob);
   const card = bob.locator(`.thread-card[data-thread="${t.id}"]`);
   await expect(card).toBeVisible();
-  await expect(card.getByRole("button", { name: "Resolve" })).toHaveCount(0);
-  await expect(bob.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Resolve thread" })).toHaveCount(0);
+  await expect(bob.getByRole("combobox", { name: "Reply" })).toHaveCount(0);
   // The snapshot keeps the spectator current: a thread posted now arrives.
   const t2 = { id: await threadIn(owner, artifact.id, "A later thread") };
   await expect(bob.locator(`.thread-card[data-thread="${t2.id}"]`)).toBeVisible();
@@ -63,7 +63,7 @@ test("a viewer beyond the live seats is a read-only spectator until a seat frees
   // Seated again, the view opens its live socket.
   await expect.poll(liveOpen).toBe(1);
   await expect(bob.getByRole("button", { name: /^Comment/ })).toBeEnabled();
-  await expect(card.getByRole("button", { name: "Resolve" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Resolve thread" })).toBeVisible();
   await bob.context().close();
   } finally {
     await d.stop();

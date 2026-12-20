@@ -125,7 +125,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect(page.locator("#sb-tab-threads .sb-badge")).toHaveCount(0);
     await row(page, tid).click();
     // Reply posts on a key only once a pointer has pressed in the shell.
-    const reply = card.getByRole("textbox", { name: "Reply" });
+    const reply = card.getByRole("combobox", { name: "Reply" });
     await reach(page, reply);
     await reply.click();
     // Marks the card's element: the reply writes a newer line, and the card
@@ -158,7 +158,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await card.getByRole("button", { name: /^Send to / }).click();
     expect((await sent).ok()).toBe(true);
     await expect(row(page, tid).locator(".tl-st")).toHaveText("sent");
-    const reply = card.getByRole("textbox", { name: "Reply" });
+    const reply = card.getByRole("combobox", { name: "Reply" });
     await reach(page, reply);
     await reply.click();
     await page.keyboard.type("Half a thought");
@@ -275,7 +275,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     const { aid, ids: [tid] } = await fresh(`Draft tabs`, 1);
     await openArtifact(page, d.base, aid, 1);
     await row(page, tid).click();
-    const reply = page.locator(`.thread-card[data-thread="${tid}"]`).getByRole("textbox", { name: "Reply" });
+    const reply = page.locator(`.thread-card[data-thread="${tid}"]`).getByRole("combobox", { name: "Reply" });
     await reach(page, reply);
     await reply.click();
     await page.keyboard.type("Half a thought");
@@ -475,7 +475,7 @@ test(`with Comments off, the Timeline says why its cards have no reply box`, asy
     const [t] = (await api(hd.base, hd.token, `/api/artifacts/${aid}/threads`)).threads as { id: string }[];
     await row(owner, t.id).click();
     await expect(owner.locator(`.tl-thread .thread-card[data-thread="${t.id}"]`)).toBeVisible();
-    await expect(owner.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+    await expect(owner.getByRole("combobox", { name: "Reply" })).toHaveCount(0);
   } finally {
     await hd.stop();
   }

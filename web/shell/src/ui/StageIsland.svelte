@@ -33,6 +33,7 @@
   import ApprovalBar from "./ApprovalBar.svelte";
   import ApprovalDialog from "./ApprovalDialog.svelte";
   import Composer from "./Composer.svelte";
+  import { mentionables } from "../view/mention-model";
   import Pins from "./Pins.svelte";
   import PromptDialog from "./PromptDialog.svelte";
 
@@ -136,7 +137,8 @@
     {@const draft = s.draft}
     {#key draft.pickId}
       <Composer {draft} onText={v => ctl.composerInput(v)} onFocused={() => ctl.composerFocused(draft.pickId)}
-        onCancel={() => ctl.cancelDraft()} onSubmit={body => ctl.submitDraft(body, draft)} onDropped={() => ctl.app?.dropped()} send={!!ctl.app} />
+        onCancel={() => ctl.cancelDraft()} onSubmit={body => ctl.submitDraft(body, draft)} onDropped={() => ctl.app?.dropped()} send={!!ctl.app}
+        who={mentionables(s.agents ?? [], s.data?.artifact.participants?.people, { me: s.me?.public_id })} />
     {/key}
   {/if}
   {#if s.notice && !s.native?.includes("notice")}

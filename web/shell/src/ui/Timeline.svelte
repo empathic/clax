@@ -207,7 +207,7 @@
   const toggle = (id: string, open: boolean) => { if (auto === id) auto = null; p.onExpand(id, open); };
   const keeps = (id: string) => {
     const box = [...(list?.querySelectorAll<HTMLElement>(".tl-row") ?? [])].find(r => r.dataset.row === id)?.parentElement;
-    return !!box && (box.contains(document.activeElement) || !!box.querySelector<HTMLInputElement>('input[aria-label="Reply"]')?.value.trim());
+    return !!box && (box.contains(document.activeElement) || !!box.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.value.trim());
   };
   const selected = $derived(p.selected);
   $effect(() => {

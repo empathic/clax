@@ -27,6 +27,7 @@
   import { needsTicking, pageLabel, sidebarSections } from "../view/sidebar-model";
   import { type Working, agentNames, newestFirst, stripText, threadAgent, threadMarker } from "../view/working-model";
   import { sendsFor } from "../view/send-menu";
+  import { mentionables } from "../view/mention-model";
   import { tick } from "svelte";
   import SendButton from "./SendButton.svelte";
   import ThreadCard from "./ThreadCard.svelte";
@@ -44,8 +45,11 @@
     now?: Date;
     selected: string | null;
     onSelect(t: Thread): void;
-    onSend(t: Thread): void;
+    /** Sends `t`: to the agent `to` names, to any agent with `to` null, or, without `to`, to the sidebar's target. */
+    onSend(t: Thread, to?: string | null): void;
     onResolve(t: Thread): void;
+    /** Puts a thread a card resolved back as it was, `before` (the resolve's Undo); without it, the card reopens it with `onResolve`. */
+    onUndo?(before: Thread): void;
     /** Posts a reply; a promise it answers rejects when the post failed, and the box keeps the text. */
     onReply(t: Thread, body: string): void | Promise<unknown>;
     /** Hears the thread whose card the pointer is over, and null when it leaves. */
@@ -67,6 +71,8 @@
     working?: Working[];
     /** The artifact's agents, which name the working ones. */
     agents?: Participants["agents"];
+    /** The artifact's people, whom a reply can @mention. */
+    people?: Participants["people"];
     /** Comment mode is on: the working strip leaves its haiku out. */
     commenting?: boolean;
     /** The open threads the viewer is in. */
@@ -186,6 +192,9 @@
   const theirs = $derived(!!chosen?.person && !chosen.via && (own === undefined ? !chosen.person.owner : chosen.person.public_id !== own));
   const target = $derived(chosen ? `${agentsByHandle.get(chosen.handle)}${theirs ? ` (${chosen.person!.name}'s)` : ""}` : pick ? "…" : p.agent);
   const ticked = $derived(new Set(p.selection?.ids ?? []));
+  // Who a reply's `@` can name, and where a card's Send can go.
+  const who = $derived(mentionables(p.agents ?? [], p.people, { me: p.me?.public_id, working: new Set((p.working ?? []).map(w => w.agent)) }));
+  const dests = $derived({ agents: p.agents ?? [], target: p.sendTo ?? null, names: agentsByHandle, me, own, aid: asks, onChoose: p.onChoose });
   // The cards in the order shown, for a Shift range: the Addressed group,
   // Open, then Detached (the timeline gives its own).
   const order = $derived([...group, ...open, ...detached].filter(t => selectable(t, false)).map(t => t.id));
@@ -229,7 +238,7 @@
   // box already out of the document: a draft is dropped on "" only while
   // the thread's box is here and empty, as the viewer emptied it. Who else
   // sees it typed is the live layers' alone.
-  const replyBox = (id: string) => [...(aside?.querySelectorAll<HTMLElement>(".thread-card") ?? [])].find(c => c.dataset.thread === id)?.querySelector<HTMLInputElement>('input[aria-label="Reply"]');
+  const replyBox = (id: string) => [...(aside?.querySelectorAll<HTMLElement>(".thread-card") ?? [])].find(c => c.dataset.thread === id)?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]');
   const replyText = (t: Thread, text: string) => {
     if (p.view) {
       if (text.trim()) drafts.set(t.id, text);
@@ -259,16 +268,11 @@
 {#snippet card(t: Thread, row?: { order: string[]; close(): void })}
     <ThreadCard {t} n={(p.numbers ?? s.numbers).get(t.id)} now={clock.now} me={p.me} selected={p.selected} file={s.file}
       history={historyOf(t, p.versions, names(t), { working: t.status === "open" ? threadAgent(p.working ?? [], t.id, agentsByHandle) : null })}
-      marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} when={relativeTime(t.created_at, clock.now)}
+      marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} {who} dests={p.readOnly ? undefined : dests} when={relativeTime(t.created_at, clock.now)}
       versions={p.versions} onSeen={p.onSeen} fold={row ? far(t) ? { open: true, onToggle: o => { if (!o) row.close(); } } : undefined : foldOf(t)} clip={p.clip} tools={far(t) ? go : undefined}
       checked={ticked.has(t.id)} onToggle={p.onToggle && !p.readOnly && !p.noSend && selectable(t, false) ? (x, shift) => p.onToggle?.(x, shift, row?.order ?? order) : undefined} readOnly={p.readOnly} noReply={!!p.noReply} noSend={p.noSend}
       writers={p.live?.writers} onReplyText={p.live || p.view ? replyText : undefined} draft={p.view ? drafts.get(t.id) : undefined}
-      onSelect={p.onSelect} onSend={p.onSend} onResolve={resolve} onReply={p.view ? replied : p.onReply} onHover={p.onHover}>
-      {#snippet send(guard: (e: Event, act: () => void) => void)}
-        <SendButton label={`Send to ${target}`} agents={p.agents ?? []} names={agentsByHandle} target={p.sendTo ?? null} {me} {own} aid={asks} threads={[t.id]}
-          onSend={e => guard(e, () => p.onSend(t))} onChoose={h => p.onChoose?.(h)} />
-      {/snippet}
-    </ThreadCard>
+      onSelect={p.onSelect} onSend={p.onSend} onResolve={resolve} onUndo={p.onUndo} onReply={p.view ? replied : p.onReply} onHover={p.onHover} />
 {/snippet}
 
 {#snippet cards(list: Thread[])}

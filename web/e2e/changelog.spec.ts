@@ -105,7 +105,7 @@ async function commentAs(page: Page, aid: string, name: string, body: string): P
     await reach(page, card.locator(".card-head"));
     await card.locator(".card-head").click();
     await expect(frame.locator("clax-overlay .o.flash")).toHaveCount(1);
-    await card.getByRole("button", { name: "Resolve" }).click();
+    await card.getByRole("button", { name: "Resolve thread" }).click();
     await expect(card.locator(".hist")).toContainText("alex resolved");
   });
 }

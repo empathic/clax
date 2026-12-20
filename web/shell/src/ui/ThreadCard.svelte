@@ -1,5 +1,13 @@
 <svelte:options css="injected" />
 
+<script lang="ts" module>
+  import { SvelteSet } from "svelte/reactivity";
+  /** The threads whose earlier replies were unfolded, by thread ID, for the
+   * page's life: a card drawn again (a new reply, a switch of view, a pin's
+   * card) keeps them unfolded. */
+  const earlierShown = new SvelteSet<string>();
+</script>
+
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { isSubmitKey } from "../view/composer-model";
@@ -15,10 +23,18 @@
   import { failureText } from "../trouble";
   import { POST_FAILED } from "../failure";
   import { guardedAction, keyboardTrail } from "../view/trail";
-  import { waitingLabel } from "../waiting";
+  import { elapsed, waitingLabel } from "../waiting";
   import { clock, midName, whose } from "../view/working-model";
   import { cardLinkLines, linkTag, remoteAuthor, remoteVersion } from "../view/linked-model";
-  import { openAgentCard } from "./agent-card.svelte";
+  import type { AgentView } from "../view/working-model";
+  import { type Dest, foldReplies, primary as primaryOf, route as routeOf, sendable, sentLine } from "../view/card-model";
+  import { type Mentionable, type Segment, agentLabel, findMentions, isAgentName, segments } from "../view/mention-model";
+  import type { OpenAgent } from "../view/agent-card";
+  import AgentName from "./AgentName.svelte";
+  import Clamp from "./Clamp.svelte";
+  import MentionBox from "./MentionBox.svelte";
+  import RouteLine from "./RouteLine.svelte";
+  import { showToast } from "./toasts.svelte";
 
   type Props = {
     t: Thread; n?: number; now: Date; me?: Viewer | null; selected: string | null; file: string | null;
@@ -26,8 +42,17 @@
     history: HistoryEvent[];
     /** The thread's element changed in a later version but is still there. */
     outdated: boolean;
-    /** The publishing agent's name, for `Send to <agent>`. */
+    /** The publishing agent's name, for `Send to @<agent>` when no agent is chosen or live. */
     agent: string;
+    /** Who an `@` can name here (view/mention-model.ts `mentionables`): the
+     * composer reads its mentions as the daemon routes them. */
+    who?: Mentionable[];
+    /** The agents a Send can go to, the caller's own target (null: none
+     * chosen; with live agents only other people's, the button opens its
+     * menu), and `onChoose`, which remembers an agent chosen in the
+     * composer's ▾ menu as that target. Without it, the card's Send goes to
+     * the caller's target as `Send to @<agent>` (or `send`). */
+    dests?: { agents: AgentView[]; target: string | null; names?: Map<string, string>; me?: string | null; own?: string | null; aid?: string; onChoose?(handle: string): void };
     /** When the thread was opened, relative to now. */
     when: string;
     /** An agent working on the thread now: replaces the waiting line. */
@@ -66,11 +91,18 @@
     onReplyText?(t: Thread, text: string): void;
     /** The reply box's text when the card mounts (a draft its caller kept); empty by default. Told to no one. */
     draft?: string;
+    /** Puts a thread this card resolved back as it was, `before` (the
+     * resolve's toast's Undo); without it, `onResolve` of it resolved,
+     * which reopens it. */
+    onUndo?(before: Thread): void;
     /** `onResolve` resolves an open thread and reopens a resolved one. */
     /** `onReply` may answer a promise: the box empties once it settles well, and keeps the text, saying why, when it rejects. */
-    onSelect(t: Thread): void; onSend(t: Thread): void; onResolve(t: Thread): void; onReply(t: Thread, body: string): void | Promise<unknown>; onHover?(t: Thread | null): void;
+    /** `onSend`'s `to`: an agent's handle, null for any agent (no target), or, left out, the caller's own target. */
+    /** Opens what an agent is, from its name on the card (owner chip, a reply's author, an @mention); else `agentCard.open` (view/agent-card.ts). */
+    onagent?: OpenAgent;
+    onSelect(t: Thread): void; onSend(t: Thread, to?: string | null): void; onResolve(t: Thread): void; onReply(t: Thread, body: string): void | Promise<unknown>; onHover?(t: Thread | null): void;
   };
-  let { t, n, now, me, selected, file, history, outdated, agent, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noSend = false, writers, onReplyText, draft = "", onSelect, onSend, onResolve, onReply, onHover }: Props = $props();
+  let { t, n, now, me, selected, file, history, outdated, agent, who = [], dests, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noSend = false, writers, onReplyText, draft = "", onagent, onSelect, onSend, onResolve, onUndo, onReply, onHover }: Props = $props();
   // A thread whose link ended is history here: read-only.
   const readOnly = $derived(ro || !!t.linked?.unlinked);
   const tag = $derived(linkTag(t));
@@ -111,15 +143,59 @@
   // why it failed shows beside the box until the next try.
   let replyErr: string | null = $state(null);
   let replying = false;
-  const send = () => {
+  /** Posts the box's text; answers whether it went. */
+  const post = async (): Promise<boolean> => {
     const body = reply;
-    if (!body.trim() || replying) return;
+    if (!body.trim() || replying) return false;
     replyErr = null;
-    const posted = () => { if (reply === body) { reply = ""; onReplyText?.(t, ""); } };
+    const posted = () => { if (reply === body) { reply = ""; onReplyText?.(t, ""); } chosen = undefined; };
     const r = onReply(t, body);
-    if (!(r instanceof Promise)) { posted(); return; }
+    if (!(r instanceof Promise)) { posted(); return true; }
     replying = true;
-    r.then(posted, e => { replyErr = failureText(POST_FAILED, e); }).finally(() => { replying = false; });
+    try { await r; posted(); return true; } catch (e) { replyErr = failureText(POST_FAILED, e); return false; } finally { replying = false; }
+  };
+  // The composer's one button (view/card-model.ts): it posts the text, sends
+  // the thread, or both, as its label says; with no Send ready it opens the
+  // menu. Where the menu chose (`chosen`) holds for this card until a post.
+  let chosen: Dest | undefined = $state();
+  let menuOpen = $state(false);
+  const mentions = $derived(findMentions(reply, who));
+  const fallback = $derived.by((): Dest | null => {
+    if (!dests) return { kind: "any", fallback: true, label: agent };
+    const target = dests.target;
+    if (target) { const a = dests.agents.find(x => x.handle === target); return { kind: "agent", handle: target, name: a?.name ?? dests.names?.get(target) ?? target, fallback: true, plain: a?.builtin || !a?.name }; }
+    return dests.agents.some(a => a.live) ? null : { kind: "any", fallback: true, label: agent };
+  });
+  const canSend = $derived(!noSend && !readOnly);
+  // A chosen agent that is no longer live is no choice.
+  const picked = $derived.by(() => { const c = chosen; return c?.kind === "agent" && dests && !dests.agents.some(a => a.live && a.handle === c.handle) ? undefined : c; });
+  const action = $derived(primaryOf({ t, text: reply, mentions, chosen: picked, fallback, canSend }));
+  const routeLine = $derived(routeOf({ t, text: reply, mentions, chosen: picked }));
+  const toOf = (d: Dest): string | null | undefined => (d.kind === "none" || ("fallback" in d && d.fallback) ? undefined : d.kind === "any" ? null : d.handle);
+  const go = (e: Event) => {
+    const a = action;
+    if (a.pick) { menuOpen = !menuOpen; return; }
+    if (a.disabled) return;
+    hint = guardedAction(e, a.post ? "reply" : "send", () => void (async () => {
+      if (a.post && !(await post())) return;
+      if (!a.send || a.send.kind === "none") return;
+      // Sent, the button becomes a plain Reply, off while the box is empty: focus on the card goes to its box (else its head), not to <body>.
+      if (card?.contains(document.activeElement)) (card.querySelector<HTMLElement>('textarea[aria-label="Reply"]') ?? head)?.focus();
+      onSend(t, toOf(a.send));
+    })());
+  };
+  // The box grows with its text.
+  const grow = (el: HTMLTextAreaElement) => {
+    $effect(() => { void reply; el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; });
+  };
+  // Resolve acts on the whole thread, from its head; every resolve shows a
+  // toast whose Undo puts the thread back as it was.
+  const resolveNow = (e: Event) => {
+    hint = guardedAction(e, "resolve", () => {
+      const before = t;
+      onResolve(t);
+      showToast({ text: `✓ Thread${n !== undefined ? ` ${n}` : ""} resolved`, action: { label: "Undo", run: () => (onUndo ? onUndo(before) : onResolve({ ...before, status: "resolved" })) } });
+    });
   };
   // A reply left unsent goes with the card (the thread resolved, filtered
   // out, or on another page): others stop seeing it as a draft.
@@ -134,7 +210,7 @@
   const replyKey = (e: KeyboardEvent) => {
     if (!isSubmitKey(e) && !(e.key === "Enter" && !e.isComposing && !e.shiftKey)) return;
     e.preventDefault();
-    hint = guardedAction(e, "reply", send);
+    if (reply.trim()) go(e);
   };
   // A folded card is not looked at: what is in the fold has not been read.
   const seen = (el: HTMLElement) => {
@@ -156,21 +232,21 @@
   // 2026-10-08 §10).
   // Sent, but no agent is running to take it: it can be sent on (to ClaxBot,
   // or an agent started since), so the card offers Send again.
-  const stranded = $derived(t.status === "open" && !!t.sent_to_agent && t.feedback_state?.state === "agent_ended");
-  const label = $derived(t.status === "open" && t.sent_to_agent ? waitingLabel(t.feedback_state, now) ?? `sent to ${t.owner?.name ?? "an agent"}` : null);
+  const waiting = $derived(t.status === "open" && t.sent_to_agent ? waitingLabel(t.feedback_state, now) : null);
+  const sent = $derived(sentLine(t));
+  const label = $derived(t.status === "open" && t.sent_to_agent ? (sent && t.feedback_state ? `${sent} · ${elapsed(t.feedback_state.since, now)}` : null) ?? waiting ?? `sent to ${t.owner?.name ? agentLabel(t.owner.name) : "an agent"}` : null);
+  const offerSend = $derived(sendable(t) && canSend);
+  // The caller's own Send (the extension's panel), while the box is empty and the card has no menu of its own.
+  const legacySend = $derived(!!sendButton && !dests && offerSend && !reply.trim());
+  const shownComments = $derived.by(() => {
+    const f = foldReplies(t.comments.length, earlierShown.has(t.id));
+    return f ? [t.comments[0], f.hidden, ...t.comments.slice(-f.tail)] : t.comments;
+  });
   // The owner agent (spec 2026-10-08 §12, §26 (e)): its name, with its
   // person when it is not this viewer's (the owner's agents have none; a
   // viewer unknown is taken for the owner); the person shows on hover.
   const owner = $derived(t.owner?.live ? t.owner : null);
   const mine = $derived(!!owner && (me && !me.owner ? owner.person === me.public_id : owner.person === null));
-  /** A press on the owner chip (inside the head's button) opens its agent's card instead. */
-  const chipPress = (e: MouseEvent) => {
-    const chip = owner && (e.target as Element).closest(".owner-chip");
-    if (!chip || !owner) return false;
-    e.stopPropagation();
-    openAgentCard(owner.handle ?? owner.name ?? "", chip);
-    return true;
-  };
   const open = $derived(!fold || fold.open);
   const replies = $derived(t.comments.length - 1);
   /** Folds or opens the card; focus left inside what folds goes to its head. */
@@ -193,14 +269,19 @@
       onclick={e => { e.stopPropagation(); onToggle(t, e.shiftKey); }} />{/if}
     {#if fold}
       <button type="button" class="card-head" bind:this={head} aria-expanded={fold.open} aria-controls={body}
-        onclick={e => { if (chipPress(e)) return; e.stopPropagation(); toggle(!fold.open); }}
-        ><span class="fold-caret" aria-hidden="true"></span><span class="anchor-label">{anchorLabel(t.anchor)}</span>{@render badge?.()}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}{@render chip()}<span class="muted small">{when}</span
-      ></button>
+        onclick={e => { e.stopPropagation(); toggle(!fold.open); }}
+        ><span class="fold-caret" aria-hidden="true"></span><span class="anchor-label">{anchorLabel(t.anchor)}</span>{@render badge?.()}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}</button
+      >{@render chip()}<span class="muted small when">{when}</span>
     {:else}
-      <button type="button" class="card-head" bind:this={head} aria-pressed={selected === t.id} onclick={e => { if (chipPress(e)) return; e.stopPropagation(); onSelect(t); }}
+      <button type="button" class="card-head" bind:this={head} aria-pressed={selected === t.id} onclick={e => { e.stopPropagation(); onSelect(t); }}
         >{#if n !== undefined}<span class="thread-num">{n}</span>{/if}<span class="anchor-label">{anchorLabel(t.anchor)}</span
-        >{#if outdated}<span class="vt out">outdated</span>{/if}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}{@render chip()}<span class="muted small">{when}</span
-      ></button>
+        >{#if outdated}<span class="vt out">outdated</span>{/if}{#if t.anchor.file !== file && t.anchor.kind !== "artifact"}<span class="file-label muted small" title={pageLabel(t.anchor.file)}>on {pageLabel(t.anchor.file)}</span>{/if}</button
+      >{@render chip()}<span class="muted small when">{when}</span>
+    {/if}
+    <!-- Resolve closes the whole thread, so it sits in the thread's head, apart from the reply box. -->
+    {#if open && !readOnly}
+      {#if t.status === "open"}<button type="button" class="res" title="Close this thread: it stops needing anyone. You can undo it." onclick={e => { e.stopPropagation(); resolveNow(e); }}><span aria-hidden="true">{"✓ "}</span>Resolve thread</button>
+      {:else}<button type="button" class="res" onclick={e => { e.stopPropagation(); hint = guardedAction(e, "reopen", () => onResolve(t)); }}>Reopen</button>{/if}
     {/if}
   </header>
   {#if !open}
@@ -212,24 +293,30 @@
     <div class="card-body" id={body}>
     {#if elsewhere}<p class="link-where small"><a href={elsewhere.url} target="_blank" rel="noopener noreferrer" onclick={e => e.stopPropagation()}>{elsewhere.label} ↗</a></p>{/if}
     {#if t.clip_url}{#if clip}<Clip load={() => clip(t)} />{:else}<Clip src={t.clip_url} />{/if}{/if}
-    {#each t.comments as c (c.id)}
+    {#each shownComments as c (typeof c === "number" ? "earlier" : c.id)}
+      {#if typeof c === "number"}
+        <button type="button" class="earlier" aria-expanded="false" onclick={e => { e.stopPropagation(); earlierShown.add(t.id); }}><span aria-hidden="true">⋯</span>{c} earlier {c === 1 ? "reply" : "replies"}</button>
+      {:else}
       {@const note = addressedNote(t, c, versions)}
       {@const v = commentVersion(t, c, versions)}
       {@const ra = remoteAuthor(c)}
       {@const cs = lines.comments.get(c.id)}
+      {@const al = authorLabel(c, me)}
+      {@const an = !ra && c.author_kind === "agent" && c.agent?.name && isAgentName(c.agent.name) && al.startsWith(c.agent.name) ? c.agent.name : null}
       <div class={["msg", c.author_kind === "agent" ? "agent" : "you"]}>
-        <p class="by"><b class="author">{#if !ra && c.agent}<button type="button" class="agent-name" aria-haspopup="dialog" onclick={e => { e.stopPropagation(); openAgentCard(c.agent!.name, e.currentTarget); }}>{authorLabel(c, me)}</button>{:else}{ra ? ra.name : authorLabel(c, me)}{/if}{#if ra}<span class="link-tag sm" title={`On ${ra.remote}`}>{ra.remote}</span>{/if}{#if note}<span class="addressed muted">{` · addressed in v${note}`}</span>{/if}{#if c.via_page}<span class="via-page muted small">{" · via the page"}</span>{/if}</b
+        <p class="by"><b class="author">{#if ra}{ra.name}{:else if an}<AgentName name={an} {onagent} />{al.slice(an.length)}{:else}{al}{/if}{#if ra}<span class="link-tag sm" title={`On ${ra.remote}`}>{ra.remote}</span>{/if}{#if note}<span class="addressed muted">{` · addressed in v${note}`}</span>{/if}{#if c.via_page}<span class="via-page muted small">{" · via the page"}</span>{/if}</b
           >{#if v !== null}<span class="vt">v{v}</span>{/if}<time class="muted small" datetime={c.created_at} title={new Date(c.created_at).toLocaleString()}>{relativeTime(c.created_at, now)}</time></p>
-        <Markdown text={c.body} class="body" />
+        <Clamp id={c.id}><Markdown text={c.body} class="body" marks={who.length ? s => segments(s, who) : undefined} mark={mention} /></Clamp>
         {#if cs}<p class={["link-state small", cs.failed && "failed"]}><span>{cs.text}</span>{#if cs.retry}{@render retryButton()}{/if}</p>{/if}
       </div>
+      {/if}
     {/each}
     {@render writers?.(t.id)}
     <!-- The question module (loaded apart, for a person with an inbox) fills this with the questions asked in the thread. It is named by data-slot-thread, so the card stays the only element with its data-thread; a click on a question is its own, not the card's. -->
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="thread-q-slot" data-slot-thread={t.id} onclick={e => e.stopPropagation()}></div>
     {#if marker}<p class="st ag"><span class="tok a work sm" aria-hidden="true"></span>{marker.text}<small>{clock(marker.since, now)}</small></p>
-    {:else if label}<p class="st waiting">{label}</p>{/if}
+    {:else if label}<p class="st waiting" title={waiting ?? undefined}>{label}</p>{/if}
     {#if lines.thread}
       <p class={["st link", lines.thread.failed && "failed"]}><span>{lines.thread.text}</span>{#if lines.thread.retry}{@render retryButton()}{/if}</p>
     {/if}
@@ -238,15 +325,36 @@
         {#each history as e, i (i)}{#if i && e.v !== null}<li class="br" aria-hidden="true"></li>{/if}<li class={["ev", e.agent && "agent", i && e.v !== null && "nl"]}>{#if i}{" "}<span class="sep">·</span>{" "}{/if}{#if e.v !== null}<span class="vt">v{e.v}</span>{" "}{/if}<b>{e.who}</b>{" "}{e.verb}</li>{/each}
       </ul>
     {/if}
-    {#if !fold}{@render actions()}{/if}
-    {#if !readOnly && !noReply}
+    {#if !readOnly && (!noReply || offerSend)}
+    <!-- One box, one row of actions: who will hear of it, and the button that says what it does. -->
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-    <form class="reply" onclick={e => e.stopPropagation()} onsubmit={e => e.preventDefault()}>
-      <input aria-label="Reply" placeholder="Reply, or @name someone" bind:value={reply} onkeydown={replyKey} oninput={() => onReplyText?.(t, reply)} />
-      <button type="button" onclick={e => { hint = guardedAction(e, "reply", send); }}>Reply</button>
+    <form class={["reply", noReply && "bare"]} onclick={e => e.stopPropagation()} onsubmit={e => e.preventDefault()}>
+      {#if !noReply}
+        <MentionBox bind:value={reply} {who} label="Reply" placeholder="Reply… @agent sends it to an agent" attach={grow} onkeydown={replyKey} oninput={() => onReplyText?.(t, reply)} />
+      {/if}
+      <div class="cbar">
+        {#if !noReply}
+          <RouteLine r={routeLine} />
+        {/if}
+        {#if legacySend}{@render sendButton!(guardSend)}{:else}
+        <span class="split">
+          <button type="button" class="primary go" data-shell-control={action.send || action.pick ? "send" : undefined} disabled={action.disabled}
+            aria-haspopup={action.pick ? "menu" : undefined} aria-expanded={action.pick ? menuOpen : undefined} onclick={go}>{action.label}</button>
+          {#if dests && offerSend}
+            <button type="button" class="primary dd" aria-label="Choose who it goes to" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => { menuOpen = !menuOpen; }}>▾</button>
+          {/if}
+          {#if menuOpen && dests}
+            {#await import("./DestMenu.svelte") then { default: DestMenu }}
+              <DestMenu agents={dests.agents} names={dests.names} me={dests.me} own={dests.own} aid={dests.aid} threads={[t.id]} current={action.send ?? picked ?? null}
+                onChoose={d => { chosen = d; if (d.kind === "agent") dests?.onChoose?.(d.handle); }} onClose={() => { menuOpen = false; }} />
+            {/await}
+          {/if}
+        </span>
+        {/if}
+      </div>
     </form>
     {/if}
-    {#if fold}{@render actions()}{/if}
+    {@render actions()}
     <!-- Said when a key asked for an action on a trail the page may have steered (`keyboardTrail`), else why a reply did not post. -->
     <p class="act-hint" class:act-failed={!hint && !!replyErr} role="status">{hint ?? replyErr ?? ""}</p>
     </div>
@@ -257,22 +365,19 @@
   {/if}
 </article>
 
-{#snippet chip()}{#if tag}<span class={["link-tag", tag.unlinked && "unlinked"]} title={tag.title}>{tag.label}</span>{/if}{#if owner}<span class="owner-chip" title={`${owner.name ?? "agent"}, ${mine ? "your agent" : `${whose(owner.person_name ?? "")} agent`}`}><span class="on">{owner.name}</span>{#if !mine}<span class="op">{` · ${midName(owner.person_name ?? "")}`}</span>{/if}</span>{/if}{/snippet}
+{#snippet chip()}{#if tag}<span class={["link-tag", tag.unlinked && "unlinked"]} title={tag.title}>{tag.label}</span>{/if}{#if owner}<span class="owner-chip" title={`${owner.name ? agentLabel(owner.name) : "agent"}, ${mine ? "your agent" : `${whose(owner.person_name ?? "")} agent`}`}><span class="on">{#if owner.name && isAgentName(owner.name)}<AgentName name={owner.name} {onagent} />{:else}{owner.name ?? "agent"}{/if}</span>{#if !mine}<span class="op">{` · ${midName(owner.person_name ?? "")}`}</span>{/if}</span>{/if}{/snippet}
+
+<!-- A mention in a posted comment, as the composer drew it: an agent is a button that opens what it is; @agent and a person are marked text. -->
+{#snippet mention(r: { text: string; mention: unknown })}{@const m = (r as Segment).mention}{#if m?.kind === "agent"}<AgentName name={m.name} mention text={r.text} {onagent} title={`${agentLabel(m.name)}: ${m.detail}`} />{:else if m?.kind === "any"}<span class="mention ag" title="@agent: the thread's agent while it runs, else the first agent free">{r.text}</span>{:else}<span class="mention" title={m?.kind === "person" ? `${m.name}: gets it in their inbox` : undefined}>{r.text}</span>{/if}{/snippet}
 
 {#snippet retryButton()}{#if retryFailed?.on === t}<span class="retry-err" role="status">{retryFailed.text}</span>{/if}<button type="button" class="retry" disabled={retrying} onclick={e => { e.stopPropagation(); void retry(); }}>{retrying ? "Retrying…" : "Retry"}</button>{/snippet}
 
 {#snippet actions()}
+  {#if tools}
   <!-- Only stops a click on these controls from also selecting the card. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="actions" onclick={e => e.stopPropagation()}>
-    {#if readOnly}{:else if t.status === "open"}
-      <button onclick={e => { hint = guardedAction(e, "resolve", () => onResolve(t)); }}>Resolve</button>
-      {#if (!t.sent_to_agent || stranded) && !noSend}{#if sendButton}{@render sendButton(guardSend)}{:else}<button class="primary" onclick={e => { guardSend(e, () => onSend(t)); }}>Send to {agent}</button>{/if}{/if}
-    {:else}
-      <button onclick={e => { hint = guardedAction(e, "reopen", () => onResolve(t)); }}>Reopen</button>
-    {/if}
-    {@render tools?.(t)}
-  </div>
+  <div class="actions" onclick={e => e.stopPropagation()}>{@render tools(t)}</div>
+  {/if}
 {/snippet}
 
 <!-- A card's styles (spec §8, "Thread sidebar") travel with it (injected on
@@ -285,10 +390,16 @@
     .thread-card.selected { border-color: var(--border-strong); box-shadow: var(--elev); }
     .thread-card.far:not(.folded) { cursor: auto; }
     .thread-card header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-width: 0; }
-    .thread-card .card-head { display: flex; gap: 8px; align-items: center; width: 100%; min-width: 0; min-height: 0; background: none; border: 0; padding: 0; color: var(--muted); text-align: left; font: 400 12.5px var(--font); }
+    .thread-card .card-head { display: flex; gap: 8px; align-items: center; flex: 1 1 auto; width: auto; min-width: 0; min-height: 0; background: none; border: 0; padding: 0; color: var(--muted); text-align: left; font: 400 12.5px var(--font); }
     .thread-card .card-head:not(:disabled):hover { background-color: transparent; }
+    .thread-card header .when { flex: none; color: var(--muted); }
+    /* Resolve acts on the thread, so it sits in the thread's head, apart from the reply box. */
+    .thread-card header .res { flex: none; min-height: 24px; padding: 2px 9px; font-size: 12px; color: var(--fg); white-space: nowrap; }
     /* The agent's name gives way; its person stays whole (phones have no hover). */
     .thread-card .owner-chip { display: inline-flex; flex: 0 1 auto; max-width: 55%; min-width: 0; overflow: hidden; white-space: nowrap; padding: 0 7px; border-radius: 999px; font: 600 11.5px/18px var(--font); color: var(--agent-ink); background: var(--accent-tint); }
+    .thread-card .md .mention { padding: 0 3px; border-radius: var(--radius-xs, 4px); background: var(--hover); font-weight: 600; }
+    .thread-card .md .mention.ag { background: var(--accent-tint); color: var(--agent-ink); }
+    .thread-card .owner-chip .agent-name { color: inherit; font-weight: inherit; margin: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
     .thread-card .owner-chip .on { min-width: 3ch; overflow: hidden; text-overflow: ellipsis; }
     .thread-card .owner-chip .op { flex: none; white-space: pre; }
     .thread-card .anchor-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
@@ -307,12 +418,13 @@
     .msg .by .vt { align-self: center; }
     .msg .author { font: 600 13px/20px var(--font); }
     .msg .body { margin: 0; font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+    .msg .clamp { font-size: 13.5px; line-height: 1.55; }
+    .msg.agent button.more { justify-self: end; margin: 0 -6px 0 0; }
+    .thread-card .earlier { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 26px; margin: 10px 0; padding: 2px 8px; border: 1px dashed var(--border-hover); background: none; color: var(--muted); font: 500 12px/1.4 var(--font); border-radius: var(--radius-sm); }
+    .thread-card .earlier:not(:disabled):hover { color: var(--fg); background: var(--hover); }
     .msg.you { border-left: 2px solid var(--you); padding: 1px 0 1px 10px; }
     .msg.agent { border-right: 2px solid var(--agent); padding: 1px 10px 1px 0; margin-left: 26px; text-align: right; }
     .msg.agent .author { color: var(--agent-ink); }
-    .msg .author .agent-name { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: left; }
-    .msg .author .agent-name:not(:disabled):hover { background: none; text-decoration: underline; text-underline-offset: 2px; }
-    .thread-card .owner-chip { cursor: pointer; }
     .msg.agent .body { text-align: left; }
     .thread-card .st { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
     .thread-card .st.ag { color: var(--agent-ink); font: 600 13px/1.25 var(--font); } .thread-card .st small { font: 400 11.5px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); margin-left: auto; }
@@ -327,8 +439,21 @@
     .thread-card .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 8px; }
     .thread-card .actions button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
     .thread-card .actions button.primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-    .reply { display: flex; gap: 6px; margin-top: 8px; }
-    .reply input { flex: 1; min-width: 0; }
+    /* The composer: one box, one row of actions; the primary button says what will happen. */
+    .thread-card .reply { margin-top: 10px; border: 1px solid var(--border-hover); border-radius: var(--radius-sm); background: var(--card); cursor: auto; transition: border-color var(--t), box-shadow var(--t); }
+    .thread-card .reply:focus-within { border-color: var(--border-strong); box-shadow: var(--elev); }
+    .thread-card .reply.bare { border: 0; box-shadow: none; }
+    .thread-card .reply.bare .cbar { border-top: 0; padding: 0; justify-content: flex-end; }
+    .thread-card .ta { position: relative; }
+    .thread-card .ta textarea, .thread-card .ta .ta-bk { margin: 0; padding: 8px 10px; font: 400 13.5px/1.5 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; border: 0; width: 100%; box-sizing: border-box; letter-spacing: normal; }
+    .thread-card .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: 36px; outline: none; overflow: hidden; box-shadow: none; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+    .thread-card .cbar { display: flex; align-items: center; gap: 6px; padding: 6px; border-top: 1px solid var(--border); min-width: 0; }
+    /* Who hears of it, in the action row's quiet corner: a dot and a few words, the rule in full on hover. */
+    .thread-card .split { display: inline-flex; position: relative; flex: none; margin-left: auto; }
+    .thread-card .split button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); white-space: nowrap; }
+    .thread-card .split button.primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .thread-card .split .go:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+    .thread-card .split .dd { min-width: 28px; padding: 0 6px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: color-mix(in srgb, var(--on-accent) 35%, transparent); }
     .thread-card .link-tag { display: inline-flex; flex: none; align-items: center; padding: 0 7px; border-radius: 999px; font: 600 11px/18px var(--font); color: var(--muted); background: var(--hover); border: 1px solid var(--border); white-space: nowrap; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
     .thread-card .link-tag.unlinked { font-weight: 500; font-style: italic; }
     .thread-card .link-tag.sm { margin-left: 6px; font-size: 10.5px; line-height: 16px; vertical-align: 1px; max-width: none; }

@@ -44,13 +44,13 @@ describe("Sidebar", () => {
       onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply: vi.fn(), onToggle: vi.fn(), onSendUnsent: vi.fn() };
     const live = mount(Sidebar, props);
     const labels = (root: Element) => Array.from(root.querySelectorAll("button")).map(b => b.textContent?.trim());
-    expect(labels(live.root)).toEqual(expect.arrayContaining(["Resolve", "Send to claude", "Reply", "Reopen"]));
-    expect(live.root.querySelector("input[aria-label=Reply]")).not.toBeNull();
+    expect(labels(live.root)).toEqual(expect.arrayContaining(["✓ Resolve thread", "Send to @claude", "Reply", "Reopen"]));
+    expect(live.root.querySelector("textarea[aria-label=Reply]")).not.toBeNull();
     live.unmount();
     const ro = mount(Sidebar, { ...props, readOnly: true });
     expect(ro.root.querySelectorAll(".thread-card")).toHaveLength(2);
-    for (const l of ["Resolve", "Send to claude", "Reply", "Reopen"]) expect(labels(ro.root)).not.toContain(l);
-    expect(ro.root.querySelector("input[aria-label=Reply]")).toBeNull();
+    for (const l of ["✓ Resolve thread", "Send to @claude", "Reply", "Reopen"]) expect(labels(ro.root)).not.toContain(l);
+    expect(ro.root.querySelector("textarea[aria-label=Reply]")).toBeNull();
     expect(ro.root.querySelector(".send-unsent")).toBeNull();
     expect(ro.root.querySelector("input[type=checkbox]")).toBeNull();
     ro.unmount();
@@ -83,7 +83,7 @@ describe("Sidebar", () => {
     expect(root.querySelector(".msg.agent .author")!.textContent).toBe("claude");
     expect(root.querySelector(".section-open .waiting")!.textContent).toBe("seen by the agent");
     // Only thread b is open and unsent; a was sent and c is resolved.
-    expect(Array.from(root.querySelectorAll("button")).filter(b => b.textContent === "Send to claude")).toHaveLength(1);
+    expect(Array.from(root.querySelectorAll("button")).filter(b => b.textContent === "Send to @claude")).toHaveLength(1);
     view.unmount();
     root.remove();
   });
@@ -215,7 +215,7 @@ describe("Sidebar", () => {
     const onSelect = vi.fn();
     const t: Thread = { ...base, id: "a", anchor, status: "open", sent_to_agent: false, comments: [comment("1", "viewer", "Alex", "note")] };
     const view = mount(Sidebar, { versions: [], shown: 1, agent: "claude", threads: [t], resolved: {}, now: new Date(base.created_at), selected: null, onSelect, onSend: vi.fn(), onResolve: vi.fn(), onReply });
-    const input = view.root.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = view.root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     const key = (init: KeyboardEventInit) => flush(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init })));
     flush(() => input.click());
     flush(() => { input.value = "  "; input.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -246,7 +246,7 @@ describe("Sidebar", () => {
     const t: Thread = { ...base, id: "a", anchor, status: "open", sent_to_agent: false, comments: [comment("1", "viewer", "Alex", "note")] };
     const view = mount(Sidebar, { versions: [], shown: 1, agent: "claude", threads: [t], resolved: {}, now: new Date(base.created_at), selected: null, onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply, live: { writers, onText } });
     const card = view.root.querySelector(".thread-card")!;
-    const input = card.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = card.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     const status = () => card.querySelector(".reply ~ .act-hint")!;
     flush(() => input.click());
     flush(() => { input.value = "looks good"; input.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -271,7 +271,7 @@ describe("Sidebar", () => {
     const t: Thread = { ...base, id: "a", anchor, status: "open", sent_to_agent: false, comments: [comment("1", "viewer", "Alex", "note")] };
     const props = { versions: [], shown: 1, agent: "claude", threads: [t], resolved: {}, now: new Date(base.created_at), selected: null, onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply: vi.fn(), live: { writers, onText } };
     const view = mount(Sidebar, props);
-    const input = view.root.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = view.root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     flush(() => { input.value = "half a thought"; input.dispatchEvent(new Event("input", { bubbles: true })); });
     expect(onText).toHaveBeenLastCalledWith("a", "half a thought");
     // The thread leaves the list (resolved elsewhere, filtered out): the draft goes with it.
@@ -329,7 +329,7 @@ describe("Sidebar", () => {
     // Resolve on an open card: once the card is under Resolved, that group opens.
     const second = mount(Sidebar, props);
     const g = (cls: string) => second.root.querySelector<HTMLDetailsElement>(`details.${cls}`)!;
-    flush(() => Array.from(second.root.querySelectorAll<HTMLButtonElement>('[data-thread="o"] button')).find(b => b.textContent === "Resolve")!.click());
+    flush(() => Array.from(second.root.querySelectorAll<HTMLButtonElement>('[data-thread="o"] button')).find(b => b.textContent === "✓ Resolve thread")!.click());
     expect(props.onResolve).toHaveBeenCalledWith(threads[0]);
     expect(g("section-resolved").open).toBe(false);
     second.update({ ...props, threads: [{ ...threads[0], status: "resolved" }, threads[1], threads[2]] });
@@ -348,17 +348,17 @@ describe("Sidebar", () => {
     const button = (name: string) => Array.from(view.root.querySelectorAll("button")).find(b => b.textContent === name)!;
     const hint = view.root.querySelector(".thread-card .act-hint")!;
     const click = (el: Element, detail: number) => flush(() => { dispatchTrusted(el, new MouseEvent("click", { bubbles: true, cancelable: true, detail })); });
-    const input = view.root.querySelector<HTMLInputElement>(".reply input")!;
+    const input = view.root.querySelector<HTMLInputElement>(".reply textarea")!;
     const typeReply = (text: string) => flush(() => { input.value = text; input.dispatchEvent(new Event("input", { bubbles: true })); });
     const key = (el: Element, k: string, mods: KeyboardEventInit = {}) => flush(() => { dispatchTrusted(el, new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...mods })); });
     expect(hint.getAttribute("role")).toBe("status");
     keyboardTrail.taint();
     try {
       // Enter or Space on a button is a click with detail 0.
-      click(button("Send to claude"), 0);
+      click(button("Send to @claude"), 0);
       expect(onSend).not.toHaveBeenCalled();
       expect(hint.textContent).toBe("Click to send");
-      click(button("Resolve"), 0);
+      click(button("✓ Resolve thread"), 0);
       expect(onResolve).not.toHaveBeenCalled();
       expect(hint.textContent).toBe("Click to resolve");
       // Typing meant for the page that lands in Reply is never posted by a key.
@@ -377,7 +377,7 @@ describe("Sidebar", () => {
       click(button("Reply"), 1);
       expect(onReply).toHaveBeenCalledWith(t, "pwd hunter2");
       expect(hint.textContent).toBe("");
-      click(button("Send to claude"), 0);
+      click(button("Send to @claude"), 0);
       expect(hint.textContent).toBe("Click to send");
       // The hint goes once the trail clears; then keys act again.
       flush(() => keyboardTrail.clear());
@@ -385,13 +385,13 @@ describe("Sidebar", () => {
       typeReply("ok");
       key(input, "Enter");
       expect(onReply).toHaveBeenLastCalledWith(t, "ok");
-      // A Send from the keyboard moves focus to the card's head before Send goes.
-      button("Send to claude").focus();
-      click(button("Send to claude"), 0);
+      // A Send from the keyboard moves focus to the card's reply box before Send goes.
+      button("Send to @claude").focus();
+      click(button("Send to @claude"), 0);
       expect(onSend).toHaveBeenCalledOnce();
       view.update({ ...props, threads: [{ ...t, sent_to_agent: true }] });
-      expect(document.activeElement).toBe(view.root.querySelector(".card-head"));
-      click(button("Resolve"), 0);
+      expect(document.activeElement).toBe(view.root.querySelector(".thread-card textarea"));
+      click(button("✓ Resolve thread"), 0);
       expect(onResolve).toHaveBeenCalledOnce();
     } finally {
       keyboardTrail.clear();
@@ -404,7 +404,7 @@ describe("Sidebar", () => {
     try {
       const t: Thread = { ...base, id: "a", anchor, status: "open", sent_to_agent: false, comments: [comment("1", "viewer", "Alex", "note")] };
       const view = mount(Sidebar, { versions: [], shown: 1, agent: "claude", threads: [t], resolved: {}, selected: null, onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply: vi.fn() });
-      const when = () => view.root.querySelector(".card-head")!.lastElementChild!.textContent;
+      const when = () => view.root.querySelector(".thread-card header .when")!.textContent;
       expect(when()).toBe("just now");
       flush(() => vi.advanceTimersByTime(5 * 60_000));
       expect(when()).toBe("5 min ago");
@@ -422,9 +422,9 @@ describe("Sidebar", () => {
         feedback_state: { thread_id: "a", state: "sent", tier: "stop_hook", since: base.created_at, resends: 0, exhausted: false } };
       const view = mount(Sidebar, { versions: [], shown: 1, agent: "claude", threads: [t], resolved: {}, selected: null, onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply: vi.fn() });
       const waiting = () => view.root.querySelector(".waiting")!.textContent;
-      expect(waiting()).toContain("· 0 s ·");
+      expect(waiting()).toBe("Sent to @agent: the first agent free takes it · 0 s");
       flush(() => vi.advanceTimersByTime(2000));
-      expect(waiting()).toContain("· 2 s ·");
+      expect(waiting()).toContain("· 2 s");
       view.unmount();
       expect(vi.getTimerCount()).toBe(0);
     } finally {
@@ -483,24 +483,21 @@ describe("Sidebar", () => {
       done();
     });
 
-    it("with two live agents, the caret's menu lists both and checks the target", async () => {
-      await import("./ui/SendMenu.svelte");
+    it("with two live agents, the card's menu lists any agent, both, and no one, checks the target, and sends to the one chosen, remembered as the target", async () => {
+      await import("./ui/DestMenu.svelte");
       const { root, props, done } = render({ agents: two, sendTo: "a_cl" });
       const card = root.querySelector('.thread-card[data-thread="a"]')!;
-      expect(card.querySelector(".send .primary")!.textContent).toBe("Send to claude");
-      flush(() => card.querySelector<HTMLButtonElement>('[aria-label="Choose the agent"]')!.click());
+      expect(card.querySelector(".split .go")!.textContent).toBe("Send to claude");
+      flush(() => card.querySelector<HTMLButtonElement>('[aria-label="Choose who it goes to"]')!.click());
       await settled();
       const items = Array.from(card.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
-      expect(items.map(i => [i.textContent, i.getAttribute("aria-checked")])).toEqual([["codex", "false"], ["claude", "true"]]);
-      flush(() => items[0].click());
-      expect(props.onChoose).toHaveBeenCalledWith("a_cx");
+      expect(items.map(i => [i.querySelector(".send-name")!.textContent, i.getAttribute("aria-checked")])).toEqual([["@agent", "false"], ["codex", "false"], ["claude", "true"], ["No one", "false"]]);
+      flush(() => items[1].click());
       expect(card.querySelector('[role="menu"]')).toBeNull();
-      done();
-    });
-
-    it("with one live agent, there is no caret", () => {
-      const { root, done } = render({ agents: [two[1], { handle: "a_old", harness: "pi", live: false }], sendTo: "a_cl" });
-      expect(root.querySelector('[aria-label="Choose the agent"]')).toBeNull();
+      expect(card.querySelector(".split .go")!.textContent).toBe("Send to codex");
+      flush(() => card.querySelector<HTMLButtonElement>(".split .go")!.click());
+      expect(props.onSend).toHaveBeenCalledWith(expect.objectContaining({ id: "a" }), "a_cx");
+      expect(props.onChoose).toHaveBeenCalledWith("a_cx");
       done();
     });
 
@@ -549,7 +546,7 @@ describe("Sidebar: threads on other pages", () => {
     expect(card(b).querySelector(`#thread-${b}-body`)!.textContent).toContain("Button looks off");
     expect(card(b).querySelector(".fold-body")!.textContent).toBe("Button looks off");
     expect(card(b).querySelector(".fold-meta")!.textContent).toBe("Alex2 replies");
-    expect(card(b).querySelector('input[aria-label="Reply"]')).toBeNull();
+    expect(card(b).querySelector('textarea[aria-label="Reply"]')).toBeNull();
     // A click anywhere on the folded card opens it; neither selects it.
     card(b).querySelector<HTMLElement>(".fold-body")!.click();
     flush();
@@ -570,19 +567,20 @@ describe("Sidebar: threads on other pages", () => {
     const { view, calls, card, head, b, c, there, done } = setup();
     head(b).click();
     flush();
-    const input = card(b).querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = card(b).querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     input.value = "@claude still off by 2px";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     flush();
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(calls.reply).toHaveBeenCalledWith(there, "@claude still off by 2px");
-    const button = (id: string, name: string) => Array.from(card(id).querySelectorAll<HTMLButtonElement>(".actions button")).find(x => x.textContent === name)!;
-    button(b, "Send to claude").click();
-    expect(calls.send).toHaveBeenCalledWith(there);
-    button(b, "Resolve").click();
+    const button = (id: string, name: string) => Array.from(card(id).querySelectorAll<HTMLButtonElement>("button")).find(x => x.textContent === name)!;
+    flush();
+    button(b, "Send to @claude").click();
+    expect(calls.send).toHaveBeenCalledWith(there, undefined);
+    button(b, "✓ Resolve thread").click();
     expect(calls.resolve).toHaveBeenCalledWith(there);
-    // The tools follow the reply box, as the card's actions do.
-    expect(Array.from(card(b).querySelectorAll(".actions button"), x => x.textContent)).toEqual(["Resolve", "Send to claude", "Go to page ↗"]);
+    // The tools follow the reply box.
+    expect(Array.from(card(b).querySelectorAll(".actions button"), x => x.textContent)).toEqual(["Go to page ↗"]);
     (view.root.querySelector<HTMLDetailsElement>(".section-resolved")!).open = true;
     head(c).click();
     flush();
@@ -604,7 +602,7 @@ describe("Sidebar: threads on other pages", () => {
     expect(head(b).getAttribute("aria-expanded")).toBe("true");
     expect(head(c).getAttribute("aria-expanded")).toBe("true");
     expect(card(b).textContent).toContain("Aligned now");
-    const input = card(b).querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = card(b).querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     input.focus();
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     flush();
@@ -679,7 +677,7 @@ describe("Sidebar: threads on other pages", () => {
     (view.root.querySelector<HTMLDetailsElement>(".section-resolved")!).open = true;
     head(c).click();
     flush();
-    const reopen = Array.from(card(c).querySelectorAll<HTMLButtonElement>(".actions button")).find(x => x.textContent === "Reopen")!;
+    const reopen = card(c).querySelector<HTMLButtonElement>("header .res")!;
     reopen.focus();
     reopen.click();
     view.update({ ...props, threads: [here, props.threads[1], { ...done, status: "open" }] });
@@ -696,7 +694,7 @@ describe("Sidebar: threads on other pages", () => {
       (view.root.querySelector<HTMLDetailsElement>(".section-resolved")!).open = true;
       head(c).click();
       flush();
-      const reopen = Array.from(card(c).querySelectorAll<HTMLButtonElement>(".actions button")).find(x => x.textContent === "Reopen")!;
+      const reopen = card(c).querySelector<HTMLButtonElement>("header .res")!;
       reopen.focus();
       reopen.click();
       // The reopen failed: nothing changed. Someone else reopens it a minute later, while the viewer types elsewhere.

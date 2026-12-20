@@ -10,11 +10,18 @@
   import { type Draft, composerQuote, isSubmitKey, submitKeysLabel } from "../view/composer-model";
   import { nextFrame } from "../view/after-paint";
   import { guardedAction } from "../view/trail";
+  import { type Mentionable, findMentions } from "../view/mention-model";
+  import { newComment } from "../view/route-model";
+  import MentionBox from "./MentionBox.svelte";
+  import RouteLine from "./RouteLine.svelte";
 
   // `inline`: a failed post says why in the composer's own status line, in
-  // the words `inline` gives for its error.
-  type Props = { draft: Draft; onCancel(): void; onSubmit(body: string): Promise<void>; onText?(text: string): void; onFocused?(): void; onDropped?(): void; send?: boolean; inline?(e: unknown): string };
-  let { draft, onCancel, onSubmit, onText, onFocused, onDropped, send, inline }: Props = $props();
+  // the words `inline` gives for its error. `who`: who an @ can name here
+  // (view/mention-model.ts `mentionables`); mentions are highlighted as
+  // typed, `@` opens a list of them, and the line beside the button says who
+  // will hear of the comment, as the daemon routes a new thread.
+  type Props = { draft: Draft; onCancel(): void; onSubmit(body: string): Promise<void>; onText?(text: string): void; onFocused?(): void; onDropped?(): void; send?: boolean; inline?(e: unknown): string; who?: readonly Mentionable[] };
+  let { draft, onCancel, onSubmit, onText, onFocused, onDropped, send, inline, who = [] }: Props = $props();
   const uid = $props.id();
   let body = $state("");
   let busy = $state(false);
@@ -42,8 +49,14 @@
     textarea = el;
     el.focus();
     untrack(() => onFocused?.());
+    grow(el);
   };
 
+  const said = $derived(newComment(body, findMentions(body, who)));
+  // The box grows with its text, from its three rows.
+  const grow = (el: HTMLTextAreaElement) => {
+    $effect(() => { void body; el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; });
+  };
   const canPost = $derived(!busy && !!body.trim() && !draft.capturing);
   // Set before the first await, so a second Post or shortcut in the same
   // turn cannot post twice.
@@ -117,23 +130,34 @@
   {:else}
     <p class="muted small" id={`${uid}-status`} role="status">{status}</p>
   {/if}
-  <textarea {@attach focus} rows={3} placeholder="Comment… (@agent sends it to the agent)" value={body}
-    oninput={e => { const v = e.currentTarget.value; drop(); body = v; onText?.(v); }}
+  <MentionBox bind:value={body} {who} label="Comment" rows={3} placeholder="Comment… @agent sends it to an agent" attach={focus}
+    oninput={e => { const v = (e.target as HTMLTextAreaElement).value; drop(); body = v; onText?.(v); }}
     onkeydown={e => {
       if (e.key === "Escape") onCancel();
       else if (isSubmitKey(e)) {
         e.preventDefault();
         guard(e, request);
       }
-    }}></textarea>
+    }} />
   <div class="actions">
-    <span class="muted small" style="margin-right: auto; align-self: center">Markdown supported</span>
+    <RouteLine r={said.route} />
     <button type="button" onclick={onCancel}>Cancel</button>
     <!-- While the screenshot is taken, Post stays focusable (Tab order does
          not change) and waits: pressing it queues the post, which the status
          line it is described by announces. -->
-    <button type="submit" class="primary" onclick={e => { if (!guard(e, () => {})) e.preventDefault(); }} title={draft.capturing ? "Posts once the screenshot is taken" : `${send ? "Send" : "Post comment"} (${submitKeysLabel()})`} disabled={busy || !body.trim()}
-      aria-disabled={draft.capturing ? "true" : undefined} aria-describedby={draft.capturing && !clipUrl ? `${uid}-status` : undefined}>{send ? "Send" : "Post comment"}</button>
+    <button type="submit" class="primary" onclick={e => { if (!guard(e, () => {})) e.preventDefault(); }} title={draft.capturing ? "Posts once the screenshot is taken" : `${send ? "Send" : said.label} (${submitKeysLabel()})`} disabled={busy || !body.trim()}
+      aria-disabled={draft.capturing ? "true" : undefined} aria-describedby={draft.capturing && !clipUrl ? `${uid}-status` : undefined}>{send ? "Send" : said.label}</button>
   </div>
   <p class="act-hint" class:act-failed={!hint && !!failed} role="status">{hint ?? failed ?? ""}</p>
 </form>
+
+<style>
+  :global {
+    .composer .ta { margin: 0; border: 1px solid var(--border-hover); border-radius: var(--radius-sm); background: var(--card); }
+    .composer .ta:focus-within { border-color: var(--you); }
+    .composer .ta textarea, .composer .ta .ta-bk { margin: 0; padding: 8px 10px; font: 400 13.5px/1.5 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; border: 0; width: 100%; box-sizing: border-box; letter-spacing: normal; }
+    .composer .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: calc(3 * 1.5em + 16px); outline: none; overflow: hidden; box-shadow: none; }
+    .composer .mm { margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--raised); }
+    .composer .actions { align-items: center; }
+  }
+</style>

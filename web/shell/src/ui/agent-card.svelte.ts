@@ -1,3 +1,5 @@
+import { agentCard } from "../view/agent-card";
+
 // Which agent's card is open, and what opened it: one card for the whole
 // shell, opened from any place that names an agent (the top bar's roster,
 // the drawer's working strip, the closed strip's working dot, a thread's
@@ -34,3 +36,8 @@ export function closeAgentCard(refocus = false): void {
 export function focusPeopleRow(handle: string | null): void {
   agentCardState.focus = handle;
 }
+
+// A thread card's agent names (owner chip, a reply's author, an @mention in
+// a comment) open this card: the shell is the host `view/agent-card.ts`
+// waits for, and this module loads with the shell's strip, before any card.
+agentCard.open = openAgentCard;

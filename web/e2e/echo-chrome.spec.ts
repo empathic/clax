@@ -128,7 +128,7 @@ test("C and ? are the shell's only letter keys: T, J, K, S, R and Enter do nothi
   expect(writes()).toEqual([]);
   await expect(sidebar).toBeVisible({ visible: panel });
   await expect(card).toHaveClass(/selected/);
-  await expect(card.getByRole("textbox", { name: "Reply" })).not.toBeFocused();
+  await expect(card.getByRole("combobox", { name: "Reply" })).not.toBeFocused();
   const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; sent_to_agent: boolean }[] };
   expect(list.find(x => x.id === t.id)).toMatchObject({ status: "open", sent_to_agent: false });
   await page.keyboard.press("Shift+?");
@@ -480,7 +480,7 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     await page.locator(".thread-card").first().waitFor();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
-    const reply = page.getByRole("textbox", { name: "Reply" });
+    const reply = page.getByRole("combobox", { name: "Reply" });
     await expect.poll(() => tabsFromPin(reply)).toBe(14);
     await frame.locator("#a").click();
     // No stop mounted late, after the count above.

@@ -30,7 +30,7 @@ test("a Send to ClaxBot runs on the daemon and the run panel follows it to its e
     await openArtifact(page, d.base, artifact.id, 1);
     await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
-    await card.getByRole("button", { name: "Choose the agent" }).click();
+    await card.getByRole("button", { name: "Choose who it goes to" }).click();
     const bot = card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ });
     await expect(bot).toContainText("Runs in Clax · instance key");
     await bot.click();
@@ -126,7 +126,7 @@ test("an admin turns web on and a run searches, fetches a fixture page and lists
     await openArtifact(page, d.base, artifact.id, 1);
     await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
-    await card.getByRole("button", { name: "Choose the agent" }).click();
+    await card.getByRole("button", { name: "Choose who it goes to" }).click();
     await card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ }).click();
     await card.getByRole("button", { name: "Send to ClaxBot" }).click();
     const panel = page.getByRole("complementary", { name: "ClaxBot" });

@@ -378,7 +378,7 @@ describe("the submit shortcut", () => {
   it("sends a sidebar reply on Cmd+Enter or Ctrl+Enter, never an empty one or mid-composition", () => {
     const onReply = vi.fn();
     const { root, done } = mountIt(Sidebar, { versions: [], shown: 1, agent: "claude", threads: [thread("a")], resolved: {}, now: new Date(), selected: null, onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply });
-    const input = root.querySelector<HTMLInputElement>("input[aria-label=Reply]")!;
+    const input = root.querySelector<HTMLInputElement>("textarea[aria-label=Reply]")!;
     const typeText = (v: string) => flush(() => { input.value = v; input.dispatchEvent(new Event("input", { bubbles: true })); });
     key(input, { metaKey: true });
     typeText("First reply.");

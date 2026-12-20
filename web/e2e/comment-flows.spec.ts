@@ -203,7 +203,7 @@ async function firstPick(page: Page, f: Frame) {
     await expect(page.locator(".thread-card")).toHaveCount(1);
     await clickShell(page, page.getByRole("button", { name: "Comment", exact: true }));
     await commentModeIn(f);
-    const reply = page.getByRole("textbox", { name: "Reply" }).first();
+    const reply = page.getByRole("combobox", { name: "Reply" }).first();
     await clickShell(page, reply);
     await page.keyboard.type("A reply.");
     await page.keyboard.press("Enter");
@@ -218,7 +218,7 @@ async function firstPick(page: Page, f: Frame) {
     await expect(page.locator(".thread-card")).toHaveCount(1);
     await clickShell(page, page.getByRole("button", { name: "Comment", exact: true }));
     await commentModeIn(f);
-    const reply = page.getByRole("textbox", { name: "Reply" }).first();
+    const reply = page.getByRole("combobox", { name: "Reply" }).first();
     await clickShell(page, reply);
     await page.keyboard.type("A reply by shortcut.");
     await page.keyboard.press("Meta+Enter");

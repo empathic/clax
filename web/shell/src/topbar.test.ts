@@ -565,9 +565,9 @@ describe("the top bar and the sidebar with the Comments switch, and an app's hea
     const view = await mountView(answer({ comments: false }), threadRoutes(writes));
     const card = await waitFor(() => view.root.querySelector<HTMLElement>('[data-thread="tA"]'), "the thread's card");
     flush(() => card.click());
-    const resolve = await waitFor(() => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "Resolve"), "Resolve");
+    const resolve = await waitFor(() => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "✓ Resolve thread"), "Resolve");
     expect(Array.from(card.querySelectorAll("button")).some(b => b.textContent?.startsWith("Send to"))).toBe(true);
-    expect(card.querySelector("form.reply")).toBeNull();
+    expect(card.querySelector("textarea")).toBeNull();
     expect(view.root.querySelector(".new-comment-open")).toBeNull();
     // The sidebar says why, above the open threads.
     expect(view.root.querySelector("aside.sidebar .section-open .no-reply")!.textContent).toBe("Comments are off for this page.");
@@ -582,7 +582,7 @@ describe("the top bar and the sidebar with the Comments switch, and an app's hea
     const view = await mountView(answer({ comments: false, may_resolve: false }), threadRoutes([]));
     const card = await waitFor(() => view.root.querySelector<HTMLElement>('[data-thread="tA"]'), "the thread's card");
     flush(() => card.click());
-    await waitFor(() => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "Resolve"), "Resolve");
+    await waitFor(() => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "✓ Resolve thread"), "Resolve");
     expect(Array.from(card.querySelectorAll("button")).some(b => b.textContent?.startsWith("Send to"))).toBe(false);
     expect(card.querySelector('input[type="checkbox"]')).toBeNull();
     expect(view.root.querySelector(".send-unsent")).toBeNull();

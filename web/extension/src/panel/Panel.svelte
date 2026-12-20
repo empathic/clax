@@ -362,7 +362,7 @@
           versions={s.versions} shown={s.page.current_version} agent={agentName(sendHarness)} {me}
           working={s.working} {agents} {sendTo} commenting={s.commentMode}
           onSelect={select}
-          onSend={t => link.post({ t: "send", threadId: t.id, to: sendTo })}
+          onSend={(t, to) => link.post({ t: "send", threadId: t.id, to: to === undefined ? sendTo : to })}
           onSendUnsent={() => link.post({ t: "send-batch", threadIds: unsent(s.threads).slice(0, BATCH).map(t => t.id), note: null, to: sendTo })}
           onChoose={h => (chosen = h)}
           onResolve={toggleResolved} onReply={reply} {clip}

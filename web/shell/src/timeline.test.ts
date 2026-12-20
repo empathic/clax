@@ -55,7 +55,7 @@ const loaded = (root: HTMLElement) => vi.waitFor(() => expect(root.querySelector
 const texts = (root: HTMLElement) => Array.from(root.querySelectorAll(".tl-line .tl-text"), e => e.textContent);
 
 describe("Reply drafts across the views", () => {
-  const reply = (root: HTMLElement, t: Thread) => root.querySelector<HTMLInputElement>(`.thread-card[data-thread="${t.id}"] input[aria-label="Reply"]`);
+  const reply = (root: HTMLElement, t: Thread) => root.querySelector<HTMLInputElement>(`.thread-card[data-thread="${t.id}"] textarea[aria-label="Reply"]`);
   const type = (input: HTMLInputElement, text: string) => flush(() => { input.value = text; input.dispatchEvent(new Event("input", { bubbles: true })); });
   const show = (s: ReturnType<typeof setup>, now: "timeline" | "threads", more: Record<string, unknown> = {}) => s.view.update({ ...s.props, ...more, view: { now, onChange: s.calls.change } });
 
@@ -268,7 +268,7 @@ describe("Sidebar views", () => {
     await loaded(root);
     flush(() => row(a)!.click());
     const before = card(a)!;
-    const input = before.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = before.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     input.focus();
     flush(() => { input.value = "half a thought"; input.dispatchEvent(new Event("input", { bubbles: true })); });
     // Someone else replies: the thread's newest line is now a newer one.
@@ -285,7 +285,7 @@ describe("Sidebar views", () => {
     // It moved to another line: the list does not follow it.
     expect(scrolled).toEqual([]);
     expect(card(a)).toBe(before);
-    expect(card(a)!.querySelector('input[aria-label="Reply"]')).toBe(input);
+    expect(card(a)!.querySelector('textarea[aria-label="Reply"]')).toBe(input);
     expect(input.value).toBe("half a thought");
     expect(document.activeElement).toBe(input);
     view.unmount();
@@ -346,7 +346,7 @@ describe("Sidebar views", () => {
     await loaded(root);
     flush(() => row(b)!.click());
     const before = card(b)!;
-    const input = before.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = before.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     input.focus();
     flush(() => { input.value = "Not quite"; input.dispatchEvent(new Event("input", { bubbles: true })); });
     flush(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
@@ -356,7 +356,7 @@ describe("Sidebar views", () => {
     expect(texts(root)[0]).toBe("You replied");
     expect(row(b)!.getAttribute("aria-expanded")).toBe("true");
     expect(card(b)).toBe(before);
-    expect(card(b)!.querySelector('input[aria-label="Reply"]')).toBe(input);
+    expect(card(b)!.querySelector('textarea[aria-label="Reply"]')).toBe(input);
     expect(document.activeElement).toBe(input);
     view.unmount();
   });
@@ -418,10 +418,10 @@ describe("Sidebar views", () => {
     view.update(all);
     await loaded(root);
     view.update({ ...all, selected: a.id });
-    card(a)!.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!.focus();
+    card(a)!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!.focus();
     view.update({ ...all, selected: b.id });
     expect(row(a)!.getAttribute("aria-expanded")).toBe("true");
-    const input = card(b)!.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = card(b)!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     flush(() => { input.value = "half a thought"; input.dispatchEvent(new Event("input", { bubbles: true })); });
     view.update({ ...all, selected: c.id });
     expect(row(b)!.getAttribute("aria-expanded")).toBe("true");
@@ -434,7 +434,7 @@ describe("Sidebar views", () => {
     flush(() => row(a)!.click());
     const head = card(a)!.querySelector<HTMLButtonElement>(".card-head")!;
     expect(head.getAttribute("aria-expanded")).toBe("true");
-    expect(card(a)!.querySelector('input[aria-label="Reply"]')).not.toBeNull();
+    expect(card(a)!.querySelector('textarea[aria-label="Reply"]')).not.toBeNull();
     flush(() => head.click());
     expect(card(a)).toBeNull();
     expect(row(a)!.getAttribute("aria-expanded")).toBe("false");
@@ -566,7 +566,7 @@ describe("Sidebar views", () => {
     await loaded(root);
     flush(() => row(a)!.click());
     expect(card(a)).not.toBeNull();
-    expect(root.querySelector('input[aria-label="Reply"]')).toBeNull();
+    expect(root.querySelector('textarea[aria-label="Reply"]')).toBeNull();
     view.unmount();
   });
 
@@ -577,7 +577,7 @@ describe("Sidebar views", () => {
     expect(note?.textContent).toBe("Comments are off here.");
     expect(note!.nextElementSibling!.classList.contains("timeline")).toBe(true);
     flush(() => row(a)!.click());
-    expect(root.querySelector('input[aria-label="Reply"]')).toBeNull();
+    expect(root.querySelector('textarea[aria-label="Reply"]')).toBeNull();
     view.unmount();
   });
 

@@ -45,6 +45,7 @@ import { setUrl, validHash } from "./url";
 import type { SetNotice } from "./viewer-name-model";
 import type { LiveUi, LiveView } from "./live-view";
 import type { AgentView, Working } from "./working-model";
+import { waitingSend } from "./route-model";
 import type { DraftChanged, DraftView } from "./draft-model";
 import type { Drafts } from "./drafts";
 import { decideInbox, decided as known, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
@@ -2100,7 +2101,8 @@ export class ArtifactController {
     this.openPage(t.anchor.file);
   }
 
-  sendThread(t: Thread): void { const to = this.s.sendTo; this.saveThread(this.sendTracked(sendToAgent(this.id, t.id, to), to), SEND_FAILED); }
+  /** Sends `t` to the agent `to` names (the chosen target by default; null: any agent, no target). */
+  sendThread(t: Thread, to: string | null = this.s.sendTo): void { this.saveThread(this.sendTracked(sendToAgent(this.id, t.id, to), to), SEND_FAILED); }
   /** Ticks or unticks `t`; with `shift`, every card between the last one
    * ticked and `t` in `order`, the sidebar's order of its cards (the
    * threads' order without it). */
@@ -2124,6 +2126,19 @@ export class ArtifactController {
       this.reopenAfterName = { id: t.id, until: Date.now() + REOPEN_NAME_MS };
       this.set({ menu: "people", askName: t.id });
     });
+  }
+  /** Undoes this viewer's resolve of a thread, `before` as it was then:
+   * reopens it and, when the resolve dropped a send still waiting to be
+   * taken (the daemon deletes a resolved thread's undelivered rows), sends
+   * it again to the agent it was for, so it reads as it did. Reopening is
+   * the daemon's reopen, which lets the owner shell (its token) or a named
+   * viewer; a viewer with neither is told why it failed. */
+  async undoResolve(before: Thread): Promise<void> {
+    const k = await getToken();
+    const t = await report(this.whileBusy(reopenThread(this.id, before.id, k).catch(e => this.refused(e))), REOPEN_FAILED, this.noticeFor(REOPEN_FAILED));
+    if (!t) return;
+    this.saved(t);
+    if (waitingSend(before)) this.sendThread(t, before.owner?.handle ?? null);
   }
   /** Posts `body` as a reply on `t`. A failure rejects, for the reply box
    * to say why beside it and keep the text; the stage says nothing, but

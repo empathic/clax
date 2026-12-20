@@ -401,7 +401,7 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(card.querySelector(".file-label")!.textContent).toBe("on about.html");
     // Its head opens it in place; "Go to page" opens its page.
     card.querySelector<HTMLButtonElement>("button.card-head")!.click();
-    await waitFor(() => card.querySelector('input[aria-label="Reply"]'), "the card opened in place");
+    await waitFor(() => card.querySelector('textarea[aria-label="Reply"]'), "the card opened in place");
     expect(location.pathname).toBe(`/a/${ID}`);
     card.querySelector<HTMLButtonElement>("button.go-page")!.click();
     // One history entry: the shell URL is pushed and the frame is moved in place.
