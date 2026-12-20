@@ -1218,6 +1218,7 @@ enum Write {
     Send,
     BatchSend,
     Handoff,
+    BotReply,
 }
 
 async fn post(ts: &TestServer, path: &str, b: Value) -> (u16, Value) {
@@ -1232,8 +1233,31 @@ async fn post(ts: &TestServer, path: &str, b: Value) -> (u16, Value) {
 
 /// What write `w` of thread `tid` needs made before the move: the thread
 /// sent to the agent of session `sid` for its reply or handoff, resolved
-/// for a reopen.
+/// for a reopen, given to a ClaxBot run of the owner's for its reply.
 async fn before_move(ts: &TestServer, w: Write, aid: &str, tid: &str) {
+    if w == Write::BotReply {
+        let (st, a, t) = (ts.store.clone(), aid.to_string(), tid.to_string());
+        tokio::task::spawn_blocking(move || {
+            st.create_run(
+                &clax_bot::run::bot_ctx("*owner"),
+                clax_store::bot_runs::NewRun {
+                    artifact_id: a,
+                    person: "*owner".to_string(),
+                    request: clax_store::bot_runs::RequestKind::Thread,
+                    thread_ids: vec![t],
+                    model: "claude-sonnet-5-5".into(),
+                    key_source: clax_store::credits::KeySource::Instance,
+                    base_version: 1,
+                    agent_grant: None,
+                    web: String::new(),
+                },
+            )
+            .unwrap()
+        })
+        .await
+        .unwrap();
+        return;
+    }
     let (path, b) = match w {
         Write::AgentReply | Write::Handoff => (
             format!("/api/artifacts/{aid}/threads/{tid}/send"),
@@ -1291,6 +1315,42 @@ async fn make(ts: &TestServer, w: Write, sid: &str, aid: &str, tid: &str) -> (u1
             )
             .await
         }
+        Write::BotReply => bot_reply(ts, tid).await,
+    }
+}
+
+/// ClaxBot's reply "On it." on thread `tid` in the run [`before_move`]
+/// made, through the server's bot host, journaled: `(200, its value)`, or
+/// `(500, the host's error code)`.
+async fn bot_reply(ts: &TestServer, tid: &str) -> (u16, Value) {
+    use clax_bot::host::{BotHost, OpCtx, args_hash, run_plan};
+    const STEP: i64 = 900_000;
+    let run = ts.store.runs_for_thread(tid, 1).unwrap().remove(0);
+    let driver = clax_store::bot_runs::DriverId::mint();
+    ts.store.claim_run(&run.id, &driver, 0).unwrap();
+    let host = clax_server::bot::ServerHost::new(ts.state.clone());
+    let audit = clax_bot::run::bot_ctx(&run.person);
+    let cx = OpCtx::new(&run, &audit, STEP, 1, 0);
+    let args = vec![json!(tid), json!("On it.")];
+    let plan = match host.plan_write(&cx, "threads.reply", &args).await {
+        Ok(p) => p,
+        Err(e) => return (500, json!(e.code)),
+    };
+    let entry = ts
+        .store
+        .call_entry(
+            &run.id,
+            &driver,
+            STEP,
+            1,
+            0,
+            "threads.reply",
+            &args_hash(&json!(args)),
+        )
+        .unwrap();
+    match run_plan(plan, entry).await {
+        Ok(v) => (200, v),
+        Err(e) => (500, json!(e.code)),
     }
 }
 
@@ -1336,6 +1396,18 @@ async fn made_once(
                 "{w:?}: {b:?}"
             );
         }
+        Write::BotReply => {
+            let t = own.get_thread(tid).unwrap().unwrap();
+            let replies: Vec<&str> = t
+                .comments
+                .iter()
+                .filter(|c| c.body == "On it.")
+                .map(|c| c.author_name.as_str())
+                .collect();
+            assert_eq!(replies.len(), 1, "{w:?}: {replies:?}");
+            assert!(replies[0].starts_with("ClaxBot"), "{w:?}: {replies:?}");
+            assert_eq!(v["comment_id"], json!(t.comments[1].id), "{w:?}: {v}");
+        }
         Write::Resolve => {
             assert_eq!(own.get_thread(tid).unwrap().unwrap().status, "resolved");
         }
@@ -1367,6 +1439,7 @@ async fn a_write_of_each_kind_during_a_move_waits_and_is_made_there_once() {
         Write::Send,
         Write::BatchSend,
         Write::Handoff,
+        Write::BotReply,
     ] {
         let stores = Stores::kept();
         let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
