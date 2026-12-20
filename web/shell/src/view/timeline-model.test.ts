@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Version } from "../api";
 import type { Comment, FeedbackState, Thread, Viewer } from "../threads";
 import { unsent } from "./batch-model";
-import { type Day, type Line, type ThreadState, type Timeline, daySummary, days, isPending, isWaiting, lineText, rowStatus, timeline } from "./timeline-model";
+import { type Day, type Line, type RowTone, type ThreadState, type Timeline, daySummary, days, isPending, isWaiting, lineText, rowStatus, timeline } from "./timeline-model";
 import type { Working } from "./working-model";
 
 const AT = (min: number, sec = 0) => new Date(Date.UTC(2026, 10, 13, 10, min, sec)).toISOString();
@@ -307,20 +307,20 @@ describe("lineText", () => {
 });
 
 describe("rowStatus", () => {
-  it("words each state and asks the viewer to act only where the next move is theirs", () => {
-    const cases: [ThreadState, string, boolean][] = [
-      [{ kind: "addressed", v: 6 }, "✓ v6", false],
-      [{ kind: "unsent" }, "Send", true],
-      [{ kind: "answered", agent: "claude" }, "Reply", true],
-      [{ kind: "with-agent", working: true }, "working", false],
-      [{ kind: "with-agent", working: false }, "sent", false],
-      [{ kind: "resolved" }, "resolved", false],
-      [{ kind: "stalled", why: "withheld" }, "approve", true],
-      [{ kind: "stalled", why: "declined" }, "declined", true],
-      [{ kind: "stalled", why: "no_access" }, "no access", true],
-      [{ kind: "stalled", why: "agent_ended" }, "no agent", true],
+  it("words each state, asks the viewer to act only where the next move is theirs, and tones the pill by whose move it is", () => {
+    const cases: [ThreadState, string, boolean, RowTone][] = [
+      [{ kind: "addressed", v: 6 }, "✓ v6", false, "quiet"],
+      [{ kind: "unsent" }, "Send", true, "act"],
+      [{ kind: "answered", agent: "claude" }, "Reply", true, "act"],
+      [{ kind: "with-agent", working: true }, "working", false, "agent"],
+      [{ kind: "with-agent", working: false }, "sent", false, "agent"],
+      [{ kind: "resolved" }, "resolved", false, "quiet"],
+      [{ kind: "stalled", why: "withheld" }, "approve", true, "act"],
+      [{ kind: "stalled", why: "declined" }, "declined", true, "act"],
+      [{ kind: "stalled", why: "no_access" }, "no access", true, "act"],
+      [{ kind: "stalled", why: "agent_ended" }, "no agent", true, "act"],
     ];
-    expect(cases.map(([s]) => rowStatus(s))).toEqual(cases.map(([, text, act]) => ({ text, act })));
+    expect(cases.map(([s]) => rowStatus(s))).toEqual(cases.map(([, text, act, tone]) => ({ text, act, tone })));
     expect(cases.map(([s]) => [isPending(s), isWaiting(s)])).toEqual([
       [false, false], [true, true], [true, true], [true, false], [true, false], [false, false], [true, true], [true, true], [true, true], [true, true],
     ]);

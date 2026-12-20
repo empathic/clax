@@ -280,15 +280,19 @@ export function lineText(l: Line, stateOf: Map<string, ThreadState>): { text: st
 
 const STALLED_WORDS = { withheld: "approve", declined: "declined", no_access: "no access", agent_ended: "no agent" } as const;
 
-/** The row's state at the right: its words and whether it asks the viewer to act. */
-export function rowStatus(s: ThreadState): { text: string; act: boolean } {
+/** The tone of a row's state pill: `act`, the viewer's move (the only one
+ * in the notification colour); `agent`, with an agent; `quiet`, done. */
+export type RowTone = "act" | "agent" | "quiet";
+
+/** The row's state at the right: its words, whether it asks the viewer to act, and its pill's tone. */
+export function rowStatus(s: ThreadState): { text: string; act: boolean; tone: RowTone } {
   switch (s.kind) {
-    case "addressed": return { text: `✓ v${s.v}`, act: false };
-    case "unsent": return { text: "Send", act: true };
-    case "answered": return { text: "Reply", act: true };
-    case "with-agent": return { text: s.working ? "working" : "sent", act: false };
-    case "stalled": return { text: STALLED_WORDS[s.why], act: true };
-    case "resolved": return { text: "resolved", act: false };
+    case "addressed": return { text: `✓ v${s.v}`, act: false, tone: "quiet" };
+    case "unsent": return { text: "Send", act: true, tone: "act" };
+    case "answered": return { text: "Reply", act: true, tone: "act" };
+    case "with-agent": return { text: s.working ? "working" : "sent", act: false, tone: "agent" };
+    case "stalled": return { text: STALLED_WORDS[s.why], act: true, tone: "act" };
+    case "resolved": return { text: "resolved", act: false, tone: "quiet" };
   }
 }
 

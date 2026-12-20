@@ -18,6 +18,11 @@
   // A collapsed row reports its thread looked at as a card does. The band on the list's outer edge shows how many threads are
   // pending at each line, and how many of them wait on a person
   // (band-model.ts): from the top to the first line, the counts now.
+  // The list never follows a row that moves: across every update the
+  // viewer's place holds (timeline-scroll.ts). At the top of the list new
+  // lines appear there; scrolled away from it, what was in view stays put
+  // and a "N new" pill at the list's top counts the lines that arrived
+  // above, scrolls up to them when pressed, and clears once they are seen.
   import { type Snippet, tick, untrack } from "svelte";
   import type { Thread } from "../threads";
   import { relativeTime } from "../format";
@@ -27,6 +32,7 @@
   import { selectable } from "../view/batch-model";
   import { SEEN_AFTER_MS } from "../view/sidebar-model";
   import { plainText } from "../view/md-load.svelte";
+  import { type Mark, type Place, freshLines, heldTop } from "../view/timeline-scroll";
 
   type Props = {
     tl: Timeline; threads: Thread[]; now: Date; selected: string | null;
@@ -73,20 +79,10 @@
   const order = $derived(shown.filter(id => { const t = byId.get(id); return !!t && p.expanded.includes(id) && selectable(t, false); }));
   // A row that holds focus (its button, what is above it, or its card)
   // keeps it when it moves: moving an element can take focus from it to
-  // nowhere, and it is given back. `held` is what focus is in inside a
-  // row; it is let go once focus has gone elsewhere (to another element,
-  // or to nowhere for longer than the move). A moved row is scrolled into
-  // view when it held focus, or when it was open and in view before the
-  // move (`inView`, kept by an observer on each open row), so a card being
-  // read stays in sight and the list is never pulled to one that was not.
+  // nowhere, and it is given back, without scrolling to it. `held` is what
+  // focus is in inside a row; it is let go once focus has gone elsewhere
+  // (to another element, or to nowhere for longer than the move).
   let held: HTMLElement | null = null;
-  const inView = new Set<string>();
-  const watch = (id: string) => (el: HTMLElement) => {
-    if (typeof IntersectionObserver !== "function") return;
-    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) inView.add(id); else inView.delete(id); });
-    io.observe(el);
-    return () => { inView.delete(id); io.disconnect(); };
-  };
   let heldRow: string | undefined;
   const focusin = (e: FocusEvent) => {
     const box = e.target instanceof HTMLElement ? e.target.closest(".tl-thread") : null;
@@ -98,37 +94,108 @@
     if (e.relatedTarget) held = null;
     else queueMicrotask(() => { if (held === t && document.activeElement !== t) held = null; });
   };
-  // Where each row was (its line, and its day), as last laid out. A row that
-  // held focus and is gone (a card closed in a folded day whose row was
-  // shown only while open) hands focus to its day's summary.
-  let under = new Map<string, string>();
+  // Each row's day, as last laid out. A row that held focus and is gone (a
+  // card closed in a folded day whose row was shown only while open) hands
+  // focus to its day's summary.
   let dayOf = new Map<string, string>();
   $effect(() => {
-    const now = new Map<string, string>();
     const nowDay = new Map<string, string>();
-    let line = "";
-    for (const x of entries) if (x.kind === "row") { now.set(x.id, line); nowDay.set(x.id, x.d.date); } else line = x.key;
-    const was = under;
+    for (const x of entries) if (x.kind === "row") nowDay.set(x.id, x.d.date);
     const wasDay = dayOf;
-    under = now;
     dayOf = nowDay;
     const lost = held && !held.isConnected ? heldRow : undefined;
-    if (lost && !now.has(lost) && (!document.activeElement || document.activeElement === document.body)) {
+    if (lost && !nowDay.has(lost) && (!document.activeElement || document.activeElement === document.body)) {
       held = null;
       [...(list?.querySelectorAll<HTMLElement>("button.tl-fold") ?? [])].find(b => b.dataset.day === wasDay.get(lost))?.focus();
     }
-    const moved = (id: string) => was.has(id) && now.has(id) && was.get(id) !== now.get(id);
-    const box = (id: string) => [...(list?.querySelectorAll<HTMLElement>(".tl-row") ?? [])].find(r => r.dataset.row === id)?.parentElement;
     const el = held;
-    let focused: string | undefined;
     if (el?.isConnected) {
       const a = document.activeElement;
       if (a !== el && (!a || a === document.body)) el.focus({ preventScroll: true });
-      if (document.activeElement === el) focused = el.closest<HTMLElement>(".tl-thread")?.querySelector<HTMLElement>(".tl-row")?.dataset.row;
     }
-    for (const id of untrack(() => p.expanded)) if (id !== focused && inView.has(id) && moved(id)) box(id)?.scrollIntoView?.({ block: "nearest" });
-    if (focused && moved(focused)) box(focused)?.scrollIntoView?.({ block: "nearest" });
   });
+
+  // The place held across updates. The scroller is the nearest ancestor
+  // that scrolls (the sidebar). Before the DOM changes, where each entry
+  // is (`place`); after, the scroller is put back (`heldTop`) and the
+  // lines that arrived above while away from the top are counted (`fresh`).
+  let sc: HTMLElement | null = null;
+  const scroller = (): HTMLElement | null => {
+    if (sc?.isConnected && sc.contains(list ?? null)) return sc;
+    sc = null;
+    for (let e = list?.parentElement; e; e = e.parentElement) {
+      const o = getComputedStyle(e).overflowY;
+      if (o === "auto" || o === "scroll") return (sc = e);
+    }
+    return null;
+  };
+  const keyed = () => [...(list?.children ?? [])].filter((e): e is HTMLElement => e instanceof HTMLElement && !!e.dataset.key);
+  // The list's top is in view: the viewer is at the top of the list.
+  const topIn = (s: HTMLElement) => !!list && list.getBoundingClientRect().top >= s.getBoundingClientRect().top - 4;
+  let place: Place | null = null;
+  const capture = (): Place | null => {
+    const s = scroller();
+    if (!s || !list) return null;
+    const edge = s.getBoundingClientRect().top;
+    const keys: string[] = [];
+    const sight: Mark[] = [];
+    for (const e of keyed()) {
+      keys.push(e.dataset.key!);
+      const r = e.getBoundingClientRect();
+      if (r.bottom > edge && sight.length < 24) sight.push({ key: e.dataset.key!, y: r.top - edge });
+    }
+    return { top: s.scrollTop, atTop: topIn(s), order: keys, marks: sight };
+  };
+  let seenLines: Map<string, string> | null = null;
+  let fresh: string[] = $state([]);
+  const look = () => {
+    const s = scroller();
+    if (!s || !list) return;
+    const r = s.getBoundingClientRect();
+    const inView = new Set<string>();
+    for (const e of list.querySelectorAll<HTMLElement>("[data-band]")) {
+      const b = e.getBoundingClientRect();
+      if (b.bottom > r.top && b.top < r.bottom) inView.add(e.dataset.band!);
+    }
+    const out = freshLines(seenLines, p.tl.lines, topIn(s), inView);
+    seenLines = out.seen;
+    if (out.fresh.join() !== fresh.join()) fresh = out.fresh;
+  };
+  $effect.pre(() => {
+    void entries; void byId; void p.expanded;
+    untrack(() => { place = capture(); });
+  });
+  $effect(() => {
+    void entries; void byId; void p.expanded;
+    untrack(() => {
+      const was = place;
+      place = null;
+      const s = scroller();
+      if (was && s) {
+        const edge = s.getBoundingClientRect().top;
+        const tops = new Map(keyed().map(e => [e.dataset.key!, e.getBoundingClientRect().top - edge]));
+        const top = heldTop(was, s.scrollTop, tops);
+        if (Math.abs(top - s.scrollTop) >= 1) s.scrollTop = top;
+      }
+      look();
+    });
+  });
+  $effect(() => {
+    const s = list ? scroller() : null;
+    if (!s) return;
+    let frame = 0;
+    const on = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; look(); }); };
+    s.addEventListener("scroll", on, { passive: true });
+    return () => { s.removeEventListener("scroll", on); cancelAnimationFrame(frame); };
+  });
+  // The pill: up to the list's newest lines, focus on its first control.
+  const toFresh = () => {
+    const s = scroller();
+    if (!s || !list) return;
+    const smooth = typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    list.querySelector<HTMLElement>(".tl-row, .tl-fold")?.focus({ preventScroll: true });
+    s.scrollTo({ top: Math.max(0, s.scrollTop + list.getBoundingClientRect().top - s.getBoundingClientRect().top - 8), behavior: smooth ? "smooth" : "auto" });
+  };
   // A line's time: relative today, the clock time on an earlier day.
   const today = $derived(dayKey(p.now));
   const when = (d: Day, l: Line) => (d.date === today ? relativeTime(l.at, p.now) : new Date(l.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
@@ -202,17 +269,24 @@
   const lines = $derived(strokes(drawn));
 </script>
 
+<!-- The chevron a row or a folded day turns as it opens. -->
+{#snippet chev()}<svg class="tl-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg>{/snippet}
+
 <!-- A row's ID is its key's, so it never changes; read untracked, the watch
-     on a collapsed row is not restarted when the list around it is recomputed. -->
-{#snippet row(id: string, end: boolean)}
+     on a collapsed row is not restarted when the list around it is recomputed.
+     The row reads as the control it is: a chevron, the thread's number as a
+     neutral chip, its quote, and its state as a pill naming the next move;
+     only the pill carries colour. Open, the row and its card are one box. -->
+{#snippet row(key: string, id: string, end: boolean)}
   {@const t = byId.get(id)}
   {#if t}
     {@const st = rowStatus(p.tl.stateOf.get(id) ?? { kind: "resolved" })}
     {@const open = p.expanded.includes(id)}
-    <div class={["tl-thread", end && "tl-end"]} {@attach open && watch(untrack(() => id))}>
+    {@const n = p.detached.has(id) ? undefined : p.numbers.get(id)}
+    <div class={["tl-thread", end && "tl-end", open && "open"]} data-key={key}>
       {@render p.above?.(t, p.now)}
       <button type="button" class="tl-row" data-row={id} aria-expanded={open} onclick={() => toggle(id, !open)} {@attach !open && seen(untrack(() => id))}
-        ><span class="tl-n">{p.detached.has(id) ? "" : (p.numbers.get(id) ?? "")}</span><span class="tl-q">{#if p.detached.has(id)}<span class="tl-det">detached</span>{" · "}{/if}{plainText(t.comments[0]?.body ?? "")}</span><span class={["tl-st", st.act && "act"]}>{st.text}</span></button>
+        >{@render chev()}<span class="tl-n">{#if n !== undefined}<span class="tl-num">{n}</span>{/if}</span><span class="tl-q">{#if p.detached.has(id)}<span class="tl-det">detached</span>{" · "}{/if}{plainText(t.comments[0]?.body ?? "")}</span><span class={["tl-st", st.tone]}>{st.text}</span></button>
       {#if open}{@render p.card(t, { order, close: () => toggle(id, false) })}{/if}
     </div>
   {/if}
@@ -222,22 +296,24 @@
   <svg class="tl-band" width={W} height={height} aria-hidden="true">
     <path class="tl-band-a" d={drawn.agent} /><path class="tl-band-w" d={drawn.waiting} /><path class="tl-spine" d={lines.spine} /><path class="tl-tick" d={lines.ticks} />
   </svg>
+  <!-- Lines that arrived above while the viewer was scrolled away from them. -->
+  {#if fresh.length}<div class="tl-new-at"><button type="button" class="tl-new" aria-label={`${fresh.length} new above: show ${fresh.length === 1 ? "it" : "them"}`} onclick={toFresh}>↑ {fresh.length} new</button></div>{/if}
   {#each entries as e (e.key)}
     {@const d = e.d}
     {#if e.kind === "row"}
-      {@render row(e.id, e.end)}
+      {@render row(e.key, e.id, e.end)}
     {:else if e.kind === "line"}
       {@const l = e.l}
       {@const x = lineText(l, p.tl.stateOf)}
-      <div class={["tl-line", waits(l) && "wants", e.end && "tl-end"]}>
+      <div class={["tl-line", waits(l) && "wants", e.end && "tl-end"]} data-key={e.key}>
         <div class="tl-head" data-band={l.key}><p class="tl-text">{x.text}</p><time class="tl-time" datetime={l.at}>{when(d, l)}</time></div>
         {#if x.sub}<p class="tl-sub">{x.sub}</p>{/if}
       </div>
     {:else if whole(e.i, d)}
       <!-- Days are headed at the level of the thread list's sections (h2). -->
-      <h2 class="tl-day">{#if e.i}<button type="button" class="tl-fold" data-day={d.date} aria-expanded="true" onclick={() => (unfolded = unfolded.filter(x => x !== d.date))}>{d.label}</button>{:else}{d.label}{/if}</h2>
+      <h2 class="tl-day" data-key={e.key}>{#if e.i}<button type="button" class="tl-fold" data-day={d.date} aria-expanded="true" onclick={() => (unfolded = unfolded.filter(x => x !== d.date))}>{@render chev()}{d.label}</button>{:else}{d.label}{/if}</h2>
     {:else}
-      <h2 class="tl-day"><button type="button" class="tl-fold" data-band={`day:${d.date}`} data-day={d.date} aria-expanded="false" onclick={() => (unfolded = [...unfolded, d.date])}>{daySummary(d, p.now)}</button></h2>
+      <h2 class="tl-day" data-key={e.key}><button type="button" class="tl-fold" data-band={`day:${d.date}`} data-day={d.date} aria-expanded="false" onclick={() => (unfolded = [...unfolded, d.date])}>{@render chev()}{daySummary(d, p.now)}</button></h2>
     {/if}
   {/each}
   {#if !p.threads.length}{@render p.empty?.()}{/if}
@@ -256,9 +332,19 @@
     .tl-spine, .tl-tick { fill: none; stroke-width: 1; } .tl-spine { stroke: var(--border-strong); } .tl-tick { stroke: var(--fg); }
     .tl-day { margin: 16px 0 0; font: 400 12px/1.4 var(--font); color: var(--muted); }
     .timeline > .tl-day:first-of-type { margin-top: 0; }
-    .tl-fold { min-height: 24px; padding: 2px 0; gap: 6px; justify-content: flex-start; background: none; border: 0; border-radius: 0; font: inherit; color: inherit; white-space: normal; text-align: left; }
-    .tl-fold:not(:disabled):hover { background: none; color: var(--fg); }
-    .tl-fold::before { content: "▸"; color: var(--fg); } .tl-fold[aria-expanded="true"]::before { content: "▾"; }
+    /* A folded day is the control it is: a chevron that turns, a surface on hover and press, the focus ring. */
+    .tl-fold { min-height: 26px; padding: 3px 8px; margin-left: -8px; gap: 6px; justify-content: flex-start; background: none; border: 1px solid transparent; border-radius: var(--radius-sm);
+      font: inherit; color: inherit; white-space: normal; text-align: left; }
+    .tl-fold:not(:disabled):hover { background: var(--hover); border-color: transparent; color: var(--fg); }
+    .tl-fold:not(:disabled):active { background: var(--border); }
+    .tl-chev { flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--t); }
+    [aria-expanded="true"] > .tl-chev { transform: rotate(90deg); }
+    .tl-fold > .tl-chev { color: var(--fg); }
+    @media (prefers-reduced-motion: reduce) { .tl-chev { transition: none; } }
+    /* Lines that arrived above while the viewer was away from them: a pill held at the list's top. */
+    .tl-new-at { position: sticky; top: 8px; z-index: 2; height: 0; display: flex; justify-content: center; }
+    .tl-new { min-height: 26px; padding: 3px 12px; border-radius: 999px; background: var(--fg); color: var(--bg); border-color: var(--fg); box-shadow: var(--elev-lg); font: 500 12.5px/1.2 var(--font); }
+    .tl-new:not(:disabled):hover { background: var(--primary-hover); border-color: var(--primary-hover); }
     /* A line's group: its head, then its rows; the last of them closes it. */
     .tl-line { padding-top: 10px; } .tl-end { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
     .tl-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: baseline; }
@@ -267,19 +353,33 @@
     .tl-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .tl-sub { margin: 2px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
     .tl-thread { margin-top: 4px; }
-    /* The number column is one width for every row, so every quote starts at the same x. */
-    .tl-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; width: 100%; min-height: 28px; padding: 4px 0;
-      background: none; border: 0; border-radius: 0; text-align: left; font: 400 13px/1.45 var(--font); color: var(--muted); }
-    .tl-row:not(:disabled):hover { background: none; }
+    /* A row reads as a control: a chevron that turns as it opens, a surface
+       on hover and press, the focus ring. The number column is one width for
+       every row, so every quote starts at the same x. Open, the row and its
+       card are one box. */
+    .tl-row { display: grid; grid-template-columns: 12px 24px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: calc(100% + 16px); margin: 0 -8px; min-height: 32px; padding: 4px 8px;
+      background: none; border: 1px solid transparent; border-radius: var(--radius-sm); text-align: left; font: 400 13px/1.45 var(--font); color: var(--muted); }
+    .tl-row:not(:disabled):hover { background: var(--card); border-color: var(--border-hover); }
+    .tl-row:not(:disabled):active { background: var(--hover); }
+    .tl-row[aria-expanded="true"], .tl-row[aria-expanded="true"]:not(:disabled):hover { background: var(--card); border-color: var(--border); border-bottom-color: transparent; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+    .tl-thread.open:has(> .thread-card:hover) > .tl-row { border-color: var(--border-hover); border-bottom-color: transparent; }
+    .tl-thread.open:has(> .thread-card.selected) > .tl-row { border-color: var(--border-strong); border-bottom-color: transparent; }
+    .tl-row:focus-visible { outline-offset: 0; }
+    .tl-row > .tl-chev { color: var(--muted); }
+    .tl-row:hover > .tl-chev, .tl-row[aria-expanded="true"] > .tl-chev { color: var(--fg); }
     .tl-row:hover .tl-q, .tl-row[aria-expanded="true"] .tl-q { color: var(--fg); }
-    .tl-n, .tl-st { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    /* The state word as the vignette sets it; its --faint stays --muted here,
-       as for the times and day headings: --faint is under 4.5:1 on --bg and --card in both themes. */
-    .tl-st { font-size: 13px; }
+    .tl-n { display: flex; justify-content: center; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    /* The thread's number beside its pill is neutral, an outline: only the pill carries colour. */
+    .tl-num { display: inline-grid; place-items: center; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 999px;
+      color: var(--fg); font: 600 11px/1 var(--font); }
     .tl-q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .tl-st.act { color: var(--you-ink); }
+    /* The state as a pill naming the next move: the viewer's in the notification colour, an agent's in its own, the rest quiet.
+       Its words are --muted on --hover at the least: over 4.5:1 in both themes. */
+    .tl-st { padding: 0 8px; border-radius: 999px; background: var(--hover); color: var(--muted); font: 500 12px/18px var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .tl-st.act { background: var(--comment-hl); color: var(--you-ink); font-weight: 600; }
+    .tl-st.agent { background: var(--accent-tint); color: var(--agent-ink); }
     .tl-det { color: var(--muted); }
-    .tl-thread > .thread-card { margin: 4px 0 8px; }
+    .tl-thread > .thread-card { margin: 0 -8px 8px; border-top: 0; border-radius: 0 0 var(--radius-sm) var(--radius-sm); }
     @media (max-width: 700px) { .tl-row, .tl-fold { min-height: 40px; } }
   }
 </style>

@@ -200,6 +200,75 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect(row(page, tid)).toBeFocused();
   });
 
+  test(`scrolled down, the Timeline holds its place across a reply, a new comment and a send, and a "N new" pill takes it up to them`, async ({ page }) => {
+    await prefer(page, TIMELINE);
+    const { sid, aid, ids } = await fresh(`Holds`, 16);
+    const send = (id: string) => api(d.base, d.token, `/api/artifacts/${aid}/threads/${id}/send`, { method: "POST", body: "{}" });
+    // The thread to read is an early one, sent, with a dozen rows below it
+    // and the later versions and comments above.
+    const open = ids[3];
+    await send(open);
+    for (let v = 1; v <= 3; v++) {
+      await publishNext(d.base, d.token, sid, aid, v, { note: `Spacer ${v}` });
+      for (let i = 0; i < 4; i++) ids.push((await postThread(d.base, aid, `Later ${v}.${i}`)).id);
+    }
+    await openArtifact(page, d.base, aid, 4);
+    await streamLive(page);
+    // The viewer opens an older thread's card and scrolls down to read it,
+    // with more of the list below.
+    await row(page, open).click();
+    const card = page.locator(`.tl-thread .thread-card[data-thread="${open}"]`);
+    await expect(card).toBeVisible();
+    await card.evaluate(e => e.scrollIntoView({ block: "end" }));
+    await page.mouse.move(0, 0);
+    const aside = page.locator("aside.sidebar");
+    expect(await aside.evaluate(e => e.scrollTop)).toBeGreaterThan(100);
+    expect(await aside.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeGreaterThan(await card.evaluate(e => e.parentElement!.getBoundingClientRect().height));
+    // Their place: the row above the card, which nothing changes, on screen.
+    const mark = row(page, await page.locator(".tl-thread:has(+ .tl-thread.open) > .tl-row").getAttribute("data-row") ?? "");
+    await expect(mark).toBeInViewport();
+    const y = async () => (await box(mark)).y;
+    const was = await y();
+    const held = async () => expect.poll(async () => Math.abs((await y()) - was)).toBeLessThanOrEqual(2);
+    const pill = page.locator(".timeline .tl-new");
+    await expect(pill).toHaveCount(0);
+
+    // The agent answers the open thread: its row and card move up to the newer line, the list stays.
+    await api(d.base, d.token, `/api/artifacts/${aid}/threads/${open}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Which part?", author_kind: "agent" }) });
+    await expect.poll(() => lineOf(page, open)).toMatch(/^claude(-\d+)? replied$/);
+    await held();
+    await expect(row(page, open)).toHaveAttribute("aria-expanded", "true");
+    await expect(card).toContainText("Which part?");
+    await expect(pill).toHaveText("↑ 1 new");
+
+    // A new comment, then a send that changes a thread's state.
+    const newest = (await postThread(d.base, aid, "Newest")).id;
+    await expect(row(page, newest)).toHaveCount(1);
+    await held();
+    await expect(pill).toHaveText("↑ 2 new");
+    await send(ids[15]);
+    await expect(row(page, ids[15]).locator(".tl-st")).toHaveText("sent");
+    await held();
+    // A send writes a line once the thread's sends are known; until then only its state changes.
+    await expect(pill).toHaveText(/^↑ [23] new$/);
+    await expect(row(page, open)).toHaveAttribute("aria-expanded", "true");
+
+    // The pill takes the viewer up to them and clears.
+    await pill.click();
+    // Scrolled until the list's top is just inside the sidebar's.
+    await expect.poll(() => aside.evaluate(a => Math.round(document.querySelector(".timeline")!.getBoundingClientRect().top - a.getBoundingClientRect().top))).toBe(8);
+    await expect(page.locator(".timeline .tl-line").first()).toBeInViewport();
+    await expect(pill).toHaveCount(0);
+    await expect(row(page, open)).toHaveAttribute("aria-expanded", "true");
+
+    // At the top, a new line just appears there.
+    const top = await aside.evaluate(e => e.scrollTop);
+    const last = (await postThread(d.base, aid, "At the top")).id;
+    await expect(row(page, last)).toBeInViewport();
+    expect(await aside.evaluate(e => e.scrollTop)).toBe(top);
+    await expect(pill).toHaveCount(0);
+  });
+
   test(`a reply half typed in a card is there again after a switch to the other tab and back`, async ({ page }) => {
     await prefer(page, TIMELINE);
     const { aid, ids: [tid] } = await fresh(`Draft tabs`, 1);

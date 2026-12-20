@@ -225,11 +225,18 @@ describe("Sidebar views", () => {
     view.unmount();
   });
 
-  it("sets a row's state word at 13 px and its number at 12 px", async () => {
-    const { view, root, row, a } = setup();
+  it("draws a row as a control: a chevron, the number as a neutral chip, the state as a pill toned by whose move it is", async () => {
+    const { view, root, row, a, b } = setup();
     await loaded(root);
-    expect(getComputedStyle(row(a)!.querySelector(".tl-st")!).fontSize).toBe("13px");
+    expect(row(a)!.querySelector("svg.tl-chev")!.getAttribute("aria-hidden")).toBe("true");
+    expect(row(a)!.getAttribute("aria-expanded")).toBe("false");
+    expect(row(a)!.querySelector(".tl-n > .tl-num")!.textContent).toMatch(/^\d+$/);
+    expect(row(a)!.querySelector(".tl-st")!.className).toBe("tl-st act");
+    expect(row(b)!.querySelector(".tl-st")!.className).toBe("tl-st quiet");
     expect(getComputedStyle(row(a)!.querySelector(".tl-n")!).fontSize).toBe("12px");
+    flush(() => row(a)!.click());
+    expect(row(a)!.getAttribute("aria-expanded")).toBe("true");
+    expect(row(a)!.parentElement!.classList.contains("open")).toBe(true);
     view.unmount();
   });
 
@@ -274,8 +281,8 @@ describe("Sidebar views", () => {
       Element.prototype.scrollIntoView = own;
     }
     expect(texts(root)[0]).toBe("Mia replied");
-    // It moved to another line: its row and card are scrolled into view.
-    expect(scrolled).toEqual([before.closest(".tl-thread")]);
+    // It moved to another line: the list does not follow it.
+    expect(scrolled).toEqual([]);
     expect(card(a)).toBe(before);
     expect(card(a)!.querySelector('input[aria-label="Reply"]')).toBe(input);
     expect(input.value).toBe("half a thought");
@@ -306,9 +313,7 @@ describe("Sidebar views", () => {
     view.unmount();
   });
 
-  it("scrolls a moved open row into view when it was in view, and leaves one that was not", async () => {
-    const watched = new Map<Element, (e: { isIntersecting: boolean; intersectionRatio: number }[]) => void>();
-    vi.stubGlobal("IntersectionObserver", class { constructor(private cb: (e: { isIntersecting: boolean; intersectionRatio: number }[]) => void) {} observe(el: Element) { watched.set(el, this.cb); } disconnect() {} });
+  it("never scrolls a moved open row into view", async () => {
     const scrolled: Element[] = [];
     const own = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
@@ -317,16 +322,13 @@ describe("Sidebar views", () => {
       await loaded(root);
       flush(() => row(a)!.click());
       flush(() => row(b)!.click());
-      const box = (t: Thread) => row(t)!.parentElement!;
-      // a is on screen, read with the mouse; b is not. Nothing holds focus.
-      watched.get(box(a))!([{ isIntersecting: true, intersectionRatio: 1 }]);
-      watched.get(box(b))!([{ isIntersecting: false, intersectionRatio: 0 }]);
+      // Both are open, read with the mouse. Nothing holds focus.
       (document.activeElement as HTMLElement | null)?.blur();
       scrolled.length = 0;
       const a2 = { ...a, comments: [...a.comments, comment(`${a.id}.2`, "viewer", at(13, 11), "Agreed")] };
       view.update({ ...props, threads: [a2, b] });
       expect(texts(root)[0]).toBe("Mia replied");
-      expect(scrolled).toEqual([box(a)]);
+      expect(scrolled).toEqual([]);
       scrolled.length = 0;
       view.update({ ...props, threads: [a2, { ...b, comments: [...b.comments, comment(`${b.id}.3`, "viewer", at(13, 11, 30), "Thanks", "Alex")] }] });
       expect(texts(root)[0]).toBe("You replied");
@@ -334,7 +336,6 @@ describe("Sidebar views", () => {
       view.unmount();
     } finally {
       Element.prototype.scrollIntoView = own;
-      vi.unstubAllGlobals();
     }
   });
 
