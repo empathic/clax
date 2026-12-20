@@ -1767,7 +1767,9 @@ impl Store {
     /// a publish at the instance does where nothing moved; one marked
     /// `pending` (a live page's snapshot) settles the thread's pending
     /// address, linking it with that address's source, as a snapshot at
-    /// the instance does.
+    /// the instance does. A link to a thread this store no longer holds
+    /// (re-filed onto another page since) links nothing and counts as
+    /// applied.
     ///
     /// # Errors
     /// `NotFound` when this store does not hold the artifact's threads;
@@ -1822,25 +1824,28 @@ impl Store {
                             .optional()?;
                         match of.as_deref() {
                             Some(a) if a != id => return Err(bad("a thread of another artifact")),
-                            Some(_) => {}
+                            Some(_) => {
+                                tx.execute(
+                                    "INSERT OR IGNORE INTO version_threads
+                                       (artifact_id, version_n, thread_id, source, created_at)
+                                     VALUES (?1, ?2, ?3, CASE WHEN ?6 THEN COALESCE(
+                                         (SELECT source FROM live_pending
+                                           WHERE artifact_id = ?1 AND thread_id = ?3), ?4) ELSE ?4 END, ?5)",
+                                    params![id, l.version_n, l.thread_id, l.source, l.at, l.pending],
+                                )?;
+                                if l.pending {
+                                    tx.execute(
+                                        "DELETE FROM live_pending WHERE artifact_id = ?1 AND thread_id = ?2",
+                                        params![id, l.thread_id],
+                                    )?;
+                                }
+                            }
                             // Re-filed onto another page since
                             // (crate::thread_transfer): the link was to a
-                            // version of this page, which it left.
+                            // version of this page, which it left, and
+                            // `version_threads` names only a thread this
+                            // store holds. Nothing to link.
                             None => {}
-                        }
-                        tx.execute(
-                            "INSERT OR IGNORE INTO version_threads
-                               (artifact_id, version_n, thread_id, source, created_at)
-                             VALUES (?1, ?2, ?3, CASE WHEN ?6 THEN COALESCE(
-                                 (SELECT source FROM live_pending
-                                   WHERE artifact_id = ?1 AND thread_id = ?3), ?4) ELSE ?4 END, ?5)",
-                            params![id, l.version_n, l.thread_id, l.source, l.at, l.pending],
-                        )?;
-                        if l.pending {
-                            tx.execute(
-                                "DELETE FROM live_pending WHERE artifact_id = ?1 AND thread_id = ?2",
-                                params![id, l.thread_id],
-                            )?;
                         }
                     }
                     "thread.delivery" => {

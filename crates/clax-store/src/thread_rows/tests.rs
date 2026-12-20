@@ -988,6 +988,32 @@ fn a_clax_takes_no_handed_operation_of_another_artifact_or_kind() {
     assert!(b.addressed_in(&tid).unwrap().is_empty());
 }
 
+/// A `version.link` for a thread no longer in the clax's store (re-filed
+/// onto another page since, `crate::thread_transfer`) is passed over and
+/// recorded as applied: the operations after it apply, and none of the
+/// batch is handed again.
+#[test]
+fn a_clax_passes_over_a_link_to_a_thread_it_no_longer_holds() {
+    let (_d, a, b, aid, tid, _owner) = owners_thread();
+    let sid = crate::test_util::session(&a, "claude-code", "h1");
+    run_until(&a, &b, &aid, Step::Forget);
+    publish_addressing(&a, &aid, &sid, &[&tid]);
+    let mut ops = a.threads_inbound(&aid, 100).unwrap();
+    assert_eq!(ops.len(), 1);
+    let mut gone = ops[0].clone();
+    gone.op_id = "op_gone".into();
+    gone.body["thread_id"] = serde_json::json!("t_gone");
+    for o in &mut ops {
+        o.seq += 1;
+    }
+    gone.seq = 1;
+    ops.insert(0, gone);
+    assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), 2);
+    assert_eq!(b.addressed_in(&tid).unwrap(), [2]);
+    assert!(b.addressed_in("t_gone").unwrap().is_empty());
+    assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), 0, "each once");
+}
+
 /// A live page's threads move as any artifact's do: a re-filing carries
 /// each thread between the stores of its two pages
 /// (`crate::thread_transfer`).
