@@ -188,7 +188,8 @@ pub const STAYS: &[(&str, &str)] = &[
     ),
     (
         "bot_follow_ups",
-        "ClaxBot's runs, the instance's: a move refuses threads with a follow-up",
+        "ClaxBot's queue of follow-ups, the instance's: a run reads and writes a moved \
+         thread through clax_store::thread_seam, and its follow-ups read its summary",
     ),
     (
         "linked_threads",
@@ -1079,10 +1080,6 @@ pub(crate) fn move_refusal(c: &Connection, aid: &str) -> Result<Option<String>> 
             "an external artifact's (its threads are a queue's reports, the instance's)",
             "SELECT EXISTS (SELECT 1 FROM external_artifacts WHERE artifact_id = ?1)
                  OR EXISTS (SELECT 1 FROM threads WHERE artifact_id = ?1 AND queue_id IS NOT NULL)",
-        ),
-        (
-            "ClaxBot follow-ups",
-            "SELECT EXISTS (SELECT 1 FROM bot_follow_ups WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1))",
         ),
         (
             "a live page's (its threads move between pages, link to its next snapshot \

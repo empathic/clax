@@ -260,11 +260,12 @@ fn a_move_refuses_while_a_write_changes_what_the_outbox_does_not_carry() {
     assert_eq!(a.threads_move_state(&aid).unwrap(), None, "nothing fenced");
 }
 
-/// A thread with a ClaxBot follow-up queued does not move: ClaxBot's
-/// runs read and write threads at the instance.
+/// A thread with a ClaxBot follow-up queued moves: the queue stays the
+/// instance's, and what a follow-up reads of the thread (its artifact and
+/// status) the instance answers from its summary.
 #[test]
-fn a_move_refuses_threads_with_a_queued_claxbot_follow_up() {
-    let (_d, a, _b, aid, tid) = setup();
+fn a_thread_with_a_queued_claxbot_follow_up_moves_and_keeps_its_queue() {
+    let (_d, a, b, aid, tid) = setup();
     a.with_tx(|tx| {
         tx.execute(
             "INSERT INTO bot_follow_ups (thread_id, person, queued_at)
@@ -274,12 +275,15 @@ fn a_move_refuses_threads_with_a_queued_claxbot_follow_up() {
         Ok(())
     })
     .unwrap();
-    let e = a.fence_threads(&aid).unwrap_err();
-    assert!(
-        matches!(&e, CoreError::Invalid { code: "threads_not_movable", message } if message.contains("ClaxBot")),
-        "{e:?}"
+    run_until(&a, &b, &aid, Step::Forget);
+    assert_eq!(a.get_thread(&tid).unwrap(), None, "moved");
+    assert_eq!(a.follow_ups(&tid).unwrap(), ["*owner"]);
+    assert_eq!(a.waiting_follow_up_threads().unwrap(), [tid.clone()]);
+    let f = a.facts_thread(&tid).unwrap().expect("its summary");
+    assert_eq!(
+        (f.artifact_id.as_str(), f.status.as_str()),
+        (aid.as_str(), "open")
     );
-    assert_eq!(a.threads_move_state(&aid).unwrap(), None);
 }
 
 /// The kinds of `st`'s audit records of `aid`, in order.

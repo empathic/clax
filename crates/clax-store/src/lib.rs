@@ -174,6 +174,7 @@ pub mod site_sessions;
 pub mod tags;
 pub mod thread_calls;
 pub mod thread_rows;
+pub mod thread_seam;
 pub mod threads;
 pub mod viewers;
 pub mod visibility;

@@ -262,6 +262,9 @@ pub(super) struct CommentHeld {
     pub key: Option<(String, String)>,
     pub session: Option<String>,
     pub grant: Option<String>,
+    /// A person's comment: who, for ClaxBot's follow-up of the thread
+    /// ([`super::super::bot::follow_up`]).
+    pub follow: Option<clax_http::auth::Caller>,
 }
 
 /// [`super::comment`] for a held artifact.
@@ -343,6 +346,10 @@ pub(super) async fn comment(
     let held = done.thread.ok_or(CoreError::NotFound)?;
     let app = s.clone();
     let addressed = c.addressed;
+    let follow = c
+        .follow
+        .filter(|_| done.comment.is_some() || done.before.is_some());
+    let bot = s.bot.clone();
     let out = s
         .store_call(move |st| {
             let (mut t, mut side) = taken(st, held)?;
@@ -428,6 +435,21 @@ pub(super) async fn comment(
             }
             if !unresolved.is_empty() {
                 out["unresolved_mentions"] = json!(unresolved);
+            }
+            // A person's comment on a thread ClaxBot answered, as at one
+            // store: a follow-up run, or a place in its queue.
+            if let Some(caller) = &follow {
+                let bctx = clax_http::bot::caller_ctx(st, caller)?;
+                match super::super::bot::follow_up(st, &bot, &bctx, caller, &id, &tid)? {
+                    Some(super::super::bot::FollowUp::Started(rid)) => {
+                        out["run"] = json!({"id": rid});
+                        bot.runs.started(&rid);
+                    }
+                    Some(super::super::bot::FollowUp::Queued(rid)) => {
+                        out["run"] = json!({"id": rid, "queued": true});
+                    }
+                    None => {}
+                }
             }
             Ok(out)
         })

@@ -18,6 +18,7 @@
 use crate::host::{BotHost, OpCtx, PublishDraft, PublishFile, WritePlan, args_hash, run_plan};
 use clax_store::Store;
 use clax_store::bot_runs::{CallEntry, DriverId, Run};
+use clax_store::thread_seam::{ThreadSeam, thread_at};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -46,6 +47,11 @@ pub struct HostFixture {
     /// person [`HostFixture::revoke`] makes unable to write.
     pub revoked_run: Run,
     pub revoke: Revoke,
+    /// Where the runs' threads are, when the artifact's own store holds
+    /// them ([`clax_store::thread_seam`]); `None` for `store`'s own. A
+    /// thread write there stands without its journal entry after a crash,
+    /// as a document's does, and the call made again writes it once.
+    pub threads: Option<Arc<dyn ThreadSeam>>,
 }
 
 /// The step the cases' calls are journaled under (far from a run's own).
@@ -243,13 +249,25 @@ fn refused(op: &str, r: Result<Value, String>) -> Result<(), String> {
     }
 }
 
+/// Thread `tid` of the run's artifact, wherever it is held.
+async fn thread_of(f: &HostFixture, tid: &str) -> Result<clax_core::model::Thread, String> {
+    let t = match &f.threads {
+        Some(seam) => {
+            let aid =
+                clax_core::ArtifactId::parse(&f.run.artifact_id).map_err(|e| e.to_string())?;
+            let hold = seam.hold(&aid).await.map_err(|e| e.to_string())?;
+            thread_at(&f.store, seam.as_ref(), &hold, &aid, tid)
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        None => f.store.get_thread(tid).map_err(|e| e.to_string())?,
+    };
+    t.ok_or_else(|| "the run's thread is gone".to_string())
+}
+
 /// How many comments thread `tid` has whose text is `body`.
-fn comments_saying(f: &HostFixture, tid: &str, body: &str) -> Result<usize, String> {
-    let t = f
-        .store
-        .get_thread(tid)
-        .map_err(|e| e.to_string())?
-        .ok_or("the run's thread is gone")?;
+async fn comments_saying(f: &HostFixture, tid: &str, body: &str) -> Result<usize, String> {
+    let t = thread_of(f, tid).await?;
     Ok(t.comments.iter().filter(|c| c.body == body).count())
 }
 
@@ -349,7 +367,7 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
             if first != again {
                 return Err(format!("the repeat answered {again}, the first {first}"));
             }
-            if comments_saying(f, &inside, body)? != 1 {
+            if comments_saying(f, &inside, body).await? != 1 {
                 return Err("the repeated key wrote again".into());
             }
             if !f
@@ -375,10 +393,13 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
         "a_crash_between_a_write_and_its_journal_entry_writes_once",
         async {
             let body = "Conformance: crash.";
-            c.crash_once(run, 20, "threads.reply", json!([inside, body]), || async {
-                Ok(json!(comments_saying(f, &inside, body)?))
-            })
-            .await?;
+            let said = || async { Ok(json!(comments_saying(f, &inside, body).await?)) };
+            let args = json!([inside, body]);
+            if f.threads.is_some() {
+                c.crash_stands(run, 20, "threads.reply", args, said).await?;
+            } else {
+                c.crash_once(run, 20, "threads.reply", args, said).await?;
+            }
             let doc = |id: &'static str| {
                 let c = &c;
                 move || async move { c.read(run, "db.get", json!(["conformance", id])).await }
@@ -435,16 +456,14 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
                 made,
             )
             .await?;
-            let resolved = || async {
-                let t = f
-                    .store
-                    .get_thread(&inside)
-                    .map_err(|e| e.to_string())?
-                    .ok_or("the run's thread is gone")?;
-                Ok(json!(t.status))
-            };
-            c.crash_once(run, 26, "threads.resolve", json!([inside]), resolved)
-                .await
+            let resolved = || async { Ok(json!(thread_of(f, &inside).await?.status)) };
+            if f.threads.is_some() {
+                c.crash_stands(run, 26, "threads.resolve", json!([inside]), resolved)
+                    .await
+            } else {
+                c.crash_once(run, 26, "threads.resolve", json!([inside]), resolved)
+                    .await
+            }
         }
         .await,
     ));
@@ -464,7 +483,7 @@ pub async fn check_host(f: &HostFixture) -> Vec<(&'static str, Result<(), String
             if let Ok(v) = run_plan(plan, entry).await {
                 return Err(format!("the revoked person's reply answered {v}"));
             }
-            match comments_saying(f, &tid, body)? {
+            match comments_saying(f, &tid, body).await? {
                 0 => Ok(()),
                 n => Err(format!("the revoked person's reply made {n} comments")),
             }

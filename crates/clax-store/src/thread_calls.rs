@@ -473,6 +473,16 @@ pub enum ThreadWrite {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<WireKey>,
     },
+    /// ClaxBot's reply as `author_name`, an agent's comment of no session
+    /// ([`Store::add_comment_keyed`]), under `key`: the run's call, so a
+    /// call made again finds the comment it made
+    /// ([`crate::thread_seam::bot_key`]).
+    BotReply {
+        thread_id: String,
+        author_name: String,
+        body: String,
+        key: WireKey,
+    },
     /// A resolve by `by` ([`Store::resolve_thread_touched`]), or an agent's
     /// that also records its address ([`Store::resolve_thread_addressed`]:
     /// `agent` names its harness and whether the page is live).
@@ -667,6 +677,30 @@ impl Store {
                     c,
                     key.as_ref().map(WireKey::as_key),
                 )? {
+                    crate::linked::Keyed::Made(c) => done.comment = Some(c),
+                    crate::linked::Keyed::Before {
+                        thread_id,
+                        comment_id,
+                    } => done.before = Some((thread_id, comment_id)),
+                }
+                done.thread = after(&thread_id)?;
+            }
+            ThreadWrite::BotReply {
+                thread_id,
+                author_name,
+                body,
+                key,
+            } => {
+                mine(&thread_id)?;
+                let c = crate::threads::NewComment {
+                    author_kind: crate::threads::AUTHOR_AGENT,
+                    author_name,
+                    author_public_id: None,
+                    via_session_id: None,
+                    body,
+                    via_page: false,
+                };
+                match self.add_comment_keyed(&ctx, &thread_id, c, Some(key.as_key()))? {
                     crate::linked::Keyed::Made(c) => done.comment = Some(c),
                     crate::linked::Keyed::Before {
                         thread_id,

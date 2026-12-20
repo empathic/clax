@@ -47,6 +47,8 @@ use clax_core::{ArtifactId, CoreError};
 use clax_store::app_data::JournaledDoc;
 use clax_store::app_data::shim::Docs;
 use clax_store::bot_runs::{CallEntry, RequestKind, Run, RunStatus};
+use clax_store::thread_calls::ThreadWrite;
+use clax_store::thread_seam::{ThreadSeam, ThreadsHere, bot_key, thread_at, write_journaled};
 use clax_store::{Journaled, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -370,6 +372,9 @@ pub struct FakeState {
 pub struct FakeBotHost {
     pub store: Arc<Store>,
     pub state: Mutex<FakeState>,
+    /// Where the run's threads are ([`ThreadsHere`] unless
+    /// [`FakeBotHost::with_threads`] says).
+    pub threads: Arc<dyn ThreadSeam>,
 }
 
 impl std::fmt::Debug for FakeBotHost {
@@ -407,7 +412,15 @@ impl FakeBotHost {
                 context,
                 ..FakeState::default()
             }),
+            threads: Arc::new(ThreadsHere),
         }
+    }
+
+    /// This host with its runs' threads reached through `threads`.
+    #[must_use]
+    pub fn with_threads(mut self, threads: Arc<dyn ThreadSeam>) -> FakeBotHost {
+        self.threads = threads;
+        self
     }
 
     /// The state, locked.
@@ -444,12 +457,12 @@ impl FakeBotHost {
 
     /// Thread `id`, refused unless it is on the run's artifact and one of
     /// the run's.
-    fn thread(&self, run: &Run, id: &str) -> Result<clax_core::model::Thread, HostError> {
-        let t = self
-            .store
-            .get_thread(id)
+    async fn thread(&self, run: &Run, id: &str) -> Result<clax_core::model::Thread, HostError> {
+        let aid = self.artifact(run)?;
+        let hold = self.threads.hold(&aid).await.map_err(|e| host_error(&e))?;
+        let t = thread_at(&self.store, self.threads.as_ref(), &hold, &aid, id)
+            .await
             .map_err(|e| host_error(&e))?
-            .filter(|t| t.artifact_id == run.artifact_id)
             .ok_or_else(|| {
                 HostError::new("not_found", format!("no thread {id} on this artifact"))
             })?;
@@ -502,13 +515,13 @@ impl FakeBotHost {
         });
     }
 
-    fn reply_plan<'s>(
+    async fn reply_plan<'s>(
         &'s self,
         cx: &OpCtx<'_>,
         thread_id: &str,
         markdown: &str,
     ) -> Result<WritePlan<'s>, HostError> {
-        self.thread(cx.run, thread_id)?;
+        self.thread(cx.run, thread_id).await?;
         let (ctx, tid, body, key, person) = (
             cx.audit.clone(),
             thread_id.to_string(),
@@ -516,8 +529,31 @@ impl FakeBotHost {
             cx.key.clone(),
             cx.run.person.clone(),
         );
+        let aid = self.artifact(cx.run)?;
         Ok(Box::new(move |entry: CallEntry| {
             Box::pin(async move {
+                let guard = |_: &clax_store::Tx<'_>| self.may_write(&person);
+                let hold = self.threads.hold(&aid).await?;
+                if hold.there() {
+                    let write = ThreadWrite::BotReply {
+                        thread_id: tid.clone(),
+                        author_name: "ClaxBot".into(),
+                        body: body.clone(),
+                        key: bot_key(&entry.op_id().id),
+                    };
+                    let j = write_journaled(
+                        &self.store,
+                        self.threads.as_ref(),
+                        &aid,
+                        ctx,
+                        &entry,
+                        &guard,
+                        write,
+                    )
+                    .await?;
+                    self.log_write(key, "threads.reply", vec![json!(tid), json!(body)]);
+                    return Ok(j);
+                }
                 let c = clax_store::threads::NewComment {
                     author_kind: clax_core::model::AUTHOR_AGENT,
                     author_name: "ClaxBot".into(),
@@ -526,7 +562,6 @@ impl FakeBotHost {
                     body: body.clone(),
                     via_page: false,
                 };
-                let guard = |_: &clax_store::Tx<'_>| self.may_write(&person);
                 let j = self
                     .store
                     .add_comment_journaled(&ctx, &tid, c, &entry, &guard)?;
@@ -589,7 +624,7 @@ impl BotHost for FakeBotHost {
                 )
             }
             "threads.read" => {
-                let t = self.thread(cx.run, &s(0))?;
+                let t = self.thread(cx.run, &s(0)).await?;
                 Ok(json!({"id": t.id, "resolved": t.status == "resolved",
                     "comments": t.comments.iter().map(|c| json!({"id": c.id, "author": c.author_name,
                         "at": c.created_at, "text": c.body})).collect::<Vec<_>>()}))
@@ -597,7 +632,7 @@ impl BotHost for FakeBotHost {
             "threads.list" => {
                 let mut out = Vec::new();
                 for id in &cx.run.thread_ids {
-                    if let Ok(t) = self.thread(cx.run, id) {
+                    if let Ok(t) = self.thread(cx.run, id).await {
                         out.push(json!({"id": t.id, "resolved": t.status == "resolved",
                                         "comments": t.comments.len()}));
                     }
@@ -650,10 +685,10 @@ impl BotHost for FakeBotHost {
                 .to_string()
         };
         if op == "threads.reply" {
-            return self.reply_plan(cx, &s(0), &s(1));
+            return self.reply_plan(cx, &s(0), &s(1)).await;
         }
         if op == "threads.resolve" {
-            self.thread(cx.run, &s(0))?;
+            self.thread(cx.run, &s(0)).await?;
         }
         let (ctx, key, person) = (cx.audit.clone(), cx.key.clone(), cx.run.person.clone());
         let (op, args) = (op.to_string(), args.to_vec());
@@ -672,7 +707,26 @@ impl BotHost for FakeBotHost {
                         lww: v.is_none(),
                     }
                 };
+                let hold = self.threads.hold(&aid).await?;
                 let j = match op.as_str() {
+                    "threads.resolve" if hold.there() => {
+                        let write = ThreadWrite::Resolve {
+                            thread_id: args[0].as_str().unwrap_or("").to_string(),
+                            by: "agent:claxbot".into(),
+                            person: Some(person.clone()),
+                            agent: None,
+                        };
+                        write_journaled(
+                            &self.store,
+                            self.threads.as_ref(),
+                            &aid,
+                            ctx.clone(),
+                            &entry,
+                            &guard,
+                            write,
+                        )
+                        .await?
+                    }
                     "threads.resolve" => self.store.resolve_thread_journaled(
                         &ctx,
                         args[0].as_str().unwrap_or(""),
@@ -789,7 +843,7 @@ impl BotHost for FakeBotHost {
         markdown: &str,
     ) -> Result<WritePlan<'s>, HostError> {
         self.reached(cx, "reply");
-        self.reply_plan(cx, thread_id, markdown)
+        self.reply_plan(cx, thread_id, markdown).await
     }
 
     async fn working(&self, run: &Run, on: bool) {

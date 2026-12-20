@@ -26,11 +26,14 @@ use clax_core::ArtifactId;
 use clax_core::rights::RightType;
 use clax_http::auth::Caller;
 use clax_http::state::AppState;
+use clax_http::thread_seam::StateThreads;
 use clax_store::Store;
 use clax_store::app_data::{AppDataOp, WireCaller};
 use clax_store::bot_runs::CallEntry;
 use clax_store::bot_runs::{RequestKind, Run};
 use clax_store::roles::OWNER;
+use clax_store::thread_calls::ThreadWrite;
+use clax_store::thread_seam::{ThreadHold, ThreadSeam, thread_at};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -266,18 +269,34 @@ impl ServerHost {
         Ok(a)
     }
 
-    /// One of the run's threads, on its artifact.
-    fn thread(st: &Store, run: &Run, tid: &str) -> Result<clax_core::model::Thread, HostError> {
-        if !run.thread_ids.iter().any(|t| t == tid) {
-            return Err(HostError::new(
-                "not_found",
-                format!("thread {tid} is not one of this run's"),
-            ));
+    /// The run's threads `tids` on its artifact, wherever they are held
+    /// ([`clax_store::thread_seam`]), read under one hold, which is
+    /// returned with them.
+    async fn threads_of(
+        &self,
+        run: &Run,
+        tids: &[String],
+    ) -> Result<(ThreadHold, Vec<clax_core::model::Thread>), HostError> {
+        let aid = ArtifactId::parse(&run.artifact_id).map_err(|e| host_error(&e))?;
+        let seam = StateThreads(self.state.clone());
+        let hold = seam.hold(&aid).await.map_err(|e| host_error(&e))?;
+        let mut out = Vec::with_capacity(tids.len());
+        for tid in tids {
+            if !run.thread_ids.iter().any(|t| t == tid) {
+                return Err(HostError::new(
+                    "not_found",
+                    format!("thread {tid} is not one of this run's"),
+                ));
+            }
+            match thread_at(&self.state.store, &seam, &hold, &aid, tid)
+                .await
+                .map_err(|e| host_error(&e))?
+            {
+                Some(t) => out.push(t),
+                None => return Err(HostError::new("not_found", format!("no thread {tid}"))),
+            }
         }
-        match st.get_thread(tid).map_err(|e| host_error(&e))? {
-            Some(t) if t.artifact_id == run.artifact_id => Ok(t),
-            _ => Err(HostError::new("not_found", format!("no thread {tid}"))),
-        }
+        Ok((hold, out))
     }
 
     /// Whether `c` is a comment by the run's person.
@@ -395,34 +414,53 @@ impl ServerHost {
                     },
                 ))
             }
-            "threads.list" => {
-                let all = args
-                    .first()
-                    .and_then(|o| o["include_resolved"].as_bool())
-                    .unwrap_or(false);
-                let mut out = Vec::new();
-                for tid in &run.thread_ids {
-                    let t = Self::thread(st, run, tid)?;
-                    if all || t.status != "resolved" {
-                        out.push(json!({"id": t.id, "resolved": t.status == "resolved",
-                                        "comments": t.comments.len()}));
-                    }
-                }
-                Ok(ReadNow::Done(Value::Array(out)))
-            }
-            "threads.read" => {
-                let t = Self::thread(st, run, &s(0))?;
-                let m = Self::thread_meta(st, run, &t);
-                Ok(ReadNow::Done(
-                    json!({"id": m.id, "resolved": m.resolved, "anchor": m.anchor,
-                          "comments": m.comments}),
-                ))
-            }
             other => Err(HostError::new(
                 "unknown_op",
                 format!("{other} is not a host read"),
             )),
         }
+    }
+
+    /// That the run's person may still read its artifact.
+    async fn check_reads(&self, run: &Run) -> Result<(), HostError> {
+        let (me, r) = (self.me(), run.clone());
+        self.on_store(move |st| me.artifact(st, &r).map(|_| ()))
+            .await
+    }
+
+    /// `threads.list` (the run's threads, open ones unless
+    /// `include_resolved`) and `threads.read` (one of them, with its
+    /// comments), wherever they are held.
+    async fn read_threads(&self, run: &Run, op: &str, args: &[Value]) -> Result<Value, HostError> {
+        self.check_reads(run).await?;
+        let first = args.first();
+        if op == "threads.list" {
+            let all = first
+                .and_then(|o| o["include_resolved"].as_bool())
+                .unwrap_or(false);
+            let (_, threads) = self.threads_of(run, &run.thread_ids).await?;
+            let out = threads
+                .iter()
+                .filter(|t| all || t.status != "resolved")
+                .map(|t| {
+                    json!({"id": t.id, "resolved": t.status == "resolved",
+                           "comments": t.comments.len()})
+                })
+                .collect();
+            return Ok(Value::Array(out));
+        }
+        let tid = first.and_then(Value::as_str).unwrap_or("").to_string();
+        let (_, mut threads) = self.threads_of(run, &[tid]).await?;
+        let t = threads.pop().expect("one thread read");
+        let run = run.clone();
+        self.on_store(move |st| {
+            let m = ServerHost::thread_meta(st, &run, &t);
+            Ok(
+                json!({"id": m.id, "resolved": m.resolved, "anchor": m.anchor,
+                      "comments": m.comments}),
+            )
+        })
+        .await
     }
 
     async fn on_store<T: Send + 'static>(
@@ -542,6 +580,21 @@ impl ServerHost {
         );
         Box::new(move |entry: CallEntry| {
             Box::pin(async move {
+                let aid = ArtifactId::parse(&run.artifact_id)?;
+                let seam = StateThreads(state.clone());
+                let hold = seam.hold(&aid).await?;
+                if hold.there() {
+                    let key = clax_store::thread_seam::bot_key(&entry.op_id().id);
+                    return write_there(&state, &seam, &aid, &run, ctx, &entry, "reply", |name| {
+                        ThreadWrite::BotReply {
+                            thread_id: tid,
+                            author_name: name,
+                            body,
+                            key,
+                        }
+                    })
+                    .await;
+                }
                 let s = state.feedback_ctx();
                 state
                     .store
@@ -589,6 +642,47 @@ fn announce_thread(ctx: &clax_realtime::feedback::FeedbackCtx, st: &Store, tid: 
     }
 }
 
+/// Makes ClaxBot's thread write (`action` of comments) at the artifact's
+/// own store ([`clax_store::thread_seam::write_journaled`]), the write
+/// `make` builds from ClaxBot's name for the run.
+///
+/// # Errors
+/// The guard's; the seam's; the store's.
+#[allow(clippy::too_many_arguments)]
+async fn write_there(
+    state: &AppState,
+    seam: &StateThreads,
+    aid: &ArtifactId,
+    run: &Run,
+    ctx: clax_core::audit::AuditCtx,
+    entry: &CallEntry,
+    action: &'static str,
+    make: impl FnOnce(String) -> ThreadWrite,
+) -> clax_core::Result<clax_store::bot_runs::Journaled> {
+    let st: &Store = &state.store;
+    let guard = comments_guard(st, run, action);
+    let write = make(ServerHost::author(st, run));
+    clax_store::thread_seam::write_journaled(st, seam, aid, ctx, entry, &guard, write).await
+}
+
+/// The guard of ClaxBot's `action` of comments on the run's artifact.
+fn comments_guard<'a>(
+    st: &'a Store,
+    run: &'a Run,
+    action: &'static str,
+) -> impl Fn(&clax_store::Tx<'_>) -> clax_core::Result<()> + Send + Sync + 'a {
+    move |tx: &clax_store::Tx<'_>| {
+        st.check_bot_write_in(
+            tx,
+            &run.person,
+            run.agent_grant.as_deref(),
+            Some(&run.artifact_id),
+            RightType::Comments,
+            action,
+        )
+    }
+}
+
 /// A write's pin from its options: `if_version` when given.
 fn pin_of(opts: Option<&Value>) -> clax_store::docs::Pin {
     clax_store::docs::Pin {
@@ -603,16 +697,17 @@ fn pin_of(opts: Option<&Value>) -> clax_store::docs::Pin {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl BotHost for ServerHost {
     async fn context(&self, run: &Run) -> Result<RequestContext, HostError> {
+        self.check_reads(run).await?;
+        let (_, read) = self.threads_of(run, &run.thread_ids).await?;
         let (run, me) = (run.clone(), self.me());
         self.on_store(move |st| {
             let a = me.artifact(st, &run)?;
             let mut names = clax_http::bot::Names::new(st);
             let person_name = names.name(&run.person).map_err(|e| host_error(&e))?;
-            let mut threads = Vec::new();
-            for tid in &run.thread_ids {
-                let t = ServerHost::thread(st, &run, tid)?;
-                threads.push(ServerHost::thread_meta(st, &run, &t));
-            }
+            let mut threads: Vec<ThreadMeta> = read
+                .iter()
+                .map(|t| ServerHost::thread_meta(st, &run, t))
+                .collect();
             let brief = (run.request == RequestKind::Brief)
                 .then(|| {
                     threads
@@ -641,6 +736,9 @@ impl BotHost for ServerHost {
     }
 
     async fn read(&self, cx: &OpCtx<'_>, op: &str, args: &[Value]) -> Result<Value, HostError> {
+        if op == "threads.list" || op == "threads.read" {
+            return self.read_threads(cx.run, op, args).await;
+        }
         let me = self.me();
         let (run, audit) = (cx.run.clone(), cx.audit.clone());
         let (step, attempt, seq) = (cx.step, cx.attempt, cx.seq);
@@ -703,17 +801,37 @@ impl BotHost for ServerHost {
                 } else {
                     "resolve"
                 };
-                self.on_store(move |st| {
-                    me.check_write(st, &r, RightType::Comments, action)?;
-                    ServerHost::thread(st, &r, &tid).map(|_| ())
-                })
-                .await?;
+                self.on_store(move |st| me.check_write(st, &r, RightType::Comments, action))
+                    .await?;
+                self.threads_of(&run, &[tid]).await?;
                 if op == "threads.reply" {
                     return Ok(self.reply_plan(cx, &s(0), &s(1)));
                 }
                 let (state, ctx, tid) = (self.state.clone(), cx.audit.clone(), s(0));
                 Ok(Box::new(move |entry: CallEntry| {
                     Box::pin(async move {
+                        let aid = ArtifactId::parse(&run.artifact_id)?;
+                        let seam = StateThreads(state.clone());
+                        let hold = seam.hold(&aid).await?;
+                        if hold.there() {
+                            let write = ThreadWrite::Resolve {
+                                thread_id: tid,
+                                by: clax_http::bot::ACTOR_ID.to_string(),
+                                person: Some(run.person.clone()),
+                                agent: None,
+                            };
+                            return write_there(
+                                &state,
+                                &seam,
+                                &aid,
+                                &run,
+                                ctx,
+                                &entry,
+                                "resolve",
+                                |_| write,
+                            )
+                            .await;
+                        }
                         let st2 = state.feedback_ctx();
                         state
                             .store
@@ -1045,12 +1163,10 @@ impl BotHost for ServerHost {
         thread_id: &str,
         markdown: &str,
     ) -> Result<WritePlan<'s>, HostError> {
-        let (me, r, tid) = (self.me(), cx.run.clone(), thread_id.to_string());
-        self.on_store(move |st| {
-            me.check_write(st, &r, RightType::Comments, "reply")?;
-            ServerHost::thread(st, &r, &tid).map(|_| ())
-        })
-        .await?;
+        let (me, r) = (self.me(), cx.run.clone());
+        self.on_store(move |st| me.check_write(st, &r, RightType::Comments, "reply"))
+            .await?;
+        self.threads_of(cx.run, &[thread_id.to_string()]).await?;
         Ok(self.reply_plan(cx, thread_id, markdown))
     }
 

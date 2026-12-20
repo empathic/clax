@@ -1138,7 +1138,8 @@ pub fn drain_follow_ups(st: &Store, bot: &Bot) -> clax_core::Result<Vec<String>>
 /// # Errors
 /// The store's.
 pub fn start_next_follow_up(st: &Store, bot: &Bot, tid: &str) -> clax_core::Result<Option<String>> {
-    let Some(thread) = st.get_thread(tid)? else {
+    // A moved thread's facts (its summary) are this store's too.
+    let Some(thread) = st.facts_thread(tid)? else {
         st.drop_follow_ups(tid)?;
         return Ok(None);
     };
@@ -1256,7 +1257,7 @@ pub fn check_threads(st: &Store, aid: &ArtifactId, thread_ids: &[String]) -> cla
         ));
     }
     for tid in thread_ids {
-        match st.get_thread(tid)? {
+        match st.facts_thread(tid)? {
             Some(t) if t.artifact_id == aid.as_str() => {
                 if t.status == "resolved" {
                     return Err(CoreError::invalid(

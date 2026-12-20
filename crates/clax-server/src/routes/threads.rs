@@ -1283,6 +1283,7 @@ pub async fn comment(
             key,
             session,
             grant,
+            follow: (!agent).then(|| a.caller.clone()),
         };
         return held::comment(
             s.clone(),

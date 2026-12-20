@@ -131,6 +131,7 @@ async fn the_fake_host_passes_the_host_conformance_suite() {
         reader_run: Some(reader),
         revoked_run: revoked,
         revoke: Box::new(move |person| host.lock().readers.push(person.to_string())),
+        threads: None,
     };
     let results = check_host(&fixture).await;
     assert_eq!(results.len(), 9);

@@ -323,6 +323,7 @@ async fn the_servers_host_passes_the_bot_host_conformance_suite() {
             st.set_flags(&AuditCtx::DAEMON, person, &[(Flag::Claxbot, false)])
                 .unwrap();
         }),
+        threads: None,
     };
     let results = check_host(&fixture).await;
     assert!(results.len() >= 9, "{}", results.len());

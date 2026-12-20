@@ -521,3 +521,169 @@ async fn a_moved_thread_is_batch_sent_and_handed_off_as_at_one_store() {
     assert_eq!(status, 200, "{v}");
     assert!(v["thread"]["owner"].is_null(), "{v}");
 }
+
+/// ClaxBot on a moved artifact passes the host conformance cases with
+/// its threads at their own store: its reads, replies and resolves are
+/// made there, each journaled once, a crash between a write and its
+/// journal entry writes once, and a person revoked between plan and
+/// write writes nothing.
+#[tokio::test]
+async fn claxbot_on_moved_threads_passes_the_bot_host_conformance_suite() {
+    use clax_bot::host_conformance::{HostFixture, check_host};
+    use clax_core::audit::AuditCtx;
+    use clax_store::bot_runs::{NewRun, RequestKind};
+    use clax_store::credits::KeySource;
+    use clax_store::flags::Flag;
+    let stores = Arc::new(Stores::default());
+    let (ts, _sid, aid, inside, _dir) = moving(stores.clone()).await;
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let outside = id_of(&ts.thread(&aid, 1, "Not sent to ClaxBot.").await);
+    let other = id_of(&ts.publish("Other", &[("index.html", "<p>x</p>")]).await["artifact"]);
+    let foreign = id_of(&ts.thread(&other, 1, "Another artifact's.").await);
+    let rae = ts.person("Rae").await.public_id;
+    let vic = ts.person("Vic").await.public_id;
+    begun(&ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
+    let st = ts.store.clone();
+    let (a, i, r, v) = (aid.clone(), inside.clone(), rae.clone(), vic.clone());
+    let (run, brief_run, reader_run, revoked_run) = tokio::task::spawn_blocking(move || {
+        let read_only = clax_core::rights::Rights::parse(&json!([
+            {"type": "clax-artifacts", "actions": ["read"], "locations": ["*"]},
+            {"type": "clax-comments", "actions": ["read"], "locations": ["*"]},
+        ]))
+        .unwrap();
+        st.set_person_rights(&AuditCtx::DAEMON, &r, Some(read_only))
+            .unwrap();
+        for p in [&r, &v] {
+            st.set_flags(&AuditCtx::DAEMON, p, &[(Flag::Claxbot, true)])
+                .unwrap();
+        }
+        let new = |person: &str, request| {
+            st.create_run(
+                &clax_bot::run::bot_ctx(person),
+                NewRun {
+                    artifact_id: a.clone(),
+                    person: person.to_string(),
+                    request,
+                    thread_ids: vec![i.clone()],
+                    model: "claude-sonnet-5-5".into(),
+                    key_source: KeySource::Instance,
+                    base_version: 1,
+                    agent_grant: None,
+                    web: String::new(),
+                },
+            )
+            .unwrap()
+        };
+        (
+            new("*owner", RequestKind::Thread),
+            new("*owner", RequestKind::Brief),
+            new(&r, RequestKind::Thread),
+            new(&v, RequestKind::Thread),
+        )
+    })
+    .await
+    .unwrap();
+    let st = ts.store.clone();
+    let seam: Arc<dyn clax_store::thread_seam::ThreadSeam> =
+        Arc::new(clax_http::thread_seam::StateThreads(ts.state.clone()));
+    let fixture = HostFixture {
+        host: Arc::new(clax_server::bot::ServerHost::new(ts.state.clone())),
+        store: ts.store.clone(),
+        run,
+        brief_run,
+        thread_outside_run: outside,
+        foreign_thread: foreign,
+        reader_run: Some(reader_run),
+        revoked_run,
+        revoke: Box::new(move |person| {
+            st.set_flags(&AuditCtx::DAEMON, person, &[(Flag::Claxbot, false)])
+                .unwrap();
+        }),
+        threads: Some(seam),
+    };
+    let results = check_host(&fixture).await;
+    assert!(results.len() >= 9, "{}", results.len());
+    for (name, result) in results {
+        result.unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    // The replies are ClaxBot's, in the artifact's own store; the
+    // instance holds none of its thread rows.
+    assert_eq!(threads_at(&ts.store, &aid), 0);
+    let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
+    let t = own.get_thread(&inside).unwrap().unwrap();
+    let replies: Vec<&str> = t
+        .comments
+        .iter()
+        .filter(|c| c.author_kind == "agent")
+        .map(|c| c.author_name.as_str())
+        .collect();
+    assert!(!replies.is_empty(), "{t:?}");
+    assert!(
+        replies.iter().all(|n| n.starts_with("ClaxBot")),
+        "{replies:?}"
+    );
+    assert_eq!(t.status, "resolved");
+    let facts = ts.store.facts_thread(&inside).unwrap().unwrap();
+    assert_eq!(facts.status, "resolved", "the instance's summary follows");
+}
+
+/// The owner's browser at `path`: `(status, body)`.
+async fn as_owner_browser(
+    ts: &TestServer,
+    method: reqwest::Method,
+    path: &str,
+    b: Value,
+) -> (u16, Value) {
+    let res = ts
+        .client
+        .request(method, format!("{}{path}", ts.base))
+        .header("cookie", ts.owner_cookie())
+        .json(&b)
+        .send()
+        .await
+        .unwrap();
+    body(res).await
+}
+
+/// A moved thread is sent to ClaxBot from its summary, and a person's
+/// comment on it while the run works queues their follow-up, as at one
+/// store.
+#[tokio::test]
+async fn a_moved_thread_goes_to_claxbot_and_a_comment_queues_a_follow_up() {
+    use reqwest::Method;
+    let stores = Arc::new(Stores::default());
+    let (ts, _sid, aid, tid, _dir) = moving(stores.clone()).await;
+    begun(&ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
+    let (s, v) = as_owner_browser(
+        &ts,
+        Method::PUT,
+        "/api/admin/provider/key",
+        json!({"key": "sk-ant-api03-MOVEDTHREADS-abcd"}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = as_owner_browser(
+        &ts,
+        Method::POST,
+        "/api/bot/runs",
+        json!({"thread_ids": [tid], "artifact_id": aid}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let rid = v["run"]["id"].as_str().unwrap().to_string();
+    let (s, v) = as_owner_browser(
+        &ts,
+        Method::POST,
+        &format!("/api/artifacts/{aid}/threads/{tid}/comments"),
+        json!({"body": "And the footer."}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["run"], json!({"id": rid, "queued": true}), "{v}");
+    assert_eq!(ts.store.follow_ups(&tid).unwrap(), ["*owner"]);
+    assert_eq!(threads_at(&ts.store, &aid), 0, "still moved");
+}
