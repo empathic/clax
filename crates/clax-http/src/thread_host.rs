@@ -797,11 +797,21 @@ impl<H: ThreadHost> MovingThreads<H> {
     /// summaries: [`clax_store::Store::apply_clax_ops`]), each once, and
     /// drops what was applied there.
     ///
+    /// Nothing while the artifact's move is under way or stopped (between
+    /// its import, from which its store takes writes, and its forget): the
+    /// forget writes the instance's summaries of its threads from the
+    /// instance's own rows, which would replace a newer summary taken
+    /// before it. The outbox waits in the store, and the move takes it
+    /// once it forgot ([`MovingThreads::hold`]).
+    ///
     /// # Errors
     /// The store's and the host's; what was not applied stays in the
     /// outbox, and applying it again changes nothing.
     pub async fn take_outbox(&self, aid: &ArtifactId) -> Result<clax_core::feedback::Touched> {
         let mut touched = clax_core::feedback::Touched::default();
+        if self.state(aid).await? == Some(MoveState::Moving) {
+            return Ok(touched);
+        }
         loop {
             let ops = self.inner.outbox(aid, OPS_PER_CALL).await?;
             let Some(last) = ops.last().map(|o| o.seq) else {
@@ -1034,6 +1044,10 @@ impl<H: ThreadHost> MovingThreads<H> {
     }
 
     /// Steps 2 to 4 of a begun move; the caller holds the artifact alone.
+    /// Then the outbox its store wrote from the import on, which waited
+    /// for the forget ([`MovingThreads::take_outbox`]): applied after the
+    /// instance's own summaries, so the newer stand. A failure to take it
+    /// is logged, and the outbox waits for the next write or settle.
     async fn finish(&self, aid: &ArtifactId) -> Result<()> {
         if self.state(aid).await? != Some(MoveState::Moving) {
             return Ok(());
@@ -1042,7 +1056,11 @@ impl<H: ThreadHost> MovingThreads<H> {
         let rows = self.store.call(move |st| st.export_threads(&id)).await?;
         self.inner.import(aid, rows).await?;
         let id = aid.clone();
-        self.store.call(move |st| st.forget_threads(&id)).await
+        self.store.call(move |st| st.forget_threads(&id)).await?;
+        if let Err(e) = self.take_outbox(aid).await {
+            tracing::warn!(artifact = aid.as_str(), error = %e, "a moved artifact's outbox was not taken after its move");
+        }
+        Ok(())
     }
 }
 

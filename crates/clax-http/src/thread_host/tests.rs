@@ -316,7 +316,8 @@ async fn the_first_request_after_a_stopped_move_finishes_it_before_it_goes_on() 
         host.host().calls(),
         [
             Call::Import(aid.as_str().into()),
-            Call::Import(aid.as_str().into())
+            Call::Import(aid.as_str().into()),
+            Call::Outbox(aid.as_str().into())
         ]
     );
 }
@@ -354,7 +355,14 @@ async fn a_request_during_a_move_waits_for_it_and_never_meets_the_fence() {
     open.send(()).unwrap();
     assert_eq!(first.await.unwrap().unwrap(), Held::There);
     assert_eq!(second.await.unwrap().unwrap(), Held::There);
-    assert_eq!(host.host().calls().len(), 1, "moved once");
+    assert_eq!(
+        host.host().calls(),
+        [
+            Call::Import(aid.as_str().into()),
+            Call::Outbox(aid.as_str().into())
+        ],
+        "moved once"
+    );
     assert_eq!(thread_count(&own, &aid), 1);
 }
 
@@ -386,14 +394,14 @@ async fn a_moved_artifacts_store_is_handed_the_folds_past_its_mark_before_a_requ
     let a = aid.as_str().to_string();
     assert_eq!(
         host.host().calls(),
-        [Call::Import(a.clone())],
+        [Call::Import(a.clone()), Call::Outbox(a.clone())],
         "no fold yet"
     );
     log_fold(&st, "u_old", "u_new");
     assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
     let newest = st.fold_newest().unwrap();
     assert_eq!(
-        host.host().calls()[1..],
+        host.host().calls()[2..],
         [
             Call::FoldMark(a.clone()),
             Call::Fold(a.clone(), vec![newest])
@@ -402,7 +410,7 @@ async fn a_moved_artifacts_store_is_handed_the_folds_past_its_mark_before_a_requ
     assert_eq!(own.thread_fold_mark(&aid).unwrap(), newest);
     // Its mark is known now: the next request calls nothing.
     assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
-    assert_eq!(host.host().calls().len(), 3);
+    assert_eq!(host.host().calls().len(), 4);
 }
 
 /// The ID of `aid`'s one thread in `st` (held or summarised).
@@ -1045,4 +1053,35 @@ async fn a_move_stopped_after_its_import_finishes_though_the_clax_wrote_since() 
         [(tid.clone(), vec!["hello".to_string(), "at the clax".into()])]
     );
     assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
+}
+
+/// A clax's write between its move's import and forget, told to the
+/// instance then, waits in the clax's outbox until the move ends and is
+/// applied after the instance wrote its own summaries: the instance's
+/// summary of the thread and its comments' digests hold the write.
+#[tokio::test]
+async fn a_clax_write_before_its_moves_forget_reaches_the_instances_summary_after_it() {
+    let (_d, st, aid) = instance();
+    let tid = the_thread(&st, &aid);
+    let (_o, own) = own_store(&st, &aid);
+    stopped_after_import_and_written(&st, &own, &aid, &tid);
+    let fake = FakeThreads::default();
+    fake.serve(&aid, own.clone());
+    let host = MovingThreads::new(fake, st.clone());
+    host.take_outbox(&aid).await.unwrap();
+    assert!(
+        !own.clax_outbox(&aid, 10).unwrap().is_empty(),
+        "kept while the move is under way"
+    );
+    assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
+    let facts = st.facts_thread(&tid).unwrap().unwrap();
+    assert_eq!(
+        facts
+            .comments
+            .iter()
+            .map(|c| c.body.as_str())
+            .collect::<Vec<_>>(),
+        ["hello", "at the clax"]
+    );
+    assert!(own.clax_outbox(&aid, 10).unwrap().is_empty(), "taken");
 }
