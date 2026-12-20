@@ -120,14 +120,6 @@ pub trait ThreadHost: Send + Sync {
         Ok(false)
     }
 
-    /// Has the instance move artifact `aid`'s threads to its own store, if
-    /// they have not moved: what a clax's own server does before it reads
-    /// threads it does not hold yet ([`MovingThreads::clax_side`]). A host
-    /// of the instance's side has nothing to ask.
-    ///
-    /// # Errors
-    /// `NotFound` for an artifact the instance does not hold;
-    /// `threads_not_movable` when it keeps them; the host's.
     /// Tells the instance that artifact `aid`'s own store wrote its
     /// threads, so it takes the store's outbox now
     /// ([`MovingThreads::after_write`] on a clax's own server). A host of
@@ -136,6 +128,14 @@ pub trait ThreadHost: Send + Sync {
         Ok(())
     }
 
+    /// Has the instance move artifact `aid`'s threads to its own store, if
+    /// they have not moved: what a clax's own server does before it reads
+    /// threads it does not hold yet ([`MovingThreads::clax_side`]). A host
+    /// of the instance's side has nothing to ask.
+    ///
+    /// # Errors
+    /// `NotFound` for an artifact the instance does not hold;
+    /// `threads_not_movable` when it keeps them; the host's.
     async fn ensure_moved(&self, _aid: &ArtifactId) -> Result<()> {
         Err(CoreError::invalid(
             "threads_not_movable",

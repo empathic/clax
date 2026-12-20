@@ -2985,9 +2985,9 @@ pub const MIGRATIONS: &[&str] = &[
     // the instance reads a moved thread's facts from its summary (the
     // columns from `version_n` on) and a delivered comment's from
     // `comment_digests`, through `thread_facts` and `comment_facts`, which
-    // read a thread the instance holds from its own rows. Batch sends stay
-    // at the instance too: `batch_threads` loses its foreign key to
-    // `threads` the same way. A change the
+    // read a thread the instance holds from its own rows. Batch sends and
+    // jobs stay at the instance too: `batch_threads` and `job_threads` lose
+    // their foreign keys to `threads` the same way. A change the
     // instance makes to a summary's `sent_to_agent` or `target_session_id`
     // (a send, a take, a handoff, a session's end) is queued for the
     // artifact's own store as `thread.delivery` in `threads_inbound`, by
@@ -4050,9 +4050,6 @@ pub(super) fn rust_step_of(
 }
 
 /// The edit the threads-moved migration makes to the text of
-/// `batch_threads`: it removes the foreign key to `threads`, so a batch
-/// may name a thread that moved to its clax's own store.
-/// The edit the threads-moved migration makes to the text of
 /// `job_threads`: it removes the foreign key to `threads`, so a job may
 /// name a thread that moved to its clax's own store.
 const JOB_THREADS_RELAXED: [(&str, &str); 1] = [(
@@ -4060,6 +4057,9 @@ const JOB_THREADS_RELAXED: [(&str, &str); 1] = [(
     "thread_id TEXT NOT NULL,",
 )];
 
+/// The edit the threads-moved migration makes to the text of
+/// `batch_threads`: it removes the foreign key to `threads`, so a batch
+/// may name a thread that moved to its clax's own store.
 const BATCH_THREADS_RELAXED: [(&str, &str); 1] = [(
     "thread_id TEXT NOT NULL REFERENCES threads(id),",
     "thread_id TEXT NOT NULL,",
@@ -4592,7 +4592,10 @@ mod tests {
     };
 
     /// Undoes migration 82 (`THREADS_MOVED_MIGRATION`): the schema as it
-    /// was at 79.
+    /// was at 81, but for the foreign keys the migration's Rust step
+    /// removed from `feedback`, `batch_threads` and `job_threads`, which
+    /// stay removed (a rerun of `relax_table` finds them relaxed and passes
+    /// them over).
     const UNDO_THREADS_MOVED: &str = "DROP TRIGGER feedback_fenced_insert;
          DROP TRIGGER threads_fenced_insert;
          DROP TRIGGER threads_fenced_update;
