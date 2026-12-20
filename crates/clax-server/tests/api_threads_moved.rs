@@ -1826,3 +1826,47 @@ async fn a_thread_moved_between_two_moved_pages_crosses_once_and_is_announced_th
     assert_eq!(threads_at(&ts.store, &two), 0, "the instance holds none");
     drop(dirs);
 }
+
+/// A brief sent again under its key once its artifact's threads moved is
+/// answered as before the move: the same artifact, and its brief read at
+/// the artifact's own store.
+#[tokio::test]
+async fn a_brief_repeated_under_its_key_after_its_threads_moved_answers_the_first() {
+    let stores = Stores::kept();
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let post = || async {
+        let res = ts
+            .client
+            .post(format!("{}/api/artifacts:new", ts.base))
+            .header("cookie", ts.owner_cookie())
+            .header("idempotency-key", "k-moved")
+            .json(&json!({"title": "Once", "brief": "A chart of Q3 revenue"}))
+            .send()
+            .await
+            .unwrap();
+        body(res).await
+    };
+    let (status, first) = post().await;
+    assert_eq!(status, 201, "{first}");
+    let aid = first["artifact"]["id"].as_str().unwrap().to_string();
+    let (status, before) = post().await;
+    assert_eq!(status, 200, "{before}");
+    let id = ArtifactId::parse(&aid).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+    own.import_clax(&ts.store.export_clax(&id).unwrap())
+        .unwrap();
+    stores.stores.lock().unwrap().insert(aid.clone(), own);
+    begun(&stores, &ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
+
+    let (status, again) = post().await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["artifact"]["id"], json!(aid));
+    assert_eq!(again["thread"]["id"], first["thread"]["id"], "{again}");
+    assert_eq!(again["thread"], before["thread"], "as before the move");
+    assert_eq!(again["url"], first["url"]);
+    drop(dir);
+}

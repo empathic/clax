@@ -795,7 +795,7 @@ pub async fn create_from_brief(
     let ctx = s.feedback_ctx();
     let with_path = d.holds_token();
     let vf = VisFor::of(&caller, &s);
-    let (artifact, version, thread, again, run) = s
+    let briefed = s
         .store_call_async(move |st| async move {
             let st = &*st;
             // Held until the key is recorded: the same request sent again
@@ -813,14 +813,22 @@ pub async fn create_from_brief(
                 if let Some(a) = st.get_artifact(&id)? {
                     let v = st.get_version(&id, 1)?;
                     let threads = st.list_threads(&id, true, None, 1)?.0;
-                    let (Some(v), Some(t)) = (v, threads.first()) else {
-                        return Err(CoreError::invalid(
+                    let gone = || {
+                        CoreError::invalid(
                             "invalid_args",
                             "this Idempotency-Key named an artifact whose brief is gone",
-                        ));
+                        )
                     };
+                    let v = v.ok_or_else(gone)?;
                     let vis = vf.build(st)?;
                     let (a, v) = vis.filter_published(st, &a, &v)?;
+                    let Some(t) = threads.first() else {
+                        // Its threads moved to its own store: read there.
+                        if st.has_threads(&id)? {
+                            return Ok(Err((a, v, id, vis)));
+                        }
+                        return Err(gone());
+                    };
                     let run = match &build {
                         Some(_) => st
                             .runs_for_thread(&t.id, 1)?
@@ -829,7 +837,7 @@ pub async fn create_from_brief(
                         None => None,
                     };
                     let t = vis.filter_thread(st, t, ctx.codex_push(), with_path)?;
-                    return Ok((a, v, t, true, run));
+                    return Ok(Ok((a, v, t, true, run)));
                 }
             }
             let audit = audit.resolve(st)?;
@@ -930,9 +938,16 @@ pub async fn create_from_brief(
                 }
                 None => None,
             };
-            Ok((a, v, t, false, run))
+            Ok(Ok((a, v, t, false, run)))
         })
         .await?;
+    let (artifact, version, thread, again, run) = match briefed {
+        Ok(done) => done,
+        Err((a, v, id, vis)) => {
+            let (t, run) = brief_there(&s, &id, vis, b_build, with_path).await?;
+            (a, v, t, true, run)
+        }
+    };
     let url = format!("/a/{}", artifact["id"].as_str().unwrap_or_default());
     let mut v = json!({"artifact": artifact, "version": version, "url": url, "thread": thread});
     if b_build {
@@ -950,6 +965,55 @@ pub async fn create_from_brief(
         StatusCode::CREATED
     };
     Ok((status, Json(v)))
+}
+
+/// The brief of artifact `id`, whose threads moved to a store of their
+/// own, for a request repeated under its key: its first thread read there,
+/// filtered by `vis`, and with `build`, ClaxBot's run on it.
+///
+/// # Errors
+/// `invalid_args` when its brief is gone; the store's and the host's.
+async fn brief_there(
+    s: &AppState,
+    id: &ArtifactId,
+    vis: clax_http::views::thread::Vis,
+    build: bool,
+    with_path: bool,
+) -> Result<(Value, Option<Value>), ApiError> {
+    // Held for the read: no move of its threads starts under it.
+    let (_, _hold) = clax_rt::sendable(s.threads.hold(id)).await?;
+    let (ts, sides, _) = super::threads::held_threads(
+        s,
+        id,
+        clax_store::thread_calls::ThreadCall::List {
+            include_resolved: true,
+            cursor: None,
+            limit: 1,
+        },
+    )
+    .await?;
+    if ts.is_empty() {
+        return Err(ApiError::bad_request(
+            "invalid_args",
+            "this Idempotency-Key named an artifact whose brief is gone",
+        ));
+    }
+    let codex = s.feedback_ctx().codex_push();
+    Ok(s.store_call(move |st| {
+        let run = match build {
+            true => st
+                .runs_for_thread(&ts[0].id, 1)?
+                .first()
+                .map(|r| json!({"id": r.id})),
+            false => None,
+        };
+        let t = vis
+            .filter_held_threads(st, &ts, &sides, codex, with_path)?
+            .pop()
+            .expect("one view per thread");
+        Ok((t, run))
+    })
+    .await?)
 }
 
 /// Adds `brief: {by}` to each of `views` (artifact views) started from a
