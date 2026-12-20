@@ -776,3 +776,52 @@ fn a_moves_summaries_are_written_in_pages_that_resume() {
     assert_eq!(count(&a), 2);
     assert_eq!(a.artifact_of_thread(&tids[1]).unwrap(), Some(aid.clone()));
 }
+
+/// The session that owns thread `tid` at `st`, by its facts.
+fn owner_of(st: &Store, tid: &str) -> Option<String> {
+    st.with_read(|c| {
+        Ok(c.query_row(
+            "SELECT target_session_id FROM thread_facts WHERE id = ?1",
+            [tid],
+            |r| r.get(0),
+        )?)
+    })
+    .unwrap()
+}
+
+/// A session that owns a moved thread is counted its owner in the roster
+/// at the instance, from the thread's summary, and its end releases the
+/// thread as at one store: the summary loses its owner, the release is
+/// recorded, and the thread's own store hears of it once.
+#[test]
+fn a_sessions_end_releases_its_moved_threads_and_the_roster_counts_them() {
+    let (_d, a, b, aid, tids) = setup();
+    let sid = owner_of(&a, &tids[0]).expect("its replying agent owns it");
+    let owned = |st: &Store| {
+        st.roster()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.session.id == sid)
+            .map(|r| r.threads_owned)
+    };
+    assert_eq!(owned(&a), Some(1));
+    moved(&a, &b, &aid);
+    assert_eq!(owned(&a), Some(1), "counted from its summary");
+    let ended = a.end_session_touched(DAEMON, &sid).unwrap();
+    assert_eq!(ended.released_threads, [tids[0].clone()]);
+    assert_eq!(owner_of(&a, &tids[0]), None);
+    assert_eq!(owned(&a), Some(0));
+    let releases = a
+        .events_after(0, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.kind == "thread.release" && r.ids.thread.as_deref() == Some(&tids[0]))
+        .count();
+    assert_eq!(releases, 1);
+    assert_eq!(owner_of(&b, &tids[0]), Some(sid.clone()), "not yet handed");
+    let ops = a.threads_inbound(&aid, 10).unwrap();
+    assert!(ops.iter().any(|o| o.kind == "thread.delivery"), "{ops:?}");
+    assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), ops.len());
+    assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), 0, "once");
+    assert_eq!(owner_of(&b, &tids[0]), None);
+}

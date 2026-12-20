@@ -943,3 +943,61 @@ async fn a_persons_at_agent_on_moved_threads_is_sent_at_the_instance_once() {
     assert_eq!(handed(&ts, &sid).await, ["@agent a new one"]);
     assert!(handed(&ts, &sid).await.is_empty(), "once");
 }
+
+/// The open threads each session owns, by the owner's roster.
+async fn owned(ts: &TestServer) -> Vec<Value> {
+    let (status, v) = body(ts.get_authed("/api/agents").await).await;
+    assert_eq!(status, 200, "{v}");
+    v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["builtin"] != true)
+        .map(|a| a["threads_owned"].clone())
+        .collect()
+}
+
+/// The roster counts a moved thread its session owns, and the session's
+/// end releases it as at one store: the instance's summary loses its
+/// owner, and so does the thread at its own store, which reads it so.
+#[tokio::test]
+async fn a_sessions_end_releases_its_moved_threads_as_at_one_store() {
+    let stores = Arc::new(Stores::default());
+    let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+    begun(&ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    let sent = ts
+        .authed(ts.client.post(format!(
+            "{}/api/artifacts/{aid}/threads/{tid}/send",
+            ts.base
+        )))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = body(sent).await;
+    assert_eq!(status, 200, "{v}");
+    // Its agent's reply makes the session its owner.
+    let (status, v) = body(agent_reply(&ts, &sid, &aid, &tid).await).await;
+    assert_eq!(status, 201, "{v}");
+    let (status, v) = body(get(&ts, &aid, &tid).await).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(!v["thread"]["owner"].is_null(), "{v}");
+    assert_eq!(owned(&ts).await, [json!(1)]);
+    ts.end_session(&sid).await;
+    assert_eq!(owned(&ts).await, [json!(0)]);
+    let (status, v) = body(get(&ts, &aid, &tid).await).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(v["thread"]["owner"].is_null(), "{v}");
+    let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
+    let at_own: Option<String> = rusqlite::Connection::open(own.home().db_path())
+        .unwrap()
+        .query_row(
+            "SELECT target_session_id FROM threads WHERE id = ?1",
+            [&tid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(at_own, None, "its own store hears of the release");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "still moved");
+}
