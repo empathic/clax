@@ -695,7 +695,61 @@ pub(crate) fn facts_thread_in(
 /// target), on its own row when it holds the thread, else on its summary,
 /// which queues the change for the artifact's own store
 /// (`thread_summaries_delivery`).
+///
+/// A thread whose artifact's threads are moving (`threads_moved` state
+/// `moving`) is fenced, and the decision never waits on the move (a
+/// session's end, a grant's revoke, the idle reaper's batch): the fence is
+/// lifted for these statements alone (`threads_fence_lifted`, as a viewer
+/// fold lifts it), so the move's export, summaries and forget read the
+/// change, and the change is queued for the artifact's own store as
+/// `thread.delivery` (`threads_inbound`), which may have taken the rows
+/// in before it. The host hands it there once the move ended
+/// ([`Store::threads_due`] lists no moving artifact's operations).
 pub(crate) fn set_delivery_in(
+    tx: &Connection,
+    tid: &str,
+    sent: Option<bool>,
+    target: Option<Option<&str>>,
+) -> Result<()> {
+    let moving: Option<String> = tx
+        .prepare_cached(
+            "SELECT t.artifact_id FROM threads t
+               JOIN threads_moved m ON m.artifact_id = t.artifact_id AND m.state = 'moving'
+              WHERE t.id = ?1",
+        )?
+        .query_row(params![tid], |r| r.get(0))
+        .optional()?;
+    let lifted = moving.is_some()
+        && tx.execute(
+            "INSERT OR IGNORE INTO threads_fence_lifted (one) VALUES (1)",
+            [],
+        )? == 1;
+    set_delivery_columns_in(tx, tid, sent, target)?;
+    if lifted {
+        tx.execute("DELETE FROM threads_fence_lifted", [])?;
+    }
+    let Some(aid) = moving else {
+        return Ok(());
+    };
+    let (sent, target): (bool, Option<String>) = tx.query_row(
+        "SELECT sent_to_agent, target_session_id FROM threads WHERE id = ?1",
+        params![tid],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let body = serde_json::json!({
+        "thread_id": tid, "sent_to_agent": sent, "target_session_id": target,
+    });
+    tx.execute(
+        "INSERT INTO threads_inbound (op_id, artifact_id, kind, body_json, created_at)
+         VALUES (?1, ?2, 'thread.delivery', ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        params![clax_core::ids::new_ulid(), aid, body.to_string()],
+    )?;
+    Ok(())
+}
+
+/// [`set_delivery_in`]'s writes of the columns, on the thread's row and on
+/// its summary.
+fn set_delivery_columns_in(
     tx: &Connection,
     tid: &str,
     sent: Option<bool>,
@@ -1375,8 +1429,12 @@ impl Store {
                   ORDER BY artifact_id LIMIT ?1",
                 &[&limit],
             )?;
+            // A moving artifact's operations wait for its move to end: an
+            // import made after a hand would replace what the hand applied.
             let inbound = ids(
-                "SELECT DISTINCT artifact_id FROM threads_inbound ORDER BY artifact_id LIMIT ?1",
+                "SELECT DISTINCT artifact_id FROM threads_inbound
+                  WHERE artifact_id IN (SELECT artifact_id FROM threads_moved WHERE state = 'moved')
+                  ORDER BY artifact_id LIMIT ?1",
                 &[&limit],
             )?;
             let moves = ids(
