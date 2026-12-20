@@ -4,15 +4,19 @@
 //! clax's server serves its site from a copy of its rows, and three things
 //! cross back:
 //!
-//! - **Documents changed** ([`DocsChanged`]): after a site request whose
-//!   page changed its artifact's documents, before its answer leaves, the
-//!   clax's server sends the changes it heard on its own bus
-//!   ([`DocsHeard`]): each one's path, version and who may hear of it
-//!   ([`clax_store::docs::DocChange`]), never a document's content. The
-//!   instance ([`docs_changed`]) publishes each as `Event::Doc` of that
-//!   artifact on its own bus, so the shell and other views hear of it, and
-//!   makes up its history's copies of the audit records the artifact's
-//!   own store kept of those changes
+//! - **Documents and threads changed** ([`DocsChanged`]): after a site
+//!   request whose page changed its artifact's documents, or a request
+//!   that wrote its threads at the clax's shell object (which holds them,
+//!   [`clax_store::thread_rows`]), before its answer leaves, the clax's
+//!   server sends what it heard on its own bus ([`DocsHeard`], [`Heard`]):
+//!   each document change's path, version and who may hear of it
+//!   ([`clax_store::docs::DocChange`]), never a document's content; and
+//!   each thread event as its bus carried it ([`ThreadEvent`]: a thread's
+//!   view, a comment, a resolve, a delete). The instance
+//!   ([`docs_changed`]) publishes each on its own bus as an event of that
+//!   artifact (`Event::Doc`, or the thread event's), so the shell and
+//!   other views hear of it, and makes up its history's copies of the
+//!   audit records the artifact's own store kept of the document changes
 //!   ([`crate::app_data_host::AppDataHost::catch_up_audit`]): the clax's
 //!   server keeps none of its own
 //!   ([`crate::app_data_host::MovingAppData::without_audit`]).
@@ -55,14 +59,15 @@
 //! Only objects of the same deployment reach these calls (the Worker
 //! refuses its internal hosts from outside). Each call names one artifact,
 //! the one the clax's server holds, and nothing it carries reaches past
-//! that artifact: a document change carries no artifact of its own and is
-//! published as the call's; a view batch's sums are recorded as the call's
+//! that artifact: a document change or a thread event carries no artifact
+//! of its own and is published as the call's; a view batch's sums are recorded as the call's
 //! artifact's; a handed request is served on the call's artifact's site
 //! host alone (one naming another's site is refused), as a caller who
 //! reads that artifact now by the instance's own rows (a holder who does
 //! not, or a visitor of a site closed to the world, is refused). What a
 //! clax's server says can change, at most, its own artifact's documents'
-//! notifications, view counts and assets, as its site's callers could.
+//! and threads' notifications, view counts and assets, as its site's
+//! callers could.
 
 use crate::site_access::SiteCaller;
 use clax_core::{ArtifactId, Event, Result};
@@ -71,20 +76,135 @@ use clax_store::site_sessions::Holder;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
-/// A clax's server's message that its page changed its artifact's
-/// documents (see the module docs).
+/// A clax's server's message that a request changed its artifact's
+/// documents or threads (see the module docs).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocsChanged {
-    pub changes: Vec<DocChange>,
+    pub changes: Vec<Heard>,
+}
+
+/// One change a clax's server heard on its own bus for the instance's
+/// (see the module docs): a document change, or a thread event. A
+/// document change crosses as it always did, so what a server kept before
+/// thread events crossed reads back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Heard {
+    Thread { thread_event: ThreadEvent },
+    Doc(DocChange),
+}
+
+impl Heard {
+    /// The document change it is, if one.
+    pub fn doc(&self) -> Option<&DocChange> {
+        match self {
+            Heard::Doc(d) => Some(d),
+            Heard::Thread { .. } => None,
+        }
+    }
+}
+
+/// A thread event of a clax's own bus as it crosses to the instance: the
+/// event without its artifact, which is the call's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ThreadEvent {
+    Thread {
+        thread: serde_json::Value,
+    },
+    Comment {
+        thread_id: String,
+        comment: serde_json::Value,
+    },
+    ThreadResolved {
+        thread_id: String,
+        resolved_by: String,
+        resolved_at: String,
+    },
+    ThreadDeleted {
+        thread_id: String,
+    },
+}
+
+impl ThreadEvent {
+    /// `e` as it crosses, when it is a thread event of artifact `aid`.
+    pub fn of(e: &Event, aid: &str) -> Option<ThreadEvent> {
+        Some(match e {
+            Event::Thread {
+                artifact_id,
+                thread,
+            } if artifact_id == aid => ThreadEvent::Thread {
+                thread: thread.clone(),
+            },
+            Event::Comment {
+                artifact_id,
+                thread_id,
+                comment,
+            } if artifact_id == aid => ThreadEvent::Comment {
+                thread_id: thread_id.clone(),
+                comment: comment.clone(),
+            },
+            Event::ThreadResolved {
+                artifact_id,
+                thread_id,
+                resolved_by,
+                resolved_at,
+            } if artifact_id == aid => ThreadEvent::ThreadResolved {
+                thread_id: thread_id.clone(),
+                resolved_by: resolved_by.clone(),
+                resolved_at: resolved_at.clone(),
+            },
+            Event::ThreadDeleted {
+                artifact_id,
+                thread_id,
+                moved: false,
+            } if artifact_id == aid => ThreadEvent::ThreadDeleted {
+                thread_id: thread_id.clone(),
+            },
+            _ => return None,
+        })
+    }
+
+    /// The event of artifact `aid` it was.
+    pub fn event(self, aid: &str) -> Event {
+        let artifact_id = aid.to_string();
+        match self {
+            ThreadEvent::Thread { thread } => Event::Thread {
+                artifact_id,
+                thread,
+            },
+            ThreadEvent::Comment { thread_id, comment } => Event::Comment {
+                artifact_id,
+                thread_id,
+                comment,
+            },
+            ThreadEvent::ThreadResolved {
+                thread_id,
+                resolved_by,
+                resolved_at,
+            } => Event::ThreadResolved {
+                artifact_id,
+                thread_id,
+                resolved_by,
+                resolved_at,
+            },
+            ThreadEvent::ThreadDeleted { thread_id } => Event::ThreadDeleted {
+                artifact_id,
+                thread_id,
+                moved: false,
+            },
+        }
+    }
 }
 
 /// What a clax's server has to send the instance and has not yet: the
-/// document changes and the view batches of its artifact. It survives a
-/// failed send, and the host keeps it across a restart.
+/// document changes and thread events, and the view batches of its
+/// artifact. It survives a failed send, and the host keeps it across a
+/// restart.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClaxOutbox {
     #[serde(default)]
-    pub docs: Vec<DocChange>,
+    pub docs: Vec<Heard>,
     #[serde(default)]
     pub views: Vec<crate::analytics::ViewBatch>,
 }
@@ -101,7 +221,7 @@ impl ClaxOutbox {
 pub trait OutboxLink {
     /// Tells the instance of `changes` ([`DocsChanged`]); `Ok` once it
     /// took them.
-    async fn docs(&self, changes: &[DocChange]) -> std::result::Result<(), String>;
+    async fn docs(&self, changes: &[Heard]) -> std::result::Result<(), String>;
 
     /// Hands the instance `batches` ([`crate::analytics::take_views`]);
     /// its answer once it took them.
@@ -114,11 +234,11 @@ pub trait OutboxLink {
 /// Where an [`Outbox`] keeps what waits, so it outlives the process.
 #[allow(async_fn_in_trait)]
 pub trait OutboxKeep {
-    /// The document changes kept, in order.
-    fn load_docs(&self) -> Vec<DocChange>;
-    /// Keeps `docs` as the document changes that wait, in place of those
-    /// kept before.
-    fn keep_docs(&self, docs: &[DocChange]);
+    /// The document changes and thread events kept, in order.
+    fn load_docs(&self) -> Vec<Heard>;
+    /// Keeps `docs` as the document changes and thread events that wait,
+    /// in place of those kept before.
+    fn keep_docs(&self, docs: &[Heard]);
     /// The oldest `limit` view batches that wait, oldest first.
     async fn views_out(&self, limit: usize) -> Vec<crate::analytics::ViewBatch>;
     /// Forgets the view batches named `names`: the instance answered them.
@@ -155,7 +275,7 @@ pub struct Outbox {
 struct OutboxInner {
     /// The document changes that wait, each with its place; `None` until
     /// read from the keep.
-    docs: Option<Vec<(u64, DocChange)>>,
+    docs: Option<Vec<(u64, Heard)>>,
     /// The place the next change added takes.
     next: u64,
     /// Whether view batches may wait: set as they are added, cleared once
@@ -182,7 +302,7 @@ pub const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(5);
 pub const RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(600);
 
 impl OutboxInner {
-    fn docs(&mut self, keep: &impl OutboxKeep) -> &mut Vec<(u64, DocChange)> {
+    fn docs(&mut self, keep: &impl OutboxKeep) -> &mut Vec<(u64, Heard)> {
         if self.docs.is_none() {
             let loaded = keep.load_docs();
             let mut docs = Vec::with_capacity(loaded.len());
@@ -196,7 +316,7 @@ impl OutboxInner {
     }
 
     fn keep(&self, keep: &impl OutboxKeep) {
-        let docs: Vec<DocChange> = self.docs.iter().flatten().map(|(_, d)| d.clone()).collect();
+        let docs: Vec<Heard> = self.docs.iter().flatten().map(|(_, d)| d.clone()).collect();
         keep.keep_docs(&docs);
     }
 }
@@ -216,7 +336,7 @@ impl Outbox {
 
     /// Adds `changes` after the document changes that wait, and keeps
     /// them; past [`DOCS_KEPT`] the oldest are dropped, logged.
-    pub fn add_docs(&self, keep: &impl OutboxKeep, changes: Vec<DocChange>) {
+    pub fn add_docs(&self, keep: &impl OutboxKeep, changes: Vec<Heard>) {
         if changes.is_empty() {
             return;
         }
@@ -296,17 +416,17 @@ impl Outbox {
         &self,
         link: &impl OutboxLink,
         keep: &impl OutboxKeep,
-        heard: Vec<DocChange>,
+        heard: Vec<Heard>,
         with_views: bool,
     ) {
         self.add_docs(keep, heard);
         let _turn = self.turn.lock().await;
         let mut tried = false;
         let mut failed = false;
-        let sent: Vec<(u64, DocChange)> = self.lock().docs(keep).clone();
+        let sent: Vec<(u64, Heard)> = self.lock().docs(keep).clone();
         if let Some((last, _)) = sent.last() {
             tried = true;
-            let changes: Vec<DocChange> = sent.iter().map(|(_, d)| d.clone()).collect();
+            let changes: Vec<Heard> = sent.iter().map(|(_, d)| d.clone()).collect();
             match link.docs(&changes).await {
                 Ok(()) => {
                     let mut g = self.lock();
@@ -354,15 +474,17 @@ impl Outbox {
     }
 }
 
-/// The document changes of one artifact a clax's server publishes on its
-/// own bus, heard from when it is made (see the module docs).
+/// The document changes and thread events of one artifact a clax's
+/// server publishes on its own bus, heard from when it is made (see the
+/// module docs).
 pub struct DocsHeard {
     aid: String,
     rx: Mutex<tokio::sync::broadcast::Receiver<clax_core::events::Stamped>>,
 }
 
 impl DocsHeard {
-    /// Hears `events` from now for artifact `aid`'s document changes.
+    /// Hears `events` from now for artifact `aid`'s document changes and
+    /// thread events.
     pub fn new(events: &clax_core::EventBus, aid: &str) -> DocsHeard {
         DocsHeard {
             aid: aid.to_string(),
@@ -370,17 +492,19 @@ impl DocsHeard {
         }
     }
 
-    /// The changes of the artifact's documents heard since the last take,
-    /// in order; every other event is passed over. A receiver that fell
-    /// behind loses what it missed (it is logged).
-    pub fn take(&self) -> Vec<DocChange> {
+    /// The changes of the artifact's documents and its thread events heard
+    /// since the last take, in order; every other event is passed over. A
+    /// receiver that fell behind loses what it missed (it is logged).
+    pub fn take(&self) -> Vec<Heard> {
         use tokio::sync::broadcast::error::TryRecvError;
         let mut rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         loop {
             match rx.try_recv() {
                 Ok(s) => {
-                    if let Event::Doc {
+                    if let Some(t) = ThreadEvent::of(&s.event, &self.aid) {
+                        out.push(Heard::Thread { thread_event: t });
+                    } else if let Event::Doc {
                         artifact_id,
                         path,
                         version,
@@ -390,20 +514,20 @@ impl DocsHeard {
                     } = s.event
                         && artifact_id == self.aid
                     {
-                        out.push(DocChange {
+                        out.push(Heard::Doc(DocChange {
                             path,
                             version,
                             private_to,
                             read_level,
                             self_read,
-                        });
+                        }));
                     }
                 }
                 Err(TryRecvError::Lagged(n)) => {
                     tracing::warn!(
                         artifact = self.aid.as_str(),
                         missed = n,
-                        "a clax's server fell behind its own events: document changes are not told"
+                        "a clax's server fell behind its own events: document changes and thread events are not told"
                     );
                 }
                 Err(TryRecvError::Empty | TryRecvError::Closed) => return out,
@@ -412,20 +536,27 @@ impl DocsHeard {
     }
 }
 
-/// The instance's half of [`DocsChanged`]: publishes each change as
-/// `Event::Doc` of artifact `aid` on `s`'s bus, then makes up the
-/// instance's copies of the audit records `aid`'s own store kept
-/// ([`crate::app_data_host::AppDataHost::catch_up_audit`]). Acts on `aid`
-/// alone (see the module docs' Trust).
+/// The instance's half of [`DocsChanged`]: publishes each change on `s`'s
+/// bus as an event of artifact `aid` (`Event::Doc`, or the thread event's),
+/// then makes up the instance's copies of the audit records `aid`'s own
+/// store kept ([`crate::app_data_host::AppDataHost::catch_up_audit`]).
+/// Acts on `aid` alone (see the module docs' Trust).
 ///
 /// # Errors
 /// The app data host's, after every change was published.
 pub async fn docs_changed(
     s: &crate::state::AppState,
     aid: &ArtifactId,
-    changes: Vec<DocChange>,
+    changes: Vec<Heard>,
 ) -> Result<()> {
     for c in changes {
+        let c = match c {
+            Heard::Doc(c) => c,
+            Heard::Thread { thread_event } => {
+                s.events.publish(thread_event.event(aid.as_str()));
+                continue;
+            }
+        };
         s.events.publish(Event::Doc {
             artifact_id: aid.as_str().to_string(),
             path: c.path,
@@ -848,6 +979,7 @@ mod tests {
         });
         bus.publish(doc("abcdefghjkmn", "notes/3"));
         let got = heard.take();
+        let got: Vec<&DocChange> = got.iter().filter_map(Heard::doc).collect();
         assert_eq!(
             got.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
             ["notes/1", "notes/3"]
@@ -855,6 +987,68 @@ mod tests {
         assert_eq!(got[0].private_to.as_deref(), Some("u_x"));
         assert_eq!(got[0].read_level, Level::Interact);
         assert!(heard.take().is_empty(), "each once");
+    }
+
+    /// A clax's server hears its own artifact's thread events beside its
+    /// document changes, in order, and each crosses (as JSON, kept and
+    /// sent) to the event it was; a thread that moved to another live page
+    /// is that page's event, not told.
+    #[test]
+    fn a_clax_hears_its_own_artifacts_thread_events_and_they_cross_as_they_were() {
+        let bus = clax_core::EventBus::new();
+        let aid = "abcdefghjkmn";
+        let heard = DocsHeard::new(&bus, aid);
+        let events = [
+            Event::Thread {
+                artifact_id: aid.into(),
+                thread: serde_json::json!({"id": "t1", "status": "open"}),
+            },
+            Event::Comment {
+                artifact_id: aid.into(),
+                thread_id: "t1".into(),
+                comment: serde_json::json!({"id": "c1", "body": "Hi"}),
+            },
+            Event::ThreadResolved {
+                artifact_id: aid.into(),
+                thread_id: "t1".into(),
+                resolved_by: "viewer:u_x".into(),
+                resolved_at: "2026-12-19T00:00:00Z".into(),
+            },
+            Event::ThreadDeleted {
+                artifact_id: aid.into(),
+                thread_id: "t1".into(),
+                moved: false,
+            },
+        ];
+        bus.publish(Event::Comment {
+            artifact_id: "bcdefghjkmnp".into(),
+            thread_id: "t2".into(),
+            comment: serde_json::json!({}),
+        });
+        bus.publish(Event::ThreadDeleted {
+            artifact_id: aid.into(),
+            thread_id: "t3".into(),
+            moved: true,
+        });
+        for e in &events {
+            bus.publish(e.clone());
+        }
+        let got = heard.take();
+        assert_eq!(got.len(), events.len(), "{got:?}");
+        let wire: Vec<Heard> = serde_json::from_str(&serde_json::to_string(&got).unwrap()).unwrap();
+        assert_eq!(wire, got);
+        let back: Vec<Event> = wire
+            .into_iter()
+            .map(|h| match h {
+                Heard::Thread { thread_event } => thread_event.event(aid),
+                Heard::Doc(d) => panic!("a document change: {d:?}"),
+            })
+            .collect();
+        assert_eq!(back, events);
+        // What a server kept before thread events crossed reads back.
+        let old = r#"[{"path":"notes/1","version":1,"private_to":null,"read_level":"interact","self_read":null}]"#;
+        let kept: Vec<Heard> = serde_json::from_str(old).unwrap();
+        assert_eq!(kept[0].doc().map(|d| d.path.as_str()), Some("notes/1"));
     }
 
     /// A call the fake instance received: what it carried, and whether it
@@ -900,8 +1094,8 @@ mod tests {
     }
 
     impl OutboxLink for Held {
-        async fn docs(&self, changes: &[DocChange]) -> std::result::Result<(), String> {
-            let paths = changes.iter().map(|c| c.path.clone()).collect();
+        async fn docs(&self, changes: &[Heard]) -> std::result::Result<(), String> {
+            let paths = changes.iter().map(path_of).collect();
             match self.answer_of(Call::Docs(paths)).await {
                 true => Ok(()),
                 false => Err("refused".into()),
@@ -930,15 +1124,15 @@ mod tests {
     /// The object's storage.
     #[derive(Default)]
     struct Kept {
-        docs: Mutex<Vec<DocChange>>,
+        docs: Mutex<Vec<Heard>>,
         views: Mutex<Vec<crate::analytics::ViewBatch>>,
     }
 
     impl OutboxKeep for Kept {
-        fn load_docs(&self) -> Vec<DocChange> {
+        fn load_docs(&self) -> Vec<Heard> {
             self.docs.lock().unwrap().clone()
         }
-        fn keep_docs(&self, docs: &[DocChange]) {
+        fn keep_docs(&self, docs: &[Heard]) {
             *self.docs.lock().unwrap() = docs.to_vec();
         }
         async fn views_out(&self, limit: usize) -> Vec<crate::analytics::ViewBatch> {
@@ -958,13 +1152,24 @@ mod tests {
         }
     }
 
-    fn change(path: &str) -> DocChange {
-        DocChange {
+    fn change(path: &str) -> Heard {
+        Heard::Doc(DocChange {
             path: path.into(),
             version: Some(1),
             private_to: None,
             read_level: Level::Interact,
             self_read: None,
+        })
+    }
+
+    /// A document change's path, or a thread event's thread.
+    fn path_of(h: &Heard) -> String {
+        match h {
+            Heard::Doc(d) => d.path.clone(),
+            Heard::Thread {
+                thread_event: ThreadEvent::Comment { thread_id, .. },
+            } => format!("thread:{thread_id}"),
+            Heard::Thread { .. } => "thread".into(),
         }
     }
 
@@ -985,14 +1190,14 @@ mod tests {
 
     /// What waits in storage and in memory agree, and is `paths`.
     fn agree(outbox: &Outbox, kept: &Kept, paths: &[&str]) {
-        let stored: Vec<String> = kept.load_docs().into_iter().map(|c| c.path).collect();
+        let stored: Vec<String> = kept.load_docs().iter().map(path_of).collect();
         assert_eq!(stored, paths, "storage");
         let memory: Vec<String> = outbox
             .lock()
             .docs
             .iter()
             .flatten()
-            .map(|(_, c)| c.path.clone())
+            .map(|(_, c)| path_of(c))
             .collect();
         assert_eq!(memory, paths, "memory");
         assert_eq!(
@@ -1178,13 +1383,13 @@ mod tests {
     #[tokio::test]
     async fn the_document_changes_kept_are_capped_oldest_first() {
         let (link, kept, outbox) = (Held::default(), Kept::default(), Outbox::default());
-        let many: Vec<DocChange> = (0..DOCS_KEPT + 3)
+        let many: Vec<Heard> = (0..DOCS_KEPT + 3)
             .map(|i| change(&format!("d{i}")))
             .collect();
         outbox.add_docs(&kept, many);
         let stored = kept.load_docs();
         assert_eq!(stored.len(), DOCS_KEPT);
-        assert_eq!(stored[0].path, "d3");
+        assert_eq!(path_of(&stored[0]), "d3");
         let send = outbox.tell(&link, &kept, Vec::new(), false);
         let more = async {
             link.answer(1, true).await;

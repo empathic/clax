@@ -169,8 +169,9 @@
 //! module docs state what the instance trusts of them):
 //!
 //! - `POST /_internal/clax/docs` `{artifact, changes}`: after a site
-//!   request whose page changed its documents, the changes its own bus
-//!   carried (`clax_http::clax_link::DocsHeard`), kept in the outbox before
+//!   request whose page changed its documents, or a request that wrote its
+//!   threads at the shell object, the document changes and thread events
+//!   its own bus carried (`clax_http::clax_link::DocsHeard`), kept in the outbox before
 //!   the answer leaves and sent once it has left, so the page's answer never
 //!   waits for the instance nor fails with it; one send runs at a time, and
 //!   the changes of the requests that come meanwhile go together in the
@@ -1857,11 +1858,11 @@ impl KeptOutbox {
 }
 
 impl clax_http::clax_link::OutboxKeep for KeptOutbox {
-    fn load_docs(&self) -> Vec<clax_store::docs::DocChange> {
+    fn load_docs(&self) -> Vec<clax_http::clax_link::Heard> {
         self.read().docs
     }
 
-    fn keep_docs(&self, docs: &[clax_store::docs::DocChange]) {
+    fn keep_docs(&self, docs: &[clax_http::clax_link::Heard]) {
         let mut o = self.read();
         if o.docs != docs {
             o.docs = docs.to_vec();
@@ -1922,7 +1923,7 @@ impl ToInstance {
 impl clax_http::clax_link::OutboxLink for ToInstance {
     async fn docs(
         &self,
-        changes: &[clax_store::docs::DocChange],
+        changes: &[clax_http::clax_link::Heard],
     ) -> std::result::Result<(), String> {
         self.post(
             DOCS_PATH,

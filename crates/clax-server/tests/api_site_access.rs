@@ -6449,7 +6449,11 @@ async fn a_pages_document_write_on_a_site_served_elsewhere_reaches_the_instance(
     assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
     let changes = heard.take();
     assert_eq!(
-        changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+        changes
+            .iter()
+            .filter_map(clax_http::clax_link::Heard::doc)
+            .map(|c| c.path.as_str())
+            .collect::<Vec<_>>(),
         ["notes/n1"]
     );
     let doc_writes = |st: &clax_store::Store| {
@@ -6487,6 +6491,42 @@ async fn a_pages_document_write_on_a_site_served_elsewhere_reaches_the_instance(
         .await
         .unwrap();
     assert_eq!(doc_writes(&site.ts.store), 1, "once");
+}
+
+/// A thread event published on a clax's own server's bus (a thread
+/// written at its shell object, which holds its threads) is told to the
+/// instance beside its document changes, and the instance's bus carries
+/// it as the clax's bus did.
+#[tokio::test]
+async fn a_thread_event_on_a_claxs_own_server_reaches_the_instances_bus() {
+    let (site, sites, clax, sync) = served_elsewhere().await;
+    let owner = site.owner().await;
+    let (aid, _cookie) = owners_db_site(&site, &owner, &clax, "Notes").await;
+    sync.flush(&site.ts.state).await;
+    let id = clax_core::ArtifactId::parse(&aid).unwrap();
+    let clax_state = sites.clax.get().unwrap();
+    let heard = clax_http::clax_link::DocsHeard::new(&clax_state.events, &aid);
+    let mut instance_bus = site.ts.state.events.subscribe();
+    let comment = clax_core::Event::Comment {
+        artifact_id: aid.clone(),
+        thread_id: "t1".into(),
+        comment: serde_json::json!({"id": "c1", "body": "From the shell"}),
+    };
+    clax_state.events.publish(comment.clone());
+    let changes = heard.take();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    // Kept and sent as JSON.
+    let changes = serde_json::from_str(&serde_json::to_string(&changes).unwrap()).unwrap();
+    clax_http::clax_link::docs_changed(&site.ts.state, &id, changes)
+        .await
+        .unwrap();
+    let mut heard_there = Vec::new();
+    while let Ok(e) = instance_bus.try_recv() {
+        if matches!(e.event, clax_core::Event::Comment { .. }) {
+            heard_there.push(e.event);
+        }
+    }
+    assert_eq!(heard_there, [comment]);
 }
 
 /// A page's asset upload and deletion on a site served elsewhere are
