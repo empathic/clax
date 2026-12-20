@@ -7543,6 +7543,7 @@ mod tests {
         drop(Store::open(&home).unwrap());
         {
             let c = Connection::open(home.db_path()).unwrap();
+            c.execute_batch(UNDO_THREADS_MOVED).unwrap();
             c.execute_batch(UNDO_CLAX_VISITORS).unwrap();
             c.execute_batch(UNDO_SITE_SESSIONS_DROPPED).unwrap();
             c.execute_batch(&format!(

@@ -176,7 +176,7 @@ macro_rules! people_sql {
                      WHERE sp.wrote_at IS NOT NULL) x
              CROSS JOIN viewers v INDEXED BY viewers_public_id ON v.public_id = x.p
               LEFT JOIN viewer_seen s ON s.viewer_id = v.id AND s.artifact_id = x.aid
-             ORDER BY x.aid, v.created_at"
+             ORDER BY x.aid, v.created_at, v.rowid"
         )
     };
 }
