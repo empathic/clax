@@ -178,7 +178,8 @@ describe("Sidebar views", () => {
     const { view, root, a, b } = setup({ view: { now: "threads", onChange: vi.fn() }, onSendUnsent: vi.fn() });
     await loaded(root);
     const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-    expect(tabs.map(t => [t.textContent, t.getAttribute("aria-selected")])).toEqual([["Timeline", "false"], ["Threads", "true"]]);
+    // The Threads tab's badge counts the threads that wait on a person.
+    expect(tabs.map(t => [t.firstChild!.textContent, t.getAttribute("aria-selected")])).toEqual([["Timeline", "false"], ["Threads", "true"]]);
     expect(root.querySelector(".timeline")).toBeNull();
     expect(Array.from(root.querySelectorAll(".section-open .thread-card"), c => c.getAttribute("data-thread"))).toEqual([b.id, a.id]);
     // The tabs sit below what stays in both views, directly above the list.
@@ -607,7 +608,7 @@ describe("Sidebar views", () => {
   it("switches views from the tabs, by click and by arrow key", async () => {
     const { view, root, calls } = setup();
     await loaded(root);
-    const tab = (name: string) => Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(t => t.textContent === name)!;
+    const tab = (name: string) => Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(t => t.firstChild!.textContent === name)!;
     expect(tab("Timeline").getAttribute("aria-selected")).toBe("true");
     expect([tab("Timeline").tabIndex, tab("Threads").tabIndex]).toEqual([0, -1]);
     flush(() => tab("Threads").click());
@@ -619,25 +620,27 @@ describe("Sidebar views", () => {
     view.unmount();
   });
 
-  it("selects the newest thread that waits on a person from \"N need you\"", async () => {
+  it("badges the Threads tab with how many threads wait on a person, and says so in its name", async () => {
     const c = thread("c", at(13, 11), "Say how many seats");
+    const tab = (root: HTMLElement) => root.querySelector<HTMLButtonElement>("#sb-tab-threads")!;
     const first = setup();
     first.view.update({ ...first.props, threads: [first.a, first.b, c] });
     await loaded(first.root);
-    const needs = first.root.querySelector<HTMLButtonElement>("button.tl-needs")!;
-    expect(needs.textContent).toBe("2 need you");
-    flush(() => needs.click());
-    expect(first.calls.select).toHaveBeenCalledWith(c);
+    expect(tab(first.root).querySelector(".sb-badge")!.textContent).toBe("2");
+    expect(tab(first.root).getAttribute("aria-label")).toBe("Threads, 2 need you");
+    expect(tab(first.root).title).toBe("2 need you");
+    expect(first.root.querySelector(".tl-needs")).toBeNull();
     first.view.unmount();
     const one = setup();
     one.view.update({ ...one.props, threads: [one.a] });
     await loaded(one.root);
-    expect(one.root.querySelector("button.tl-needs")!.textContent).toBe("1 needs you");
+    expect(tab(one.root).getAttribute("aria-label")).toBe("Threads, 1 needs you");
     one.view.unmount();
     const none = setup();
     none.view.update({ ...none.props, threads: [none.b] });
     await loaded(none.root);
-    expect(none.root.querySelector("button.tl-needs")).toBeNull();
+    expect(tab(none.root).querySelector(".sb-badge")).toBeNull();
+    expect(tab(none.root).hasAttribute("aria-label")).toBe(false);
     none.view.unmount();
   });
 

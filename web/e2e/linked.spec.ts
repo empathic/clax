@@ -79,10 +79,10 @@ async function threads(page: Page) {
   // Decided once the view shows one or the other: right after a load the
   // sidebar may not be shown yet, and a click on the first button named
   // Threads at desktop width would hide the threads instead.
-  const tabs = page.getByRole("group", { name: "Page or threads" });
+  const tabs = page.getByRole("group", { name: "Page or activity" });
   let shown: "sidebar" | "tabs" | null = null;
   await expect.poll(async () => (shown = (await page.locator("aside.sidebar").isVisible()) ? "sidebar" : (await tabs.isVisible()) ? "tabs" : null)).not.toBeNull();
-  if (shown === "tabs") await tabs.getByRole("button", { name: /^Threads/ }).click();
+  if (shown === "tabs") await tabs.getByRole("button", { name: /^Activity/ }).click();
 }
 
 test("a public comment comes down tagged, a local reply goes up, and an outage shows pending then not sent", async ({ browser }) => {

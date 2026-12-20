@@ -10,8 +10,8 @@
   // The sidebar's two views (spec 2026-11-13, "Two views"): the Timeline |
   // Threads tabs, directly above the list they switch, and the list: the
   // timeline (Timeline.svelte) or the thread list's sections, which the
-  // sidebar gives as `sections`. The tabs' right end says how many threads
-  // wait on a person, and selects the newest of them. Loaded apart from the
+  // sidebar gives as `sections`. The Threads tab carries a badge with how
+  // many threads wait on a person, and says so in its name. Loaded apart from the
   // sidebar (Sidebar.svelte's `view`), so the extension's side panel, which
   // shows the thread list alone, carries none of this; the timeline is
   // computed here, once, for the tabs and the list.
@@ -74,7 +74,7 @@
     view.onChange(v);
     document.getElementById(`sb-tab-${v}`)?.focus();
   };
-  const needs = () => { const t = p.threads.find(x => x.id === tl.waiting[0]); if (t) p.onSelect(t); };
+  const needs = $derived(tl.waiting.length ? `${tl.waiting.length} ${tl.waiting.length === 1 ? "needs" : "need"} you` : "");
   const expand = (id: string, o: boolean) => { expanded = [...expanded.filter(x => x !== id), ...(o ? [id] : [])]; };
 </script>
 
@@ -82,10 +82,10 @@
   <div role="tablist" aria-label="View">
     {#each VIEWS as v, i (v)}
       <button type="button" role="tab" class="sb-tab" id={`sb-tab-${v}`} aria-selected={view.now === v} aria-controls="sb-panel" tabindex={view.now === v ? 0 : -1}
-        onclick={() => view.onChange(v)} onkeydown={e => key(e, i)}>{LABELS[v]}</button>
+        aria-label={v === "threads" && needs ? `${LABELS[v]}, ${needs}` : undefined} title={v === "threads" && needs ? needs : undefined}
+        onclick={() => view.onChange(v)} onkeydown={e => key(e, i)}>{LABELS[v]}{#if v === "threads" && needs}<span class="sb-badge" aria-hidden="true">{tl.waiting.length}</span>{/if}</button>
     {/each}
   </div>
-  {#if tl.waiting.length}<button type="button" class="tl-needs" onclick={needs}>{tl.waiting.length} {tl.waiting.length === 1 ? "needs" : "need"} you</button>{/if}
 </div>
 <div role="tabpanel" class="sb-panel" id="sb-panel" aria-labelledby={`sb-tab-${view.now}`}>
   {#if view.now === "timeline"}
@@ -103,13 +103,12 @@
     .sb-tabs [role="tablist"] { display: flex; gap: 16px; }
     /* Docked at the bottom the timeline keeps a reading width (`Timeline.svelte`); its tab row keeps the same, so the count at its right stays above the list. */
     @media (min-width: 701px) { [data-drawer="bottom"] .sb-tabs:has(#sb-tab-timeline[aria-selected="true"]) { max-width: 720px; } }
-    .sb-tab, .tl-needs { min-height: 32px; padding: 6px 0; background: none; border: 0; border-radius: 0; }
+    .sb-tab { min-height: 32px; padding: 6px 0; background: none; border: 0; border-radius: 0; }
     .sb-tab { margin-bottom: -1px; border-bottom: 2px solid transparent; font: 600 14px/1.2 var(--font); color: var(--muted); }
     .sb-tab:not(:disabled):hover { background: none; border-color: transparent; color: var(--fg); }
     .sb-tab[aria-selected="true"], .sb-tab[aria-selected="true"]:not(:disabled):hover { color: var(--fg); border-bottom-color: var(--fg); }
-    .tl-needs { margin-left: auto; font: 500 13px/1.2 var(--font); color: var(--you-ink); }
-    .tl-needs:not(:disabled):hover { background: none; text-decoration: underline; }
+    .sb-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 999px; background: var(--you); color: var(--on-you); font: 700 11px/18px var(--font); text-align: center; vertical-align: 1px; }
     .sb-panel { display: flex; flex-direction: column; gap: 10px; }
-    @media (max-width: 700px) { .sb-tab, .tl-needs { min-height: 40px; } }
+    @media (max-width: 700px) { .sb-tab { min-height: 40px; } }
   }
 </style>

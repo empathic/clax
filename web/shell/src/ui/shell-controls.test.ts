@@ -132,7 +132,7 @@ describe("the shell's marked controls", () => {
       // The top bar has no Threads button: the phone's tab is marked (the strip, when it shows,
       // too), and the more menu's button stands in for them where neither shows.
       const threads = [...bar.querySelectorAll<HTMLElement>('[data-shell-control="threads"]')];
-      expect(threads.map(t => t.closest(".phone-tabs") ? "tab" : t.matches("button.rail") ? "strip" : "other").filter(k => k !== "strip")).toEqual(["tab"]);
+      expect(threads.map(t => t.closest(".phone-tabs") ? "tab" : t.matches(".rail-toggle") ? "strip" : "other").filter(k => k !== "strip")).toEqual(["tab"]);
       expect(bar.querySelector(".topbar [data-shell-control=\"threads\"]")).toBeNull();
       const more = await waitFor(() => bar.querySelector<HTMLElement>('[data-shell-fallback="threads"]'), "the more menu's button");
       expect(more.matches(".more > button.icon")).toBe(true);
@@ -157,7 +157,7 @@ describe("the shell's marked controls", () => {
 
     it("marks the phone tab, the version button and the send button", () => {
       const tabs = mount(PhoneTabs, { panel: false, open: 0, onPage() {}, onThreads() {} });
-      expect(tabs.root.querySelector('button[data-shell-control="threads"]')!.textContent).toContain("Threads");
+      expect(tabs.root.querySelector('button[data-shell-control="threads"]')!.textContent).toContain("Activity");
       const menu = mount(VersionMenu, { shown: 1, latest: 1, dot: false, open: false, onToggle() {}, input: () => ({}) as never, hrefFor: () => "", onChoose() {} });
       expect(menu.root.querySelector('button.vbtn[data-shell-control="versions"]')).not.toBeNull();
       const send = mount(SendButton, { label: "Send", agents: [], target: null, onSend() {}, onChoose() {} });

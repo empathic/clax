@@ -87,6 +87,10 @@ export type ViewState = {
    * on by default for every clax, switched for this tab's session only
    * (`pinsShown`), and on again once the viewer posts a comment. */
   pins: boolean;
+  /** The thread this view's composer last posted while the drawer was
+   * collapsed to its strip, which says so beside it (ShellRail.svelte); null
+   * until then. */
+  posted?: string | null;
   narrow: boolean;
   threads: Thread[];
   resolved: Record<string, AnchorResult>;
@@ -1864,6 +1868,10 @@ export class ArtifactController {
     getDrafts(this.id).then(list => { if (!this.disposed && this.draftsAt < t) this.draftsChanged(list); }, () => {});
   }
   togglePanel(): void { this.set(s => ({ panel: !s.panel })); }
+  /** Whether the collapsed drawer's strip shows now (the sidebar island's
+   * `railShows`): a comment posted while it does leaves the drawer collapsed. */
+  private strip = false;
+  setStrip(on: boolean): void { this.strip = on; }
 
   closeSheet(): void { this.set({ sheet: null }); }
 
@@ -2145,7 +2153,9 @@ export class ArtifactController {
       this.changeThreads(ts => upsert(ts, thread));
       // The viewer sees what they just made: the pins come back on.
       this.setPins(true);
-      this.set({ selected: thread.id, draft: null, panel: true });
+      // Collapsed to its strip, the drawer stays so, and the strip says what
+      // was posted (`posted`); else the drawer opens on the new thread.
+      this.set(this.strip && !this.s.panel ? { selected: thread.id, draft: null, posted: thread.id } : { selected: thread.id, draft: null, panel: true });
       this.app?.posted(thread);
     } catch (e) {
       void report(Promise.reject(e), POST_FAILED, this.noticeFor(POST_FAILED));

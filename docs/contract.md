@@ -8978,11 +8978,11 @@ The controls a page names:
 | Name | Wider than 700 px | 700 px or narrower |
 |---|---|---|
 | `comment` | the top bar's Comment button | the same |
-| `threads` | the closed sidebar's strip; where it does not show (the sidebar open, no threads, the sidebar at the bottom or floating), the more menu's button, whose menu has Show threads | the Threads tab |
+| `threads` | the expand control of the closed Activity drawer's strip; where it does not show (the drawer open, at the bottom or floating), the more menu's button, whose menu has Show activity | the Activity tab |
 | `versions` | the version menu's button | not shown (in the more menu) |
 | `publish` | Publish, or the linked site's button on the owner's local daemon | not shown |
 | `fork` | the top bar's Fork button | not shown |
-| `send` | the first Send to agent in the threads sidebar (a thread card's, the unsent bar's, the selection bar's) | the same, while the Threads tab shows the sidebar |
+| `send` | the first Send to agent in the Activity drawer (a thread card's, the unsent bar's, the selection bar's) | the same, while the Activity tab shows the drawer |
 
 A control is shown when it is laid out with a box, visible (opacity and
 visibility included), not disabled, and under nothing inert or hidden from

@@ -127,8 +127,9 @@
     /** The view shown, its switch, and the side the timeline's band is on
      * (the sidebar's outer edge; right by default): with it, the sidebar
      * leads its list with the Timeline | Threads tabs, which load apart
-     * (SidebarViews.svelte). Without it (the extension's side panel), the
-     * thread list alone. */
+     * (SidebarViews.svelte), and is named Activity, as the drawer is.
+     * Without it (the extension's side panel), the thread list alone, named
+     * Comment threads. */
     view?: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right" };
     /** The New comment box, the working strips, the Addressed group, the
      * views (with `view`) and the selection bar, already loaded (the
@@ -320,7 +321,7 @@
     numbers={p.numbers ?? s.numbers} detached={s.detached} above={p.above} onSeen={p.onSeen} onSelect={p.onSelect} {card} {sections} {empty} note={p.noReply && p.threads.length ? p.noReply : ""} />
 {/snippet}
 
-<aside class="sidebar" aria-label="Comment threads" bind:this={aside}>
+<aside class="sidebar" aria-label={p.view ? "Activity" : "Comment threads"} bind:this={aside}>
   {#if p.questions}{@render p.questions()}{:else}<div class="questions-slot"></div>{/if}
   <!-- Below the questions for the viewer, above every thread. -->
   {#if p.compose}

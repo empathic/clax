@@ -1,17 +1,31 @@
 <script lang="ts">
   // The artifact view's closed sidebar: the strip (Rail.svelte) on the edge
-  // the drawer docks to, wired to the controller; activating it shows the
-  // threads. The timeline it draws is the sidebar's (timeline-model.ts),
+  // the drawer docks to, wired to the controller; activating it expands the
+  // Activity drawer. The timeline it draws is the sidebar's (timeline-model.ts),
   // over the same threads, versions, agents at work and ClaxBot's threads.
   // It comes in the sidebar's chunk, after the first paint (`loadSidebar`,
   // sidebar-chunk.ts); the sidebar island holds its box until then.
   // The plot's height, which says how many lines fit, is measured here.
-  import { botView } from "../bot/send.svelte";
+  // While the drawer stays collapsed the strip tells of what happens: a
+  // comment this view posts (the drawer does not open for it:
+  // ArtifactController.submitDraft, `posted`), an agent's reply on a thread,
+  // a send of the thread it told of, a new version. Each marks the strip
+  // (`fresh`) until the drawer opens, which takes the strip away, and puts
+  // the box beside it (StripFlag.svelte) that says what happened, with
+  // Send (for a comment sent to no one, to the agent a Send goes to, as the
+  // sidebar's: ShellSidebar.svelte) and Show. Show, and a press on a
+  // version's fly-out, open the drawer there.
+  import { untrack } from "svelte";
+  import { BOT, botView, sendToBot } from "../bot/send.svelte";
   import type { ArtifactController, Loaded, ViewState } from "../view/artifact-controller";
+  import { ownTarget, sendsFor } from "../view/send-menu";
+  import { sidebarSections } from "../view/sidebar-model";
+  import { type Flag, type News, type Seen, flagOf, news } from "../view/strip-model";
   import { timeline } from "../view/timeline-model";
   import { asking } from "./asking.svelte";
-  import { drawer } from "./drawer.svelte";
+  import { drawer, motion } from "./drawer.svelte";
   import Rail from "./Rail.svelte";
+  import StripFlag from "./StripFlag.svelte";
 
   let { ctl, s }: { ctl: ArtifactController; s: ViewState & { data: Loaded } } = $props();
   // Each input on its own, so the timeline is computed again only when one
@@ -24,24 +38,26 @@
   const tl = $derived(timeline({ threads, versions, working, claimed, me }));
   let height = $state(0);
   let box: HTMLElement | undefined;
-  // Showing the threads puts the drawer in the strip's place, taking the
-  // strip's button away: when it held focus, focus goes on to the drawer's
-  // Hide threads, which closes it again (as Hide threads hands it back to
-  // the strip, DrawerChrome.svelte), once the drawer is in the island.
+  // Expanding puts the drawer in the strip's place, taking the strip's
+  // controls away: when the strip held focus, focus goes on to the drawer's
+  // collapse control, in the same corner, which collapses it again (as that
+  // hands focus back to the strip's expand control, DrawerChrome.svelte),
+  // once the drawer is in the island.
   // It stops looking once the drawer is there, or the strip is back without
   // it, and at the latest once the strip has gone: the drawer takes its
   // place in the same update, so a last look follows that update, and none
   // after it.
   let waiting: MutationObserver | null = null;
-  const open = () => {
+  const open = (act: () => void = () => ctl.togglePanel()) => {
     const island = box?.parentElement;
     const held = !!box?.contains(document.activeElement);
-    ctl.togglePanel();
+    motion.mark();
+    act();
     if (!held || !island) return;
-    const go = () => { const b = island.querySelector<HTMLElement>('.drawer button[aria-label="Hide threads"]'); b?.focus(); return !!b; };
+    const go = () => { const b = island.querySelector<HTMLElement>(".drawer button.drawer-toggle"); b?.focus(); return !!b; };
     if (go()) return;
     waiting?.disconnect();
-    const mo = new MutationObserver(() => { if (go() || island.querySelector("button.rail")) mo.disconnect(); });
+    const mo = new MutationObserver(() => { if (go() || island.querySelector(".rail-toggle")) mo.disconnect(); });
     mo.observe(island, { childList: true, subtree: true });
     waiting = mo;
   };
@@ -51,6 +67,45 @@
     // Its records of this update reach it first, in their own microtask.
     if (mo) queueMicrotask(() => mo.disconnect());
   });
+  // The pins' numbers, which the box and the fly-outs name threads by.
+  const numbers = $derived(sidebarSections(threads, s.resolved, s.file, f => ctl.holds(f, s)).numbers);
+  const posted = $derived(s.posted ?? null);
+  let fresh = $state(false);
+  let flag: (Flag & { key: number }) | null = $state(null);
+  let key = 0;
+  // svelte-ignore state_referenced_locally
+  let seen: Seen = { threads, versions };
+  // svelte-ignore state_referenced_locally
+  let told = posted;
+  const tell = (n: News) => {
+    flag = { ...flagOf(n, id => numbers.get(id), id => threads.find(t => t.id === id)), key: ++key };
+    fresh = true;
+  };
+  $effect(() => {
+    const now: Seen = { threads, versions };
+    const mine = posted;
+    const list = news(seen, now);
+    seen = now;
+    untrack(() => {
+      // This view's post leads; a send tells only of the thread the box is about.
+      if (mine && mine !== told) { told = mine; tell({ kind: "posted", tid: mine }); return; }
+      const n = list.find(x => x.kind !== "sent" || x.tid === flag?.tid);
+      if (n) tell(n);
+    });
+  });
+  const target = $derived(botView.chosen && botView.agent?.live ? BOT : s.sendTo ?? ownTarget(s.agents, sendsFor(s.agents, s.me)));
+  const send = (tid: string | null) => {
+    const t = threads.find(x => x.id === tid);
+    if (!t) return;
+    if (target === BOT) { void sendToBot(ctl, [t.id]); return; }
+    if (target && target !== s.sendTo) ctl.chooseTarget(target);
+    ctl.sendThread(t);
+  };
+  // Opens the drawer on thread `tid` (a pin's open: it is selected and brought into view), or as it is.
+  const show = (tid: string | null) => {
+    const t = tid ? threads.find(x => x.id === tid) : undefined;
+    open(t ? () => ctl.openPin(t) : undefined);
+  };
   const plot = (el: HTMLElement) => {
     box = el;
     const at = el.querySelector<HTMLElement>(".rail-plot");
@@ -64,6 +119,11 @@
   };
 </script>
 
-<aside class="rail" aria-label="Comment threads" {@attach plot}>
-  <Rail {tl} side={drawer.prefs.layout === "left" ? "left" : "right"} working={s.working.length > 0} asking={asking.current} {height} onOpen={open} />
+<aside class="rail" aria-label="Activity" {@attach plot}>
+  <Rail {tl} side={drawer.prefs.layout === "left" ? "left" : "right"} working={s.working.length > 0} asking={asking.current} {height} onOpen={() => open()}
+    {threads} {numbers} {fresh} onShow={show} />
+  {#if flag}
+    <StripFlag {flag} side={drawer.prefs.layout === "left" ? "left" : "right"} sendLabel={`Send to @${target ?? "agent"}`}
+      onSend={() => send(flag?.tid ?? null)} onShow={() => show(flag?.tid ?? null)} onGone={() => { flag = null; }} />
+  {/if}
 </aside>

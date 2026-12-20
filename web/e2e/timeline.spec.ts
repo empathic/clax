@@ -85,7 +85,8 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     // group headings are a tab away.
     await expect(page.locator(".thread-card")).toHaveCount(0);
     await expect(page.locator(".section-open")).toHaveCount(0);
-    await expect(page.locator(".sb-tabs .tl-needs")).toHaveText("1 needs you");
+    await expect(page.locator("#sb-tab-threads .sb-badge")).toHaveText("1");
+    await expect(tab(page, "Threads")).toHaveAccessibleName("Threads, 1 needs you");
   });
 
   test(`a whole-artifact comment posted above the Timeline closes its composer, and its thread is a row`, async ({ page }) => {
@@ -121,7 +122,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect.poll(() => lineOf(page, tid)).toBe("v2 · Two columns");
     // Listed once, under its newest line.
     await expect(page.locator(`.timeline .tl-row[data-row="${tid}"]`)).toHaveCount(1);
-    await expect(page.locator(".sb-tabs .tl-needs")).toHaveCount(0);
+    await expect(page.locator("#sb-tab-threads .sb-badge")).toHaveCount(0);
     await row(page, tid).click();
     // Reply posts on a key only once a pointer has pressed in the shell.
     const reply = card.getByRole("textbox", { name: "Reply" });
@@ -314,22 +315,22 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await prefer(page, TIMELINE);
     const { aid } = await fresh(`Strip`, 1);
     await openArtifact(page, d.base, aid, 1);
-    await page.getByRole("button", { name: "Hide threads" }).click();
+    await page.getByRole("button", { name: "Collapse activity" }).click();
     await expect(page.locator("div.drawer")).toHaveCount(0);
-    const strip = page.locator("button.rail");
-    await expect(strip).toHaveAccessibleName("Threads: 1 pending, 1 needs you. Show threads");
+    const strip = page.locator(".rail-toggle");
+    await expect(strip).toHaveAccessibleName("Expand activity: 1 pending, 1 needs you");
     const r = await box(page.locator("aside.rail"));
     const width = page.viewportSize()!.width;
     expect(r.width).toBe(56);
     expect(r.x + r.width).toBe(width);
     expect((await box(page.locator(".stage"))).width).toBe(width - 56);
     await airAround(page);
-    // From the keyboard: the drawer it opens takes the focus, on its Hide threads.
+    // From the keyboard: the drawer it opens takes the focus, on its collapse control in the same corner.
     await strip.focus();
     await page.keyboard.press("Enter");
     await expect(page.locator("div.drawer")).toBeVisible();
     await expect(page.locator("aside.rail")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Hide threads" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Collapse activity" })).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(strip).toBeVisible();
     // And by a click.
@@ -344,9 +345,9 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await openArtifact(page, d.base, aid, 1);
     await expect(page.locator("div.drawer")).toBeVisible();
     expect((await box(page.locator("div.drawer"))).x).toBe(0);
-    await page.getByRole("button", { name: "Hide threads" }).click();
-    const strip = page.locator("button.rail");
-    await expect(strip).toHaveAccessibleName("Threads: 2 pending, 2 need you. Show threads");
+    await page.getByRole("button", { name: "Collapse activity" }).click();
+    const strip = page.locator(".rail-toggle");
+    await expect(strip).toHaveAccessibleName("Expand activity: 2 pending, 2 need you");
     const r = await box(page.locator("aside.rail"));
     expect(r.x).toBe(0);
     expect(r.width).toBe(56);
@@ -365,15 +366,16 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     expect((await box(page.locator(".stage"))).x).toBe(56);
   });
 
-  test(`an artifact with no threads leaves no strip, and the page its whole width`, async ({ page }) => {
+  test(`an artifact with no threads still leaves the strip, saying No comments over its versions`, async ({ page }) => {
     await prefer(page, TIMELINE);
     const { aid } = await fresh(`Empty`, 0);
     await openArtifact(page, d.base, aid, 1);
     await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by claude" })).toHaveCount(1);
-    await page.getByRole("button", { name: "Hide threads" }).click();
+    await page.getByRole("button", { name: "Collapse activity" }).click();
     await expect(page.locator("div.drawer")).toHaveCount(0);
-    await expect(page.locator("aside.rail")).toHaveCount(0);
-    expect((await box(page.locator(".stage"))).width).toBe(page.viewportSize()!.width);
+    await expect(page.locator("aside.rail .rail-quiet")).toHaveText("No comments");
+    await expect(page.locator("aside.rail .rail-l.rail-lv")).toHaveText(["v1"]);
+    expect((await box(page.locator(".stage"))).width).toBe(page.viewportSize()!.width - 56);
   });
 
   test(`at phone width the Timeline is the Threads sheet, and there is no strip`, async ({ page }) => {
@@ -384,7 +386,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     // The threads start hidden on a phone: the page, and no strip.
     await expect(page.locator(".phone-tabs")).toBeVisible();
     await expect(page.locator("aside.rail")).toHaveCount(0);
-    await page.locator(".phone-tabs").getByRole("button", { name: /^Threads/ }).click();
+    await page.locator(".phone-tabs").getByRole("button", { name: /^Activity/ }).click();
     await expect(tab(page, "Timeline")).toHaveAttribute("aria-selected", "true");
     await expect(row(page, tid)).toBeVisible();
     expect((await box(page.locator("aside.sidebar"))).width).toBe(390);
@@ -408,7 +410,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
         expect(list.width).toBeLessThanOrEqual(720);
         expect(list.x).toBe((await box(page.locator(".sb-tabs"))).x);
       }
-      await page.getByRole("button", { name: "Hide threads" }).click();
+      await page.getByRole("button", { name: "Collapse activity" }).click();
       await expect(page.locator("div.drawer")).toHaveCount(0);
       await expect(page.locator("aside.rail")).toHaveCount(0);
       expect(await fits()).toBe(true);

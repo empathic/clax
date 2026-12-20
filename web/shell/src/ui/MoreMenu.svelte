@@ -1,9 +1,9 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
-  // The top bar's ⋯ menu: wider than a phone, where the bar has no Threads
-  // button (the closed sidebar's strip and this item reach the threads; the
-  // phone has its Threads tab), it leads with Show threads or Hide threads
+  // The top bar's ⋯ menu: wider than a phone, where the bar has no Activity
+  // button (the closed sidebar's strip and this item reach the drawer; the
+  // phone has its Activity tab), it leads with Show activity or Hide activity
   // (`threads`), as the sidebar is, with the open threads' count, which
   // shows or hides the sidebar and closes the menu with focus back on its
   // button; while an agent's question about the artifact is open and the
@@ -106,7 +106,7 @@
   </button>
   {#if open}
     <div class="more-menu" role="menu" bind:this={menu}>
-      {#if reach && !phone}<button type="button" role="menuitem" tabindex="-1" class="ghost threads-item" aria-label={`${threads!.open ? "Hide" : "Show"} threads, ${threads!.count} open${asks ? `, ${ASKING}` : ""}`} onclick={() => { close(); threads!.toggle(); }}>{threads!.open ? "Hide" : "Show"} threads <span class="usage-n">{threads!.count}</span></button>{/if}
+      {#if reach && !phone}<button type="button" role="menuitem" tabindex="-1" class="ghost threads-item" aria-label={`${threads!.open ? "Hide" : "Show"} activity, ${threads!.count} open${asks ? `, ${ASKING}` : ""}`} onclick={() => { close(); threads!.toggle(); }}>{threads!.open ? "Hide" : "Show"} activity <span class="usage-n">{threads!.count}</span></button>{/if}
       {#if phone && getHref}<a role="menuitem" tabindex="-1" href={getHref} onclick={close}>Get in Clax</a>{/if}
       {#if phone && onVersions}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onVersions(); }}>{pageHref ? "Snapshots" : "Versions"}</button>{/if}
       {#if phone && onPeople}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPeople(); }}>People and agents</button>{/if}

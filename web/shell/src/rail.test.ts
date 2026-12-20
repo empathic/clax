@@ -7,7 +7,7 @@ import type { Thread } from "./threads";
 import Rail from "./ui/Rail.svelte";
 import SidebarIsland from "./ui/SidebarIsland.svelte";
 import { railShows } from "./ui/sidebar-chunk";
-import type { Line, Timeline } from "./view/timeline-model";
+import type { Line, ThreadState, Timeline } from "./view/timeline-model";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -24,11 +24,11 @@ const versions = (n: number, older = 0): Line[] => Array.from({ length: n }, (_,
   ids: [], here: [], pending: 2, waiting: 1,
 }));
 
-function rail(t: Timeline, more: Partial<{ side: "left" | "right"; working: boolean; asking: boolean; height: number }> = {}) {
+function rail(t: Timeline, more: Partial<{ side: "left" | "right"; working: boolean; asking: boolean; height: number; fresh: boolean }> = {}) {
   const onOpen = vi.fn();
   const m = mount(Rail, { tl: t, side: "right" as "left" | "right", working: false, height: 400, onOpen, ...more });
-  const button = m.root.querySelector<HTMLButtonElement>("button.rail")!;
-  const svg = m.root.querySelector("svg")!;
+  const button = m.root.querySelector<HTMLButtonElement>("button.rail-toggle")!;
+  const svg = m.root.querySelector(".rail-plot svg")!;
   // The band's labels, positioned over it: their texts, and the vertical centres they are placed at.
   const label = (cls: string) => Array.from(m.root.querySelectorAll<HTMLElement>(`.rail-l.${cls}`));
   const labels = (cls: string) => label(cls).map(e => e.textContent);
@@ -42,17 +42,16 @@ const firstX = (p: Element | null) => Number(/^M([\d.]+)/.exec(p?.getAttribute("
 const xsOf = (p: Element | null) => Array.from((p?.getAttribute("d") ?? "").matchAll(/([MLH])(-?[\d.]+)/g), r => Number(r[2]));
 
 describe("railShows", () => {
-  const s = { panel: false, threads: [{}], deleted: false };
-  it("is true for a closed panel docked left or right, wider than a phone, outside inspecting, with a thread", () => {
+  const s = { panel: false, deleted: false };
+  it("is true for a closed panel docked left or right, wider than a phone, outside inspecting, with or without a thread", () => {
     expect(railShows(s, "right", true, false)).toBe(true);
     expect(railShows(s, "left", true, false)).toBe(true);
     // No layout stored is docked right.
     expect(railShows(s, "", true, false)).toBe(true);
     expect(railShows(s, undefined, true, false)).toBe(true);
   });
-  it("is false with the panel open, no threads, a deleted artifact, a bottom or floating drawer, at phone width, or inspecting", () => {
+  it("is false with the panel open, a deleted artifact, a bottom or floating drawer, at phone width, or inspecting", () => {
     expect(railShows({ ...s, panel: true }, "right", true, false)).toBe(false);
-    expect(railShows({ ...s, threads: [] }, "right", true, false)).toBe(false);
     expect(railShows({ ...s, deleted: true }, "right", true, false)).toBe(false);
     expect(railShows(s, "bottom", true, false)).toBe(false);
     expect(railShows(s, "float", true, false)).toBe(false);
@@ -62,30 +61,90 @@ describe("railShows", () => {
 });
 
 describe("Rail", () => {
-  it("is one button that names the counts and shows the threads", () => {
+  it("has one expand control, collapsed, that names the counts and expands the drawer, and a press anywhere else on it does too", () => {
     const { m, button, onOpen } = rail(tl(3, 2));
-    expect(m.root.querySelectorAll("button")).toHaveLength(1);
-    expect(button.getAttribute("aria-label")).toBe("Threads: 3 pending, 2 need you. Show threads");
+    // The keys reach one control; the strip's surface takes the pointer alone.
+    expect(Array.from(m.root.querySelectorAll("button")).filter(b => b.tabIndex >= 0)).toEqual([button]);
+    expect(button.getAttribute("aria-label")).toBe("Expand activity: 3 pending, 2 need you");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.title).toBe("Expand activity");
     expect(button.dataset.shellControl).toBe("threads");
     // A native button: Enter and Space activate it as a click.
     expect(button.type).toBe("button");
     expect(button.hasAttribute("tabindex")).toBe(false);
     flush(() => button.click());
     expect(onOpen).toHaveBeenCalledTimes(1);
+    const hit = m.root.querySelector<HTMLButtonElement>("button.rail-hit")!;
+    expect(hit.getAttribute("aria-hidden")).toBe("true");
+    flush(() => hit.click());
+    expect(onOpen).toHaveBeenCalledTimes(2);
     expect(Array.from(m.root.querySelectorAll(".rail-n"), e => e.textContent)).toEqual(["3", "2"]);
     expect(Array.from(m.root.querySelectorAll(".rail-cap"), e => e.textContent)).toEqual(["pending", "need you"]);
     m.unmount();
   });
 
+  it("says No comments, and draws the versions alone, with no thread", () => {
+    const { m, button, labels, svg } = rail(tl(0, 0, versions(3)));
+    expect(button.getAttribute("aria-label")).toBe("Expand activity: no comments");
+    expect(m.root.querySelector(".rail-quiet")!.textContent).toBe("No comments");
+    expect(m.root.querySelector(".rail-n")).toBeNull();
+    expect(labels("rail-lv")).toEqual(["v3", "v2", "v1"]);
+    expect(count(svg.querySelector(".rail-tick"))).toBe(3);
+    m.unmount();
+  });
+
+  it("gives each version drawn its own stretch and fly-out: its note, who published it, what it addressed and the lines since, each opening the drawer there", () => {
+    const t = { id: "t1", comments: [{ body: "Make the hero  shorter" }] } as unknown as Thread;
+    const lines: Line[] = [
+      ...versions(2),
+      { ...versions(3)[2], note: "Two columns", ids: ["t1"] },
+      { key: "made:t2", at: new Date(2026, 10, 13, 10, 5).toISOString(), kind: "made", who: "Mia", agent: false, mine: false, ids: ["t2"], here: ["t2"], pending: 2, waiting: 1 },
+    ];
+    const t2 = { id: "t2", comments: [{ body: "The button colour" }] } as unknown as Thread;
+    const stateOf = new Map<string, ThreadState>([["t1", { kind: "addressed", v: 3 }], ["t2", { kind: "unsent" }]]);
+    const onShow = vi.fn();
+    const m = mount(Rail, { tl: { lines, pending: ["t2"], waiting: ["t2"], stateOf }, side: "right" as const, working: false, height: 400, onOpen: vi.fn(),
+      threads: [t, t2], numbers: new Map([["t1", 1], ["t2", 2]]), now: new Date(2026, 10, 13, 10, 10), onShow });
+    const zones = Array.from(m.root.querySelectorAll<HTMLElement>(".rail-zone"));
+    expect(zones.map(z => z.querySelector(".rail-zb")!.getAttribute("aria-label"))).toEqual(["v3: Two columns. Expand activity", "v2: published by claude. Expand activity", "v1: published by claude. Expand activity"]);
+    // Stacked, each from the one above to half a step below its line: v3's line is the second (32 + 18), the made line above it.
+    expect(zones.map(z => [z.style.top, z.style.height])).toEqual([["0px", "59px"], ["59px", "18px"], ["77px", "18px"]]);
+    const v3 = zones[0].querySelector(".rail-fly")!;
+    expect(v3.getAttribute("role")).toBe("group");
+    expect(v3.querySelector(".fly-v b")!.textContent).toBe("Two columns");
+    expect(v3.querySelector(".fly-sub")!.textContent).toBe("Published by claude · current, addressing 1 comment:");
+    expect(Array.from(v3.querySelectorAll(".fly-addr .fly-row"), r => r.textContent)).toEqual(["1Make the hero shorter✓ v3"]);
+    expect(v3.querySelector(".fly-h")!.textContent).toBe("Since v3");
+    expect(v3.querySelector(".fly-head .fly-t")!.textContent).toBe("Mia commented, sent to no one");
+    flush(() => v3.querySelector<HTMLButtonElement>(".fly-head")!.click());
+    expect(onShow).toHaveBeenLastCalledWith("t2");
+    flush(() => v3.querySelector<HTMLButtonElement>(".fly-addr .fly-row")!.click());
+    expect(onShow).toHaveBeenLastCalledWith("t1");
+    flush(() => zones[1].querySelector<HTMLButtonElement>(".rail-zb")!.click());
+    expect(onShow).toHaveBeenLastCalledWith(null);
+    expect(zones[2].querySelector(".fly-v b")!.textContent).toBe("First version");
+    expect(zones[2].querySelector(".rail-fly")!.textContent).toContain("It addressed no comments.");
+    m.unmount();
+  });
+
+  it("pulses a mark at the newest line while something new waits", () => {
+    const quiet = rail(tl(2, 1, versions(2)));
+    expect(quiet.svg.querySelector(".rail-new.on")).toBeNull();
+    quiet.m.unmount();
+    const r = rail(tl(2, 1, versions(2)), { fresh: true });
+    expect(r.svg.querySelector(".rail-new.on")!.getAttribute("cy")).toBe("32");
+    r.m.unmount();
+  });
+
   it("says 1 needs you, and leaves the clause out when nothing waits on a person", () => {
     const one = rail(tl(3, 1));
-    expect(one.button.getAttribute("aria-label")).toBe("Threads: 3 pending, 1 needs you. Show threads");
+    expect(one.button.getAttribute("aria-label")).toBe("Expand activity: 3 pending, 1 needs you");
     expect(Array.from(one.m.root.querySelectorAll(".rail-cap"), e => e.textContent)).toEqual(["pending", "needs you"]);
     // Two lines, one word each, to fit the strip.
     expect(Array.from(one.m.root.querySelectorAll(".rail-cap.two > span"), e => e.textContent)).toEqual(["needs", "you"]);
     one.m.unmount();
     const none = rail(tl(4, 0));
-    expect(none.button.getAttribute("aria-label")).toBe("Threads: 4 pending. Show threads");
+    expect(none.button.getAttribute("aria-label")).toBe("Expand activity: 4 pending");
     expect(Array.from(none.m.root.querySelectorAll(".rail-n"), e => e.textContent)).toEqual(["4"]);
     none.m.unmount();
   });
@@ -124,14 +183,14 @@ describe("Rail", () => {
   it("shows a dot in the waiting colour on the inner edge, and says so, while a question waits", () => {
     const quiet = rail(tl(2, 1));
     expect(quiet.svg.querySelector(".rail-q.on")).toBeNull();
-    expect(quiet.button.getAttribute("aria-label")).toBe("Threads: 2 pending, 1 needs you. Show threads");
+    expect(quiet.button.getAttribute("aria-label")).toBe("Expand activity: 2 pending, 1 needs you");
     quiet.m.unmount();
     for (const side of ["right", "left"] as const) {
       // The tally at its widest and an agent at work: the dot keeps clear of both, inside the plot.
       const r = rail(tl(9, 1), { side, asking: true, working: true });
       const q = r.svg.querySelector(".rail-q.on")!;
       expect(q).not.toBeNull();
-      expect(r.button.getAttribute("aria-label")).toBe("Threads: 9 pending, 1 needs you, a question for you. Show threads");
+      expect(r.button.getAttribute("aria-label")).toBe("Expand activity: 9 pending, 1 needs you, a question for you");
       const cx = Number(q.getAttribute("cx")), rq = Number(q.getAttribute("r"));
       expect(cx - rq).toBeGreaterThanOrEqual(0);
       expect(cx + rq).toBeLessThanOrEqual(55);
@@ -146,7 +205,7 @@ describe("Rail", () => {
 
   it("draws the band newest first, a step per line, with its labels, all hidden from assistive technology", () => {
     const { m, svg, labels, ys } = rail(tl(2, 1, versions(3)));
-    expect(m.root.querySelector(".rail-plot")!.getAttribute("aria-hidden")).toBe("true");
+    expect(m.root.querySelector(".rail-clip")!.getAttribute("aria-hidden")).toBe("true");
     expect(svg.closest(".rail-plot")).not.toBeNull();
     expect(labels("rail-lv")).toEqual(["v3", "v2", "v1"]);
     // One step (18 px) between lines.
@@ -221,19 +280,22 @@ describe("the sidebar island with the panel closed", () => {
   function island(threads: Thread[] = [thread], media: (q: string) => unknown = (q: string) => ({ matches: q === "(min-width: 701px)", media: q, addEventListener() {}, removeEventListener() {} })) {
     vi.stubGlobal("matchMedia", media);
     const state = writable({ error: null, origin: "", data: { versions: [], artifact: { owner_harness: "claude" } }, panel: false, deleted: false, threads, working: [], me: null,
-      resolved: {}, selected: null, file: "index.html", commenting: false, agents: [], attention: null, decided: null, selection: { ids: [], anchor: null }, batchNote: "", batchBusy: false, sendTo: null });
-    const ctl = { id: "7q3k9mzx2b4t", state, setNotice: vi.fn(), openCount: () => threads.length, holds: () => true, shown: () => 1,
-      togglePanel: vi.fn(() => state.update(x => ({ ...x, panel: !x.panel }))) };
+      resolved: {}, selected: null, file: "index.html", commenting: false, agents: [], attention: null, decided: null, selection: { ids: [], anchor: null }, batchNote: "", batchBusy: false, sendTo: null as string | null,
+      posted: null as string | null });
+    const ctl = { id: "7q3k9mzx2b4t", state, setNotice: vi.fn(), setStrip: vi.fn(), openCount: () => threads.length, holds: () => true, shown: () => 1,
+      togglePanel: vi.fn(() => state.update(x => ({ ...x, panel: !x.panel }))), sendThread: vi.fn(), chooseTarget: vi.fn(),
+      openPin: vi.fn(() => state.update(x => ({ ...x, panel: true }))) };
     return { m: mount(SidebarIsland, { ctl: ctl as never }), ctl };
   }
-  const strip = (m: { root: HTMLElement }) => vi.waitFor(() => { flush(); const b = m.root.querySelector<HTMLButtonElement>("button.rail"); expect(b).not.toBeNull(); return b!; });
+  const strip = (m: { root: HTMLElement }) => vi.waitFor(() => { flush(); const b = m.root.querySelector<HTMLButtonElement>("button.rail-toggle"); expect(b).not.toBeNull(); return b!; });
 
-  it("hands focus to the drawer's Hide threads when the strip held it", async () => {
+  it("hands focus to the drawer's collapse control when the strip held it", async () => {
     const { m } = island();
     const button = await strip(m);
     button.focus();
     flush(() => button.click());
-    await vi.waitFor(() => { flush(); expect(document.activeElement?.getAttribute("aria-label")).toBe("Hide threads"); });
+    await vi.waitFor(() => { flush(); expect(document.activeElement?.getAttribute("aria-label")).toBe("Collapse activity"); });
+    expect(document.activeElement?.getAttribute("aria-expanded")).toBe("true");
     expect(m.root.querySelector(".drawer")!.contains(document.activeElement)).toBe(true);
     m.unmount();
   });
@@ -260,7 +322,7 @@ describe("the sidebar island with the panel closed", () => {
     const button = await strip(m);
     (document.activeElement as HTMLElement | null)?.blur();
     flush(() => button.click());
-    await vi.waitFor(() => { flush(); expect(m.root.querySelector(".drawer button[aria-label='Hide threads']")).not.toBeNull(); });
+    await vi.waitFor(() => { flush(); expect(m.root.querySelector(".drawer button.drawer-toggle")).not.toBeNull(); });
     await vi.dynamicImportSettled();
     flush();
     expect(document.activeElement).toBe(document.body);
@@ -279,24 +341,25 @@ describe("the sidebar island with the panel closed", () => {
     resize(false);
     expect(m.root.querySelector(".rail")).toBeNull();
     resize(true);
-    expect(m.root.querySelector("button.rail")).not.toBeNull();
+    expect(m.root.querySelector("button.rail-toggle")).not.toBeNull();
     m.unmount();
   });
 
   it("names its empty box as the drawer's is named", () => {
     const { m } = island();
-    expect(m.root.querySelector('aside.rail[aria-busy="true"]')!.getAttribute("aria-label")).toBe("Comment threads");
+    expect(m.root.querySelector('aside.rail[aria-busy="true"]')!.getAttribute("aria-label")).toBe("Activity");
     m.unmount();
   });
 
   it("holds the strip's box until its chunk loads, then shows the strip, which opens the threads", async () => {
     const { m, ctl } = island();
     expect(m.root.querySelector('aside.rail[aria-busy="true"]')).not.toBeNull();
-    expect(m.root.querySelector("button.rail")).toBeNull();
-    const button = await vi.waitFor(() => { flush(); const b = m.root.querySelector<HTMLButtonElement>("button.rail"); expect(b).not.toBeNull(); return b!; });
+    expect(m.root.querySelector("button.rail-toggle")).toBeNull();
+    const button = await vi.waitFor(() => { flush(); const b = m.root.querySelector<HTMLButtonElement>("button.rail-toggle"); expect(b).not.toBeNull(); return b!; });
     expect(m.root.querySelector("aside.rail[aria-busy]")).toBeNull();
     expect(button.closest("aside.rail")).not.toBeNull();
-    expect(button.getAttribute("aria-label")).toBe("Threads: 1 pending, 1 needs you. Show threads");
+    expect(button.closest("aside.rail")!.getAttribute("aria-label")).toBe("Activity");
+    expect(button.getAttribute("aria-label")).toBe("Expand activity: 1 pending, 1 needs you");
     flush(() => button.click());
     expect(ctl.togglePanel).toHaveBeenCalledTimes(1);
     m.unmount();
@@ -305,28 +368,91 @@ describe("the sidebar island with the panel closed", () => {
   it("shows the question's dot as <html data-questions> comes and goes, the strip's box unchanged", async () => {
     const { m } = island();
     const button = await strip(m);
-    expect(button.querySelector(".rail-q.on")).toBeNull();
-    const svg = button.querySelector("svg")!;
+    const shown = button.closest("div.rail")!;
+    expect(shown.querySelector(".rail-q.on")).toBeNull();
+    const svg = shown.querySelector(".rail-plot svg")!;
     document.documentElement.toggleAttribute("data-questions", true);
     try {
-      await vi.waitFor(() => { flush(); expect(button.querySelector(".rail-q.on")).not.toBeNull(); });
-      expect(button.getAttribute("aria-label")).toBe("Threads: 1 pending, 1 needs you, a question for you. Show threads");
+      await vi.waitFor(() => { flush(); expect(shown.querySelector(".rail-q.on")).not.toBeNull(); });
+      expect(button.getAttribute("aria-label")).toBe("Expand activity: 1 pending, 1 needs you, a question for you");
       // The same button and drawing: the dot is drawn in place.
-      expect(m.root.querySelector("button.rail")).toBe(button);
-      expect(button.querySelector("svg")).toBe(svg);
+      expect(m.root.querySelector("button.rail-toggle")).toBe(button);
+      expect(shown.querySelector(".rail-plot svg")).toBe(svg);
     } finally { document.documentElement.removeAttribute("data-questions"); }
-    await vi.waitFor(() => { flush(); expect(button.querySelector(".rail-q.on")).toBeNull(); });
+    await vi.waitFor(() => { flush(); expect(shown.querySelector(".rail-q.on")).toBeNull(); });
     m.unmount();
   });
 
-  it("shows no strip docked at the bottom, or with no threads", () => {
+  it("shows no strip docked at the bottom", () => {
     document.documentElement.dataset.drawer = "bottom";
     const bottom = island();
     expect(bottom.m.root.querySelector(".rail")).toBeNull();
     bottom.m.unmount();
-    delete document.documentElement.dataset.drawer;
-    const empty = island([]);
-    expect(empty.m.root.querySelector(".rail")).toBeNull();
-    empty.m.unmount();
+  });
+
+  it("shows the strip with no threads, saying so", async () => {
+    const { m } = island([]);
+    const button = await strip(m);
+    expect(button.getAttribute("aria-label")).toBe("Expand activity: no comments");
+    expect(m.root.querySelector(".rail-quiet")!.textContent).toBe("No comments");
+    m.unmount();
+  });
+
+  describe("while the drawer stays collapsed", () => {
+    const clock = () => (globalThis as unknown as { claxTestClock: { advance(ms: number): void; dueIn(l: string): number | null } }).claxTestClock;
+    const box = (m: { root: HTMLElement }) => m.root.querySelector<HTMLElement>(".strip-flag");
+    const posted = async () => {
+      const { m, ctl } = island();
+      await strip(m);
+      flush(() => ctl.state.update(x => ({ ...x, posted: "tr1" })));
+      return { m, ctl };
+    };
+
+    it("says a comment it posted is sent to no one, offers to send it and to show it, and marks the strip", async () => {
+      const { m, ctl } = await posted();
+      expect(box(m)!.getAttribute("role")).toBe("status");
+      expect(box(m)!.querySelector("p")!.textContent).toMatch(/^(Comment 1|Your comment) posted\. Not sent to anyone yet\.$/);
+      expect(m.root.querySelector(".rail-new.on")).not.toBeNull();
+      const [send, show] = Array.from(box(m)!.querySelectorAll<HTMLButtonElement>(".strip-flag-acts button"));
+      expect(send.textContent).toBe("Send to @agent");
+      flush(() => send.click());
+      expect(ctl.sendThread).toHaveBeenCalledWith(thread);
+      // Its send tells of itself, in the same box.
+      flush(() => ctl.state.update(x => ({ ...x, threads: [{ ...thread, sent_to_agent: true }] })));
+      expect(box(m)!.querySelector("p")!.textContent).toMatch(/sent to an agent\.$/);
+      expect(Array.from(box(m)!.querySelectorAll(".strip-flag-acts button"))).toEqual([show]);
+      flush(() => show.click());
+      expect(ctl.openPin).toHaveBeenCalledTimes(1);
+      m.unmount();
+    });
+
+    it("fades six seconds after it appears, the strip's mark staying; not while the pointer or focus is in it", async () => {
+      const { m } = await posted();
+      const due = clock().dueIn("strip-flag")!;
+      expect(due).toBeGreaterThan(0);
+      expect(due).toBeLessThanOrEqual(6000);
+      flush(() => clock().advance(due - 1));
+      expect(box(m)).not.toBeNull();
+      flush(() => box(m)!.dispatchEvent(new Event("pointerenter")));
+      flush(() => clock().advance(1));
+      expect(box(m)!.classList.contains("strip-flag-out")).toBe(false);
+      flush(() => box(m)!.dispatchEvent(new Event("pointerleave")));
+      expect(box(m)!.classList.contains("strip-flag-out")).toBe(true);
+      flush(() => clock().advance(350));
+      expect(box(m)).toBeNull();
+      expect(m.root.querySelector(".rail-new.on")).not.toBeNull();
+      m.unmount();
+    });
+
+    it("tells of an agent's reply and of a new version, and × dismisses the box", async () => {
+      const { m, ctl } = island();
+      await strip(m);
+      const reply = { id: "tr1.2", thread_id: "tr1", author_kind: "agent" as const, author_name: "claude", via_harness: "claude-code", body: "Done", created_at: at };
+      flush(() => ctl.state.update(x => ({ ...x, threads: [{ ...thread, comments: [...thread.comments, reply], owner: { handle: "claude", name: null, person: null, live: true } }] })));
+      expect(box(m)!.querySelector("p")!.textContent).toMatch(/^@claude replied on (comment 1|your comment)\.$/);
+      flush(() => box(m)!.querySelector<HTMLButtonElement>(".strip-flag-x")!.click());
+      expect(box(m)).toBeNull();
+      m.unmount();
+    });
   });
 });

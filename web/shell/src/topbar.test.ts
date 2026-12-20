@@ -184,8 +184,8 @@ describe("Echo top bar parts", () => {
       return { m, b, items: Array.from(m.root.querySelectorAll<HTMLElement>("[role=menuitem]")) };
     };
     const closed = await items(false);
-    expect(closed.items.map(i => i.textContent!.replace(/\s+/g, " "))).toEqual(["Show threads 3", "Open raw", "Copy link"]);
-    expect(closed.items[0].getAttribute("aria-label")).toBe("Show threads, 3 open");
+    expect(closed.items.map(i => i.textContent!.replace(/\s+/g, " "))).toEqual(["Show activity 3", "Open raw", "Copy link"]);
+    expect(closed.items[0].getAttribute("aria-label")).toBe("Show activity, 3 open");
     expect(closed.items[0].getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(closed.items[0]);
     // Down and Up move from it as from any item.
@@ -198,8 +198,8 @@ describe("Echo top bar parts", () => {
     expect(document.activeElement).toBe(closed.b);
     closed.m.unmount();
     const open = await items(true);
-    expect(open.items[0].textContent!.replace(/\s+/g, " ")).toBe("Hide threads 3");
-    expect(open.items[0].getAttribute("aria-label")).toBe("Hide threads, 3 open");
+    expect(open.items[0].textContent!.replace(/\s+/g, " ")).toBe("Hide activity 3");
+    expect(open.items[0].getAttribute("aria-label")).toBe("Hide activity, 3 open");
     open.m.unmount();
     // At phone width the Threads tab stands in: no item.
     stubWidth(700);
@@ -225,7 +225,7 @@ describe("Echo top bar parts", () => {
       expect(qb.getAttribute("aria-label")).toBe("More, a question for you");
       flush(() => qb.click());
       await new Promise(r => setTimeout(r));
-      expect(quiet.root.querySelector("[role=menuitem]")!.getAttribute("aria-label")).toBe("Show threads, 2 open, a question for you");
+      expect(quiet.root.querySelector("[role=menuitem]")!.getAttribute("aria-label")).toBe("Show activity, 2 open, a question for you");
       quiet.unmount();
       // With the threads shown, no dot.
       const shown = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: threads(true) });
@@ -405,7 +405,7 @@ describe("Echo top bar parts", () => {
     const props = { panel: false, open: 3, onPage, onThreads };
     const m = mount(PhoneTabs, props);
     const group = m.root.querySelector("[role=group]")!;
-    expect(group.getAttribute("aria-label")).toBe("Page or threads");
+    expect(group.getAttribute("aria-label")).toBe("Page or activity");
     expect(m.root.querySelector("nav")).toBeNull();
     const [page, threads] = Array.from(group.querySelectorAll("button"));
     expect(page.getAttribute("aria-pressed")).toBe("true");

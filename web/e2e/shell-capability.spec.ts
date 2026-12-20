@@ -100,7 +100,7 @@ test(`a_ring_goes_after_six_seconds`, async ({ page }) => {
   // test moves past them, however long a loaded machine takes to check it.
   await pauseTime(page);
   expect(await press(page, f, "hl-threads")).toBe("true");
-  // No thread, so no strip: the more menu's button, whose menu shows the threads.
+  // The drawer open, so no strip: the more menu's button, whose menu hides it.
   await expectRingAround(page, moreButton(page));
   await quietEval(page, `globalThis.claxTestClock.advance(globalThis.claxTestClock.dueIn("coach-mark") - 1)`);
   await expect(ring(page)).toHaveCount(1);
@@ -131,7 +131,7 @@ test(`every_desktop_control_the_owner_sees_is_ringable`, async ({ page }) => {
   for (const name of ["comment", "threads", "versions", "fork", "publish"]) {
     expect(await press(page, f, `can-${name}`), name).toBe("true");
     expect(await press(page, f, `hl-${name}`), name).toBe("true");
-    // The threads, with no strip (no thread), are reached by the more menu's button.
+    // The drawer open leaves no strip: the threads are reached by the more menu's button.
     const shown = name === "threads" ? moreButton(page) : page.locator(`[data-shell-control="${name}"]:visible`).first();
     await expectRingAround(page, shown);
     await advance(page, 6_000);

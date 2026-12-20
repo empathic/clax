@@ -162,7 +162,7 @@ test("the thread panel fits a phone", async ({ page }) => {
   const { artifact } = await publish(d.base, d.token, "Phone threads", { "index.html": PAGE });
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(`${d.base}/a/${artifact.id}`);
-  await page.getByRole("button", { name: /^Threads/ }).click();
+  await page.getByRole("button", { name: /^Activity/ }).click();
   await expect(page.locator("aside.sidebar")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });

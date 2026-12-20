@@ -1,0 +1,107 @@
+// The collapsed Activity drawer's strip (web/shell/src/ui/Rail.svelte,
+// ShellRail.svelte, StripFlag.svelte): posting a comment while the drawer
+// is collapsed leaves it collapsed, the strip marks what is new and a box
+// beside it says what happened, with Send and Show; the box fades six
+// seconds after it appears, on the shell's clock, unless the pointer is in
+// it. An agent's reply while collapsed is told the same way. Each version
+// on the strip has its own fly-out, whose lines open the drawer there.
+// Between 701 and 899 px wide the drawer starts collapsed.
+import type { Page } from "@playwright/test";
+import { test, expect, type Daemon, api, commentModeIn, openArtifact, postThread, publishAs, publishNext, registerSession } from "./fixtures";
+import { advance } from "./time";
+import { walkthroughShot } from "./walkthrough";
+
+let d: Daemon;
+test.beforeEach(({ daemon }) => { d = daemon; });
+test.use({ viewport: { width: 820, height: 900 } });
+
+const PAGE = "<main><h2>Quarterly goals</h2><p>Grow revenue and keep costs flat this quarter.</p></main>";
+const strip = (page: Page) => page.locator(".viewer .rail-toggle");
+const flag = (page: Page) => page.locator(".viewer .strip-flag");
+
+async function fresh(title: string, threads = 0) {
+  const s = await registerSession(d.base, d.token, "claude", `strip-${title}`);
+  const { artifact } = await publishAs(d.base, d.token, s.id, title, { "index.html": PAGE });
+  const ids: string[] = [];
+  for (let i = 0; i < threads; i++) ids.push((await postThread(d.base, artifact.id, `Comment ${i + 1} on the goals`)).id);
+  return { sid: s.id, aid: artifact.id, ids };
+}
+
+test("a comment posted with the drawer collapsed leaves it collapsed: the strip marks it, the box offers Send, and fades six seconds on", async ({ page }) => {
+  const { aid } = await fresh("Quiet");
+  const frame = await openArtifact(page, d.base, aid, 1);
+  await expect(strip(page)).toBeVisible();
+  await expect(strip(page)).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  await commentModeIn(frame);
+  await frame.locator("h2").hover();
+  await frame.locator("h2").click();
+  const composer = page.locator(".composer");
+  await composer.locator("textarea").fill("Make this two columns.");
+  await composer.getByRole("button", { name: "Post comment" }).click();
+  await expect(flag(page).locator("p")).toHaveText("Comment 1 posted. Not sent to anyone yet.");
+  await expect(page.locator("div.drawer")).toHaveCount(0);
+  await expect(strip(page)).toBeVisible();
+  await expect(page.locator(".viewer .rail-new.on")).toHaveCount(1);
+  await page.mouse.move(0, 0);
+  await walkthroughShot(page, "strip-flag-posted", { clip: page.locator(".viewer"), pad: 0 });
+  // Send goes to the agent a Send goes to, and the box says so.
+  await flag(page).getByRole("button", { name: /^Send to @/ }).click();
+  await expect(flag(page).locator("p")).toHaveText(/^Comment 1 sent to @/);
+  const { threads } = await api(d.base, d.token, `/api/artifacts/${aid}/threads`) as { threads: { sent_to_agent: boolean }[] };
+  expect(threads[0].sent_to_agent).toBe(true);
+  // The pointer in it holds it past its six seconds; once it leaves, it fades. The strip's mark stays.
+  await flag(page).hover();
+  await advance(page, 6000);
+  await expect(flag(page)).not.toHaveClass(/strip-flag-out/);
+  await page.mouse.move(0, 0);
+  await expect(flag(page)).toHaveClass(/strip-flag-out/);
+  await advance(page, 350);
+  await expect(flag(page)).toHaveCount(0);
+  await expect(page.locator(".viewer .rail-new.on")).toHaveCount(1);
+  // Opening the drawer clears the mark.
+  await strip(page).click();
+  await expect(page.locator("div.drawer")).toBeVisible();
+  await page.locator(".drawer .drawer-toggle").click();
+  await expect(strip(page)).toBeVisible();
+  await expect(page.locator(".viewer .rail-new.on")).toHaveCount(0);
+});
+
+test("an agent's reply with the drawer collapsed is told beside the strip, and Show opens the drawer on its thread", async ({ page }) => {
+  const { aid, sid, ids: [tid] } = await fresh("Reply", 1);
+  await openArtifact(page, d.base, aid, 1);
+  await expect(strip(page)).toHaveAccessibleName("Expand activity: 1 pending, 1 needs you");
+  await api(d.base, d.token, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Two columns from 720 px up.", author_kind: "agent" }) });
+  await expect(flag(page).locator("p")).toHaveText(/ replied on comment 1\.$/);
+  await expect(page.locator("div.drawer")).toHaveCount(0);
+  await flag(page).getByRole("button", { name: "Show" }).click();
+  await expect(page.locator("div.drawer")).toBeVisible();
+  await expect(flag(page)).toHaveCount(0);
+});
+
+test("each version on the strip has its own fly-out with its note and what it addressed, and a thread there opens the drawer on it", async ({ page }) => {
+  const { aid, sid, ids: [tid] } = await fresh("Versions", 1);
+  await publishNext(d.base, d.token, sid, aid, 1, { note: "Two columns", addresses: [tid] });
+  await openArtifact(page, d.base, aid, 2);
+  const zones = page.locator(".viewer .rail-zone");
+  await expect(zones).toHaveCount(2);
+  const v2 = zones.nth(0).locator(".rail-fly"), v1 = zones.nth(1).locator(".rail-fly");
+  await expect(v2).toBeHidden();
+  await zones.nth(0).hover();
+  await expect(v2).toBeVisible();
+  await expect(v2.locator(".fly-v b")).toHaveText("Two columns");
+  await expect(v2.locator(".fly-sub").first()).toHaveText(/ · current, addressing 1 comment:$/);
+  await expect(v1).toBeHidden();
+  await walkthroughShot(page, "strip-flyout", { clip: page.locator(".viewer"), pad: 0 });
+  // Its neighbour has its own.
+  await zones.nth(1).hover();
+  await expect(v1).toBeVisible();
+  await expect(v1.locator(".fly-v b")).toHaveText("First version");
+  await expect(v2).toBeHidden();
+  // From the keyboard too: the version's button opens its fly-out.
+  await page.mouse.move(0, 0);
+  await zones.nth(0).locator(".rail-zb").focus();
+  await expect(v2).toBeVisible();
+  await v2.locator(".fly-addr .fly-row").click();
+  await expect(page.locator("div.drawer")).toBeVisible();
+});

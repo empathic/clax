@@ -9,9 +9,9 @@
   // goes to the latest, beside the ▾ that opens its changelog menu), Share
   // (an icon) on a hosted Clax where the viewer may share the artifact
   // (loaded after the first paint; at phone width the more menu lists it),
-  // and the more menu, led wider than a phone by Show threads or Hide threads
-  // (the bar has no Threads button: the closed sidebar's strip, the menu's
-  // item and on a phone the Threads tab reach the threads), with open raw
+  // and the more menu, led wider than a phone by Show activity or Hide activity
+  // (the bar has no Activity button: the closed sidebar's strip, the menu's
+  // item and on a phone the Activity tab reach the drawer), with open raw
   // and copy link, Clone with git where the
   // viewer may clone the artifact (the bar has no Clone button; the Clone
   // dialog's host loads after the first paint), Usage with the week's

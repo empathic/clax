@@ -40,7 +40,7 @@ test("at phone width the bar keeps the mark, title, Comment and the more menu in
   await expect(page.getByRole("button", { name: "More", exact: true })).toBeVisible();
   await expect(page.locator(".topbar .vbtn")).toBeHidden();
   expect((await page.locator(".topbar").boundingBox())!.height).toBe(56);
-  const tabs = page.getByRole("group", { name: "Page or threads" });
+  const tabs = page.getByRole("group", { name: "Page or activity" });
   await tabs.getByRole("button", { name: /Threads/ }).click();
   await expect(page.locator("aside.sidebar")).toBeVisible();
   // The tabs come after the threads in the document, as on the screen.
@@ -94,9 +94,9 @@ test("the more menu opens raw and copies the link, and Escape closes it with foc
   await openArtifact(page, d.base, artifact.id, 1);
   const more = page.getByRole("button", { name: "More", exact: true });
   await more.click();
-  // It leads with Hide threads (the threads show at this width), then Open raw.
+  // It leads with Hide activity (the drawer shows at this width), then Open raw.
   await expect(page.getByRole("menuitem").first()).toBeFocused();
-  await expect(page.getByRole("menuitem").first()).toHaveText("Hide threads 0");
+  await expect(page.getByRole("menuitem").first()).toHaveText("Hide activity 0");
   const raw = page.getByRole("menuitem", { name: "Open raw" });
   await page.keyboard.press("ArrowDown");
   await expect(raw).toBeFocused();
