@@ -1879,32 +1879,7 @@ impl Store {
         if let Some(done) = self.replay(id, key)? {
             return Ok(done);
         }
-        let named = self
-            .with_read(|c| publishing_session_of(c, id))?
-            .ok_or_else(|| {
-                CoreError::invalid(
-                    "invalid_step",
-                    "a reply step follows the job's publish step",
-                )
-            })?;
-        let live = |sid: Option<&str>| -> clax_core::Result<Option<clax_core::model::Session>> {
-            Ok(sid
-                .map(|sid| self.get_session(sid))
-                .transpose()?
-                .flatten()
-                .filter(|x| x.ended_at.is_none()))
-        };
-        let sess = match live(named.as_deref())? {
-            Some(sess) => sess,
-            None => live(s.session_id.as_deref())?
-                .filter(|x| x.grant_id.is_none())
-                .ok_or_else(|| {
-                    CoreError::invalid(
-                        "unknown_session",
-                        "the job's version was published from no session that is live, and the step names no live session of the owner's",
-                    )
-                })?,
-        };
+        let sess = self.reply_step_session(id, &s)?;
         // Read before the transaction, as an agent reply reads them.
         let seen = s
             .threads
@@ -1922,6 +1897,123 @@ impl Store {
                 }
             }
         });
+        self.reply_step_out(id, key, out, cutting)
+    }
+
+    /// Step `key` of job `id` as recorded, with the job as it is, when the
+    /// job has it: `None` for a key still to commit.
+    ///
+    /// # Errors
+    /// [`StepError::Job`] for a missing job, and for a final one without
+    /// the step.
+    pub fn replayed_step<T>(
+        &self,
+        id: &str,
+        key: &str,
+    ) -> Result<Option<StepCommit<T>>, StepError> {
+        self.replay(id, key)
+    }
+
+    /// The session reply step `s` of job `id` comes from, as
+    /// [`Store::commit_reply_step`] picks it: the one that published the
+    /// version of the job's last publish step while it is live, else the
+    /// live session of the owner's `s.session_id` names.
+    ///
+    /// # Errors
+    /// As [`Store::commit_reply_step`]'s `invalid_step` and
+    /// `unknown_session`.
+    pub fn reply_step_session(
+        &self,
+        id: &str,
+        s: &ReplyStep,
+    ) -> Result<clax_core::model::Session, StepError> {
+        let named = self
+            .with_read(|c| publishing_session_of(c, id))?
+            .ok_or_else(|| {
+                CoreError::invalid(
+                    "invalid_step",
+                    "a reply step follows the job's publish step",
+                )
+            })?;
+        let live = |sid: Option<&str>| -> clax_core::Result<Option<clax_core::model::Session>> {
+            Ok(sid
+                .map(|sid| self.get_session(sid))
+                .transpose()?
+                .flatten()
+                .filter(|x| x.ended_at.is_none()))
+        };
+        Ok(match live(named.as_deref())? {
+            Some(sess) => sess,
+            None => live(s.session_id.as_deref())?
+                .filter(|x| x.grant_id.is_none())
+                .ok_or_else(|| {
+                    CoreError::invalid(
+                        "unknown_session",
+                        "the job's version was published from no session that is live, and the step names no live session of the owner's",
+                    )
+                })?,
+        })
+    }
+
+    /// Commits reply step `key` of job `id` whose replies were made at its
+    /// artifact's own store, where its threads moved
+    /// ([`crate::thread_rows`]): `comments`, one per thread of `s.threads`
+    /// in order, from session `sess` ([`Store::reply_step_session`]), each
+    /// thread resolved there too when `s.resolve`. In one transaction here,
+    /// as [`Store::commit_reply_step`] ends its own: the session's feedback
+    /// on `s.threads` and on comments `s.ack` acknowledged, the step
+    /// inserted and the job moved one `rev` on. `touched` (what the
+    /// replies' takes changed here) is carried into the answer. A key
+    /// committed meanwhile answers its step as recorded.
+    ///
+    /// # Errors
+    /// [`StepError::Job`] for a missing or final job; the store's.
+    pub fn commit_held_reply_step(
+        &self,
+        ctx: &AuditCtx,
+        id: &str,
+        key: &str,
+        sess: &clax_core::model::Session,
+        s: &ReplyStep,
+        comments: Vec<Comment>,
+        touched: Touched,
+    ) -> StepResult<Replied> {
+        let vis = crate::visibility::Visibility::for_session(self, &sess.id)?;
+        let made = Replied {
+            session_id: sess.id.clone(),
+            comments,
+            touched,
+        };
+        let mut cutting = None;
+        let out = self.with_tx(|tx| {
+            let ended = (|| {
+                let refused = |e: CoreError| Cut::Refused(e.into());
+                if step_row(tx, id, key).map_err(refused)?.is_some() {
+                    return Err(Cut::Replayed);
+                }
+                let row = existing(tx, id).map_err(|e| Cut::Refused(e.into()))?;
+                if row.state.is_final() {
+                    return Err(Cut::Refused(JobError::Moved(Box::new(row)).into()));
+                }
+                reply_step_end(self, tx, ctx, id, key, s, &vis, made)
+            })();
+            ended.map_err(|c| {
+                cutting = Some(c);
+                CoreError::TaskFailed
+            })
+        });
+        self.reply_step_out(id, key, out, cutting)
+    }
+
+    /// A reply step's transaction `out` as its answer, `cutting` what cut
+    /// it short.
+    fn reply_step_out(
+        &self,
+        id: &str,
+        key: &str,
+        out: clax_core::Result<(StepRow, JobRow, Replied)>,
+        cutting: Option<Cut>,
+    ) -> StepResult<Replied> {
         match (out, cutting) {
             (Ok((step, job, made)), _) => Ok(StepCommit {
                 step,
@@ -2277,9 +2369,29 @@ fn reply_step_tx(
             made.touched.merge(touched);
         }
     }
-    st.acknowledge_threads_in(tx, ctx, &sess.id, &s.threads, vis, &mut made.touched)
+    reply_step_end(st, tx, ctx, id, key, s, vis, made)
+}
+
+/// The end of a reply step's transaction, once its replies (and resolves)
+/// are `made`: the session's feedback on `s.threads` and on comments
+/// `s.ack` acknowledged, the step inserted with the comments it made, and
+/// the job moved on.
+#[allow(clippy::too_many_arguments)]
+fn reply_step_end(
+    st: &Store,
+    tx: &Transaction<'_>,
+    ctx: &AuditCtx,
+    id: &str,
+    key: &str,
+    s: &ReplyStep,
+    vis: &crate::visibility::Visibility,
+    mut made: Replied,
+) -> Result<(StepRow, JobRow, Replied), Cut> {
+    let refused = |e: CoreError| Cut::Refused(e.into());
+    let sid = made.session_id.clone();
+    st.acknowledge_threads_in(tx, ctx, &sid, &s.threads, vis, &mut made.touched)
         .map_err(refused)?;
-    st.acknowledge_comments_in(tx, ctx, &sess.id, &s.ack, vis, &mut made.touched)
+    st.acknowledge_comments_in(tx, ctx, &sid, &s.ack, vis, &mut made.touched)
         .map_err(refused)?;
     let result = serde_json::json!({
         "comments": made.comments.iter().map(|c| serde_json::json!({

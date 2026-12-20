@@ -29,6 +29,8 @@ struct Stores {
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     kept: std::sync::atomic::AtomicBool,
     dirs: Mutex<Vec<tempfile::TempDir>>,
+    /// The next typed write is made, and its answer lost on the way back.
+    lose_answer: std::sync::atomic::AtomicBool,
 }
 
 impl Stores {
@@ -170,6 +172,12 @@ impl ThreadHost for Stores {
         )
         .unwrap();
         let reply = serve_async(self.store_of(aid)?, aid.clone(), op).await?;
+        if self
+            .lose_answer
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(CoreError::TaskFailed);
+        }
         let reply: ThreadReply =
             serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
         reply.written()
@@ -1593,4 +1601,163 @@ async fn the_shells_bootstrap_carries_threads_that_moved() {
     let after = boot_threads(&ts, &aid).await;
     assert_eq!(after[0]["id"], json!(tid), "{after}");
     assert_eq!(after, before);
+}
+
+/// The app's queue owner on `ts`: its event stream (kept open while the
+/// owner is) and its token.
+async fn jobs_owner(ts: &TestServer) -> (clax_testkit::EventReader, String) {
+    let res = ts
+        .authed(ts.client.get(format!("{}/api/stream", ts.base)))
+        .send()
+        .await
+        .unwrap();
+    let mut events = clax_testkit::EventReader::from_response(res);
+    let stream = events.next_named("ready").await["stream"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, v) = post(
+        ts,
+        "/api/jobs/owner",
+        json!({"client": "app", "stream": stream}),
+    )
+    .await;
+    assert_eq!(status, 200, "{v}");
+    (events, v["owner"].as_str().unwrap().to_string())
+}
+
+/// `method` on job path `path` as queue owner `token`.
+async fn job_call(
+    ts: &TestServer,
+    token: &str,
+    method: reqwest::Method,
+    path: &str,
+    b: Value,
+) -> (u16, Value) {
+    let res = ts
+        .authed(ts.client.request(method, format!("{}{path}", ts.base)))
+        .header("x-clax-jobs-owner", token)
+        .json(&b)
+        .send()
+        .await
+        .unwrap();
+    body(res).await
+}
+
+/// A job's reply step on an artifact whose threads moved replies and
+/// resolves at their own store, from the session that published the
+/// job's version, and commits once; a step whose reply was made but whose
+/// answer was lost, sent again, finds that reply and makes no other.
+#[tokio::test]
+async fn a_jobs_reply_step_on_moved_threads_is_made_there_once() {
+    use reqwest::Method;
+    let stores = Stores::kept();
+    let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+    ts.send_thread(&aid, &tid).await;
+    let (_events, token) = jobs_owner(&ts).await;
+    let (status, v) = job_call(
+        &ts,
+        &token,
+        Method::POST,
+        "/api/jobs",
+        json!({"id": "j1", "client": "app", "kind": "change", "artifact_id": aid,
+            "title": "Green", "input": {"request": "green"}}),
+    )
+    .await;
+    assert_eq!(status, 201, "{v}");
+    let (status, v) = job_call(
+        &ts,
+        &token,
+        Method::PATCH,
+        "/api/jobs/j1",
+        json!({"if_rev": 1, "state": "running"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{v}");
+    let (status, v) = job_call(
+        &ts,
+        &token,
+        Method::POST,
+        "/api/jobs/j1/steps/publish:1",
+        json!({"publish": {"artifact_id": aid, "base": 1, "session_id": sid,
+            "request": {"contract": "clax@1.0", "title": "Green",
+                "files": {"index.html": {"content": "<main><h2>Green</h2></main>", "encoding": "utf8"}}}}}),
+    )
+    .await;
+    assert_eq!(status, 200, "{v}");
+    begun(&stores, &ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
+    let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
+    let reply = json!({"reply": {"threads": [tid], "body": "Made it green.", "resolve": true},
+        "state": "done"});
+
+    // The reply is made there; its answer is lost before the step commits.
+    stores
+        .lose_answer
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, v) = job_call(
+        &ts,
+        &token,
+        Method::POST,
+        "/api/jobs/j1/steps/reply:0",
+        reply.clone(),
+    )
+    .await;
+    assert!(status >= 400, "{status} {v}");
+    let replies = |st: &Store| {
+        bodies(st, &tid)
+            .into_iter()
+            .filter(|b| b == "Made it green.")
+            .count()
+    };
+    assert_eq!(replies(&own), 1, "made before the answer was lost");
+    assert_eq!(own.get_thread(&tid).unwrap().unwrap().status, "open");
+
+    let mut ev = ts
+        .events(&format!("?artifact={aid}&types=comment,thread"))
+        .await;
+    let (status, v) = job_call(
+        &ts,
+        &token,
+        Method::POST,
+        "/api/jobs/j1/steps/reply:0",
+        reply.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["replayed"], json!(false), "{v}");
+    assert_eq!(v["job"]["job"]["state"], "done", "{v}");
+    assert_eq!(replies(&own), 1, "the reply made once");
+    let t = own.get_thread(&tid).unwrap().unwrap();
+    assert_eq!(t.status, "resolved");
+    let agent: Vec<&str> = t
+        .comments
+        .iter()
+        .filter(|c| c.author_kind == "agent")
+        .map(|c| c.author_name.as_str())
+        .collect();
+    assert_eq!(agent, ["claude"], "from the publishing session");
+    let e = ev.next_named("comment").await;
+    assert_eq!(e["comment"]["body"], "Made it green.", "{e}");
+    let mut e = ev.next_named("thread").await;
+    while e["thread"]["status"] != "resolved" {
+        assert_eq!(e["thread"]["id"], json!(tid), "{e}");
+        e = ev.next_named("thread").await;
+    }
+    assert_eq!(e["thread"]["id"], json!(tid), "{e}");
+
+    let (status, again) = job_call(
+        &ts,
+        &token,
+        Method::POST,
+        "/api/jobs/j1/steps/reply:0",
+        reply,
+    )
+    .await;
+    assert_eq!((status, &again["replayed"]), (200, &json!(true)), "{again}");
+    assert_eq!(replies(&own), 1, "the replay wrote nothing");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "still moved");
+    let facts = ts.store.facts_thread(&tid).unwrap().unwrap();
+    assert_eq!(facts.status, "resolved", "the instance's summary follows");
 }

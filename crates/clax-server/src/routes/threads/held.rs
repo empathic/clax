@@ -841,3 +841,194 @@ pub(crate) async fn publish_moved(s: &AppState, id: &ArtifactId, tids: Vec<Strin
         }
     }
 }
+
+/// The grant a job's replies on moved threads are keyed under
+/// (`comment_keys` at the threads' own store).
+const JOB_GRANT: &str = "jobs";
+
+/// The key job `job`'s reply step `key` makes its reply on thread `tid`
+/// under: a step sent again finds the reply it made, and makes no other.
+fn job_reply_key(job: &str, key: &str, tid: &str) -> WireKey {
+    WireKey {
+        grant: JOB_GRANT.to_string(),
+        key: json!([job, key, tid]).to_string(),
+    }
+}
+
+/// `POST /api/jobs/{id}/steps/{key}`'s reply step `r` of job `job`, whose
+/// artifact `id` has its threads in a store of their own: each thread read
+/// there (one of another artifact, or none, refuses the step
+/// `invalid_thread`; one another live session owns, `thread_taken`, before
+/// anything is written), the reply made there by a typed write keyed by
+/// the job, the step and the thread ([`ThreadWrite::Reply`]) and the
+/// thread resolved after it when `r.resolve`, then the step committed here
+/// with the feedback acknowledgements ([`Store::commit_held_reply_step`]).
+/// A step stopped between its replies and its commit, sent again, finds
+/// each reply by its key and writes it once. The comments and their
+/// threads are announced as the step at one store announces them.
+///
+/// # Errors
+/// The store's and the host's; the step's own refusals come back as
+/// [`StepError`].
+pub(crate) async fn reply_step(
+    s: &AppState,
+    audit: AuditCtx,
+    job: &str,
+    key: &str,
+    id: &ArtifactId,
+    r: clax_store::jobs::ReplyStep,
+) -> Result<
+    Result<clax_store::jobs::StepCommit<clax_store::jobs::Replied>, clax_store::jobs::StepError>,
+    ApiError,
+> {
+    use clax_store::jobs::StepError;
+    let r = std::sync::Arc::new(r);
+    let (j, k, r2, aid) = (job.to_string(), key.to_string(), r.clone(), id.clone());
+    let begun = s
+        .store_call(move |st| {
+            let first = (|| {
+                if let Some(done) = st.replayed_step(&j, &k)? {
+                    return Ok(Err(done));
+                }
+                Ok(Ok(st.reply_step_session(&j, &r2)?))
+            })();
+            Ok(match first {
+                Ok(Ok(sess)) => {
+                    let live = st
+                        .get_artifact(&aid)?
+                        .is_some_and(|a| a.kind == clax_core::live::KIND_LIVE);
+                    Ok((sess, live))
+                }
+                Ok(Err(done)) => Err(Ok(done)),
+                Err(e) => Err(Err::<_, StepError>(e)),
+            })
+        })
+        .await?;
+    let (sess, live) = match begun {
+        Ok(go) => go,
+        Err(done) => return Ok(done),
+    };
+    let mut read = Vec::with_capacity(r.threads.len());
+    for tid in &r.threads {
+        match held_one(s, id, tid).await {
+            Ok(found) => read.push(found),
+            Err(e) if e.status == StatusCode::NOT_FOUND => {
+                return Ok(Err(StepError::Store(CoreError::invalid(
+                    "invalid_thread",
+                    format!("{tid} is not a thread of {id}"),
+                ))));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    // Decided here, before anything is written: no thread another live
+    // session owns, and which of them the reply takes.
+    let (sess2, threads) = (sess.clone(), read.clone());
+    let decided = s
+        .store_call(move |st| {
+            let person_name = st.session_person_name(&sess2)?;
+            let snapshot = SessionSnapshot {
+                id: sess2.id.clone(),
+                harness: sess2.harness.clone(),
+                person: sess2.person.clone(),
+                name: sess2.name.clone(),
+                person_name,
+            };
+            let takes = threads
+                .iter()
+                .map(|(t, side)| {
+                    let owner = side.target_session_id.as_deref();
+                    st.check_held_not_taken(owner, &sess2.id)?;
+                    st.held_reply_takes(t, owner, &sess2.id)
+                })
+                .collect::<clax_core::Result<Vec<bool>>>();
+            Ok(takes.map(|takes| (snapshot, takes)))
+        })
+        .await?;
+    let (snapshot, takes) = match decided {
+        Ok(d) => d,
+        Err(e) => return Ok(Err(StepError::Store(e))),
+    };
+    let mut comments = Vec::with_capacity(read.len());
+    let mut threads = Vec::with_capacity(read.len());
+    let mut touched = Touched::default();
+    for ((t, _), take) in read.iter().zip(takes) {
+        let write = ThreadWrite::Reply {
+            thread_id: t.id.clone(),
+            session: snapshot.clone(),
+            body: r.body.clone(),
+            take,
+            addressed: None,
+            key: Some(job_reply_key(job, key, &t.id)),
+        };
+        let (done, t2) = write_there(s, id, audit.clone(), None, write).await?;
+        touched.merge(t2);
+        let tid = t.id.clone();
+        let mut held = done.thread.clone().ok_or(CoreError::NotFound)?;
+        let comment = match (&done.comment, &done.before) {
+            (Some(c), _) => c.clone(),
+            // Made by this step before it stopped: found by its key.
+            (None, Some((_, cid))) => {
+                let (h, cid) = (held.clone(), cid.clone());
+                let (t, _) = s.store_call(move |st| taken(st, h)).await?;
+                t.comments
+                    .into_iter()
+                    .find(|x| x.id == cid)
+                    .ok_or(CoreError::NotFound)?
+            }
+            (None, None) => return Err(CoreError::NotFound.into()),
+        };
+        if take && done.comment.is_some() {
+            let (a, ctx, sid, tid2) = (id.clone(), audit.clone(), sess.id.clone(), tid.clone());
+            touched.merge(
+                s.store_call(move |st| st.held_taken(&ctx, &a, &tid2, &sid))
+                    .await?,
+            );
+        }
+        if r.resolve {
+            let write = ThreadWrite::Resolve {
+                thread_id: tid.clone(),
+                by: format!("agent:{}", sess.harness),
+                person: Some(
+                    sess.person
+                        .clone()
+                        .unwrap_or_else(|| clax_core::visibility::OWNER.to_string()),
+                ),
+                agent: Some((sess.harness.clone(), live)),
+            };
+            let (done, t2) = write_there(s, id, audit.clone(), None, write).await?;
+            touched.merge(t2);
+            held = done.thread.ok_or(CoreError::NotFound)?;
+        }
+        comments.push(comment);
+        threads.push(held);
+    }
+    let ctx = s.feedback_ctx();
+    let (j, k) = (job.to_string(), key.to_string());
+    s.store_call(move |st| {
+        let out = st.commit_held_reply_step(&audit, &j, &k, &sess, &r, comments, touched);
+        if let Ok(c) = &out
+            && let Some(made) = &c.made
+        {
+            for (cm, held) in made.comments.iter().zip(threads) {
+                let (t, side) = taken(st, held)?;
+                ctx.events.publish(Event::Comment {
+                    artifact_id: t.artifact_id.clone(),
+                    thread_id: t.id.clone(),
+                    comment: json!(cm),
+                });
+                let changed = ctx.working.thread_done(
+                    &made.session_id,
+                    &t.artifact_id,
+                    &t.id,
+                    StopReason::Explicit,
+                );
+                clax_realtime::working::settle(st, &audit, &ctx.events, &ctx.working, &changed);
+                publish_held(&ctx, st, &t, &side);
+            }
+            apply(&ctx, st, &made.touched);
+        }
+        Ok(out)
+    })
+    .await
+}
