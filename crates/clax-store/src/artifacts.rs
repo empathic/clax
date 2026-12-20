@@ -598,6 +598,22 @@ impl Store {
                 "DELETE FROM live_picks WHERE artifact_id = ?1",
                 params![id.as_str()],
             )?;
+            // Threads that moved to the clax's own store go with it (the
+            // host erases that store, `clax_http::access_host`): ClaxBot's
+            // follow-ups of them, what the instance keeps of them (a
+            // summary's people, sessions, versions and looks go with it)
+            // and what it queued for that store. Threads held here stay
+            // with the deleted artifact, as they always did.
+            for sql in [
+                "DELETE FROM bot_follow_ups WHERE thread_id IN
+                    (SELECT thread_id FROM thread_summaries WHERE artifact_id = ?1)",
+                "DELETE FROM comment_digests WHERE thread_id IN
+                    (SELECT thread_id FROM thread_summaries WHERE artifact_id = ?1)",
+                "DELETE FROM thread_summaries WHERE artifact_id = ?1",
+                "DELETE FROM threads_inbound WHERE artifact_id = ?1",
+            ] {
+                tx.execute(sql, params![id.as_str()])?;
+            }
             Ok(())
         })?;
         if let Err(e) = self.content.delete_artifact(id).await {
@@ -886,12 +902,18 @@ impl Store {
                                 (SELECT artifact_id || '/' || id FROM assets WHERE artifact_id = ?1)",
                             "DELETE FROM comments WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
                             "DELETE FROM thread_moves WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
-                            "DELETE FROM bot_follow_ups WHERE thread_id IN (SELECT id FROM threads WHERE artifact_id = ?1)",
+                            // ClaxBot's follow-ups of its threads, moved
+                            // ones too.
+                            "DELETE FROM bot_follow_ups WHERE thread_id IN (SELECT id FROM thread_facts WHERE artifact_id = ?1)",
                             "DELETE FROM threads WHERE artifact_id = ?1",
-                            // What the instance keeps of its moved threads.
+                            // What the instance keeps of its moved threads
+                            // (a summary's people, sessions, versions and
+                            // looks go with it), and what it queued for
+                            // their own store, which goes with the clax.
                             "DELETE FROM comment_digests WHERE thread_id IN
                                 (SELECT thread_id FROM thread_summaries WHERE artifact_id = ?1)",
                             "DELETE FROM thread_summaries WHERE artifact_id = ?1",
+                            "DELETE FROM threads_inbound WHERE artifact_id = ?1",
                             "DELETE FROM watches WHERE artifact_id = ?1",
                             "DELETE FROM docs WHERE artifact_id = ?1",
                             "DELETE FROM doc_authors WHERE artifact_id = ?1",

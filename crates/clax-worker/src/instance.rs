@@ -2915,8 +2915,10 @@ impl Host {
     /// `clax_store::thread_rows::UNMOVED` lists nothing
     /// (`clax_http::thread_host::MovingThreads::move_threads_for_test`),
     /// answering 409 `threads_not_movable` for one the instance keeps;
-    /// `GET` answers `{state}`, where its threads stand at the instance
-    /// (`null`, `moving` or `moved`).
+    /// `GET` answers `{state, held}`: where its threads stand at the
+    /// instance (`null`, `moving` or `moved`), and whether its shell object
+    /// holds a thread store (none before a move, nor once the clax was
+    /// deleted and its shell object erased).
     async fn threads_probe(
         &self,
         inst: &Rc<Instance>,
@@ -2943,20 +2945,27 @@ impl Host {
             };
         }
         let id = aid.clone();
-        match inst
+        let state = match inst
             .app
             .store
             .call(move |st| st.threads_move_state(&id))
             .await
         {
-            Ok(state) => Response::from_json(&serde_json::json!({
-                "state": state.map(|s| match s {
-                    clax_store::thread_rows::MoveState::Moving => "moving",
-                    clax_store::thread_rows::MoveState::Moved => "moved",
-                }),
-            })),
-            Err(e) => Response::error(format!("{e}"), 500),
-        }
+            Ok(state) => state,
+            Err(e) => return Response::error(format!("{e}"), 500),
+        };
+        use clax_http::thread_host::ThreadHost;
+        let held = match inst.app.threads.host().holds(&aid).await {
+            Ok(held) => held,
+            Err(e) => return Response::error(format!("{e}"), 500),
+        };
+        Response::from_json(&serde_json::json!({
+            "state": state.map(|s| match s {
+                clax_store::thread_rows::MoveState::Moving => "moving",
+                clax_store::thread_rows::MoveState::Moved => "moved",
+            }),
+            "held": held,
+        }))
     }
 
     /// The test mode's web fixtures (`Instance::test_web`; else `req` is

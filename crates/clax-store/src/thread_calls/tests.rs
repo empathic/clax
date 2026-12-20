@@ -825,3 +825,61 @@ fn a_sessions_end_releases_its_moved_threads_and_the_roster_counts_them() {
     assert_eq!(b.apply_thread_ops(&aid, &ops).unwrap(), 0, "once");
     assert_eq!(owner_of(&b, &tids[0]), None);
 }
+
+/// An artifact's delete takes what the instance keeps of its moved
+/// threads with it (their summaries, comment digests, ClaxBot follow-ups
+/// and what waits for their own store), and nothing of another
+/// artifact's.
+#[test]
+fn an_artifacts_delete_takes_what_the_instance_keeps_of_its_moved_threads() {
+    let (_d, a, b, aid, tids) = setup();
+    let other = artifact(&a, None);
+    let kept = a
+        .create_thread(
+            DAEMON,
+            &other,
+            NewThread {
+                author_public_id: None,
+                version_n: 1,
+                anchor: anchor(),
+                author_name: "Alex".into(),
+                body: "elsewhere".into(),
+                clip: None,
+                via_page: false,
+            },
+        )
+        .unwrap();
+    moved(&a, &b, &aid);
+    a.send_to_agent(DAEMON, &tids[0]).unwrap();
+    a.with_tx(|tx| {
+        for t in [tids[0].as_str(), kept.id.as_str()] {
+            tx.execute(
+                "INSERT INTO bot_follow_ups (thread_id, person, queued_at) VALUES (?1, '*owner', 'now')",
+                [t],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let rows = |sql: &str| -> i64 {
+        a.with_read(|c| Ok(c.query_row(sql, [aid.as_str()], |r| r.get(0))?))
+            .unwrap()
+    };
+    let counts = || {
+        [
+            "SELECT COUNT(*) FROM thread_summaries WHERE artifact_id = ?1",
+            "SELECT COUNT(*) FROM comment_digests WHERE thread_id IN
+                (SELECT thread_id FROM thread_summaries WHERE artifact_id = ?1)",
+            "SELECT COUNT(*) FROM threads_inbound WHERE artifact_id = ?1",
+            "SELECT COUNT(*) FROM bot_follow_ups WHERE thread_id NOT IN
+                (SELECT id FROM threads) AND ?1 IS NOT NULL",
+        ]
+        .map(rows)
+    };
+    assert!(counts().iter().all(|n| *n > 0), "{:?}", counts());
+    a.delete_artifact(DAEMON, &aid).unwrap();
+    assert_eq!(counts(), [0, 0, 0, 0]);
+    assert!(a.facts_thread(&tids[0]).unwrap().is_none());
+    assert_eq!(a.follow_ups(&kept.id).unwrap(), ["*owner"]);
+    assert!(a.get_thread(&kept.id).unwrap().is_some());
+}

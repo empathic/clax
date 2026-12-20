@@ -1001,3 +1001,32 @@ async fn a_sessions_end_releases_its_moved_threads_as_at_one_store() {
     assert_eq!(at_own, None, "its own store hears of the release");
     assert_eq!(threads_at(&ts.store, &aid), 0, "still moved");
 }
+
+/// An artifact's delete takes what the instance keeps of its moved
+/// threads with it: their summaries and comment digests are gone, and no
+/// reader at the instance finds them.
+#[tokio::test]
+async fn an_artifacts_delete_takes_what_the_instance_keeps_of_its_moved_threads() {
+    let stores = Arc::new(Stores::default());
+    let (ts, _sid, aid, tid, _dir) = moving(stores.clone()).await;
+    begun(&ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert!(ts.store.facts_thread(&tid).unwrap().is_some());
+    let res = ts
+        .authed(ts.client.delete(format!("{}/api/artifacts/{aid}", ts.base)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 204);
+    assert!(ts.store.facts_thread(&tid).unwrap().is_none());
+    let left: i64 = rusqlite::Connection::open(ts.store.home().db_path())
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM thread_summaries WHERE artifact_id = ?1)
+                  + (SELECT COUNT(*) FROM comment_digests WHERE thread_id = ?2)",
+            rusqlite::params![aid, tid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
