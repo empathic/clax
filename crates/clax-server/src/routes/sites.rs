@@ -254,6 +254,7 @@ pub async fn join(
     let with = origin_of(&b.with)?;
     super::live::carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit.clone());
+    let carried = rc.clone();
     let st2 = s.clone();
     let (site, joined, moved, remaining) = s
         .store_call_async(move |st| async move {
@@ -273,6 +274,7 @@ pub async fn join(
         })
         .await?;
     super::live::carry_transfers(&s).await;
+    carried.announce_carried(&s).await;
     Ok(Json(json!({
         "site": site_view(&site),
         "joined": joined,

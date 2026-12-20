@@ -899,12 +899,16 @@ fn pages_pending_threads(groups: &[(String, Value)]) -> usize {
 
 /// What a re-filing route needs besides the store: `audit` is the
 /// request's, under which the re-filing's changes are recorded.
+/// `crossing` keeps, as `(new page, thread)`, each re-filed thread whose
+/// rows cross between two stores ([`clax_store::thread_transfer`]): it is
+/// announced once carried ([`RefileCtx::announce_carried`]).
 #[derive(Clone)]
 pub(crate) struct RefileCtx {
     pub(crate) feedback: clax_realtime::feedback::FeedbackCtx,
     pub(crate) live_ids: std::sync::Arc<clax_realtime::live::LiveIds>,
     cache: std::sync::Arc<clax_http::wrap_cache::WrapCache>,
     pub(crate) audit: AuditCtx,
+    crossing: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 impl RefileCtx {
@@ -914,6 +918,45 @@ impl RefileCtx {
             live_ids: s.live_ids.clone(),
             cache: s.wrap_cache.clone(),
             audit,
+            crossing: Default::default(),
+        }
+    }
+
+    /// Announces each re-filed thread that crossed between two stores,
+    /// once the route carried the transfers ([`carry_transfers`]): its view
+    /// on its new page, read where it landed, the instance or that page's
+    /// own store. One still crossing (a transfer the host's pass resumes)
+    /// is not announced.
+    pub(crate) async fn announce_carried(&self, s: &AppState) {
+        let due = std::mem::take(&mut *self.crossing.lock().unwrap_or_else(|e| e.into_inner()));
+        if due.is_empty() {
+            return;
+        }
+        let ctx = self.feedback.clone();
+        let there = s
+            .store_call(move |st| {
+                let mut there = Vec::new();
+                for (to, tid) in due {
+                    match landed(st, &to, &tid)? {
+                        Landed::Here(t) => publish_thread(&ctx, st, &t),
+                        Landed::There => there.push((to, tid)),
+                        Landed::Crossing => {}
+                    }
+                }
+                Ok(there)
+            })
+            .await;
+        let there = match there {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(error = %e.message, "re-filed threads' changes were not announced");
+                return;
+            }
+        };
+        for (to, tid) in there {
+            if let Ok(id) = ArtifactId::parse(&to) {
+                held::publish_moved(s, &id, vec![tid]).await;
+            }
         }
     }
 
@@ -931,7 +974,7 @@ impl RefileCtx {
             .await
         {
             Ok(done) => {
-                announce_refiled(st, &self.feedback, &done)?;
+                announce_refiled(st, &self.feedback, &done, &self.crossing)?;
                 Ok(done)
             }
             Err(e) => {
@@ -972,14 +1015,52 @@ pub(crate) async fn carry_transfers(s: &AppState) {
     }
 }
 
+/// Where re-filed thread `tid`, re-filed onto page `to`, is once its
+/// transfer is carried ([`clax_store::thread_transfer`]).
+pub(crate) enum Landed {
+    /// At the instance, on `to`.
+    Here(clax_core::model::Thread),
+    /// At `to`'s own store, where `to`'s threads moved.
+    There,
+    /// On neither yet: its transfer is still to carry.
+    Crossing,
+}
+
+/// [`Landed`] of thread `tid` re-filed onto page `to`, read at `st`.
+///
+/// # Errors
+/// The store's.
+pub(crate) fn landed(st: &Store, to: &str, tid: &str) -> clax_core::Result<Landed> {
+    if st.thread_transfer(tid)?.is_some() {
+        return Ok(Landed::Crossing);
+    }
+    if let Some(t) = st.get_thread(tid)? {
+        return Ok(match t.artifact_id == to {
+            true => Landed::Here(t),
+            false => Landed::Crossing,
+        });
+    }
+    Ok(
+        match st.thread_is_summarised(tid)?
+            && st.facts_thread(tid)?.is_some_and(|t| t.artifact_id == to)
+        {
+            true => Landed::There,
+            false => Landed::Crossing,
+        },
+    )
+}
+
 /// Publishes what a re-filing did: each version written, then for each
 /// thread that changed page `thread_moved` on the page it left (and, for
 /// clients that know only it, `thread_deleted` on that page's own topics),
-/// and each re-filed thread's view on its page.
+/// and each re-filed thread's view on its page: now for one the instance
+/// holds and holds still, else (`crossing`, as `(new page, thread)`) once
+/// its rows crossed ([`RefileCtx::announce_carried`]).
 fn announce_refiled(
     st: &Store,
     ctx: &clax_realtime::feedback::FeedbackCtx,
     done: &Refiled,
+    crossing: &std::sync::Mutex<Vec<(String, String)>>,
 ) -> clax_core::Result<()> {
     let mut titles: HashMap<String, String> = HashMap::new();
     for v in &done.versions {
@@ -1010,8 +1091,14 @@ fn announce_refiled(
                 moved: true,
             });
         }
-        if let Some(t) = st.get_thread(&m.thread_id)? {
-            publish_thread(ctx, st, &t);
+        match st.get_thread(&m.thread_id)? {
+            Some(t) if st.thread_transfer(&m.thread_id)?.is_none() => {
+                publish_thread(ctx, st, &t);
+            }
+            _ => crossing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((m.to.clone(), m.thread_id.clone())),
         }
     }
     Ok(())
@@ -1040,6 +1127,47 @@ pub(crate) async fn target_page(
         });
     }
     Ok((e.artifact.id, e.created))
+}
+
+/// The owner's view of thread `tid` re-filed onto page `to`, read where it
+/// landed ([`landed`]).
+///
+/// # Errors
+/// 503 `threads_elsewhere` for a thread still crossing; the store's and
+/// the host's.
+async fn landed_view(
+    s: &AppState,
+    to: &str,
+    tid: &str,
+    with_path: bool,
+) -> Result<Value, ApiError> {
+    let codex = s.feedback_ctx().codex_push();
+    let (t2, tid2) = (to.to_string(), tid.to_string());
+    let here = s
+        .store_call(move |st| {
+            Ok(match landed(st, &t2, &tid2)? {
+                Landed::Here(t) => Some(Some(thread_view(st, &t, codex, with_path)?)),
+                Landed::There => Some(None),
+                Landed::Crossing => None,
+            })
+        })
+        .await?;
+    match here {
+        Some(Some(view)) => Ok(view),
+        Some(None) => {
+            let id = ArtifactId::parse(to)?;
+            let (t, side) = held::held_one(s, &id, tid).await?;
+            Ok(s.store_call(move |st| {
+                clax_http::views::thread::thread_view_held(st, &t, &side, codex, with_path)
+            })
+            .await?)
+        }
+        None => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "threads_elsewhere",
+            "the thread is re-filed and still crossing to its new page's store: read it again",
+        )),
+    }
 }
 
 /// `viewer:<public ID>` of the owner, who moves threads.
@@ -1071,7 +1199,10 @@ pub struct MoveBody {
 /// §7.1). Answers `{thread, page, moved}`; `moved` is false, and nothing is
 /// written, when the thread is already there. 400 `cross_origin` for a page
 /// of another site (an origin not joined to the thread's: nothing written); 404 for a missing thread or one not
-/// on a live page.
+/// on a live page. A thread of a page whose threads moved to a store of
+/// their own is re-filed as one here is, its rows crossing between the two
+/// stores ([`clax_store::thread_transfer`]), and answered as it is where
+/// it landed; 503 `threads_elsewhere` while it is still crossing.
 pub async fn move_thread(
     State(s): State<AppState>,
     d: clax_http::agent::DeniedToGrants,
@@ -1089,11 +1220,14 @@ pub async fn move_thread(
     let pu = page_url(&b.page_url)?;
     carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit);
+    let carried = rc.clone();
     let with_path = who.token;
-    let (view, page, artifact, rule, moved) = s
+    let thread_id = tid.clone();
+    let (to, page, artifact, rule, moved) = s
         .store_call_async(move |st| async move {
             let st = &*st;
-            let t = st.get_thread(&tid)?.ok_or(CoreError::NotFound)?;
+            // Its page: from its summary once that page's threads moved.
+            let t = st.facts_thread(&tid)?.ok_or(CoreError::NotFound)?;
             let Some(origin) = rc.live_ids.origin_of(&t.artifact_id) else {
                 return Err(CoreError::NotFound);
             };
@@ -1127,13 +1261,13 @@ pub async fn move_thread(
             };
             let fresh: Vec<String> = made.then(|| to.clone()).into_iter().collect();
             let done = rc.refile(st, &[(to.clone(), refile)], &how, &fresh).await?;
-            let t = st.get_thread(&tid)?.ok_or(CoreError::NotFound)?;
             let (page, artifact) = page_of(st, &to)?;
-            let view = thread_view(st, &t, rc.feedback.codex_push(), with_path)?;
-            Ok((view, page, artifact, r.rule, !done.moved.is_empty()))
+            Ok((to, page, artifact, r.rule, !done.moved.is_empty()))
         })
         .await?;
     carry_transfers(&s).await;
+    carried.announce_carried(&s).await;
+    let view = landed_view(&s, &to, &thread_id, with_path).await?;
     Ok(Json(json!({
         "thread": view,
         "page": page_view(&s, &page, &artifact, rule.as_ref()),
@@ -1201,6 +1335,7 @@ pub async fn add_rule(
     }
     carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit);
+    let carried = rc.clone();
     let (rule, created, page, moved, remaining) = s
         .store_call_async(move |st| async move {
             let st = &*st;
@@ -1238,6 +1373,7 @@ pub async fn add_rule(
         })
         .await?;
     carry_transfers(&s).await;
+    carried.announce_carried(&s).await;
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -1274,6 +1410,7 @@ pub async fn delete_rule(
     let id = super::artifacts::path(p)?;
     carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit);
+    let carried = rc.clone();
     let (rule, moved, remaining, deleting) = s
         .store_call_async(move |st| async move {
             let st = &*st;
@@ -1330,6 +1467,7 @@ pub async fn delete_rule(
         })
         .await?;
     carry_transfers(&s).await;
+    carried.announce_carried(&s).await;
     let mut rule = rule_view(&rule);
     rule["deleting"] = json!(deleting);
     Ok(Json(

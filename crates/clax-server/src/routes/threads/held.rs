@@ -37,7 +37,7 @@ pub(super) type There = Option<axum::Extension<HeldThere>>;
 ///
 /// # Errors
 /// `NotFound` for a thread of another artifact; the host's.
-pub(super) async fn held_one(
+pub(crate) async fn held_one(
     s: &AppState,
     id: &ArtifactId,
     tid: &str,

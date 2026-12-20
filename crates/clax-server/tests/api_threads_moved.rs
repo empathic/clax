@@ -1761,3 +1761,68 @@ async fn a_jobs_reply_step_on_moved_threads_is_made_there_once() {
     let facts = ts.store.facts_thread(&tid).unwrap().unwrap();
     assert_eq!(facts.status, "resolved", "the instance's summary follows");
 }
+
+/// A thread of a live page whose threads moved, re-filed by
+/// `POST /api/live/threads/{tid}/move` onto another page whose threads
+/// moved, crosses from the one store to the other once, is answered as it
+/// is there, and is announced on its new page.
+#[tokio::test]
+async fn a_thread_moved_between_two_moved_pages_crosses_once_and_is_announced_there() {
+    const ORIGIN: &str = "http://localhost:5173";
+    let stores = Stores::kept();
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let v = ts.viewer(Some("Ana")).await;
+    let (one, t1) = live_comment(&ts, &v.cookie, &format!("{ORIGIN}/users/1")).await;
+    let (two, t2) = live_comment(&ts, &v.cookie, &format!("{ORIGIN}/users/2")).await;
+    let mut dirs = Vec::new();
+    for aid in [&one, &two] {
+        let id = ArtifactId::parse(aid).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+        own.import_clax(&ts.store.export_clax(&id).unwrap())
+            .unwrap();
+        stores.stores.lock().unwrap().insert(aid.clone(), own);
+        dirs.push(dir);
+        begun(&stores, &ts.store, aid);
+    }
+    assert_eq!(listed(&ts, &one).await, vec![t1.clone()]);
+    assert_eq!(listed(&ts, &two).await, vec![t2.clone()]);
+    let own = |aid: &str| stores.store_of(&ArtifactId::parse(aid).unwrap()).unwrap();
+    assert_eq!(threads_at(&ts.store, &one) + threads_at(&ts.store, &two), 0);
+
+    let mut ev = ts.events(&format!("?artifact={two}&types=thread")).await;
+    let (status, v) = body(
+        ts.post_json(
+            &format!("/api/live/threads/{t1}/move"),
+            json!({"page_url": format!("{ORIGIN}/users/2")}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["moved"], json!(true), "{v}");
+    assert_eq!(v["page"]["artifact_id"], json!(two), "{v}");
+    assert_eq!(v["thread"]["id"], json!(t1), "{v}");
+    assert_eq!(
+        v["thread"]["comments"][0]["body"],
+        format!("A note on {ORIGIN}/users/1"),
+        "{v}"
+    );
+    let e = ev.next_named("thread").await;
+    assert_eq!(e["thread"]["id"], json!(t1), "{e}");
+    assert_eq!(e["artifact_id"], json!(two), "{e}");
+
+    assert_eq!(threads_at(&own(&one), &one), 0);
+    assert_eq!(
+        own(&two).get_thread(&t1).unwrap().unwrap().comments.len(),
+        1,
+        "once"
+    );
+    assert!(ts.store.thread_transfer(&t1).unwrap().is_none());
+    let mut both = vec![t1.clone(), t2.clone()];
+    both.sort();
+    assert_eq!(listed(&ts, &two).await, both);
+    assert_eq!(threads_at(&ts.store, &two), 0, "the instance holds none");
+    drop(dirs);
+}
