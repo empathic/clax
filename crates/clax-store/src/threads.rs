@@ -1982,6 +1982,21 @@ impl Store {
         self.with_read(|c| crate::thread_rows::facts_thread_in(c, thread_id))
     }
 
+    /// Whether artifact `aid` has any thread: its rows here, or a summary
+    /// of one its own store holds once its threads moved.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn has_threads(&self, aid: &ArtifactId) -> Result<bool> {
+        self.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM thread_facts WHERE artifact_id = ?1)",
+                params![aid.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// Threads of the live artifact `id`, oldest first; resolved ones only with
     /// `include_resolved`. Pages of `limit` start after the thread `cursor`;
     /// the second value is the cursor for the next page, `None` on the last.

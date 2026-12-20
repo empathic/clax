@@ -947,7 +947,7 @@ impl RefileCtx {
 
     pub(crate) async fn discard_if_empty(&self, st: &Store, aid: &str) -> clax_core::Result<()> {
         let id = ArtifactId::parse(aid)?;
-        if !st.list_threads(&id, true, None, 1)?.0.is_empty() || st.threads_crossing_to(&id)? {
+        if st.has_threads(&id)? || st.threads_crossing_to(&id)? {
             return Ok(());
         }
         st.delete_artifact_async(&self.audit, &id).await?;

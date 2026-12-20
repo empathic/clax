@@ -1532,3 +1532,65 @@ async fn a_refiling_during_a_pages_move_carries_each_thread_once() {
     }
     drop(dirs);
 }
+
+/// The threads in the shell's bootstrap of `/a/<aid>`, for this
+/// machine's browser with no session.
+async fn boot_threads(ts: &TestServer, aid: &str) -> Value {
+    const OPEN: &str = r#"<script type="application/json" id="clax-boot">"#;
+    let html = ts
+        .client
+        .get(format!("{}/a/{aid}", ts.base))
+        .header("cookie", format!("clax_viewer={}", ts.local_browser()))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let start = html.find(OPEN).expect("a bootstrap block") + OPEN.len();
+    let end = start + html[start..].find("</script>").unwrap();
+    let boot: Value = serde_json::from_str(&html[start..end]).unwrap();
+    boot["threads"].clone()
+}
+
+/// The shell's bootstrap of an artifact whose threads moved carries them
+/// as it did while the instance held them, read at their own store.
+#[tokio::test]
+async fn the_shells_bootstrap_carries_threads_that_moved() {
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(
+        web.path().join("artifact.html"),
+        include_str!("../../../web/shell/artifact.html"),
+    )
+    .unwrap();
+    let stores = Stores::kept();
+    let host = stores.clone();
+    let tree = Arc::new(clax_core::embedded::DiskTree::new(web.path()));
+    let ts = TestServer::spawn_with(move |s| {
+        s.set_thread_host(host);
+        s.web = tree;
+    })
+    .await;
+    let a = ts
+        .publish("Booted", &[("index.html", "<main>Hi</main>")])
+        .await;
+    let aid = a["artifact"]["id"].as_str().unwrap().to_string();
+    let tid = ts.thread(&aid, 1, "Make it blue.").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = ArtifactId::parse(&aid).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+    own.import_clax(&ts.store.export_clax(&id).unwrap())
+        .unwrap();
+    stores.stores.lock().unwrap().insert(aid.clone(), own);
+    let before = boot_threads(&ts, &aid).await;
+    assert_eq!(before.as_array().map(Vec::len), Some(1), "{before}");
+    begun(&stores, &ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200);
+    assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
+    let after = boot_threads(&ts, &aid).await;
+    assert_eq!(after[0]["id"], json!(tid), "{after}");
+    assert_eq!(after, before);
+}

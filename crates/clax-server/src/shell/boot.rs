@@ -248,6 +248,32 @@ pub async fn assemble(
         .get::<clax_http::hosted::HostedRequest>()
         .cloned();
     let hosted = s.hosted.is_some();
+    // Threads their own store holds, read there, every page of them.
+    let mut held = None;
+    if let Ok((clax_http::thread_host::Held::There, _guard)) =
+        clax_rt::sendable(s.threads.hold(&id)).await
+    {
+        let (mut ts, mut sides, mut cursor) = (Vec::new(), Vec::new(), None);
+        loop {
+            let (page, side, next) = crate::routes::threads::held_threads(
+                s,
+                &id,
+                clax_store::thread_calls::ThreadCall::List {
+                    include_resolved: true,
+                    cursor: cursor.take(),
+                    limit: 200,
+                },
+            )
+            .await?;
+            ts.extend(page);
+            sides.extend(side);
+            match next {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+        held = Some((ts, sides));
+    }
     let found = s
         .store_call(move |st| {
             let Some(a) = st.get_artifact(&lookup)? else {
@@ -272,7 +298,11 @@ pub async fn assemble(
             let comments = clax_http::hosted::reads_comments(st, member.as_ref(), lookup.as_str())?;
             let mut threads = Vec::new();
             let mut cursor: Option<String> = None;
-            if comments {
+            if let (true, Some((ts, sides))) = (comments, &held) {
+                threads = clax_http::views::thread::thread_views_held_as(
+                    st, ts, sides, codex, false, &reads,
+                )?;
+            } else if comments {
                 loop {
                     let (page, next) = st.list_threads(&lookup, true, cursor.as_deref(), 200)?;
                     threads.extend(clax_http::views::thread::thread_views_as(

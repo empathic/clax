@@ -354,7 +354,7 @@ pub async fn hold_threads(
 ///
 /// # Errors
 /// The host's and the store's.
-async fn held_threads(
+pub(crate) async fn held_threads(
     s: &AppState,
     id: &ArtifactId,
     call: clax_store::thread_calls::ThreadCall,
@@ -367,7 +367,7 @@ async fn held_threads(
     Ok((threads, sides, next))
 }
 
-type HeldPage = (
+pub(crate) type HeldPage = (
     Vec<Thread>,
     Vec<clax_store::thread_calls::ThreadSide>,
     Option<String>,

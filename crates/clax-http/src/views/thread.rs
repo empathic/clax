@@ -126,6 +126,22 @@ pub fn thread_event_views_held(
     Ok(views)
 }
 
+/// [`thread_views_as`] of threads read from their own store, `held` what
+/// it answered of each one's thread tables, in order.
+///
+/// # Errors
+/// The store's.
+pub fn thread_views_held_as(
+    st: &Store,
+    threads: &[Thread],
+    held: &[ThreadSide],
+    codex_push: bool,
+    with_path: bool,
+    viewer: &DeliveryViewer,
+) -> clax_core::Result<Vec<Value>> {
+    Ok(views_and_senders(st, threads, Some(held), codex_push, with_path, viewer)?.0)
+}
+
 /// [`thread_views`] as `viewer` reads them: each `feedback_state` its
 /// [`clax_store::Delivery::view`].
 pub fn thread_views_as(
