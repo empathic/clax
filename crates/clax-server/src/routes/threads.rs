@@ -49,24 +49,7 @@ pub const GUIDANCE_DELETE: &str = "This thread was not sent to you. Only threads
 pub const NAME_REQUIRED: &str =
     "set a name in the viewer (the \"Your name\" field) before reopening or deleting threads";
 
-/// True when `body` mentions `@agent` as a word: not inside an address
-/// (`me@agent.dev`) or a longer word (`@agents`).
-pub fn mentions_agent(body: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    body.match_indices("@agent").any(|(i, m)| {
-        let before_ok = body[..i]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !word(c) && c != '.');
-        let mut rest = body[i + m.len()..].chars();
-        let after_ok = match rest.next() {
-            None => true,
-            Some('.') => rest.next().is_none_or(|c| !word(c)),
-            Some(c) => !word(c),
-        };
-        before_ok && after_ok
-    })
-}
+pub use clax_core::mentions::mentions_agent;
 
 /// Broadcasts the `thread` event. It reaches every subscriber, so its view
 /// ([`clax_http::views::thread::thread_event_views`]) has no `clip_path` and no
@@ -250,6 +233,18 @@ fn thread_of(st: &Store, id: &ArtifactId, tid: &str) -> clax_core::Result<Thread
     Ok(t)
 }
 
+/// [`thread_of`] as the instance's deliveries and approvals read the
+/// thread ([`Store::facts_thread`]): from its rows here, or from a moved
+/// thread's summary and comment digests.
+///
+/// # Errors
+/// As [`thread_of`].
+fn facts_of(st: &Store, id: &ArtifactId, tid: &str) -> clax_core::Result<Thread> {
+    let t = st.facts_thread(tid)?.ok_or(CoreError::NotFound)?;
+    thread_checked(&t, id)?;
+    Ok(t)
+}
+
 /// [`thread_of`]'s refusals of thread `t`, however it was read.
 fn thread_checked(t: &Thread, id: &ArtifactId) -> clax_core::Result<()> {
     if t.artifact_id != id.as_str() {
@@ -276,12 +271,11 @@ fn thread_checked(t: &Thread, id: &ArtifactId) -> clax_core::Result<()> {
 ///
 /// For an artifact whose threads a store of its own holds, the routes that
 /// route serves from that store (a read of the list or of one thread, a
-/// comment, a resolve, a reopen, a delete, a send, a batch send and a
-/// handoff) go on, marked [`clax_http::thread_host::HeldThere`]; every
-/// other route is answered 503 `threads_elsewhere`: it is not served from
-/// there yet, which is why `clax_store::thread_rows::UNMOVED` refuses every
-/// move until it is. A
-/// clax's own server (`MovingThreads::clax_side`) answers 503
+/// comment, a resolve, a reopen, a delete, a send, a batch send, a
+/// handoff, a clip and who approves first) go on, marked
+/// [`clax_http::thread_host::HeldThere`]; a thread route added later and
+/// not served from there is answered 503 `threads_elsewhere`. A clax's
+/// own server (`MovingThreads::clax_side`) answers 503
 /// `threads_elsewhere` too for a clax whose threads the instance keeps.
 pub async fn hold_threads(
     State(s): State<AppState>,
@@ -320,6 +314,8 @@ pub async fn hold_threads(
                     | "/api/artifacts/{aid}/threads/{tid}/send"
                     | "/api/sessions/{id}/threads/{tid}/handoff"
                     | "/api/artifacts/{aid}/threads:send"
+                    | "/api/artifacts/{aid}/threads/{tid}/clip"
+                    | "/api/artifacts/{aid}/approves-first"
             )
         });
     // A Worker's host calls are not `Send`; it has one thread.
@@ -392,7 +388,9 @@ pub struct FirstsQuery {
 /// [<public ID> | null]}`: the people a send of those threads naming one of
 /// their agents asks first (spec 2026-10-08 §10, "Sam approves first";
 /// `null` is the owner), among the people with a live agent on the
-/// artifact ([`Store::approves_first`]), for the Send menu as it opens.
+/// artifact ([`Store::approves_first`]), for the Send menu as it opens,
+/// read from the threads as the send reads them ([`facts_of`]), so a moved
+/// artifact's threads are weighed from their digests at the instance.
 /// The owner learns every such person; a connected person, only their own
 /// approvals and others' of content they authored (§18, "Only about their
 /// content"). A LAN viewer, an anonymous caller and agents get 403
@@ -438,7 +436,7 @@ pub async fn approves_first(
         .store_call(move |st| {
             let threads = ids
                 .iter()
-                .map(|tid| thread_of(st, &id, tid))
+                .map(|tid| facts_of(st, &id, tid))
                 .collect::<clax_core::Result<Vec<_>>>()?;
             Ok(json!({"approves_first": st.approves_first(&id, &threads, asker.as_deref())?}))
         })
@@ -657,28 +655,16 @@ pub async fn get(
 pub async fn clip(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadClip>,
+    there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Response, ApiError> {
     let (aid, tid) = path(p)?;
     let id = parse_id(&aid)?;
     let vf = VisFor::of(&a.caller, &s);
-    let bytes = s
-        .store_call_async(move |st| async move {
-            let st = &*st;
-            let vis = vf.build(st)?;
-            let t = thread_of(st, &id, &tid)?;
-            if !t.has_clip {
-                return Err(CoreError::NotFound);
-            }
-            if let Some(authors) = vis.filter_clip(st, &t)? {
-                return Ok(Err(authors));
-            }
-            Ok(Ok(st
-                .read_clip_async(&id, &t.id)
-                .await?
-                .ok_or(CoreError::NotFound)?))
-        })
-        .await?;
+    let bytes = match there {
+        Some(_) => held::clip(&s, vf, &id, &tid).await?,
+        None => local_clip(&s, vf, id, tid).await?,
+    };
     let bytes = match bytes {
         Ok(b) => b,
         Err(authors) => {
@@ -702,66 +688,45 @@ pub async fn clip(
         .into_response())
 }
 
-/// Whether a send or `@name` reaches live session `sid` on artifact `id`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reach {
-    /// It may read and watch the artifact.
-    Yes,
-    /// Its rights do not let it read the artifact (spec §10: 400
-    /// `agent_cannot_read`).
-    CannotRead,
-    /// It may read it but not watch it, or it is a person's agent and the
-    /// artifact is a live page (which no person's agent sees, L10), or its
-    /// grant has ended: an `@name` is reported unresolved.
-    No,
+/// A clip's bytes, or the authors that withhold it from the caller.
+pub(super) type ClipRead = Result<Vec<u8>, Vec<clax_core::visibility::placeholder::WithheldAuthor>>;
+
+/// [`clip`] of a thread in this server's store.
+async fn local_clip(
+    s: &AppState,
+    vf: VisFor,
+    id: ArtifactId,
+    tid: String,
+) -> Result<ClipRead, ApiError> {
+    s.store_call_async(move |st| async move {
+        let st = &*st;
+        let vis = vf.build(st)?;
+        let t = thread_of(st, &id, &tid)?;
+        if !t.has_clip {
+            return Err(CoreError::NotFound);
+        }
+        if let Some(authors) = vis.filter_clip(st, &t)? {
+            return Ok(Err(authors));
+        }
+        Ok(Ok(st
+            .read_clip_async(&id, &t.id)
+            .await?
+            .ok_or(CoreError::NotFound)?))
+    })
+    .await
 }
 
+pub(crate) use clax_store::comment_sends::NamedReach as Reach;
+
 /// Whether a send or `@name` reaches live session `sid` on artifact `id`
-/// (spec §10, §11): always for the owner's agents; for a person's agent
-/// only off live pages (`live_page`) and where its rights allow reading
-/// and watching the artifact. Reaching another person's agent makes a
-/// routing request (M18), which the store's send does.
+/// ([`Store::named_agent_reaches`]).
 pub(crate) fn named_agent_reaches(
     st: &Store,
     sid: &str,
     id: &ArtifactId,
     live_page: bool,
 ) -> clax_core::Result<Reach> {
-    use clax_core::rights::RightType;
-    let Some(s) = st.get_session(sid)? else {
-        return Ok(Reach::No);
-    };
-    let Some(grant) = s.grant_id.as_deref() else {
-        return Ok(Reach::Yes);
-    };
-    if live_page {
-        return Ok(Reach::No);
-    }
-    let gc = match st.grant_caller(grant, Some(sid)) {
-        Ok(gc) => gc,
-        Err(CoreError::Invalid { .. }) => return Ok(Reach::No),
-        Err(e) => return Err(e),
-    };
-    let own = |x: &str| {
-        st.artifact_created_by(x, gc.person.as_deref())
-            .unwrap_or(false)
-    };
-    if !gc
-        .rights
-        .allows(RightType::Artifacts, "read", Some(id.as_str()), &own)
-    {
-        return Ok(Reach::CannotRead);
-    }
-    Ok(
-        if gc
-            .rights
-            .allows(RightType::Comments, "watch", Some(id.as_str()), &own)
-        {
-            Reach::Yes
-        } else {
-            Reach::No
-        },
-    )
+    st.named_agent_reaches(sid, id, live_page)
 }
 
 /// 400 `agent_cannot_read`: a send to an agent that may not read the
@@ -802,9 +767,9 @@ pub(crate) fn check_named_reads(
 
 /// The live agents a viewer comment's `body` names with `@name` on
 /// artifact `id` (spec §11), each given a direct watch when it has none,
-/// and the `@name`s that reached no live agent (`unresolved_mentions`):
-/// those naming none, and those of an agent [`named_agent_reaches`]
-/// refuses. A watch it makes is recorded under `audit`, the commenter's.
+/// and the `@name`s that reached no live agent (`unresolved_mentions`)
+/// ([`Store::resolve_named`]). A watch it makes is recorded under `audit`,
+/// the commenter's.
 pub(crate) fn resolve_named(
     st: &Store,
     audit: &AuditCtx,
@@ -812,30 +777,7 @@ pub(crate) fn resolve_named(
     body: &str,
     live_page: bool,
 ) -> clax_core::Result<(Vec<String>, Vec<String>)> {
-    if !body.contains('@') {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let live = st.live_agent_names()?;
-    let names: Vec<String> = live.iter().map(|(_, n)| n.clone()).collect();
-    let (mut sids, mut unresolved) = (Vec::new(), Vec::new());
-    for name in clax_core::mentions::agent_mentions(body, &names) {
-        let Some((sid, _)) = live.iter().find(|(_, n)| *n == name) else {
-            continue;
-        };
-        if named_agent_reaches(st, sid, id, live_page)? != Reach::Yes {
-            unresolved.push(name);
-            continue;
-        }
-        st.ensure_watch(audit, sid, id)?;
-        sids.push(sid.clone());
-    }
-    if !clax_core::mentions::unresolved_mentions(body, &names, &[]).is_empty() {
-        let viewers = st.viewer_display_names()?;
-        unresolved.extend(clax_core::mentions::unresolved_mentions(
-            body, &names, &viewers,
-        ));
-    }
-    Ok((sids, unresolved))
+    st.resolve_named(audit, id, body, live_page)
 }
 
 /// Creates the thread `t` on `id`, sends it when its body mentions

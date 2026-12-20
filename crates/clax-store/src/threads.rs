@@ -1119,6 +1119,16 @@ impl Store {
                 Vec::new()
             };
             note_mentions(tx, id.as_str(), &tid, &cid, &t.body, &now)?;
+            super::comment_sends::note_sends(
+                tx,
+                ctx,
+                id.as_str(),
+                &tid,
+                &cid,
+                &t.body,
+                t.via_page,
+                &now,
+            )?;
             if let Some(k) = key {
                 super::linked::record_comment_key_in(tx, k, &tid, &cid, &now)?;
             }
@@ -1921,6 +1931,18 @@ impl Store {
                     );
                     self.record_audit(tx, ctx, reopen)?;
                 }
+            }
+            if comment.author_kind == AUTHOR_VIEWER {
+                super::comment_sends::note_sends(
+                    tx,
+                    ctx,
+                    &t.artifact_id,
+                    thread_id,
+                    &comment.id,
+                    &comment.body,
+                    comment.via_page,
+                    &self.now(),
+                )?;
             }
             Ok((comment, t))
         }

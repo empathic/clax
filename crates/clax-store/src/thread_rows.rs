@@ -1117,6 +1117,63 @@ pub(crate) fn move_refusal(c: &Connection, aid: &str) -> Result<Option<String>> 
     Ok((!why.is_empty()).then(|| why.join(", ")))
 }
 
+/// At the instance, takes in thread `tid`'s summary from artifact `aid`'s
+/// own store (`None`: the thread is gone there), in `tx`, keeping the
+/// instance's delivery of it, then folds into it the viewer folds the
+/// instance made after `fold_seq`, the newest the store had applied.
+///
+/// # Errors
+/// `clax_op` for a summary of another artifact's thread; the store's.
+pub(crate) fn apply_summary_in(
+    tx: &Connection,
+    aid: &str,
+    tid: &str,
+    fold_seq: i64,
+    summary: Option<&ThreadSummary>,
+) -> Result<()> {
+    let theirs: Option<String> = tx
+        .query_row(
+            "SELECT artifact_id FROM thread_summaries WHERE thread_id = ?1
+             UNION ALL SELECT artifact_id FROM threads WHERE id = ?1",
+            params![tid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let ours = |a: &str| a == aid;
+    // A thread re-filed onto this artifact's page, which its store took in
+    // before the instance marked it arrived (crate::thread_transfer), is
+    // this artifact's.
+    let crossing = crate::thread_transfer::crossing_to_in(tx, tid, aid)?;
+    if theirs.as_deref().is_some_and(|a| !ours(a) && !crossing)
+        || summary.is_some_and(|s| !ours(&s.artifact_id) || s.thread_id != tid)
+    {
+        return Err(CoreError::invalid(
+            "clax_op",
+            "a summary of another artifact's thread",
+        ));
+    }
+    put_summary_in(tx, tid, summary, true)?;
+    // Folds the instance made after those the clax applied.
+    let folds: Vec<(String, String, Option<String>, Option<String>)> = tx
+        .prepare_cached(
+            "SELECT old, new, old_viewer_id, new_viewer_id FROM app_data_folds
+              WHERE seq > ?1 ORDER BY seq",
+        )?
+        .query_map(params![fold_seq], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (old, new, old_vid, new_vid) in &folds {
+        fold_summaries_in(
+            tx,
+            Some(tid),
+            (old, old_vid.as_deref()),
+            (new, new_vid.as_deref()),
+        )?;
+    }
+    Ok(())
+}
+
 /// Whether this store holds artifact `aid`'s threads as their own store
 /// (`threads_held`), read in `c`.
 pub(crate) fn held_in(c: &Connection, aid: &str) -> Result<bool> {
@@ -2110,46 +2167,21 @@ impl Store {
                 }
                 let m: Summary =
                     serde_json::from_value(op.body.clone()).map_err(|e| bad(&e.to_string()))?;
-                let theirs: Option<String> = tx
-                    .query_row(
-                        "SELECT artifact_id FROM thread_summaries WHERE thread_id = ?1
-                         UNION ALL SELECT artifact_id FROM threads WHERE id = ?1",
-                        params![m.thread_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let ours = |a: &str| a == aid;
-                // A thread re-filed onto this artifact's page, which its
-                // store took in before the instance marked it arrived
-                // (crate::thread_transfer), is this artifact's.
-                let crossing = crate::thread_transfer::crossing_to_in(tx, &m.thread_id, aid)?;
-                if theirs.as_deref().is_some_and(|a| !ours(a) && !crossing)
-                    || m.summary
-                        .as_ref()
-                        .is_some_and(|s| !ours(&s.artifact_id) || s.thread_id != m.thread_id)
-                {
-                    return Err(bad("a summary of another artifact's thread"));
-                }
-                put_summary_in(tx, &m.thread_id, m.summary.as_ref(), true)?;
-                // Folds the instance made after those the clax applied.
-                let folds: Vec<(String, String, Option<String>, Option<String>)> = tx
-                    .prepare_cached(
-                        "SELECT old, new, old_viewer_id, new_viewer_id FROM app_data_folds
-                          WHERE seq > ?1 ORDER BY seq",
-                    )?
-                    .query_map(params![m.fold_seq], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-                for (old, new, old_vid, new_vid) in &folds {
-                    fold_summaries_in(
-                        tx,
-                        Some(&m.thread_id),
-                        (old, old_vid.as_deref()),
-                        (new, new_vid.as_deref()),
-                    )?;
-                }
-                Ok(())
+                apply_summary_in(tx, aid, &m.thread_id, m.fold_seq, m.summary.as_ref()).map_err(
+                    |e| match e {
+                        CoreError::Invalid { message, .. } => bad(&message),
+                        e => e,
+                    },
+                )
+            }
+            "comment.sends" => {
+                let m: crate::comment_sends::SendsOp =
+                    serde_json::from_value(op.body.clone()).map_err(|e| bad(&e.to_string()))?;
+                self.comment_sends_in(tx, aid, &m, touched)
+                    .map_err(|e| match e {
+                        CoreError::Invalid { message, .. } => bad(&message),
+                        e => e,
+                    })
             }
             _ => Err(bad("an operation this build does not know")),
         }

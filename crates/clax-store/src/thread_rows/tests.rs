@@ -316,15 +316,17 @@ fn a_clax_tells_the_instance_its_thread_records_once_however_often_sent() {
         ops.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(),
         [
             "audit",
+            "comment.sends",
             "thread.summary",
             "quickstart.stop",
+            "comment.sends",
             "audit",
             "audit",
             "thread.summary"
         ]
     );
     assert_eq!(kinds(&a, &aid), at_instance, "not yet delivered");
-    assert_eq!(a.apply_clax_ops(&aid, &ops).unwrap(), 6);
+    assert_eq!(a.apply_clax_ops(&aid, &ops).unwrap(), 8);
     let want: Vec<String> = at_instance
         .iter()
         .cloned()

@@ -744,6 +744,13 @@ impl ThreadHost for OwnThreads {
         self.op(aid, ThreadOp::Carry { step }).await?.carried()
     }
 
+    async fn clip(&self, aid: &ArtifactId, tid: &str) -> clax_core::Result<Option<Vec<u8>>> {
+        let op = ThreadOp::Clip {
+            thread_id: tid.to_string(),
+        };
+        self.op(aid, op).await?.clip()
+    }
+
     async fn holds(&self, aid: &ArtifactId) -> clax_core::Result<bool> {
         match self.op(aid, ThreadOp::Holds).await {
             Err(CoreError::NotFound) => Ok(false),
@@ -900,6 +907,13 @@ impl ThreadHost for WorkerThreads {
         step: clax_store::thread_transfer::CarryStep,
     ) -> clax_core::Result<clax_store::thread_transfer::Carried> {
         self.op(aid, ThreadOp::Carry { step }).await?.carried()
+    }
+
+    async fn clip(&self, aid: &ArtifactId, tid: &str) -> clax_core::Result<Option<Vec<u8>>> {
+        let op = ThreadOp::Clip {
+            thread_id: tid.to_string(),
+        };
+        self.op(aid, op).await?.clip()
     }
 
     async fn holds(&self, aid: &ArtifactId) -> clax_core::Result<bool> {

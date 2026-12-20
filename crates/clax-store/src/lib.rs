@@ -123,6 +123,7 @@ pub mod changelog;
 pub mod clax_admissions;
 pub mod clax_rows;
 pub mod clax_visitors;
+pub mod comment_sends;
 pub mod confirmations;
 pub mod credits;
 pub mod device;

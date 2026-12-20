@@ -152,6 +152,17 @@ pub trait ThreadHost: Send + Sync {
             "this host carries no thread between stores",
         ))
     }
+
+    /// The clip of thread `tid` of artifact `aid`, read by its own store
+    /// from the content store it writes clips to
+    /// ([`clax_store::Store::read_clip_async`] there): `None` for a thread
+    /// with no clip, or not one of the artifact's.
+    async fn clip(&self, _aid: &ArtifactId, _tid: &str) -> Result<Option<Vec<u8>>> {
+        Err(CoreError::invalid(
+            "threads_elsewhere",
+            "this host reads no clip of a thread store",
+        ))
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -208,6 +219,10 @@ impl<T: ThreadHost + ?Sized> ThreadHost for Arc<T> {
     async fn carry(&self, aid: &ArtifactId, step: CarryStep) -> Result<Carried> {
         (**self).carry(aid, step).await
     }
+
+    async fn clip(&self, aid: &ArtifactId, tid: &str) -> Result<Option<Vec<u8>>> {
+        (**self).clip(aid, tid).await
+    }
 }
 
 /// One call on an artifact's thread store, as a host sends it to the
@@ -235,6 +250,8 @@ pub enum ThreadOp {
     Write { call: Box<ThreadWriteCall> },
     /// [`ThreadHost::carry`].
     Carry { step: CarryStep },
+    /// [`ThreadHost::clip`], answered by [`serve_async`] alone.
+    Clip { thread_id: String },
 }
 
 /// A thread store's answer to a [`ThreadOp`].
@@ -259,6 +276,11 @@ pub enum ThreadReply {
     Refused { refusal: Refusal },
     /// What a step of a thread's transfer did.
     Carried { carried: Carried },
+    /// A thread's clip, base64 (`None`: it has none).
+    Clip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+    },
 }
 
 /// A thread write's refusal as it crosses to its caller, which answers the
@@ -373,6 +395,18 @@ impl ThreadReply {
         }
     }
 
+    pub fn clip(self) -> Result<Option<Vec<u8>>> {
+        use base64::Engine as _;
+        match self {
+            ThreadReply::Clip { clip: None } => Ok(None),
+            ThreadReply::Clip { clip: Some(b) } => base64::engine::general_purpose::STANDARD
+                .decode(b)
+                .map(Some)
+                .map_err(|_| unexpected("a clip in base64")),
+            _ => Err(unexpected("a clip")),
+        }
+    }
+
     pub fn written(self) -> Result<WriteDone> {
         match self {
             ThreadReply::Written { done } => Ok(*done),
@@ -419,17 +453,18 @@ pub fn serve(st: &Store, aid: &ArtifactId, op: ThreadOp) -> Result<ThreadReply> 
         ThreadOp::Carry { step } => ThreadReply::Carried {
             carried: st.carry_step(aid, &step)?,
         },
-        ThreadOp::Write { .. } => {
+        ThreadOp::Write { .. } | ThreadOp::Clip { .. } => {
             return Err(CoreError::invalid(
                 "thread_write",
-                "a thread write is answered by serve_async",
+                "a thread write or a clip is answered by serve_async",
             ));
         }
     })
 }
 
-/// [`serve`], and a write ([`ThreadOp::Write`]), which awaits the store's
-/// content (a new thread's clip, a deleted one's).
+/// [`serve`], a write ([`ThreadOp::Write`]) and a clip's read
+/// ([`ThreadOp::Clip`]), which await the store's content (a new thread's
+/// clip, a deleted one's, the clip read).
 ///
 /// # Errors
 /// The store's.
@@ -448,6 +483,15 @@ pub async fn serve_async(st: Arc<Store>, aid: ArtifactId, op: ThreadOp) -> Resul
                     None => Err(e),
                 },
             }
+        }
+        ThreadOp::Clip { thread_id } => {
+            use base64::Engine as _;
+            let clip = st
+                .call_async(move |st| async move { st.read_clip_async(&aid, &thread_id).await })
+                .await?;
+            Ok(ThreadReply::Clip {
+                clip: clip.map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
+            })
         }
         op => st.call(move |st| serve(st, &aid, op)).await,
     }

@@ -642,6 +642,93 @@ fn a_comments_mentions_resolve_at_the_instance_and_reach_its_own_store_once() {
     assert!(people.contains(&owner.public_id), "{people:?}");
 }
 
+/// How many feedback rows the instance `a` holds of comment `cid`.
+fn rows_of(a: &Store, cid: &str) -> i64 {
+    a.with_read(|c| {
+        Ok(c.query_row(
+            "SELECT COUNT(*) FROM feedback WHERE comment_id = ?1",
+            [cid],
+            |r| r.get(0),
+        )?)
+    })
+    .unwrap()
+}
+
+/// A person's new thread written at its artifact's own store that
+/// mentions `@agent` is sent at the instance once, as it applies the
+/// write's outbox: the agent is handed it, the thread reads as sent, and
+/// the same operations applied again send nothing more.
+#[test]
+fn a_new_threads_at_agent_is_sent_at_the_instance_once_from_the_outbox() {
+    let (_d, a, b, aid, _tids) = setup();
+    let sid = agent_of(&a);
+    moved(&a, &b, &aid);
+    let done = write(&a, &b, &aid, new_thread("@agent look here", None)).unwrap();
+    let held = done.thread.unwrap();
+    let cid = held.thread.comments[0].id.clone();
+    let ops = b.clax_outbox(&aid, 100).unwrap();
+    let kinds: Vec<&str> = ops.iter().map(|o| o.kind.as_str()).collect();
+    let sends = kinds.iter().position(|k| *k == "comment.sends");
+    let summary = kinds.iter().rposition(|k| *k == "thread.summary");
+    assert!(sends.is_some() && sends < summary, "{kinds:?}");
+    assert_eq!(
+        rows_of(&a, &cid),
+        0,
+        "nothing sent before the instance applies it"
+    );
+    let (_, touched) = a.apply_clax_ops_touched(&aid, &ops).unwrap();
+    assert!(touched.targets.contains(&sid), "{touched:?}");
+    assert_eq!(rows_of(&a, &cid), 1);
+    assert_eq!(a.apply_clax_ops(&aid, &ops).unwrap(), 0, "once");
+    assert_eq!(rows_of(&a, &cid), 1, "sent once");
+    assert!(
+        a.facts_thread(&held.thread.id)
+            .unwrap()
+            .unwrap()
+            .sent_to_agent
+    );
+    let bodies: Vec<String> = handed(&a, &sid).into_iter().map(|(_, _, b, _)| b).collect();
+    assert_eq!(bodies, ["@agent look here"]);
+}
+
+/// A person's comment written at the thread's own store on a thread the
+/// instance sent joins it: the instance delivers it from the outbox, and
+/// a comment that names no one on a thread never sent sends nothing.
+#[test]
+fn a_comment_there_on_a_sent_thread_joins_it_at_the_instance() {
+    let (_d, a, b, aid, tids) = setup();
+    let sid = agent_of(&a);
+    moved(&a, &b, &aid);
+    a.send_to_agent(DAEMON, &tids[0]).unwrap();
+    assert!(!handed(&a, &sid).is_empty());
+    let comment = |tid: &str, body: &str| ThreadWrite::Comment {
+        thread_id: tid.to_string(),
+        author_name: "Mia".into(),
+        author_public_id: None,
+        body: body.into(),
+        via_page: false,
+        key: None,
+    };
+    let footer = write(&a, &b, &aid, comment(&tids[0], "and the footer"))
+        .unwrap()
+        .comment
+        .unwrap();
+    assert_eq!(rows_of(&a, &footer.id), 0);
+    take_outbox(&a, &b, &aid);
+    let joined = rows_of(&a, &footer.id);
+    assert!(joined > 0, "joined the sent thread");
+    let ops = b.clax_outbox(&aid, 100).unwrap();
+    assert!(ops.is_empty(), "taken");
+    assert_eq!(rows_of(&a, &footer.id), joined);
+    let plain = write(&a, &b, &aid, comment(&tids[1], "a person's note"))
+        .unwrap()
+        .comment
+        .unwrap();
+    assert!(take_outbox(&a, &b, &aid).contains(&"comment.sends".to_string()));
+    assert_eq!(rows_of(&a, &plain.id), 0, "sent to no one");
+    assert!(!a.facts_thread(&tids[1]).unwrap().unwrap().sent_to_agent);
+}
+
 /// A resolve made at a thread's own store drops the instance's
 /// undelivered rows of it, as a resolve at one store does.
 #[test]

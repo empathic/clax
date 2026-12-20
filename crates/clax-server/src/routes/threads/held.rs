@@ -11,13 +11,16 @@
 //! ([`Vis::filter_held_threads`]), as a single store answers the same
 //! request.
 //!
-//! What a write sends to agents (a mention of `@agent` or of an agent by
-//! name, a comment on a thread sent to one) is decided and made here, at
-//! the instance, which holds the sessions and their deliveries: from the
-//! thread's facts (`Store::facts_thread`), once the write's outbox gave it
-//! the new comment's digest. A clax's own server (the shell object's)
-//! holds no sessions: such a write there is answered 503
-//! `threads_elsewhere` before anything is written.
+//! What a person's comment sends to agents (a mention of `@agent` or of
+//! an agent by name, a comment on a thread sent to one) is decided and
+//! made at the instance, which holds the sessions and their deliveries,
+//! when it applies the `comment.sends` operation the comment's write put
+//! in its store's outbox (`clax_store::comment_sends`), once: at the
+//! instance before the request answers, which then answers the thread as
+//! sent and the `@name`s that reached no agent; at a clax's own server
+//! (the shell object's), which holds no sessions, when the instance takes
+//! the outbox it is told of, the answer reading the thread as its store
+//! holds it and naming no unresolved `@name`.
 
 use super::*;
 use clax_http::thread_host::{HeldThere, ThreadHost};
@@ -28,22 +31,6 @@ use clax_store::thread_calls::{
 
 /// The marker a held artifact's request carries.
 pub(super) type There = Option<axum::Extension<HeldThere>>;
-
-/// 503 `threads_elsewhere` for a write that would send to agents, at a
-/// server that holds no sessions (a clax's own).
-fn sends_elsewhere() -> ApiError {
-    ApiError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "threads_elsewhere",
-        "this artifact's threads are held by a store of their own, which does not send \
-         to agents yet",
-    )
-}
-
-/// Whether `body` names anyone with `@`: an agent by name, or `@agent`.
-fn names_someone(body: &str) -> bool {
-    body.contains('@')
-}
 
 /// Thread `tid` of `id` as its own store holds it, read as this server
 /// reads it ([`Store::take_held`]), with what its thread tables add.
@@ -66,6 +53,35 @@ pub(super) async fn held_one(
     let t = ts.pop().ok_or(CoreError::NotFound)?;
     thread_checked(&t, id)?;
     Ok((t, sides.pop().unwrap_or_default()))
+}
+
+/// [`super::clip`] for a held artifact: thread `tid` read at its own store
+/// (whether it has a clip, and whose content withholds it from the
+/// caller, as [`Vis::filter_clip`] decides of a thread here), then its
+/// bytes read by that store ([`ThreadHost::clip`]).
+///
+/// # Errors
+/// `NotFound` for a thread with no clip; the host's.
+pub(super) async fn clip(
+    s: &AppState,
+    vf: VisFor,
+    id: &ArtifactId,
+    tid: &str,
+) -> Result<ClipRead, ApiError> {
+    let (t, _) = held_one(s, id, tid).await?;
+    if !t.has_clip {
+        return Err(CoreError::NotFound.into());
+    }
+    let withheld = s
+        .store_call(move |st| vf.build(st)?.filter_clip(st, &t))
+        .await?;
+    if let Some(authors) = withheld {
+        return Ok(Err(authors));
+    }
+    let bytes = clax_rt::sendable(s.threads.host().clip(id, tid))
+        .await?
+        .ok_or(CoreError::NotFound)?;
+    Ok(Ok(bytes))
 }
 
 /// Makes `write` by `ctx` on `id`'s threads at their own store, checked
@@ -190,12 +206,10 @@ pub(super) async fn create(
     live_page: bool,
     with_path: bool,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    if !t.via_page && names_someone(&t.body) {
-        return Err(sends_elsewhere());
-    }
     let ctx = s.feedback_ctx();
     let aid = id.clone();
     let body = t.body.clone();
+    let checked = t.body.clone();
     let via_page = t.via_page;
     let version_n = t.version_n;
     let (vis, audit, name, public_id, hidden) = s
@@ -217,7 +231,7 @@ pub(super) async fn create(
                 None => Vec::new(),
             };
             if !via_page {
-                check_named_reads(st, &aid, &body, live_page)?;
+                check_named_reads(st, &aid, &checked, live_page)?;
             }
             Ok((vis, audit, name, public_id, hidden))
         })
@@ -238,15 +252,27 @@ pub(super) async fn create(
     };
     let (done, touched) = write_there(&s, &id, audit, Some(t.version_n), write).await?;
     let held = done.thread.ok_or(CoreError::NotFound)?;
-    let view = s
+    // The instance made the new thread's sends as it took the write's
+    // outbox; a clax's own server names no unresolved `@name`.
+    let named = (!via_page && !s.ticket_gate).then_some(body);
+    let (view, unresolved) = s
         .store_call(move |st| {
-            let (t, side) = taken(st, held)?;
+            let (mut t, mut side) = taken(st, held)?;
+            delivered(st, &mut t, &mut side)?;
             publish_held(&ctx, st, &t, &side);
             apply(&ctx, st, &touched);
-            view_of(&vis, st, &t, &side, ctx.codex_push(), with_path)
+            let unresolved = match &named {
+                Some(b) => st.unresolved_named(&id, b, live_page)?,
+                None => Vec::new(),
+            };
+            let view = view_of(&vis, st, &t, &side, ctx.codex_push(), with_path)?;
+            Ok((view, unresolved))
         })
         .await?;
     let mut out = json!({"thread": view});
+    if !unresolved.is_empty() {
+        out["unresolved_mentions"] = json!(unresolved);
+    }
     if let Some(e) = t.clip_error {
         out["clip_error"] = json!(e);
     }
@@ -282,16 +308,15 @@ pub(super) async fn comment(
     with_path: bool,
 ) -> Result<Response, ApiError> {
     let (t, side) = held_one(&s, &id, &tid).await?;
-    if s.ticket_gate && !c.agent && (t.sent_to_agent || (!c.via_page && names_someone(&c.body))) {
-        return Err(sends_elsewhere());
-    }
     let ctx = s.feedback_ctx();
     let aid = id.clone();
     let body = c.body.clone();
     let owner = side.target_session_id.clone();
     let tc = t.clone();
-    let sent_before = t.sent_to_agent;
+    // A person's comment: the instance made its sends as it took the
+    // write's outbox; a clax's own server names no unresolved `@name`.
     let routed = (!c.agent).then(|| (c.via_page, c.body.clone()));
+    let named_here = !s.ticket_gate;
     // Decided here: who writes, and an agent's ownership of the thread.
     let decided = s
         .store_call(move |st| {
@@ -370,30 +395,10 @@ pub(super) async fn comment(
                 }
                 (None, None) => return Err(CoreError::NotFound),
             };
-            // A person's comment goes to agents as at one store: `@agent`
-            // routes, a comment on a sent thread joins it, `@name` reaches
-            // the agents it names.
             let mut unresolved = Vec::new();
             if let (Some((via_page, body)), Some(_)) = (&routed, &done.comment) {
-                let (named, u) = if *via_page {
-                    (Vec::new(), Vec::new())
-                } else {
-                    resolve_named(st, &audit_ctx, &id, body, live_page)?
-                };
-                unresolved = u;
-                let at_agent = !via_page && mentions_agent(body);
-                if at_agent || (sent_before && named.is_empty()) {
-                    let route = if at_agent {
-                        clax_store::approvals::Route::Send
-                    } else {
-                        clax_store::approvals::Route::Join
-                    };
-                    let (_, sent, _) =
-                        st.send_routed(&audit_ctx, &tid, SendTarget::Thread, route, false)?;
-                    touched.merge(sent);
-                }
-                if !named.is_empty() {
-                    touched.merge(st.send_to_named(&audit_ctx, &tid, &named)?.1);
+                if !via_page && named_here {
+                    unresolved = st.unresolved_named(&id, body, live_page)?;
                 }
                 delivered(st, &mut t, &mut side)?;
             }

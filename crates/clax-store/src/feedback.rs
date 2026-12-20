@@ -979,72 +979,85 @@ impl Store {
         watch: Option<&str>,
     ) -> Result<(Thread, Touched, Vec<String>)> {
         let mut touched = Touched::default();
+        let requests = self.with_tx(|tx| {
+            self.send_routed_in(tx, ctx, thread_id, target, route, page, watch, &mut touched)
+        })?;
+        let thread = self.facts_thread(thread_id)?.ok_or(CoreError::NotFound)?;
+        Ok((thread, touched, requests))
+    }
+
+    /// [`Store::send_routed_watching`] in `tx`, the caller's transaction:
+    /// what it changed of agents' deliveries merged into `touched`; the
+    /// approval requests it made or joined.
+    ///
+    /// # Errors
+    /// As [`Store::send_routed`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_routed_in(
+        &self,
+        tx: &Transaction<'_>,
+        ctx: &AuditCtx,
+        thread_id: &str,
+        target: SendTarget<'_>,
+        route: Route,
+        page: bool,
+        watch: Option<&str>,
+        touched: &mut Touched,
+    ) -> Result<Vec<String>> {
         // Only a send naming an agent asks its person (§9.2); any other
         // send counts into the requests open there.
         let route = match target {
             SendTarget::Agent(_) => route,
             SendTarget::Everyone | SendTarget::Thread => Route::Join,
         };
-        let requests = self.with_tx(|tx| {
-            if let Some(sid) = watch {
-                let aid: String = tx
-                    .query_row(
-                        "SELECT artifact_id FROM thread_facts WHERE id = ?1",
-                        params![thread_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .ok_or(CoreError::NotFound)?;
-                if !live_targets_of(tx, &aid)?.iter().any(|s| s == sid) {
-                    super::watches::ensure_watch_in(self, tx, ctx, sid, &ArtifactId::parse(&aid)?)?;
-                }
+        if let Some(sid) = watch {
+            let aid: String = tx
+                .query_row(
+                    "SELECT artifact_id FROM thread_facts WHERE id = ?1",
+                    params![thread_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(CoreError::NotFound)?;
+            if !live_targets_of(tx, &aid)?.iter().any(|s| s == sid) {
+                super::watches::ensure_watch_in(self, tx, ctx, sid, &ArtifactId::parse(&aid)?)?;
             }
-            let now = self.now();
-            let sent = send_in(tx, thread_id, None, target, &mut touched, &now)?;
-            if let Some(old) = &sent.took_from {
-                displace_owner_in(self, tx, ctx, thread_id, old, &now, &mut touched)?;
-            }
-            let requests = super::approvals::route_in(
-                self,
-                tx,
-                ctx,
-                thread_id,
-                &sent.targets,
-                route,
-                page,
-                &now,
-            )?;
-            if !sent.changed {
-                return Ok(requests);
-            }
-            let aid: String = tx.query_row(
-                "SELECT artifact_id FROM thread_facts WHERE id = ?1",
-                params![thread_id],
-                |r| r.get(0),
-            )?;
-            let mut rec = send_record(
-                &now,
-                &aid,
-                Some(thread_id),
-                send_target_value(tx, sent.to.as_deref())?,
-                sent.feedback_ids,
-                None,
-                vec![thread_id.to_string()],
-            );
-            if !requests.is_empty() {
-                rec = rec.with("approval_request_ids", requests.clone());
-            }
-            self.record_audit(tx, ctx, rec)?;
-            if sent.took
-                && let Some(sid) = sent.to.as_deref()
-            {
-                self.agents_pinged();
-                self.record_audit(tx, ctx, take_record(&now, &aid, thread_id, sid, "send"))?;
-            }
-            Ok(requests)
-        })?;
-        let thread = self.facts_thread(thread_id)?.ok_or(CoreError::NotFound)?;
-        Ok((thread, touched, requests))
+        }
+        let now = self.now();
+        let sent = send_in(tx, thread_id, None, target, touched, &now)?;
+        if let Some(old) = &sent.took_from {
+            displace_owner_in(self, tx, ctx, thread_id, old, &now, touched)?;
+        }
+        let requests =
+            super::approvals::route_in(self, tx, ctx, thread_id, &sent.targets, route, page, &now)?;
+        if !sent.changed {
+            return Ok(requests);
+        }
+        let aid: String = tx.query_row(
+            "SELECT artifact_id FROM thread_facts WHERE id = ?1",
+            params![thread_id],
+            |r| r.get(0),
+        )?;
+        let mut rec = send_record(
+            &now,
+            &aid,
+            Some(thread_id),
+            send_target_value(tx, sent.to.as_deref())?,
+            sent.feedback_ids,
+            None,
+            vec![thread_id.to_string()],
+        );
+        if !requests.is_empty() {
+            rec = rec.with("approval_request_ids", requests.clone());
+        }
+        self.record_audit(tx, ctx, rec)?;
+        if sent.took
+            && let Some(sid) = sent.to.as_deref()
+        {
+            self.agents_pinged();
+            self.record_audit(tx, ctx, take_record(&now, &aid, thread_id, sid, "send"))?;
+        }
+        Ok(requests)
     }
 
     /// Wakes the sessions watching queue `qid` for `event` on its report
@@ -1194,54 +1207,68 @@ impl Store {
         sids: &[String],
     ) -> Result<(Thread, Touched)> {
         let mut touched = Touched::default();
-        self.with_tx(|tx| {
-            let Some(first) = sids.first() else {
-                return Ok(());
-            };
-            let t = crate::thread_rows::facts_thread_in(tx, thread_id)?.ok_or(CoreError::NotFound)?;
-            if t.status == "resolved" {
-                return Err(CoreError::invalid(
-                    "thread_resolved",
-                    "a resolved thread cannot be sent; add a comment to reopen it",
-                ));
-            }
-            let live = live_targets_of(tx, &t.artifact_id)?;
-            if let Some(sid) = sids.iter().find(|s| !live.contains(s)) {
-                return Err(CoreError::invalid(
-                    "unknown_agent",
-                    format!("session {sid} neither owns nor watches this artifact"),
-                ));
-            }
-            let took = stored_target(tx, thread_id)?.as_deref() != Some(first.as_str());
-            crate::thread_rows::set_delivery_in(tx, thread_id, Some(true), Some(Some(first.as_str())))?;
-            // `@name` adds agents to a thread; the earlier ones keep their
-            // rows (§11), unlike a send naming one agent.
-            let now = self.now();
-            give_untargeted_in(tx, thread_id, first)?;
-            for c in t.comments.iter().filter(|c| c.author_kind == AUTHOR_VIEWER) {
-                for sid in sids {
-                    tx.execute(
-                        "INSERT INTO feedback (id, thread_id, comment_id, target_session_id, created_at)
-                         SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (
-                             SELECT 1 FROM feedback WHERE comment_id = ?3 AND target_session_id = ?4)",
-                        params![new_ulid(), thread_id, c.id, sid, now],
-                    )?;
-                }
-            }
-            super::approvals::route_in(self, tx, ctx, thread_id, sids, Route::Send, false, &now)?;
-            if took {
-                self.agents_pinged();
-                let rec = take_record(&now, &t.artifact_id, thread_id, first, "mention");
-                self.record_audit(tx, ctx, rec)?;
-            }
-            touched.targets.extend(sids.iter().cloned());
-            touched
-                .threads
-                .insert((t.artifact_id.clone(), thread_id.to_string()));
-            Ok(())
-        })?;
+        self.with_tx(|tx| self.send_to_named_in(tx, ctx, thread_id, sids, &mut touched))?;
         let thread = self.facts_thread(thread_id)?.ok_or(CoreError::NotFound)?;
         Ok((thread, touched))
+    }
+
+    /// [`Store::send_to_named`] in `tx`, the caller's transaction, what it
+    /// changed of agents' deliveries merged into `touched`.
+    ///
+    /// # Errors
+    /// As [`Store::send_to_named`].
+    pub(crate) fn send_to_named_in(
+        &self,
+        tx: &Transaction<'_>,
+        ctx: &AuditCtx,
+        thread_id: &str,
+        sids: &[String],
+        touched: &mut Touched,
+    ) -> Result<()> {
+        let Some(first) = sids.first() else {
+            return Ok(());
+        };
+        let t = crate::thread_rows::facts_thread_in(tx, thread_id)?.ok_or(CoreError::NotFound)?;
+        if t.status == "resolved" {
+            return Err(CoreError::invalid(
+                "thread_resolved",
+                "a resolved thread cannot be sent; add a comment to reopen it",
+            ));
+        }
+        let live = live_targets_of(tx, &t.artifact_id)?;
+        if let Some(sid) = sids.iter().find(|s| !live.contains(s)) {
+            return Err(CoreError::invalid(
+                "unknown_agent",
+                format!("session {sid} neither owns nor watches this artifact"),
+            ));
+        }
+        let took = stored_target(tx, thread_id)?.as_deref() != Some(first.as_str());
+        crate::thread_rows::set_delivery_in(tx, thread_id, Some(true), Some(Some(first.as_str())))?;
+        // `@name` adds agents to a thread; the earlier ones keep their
+        // rows (§11), unlike a send naming one agent.
+        let now = self.now();
+        give_untargeted_in(tx, thread_id, first)?;
+        for c in t.comments.iter().filter(|c| c.author_kind == AUTHOR_VIEWER) {
+            for sid in sids {
+                tx.execute(
+                    "INSERT INTO feedback (id, thread_id, comment_id, target_session_id, created_at)
+                     SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (
+                         SELECT 1 FROM feedback WHERE comment_id = ?3 AND target_session_id = ?4)",
+                    params![new_ulid(), thread_id, c.id, sid, now],
+                )?;
+            }
+        }
+        super::approvals::route_in(self, tx, ctx, thread_id, sids, Route::Send, false, &now)?;
+        if took {
+            self.agents_pinged();
+            let rec = take_record(&now, &t.artifact_id, thread_id, first, "mention");
+            self.record_audit(tx, ctx, rec)?;
+        }
+        touched.targets.extend(sids.iter().cloned());
+        touched
+            .threads
+            .insert((t.artifact_id.clone(), thread_id.to_string()));
+        Ok(())
     }
 
     /// Hands thread `tid` from session `from` to session `to`, or, with no

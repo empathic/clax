@@ -115,6 +115,19 @@ impl ThreadHost for Stores {
         reply.carried()
     }
 
+    async fn clip(&self, aid: &ArtifactId, tid: &str) -> Result<Option<Vec<u8>>> {
+        use clax_http::thread_host::{ThreadOp, ThreadReply, serve_async};
+        // Over the wire, as JSON, both ways.
+        let op = ThreadOp::Clip {
+            thread_id: tid.to_string(),
+        };
+        let op: ThreadOp = serde_json::from_value(serde_json::to_value(op).unwrap()).unwrap();
+        let reply = serve_async(self.store_of(aid)?, aid.clone(), op).await?;
+        let reply: ThreadReply =
+            serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
+        reply.clip()
+    }
+
     async fn write(&self, aid: &ArtifactId, call: ThreadWriteCall) -> Result<WriteDone> {
         use clax_http::thread_host::{ThreadOp, ThreadReply, serve_async};
         // Over the wire, as JSON, both ways.
@@ -203,13 +216,6 @@ async fn list(ts: &TestServer, aid: &str) -> reqwest::Response {
     .unwrap()
 }
 
-async fn elsewhere(res: reqwest::Response) {
-    let status = res.status();
-    let v: Value = res.json().await.unwrap();
-    assert_eq!(status, 503, "{v}");
-    assert_eq!(v["error"]["code"], "threads_elsewhere", "{v}");
-}
-
 /// On a daemon whose store holds every artifact's threads, the routes
 /// hold nothing and answer as they always did.
 #[tokio::test]
@@ -237,8 +243,7 @@ async fn a_local_daemon_holds_its_threads_and_its_routes_answer_as_before() {
 /// The first thread request after a move stopped part-way finishes it
 /// before it goes on, so it never meets the fence (a write there would
 /// abort with the store's `threads_moved`); the threads are then their own
-/// store's, which a read and a write are handed to; a route not served
-/// from there yet (a clip's read) is refused.
+/// store's, which a read and a write are handed to.
 #[tokio::test]
 async fn the_first_thread_request_after_a_stopped_move_finishes_it_and_never_meets_the_fence() {
     let stores = Arc::new(Stores::default());
@@ -254,15 +259,6 @@ async fn the_first_thread_request_after_a_stopped_move_finishes_it_and_never_mee
     let own = stores.store_of(&ArtifactId::parse(&aid).unwrap()).unwrap();
     assert_eq!(threads_at(&own, &aid), 1, "their own store holds them");
     assert_eq!(list(&ts, &aid).await.status(), 200, "a read is handed");
-    let clip = ts
-        .authed(ts.client.get(format!(
-            "{}/api/artifacts/{aid}/threads/{tid}/clip",
-            ts.base
-        )))
-        .send()
-        .await
-        .unwrap();
-    elsewhere(clip).await;
     assert_eq!(*stores.imports.lock().unwrap(), 1, "moved once");
 }
 
@@ -307,6 +303,85 @@ async fn a_thread_request_during_a_move_waits_for_it() {
     let second = second.await.unwrap();
     assert_eq!(second.status(), 200, "answered from their own store");
     assert_eq!(*stores.imports.lock().unwrap(), 1, "moved once");
+}
+
+/// Gives `aid` an own store that keeps its clips in the instance's content
+/// store, as the Worker's thread stores share the deployment's: a clip
+/// written before the move is read there after it.
+fn sharing_content(ts: &TestServer, stores: &Stores, aid: &str, dir: &tempfile::TempDir) {
+    let id = ArtifactId::parse(aid).unwrap();
+    let home = clax_core::Home::at(dir.path().join("shared"));
+    home.ensure_dirs().unwrap();
+    let conn = rusqlite::Connection::open(home.db_path()).unwrap();
+    let clock: Arc<dyn clax_core::working::Clock> = Arc::new(clax_core::working::SystemClock);
+    let own = Arc::new(Store::open_on(&home, conn, clock, ts.store.content().clone()).unwrap());
+    own.import_clax(&ts.store.export_clax(&id).unwrap())
+        .unwrap();
+    stores.stores.lock().unwrap().insert(aid.to_string(), own);
+}
+
+/// `GET path` with the daemon's token: `(status, bytes)`.
+async fn bytes(ts: &TestServer, path: &str) -> (u16, Vec<u8>) {
+    let res = ts
+        .authed(ts.client.get(format!("{}{path}", ts.base)))
+        .send()
+        .await
+        .unwrap();
+    (res.status().as_u16(), res.bytes().await.unwrap().to_vec())
+}
+
+/// A moved thread's clip is read by the store that holds the thread, as
+/// the caller may see it, and who approves first is weighed from the
+/// moved threads' digests at the instance: each answers as before the
+/// move, and a thread written after it has its clip read there too.
+#[tokio::test]
+async fn a_moved_threads_clip_and_who_approves_first_answer_as_before() {
+    let stores = Arc::new(Stores::default());
+    let (ts, _sid, aid, tid, dir) = moving(stores.clone()).await;
+    sharing_content(&ts, &stores, &aid, &dir);
+    let made = ts
+        .create_thread(&aid, 1, "Clipped.", Some(clax_testkit::FAKE_PNG))
+        .await;
+    let (status, v) = body(made).await;
+    assert_eq!(status, 201, "{v}");
+    let clipped = v["thread"]["id"].as_str().unwrap().to_string();
+    let clip = |t: &str| format!("/api/artifacts/{aid}/threads/{t}/clip");
+    let firsts = format!("/api/artifacts/{aid}/approves-first?threads={tid},{clipped}");
+    let reads = async || {
+        (
+            bytes(&ts, &clip(&clipped)).await,
+            bytes(&ts, &clip(&tid)).await.0,
+            as_owner_browser(&ts, reqwest::Method::GET, &firsts, Value::Null).await,
+        )
+    };
+    let before = reads().await;
+    assert_eq!(before.0, (200, clax_testkit::FAKE_PNG.to_vec()));
+    assert_eq!(before.1, 404, "a thread with no clip");
+    assert_eq!(before.2.0, 200, "{:?}", before.2.1);
+    begun(&ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "moved");
+    assert_eq!(reads().await, before);
+    let (status, _) = bytes(&ts, &clip("t_none")).await;
+    assert_eq!(status, 404);
+    let (status, v) = as_owner_browser(
+        &ts,
+        reqwest::Method::GET,
+        &format!("/api/artifacts/{aid}/approves-first?threads=t_none"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 404, "{v}");
+    let made = ts
+        .create_thread(&aid, 1, "Clipped there.", Some(clax_testkit::FAKE_PNG))
+        .await;
+    let (status, v) = body(made).await;
+    assert_eq!(status, 201, "{v}");
+    let there = v["thread"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        bytes(&ts, &clip(&there)).await,
+        (200, clax_testkit::FAKE_PNG.to_vec())
+    );
 }
 
 async fn get(ts: &TestServer, aid: &str, tid: &str) -> reqwest::Response {
@@ -831,4 +906,40 @@ async fn a_merge_and_unmerge_of_live_pages_whose_threads_moved_carries_each_thre
         assert!(ts.store.thread_transfer(t).unwrap().is_none());
     }
     drop(dirs);
+}
+
+/// A person's comment that names `@agent` on a moved thread, and a new
+/// thread that does, are written at the thread's own store and sent at
+/// the instance from the `comment.sends` operation that write leaves, each
+/// once: the agent is handed them, and a second poll hands nothing.
+#[tokio::test]
+async fn a_persons_at_agent_on_moved_threads_is_sent_at_the_instance_once() {
+    let stores = Arc::new(Stores::default());
+    let (ts, sid, aid, tid, _dir) = moving(stores.clone()).await;
+    begun(&ts.store, &aid);
+    assert_eq!(list(&ts, &aid).await.status(), 200, "the move ends");
+    assert_eq!(threads_at(&ts.store, &aid), 0);
+    let more = ts
+        .authed(ts.client.post(format!(
+            "{}/api/artifacts/{aid}/threads/{tid}/comments",
+            ts.base
+        )))
+        .json(&json!({"body": "@agent and the title."}))
+        .send()
+        .await
+        .unwrap();
+    let (status, v) = body(more).await;
+    assert_eq!(status, 201, "{v}");
+    let got = handed(&ts, &sid).await;
+    assert!(got.iter().any(|b| b == "@agent and the title."), "{got:?}");
+    assert!(handed(&ts, &sid).await.is_empty(), "once");
+    let (status, v) = body(get(&ts, &aid, &tid).await).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["thread"]["sent_to_agent"], true, "{v}");
+    let made = ts.create_thread(&aid, 1, "@agent a new one", None).await;
+    let (status, v) = body(made).await;
+    assert_eq!(status, 201, "{v}");
+    assert_eq!(threads_at(&ts.store, &aid), 0, "made at its own store");
+    assert_eq!(handed(&ts, &sid).await, ["@agent a new one"]);
+    assert!(handed(&ts, &sid).await.is_empty(), "once");
 }
