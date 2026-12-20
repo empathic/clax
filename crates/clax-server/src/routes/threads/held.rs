@@ -55,35 +55,6 @@ pub(crate) async fn held_one(
     Ok((t, sides.pop().unwrap_or_default()))
 }
 
-/// [`super::clip`] for a held artifact: thread `tid` read at its own store
-/// (whether it has a clip, and whose content withholds it from the
-/// caller, as [`Vis::filter_clip`] decides of a thread here), then its
-/// bytes read by that store ([`ThreadHost::clip`]).
-///
-/// # Errors
-/// `NotFound` for a thread with no clip; the host's.
-pub(super) async fn clip(
-    s: &AppState,
-    vf: VisFor,
-    id: &ArtifactId,
-    tid: &str,
-) -> Result<ClipRead, ApiError> {
-    let (t, _) = held_one(s, id, tid).await?;
-    if !t.has_clip {
-        return Err(CoreError::NotFound.into());
-    }
-    let withheld = s
-        .store_call(move |st| vf.build(st)?.filter_clip(st, &t))
-        .await?;
-    if let Some(authors) = withheld {
-        return Ok(Err(authors));
-    }
-    let bytes = clax_rt::sendable(s.threads.host().clip(id, tid))
-        .await?
-        .ok_or(CoreError::NotFound)?;
-    Ok(Ok(bytes))
-}
-
 /// Makes `write` by `ctx` on `id`'s threads at their own store, checked
 /// against this server's rows of the artifact (with version `version`'s,
 /// for a new thread), then what follows it here

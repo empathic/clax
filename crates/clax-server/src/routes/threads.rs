@@ -651,31 +651,51 @@ pub async fn get(
 
 /// The clip PNG, sandboxed like `/_blob`. A clip an agent's visibility
 /// withholds (spec §8.3) is 403 `withheld`, naming its `authors`: none of
-/// it is read.
+/// it is read. A thread whose artifact's threads moved is read at their
+/// own store, and so are its clip's bytes.
 pub async fn clip(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadClip>,
     there: held::There,
     p: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Response, ApiError> {
+    use clax_http::thread_host::ThreadHost as _;
     let (aid, tid) = path(p)?;
     let id = parse_id(&aid)?;
     let vf = VisFor::of(&a.caller, &s);
-    let bytes = match there {
-        Some(_) => held::clip(&s, vf, &id, &tid).await?,
-        None => local_clip(&s, vf, id, tid).await?,
-    };
-    let bytes = match bytes {
-        Ok(b) => b,
-        Err(authors) => {
-            let mut e = ApiError::forbidden(
-                "withheld",
-                "this clip is withheld until your person approves its authors",
-            );
-            e.extra.insert("authors".into(), json!(authors));
-            return Err(e);
+    let there = there.is_some();
+    let t = match there {
+        true => held::held_one(&s, &id, &tid).await?.0,
+        false => {
+            let (i, t) = (id.clone(), tid.clone());
+            s.store_call(move |st| thread_of(st, &i, &t)).await?
         }
     };
+    if !t.has_clip {
+        return Err(CoreError::NotFound.into());
+    }
+    let withheld = s
+        .store_call(move |st| {
+            let vis = vf.build(st)?;
+            vis.filter_clip(st, &t)
+        })
+        .await?;
+    if let Some(authors) = withheld {
+        let mut e = ApiError::forbidden(
+            "withheld",
+            "this clip is withheld until your person approves its authors",
+        );
+        e.extra.insert("authors".into(), json!(authors));
+        return Err(e);
+    }
+    let bytes = match there {
+        true => clax_rt::sendable(s.threads.host().clip(&id, &tid)).await?,
+        false => {
+            s.store_call_async(move |st| async move { st.read_clip_async(&id, &tid).await })
+                .await?
+        }
+    }
+    .ok_or(CoreError::NotFound)?;
     Ok((
         [
             (header::CONTENT_TYPE, "image/png"),
@@ -686,34 +706,6 @@ pub async fn clip(
         Body::from(bytes),
     )
         .into_response())
-}
-
-/// A clip's bytes, or the authors that withhold it from the caller.
-pub(super) type ClipRead = Result<Vec<u8>, Vec<clax_core::visibility::placeholder::WithheldAuthor>>;
-
-/// [`clip`] of a thread in this server's store.
-async fn local_clip(
-    s: &AppState,
-    vf: VisFor,
-    id: ArtifactId,
-    tid: String,
-) -> Result<ClipRead, ApiError> {
-    s.store_call_async(move |st| async move {
-        let st = &*st;
-        let vis = vf.build(st)?;
-        let t = thread_of(st, &id, &tid)?;
-        if !t.has_clip {
-            return Err(CoreError::NotFound);
-        }
-        if let Some(authors) = vis.filter_clip(st, &t)? {
-            return Ok(Err(authors));
-        }
-        Ok(Ok(st
-            .read_clip_async(&id, &t.id)
-            .await?
-            .ok_or(CoreError::NotFound)?))
-    })
-    .await
 }
 
 pub(crate) use clax_store::comment_sends::NamedReach as Reach;
