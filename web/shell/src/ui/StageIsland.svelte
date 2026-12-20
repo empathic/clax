@@ -131,7 +131,7 @@
   </div>
   {#if !s.deleted && !missing && s.pins}
     <Pins threads={s.threads} resolved={s.resolved} file={s.file} onit={new Set(s.working.flatMap(w => w.thread_ids))} {addressed} {tones} card={pinChunk && !s.commenting ? pinCard : undefined}
-      onSelect={t => (pinChunk && !s.commenting ? ctl.pressPin(t) : ctl.openPin(t))} onHover={t => ctl.hover(t)} />
+      onSelect={t => (pinChunk && !s.commenting ? ctl.pressPin(t) : ctl.openPin(t))} onHover={t => ctl.hover(t)} onRelease={() => ctl.unselect()} />
   {/if}
   {#if s.draft}
     {@const draft = s.draft}

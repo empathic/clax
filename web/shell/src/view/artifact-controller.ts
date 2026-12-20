@@ -2156,6 +2156,8 @@ export class ArtifactController {
    * page) and its card opens over the frame (Pins.svelte); the drawer stays
    * as it is, and so does the address. */
   pressPin(t: Thread): void { this.pinPressed = t.id; this.selectThread(t); }
+  /** A pin's card let go (a pointer's click on its pin): no thread is selected. */
+  unselect(): void { this.pinPressed = null; this.set({ selected: null }); }
   /** Names thread `tid` (none: null) in this view's address, replacing its
    * history entry: a reload opens on it. Only the view's own address: no
    * other URL it makes carries it (`here`, `appQuery`). */

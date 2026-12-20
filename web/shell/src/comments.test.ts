@@ -1,4 +1,4 @@
-import type { Component } from "svelte";
+import { type Component, createRawSnippet } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchTrusted } from "../../bridge/test/trusted";
 import { flush, mount } from "./test/svelte";
@@ -118,6 +118,31 @@ describe("Pins", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lets a card that stays go on a pointer's click on its pin, and closes it on a tap or Enter there", () => {
+    const card = createRawSnippet(() => ({ render: () => `<p class="c">card</p>` }));
+    const onSelect = vi.fn(), onRelease = vi.fn();
+    const { root, done } = mountIt(Pins, { threads: [thread("a")], resolved: { a: at("a", 40) }, onSelect, onRelease, width: 800, card });
+    const pin = root.querySelector<HTMLButtonElement>("button.thread-pin")!;
+    const press = (pointerType: string, detail = 1) => flush(() => { const down = new Event("pointerdown", { bubbles: true }); Object.defineProperty(down, "pointerType", { value: pointerType }); pin.dispatchEvent(down); pin.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); });
+    press("mouse");
+    expect(root.querySelector(".pin-card")).not.toBeNull();
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    // A mouse click on its pin: no longer kept (a hover card), the selection undone; still open under the pointer.
+    press("mouse");
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(root.querySelector(".pin-card")).not.toBeNull();
+    // Kept again, then a tap on its pin closes it.
+    press("mouse");
+    press("touch");
+    expect(root.querySelector(".pin-card")).toBeNull();
+    // And Enter (a click with no pointer: detail 0).
+    press("mouse");
+    press("mouse", 0);
+    expect(root.querySelector(".pin-card")).toBeNull();
+    done();
   });
 
   it("keeps a full-width region's pin inside the stage and clear of the frame's scrollbar", () => {

@@ -91,11 +91,15 @@ test("Activity → opens the drawer on the thread and closes the card; Resolve r
   await expect(card.locator(".pc-head .pc-act")).toHaveText("Activity →");
   await expect(card.locator(".pc-head .pc-act")).toHaveAttribute("title", "Show this thread in Activity");
   const edge = (sel: string) => card.locator(sel).evaluate(e => { const c = getComputedStyle(e); return c.borderTopWidth !== "0px" && c.borderTopStyle !== "none" && c.borderTopColor !== "rgba(0, 0, 0, 0)"; });
-  for (const b of [".pc-res", ".pc-act", ".pc-x"]) expect(await edge(`.pc-head ${b}`)).toBe(true);
+  for (const b of [".pc-res", ".pc-act"]) expect(await edge(`.pc-head ${b}`)).toBe(true);
+  // No × in the head: its close control is out of sight until focused, and still named for assistive technology.
+  const closer = card.getByRole("button", { name: "Close" });
+  await expect(closer).toHaveCount(1);
+  expect(await closer.evaluate(e => getComputedStyle(e).clipPath)).toBe("inset(50%)");
   expect(await edge(".pc-head .pc-st")).toBe(false);
   // The anchor label shows only where it is readable, and never pushes a button out of the card.
   const head = (await card.locator(".pc-head").boundingBox())!;
-  const x = (await card.locator(".pc-head .pc-x").boundingBox())!;
+  const x = (await card.locator(".pc-head .pc-act").boundingBox())!;
   expect(x.x + x.width).toBeLessThanOrEqual(head.x + head.width + 0.5);
   const label = card.locator(".pc-head .pc-anchor");
   if (await label.isVisible()) expect((await label.boundingBox())!.width).toBeGreaterThanOrEqual(48);
@@ -354,4 +358,33 @@ test("a pin card's anchor label says what the comment is anchored to, and a pres
   // Brought to the frame's centre: the page scrolls down to it.
   await expect.poll(() => frame.evaluate(() => scrollY)).toBeGreaterThan(y0 + 50);
   await expect(page.locator(".pin-card")).toHaveCount(1);
+});
+
+test("a pin card that stays closes on a press in the page and keeps its reply draft; a click on its pin lets it go, and Enter there closes it", async ({ page }) => {
+  const { pin, frame } = await withThread(page, "Pin dismiss");
+  const card = page.locator(".pin-card");
+  await pin.click();
+  await expect(card).toBeVisible();
+  await card.getByRole("combobox", { name: "Reply" }).fill("Half a thought");
+  // A press in the page, away from the card: it closes.
+  const fb = (await page.locator("iframe.frame").boundingBox())!;
+  await page.mouse.click(fb.x + 20, fb.y + fb.height - 20);
+  await expect(card).toHaveCount(0);
+  await expect.poll(() => frame.evaluate(() => document.hasFocus())).toBe(true);
+  // Opened again, its draft is there.
+  await pin.click();
+  await expect(card.getByRole("combobox", { name: "Reply" })).toHaveValue("Half a thought");
+  // A click on the pin of the card that stays lets it go: a hover card, open while the pointer is on the pin or the card…
+  await pin.click();
+  await expect(card).toBeVisible();
+  await expect(pin).toHaveAttribute("aria-expanded", "true");
+  // …and gone once it leaves both.
+  await page.mouse.move(5, DESKTOP.height - 5);
+  await expect(card).toHaveCount(0);
+  // Enter on the pin of a card that stays closes it.
+  await pin.click();
+  await expect(card).toBeVisible();
+  await pin.focus();
+  await page.keyboard.press("Enter");
+  await expect(card).toHaveCount(0);
 });

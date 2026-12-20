@@ -9,7 +9,10 @@
   // has it; until the tones are known, the people colour.
   // Hovering or focusing a pin shows its thread's card beside it (`card`,
   // the caller's PinCard), which a click, tap or Enter on the pin keeps
-  // until ×, Escape or a press outside it (view/pin-hover.ts). The card
+  // until its close control, Escape or a press outside it, in the shell or
+  // in the page (view/pin-hover.ts). Once it stays, a pointer's click on
+  // its pin lets it go again (a hover card, `onRelease`); a tap or Enter
+  // on that pin closes it. The card
   // follows its pin as the page scrolls or the stage resizes, and closes
   // when its pin goes. It always fits the stage (`cardPlace`, from its
   // content's measured height): beside its pin, flipped above it near the
@@ -41,8 +44,12 @@
     tones?: Map<string, PinTone> | null;
     /** A pin's card: the thread, its pin's number, and the card's close (`back` false where focus goes elsewhere than the pin). Without it a pin opens no card. */
     card?: Snippet<[Thread, number, (back?: boolean) => void]>;
+    /** A pointer's click on the pin of a card that stays: the thread's selection is undone. */
+    onRelease?(t: Thread): void;
   };
-  let { threads, resolved, onSelect, onHover, width, file = INDEX_FILE, onit, addressed, tones, card }: Props = $props();
+  let { threads, resolved, onSelect, onHover, width, file = INDEX_FILE, onit, addressed, tones, card, onRelease }: Props = $props();
+  // How the last press on a pin began: a mouse or pen, else a touch.
+  let pressBy = "mouse";
   let measured = $state(0);
   let tall = $state(0);
   // A pin's title is its first comment as text, Markdown syntax taken
@@ -176,7 +183,15 @@
   {#each places as p (p.thread.id)}
     {@const isOpen = open?.tid === p.thread.id}
     <button class={["thread-pin", toneClass(p.thread.id), isOpen && "open"]} data-pin={p.thread.id} aria-expanded={card ? isOpen && !!openPlace : undefined} class:settling={settling.has(p.thread.id)} class:onit={onit?.has(p.thread.id)} class:addressed={addressed?.has(p.thread.id)} data-v={addressed?.has(p.thread.id) ? `v${addressed.get(p.thread.id)}` : undefined} title={(b => (plain ? plain(b) : b))(p.thread.comments[0]?.body ?? "")} aria-label={`Thread ${p.n}`} style:left={`${p.left}px`} style:top={`${p.top}px`}
-      onclick={() => { if (card) hover.press(p.thread.id); onSelect(p.thread); }}
+      onpointerdown={e => { pressBy = e.pointerType; }}
+      onclick={e => {
+        const stays = !!card && open?.tid === p.thread.id && open.sticky;
+        // Enter (no pointer: detail 0) or a tap on the pin of a card that stays closes it; a pointer's click lets it go.
+        if (stays && (e.detail === 0 || pressBy === "touch")) { close(); return; }
+        if (stays) { hover.release(); onRelease?.(p.thread); return; }
+        if (card) hover.press(p.thread.id);
+        onSelect(p.thread);
+      }}
       onmouseenter={() => { titled(); onHover?.(p.thread); if (card) { byFocus = false; hover.enter(p.thread.id); } }} onmouseleave={() => { onHover?.(null); hover.leave(); }}
       onfocus={() => { if (card && !open) { byFocus = true; hover.enter(p.thread.id); } }}
       onblur={e => { if (!(e.relatedTarget as Element | null)?.closest?.(".pin-card")) hover.leave(); }}>{p.n}</button>

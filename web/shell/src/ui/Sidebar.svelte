@@ -3,9 +3,11 @@
 <script lang="ts" module>
   /** The threads of other pages open in place, by ID (IDs are unique across artifacts). */
   let unfolded: string[] = $state([]);
+  import { replyDrafts } from "./reply-drafts";
   /** With the views, the reply drafts left unsent in cards that went, by
-   * thread ID, for the page's life; given back to the thread's next card. */
-  const drafts = new Map<string, string>();
+   * thread ID, for the page's life; given back to the thread's next card
+   * (a pin card's too: `replyDrafts`). */
+  const drafts = replyDrafts;
 </script>
 
 <script lang="ts">

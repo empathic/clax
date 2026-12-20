@@ -32,6 +32,7 @@
   import { mentionables } from "../view/mention-model";
   import { type HeadFit, headFit } from "../view/pins-model";
   import ThreadCard from "./ThreadCard.svelte";
+  import { replyDrafts } from "./reply-drafts";
   import { sidebarView } from "./sidebar-view.svelte";
   import { versionAsk } from "./version-ask.svelte";
   import { ticker } from "./ticker.svelte";
@@ -51,6 +52,14 @@
   let { ctl, s, t, n, threadState, onClose }: Props = $props();
   const clock = ticker(() => needsTicking([t]) || !!s.working.length, () => undefined, 30_000);
   const st = $derived(rowStatus(threadState));
+  // A reply typed and left: kept for the thread's next card (here or in the
+  // drawer) when the card closes; dropped when the viewer empties the box,
+  // not when the card going takes its box away.
+  function keepDraft(id: string, text: string) {
+    if (text.trim()) { replyDrafts.set(id, text); return; }
+    const box = document.querySelector<HTMLTextAreaElement>(`.pin-card .thread-card[data-thread="${CSS.escape(id)}"] textarea[aria-label="Reply"]`);
+    if (box && box.value.trim() === "") replyDrafts.delete(id);
+  }
   // "✓ vN", while version N is listed: a press shows its line in the timeline (the drawer open on it).
   const shownV = $derived(threadState.kind === "addressed" && s.data.versions.some(v => v.n === threadState.v) ? threadState.v : null);
   function showV() {
@@ -106,7 +115,8 @@
     if (!head) return;
     const all = [...head.children] as HTMLElement[];
     const anchor = all.find(k => k.classList.contains("pc-anchor"));
-    const kids = all.filter(k => k !== anchor);
+    // The close control is out of the head's flow (shown only while focused).
+    const kids = all.filter(k => k !== anchor && !k.classList.contains("pc-x"));
     const gap = parseFloat(getComputedStyle(head).columnGap) || 0;
     const am = anchor ? getComputedStyle(anchor) : null;
     const slot = anchor ? gap + (parseFloat(am!.marginLeft) || 0) + (parseFloat(am!.marginRight) || 0) : 0;
@@ -149,6 +159,7 @@
   {/if}
   {#if canResolve}<button type="button" class="pc-res" aria-label={compact ? "Resolve" : undefined} title="Resolve: close this thread, so it stops needing anyone. You can undo it." onclick={resolve}>{#if compact}<span aria-hidden="true">✓</span>{:else}<span aria-hidden="true">✓ </span>Resolve{/if}</button>{/if}
   <button type="button" class="pc-act" aria-label={compact ? "Activity" : undefined} title="Show this thread in Activity" onclick={() => { onClose(false); ctl.showInDrawer(t); }}>{#if compact}<span aria-hidden="true">→</span>{:else}Activity <span aria-hidden="true">→</span>{/if}</button>
+  <!-- No × in the head: a press outside the card or Escape closes it. Its close control stays for the keyboard and assistive technology, shown only while focused. -->
   <button type="button" class="pc-x" aria-label="Close" title="Close (Esc)" onclick={() => onClose()}>×</button>
 </div>
 {#if hint}<p class="act-hint" role="status">{hint}</p>{/if}
@@ -157,8 +168,9 @@
   marker={threadMarker(s.working, t.id, agentsByHandle)} outdated={isOutdated(t, s.resolved[t.id], ctl.shown(s))} {agent}
   {who} onWant={() => ctl.wantReach()} dests={s.spectator ? undefined : dests} when={relativeTime(t.created_at, clock.now)} versions={s.data.versions} onSeen={x => ctl.look(x)}
   readOnly={!!s.spectator} noReply={off} noSend={off && s.data.artifact.may_resolve === false}
-  onReplyText={(x, text) => ctl.liveView?.text(x.id, text)}
-  onSelect={() => {}} onSend={send} onResolve={x => { ctl.resolveThread(x); if (x.status === "open") onClose(); }} onUndo={x => void ctl.undoResolve(x)} onReply={(x, body) => ctl.reply(x, body)} />
+  draft={replyDrafts.get(t.id)}
+  onReplyText={(x, text) => { keepDraft(x.id, text); ctl.liveView?.text(x.id, text); }}
+  onSelect={() => {}} onSend={send} onResolve={x => { ctl.resolveThread(x); if (x.status === "open") onClose(); }} onUndo={x => void ctl.undoResolve(x)} onReply={(x, body) => { const r = ctl.reply(x, body); void Promise.resolve(r).then(() => replyDrafts.delete(x.id), () => {}); return r; }} />
 {#if off}<p class="muted small pc-off">{COMMENTS_OFF}.</p>{/if}
 
 <style>
@@ -188,7 +200,9 @@
     .pin-card .pc-head button.pc-anchor:not(:disabled):hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
     .pin-card .pc-head button.pc-vlink, .pin-card .pc-head button.pc-vlink:not(:disabled):hover { flex: none; min-height: 0; padding: 0 7px; border: 0; border-radius: 999px; background: var(--hover); color: var(--muted); font: 600 11.5px/18px var(--font); cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
     .pin-card .pc-head button.pc-vlink:not(:disabled):hover { color: var(--fg); text-decoration-color: currentColor; }
-    .pin-card .pc-head .pc-x { width: 24px; padding: 0; font-size: 15px; color: var(--muted); }
+    /* Out of sight until focused (Tab reaches it last in the head), then in the card's top right corner. */
+    .pin-card .pc-head .pc-x { position: absolute; top: 4px; right: 4px; width: 24px; padding: 0; font-size: 15px; color: var(--muted); clip-path: inset(50%); }
+    .pin-card .pc-head .pc-x:focus-visible { clip-path: none; }
     /* Without the anchor label: its place, empty, keeps the pill and buttons at the head's end. */
     .pin-card .pc-head.bare .pc-anchor { visibility: hidden; }
     /* Icons alone where even the words do not fit. */

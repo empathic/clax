@@ -2,8 +2,10 @@
 // pin (or focusing it) shows its card after `PIN_OPEN_MS`; the card stays
 // while the pointer is in the pin or the card, and closes `PIN_CLOSE_MS`
 // after it leaves both. A click, a tap or Enter on the pin, or focus or
-// typing inside the card, keeps it (`sticky`) until it is closed (×,
-// Escape, a press outside it). Pure: the timer is injected (`clock.ts`'s
+// typing inside the card, keeps it (`sticky`) until it is closed (its
+// close control, Escape, a press outside it); a pointer's click on the pin
+// of a card that stays only lets it go (`release`): it is a hover card
+// again, closing once the pointer leaves. Pure: the timer is injected (`clock.ts`'s
 // `after` in the shell, a fake in tests).
 
 export const PIN_OPEN_MS = 180;
@@ -50,6 +52,13 @@ export class PinHover {
   press(tid: string): void {
     this.stop();
     this.set({ tid, sticky: true });
+  }
+
+  /** A pointer's click on the pin of the card that stays: it no longer
+   * stays, and closes once the pointer has left the pin and the card. */
+  release(): void {
+    this.stop();
+    if (this.open?.sticky) this.set({ ...this.open, sticky: false });
   }
 
   /** Focus or typing inside the open card: it stays until closed. */
