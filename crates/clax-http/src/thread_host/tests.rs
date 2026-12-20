@@ -175,7 +175,7 @@ impl ThreadHost for FakeThreads {
             .cloned()
             .ok_or(CoreError::NotFound)?;
         let id = aid.clone();
-        st.call(move |st| st.import_threads(&id, &rows)).await
+        st.call(move |st| import_into(st, &id, &rows)).await
     }
 }
 
@@ -995,4 +995,54 @@ async fn a_move_stopped_at_any_step_resumes_and_moves_each_thread_once() {
         assert_eq!(host.hold(&aid).await.unwrap().0, Held::There, "{stop}");
         assert_eq!(threads_and_bodies(&own, &aid), before, "{stop}");
     }
+}
+
+/// Writes a viewer's comment `body` on thread `tid` at `st`.
+fn comment_at(st: &Store, tid: &str, body: &str) {
+    st.add_comment(
+        &AuditCtx::DAEMON,
+        tid,
+        clax_store::threads::NewComment {
+            author_kind: clax_store::threads::AUTHOR_VIEWER,
+            author_name: "Sam".into(),
+            author_public_id: None,
+            via_session_id: None,
+            body: body.into(),
+            via_page: false,
+        },
+    )
+    .unwrap();
+}
+
+/// Stops a move of `aid` from `st` to `own` after its import, as a
+/// process that ended there leaves it, and has `own`, which serves the
+/// thread routes from the import on, take a comment on `tid`.
+fn stopped_after_import_and_written(st: &Store, own: &Store, aid: &ArtifactId, tid: &str) {
+    assert_eq!(st.begin_threads_move(aid).unwrap(), MoveState::Moving);
+    own.import_threads(aid, &st.export_threads(aid).unwrap())
+        .unwrap();
+    comment_at(own, tid, "at the clax");
+}
+
+/// A move stopped after its import, whose clax's own store took a write
+/// since, finishes at the next request: the store holds this move's rows
+/// and is ahead of them, so the import is answered as made, the instance
+/// forgets its rows, and the write is kept.
+#[tokio::test]
+async fn a_move_stopped_after_its_import_finishes_though_the_clax_wrote_since() {
+    let (_d, st, aid) = instance();
+    let tid = the_thread(&st, &aid);
+    let (_o, own) = own_store(&st, &aid);
+    stopped_after_import_and_written(&st, &own, &aid, &tid);
+    let fake = FakeThreads::default();
+    fake.serve(&aid, own.clone());
+    let host = MovingThreads::new(fake, st.clone());
+    assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
+    assert_eq!(st.threads_move_state(&aid).unwrap(), Some(MoveState::Moved));
+    assert_eq!(thread_count(&st, &aid), 0, "the instance forgot them");
+    assert_eq!(
+        threads_and_bodies(&own, &aid),
+        [(tid.clone(), vec!["hello".to_string(), "at the clax".into()])]
+    );
+    assert_eq!(host.hold(&aid).await.unwrap().0, Held::There);
 }

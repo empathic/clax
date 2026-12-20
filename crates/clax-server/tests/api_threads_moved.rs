@@ -81,7 +81,7 @@ impl ThreadHost for Stores {
         }
         let id = aid.clone();
         self.store_or_new(aid)
-            .call(move |st| st.import_threads(&id, &rows))
+            .call(move |st| clax_http::thread_host::import_into(st, &id, &rows))
             .await
     }
 

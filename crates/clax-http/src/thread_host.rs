@@ -69,9 +69,9 @@ pub trait ThreadHost: Send + Sync {
     /// then nothing moves and the other calls are never made.
     fn held_here(&self) -> bool;
 
-    /// Hands artifact `aid`'s thread rows to its own store, which has taken
-    /// them in when this returns `Ok`
-    /// ([`clax_store::Store::import_threads`] there).
+    /// Hands artifact `aid`'s thread rows to its own store, which holds
+    /// them when this returns `Ok`: taken in now, or by an earlier import
+    /// of the same move, written since ([`import_into`] there).
     async fn import(&self, aid: &ArtifactId, rows: ThreadExport) -> Result<()>;
 
     /// The newest viewer fold artifact `aid`'s threads reflect in its own
@@ -415,6 +415,31 @@ impl ThreadReply {
     }
 }
 
+/// Takes artifact `aid`'s thread rows `rows` into `st`, their own store,
+/// as a move's import ([`clax_store::Store::import_threads`]). A store
+/// that wrote the artifact's threads since an earlier import (refused
+/// there, `threads_written`) is answered as done, taking nothing in: it
+/// holds this move's rows already and is ahead of them. The instance
+/// fences an artifact's rows from the move's start to its forget, and an
+/// artifact's threads move once, so every import of the move hands the
+/// same rows (a viewer fold aside, which the store applies past the fold
+/// its rows reflect, and a delivery change, which reaches it as
+/// `thread.delivery`), and only an import marks a store as holding them
+/// (`threads_held`). A move stopped after its import, whose store took
+/// a write since, so goes on to its forget.
+///
+/// # Errors
+/// The store's.
+pub fn import_into(st: &Store, aid: &ArtifactId, rows: &ThreadExport) -> Result<()> {
+    match st.import_threads(aid, rows) {
+        Err(CoreError::Invalid {
+            code: "threads_written",
+            ..
+        }) => Ok(()),
+        done => done,
+    }
+}
+
 /// Answers `op` on artifact `aid`'s threads from `st`, the store that
 /// holds them (or takes them in, for an import): the store's side of
 /// every [`ThreadHost`] call.
@@ -424,7 +449,7 @@ impl ThreadReply {
 pub fn serve(st: &Store, aid: &ArtifactId, op: ThreadOp) -> Result<ThreadReply> {
     Ok(match op {
         ThreadOp::Import { rows } => {
-            st.import_threads(aid, &rows)?;
+            import_into(st, aid, &rows)?;
             ThreadReply::Done
         }
         ThreadOp::FoldMark => ThreadReply::Mark {

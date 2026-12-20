@@ -39,7 +39,11 @@
 //! stays, so the instance's rows cannot change, and the move resumes from
 //! step 2 (an import of the same rows again equals one import). Once the
 //! artifact's own store wrote a thread row (`threads_held.written`), it
-//! refuses any import, so a late resend never overwrites its record.
+//! refuses any import, so a late resend never overwrites its record; the
+//! host answers that refusal as the import made
+//! (`clax_http::thread_host::import_into`: the store holds this move's
+//! rows and is ahead of them), so a move stopped after its import goes on
+//! to its forget however the store was written meanwhile.
 //!
 //! A live page's threads move as any clax's. Re-filing one onto another
 //! page whose threads another store holds carries that one thread between
