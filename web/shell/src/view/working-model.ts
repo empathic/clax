@@ -97,14 +97,44 @@ export function threadAgent(list: Working[], threadId: string, names: Map<string
   return w ? workerOf(w, names) : null;
 }
 
+/** Threads `ids` as the working lines name them: "#1 and #3" while all of
+ * them have numbers and there are three or fewer, by number (each with
+ * `mark`'s suffix), else "4 threads". */
+function threadRefs(ids: string[], numbers: Map<string, number>, mark: (t: string) => string = () => ""): string {
+  const numbered = ids.filter(t => numbers.has(t));
+  if (numbered.length !== ids.length || numbered.length > 3) return plural(ids.length, "thread");
+  const parts = numbered.sort((a, b) => numbers.get(a)! - numbers.get(b)!).map(t => `#${numbers.get(t)}${mark(t)}`);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
+}
+
 export function stripText(w: Working, names: Map<string, string>, numbers: Map<string, number>, mine: Set<string>): string {
   const who = workerOf(w, names);
   if (w.message) return `${who}: ${w.message}`;
   if (!w.thread_ids.length) return `${who} is working`;
-  const numbered = w.thread_ids.filter(t => numbers.has(t));
-  if (numbered.length !== w.thread_ids.length || numbered.length > 3) return `${who} is working on ${plural(w.thread_ids.length, "thread")}`;
-  const parts = numbered.map(t => `#${numbers.get(t)}${mine.has(t) ? " (yours)" : ""}`);
-  return `${who} is working on ${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0]}`;
+  return `${who} is working on ${threadRefs(w.thread_ids, numbers, t => (mine.has(t) ? " (yours)" : ""))}`;
+}
+
+/** The top bar's working token for `list` (newest first): the newest
+ * record's agent (`agent`, as a person reads it `who`), the short label
+ * beside its token ("on #4", "on 3" for several threads, "" for none), its
+ * message, the elapsed time since that record started, the whole sentence
+ * as the drawer's working strip says it, without its "is" and "(yours)"
+ * ("@claude working on #1 and #3: Rebuilding the chart"), and how many
+ * other agents work. */
+export type BarWork = { agent: string; who: string; label: string; message: string | null; elapsed: string; text: string; others: number };
+
+/** The top bar's working token for `list`, or null while nobody works. */
+export function barWork(list: Working[], names: Map<string, string>, numbers: Map<string, number>, now: Date): BarWork | null {
+  const recs = newestFirst(list);
+  if (!recs.length) return null;
+  const agent = recs[0].agent;
+  const mine = recs.filter(w => w.agent === agent);
+  const who = workerOf(recs[0], names);
+  const ids = [...workingThreads(mine)];
+  const label = !ids.length ? "" : ids.length === 1 && numbers.has(ids[0]) ? `on #${numbers.get(ids[0])}` : `on ${ids.length}`;
+  const message = mine.find(w => w.message)?.message ?? null;
+  const on = ids.length ? ` on ${threadRefs(ids, numbers)}` : "";
+  return { agent, who, label, message, elapsed: clock(recs[0].started_at, now), text: `${who} working${on}${message ? `: ${message}` : ""}`, others: new Set(recs.map(w => w.agent)).size - 1 };
 }
 
 export function chips(list: Working[], names: Map<string, string>): string[] {

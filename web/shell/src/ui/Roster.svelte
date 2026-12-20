@@ -3,9 +3,10 @@
 <script lang="ts">
   // Participants as Echo draws them (spec §8): people open toward the centre
   // from the left in red-orange, agents from the right in green, the page a
-  // dot between. The viewer is nearest the centre and underlined. A person
-  // present (`presence`, by public ID) carries a here dot, or is dimmed when
-  // away or gone (spec §10, "Presence"). Each agent's token carries its
+  // hairline between. The viewer is nearest the centre and underlined. A
+  // person present (`presence`, by public ID) is drawn full, one away or
+  // gone hollow, and the title says which (spec §10, "Presence"); no corner
+  // dot, which reads as a notification. Each agent's token carries its
   // handle (`data-handle`): the top bar opens its card from it. Props are
   // read off `p` and every class is static, so neither entry needs a prop or class runtime for it.
   import type { Participants } from "../api";
@@ -20,6 +21,8 @@
     return (w.length > 1 ? w[0][0] + w[1][0] : w[0].slice(0, 2)).toUpperCase();
   };
   const mark = (a: Props["agents"][number]) => agentMark(a.name, a.harness);
+  // A person's name, and whether they are here now or away.
+  const who = (name: string | null, at: "here" | "away" | "gone" | undefined) => `${name ?? "Viewer"}${at === "here" ? " · here now" : at ? " · away" : ""}`;
   // Its name, with its person's when that person is not this viewer; another
   // Clax's agent with whose Clax it relays from.
   const named = (a: Props["agents"][number]) => a.via ? shownName(a.name || a.harness, a.via) : `${a.name || a.harness}${a.person && a.person.public_id !== p.me ? ` · ${midName(a.person.name)}` : ""}`;
@@ -40,12 +43,12 @@
     {#each ordered.slice(0, p.max) as v (v.public_id)}
       {@const at = p.presence?.get(v.public_id)}
       {#if v.public_id === p.me}
-        {#if at === "here"}<span class="tok p me here" title={v.display_name ?? "Viewer"}>{initials(v.display_name)}</span>
-        {:else if at}<span class="tok p me away" title={v.display_name ?? "Viewer"}>{initials(v.display_name)}</span>
-        {:else}<span class="tok p me" title={v.display_name ?? "Viewer"}>{initials(v.display_name)}</span>{/if}
-      {:else if at === "here"}<span class="tok p here" title={v.display_name ?? "Viewer"}>{initials(v.display_name)}</span>
-      {:else if at}<span class="tok p away" title={v.display_name ?? "Viewer"}>{initials(v.display_name)}</span>
-      {:else}<span class="tok p" title={v.display_name ?? "Viewer"}>{initials(v.display_name)}</span>{/if}
+        {#if at === "here"}<span class="tok p me here" title={who(v.display_name, at)}>{initials(v.display_name)}</span>
+        {:else if at}<span class="tok p me away" title={who(v.display_name, at)}>{initials(v.display_name)}</span>
+        {:else}<span class="tok p me" title={who(v.display_name, at)}>{initials(v.display_name)}</span>{/if}
+      {:else if at === "here"}<span class="tok p here" title={who(v.display_name, at)}>{initials(v.display_name)}</span>
+      {:else if at}<span class="tok p away" title={who(v.display_name, at)}>{initials(v.display_name)}</span>
+      {:else}<span class="tok p" title={who(v.display_name, at)}>{initials(v.display_name)}</span>{/if}
     {/each}
     {#if ordered.length > p.max}<span class="tok more">+{ordered.length - p.max}</span>{/if}
   </span>
@@ -71,12 +74,10 @@
     .ros { display: flex; align-items: center; gap: 2px; }
     .ros .side { display: flex; gap: 2px; } .ros .ppl { flex-direction: row-reverse; }
     .ros:not(:has(.tok)) { display: none; }
-    .ros .hub { width: 7px; height: 7px; border-radius: 50%; background: var(--fg); margin: 0 4px; flex: none; }
+    .ros .hub { width: 1px; height: 16px; background: var(--border-strong); margin: 0 5px; flex: none; }
     .tok { display: inline-grid; place-items: center; height: 26px; min-width: 30px; padding: 0 6px; font: 600 11.5px/1 var(--font); border-radius: 13px; flex: none; position: relative; }
     .tok.p { background: var(--comment-hl); color: var(--you-ink); }
-    .tok.p.away { opacity: .5; }
-    .tok.p.here::before { content: ""; position: absolute; right: 2px; top: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--agent); box-shadow: 0 0 0 1.5px var(--comment-hl); }
-    .ros.sm .tok.p.here::before, .tok.sm.p.here::before { width: 4px; height: 4px; }
+    .tok.p.away { background: none; box-shadow: inset 0 0 0 1.5px var(--comment-hl); color: var(--muted); }
     .tok.p.me::after { content: ""; position: absolute; left: 7px; right: 7px; bottom: 3px; height: 1.5px; background: currentColor; }
     .tok.a { background: var(--accent-tint); color: var(--agent-ink); }
     .tok.a.nowake { background: none; outline: 1.5px dashed var(--agent-ink); outline-offset: -1.5px; }

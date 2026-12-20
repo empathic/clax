@@ -62,12 +62,18 @@ const PAGE = "<main><h2>Quarterly goals</h2></main>";
     await openArtifact(page, d.base, artifact.id, 1);
     const line1 = page.locator(".who .sum b.l1");
     await expect(line1).toHaveText("Nobody working");
-    await expect(page.locator(".who [role=status]")).toHaveAttribute("aria-live", "polite");
+    await expect(page.locator(".who-live")).toHaveAttribute("aria-live", "polite");
     // The view's topics are live, so the record reaches it as an event.
     await expect.poll(() => page.evaluate(() => (window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0)).toBeGreaterThan(0);
     await api(d.base, d.token, `/api/sessions/${s.id}/feedback?tier=piggyback`);
-    await expect(line1).toHaveText(`@${n} working on 1`);
-    await expect(page.locator(".who .agt .tok.work")).toHaveCount(1);
+    // The working agent's token leaves the roster for a button right after it, labelled with its thread.
+    const work = page.locator(".topbar button.who-work");
+    await expect(work.locator(".wlab")).toHaveText("on #1");
+    await expect(work).toHaveAccessibleName(`@${n} working on #1. Show @${n}'s card`);
+    await expect(line1).toHaveCount(0);
+    await expect(page.locator(".who-live")).toContainText(`@${n} working on #1`);
+    await expect(page.locator(".topbar .tok.a.work")).toHaveCount(1);
+    await expect(page.locator(".who .tok.a.work")).toHaveCount(0);
     await expect(page.locator(".topbar")).toHaveClass(/working/);
     await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
@@ -75,7 +81,7 @@ const PAGE = "<main><h2>Quarterly goals</h2></main>";
     await expect(card.locator(".hist")).toContainText(`${n} working on it`);
     await expect(page.locator(".thread-pin.onit")).toHaveCount(1);
     await setWorking(d.base, d.token, s.id, artifact.id, { message: "Two columns" });
-    await expect(line1).toHaveText(`@${n}: Two columns`);
+    await expect(work).toHaveAttribute("title", new RegExp(`^@${n} working.*: Two columns · \\d+:\\d\\d\\. Show @${n}'s card$`));
     const gallery = await page.context().newPage();
     await gallery.goto(`${d.base}/`);
     // Other tests' artifacts on this daemon share the title text, so the card is the one linking to this artifact.
@@ -84,6 +90,9 @@ const PAGE = "<main><h2>Quarterly goals</h2></main>";
     await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${t.id}/comments`, { method: "POST", session: s.id, body: JSON.stringify({ body: "Done.", author_kind: "agent" }) });
     await expect(card.locator(".st.ag")).toHaveCount(0);
     await expect(line1).toHaveText("Nobody working");
+    await expect(work).toHaveCount(0);
+    await expect(page.locator(".topbar")).not.toHaveClass(/working/);
+    expect(await topbarMotion(page), "nothing in the top bar moves once the record ends").toEqual([]);
     await expect(galleryCard.locator(".chip.ag")).toHaveCount(0);
   });
 
@@ -92,21 +101,97 @@ const PAGE = "<main><h2>Quarterly goals</h2></main>";
     const { artifact } = await publishAs(d.base, d.token, s.id, `Lapse`, { "index.html": PAGE });
     await setWorking(d.base, d.token, s.id, artifact.id, { message: "Tidying" });
     await openArtifact(page, d.base, artifact.id, 1);
-    await expect(page.locator(".who .sum b.l1")).toHaveText(`@${s.name}: Tidying`);
+    await expect(page.locator(".topbar button.who-work")).toHaveAccessibleName(/: Tidying\. Show @/);
+    expect((await topbarMotion(page)).length, "the words' dot breathes while the record lives").toBeGreaterThan(0);
     await skewWorking(d.base, d.token, 121);
     await expect(page.locator(".who .sum b.l1")).toHaveText("Nobody working");
+    await expect(page.locator(".topbar button.who-work")).toHaveCount(0);
+    await expect(page.locator(".topbar")).not.toHaveClass(/working/);
+    expect(await topbarMotion(page), "a lapsed record leaves nothing moving").toEqual([]);
   });
 }
 
-test("at phone width in dark mode with reduced motion the roster shrinks and nothing moves", async ({ page }) => {
+test("at phone width in dark mode with reduced motion the words stand in for the roster and nothing moves", async ({ page }) => {
   const s = await registerSession(d.base, d.token, "claude", "phone-work");
   const { artifact } = await publishAs(d.base, d.token, s.id, "A long title for a phone-width working check", { "index.html": PAGE });
   await setWorking(d.base, d.token, s.id, artifact.id, { message: "Rebuilding the quarterly chart with the new numbers" });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await openArtifact(page, d.base, artifact.id, 1);
-  await expect(page.locator(".who .agt .tok.work")).toBeVisible();
-  await expect(page.locator(".who .sum")).toBeHidden();
+  // The working agent's token stands in for the roster.
+  const work = page.locator(".topbar button.who-work");
+  await expect(work).toBeVisible();
+  await expect(page.locator(".topbar button.who")).toBeHidden();
+  await expect(work).toHaveAccessibleName(/working: Rebuilding the quarterly chart with the new numbers\. Show @/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  expect(await page.locator(".who .tok.work").evaluate(e => getComputedStyle(e, "::before").animationName)).toBe("none");
+  expect(await whole(page), "the token is whole").toBe(true);
+  expect(await topbarMotion(page), "nothing in the top bar moves under reduced motion").toEqual([]);
+});
+
+/** The running animations of the top bar's elements (and their pseudo-elements), by class. */
+async function topbarMotion(page: import("@playwright/test").Page): Promise<string[]> {
+  return page.evaluate(() => document.getAnimations().filter(a => a.playState === "running").map(a => (a.effect as KeyframeEffect | null)?.target).filter((t): t is Element => !!t?.closest(".topbar")).map(t => t.className));
+}
+
+/** Whether the working button's token sits whole inside it and the window, and its label (where shown) too. */
+async function whole(page: import("@playwright/test").Page): Promise<boolean> {
+  return page.locator(".topbar button.who-work").evaluate(b => {
+    const box = b.getBoundingClientRect();
+    const inside = (e: Element | null) => { if (!e) return true; const r = e.getBoundingClientRect(); return r.top >= box.bottom || (r.left >= box.left - 0.5 && r.right <= box.right + 0.5); };
+    return inside(b.querySelector(".tok")) && inside(b.querySelector(".wlab")) && box.right <= innerWidth;
+  });
+}
+
+for (const width of [1070, 720]) {
+  test(`at ${width} px the working agent's token says what it is on, whole, and opens the agent's card`, async ({ page }) => {
+    const s = await registerSession(d.base, d.token, "claude", `bar-${width}`);
+    const n = s.name ?? "claude";
+    const { artifact } = await publishAs(d.base, d.token, s.id, `Quarterly launch plan for the first quarter`, { "index.html": PAGE });
+    const t = await postThread(d.base, artifact.id, "@agent two columns");
+    await setWorking(d.base, d.token, s.id, artifact.id, { thread_ids: [t.id], message: "Rebuilding the chart" });
+    await page.setViewportSize({ width, height: 800 });
+    await openArtifact(page, d.base, artifact.id, 1);
+    const work = page.getByRole("button", { name: `@${n} working on #1: Rebuilding the chart. Show @${n}'s card` });
+    await expect(work).toBeVisible();
+    expect(await whole(page)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await expect(page.locator(".topbar button.who")).toBeVisible();
+    expect(await page.locator(".topbar button.who").evaluate(e => e.scrollWidth <= e.clientWidth + 1), "the roster's tokens are whole").toBe(true);
+    if (width >= 1000) {
+      await expect(work.locator(".wlab")).toHaveText("on #1");
+      expect(await work.locator(".wlab").evaluate(l => l.getBoundingClientRect().top < l.parentElement!.getBoundingClientRect().bottom), "the label shows, not wrapped out of sight").toBe(true);
+      expect((await work.boundingBox())!.width, "token and label add little to the roster").toBeLessThanOrEqual(80);
+      // This is the owner's bar with Inbox, Fork, Publish to clax.dev and the
+      // theme switch: Inbox drops its word before the label goes.
+      const inbox = page.locator(".topbar .inbox-link");
+      if (await inbox.count()) {
+        expect(await inbox.locator(".word").evaluate(e => getComputedStyle(e).position), "Inbox's word gave way first").toBe("absolute");
+        await expect(inbox).toHaveAccessibleName(/^Inbox/);
+      }
+    }
+    // By keyboard: one Tab stop; the card opens on the agent, and Escape gives focus back.
+    await work.focus();
+    await page.keyboard.press("Enter");
+    const card = page.locator(".agent-card");
+    await expect(card.locator("h3")).toHaveText(`@${n}`);
+    await expect(card.locator(".now")).toContainText("Rebuilding the chart");
+    await expect(work.locator(".tok.a.ring")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+    await expect(work).toBeFocused();
+  });
+}
+
+test("with several agents working the newest one's token is labelled and the others keep their tokens", async ({ page }) => {
+  const a = await registerSession(d.base, d.token, "claude", "bar-many-a");
+  const b = await registerSession(d.base, d.token, "codex", "bar-many-b");
+  const { artifact } = await publishAs(d.base, d.token, a.id, "Several", { "index.html": PAGE });
+  await setWorking(d.base, d.token, a.id, artifact.id, { message: "One" });
+  await setWorking(d.base, d.token, b.id, artifact.id, {});
+  await openArtifact(page, d.base, artifact.id, 1);
+  const work = page.locator(".topbar button.who-work");
+  await expect(work).toHaveAttribute("title", /· 1 more agent working\. Show @/);
+  await expect(page.locator(".topbar .tok.a.work")).toHaveCount(2);
+  await expect(page.locator(".who .tok.a.work")).toHaveCount(1);
+  expect(await page.locator(".who .tok.a.work").evaluate(e => getComputedStyle(e, "::before").animationName), "only the labelled token moves").toBe("none");
 });

@@ -8,6 +8,7 @@ import Rail from "./ui/Rail.svelte";
 import SidebarIsland from "./ui/SidebarIsland.svelte";
 import { railShows } from "./ui/sidebar-chunk";
 import type { Line, ThreadState, Timeline } from "./view/timeline-model";
+import { type PinsSwitch, pinsSwitch } from "./view/pins-model";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -24,7 +25,7 @@ const versions = (n: number, older = 0): Line[] => Array.from({ length: n }, (_,
   ids: [], here: [], pending: 2, waiting: 1,
 }));
 
-function rail(t: Timeline, more: Partial<{ side: "left" | "right"; working: boolean; asking: boolean; height: number; fresh: boolean }> = {}) {
+function rail(t: Timeline, more: Partial<{ side: "left" | "right"; working: boolean; asking: boolean; height: number; fresh: boolean; pins: PinsSwitch | null; agent: { mark: string; text: string } | null; onAgent: (a: Element) => void }> = {}) {
   const onOpen = vi.fn();
   const m = mount(Rail, { tl: t, side: "right" as "left" | "right", working: false, height: 400, onOpen, ...more });
   const button = m.root.querySelector<HTMLButtonElement>("button.rail-toggle")!;
@@ -81,6 +82,34 @@ describe("Rail", () => {
     expect(Array.from(m.root.querySelectorAll(".rail-n"), e => e.textContent)).toEqual(["3", "2"]);
     expect(Array.from(m.root.querySelectorAll(".rail-cap"), e => e.textContent)).toEqual(["pending", "need you"]);
     m.unmount();
+  });
+
+  it("carries the Pins switch at its foot, after the expand control, on either side, where the page has pins to hide; a press toggles them and never expands the drawer", () => {
+    for (const side of ["right", "left"] as const) {
+      const toggle = vi.fn();
+      const { m, button, onOpen } = rail(tl(3, 1), { side, pins: pinsSwitch(true, 3, toggle) });
+      const sw = m.root.querySelector<HTMLButtonElement>("button.rail-pins")!;
+      expect(m.root.querySelector("div.rail")!.classList.contains("has-pins")).toBe(true);
+      expect(Array.from(m.root.querySelectorAll("button")).filter(b => b.tabIndex >= 0)).toEqual([button, sw]);
+      expect(sw.getAttribute("aria-pressed")).toBe("true");
+      expect(sw.getAttribute("aria-label")).toBe("Pins");
+      expect(sw.title).toBe("Hide pins on the page");
+      flush(() => sw.click());
+      expect(toggle).toHaveBeenCalledTimes(1);
+      expect(onOpen).not.toHaveBeenCalled();
+      m.unmount();
+    }
+    // Off, it says so and how many it hides.
+    const off = rail(tl(3, 1), { pins: pinsSwitch(false, 3, vi.fn()) });
+    const sw = off.m.root.querySelector<HTMLButtonElement>("button.rail-pins")!;
+    expect([sw.getAttribute("aria-pressed"), sw.getAttribute("aria-label"), sw.title]).toEqual(["false", "Pins off · 3", "Show pins on the page"]);
+    expect(sw.querySelector("svg circle")).toBeNull();
+    off.m.unmount();
+    // No pin to hide: no switch, and the plot keeps the strip's foot.
+    const none = rail(tl(3, 1), { pins: pinsSwitch(true, 0, vi.fn()) });
+    expect(none.m.root.querySelector("button.rail-pins")).toBeNull();
+    expect(none.m.root.querySelector("div.rail")!.classList.contains("has-pins")).toBe(false);
+    none.m.unmount();
   });
 
   it("says No comments, and draws the versions alone, with no thread", () => {
@@ -213,12 +242,19 @@ describe("Rail", () => {
     r.m.unmount();
   });
 
-  it("shows a dot while an agent works", () => {
+  it("shows the working agent's token under the counts, titled with the whole sentence, which opens its card and not the drawer", () => {
     const idle = rail(tl(2, 0));
-    expect(idle.svg.querySelector(".rail-dot.on")).toBeNull();
+    expect(idle.m.root.querySelector(".rail-agent")).toBeNull();
     idle.m.unmount();
-    const busy = rail(tl(2, 0), { working: true });
-    expect(busy.svg.querySelector(".rail-dot.on")).not.toBeNull();
+    const onAgent = vi.fn();
+    const busy = rail(tl(2, 0), { working: true, agent: { mark: "CL", text: "@claude working on #4: Rebuilding the chart" }, onAgent });
+    const tok = busy.m.root.querySelector<HTMLButtonElement>("button.rail-agent")!;
+    expect(tok.title).toBe("@claude working on #4: Rebuilding the chart");
+    expect(tok.getAttribute("aria-label")).toBe("@claude working on #4: Rebuilding the chart. Show the agent's card");
+    expect(tok.querySelector(".tok.a.work")!.textContent).toBe("CL");
+    flush(() => tok.click());
+    expect(onAgent).toHaveBeenCalledWith(tok);
+    expect(busy.onOpen).not.toHaveBeenCalled();
     busy.m.unmount();
   });
 
@@ -228,7 +264,7 @@ describe("Rail", () => {
     expect(quiet.button.getAttribute("aria-label")).toBe("Expand activity: 2 pending, 1 needs you");
     quiet.m.unmount();
     for (const side of ["right", "left"] as const) {
-      // The tally at its widest and an agent at work: the dot keeps clear of both, inside the plot.
+      // The tally at its widest: the dot keeps clear of it, inside the plot.
       const r = rail(tl(9, 1), { side, asking: true, working: true });
       const q = r.svg.querySelector(".rail-q.on")!;
       expect(q).not.toBeNull();
@@ -236,9 +272,8 @@ describe("Rail", () => {
       const cx = Number(q.getAttribute("cx")), rq = Number(q.getAttribute("r"));
       expect(cx - rq).toBeGreaterThanOrEqual(0);
       expect(cx + rq).toBeLessThanOrEqual(55);
-      const dot = Number(r.svg.querySelector(".rail-dot")!.getAttribute("cx"));
       const marks = xsOf(r.svg.querySelector("path.rail-mark:not(.waits)")).concat(xsOf(r.svg.querySelector("path.rail-mark.waits")));
-      for (const x of [dot, ...marks]) expect(Math.abs(x - cx)).toBeGreaterThan(rq + 2);
+      for (const x of marks) expect(Math.abs(x - cx)).toBeGreaterThan(rq + 2);
       // Inside the SVG, drawn or not: it adds no element as it comes and goes.
       expect(r.svg.querySelectorAll(".rail-q")).toHaveLength(1);
       r.m.unmount();

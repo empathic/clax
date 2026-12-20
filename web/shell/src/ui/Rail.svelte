@@ -11,10 +11,12 @@
   // Top to bottom: how many threads are pending, and how many of them wait
   // on a person; on the outer edge a tally of the pending threads, the
   // waiting ones beyond the agents' as in the band, at most the band's
-  // MAX_UNITS marks with the waiting share kept, and a dot beside it while
-  // an agent works; on the inner edge, level with the tally, a dot in the
+  // MAX_UNITS marks with the waiting share kept; on the inner edge, level with the tally, a dot in the
   // waiting colour while an agent's question about the artifact is open
-  // (`asking`: "needs you" counts threads only, never questions); then the band (band-model.ts), from the counts now at
+  // (`asking`: "needs you" counts threads only, never questions); under the
+  // counts, while an agent works (`agent`), its small token with its dot
+  // breathing, titled with the whole sentence, a button that opens its card
+  // (`onAgent`); then the band (band-model.ts), from the counts now at
   // the top down through the timeline's lines newest first, a fixed step per
   // line and a longer one, with a dotted break and the earlier day's short
   // name, where the day changes; labelled with the versions and the counts.
@@ -33,6 +35,11 @@
   // on the version's stretch itself opens the drawer as it is. While something new waits unseen (`fresh`: a comment posted, a
   // reply or a version, with the drawer collapsed) a dot pulses on the
   // inner edge at the newest line, still for reduced motion.
+  // Where the page has pins to hide (`pins`, `pinsSwitch`), the strip's foot
+  // carries the Pins switch, as the open drawer's tab row does: an eye,
+  // pressed while the pins show, struck through and dashed while they are
+  // off; the band stops above it, and a press on it never expands the drawer.
+  import type { PinsSwitch } from "../view/pins-model";
   import { relativeTime } from "../format";
   import type { Thread } from "../threads";
   import { type BandRow, MAX_UNITS, band, strokes } from "../view/band-model";
@@ -49,9 +56,13 @@
     fresh?: boolean;
     /** Opens the drawer on thread `tid`, or as it is (null). */
     onShow?(tid: string | null): void;
-    /** A press on the working dot (a wider target around it) opens the
-     * working agent's card instead of the drawer. */
+    /** The newest working agent: its token's mark and the whole sentence
+     * ("@claude working on #4: Rebuilding the chart"). */
+    agent?: { mark: string; text: string } | null;
+    /** A press on the working agent's token opens its card instead of the drawer. */
     onAgent?(anchor: Element): void;
+    /** The Pins switch, where the page has pins to hide (`pinsSwitch`). */
+    pins?: PinsSwitch | null;
   };
   let p: Props = $props();
 
@@ -171,12 +182,18 @@
   </div>
 {/snippet}
 
-<div class={["rail", p.side]}>
+<div class={["rail", p.side, p.pins && "has-pins"]}>
   <!-- A press anywhere on the strip expands the drawer; the keys reach the same through the expand control. -->
   <button type="button" class="rail-hit" tabindex="-1" aria-hidden="true" onclick={() => p.onOpen()}></button>
   <button type="button" class="rail-toggle" data-shell-control="threads" aria-expanded="false" aria-label={label} title="Expand activity" onclick={() => p.onOpen()}>
     <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="2.5" width="15" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M11.5 2.5v13" stroke="currentColor" stroke-width="1.4"/><path d="M7.5 6.5L5 9l2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </button>
+  {#if p.pins}
+    {@const pins = p.pins}
+    <!-- Its name is the drawer's switch's words (SidebarViews.svelte), its title what a press does. -->
+    <button type="button" class="rail-pins" aria-pressed={pins.on} aria-label={`Pins${pins.on ? "" : ` off${pins.count ? ` · ${pins.count}` : ""}`}`} title={`${pins.on ? "Hide" : "Show"} pins on the page`} onclick={() => pins.toggle()}
+      ><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3"/>{#if pins.on}<circle cx="8" cy="8" r="2" fill="currentColor"/>{:else}<path d="M3 13L13 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>{/if}</svg></button>
+  {/if}
   {#if any}
     <span class="rail-n">{pending}</span><span class="rail-cap">pending</span>
     <!-- "needs you" is two lines: on one it does not fit the strip with air on both sides. -->
@@ -184,13 +201,11 @@
   {:else}
     <span class="rail-quiet">No comments</span>
   {/if}
+  {#if p.agent}<button type="button" class="rail-agent" aria-haspopup="dialog" aria-label={`${p.agent.text}. Show the agent's card`} title={p.agent.text} onclick={e => p.onAgent?.(e.currentTarget)}><span class="tok a sm work" aria-hidden="true">{p.agent.mark}</span></button>{/if}
   <div class="rail-plot">
     <span class="rail-clip" aria-hidden="true">
       <svg width={W} height={p.height}>
         <path class="rail-mark" d={tally.agents} /><path class="rail-mark waits" d={tally.waits} />
-        <circle class={["rail-dot", p.working && "on"]} cx={x0 - dir * (marks * UNIT + 6)} cy="8" r="2" />
-        <!-- The dot's hit area is a pointer shortcut, kept out of the Tab order: the keyboard reaches the working agent's card from the top bar's roster (People and agents, its agent's name: PeoplePanel.svelte) and, with the drawer open, from its working strip (WorkingStrip.svelte's buttons). -->
-        {#if p.working && p.onAgent}<circle class="rail-dot-hit" role="presentation" cx={x0 - dir * (marks * UNIT + 6)} cy="8" r="8" onclick={e => { e.stopPropagation(); p.onAgent?.(e.currentTarget); }}><title>Who is working</title></circle>{/if}
         <circle class={["rail-q", p.asking && "on"]} cx={right ? 7 : W - 7} cy="8" r="3.5" />
         <path class="rail-band-a" d={drawn.agent} /><path class="rail-band-w" d={drawn.waiting} /><path class="rail-spine" d={lines.spine} /><path class="rail-tick" d={lines.ticks} /><path class="rail-gap" d={gaps} />
         <circle class={["rail-new", p.fresh && "on"]} cx={right ? 7 : W - 7} cy={plot.placed[0]?.y ?? TOP} r="3.5" />
@@ -225,6 +240,14 @@
     .rail-toggle svg { width: 18px; height: 18px; }
     /* Inside the strip, which clips what passes its edge. */
     .rail-toggle:focus-visible { outline-offset: -2px; }
+    /* The Pins switch at the strip's foot, 6 px in from the bottom and the outer edge as the expand control is from the top; the plot ends above it. Off, it is struck through, dashed and in the people's tint. */
+    div.rail.has-pins { padding-bottom: 40px; }
+    .rail-pins { position: absolute; bottom: 6px; width: 28px; height: 28px; min-height: 0; padding: 0; display: grid; place-items: center; background: none; border: 1px solid transparent; color: var(--muted); z-index: 1; }
+    div.rail.right .rail-pins { right: 6px; } div.rail.left .rail-pins { left: 6px; }
+    .rail-pins svg { width: 16px; height: 16px; }
+    .rail-pins:not(:disabled):hover { color: var(--fg); background: var(--card); border-color: var(--border); }
+    .rail-pins[aria-pressed="false"], .rail-pins[aria-pressed="false"]:not(:disabled):hover { border-style: dashed; border-color: var(--border-strong); color: var(--you-ink); }
+    .rail-pins:focus-visible { outline-offset: -2px; }
     /* "comments" fits the strip's 56 px with a little air on both sides. */
     .rail-quiet { margin: 0 2px 8px; font-size: 10.5px; color: var(--muted); }
     .rail-n { font: 600 22px/1 var(--font); font-variant-numeric: tabular-nums; }
@@ -238,11 +261,13 @@
     .rail-mark, .rail-band-a { fill: var(--band); } .rail-mark.waits, .rail-band-w { fill: var(--you); }
     .rail-spine, .rail-tick, .rail-gap { fill: none; stroke-width: 1; }
     .rail-spine, .rail-gap { stroke: var(--border-strong); } .rail-tick { stroke: var(--fg); } .rail-gap { stroke-dasharray: 1 3; }
-    .rail-dot { fill: var(--fg); } .rail-dot:not(.on) { display: none; }
-    .rail-dot-hit { fill: transparent; pointer-events: all; cursor: pointer; }
+    /* The working agent's small token, centred under the counts, out of the band's way. */
+    .rail-agent, .rail-agent:not(:disabled):hover { align-self: center; position: relative; z-index: 1; min-height: 0; margin: 0 0 6px; padding: 2px; border: 0; border-radius: 12px; background: none; }
+    .rail-agent:not(:disabled):hover { background: var(--card); }
+    .rail-agent:focus-visible { outline-offset: -2px; }
     .rail-q { fill: var(--you); } .rail-q:not(.on) { display: none; }
     .rail-new { fill: var(--you); } .rail-new:not(.on) { display: none; }
-    @media (prefers-reduced-motion: no-preference) { .rail-dot { animation: rail-pulse 1.6s ease-in-out infinite; } .rail-new { animation: rail-new 1.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; } }
+    @media (prefers-reduced-motion: no-preference) { .rail-new { animation: rail-new 1.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; } }
     @keyframes rail-new { 50% { opacity: .35; transform: scale(1.5); } }
     /* A version's stretch, and its fly-out beside the strip, toward the page. */
     .rail-zone { position: absolute; left: 0; width: 100%; pointer-events: auto; }
@@ -281,7 +306,6 @@
     .fly-pill { font: 500 11.5px/18px var(--font); padding: 0 8px; border-radius: 999px; background: var(--hover); color: var(--muted); white-space: nowrap; }
     .fly-pill.fly-act { background: var(--comment-hl); color: var(--you-ink); font-weight: 600; }
     .fly-foot { margin: 4px 8px; font-size: 11.5px; color: var(--muted); }
-    @keyframes rail-pulse { 50% { opacity: .2; } }
     .rail-l { position: absolute; transform: translate(-100%, -50%); font: 10px/1 var(--font); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .rail-labels.start .rail-l { transform: translate(0, -50%); }
     .rail-l.rail-lv { color: var(--fg); font-weight: 600; }

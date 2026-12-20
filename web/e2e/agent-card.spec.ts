@@ -40,16 +40,17 @@ test("an agent's card opens from the strip, the roster and the people panel, and
   await expect(card.locator("dd.branch")).toHaveText("ux/card-e2e");
   await expect(card.locator("dl")).toContainText("Session");
   await expect(page.locator("button.who")).toHaveClass(/\blit\b/);
-  await expect(page.locator("button.who .tok.a.ring")).toHaveCount(1);
+  await expect(page.locator(".topbar .tok.a.ring")).toHaveCount(1);
   await expect(card).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(card).toHaveCount(0);
   await expect(name).toBeFocused();
   await expect(page.locator("button.who")).not.toHaveClass(/\blit\b/);
-  await expect(page.locator("button.who .tok.ring")).toHaveCount(0);
+  await expect(page.locator(".topbar .tok.ring")).toHaveCount(0);
 
   // From the roster's token; "here now ↑" opens the people panel on its row, still ringed.
-  await page.locator(`button.who .tok.a[data-handle]`).first().click();
+  // The agent works, so its token is the button after the roster.
+  await page.locator(`.topbar button.who-work`).click();
   await expect(card).toBeVisible();
   await expect(page.locator(".people")).toHaveCount(0);
   await card.getByRole("button", { name: "here now ↑" }).click();
@@ -57,7 +58,7 @@ test("an agent's card opens from the strip, the roster and the people panel, and
   const panel = page.locator(".people");
   await expect(panel).toBeVisible();
   await expect(panel.locator(".prow.agent.on button.aname")).toBeFocused();
-  await expect(page.locator("button.who .tok.a.ring")).toHaveCount(1);
+  await expect(page.locator(".topbar .tok.a.ring")).toHaveCount(1);
 
   // From the panel: the card lies over it and closes back to it.
   await panel.locator(".prow.agent.on button.aname").click();

@@ -867,10 +867,12 @@ export async function postThread(base: string, aid: string, body: string, select
 
 /** Sets this page's viewer name through the people panel, as a person does. */
 export async function setName(page: Page, name: string) {
-  // On its summary: a press on an agent's token in the roster opens that agent's card instead.
+  // On its summary, or while anyone works on the hairline between people
+  // and agents: a press on an agent's token in the roster opens that agent's card instead.
   const who = page.getByRole("button", { name: "People and agents" });
   const sum = who.locator(".sum");
-  await (await sum.isVisible() ? sum : who).click();
+  const hub = who.locator(".ros .hub");
+  await (await sum.isVisible() ? sum : await hub.isVisible() ? hub : who).click();
   const field = page.getByRole("dialog", { name: "People and agents" }).getByLabel("Your name");
   await field.fill(name);
   await field.press("Enter");

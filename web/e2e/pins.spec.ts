@@ -287,6 +287,29 @@ test("the Pins switch, in the drawer's tab row and the more menu, hides every pi
   await expect(page.getByRole("menuitem", { name: "Hide pins, 2 on the page" })).toBeVisible();
 });
 
+test("the collapsed strip's Pins switch hides and shows every pin, and the drawer stays collapsed", async ({ page }) => {
+  const { pin } = await withThread(page, "Strip pins");
+  await page.getByRole("button", { name: "Collapse activity" }).click();
+  await expect(drawerList(page)).toHaveCount(0);
+  const strip = page.locator(".viewer aside.rail");
+  const sw = strip.getByRole("button", { name: /^Pins( off · \d+)?$/ });
+  await expect(sw).toHaveAttribute("aria-pressed", "true");
+  await expect(sw).toHaveAttribute("title", "Hide pins on the page");
+  await sw.click();
+  await expect(pin).toHaveCount(0);
+  await expect(sw).toHaveAttribute("aria-pressed", "false");
+  await expect(sw).toHaveAccessibleName("Pins off · 1");
+  await expect(sw).toHaveAttribute("title", "Show pins on the page");
+  await expect(drawerList(page)).toHaveCount(0);
+  // By keyboard, after the expand control.
+  await page.getByRole("button", { name: /^Expand activity/ }).focus();
+  await page.keyboard.press("Tab");
+  await expect(sw).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("button.thread-pin")).toHaveCount(1);
+  await expect(drawerList(page)).toHaveCount(0);
+});
+
 test("a pin is neutral while an agent has its thread, and takes the people colour once the agent answers", async ({ page }) => {
   const s = await registerSession(d.base, d.token);
   const { artifact, t, pin } = await withThread(page, "Pin tones", DESKTOP, s.id);

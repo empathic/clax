@@ -337,6 +337,16 @@
 
 <aside class="sidebar" aria-label={p.view ? "Activity" : "Comment threads"} bind:this={aside}>
   {#if p.questions}{@render p.questions()}{:else}<div class="questions-slot"></div>{/if}
+  <!-- Who works on what, first under the questions for the viewer: the top of Activity says it whole. -->
+  {#each newestFirst(p.working ?? []) as w (w.key)}
+    {#if p.parts}
+      <p.parts.WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} who={agentShown(agentsByHandle.get(w.agent) ?? w.harness, w.harness)} />
+    {:else}
+      {#await import("./WorkingStrip.svelte") then { default: WorkingStrip }}
+        <WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} who={agentShown(agentsByHandle.get(w.agent) ?? w.harness, w.harness)} />
+      {/await}
+    {/if}
+  {/each}
   <!-- Below the questions for the viewer, above every thread. -->
   {#if p.compose}
     {@const c = p.compose}
@@ -350,15 +360,6 @@
   {/if}
   <!-- New comments others are writing, on a spot or the whole artifact. -->
   {#if p.live}<div class="new-writers">{@render p.live.writers(null)}</div>{/if}
-  {#each newestFirst(p.working ?? []) as w (w.key)}
-    {#if p.parts}
-      <p.parts.WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} who={agentShown(agentsByHandle.get(w.agent) ?? w.harness, w.harness)} />
-    {:else}
-      {#await import("./WorkingStrip.svelte") then { default: WorkingStrip }}
-        <WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} who={agentShown(agentsByHandle.get(w.agent) ?? w.harness, w.harness)} />
-      {/await}
-    {/if}
-  {/each}
   {#if unsentCount && p.onSendUnsent && !p.readOnly && !p.noSend && pick}
     <!-- No target yet: the bar opens the Send menu to choose one. -->
     <div class="send-unsent pick"><SendButton label={unsentLabel(unsentCount, target)} agents={p.agents ?? []} names={agentsByHandle} target={null} {me} {own} aid={asks}

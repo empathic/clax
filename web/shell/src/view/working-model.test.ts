@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentNames, agentShown, chips, clock, harnessLabel, harnessName, stripText, summary, threadMarker, type Working } from "./working-model";
+import { agentNames, agentShown, barWork, chips, clock, harnessLabel, harnessName, stripText, summary, threadMarker, type Working } from "./working-model";
 
 const w = (over: Partial<Working>): Working => ({
   key: "k", agent: "a_1111aaaa", harness: "claude", message: null, thread_ids: [], started_at: "2026-09-30T10:00:00.000Z", last_heartbeat: "2026-09-30T10:00:00.000Z", ...over,
@@ -87,6 +87,23 @@ describe("working-model", () => {
     expect(threadMarker(handed, "t3", names)?.text).toBe("@claude is working on it in the background");
     expect(stripText(list[0], names, new Map([["t1", 1], ["t3", 3]]), new Set(["t1"]))).toBe("@claude is working on #1 (yours) and #3");
     expect(stripText(w({ thread_ids: ["x", "y", "z", "q"] }), names, new Map(), new Set())).toBe("@claude is working on 4 threads");
+  });
+
+  it("gives the top bar's working token its agent, a short label, and the whole sentence with the message", () => {
+    const list = [w({ thread_ids: ["t4"], message: "Rebuilding the chart" })];
+    const names = agentNames(list, agents);
+    const numbers = new Map([["t1", 1], ["t3", 3], ["t4", 4]]);
+    expect(barWork([], names, numbers, now)).toBeNull();
+    expect(barWork(list, names, numbers, now)).toEqual({ agent: "a_1111aaaa", who: "@claude", label: "on #4", message: "Rebuilding the chart", elapsed: "0:42", text: "@claude working on #4: Rebuilding the chart", others: 0 });
+    expect(barWork([w({})], names, numbers, now)).toMatchObject({ label: "", message: null, text: "@claude working" });
+    expect(barWork([w({ thread_ids: ["t3", "t1"] })], names, numbers, now), "several threads: the count, the sentence by number").toMatchObject({ label: "on 2", text: "@claude working on #1 and #3" });
+    expect(barWork([w({ thread_ids: ["x"] })], names, numbers, now)?.label, "a thread without a number: the count").toBe("on 1");
+    // One agent's two records (its background work beside its turn) read as one agent.
+    const two = [w({ thread_ids: ["t1"] }), w({ key: "k2", thread_ids: ["t3"], background_thread_ids: ["t3"], started_at: "2026-09-30T10:00:30.000Z", message: "Checking" })];
+    expect(barWork(two, names, numbers, now)).toMatchObject({ agent: "a_1111aaaa", label: "on 2", message: "Checking", elapsed: "0:12", others: 0 });
+    // Several agents: the newest one's, and how many others work.
+    const many = [w({ thread_ids: ["t1", "t3"], message: "Mine" }), w({ key: "k2", agent: "a_2222bbbb", harness: "codex", thread_ids: ["t4"], started_at: "2026-09-30T10:00:10.000Z" })];
+    expect(barWork(many, agentNames(many, agents), numbers, now)).toEqual({ agent: "a_2222bbbb", who: "@codex", label: "on #4", message: null, elapsed: "0:32", text: "@codex working on #4", others: 1 });
   });
 
   it("writes an agent as its handle, keeping what the shell adds after its name, but not the Clax app's or a harness label", () => {

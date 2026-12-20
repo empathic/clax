@@ -14,7 +14,8 @@
   // the box beside it (StripFlag.svelte) that says what happened, with
   // Send (for a comment sent to no one, to the agent a Send goes to, as the
   // sidebar's: ShellSidebar.svelte) and Show. Show, and a press on a
-  // version's fly-out, open the drawer there.
+  // version's fly-out, open the drawer there. The strip's foot carries the
+  // Pins switch, as the open drawer's tab row and the more menu do.
   import { untrack } from "svelte";
   import { BOT, botView, sendToBot } from "../bot/send.svelte";
   import type { ArtifactController, Loaded, ViewState } from "../view/artifact-controller";
@@ -27,7 +28,9 @@
   import Rail from "./Rail.svelte";
   import StripFlag from "./StripFlag.svelte";
   import { openAgentCard } from "./agent-card.svelte";
-  import { agentNames, agentShown, newestFirst, sameNames } from "../view/working-model";
+  import { agentNames, agentShown, barWork, sameNames } from "../view/working-model";
+  import { agentMark } from "../view/agent-display";
+  import { attachedThreads, pinsSwitch } from "../view/pins-model";
 
   let { ctl, s }: { ctl: ArtifactController; s: ViewState & { data: Loaded } } = $props();
   // Each input on its own, so the timeline is computed again only when one
@@ -117,6 +120,13 @@
     const t = tid ? threads.find(x => x.id === tid) : undefined;
     open(t ? () => ctl.openPin(t) : undefined);
   };
+  // The newest working agent, whose token the strip shows under its counts, titled with the whole sentence.
+  const work = $derived(barWork(working, names, numbers, new Date()));
+  const stripAgent = $derived.by(() => {
+    if (!work) return null;
+    const a = s.agents.find(x => x.handle === work.agent), w = working.find(x => x.agent === work.agent);
+    return { mark: agentMark(a ? a.name : w?.name, a?.harness ?? w?.harness ?? ""), text: work.text };
+  });
   const plot = (el: HTMLElement) => {
     box = el;
     const at = el.querySelector<HTMLElement>(".rail-plot");
@@ -132,7 +142,7 @@
 
 <aside class="rail" aria-label="Activity" {@attach plot}>
   <Rail {tl} side={drawer.prefs.layout === "left" ? "left" : "right"} working={s.working.length > 0} asking={asking.current} {height} onOpen={() => open()}
-    {threads} {numbers} {fresh} onShow={show} onAgent={a => { const w = newestFirst(s.working)[0]; if (w) openAgentCard(w.agent, a); }} />
+    {threads} {numbers} {fresh} onShow={show} pins={s.deleted ? null : pinsSwitch(s.pins, attachedThreads(s.threads, s.resolved, s.file).length, () => ctl.togglePins())} agent={stripAgent} onAgent={a => { if (work) openAgentCard(work.agent, a); }} />
   <!-- The box's status region is here with the strip, before any box: a region inserted with its text already in it is not announced. -->
   <div class="strip-flag-at" role="status">
     {#if flag}
