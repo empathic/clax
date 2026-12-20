@@ -31,6 +31,11 @@ struct Stores {
     dirs: Mutex<Vec<tempfile::TempDir>>,
     /// The next typed write is made, and its answer lost on the way back.
     lose_answer: std::sync::atomic::AtomicBool,
+    /// The instance's database, when set: each import records how many
+    /// re-filed threads' transfers it holds then
+    /// ([`Stores::transfers_at_import`]).
+    instance_db: Mutex<Option<std::path::PathBuf>>,
+    transfers_at_import: Mutex<Vec<i64>>,
 }
 
 impl Stores {
@@ -75,6 +80,14 @@ impl ThreadHost for Stores {
 
     async fn import(&self, aid: &ArtifactId, rows: ThreadExport) -> Result<()> {
         *self.imports.lock().unwrap() += 1;
+        let db = self.instance_db.lock().unwrap().clone();
+        if let Some(db) = db {
+            let n: i64 = rusqlite::Connection::open(db)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM thread_transfers", [], |r| r.get(0))
+                .unwrap();
+            self.transfers_at_import.lock().unwrap().push(n);
+        }
         let gate = self.gate.lock().unwrap().take();
         if let Some(g) = gate {
             let _ = g.await;
@@ -1609,6 +1622,89 @@ async fn a_refiling_during_a_pages_move_carries_each_thread_once() {
     let held = stores.store_of(&ArtifactId::parse(&page).unwrap()).unwrap();
     for t in [&t1, &t2] {
         assert_eq!(bodies(&held, t).len(), 1, "{t}: once");
+        assert!(ts.store.thread_transfer(t).unwrap().is_none());
+    }
+    drop(dirs);
+}
+
+/// A merge rule added, and then deleted, while a move of one of the pages
+/// it re-files from stopped part-way (fenced at the instance, no request
+/// finishing it) holds those pages before it re-files: the move is
+/// finished before any thread of theirs is re-filed (its import finds no
+/// transfer written), so the re-filing never meets the move's fence, and
+/// each thread is carried once.
+#[tokio::test]
+async fn a_rule_change_while_a_pages_move_is_stopped_finishes_the_move_first() {
+    const ORIGIN: &str = "http://localhost:5173";
+    let stores = Stores::kept();
+    let host = stores.clone();
+    let ts = TestServer::spawn_with(move |s| s.set_thread_host(host)).await;
+    let v = ts.viewer(Some("Ana")).await;
+    let (one, t1) = live_comment(&ts, &v.cookie, &format!("{ORIGIN}/users/1")).await;
+    let (two, t2) = live_comment(&ts, &v.cookie, &format!("{ORIGIN}/users/2")).await;
+    let mut dirs = Vec::new();
+    for aid in [&one, &two] {
+        let id = ArtifactId::parse(aid).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let own = Arc::new(Store::open(&clax_core::Home::at(dir.path().join("ax"))).unwrap());
+        own.import_clax(&ts.store.export_clax(&id).unwrap())
+            .unwrap();
+        stores.stores.lock().unwrap().insert(aid.clone(), own);
+        dirs.push(dir);
+    }
+    let state = |aid: &str| {
+        ts.store
+            .threads_move_state(&ArtifactId::parse(aid).unwrap())
+            .unwrap()
+    };
+    *stores.instance_db.lock().unwrap() = Some(ts.store.home().db_path());
+    begun(&stores, &ts.store, &one);
+    let (status, merged) = body(
+        ts.post_json(
+            "/api/live/rules",
+            json!({"origin": ORIGIN, "pattern": "/users/:id"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 201, "{merged}");
+    assert_eq!(merged["remaining"], 0, "{merged}");
+    assert_eq!(state(&one), Some(clax_store::thread_rows::MoveState::Moved));
+    let seen = stores.transfers_at_import.lock().unwrap().clone();
+    assert!(!seen.is_empty() && seen.iter().all(|n| *n == 0), "{seen:?}");
+    let page = merged["page"]["artifact_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{merged}"))
+        .to_string();
+    // On the instance, which holds the rule's page's threads, until a
+    // move of that page, which stops part-way now.
+    assert_eq!(threads_at(&ts.store, &page), 2);
+    begun(&stores, &ts.store, &page);
+    let rule = merged["rule"]["id"].as_str().unwrap();
+    let res = ts
+        .authed(
+            ts.client
+                .delete(format!("{}/api/live/rules/{rule}", ts.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    let (status, back) = body(res).await;
+    assert_eq!(status, 200, "{back}");
+    assert_eq!(back["remaining"], 0, "{back}");
+    assert_eq!(
+        state(&page),
+        Some(clax_store::thread_rows::MoveState::Moved)
+    );
+    let later = stores.transfers_at_import.lock().unwrap()[seen.len()..].to_vec();
+    assert!(
+        !later.is_empty() && later.iter().all(|n| *n == 0),
+        "{later:?}"
+    );
+    for (aid, t) in [(&one, &t1), (&two, &t2)] {
+        assert_eq!(listed(&ts, aid).await, vec![t.clone()]);
+        let st = stores.store_of(&ArtifactId::parse(aid).unwrap()).unwrap();
+        assert_eq!(bodies(&st, t).len(), 1, "{t}: once");
         assert!(ts.store.thread_transfer(t).unwrap().is_none());
     }
     drop(dirs);

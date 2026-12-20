@@ -1055,6 +1055,40 @@ impl RefileCtx {
     }
 }
 
+/// The pages threads `tids` are on (by their rows or their summaries), for
+/// a re-filing to hold ([`hold_pages`]).
+fn pages_of_threads<'a>(
+    st: &Store,
+    tids: impl Iterator<Item = &'a str>,
+) -> clax_core::Result<Vec<String>> {
+    let mut pages = Vec::new();
+    for tid in tids {
+        pages.extend(st.artifact_of_thread(tid)?.map(|a| a.as_str().to_string()));
+    }
+    Ok(pages)
+}
+
+/// Holds pages `ids` for a re-filing
+/// ([`clax_http::thread_host::MovingThreads::hold`]), each once, in ID
+/// order as [`clax_http::thread_host::MovingThreads::carry`] takes its
+/// two: no move of any of them runs while the re-filing writes, and a move
+/// of one that stopped part-way is finished first, so the re-filing never
+/// meets a move's fence. The guards are dropped before the transfers are
+/// carried ([`carry_transfers`]), which takes the pages alone.
+async fn hold_pages(
+    s: &AppState,
+    mut ids: Vec<String>,
+) -> Result<Vec<clax_http::thread_host::Guard>, ApiError> {
+    ids.sort();
+    ids.dedup();
+    let mut held = Vec::with_capacity(ids.len());
+    for id in ids {
+        let aid = ArtifactId::parse(&id)?;
+        held.push(clax_rt::sendable(s.threads.hold(&aid)).await?.1);
+    }
+    Ok(held)
+}
+
 /// Carries the transfers of re-filed threads between two pages' stores
 /// ([`clax_http::thread_host::MovingThreads::carry_transfers`]): before a
 /// re-filing, so none of its threads is still crossing, and after it, so
@@ -1361,7 +1395,8 @@ pub struct RuleBody {
 /// matches are one page from now on, the canonical page whose path is
 /// `pattern`, and the threads of the origin whose path the rule now wins
 /// are re-filed there (made when missing), as a move would, at most
-/// [`MAX_REFILE`] a request, all of them in one transaction. Answers `201
+/// [`MAX_REFILE`] a request, all of them in one transaction, with the
+/// pages they leave and the rule's page held ([`hold_pages`]). Answers `201
 /// {rule, page, moved, remaining}` (`page`: the canonical page, or null
 /// when it does not exist; `moved`: the re-filed thread IDs; `remaining`:
 /// threads left for the next request); `200` for a rule the origin already
@@ -1388,17 +1423,29 @@ pub async fn add_rule(
     carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit);
     let carried = rc.clone();
-    let (rule, created, page, moved, remaining) = s
+    let (a, key) = (rc.audit.clone(), canonical.key.clone());
+    let (rule, created, pages) = s
+        .store_call(move |st| {
+            let (rule, created) = st.add_live_rule(&a, &origin, &pattern)?;
+            let (refiles, _) = st.merge_candidates(&rule, MAX_REFILE)?;
+            let mut pages = pages_of_threads(st, refiles.iter().map(|r| r.thread_id.as_str()))?;
+            pages.extend(st.find_live_page(&key)?.map(|p| p.artifact_id));
+            Ok((rule, created, pages))
+        })
+        .await?;
+    let held = hold_pages(&s, pages).await?;
+    let r = rule.clone();
+    let (page, moved, remaining) = s
         .store_call_async(move |st| async move {
             let st = &*st;
-            let (rule, created) = st.add_live_rule(&rc.audit, &origin, &pattern)?;
+            let rule = r;
             let (refiles, remaining) = st.merge_candidates(&rule, MAX_REFILE)?;
             if refiles.is_empty() {
                 let page = match st.find_live_page(&canonical.key)? {
                     Some(p) => Some(page_of(st, &p.artifact_id)?),
                     None => None,
                 };
-                return Ok((rule, created, page, Vec::new(), remaining));
+                return Ok((page, Vec::new(), remaining));
             }
             let title = clean_title("", &canonical.key.page_url());
             let (to, made) = target_page(
@@ -1421,9 +1468,10 @@ pub async fn add_rule(
             let done = rc.refile(st, &moves, &how, &fresh).await?;
             let remaining = remaining + done.deferred;
             let moved = done.moved.into_iter().map(|m| m.thread_id).collect();
-            Ok((rule, created, Some(page_of(st, &to)?), moved, remaining))
+            Ok((Some(page_of(st, &to)?), moved, remaining))
         })
         .await?;
+    drop(held);
     carry_transfers(&s).await;
     carried.announce_carried(&s).await;
     let status = if created {
@@ -1447,7 +1495,8 @@ pub async fn add_rule(
 /// 2026-10-06): the rule maps nothing from now on, and each thread it
 /// merged that has not moved since goes back to the page of the path it
 /// was made at (made when missing; another rule's canonical page when one
-/// maps that path), at most [`MAX_REFILE`] a request, in one transaction.
+/// maps that path), at most [`MAX_REFILE`] a request, in one transaction,
+/// with the rule's page and the pages they go to held ([`hold_pages`]).
 /// Answers `{rule, moved, remaining}`; while `remaining` is above 0 the
 /// rule is kept as `deleting` and the request is repeated; then it is gone
 /// (404 after that).
@@ -1463,12 +1512,22 @@ pub async fn delete_rule(
     carry_transfers(&s).await;
     let rc = RefileCtx::of(&s, audit);
     let carried = rc.clone();
+    let a = rc.audit.clone();
+    let (rule, pages) = s
+        .store_call(move |st| {
+            let rule = st.mark_rule_deleted(&a, &id)?.ok_or(CoreError::NotFound)?;
+            let (back, _) = st.unmerge_candidates(&rule, MAX_REFILE)?;
+            let mut pages = pages_of_threads(st, back.iter().map(|(_, r)| r.thread_id.as_str()))?;
+            for (key, _) in &back {
+                pages.extend(st.find_live_page(key)?.map(|p| p.artifact_id));
+            }
+            Ok((rule, pages))
+        })
+        .await?;
+    let held = hold_pages(&s, pages).await?;
     let (rule, moved, remaining, deleting) = s
         .store_call_async(move |st| async move {
             let st = &*st;
-            let rule = st
-                .mark_rule_deleted(&rc.audit, &id)?
-                .ok_or(CoreError::NotFound)?;
             let (back, remaining) = st.unmerge_candidates(&rule, MAX_REFILE)?;
             let mut moves = Vec::new();
             let mut fresh: Vec<String> = Vec::new();
@@ -1518,6 +1577,7 @@ pub async fn delete_rule(
             Ok((rule, moved, remaining, deleting))
         })
         .await?;
+    drop(held);
     carry_transfers(&s).await;
     carried.announce_carried(&s).await;
     let mut rule = rule_view(&rule);
