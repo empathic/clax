@@ -36,8 +36,11 @@ describe("shellFramed", () => {
   });
   it("takes a frame for the shell's where the browser does not say whose it is", () => {
     expect(shellFramed(window, parent, undefined, origins)).toBe(true);
-    expect(shellFramed(window, parent, ["null"], origins)).toBe(true);
     expect(shellFramed(window, parent, [], origins)).toBe(true);
+  });
+  it("is false in a frame of a parent whose origin is opaque: the shell's never is", () => {
+    expect(shellFramed(window, parent, ["null"], origins)).toBe(false);
+    expect(shellFramed(window, parent, ["null", "http://localhost:7480"], origins)).toBe(false);
   });
 });
 
