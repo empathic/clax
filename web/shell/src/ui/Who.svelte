@@ -93,7 +93,12 @@
   // short label ("on #4"); its title and name say the whole sentence, and
   // a press opens the agent's card. Other working agents keep their tokens,
   // still, in the roster.
-  const work = $derived(p.s.working.length ? barWork(p.s.working, names, p.ctl.numbers(p.s), tick.now) : null);
+  // While the frame is between documents (no page shown: a session start, a
+  // reload) the pins' numbers are those of the page last shown, so the label
+  // keeps its "on #2" rather than reading "on 1" until the page is back.
+  let shownNumbers = new Map<string, number>();
+  const numbers = $derived.by(() => (p.s.file === null ? shownNumbers : (shownNumbers = p.ctl.numbers(p.s))));
+  const work = $derived(p.s.working.length ? barWork(p.s.working, names, numbers, tick.now) : null);
   const workAgent = $derived(work ? parts.agents.find(a => a.handle === work.agent) : undefined);
   const workRec = $derived(work ? p.s.working.find(w => w.agent === work.agent) : undefined);
   const workMark = $derived(agentMark(workAgent ? workAgent.name : workRec?.name, workAgent?.harness ?? workRec?.harness ?? ""));
