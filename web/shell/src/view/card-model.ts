@@ -25,11 +25,22 @@ export const destLabel = (d: Exclude<Dest, { kind: "none" }>): string => (d.kind
 export const heldBy = (t: Thread): { name: string; handle?: string } | null =>
   t.owner?.live && t.owner.name ? { name: t.owner.name, handle: t.owner.handle } : null;
 
-/** Sent, and no agent is running to take it: it can be sent on. */
-export const stranded = (t: Thread): boolean => t.status === "open" && !!t.sent_to_agent && t.feedback_state?.state === "agent_ended";
+/** What the thread itself does not say about who has it: `bot`, ClaxBot
+ * took it (a run names it: `botView.claimed`), and gets every reply on it;
+ * `working`, an agent's working record lists it. */
+export type Taken = { bot?: boolean; working?: boolean };
 
-/** Whether the card offers a Send: an open thread not yet sent, or one stranded. */
-export const sendable = (t: Thread): boolean => t.status === "open" && (!t.sent_to_agent || stranded(t));
+/** Sent, and no agent is running to take it, nor has ClaxBot taken it or an agent's working record listed it: it can be sent on. */
+export const stranded = (t: Thread, k: Taken = {}): boolean => t.status === "open" && !!t.sent_to_agent && t.feedback_state?.state === "agent_ended" && !k.bot && !k.working;
+
+/** Whether the card offers a Send: an open thread not yet sent, or one
+ * stranded; never one ClaxBot took or an agent works on. */
+export const sendable = (t: Thread, k: Taken = {}): boolean => t.status === "open" && !k.bot && !k.working && (!t.sent_to_agent || stranded(t, k));
+
+/** ClaxBot as the card writes it (by its name, as `destLabel` writes Clax's own). */
+const CLAXBOT = "ClaxBot";
+/** The agent a reply on the thread reaches: its live owner, else ClaxBot where it took the thread. */
+const holderOf = (t: Thread, k: Taken): { name: string; handle?: string } | null => heldBy(t) ?? (k.bot ? { name: CLAXBOT, handle: "claxbot" } : null);
 
 export type CardInput = {
   t: Thread;
@@ -45,6 +56,8 @@ export type CardInput = {
   fallback: Dest | null;
   /** The viewer may send here. */
   canSend: boolean;
+  /** Who has the thread beyond what it says itself. */
+  taken?: Taken;
 };
 
 /** The primary button: its label, whether it is off, and what it does:
@@ -60,10 +73,10 @@ const mentionedAgent = (ms: readonly Mention[]): Exclude<Dest, { kind: "none" }>
   return null;
 };
 
-export function primary({ t, text, mentions, chosen, fallback, canSend }: CardInput): Primary {
+export function primary({ t, text, mentions, chosen, fallback, canSend, taken = {} }: CardInput): Primary {
   const typed = !!text.trim();
   const m = mentionedAgent(mentions);
-  if (sendable(t) && canSend) {
+  if (sendable(t, taken) && canSend) {
     // An `@` sends it with the reply (the daemon routes the comment), so the
     // card sends nothing more; otherwise the menu's choice, and with an
     // empty box the caller's own target.
@@ -75,8 +88,8 @@ export function primary({ t, text, mentions, chosen, fallback, canSend }: CardIn
   }
   // A reply naming another agent goes to it, not to the thread's holder.
   // `@agent` on a thread a live agent holds reaches that agent, as any reply does.
-  const held = heldBy(t);
-  const same = !!held && (m?.kind === "any" || (m?.kind === "agent" && m.name.toLowerCase() === held.name.toLowerCase()));
+  const held = holderOf(t, taken);
+  const same = !!held && (m?.kind === "any" || (m?.kind === "agent" && (m.name.toLowerCase() === held.name.toLowerCase() || m.handle === held.handle)));
   if (m && typed && !same) return { label: `Reply & send to ${destLabel(m)}`, disabled: false, post: true, send: null, pick: false };
   return { label: "Reply", disabled: !typed, post: typed, send: null, pick: false };
 }
@@ -85,10 +98,14 @@ export function primary({ t, text, mentions, chosen, fallback, canSend }: CardIn
 /** Who hears of the reply as typed, as the daemon routes it: agents named
  * get it (not the thread's holder); else `@agent`, which reaches the holder
  * while it is live and any agent here otherwise; else a sent thread's agents
- * get every reply; else what the button sends to. People mentioned are told. */
-export function route({ t, text, mentions, chosen }: Pick<CardInput, "t" | "text" | "mentions" | "chosen">): Route {
+ * get every reply, and ClaxBot every reply on a thread it took; else what
+ * the button sends to. People mentioned are told. */
+export function route({ t, text, mentions, chosen, taken = {} }: Pick<CardInput, "t" | "text" | "mentions" | "chosen" | "taken">): Route {
   const typed = !!text.trim();
   const held = heldBy(t);
+  // A thread ClaxBot took sends it every reply, as a thread's holder gets them.
+  const bot = !!taken.bot && t.status === "open";
+  const holds = (t.sent_to_agent && !stranded(t, taken)) || bot;
   const named = mentions.flatMap(m => (m.who.kind === "agent" ? [m.who.name] : []));
   const any = mentions.some(m => m.who.kind === "any");
   const people = [...new Set(mentions.flatMap(m => (m.who.kind === "person" ? [m.who.name] : [])))];
@@ -96,11 +113,13 @@ export function route({ t, text, mentions, chosen }: Pick<CardInput, "t" | "text
   const anyone = `${handleOf(ANY_AGENT)} (any agent here)`;
   if (named.length) agents.push(...new Set(named.map(agentLabel)));
   else if (any) agents.push(held ? agentLabel(held.name) : anyone);
-  else if (t.sent_to_agent && !stranded(t)) agents.push(held ? agentLabel(held.name) : anyone);
-  else if (typed && chosen && chosen.kind !== "none" && sendable(t)) agents.push(chosen.kind === "any" ? anyone : destLabel(chosen));
+  else if (held && holds) agents.push(agentLabel(held.name));
+  else if (bot) agents.push(CLAXBOT);
+  else if (holds) agents.push(anyone);
+  else if (typed && chosen && chosen.kind !== "none" && sendable(t, taken)) agents.push(chosen.kind === "any" ? anyone : destLabel(chosen));
   const to: RoutePart[] = [...agents.map(a => ({ kind: "agent" as const, text: a })), ...people.map(p => ({ kind: "person" as const, text: p }))];
-  if (!typed && !(t.sent_to_agent && !stranded(t))) return { state: "idle", to: [], title: RULE };
-  if (to.length) return { state: "to", to, title: named.length || any ? "The @ sends it." : t.sent_to_agent ? "The agent that holds a thread gets every reply on it." : "The button sends it." };
+  if (!typed && !holds) return { state: "idle", to: [], title: RULE };
+  if (to.length) return { state: "to", to, title: named.length || any ? "The @ sends it." : holds ? "The agent that holds a thread gets every reply on it." : "The button sends it." };
   return { state: "none", to: [], title: RULE };
 }
 
@@ -119,8 +138,11 @@ export function sentLine(t: Thread): string | null {
  * holds and declines say what `waitingLabel` says. Null for a thread that
  * is not open and sent. */
 export type DeliveryLine = { before: string; agent: string | null; after: string };
-export function deliveryLine(t: Thread, now: Date): DeliveryLine | null {
+export function deliveryLine(t: Thread, now: Date, taken: Taken = {}): DeliveryLine | null {
   if (t.status !== "open" || !t.sent_to_agent) return null;
+  // The agent it went to ended, and ClaxBot or a working agent has it since:
+  // its ending is no longer where the thread is.
+  if (t.feedback_state?.state === "agent_ended" && (taken.bot || taken.working)) return null;
   const s = t.feedback_state;
   const name = t.owner?.name && isAgentName(t.owner.name) ? t.owner.name : null;
   const plain = (before: string): DeliveryLine => ({ before, agent: null, after: "" });

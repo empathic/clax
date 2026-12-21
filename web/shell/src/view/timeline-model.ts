@@ -134,13 +134,15 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
 /** The thread's state now: the walk's last state (a claimed thread is with
  * the agent from the walk's start), refined only while it is with the
  * agent: `working` while a working record lists it, stalled while its
- * delivery waits on a person. Every thread this calls unsent is one
+ * delivery waits on a person, or while the agent it went to has ended and
+ * neither ClaxBot took it (`claimed`) nor a working record lists it. Every thread this calls unsent is one
  * `unsent()` (`batch-model.ts`) lists: it is open, never sent and not
  * claimed. A never-sent thread a version addressed is addressed. */
-function present(t: Thread, last: ThreadState, working: Set<string>): ThreadState {
+function present(t: Thread, last: ThreadState, working: Set<string>, claimed: boolean): ThreadState {
   if (last.kind !== "with-agent") return last;
   const fs = t.feedback_state?.state;
-  if (fs && STALLED.has(fs)) return { kind: "stalled", why: fs as "withheld" | "declined" | "no_access" | "agent_ended" };
+  const taken = fs === "agent_ended" && (claimed || working.has(t.id));
+  if (fs && STALLED.has(fs) && !taken) return { kind: "stalled", why: fs as "withheld" | "declined" | "no_access" | "agent_ended" };
   return { kind: "with-agent", working: working.has(t.id) };
 }
 
@@ -193,7 +195,7 @@ export function timeline(i: TimelineInput): Timeline {
         if (f.first) firstSends.set(line.key, (firstSends.get(line.key) ?? new Set()).add(t.id));
       }
     }
-    stateOf.set(t.id, present(t, w.steps.at(-1)?.s ?? { kind: "unsent" }, working));
+    stateOf.set(t.id, present(t, w.steps.at(-1)?.s ?? { kind: "unsent" }, working, i.claimed.includes(t.id)));
   }
 
   // A made line directly before its thread's first send (with only other

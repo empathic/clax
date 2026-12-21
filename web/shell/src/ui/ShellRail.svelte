@@ -84,7 +84,7 @@
   let flag: (Flag & { key: number }) | null = $state(null);
   let key = 0;
   // svelte-ignore state_referenced_locally
-  let seen: Seen = { threads, versions };
+  let seen: Seen = { threads, versions, claimed };
   // svelte-ignore state_referenced_locally
   let told = posted;
   // Where the box's own Send went: a thread sent to no agent in particular
@@ -92,11 +92,11 @@
   let sentTo: { tid: string; to: string } | null = null;
   const tell = (x: News) => {
     const n = x.kind === "sent" && !x.to && sentTo?.tid === x.tid ? { ...x, to: sentTo.to } : x;
-    flag = { ...flagOf(n, id => numbers.get(id), id => threads.find(t => t.id === id), names), key: ++key };
+    flag = { ...flagOf(n, id => numbers.get(id), id => threads.find(t => t.id === id), names, claimed), key: ++key };
     fresh = true;
   };
   $effect(() => {
-    const now: Seen = { threads, versions };
+    const now: Seen = { threads, versions, claimed };
     const mine = posted;
     const list = news(seen, now, untrack(() => names));
     seen = now;

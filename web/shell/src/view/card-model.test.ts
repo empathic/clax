@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Thread } from "../threads";
-import { type CardInput, type Dest, deliveryLine, foldReplies, primary, route, sentLine } from "./card-model";
+import { type CardInput, type Dest, deliveryLine, foldReplies, primary, route, sendable, sentLine, stranded } from "./card-model";
 import { newComment, waitingSend } from "./route-model";
 import { type Mentionable, findMentions } from "./mention-model";
 
@@ -101,6 +101,43 @@ describe("the card's other lines", () => {
     expect(foldReplies(4, false)).toBeNull();
     expect(foldReplies(6, false)).toEqual({ head: 1, hidden: 3, tail: 2 });
     expect(foldReplies(6, true)).toBeNull();
+  });
+});
+
+describe("a thread ClaxBot took, or an agent works on", () => {
+  const now = new Date("2026-11-13T10:02:00Z");
+  const ended = thread({ sent_to_agent: true, owner: { handle: "s_c", name: "claude", person: null, live: false }, feedback_state: { thread_id: "t1", state: "agent_ended", tier: null, since: "2026-11-13T10:00:00Z", resends: 0, exhausted: false } });
+  const text = (r: ReturnType<typeof route>) => (r.state === "to" ? `To ${r.to.map(p => p.text).join(", ")}` : r.state);
+  const bot = { bot: true };
+
+  it("has no Send to it: never sent, or sent to an agent that ended", () => {
+    expect(sendable(thread(), bot)).toBe(false);
+    expect(sendable(ended, bot)).toBe(false);
+    expect(stranded(ended, bot)).toBe(false);
+    expect(primary(input(thread(), "", { taken: bot }))).toMatchObject({ label: "Reply", disabled: true, send: null });
+    expect(primary(input(ended, "", { taken: bot }))).toMatchObject({ label: "Reply", disabled: true, send: null });
+    expect(primary(input(ended, "thanks @agent", { taken: bot }))).toMatchObject({ label: "Reply" });
+    // Without it, the same threads offer a Send.
+    expect(sendable(thread())).toBe(true);
+    expect(stranded(ended)).toBe(true);
+  });
+
+  it("sends ClaxBot every reply, as a thread's holder gets them", () => {
+    expect(text(route(input(thread(), "", { taken: bot })))).toBe("To ClaxBot");
+    expect(text(route(input(ended, "more please", { taken: bot })))).toBe("To ClaxBot");
+    expect(text(route(input(ended, "@web over to you", { taken: bot })))).toBe("To @web");
+  });
+
+  it("does not say no agent is running to take it", () => {
+    const words = (l: ReturnType<typeof deliveryLine>) => (l ? `${l.before}${l.agent ?? ""}${l.after}` : null);
+    expect(words(deliveryLine(ended, now))).toBe("no agent is running to take it: send it to one");
+    expect(deliveryLine(ended, now, bot)).toBeNull();
+    expect(deliveryLine(ended, now, { working: true })).toBeNull();
+  });
+
+  it("an agent working on it takes the Send away too", () => {
+    expect(sendable(thread(), { working: true })).toBe(false);
+    expect(primary(input(thread(), "", { taken: { working: true } }))).toMatchObject({ label: "Reply", send: null });
   });
 });
 

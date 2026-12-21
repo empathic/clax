@@ -280,7 +280,7 @@
 {#snippet card(t: Thread, row?: { order: string[]; close(): void })}
     <ThreadCard {t} n={(p.numbers ?? s.numbers).get(t.id)} now={clock.now} me={p.me} selected={p.selected} file={s.file} fresh={!row && p.fresh === t.id}
       history={historyOf(t, p.versions, names(t), { working: t.status === "open" ? threadAgent(p.working ?? [], t.id, agentsByHandle) : null, agents: agentsByHandle })}
-      marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} {who} onWant={p.onWant} dests={p.readOnly ? undefined : dests} when={relativeTime(t.created_at, clock.now)}
+      marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} bot={!!p.claimed?.includes(t.id)} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} {who} onWant={p.onWant} dests={p.readOnly ? undefined : dests} when={relativeTime(t.created_at, clock.now)}
       versions={p.versions} onSeen={p.onSeen} fold={row ? far(t) ? { open: true, onToggle: o => { if (!o) row.close(); } } : undefined : foldOf(t)} clip={p.clip} tools={far(t) ? go : undefined}
       checked={ticked.has(t.id)} onToggle={p.onToggle && !p.readOnly && !p.noSend && selectable(t, false) ? (x, shift) => p.onToggle?.(x, shift, row?.order ?? order) : undefined} readOnly={p.readOnly} noReply={!!p.noReply} noSend={p.noSend}
       writers={p.live?.writers} onReplyText={p.live || p.view ? replyText : undefined} draft={p.view ? drafts.get(t.id) : undefined}
@@ -365,7 +365,7 @@
   {#if unsentCount && p.onSendUnsent && !p.readOnly && !p.noSend && pick}
     <!-- No target yet: the bar opens the Send menu to choose one. -->
     <div class="send-unsent pick"><SendButton label={unsentLabel(unsentCount, target)} agents={p.agents ?? []} names={agentsByHandle} target={null} {me} {own} aid={asks}
-      threads={p.threads.filter(t => t.status === "open" && !t.sent_to_agent).map(t => t.id)} onSend={() => {}} onChoose={h => p.onChoose?.(h)} /></div>
+      threads={unsent(p.threads, p.claimed).map(t => t.id)} onSend={() => {}} onChoose={h => p.onChoose?.(h)} /></div>
   {:else if unsentCount && p.onSendUnsent && !p.readOnly && !p.noSend}
     <button type="button" class="primary send-unsent" data-shell-control="send" disabled={p.batchBusy}
       onclick={e => { unsentHint = guardedAction(e, "send", () => p.onSendUnsent?.()); }}>{unsentLabel(unsentCount, target)}</button>

@@ -63,8 +63,11 @@ export type News =
   | { kind: "replied"; tid: string; who: string }
   | { kind: "published"; v: number; who: string; note: string | null };
 
-/** The threads and versions the strip last saw. */
-export type Seen = { threads: readonly Thread[]; versions: readonly Version[] };
+/** The threads and versions the strip last saw, and the threads ClaxBot had taken (`botView.claimed`). */
+export type Seen = { threads: readonly Thread[]; versions: readonly Version[]; claimed?: readonly string[] };
+
+/** ClaxBot's participant handle (`bot/send.svelte.ts` `BOT`). */
+const CLAXBOT = "claxbot";
 
 /** Agents by participant handle, as the shell names them (working-model.ts `agentNames`). */
 export type Names = ReadonlyMap<string, string>;
@@ -76,7 +79,7 @@ const replier = (t: Thread, c: Thread["comments"][number], names: Names) =>
   t.owner?.name ? agentLabel(t.owner.name) : t.owner?.handle ? handle(t.owner.handle, names) : agentLabel(c.agent?.name ?? c.author_name);
 
 /** What changed from `before` to `after` that the strip tells of: a thread
- * newly sent, an agent's new comment on a thread already there, a version
+ * newly sent (or newly taken by ClaxBot), an agent's new comment on a thread already there, a version
  * newer than every one before. The posts of this view come apart
  * (`ViewState.posted`): a thread new to the strip is someone else's, or one
  * this view posts, and either way not news here. Threads first, in their
@@ -88,6 +91,7 @@ export function news(before: Seen, after: Seen, names: Names = none): News[] {
     const b = was.get(t.id);
     if (!b) continue;
     if (t.sent_to_agent && !b.sent_to_agent) out.push({ kind: "sent", tid: t.id, to: t.owner?.handle ?? null });
+    else if (after.claimed?.includes(t.id) && !before.claimed?.includes(t.id)) out.push({ kind: "sent", tid: t.id, to: CLAXBOT });
     const known = new Set(b.comments.map(c => c.id));
     const reply = [...t.comments].reverse().find(c => !known.has(c.id) && c.author_kind === "agent");
     if (reply) out.push({ kind: "replied", tid: t.id, who: replier(t, reply, names) });
@@ -103,13 +107,15 @@ export function news(before: Seen, after: Seen, names: Names = none): News[] {
 export type Flag = { text: string; tid: string | null; send: boolean };
 
 /** The box for `n`. `num`: a thread's pin number, when it has one; `thread`:
- * the thread, as it is now. A posted thread that is already sent says so. */
-export function flagOf(n: News, num: (tid: string) => number | undefined, thread: (tid: string) => Thread | undefined, names: Names = none): Flag {
+ * the thread, as it is now. A posted thread that is already sent, or that
+ * ClaxBot took (`claimed`), says so. */
+export function flagOf(n: News, num: (tid: string) => number | undefined, thread: (tid: string) => Thread | undefined, names: Names = none, claimed: readonly string[] = []): Flag {
   const name = (tid: string) => { const k = num(tid); return k === undefined ? "Your comment" : `Comment ${k}`; };
   const to = (h: string | null) => (h ? handle(h, names) : "an agent");
   switch (n.kind) {
     case "posted": {
       const t = thread(n.tid);
+      if (claimed.includes(n.tid)) return { text: `${name(n.tid)} posted and sent to ${to(CLAXBOT)}.`, tid: n.tid, send: false };
       return t?.sent_to_agent
         ? { text: `${name(n.tid)} posted and sent to ${to(t.owner?.handle ?? null)}.`, tid: n.tid, send: false }
         : { text: `${name(n.tid)} posted. Not sent to anyone yet.`, tid: n.tid, send: true };

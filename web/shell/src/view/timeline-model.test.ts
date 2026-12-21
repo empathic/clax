@@ -167,6 +167,18 @@ describe("timeline", () => {
     expect(run([thread("a", { sent_to_agent: true, feedback_state: fs("a", "delivered") })]).stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
   });
 
+  it("a thread whose agent ended is not stalled once ClaxBot took it or an agent works on it", () => {
+    const fs: FeedbackState = { thread_id: "a", state: "agent_ended", tier: null, since: AT(2), resends: 0, exhausted: false };
+    const ended = thread("a", { sent_to_agent: true, feedback_state: fs });
+    const bot: Working = { key: "claxbot:r1", agent: "claxbot", harness: "claxbot", name: "ClaxBot", message: null, thread_ids: ["a"], started_at: AT(5), last_heartbeat: AT(5) };
+    expect(run([ended], [v1], { claimed: ["a"], working: [bot] }).stateOf.get("a")).toEqual({ kind: "with-agent", working: true });
+    expect(run([ended], [v1], { claimed: ["a"] }).stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
+    expect(run([ended], [v1], { working: [{ ...bot, key: "k", agent: "a_1", harness: "claude", name: null }] }).stateOf.get("a")).toEqual({ kind: "with-agent", working: true });
+    expect(rowStatus(run([ended], [v1], { claimed: ["a"], working: [bot] }).stateOf.get("a")!).text).toBe("working");
+    // A never-sent thread ClaxBot works on is working, not "not sent".
+    expect(rowStatus(run([thread("b")], [v1], { claimed: ["b"], working: [{ ...bot, thread_ids: ["b"] }] }).stateOf.get("b")!).text).toBe("working");
+  });
+
   it("lists pending and waiting threads newest first", () => {
     const tl = run([thread("a"), thread("b", { comments: [C("b.1", "viewer", AT(3), "Alex")] }), thread("c", { comments: [C("c.1", "viewer", AT(2))], sent_to_agent: true })]);
     expect(tl.pending).toEqual(["b", "c", "a"]);
