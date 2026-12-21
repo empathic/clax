@@ -67,7 +67,7 @@
   import { tick } from "svelte";
   import { fromStore } from "svelte/store";
   import { COMMENTS_OFF } from "../failure";
-  import { type ArtifactController, commentsOff, viewReady } from "../view/artifact-controller";
+  import { type ArtifactController, commentGate, commentsOff, signInForHere, viewReady } from "../view/artifact-controller";
   import { attachedThreads, pinsSwitch } from "../view/pins-model";
   import { after } from "../clock";
   import { BAR_WAIT_MS, barDecided, decided as known } from "../view/deciders.svelte";
@@ -132,15 +132,21 @@
   {@const off = commentsOff(s)}
   {@const forkable = !!MoreMenu && (ownerShell || !!s.data.artifact.may_fork) && !live && !s.deleted}
   {@const mayApprove = s.data.artifact.may_approve === true && !s.deleted}
+  {@const gate = commentGate(s)}
+  {@const noComment = s.deleted || !!live || !!s.spectator || off || s.showDraft !== null}
   <div class="tools" class:deciding={!decided} aria-busy={decided ? undefined : "true"}>
   <span class="bar-gap" aria-hidden="true"></span>
   <span class="slot by-pill" use:late>{#if known.inbox}<InboxAnchor unread={known.unread} />{/if}</span>
   <SampleCount {ctl} />
   {#if Who}<Who {ctl} {s} open={ctl.openCount(s)} />{/if}
   {#if s.declarationStale && !s.newer && !s.deleted}<button class="primary reload" onclick={() => ctl.reloadHere()}>Reload</button>{/if}
-  <button class="comment" data-shell-control="comment" aria-pressed={s.commenting} disabled={s.deleted || !!live || !!s.spectator || off || s.showDraft !== null}
-    title={live ? "Comment on the live page with the Clax extension" : s.spectator ? "Commenting is paused while you're viewing" : off ? COMMENTS_OFF : s.showDraft !== null ? "Comments go on published versions" : undefined}
-    onclick={() => ctl.toggleComment()}>Comment <span class="kc" aria-hidden="true">C</span></button>
+  {#if !noComment && gate === "sign_in_required"}
+    <a class="comment signin-comment" data-shell-control="comment" href={signInForHere()}>Sign in to comment</a>
+  {:else}
+    <button class="comment" data-shell-control="comment" aria-pressed={s.commenting} disabled={noComment || gate === "forbidden"}
+      title={live ? "Comment on the live page with the Clax extension" : s.spectator ? "Commenting is paused while you're viewing" : off ? COMMENTS_OFF : s.showDraft !== null ? "Comments go on published versions" : gate === "forbidden" ? "You have view-only access to this page" : gate === "guest_name_required" ? "Add your name to comment on this page" : undefined}
+      onclick={() => ctl.toggleComment()}>Comment <span class="kc" aria-hidden="true">C</span></button>
+  {/if}
   <VersionMenu {shown} {latest} newer={s.deleted ? null : s.newer} onLatest={s.deleted ? undefined : () => ctl.reloadLatest()} live={!!live} dot={s.decided?.dot ?? false} open={s.menu === "versions"} onToggle={() => ctl.openMenu("versions")}
     input={() => ({ versions: s.data.versions, latest, shown, now: new Date(), threads: s.threads, numbers: ctl.numbers(s), me: s.me?.public_id ?? null, live: !!live })}
     hrefFor={n => ctl.here(n === latest ? null : n, s)} onChoose={n => { ctl.closeMenu(); ctl.chooseVersion(n); }} />
@@ -199,4 +205,6 @@
   :global(.topbar .fb .fb-btn .fb-count) { position: absolute; top: -4px; right: -6px; min-width: 16px; padding: 0 4px; font-size: 10.5px; line-height: 16px; }
   /* The title's tags fit what the controls leave them: they are laid out, and show, with the controls. */
   :global(.page:has(.tools.deciding) .ttl > .ttags) { display: none; }
+  :global(.topbar a.signin-comment) { display: inline-flex; align-items: center; padding: 6px 10px; min-height: 32px; border-radius: var(--radius-sm); font: 500 14px/1.15 var(--font); white-space: nowrap; }
+  :global(.topbar a.signin-comment:hover) { background: var(--hover); }
 </style>

@@ -60,14 +60,19 @@ pub const AGENT_TOKEN_PREFIX: &str = "cxa_";
 pub const MAX_LABEL_CHARS: usize = super::people::MAX_CLIENT_NAME_CHARS;
 
 /// What anyone with an artifact's link may do there. A guest is capped at
-/// [`LinkAccess::Commenter`] whatever else the artifact allows.
+/// [`LinkAccess::Commenter`] whatever else the artifact allows; with
+/// [`LinkAccess::RegisteredCommenter`], guests and anonymous visitors read
+/// only while signed-in members may comment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum LinkAccess {
     /// Read the artifact, its versions and threads.
     Viewer,
+    /// [`LinkAccess::Viewer`] for everyone, and registered (signed-in)
+    /// members may start threads, reply and send threads to agents.
+    RegisteredCommenter,
     /// [`LinkAccess::Viewer`], and start threads, reply and send threads
-    /// to agents (once named, as a guest).
+    /// to agents (once named, as a guest, or as a member).
     Commenter,
 }
 
@@ -75,37 +80,55 @@ impl LinkAccess {
     pub fn as_str(self) -> &'static str {
         match self {
             LinkAccess::Viewer => "viewer",
+            LinkAccess::RegisteredCommenter => "registered_commenter",
             LinkAccess::Commenter => "commenter",
         }
     }
 
-    /// `viewer` or `commenter`; anything else is `None`.
+    /// `viewer`, `registered_commenter` or `commenter`; anything else is `None`.
     pub fn parse(s: &str) -> Option<LinkAccess> {
         match s {
             "viewer" => Some(LinkAccess::Viewer),
+            "registered_commenter" => Some(LinkAccess::RegisteredCommenter),
             "commenter" => Some(LinkAccess::Commenter),
             _ => None,
         }
     }
 
     /// The rights this access holds at artifact `aid`, as access objects
-    /// (multi-person §7.1) located at that artifact alone: `viewer` reads
-    /// the artifact and its comments and watches them; `commenter` also
-    /// writes, replies and sends. Neither resolves, deletes, publishes or
-    /// reaches the db, and neither asks.
+    /// (multi-person §7.1) located at that artifact alone, for a caller who
+    /// is (`registered = true`) or is not (`registered = false`) a signed-in
+    /// registered member: `viewer` reads and watches; `registered_commenter`
+    /// also writes, replies and sends for registered members only;
+    /// `commenter` also writes, replies and sends for both members and
+    /// guests. Neither resolves, deletes, publishes or reaches the db, and
+    /// neither asks.
     ///
     /// # Panics
     /// When `aid` is not an artifact ID (a location must be one).
-    pub fn rights(self, aid: &str) -> Rights {
-        let comments: &[&str] = match self {
-            LinkAccess::Viewer => &["read", "watch"],
-            LinkAccess::Commenter => &["read", "watch", "write", "reply", "send"],
+    pub fn rights_for(self, aid: &str, registered: bool) -> Rights {
+        let comments: &[&str] = match (self, registered) {
+            (LinkAccess::Viewer, _) => &["read", "watch"],
+            (LinkAccess::RegisteredCommenter, false) => &["read", "watch"],
+            (LinkAccess::RegisteredCommenter, true) | (LinkAccess::Commenter, _) => {
+                &["read", "watch", "write", "reply", "send"]
+            }
         };
         Rights::parse(&serde_json::json!([
             {"type": "clax-artifacts", "actions": ["read"], "locations": [aid]},
             {"type": "clax-comments", "actions": comments, "locations": [aid]},
         ]))
         .expect("link rights are well formed")
+    }
+
+    /// [`LinkAccess::rights_for`] for a registered member (`registered = true`).
+    pub fn member_rights(self, aid: &str) -> Rights {
+        self.rights_for(aid, true)
+    }
+
+    /// [`LinkAccess::rights_for`] for an anonymous visitor or named guest (`registered = false`).
+    pub fn guest_rights(self, aid: &str) -> Rights {
+        self.rights_for(aid, false)
     }
 }
 
@@ -118,6 +141,8 @@ pub struct SessionViewer {
     pub owner: bool,
     /// A guest ([`Store::create_guest`]).
     pub guest: bool,
+    /// The GitHub login linked to this viewer, when signed in via GitHub.
+    pub github_login: Option<String>,
 }
 
 impl SessionViewer {
@@ -152,6 +177,8 @@ pub struct SigninPeek {
     pub public_id: String,
     /// The member's display name.
     pub name: Option<String>,
+    /// The linked GitHub login, when one exists.
+    pub github_login: Option<String>,
     /// Whether the member is the owner.
     pub owner: bool,
     pub expires_at: String,
@@ -270,17 +297,23 @@ fn not_found() -> CoreError {
     CoreError::NotFound
 }
 
-/// The viewer row `id` (the owner's included), with its owner and guest
-/// flags.
+/// The viewer row `id` (the owner's included), with its owner, guest and
+/// optional linked GitHub login.
 pub(super) fn session_viewer(c: &rusqlite::Connection, id: &str) -> Result<Option<SessionViewer>> {
     Ok(c.query_row(
-        &format!("SELECT {VIEWER_COLS}, v.owner, v.guest FROM viewers v WHERE v.id = ?1"),
+        &format!(
+            "SELECT {VIEWER_COLS}, v.owner, v.guest, gi.login
+               FROM viewers v
+               LEFT JOIN github_identities gi ON gi.viewer_id = v.id
+              WHERE v.id = ?1"
+        ),
         params![id],
         |r| {
             Ok(SessionViewer {
                 viewer: row_to_viewer(r)?,
                 owner: r.get(6)?,
                 guest: r.get(7)?,
+                github_login: r.get(8)?,
             })
         },
     )
@@ -596,6 +629,7 @@ impl Store {
                 .map(|who| SigninPeek {
                     public_id: who.viewer.public_id,
                     name: who.viewer.display_name,
+                    github_login: who.github_login,
                     owner: who.owner,
                     expires_at,
                 }))
@@ -1408,9 +1442,15 @@ mod tests {
     fn link_access_maps_onto_rights_at_one_artifact() {
         let aid = "7q3k9mzx2b4t";
         let none = |_: &str| false;
-        let v = LinkAccess::Viewer.rights(aid);
-        let c = LinkAccess::Commenter.rights(aid);
-        for r in [&v, &c] {
+        let v_guest = LinkAccess::Viewer.guest_rights(aid);
+        let v_member = LinkAccess::Viewer.member_rights(aid);
+        let r_guest = LinkAccess::RegisteredCommenter.guest_rights(aid);
+        let r_member = LinkAccess::RegisteredCommenter.member_rights(aid);
+        let c_guest = LinkAccess::Commenter.guest_rights(aid);
+        let c_member = LinkAccess::Commenter.member_rights(aid);
+        for r in [
+            &v_guest, &v_member, &r_guest, &r_member, &c_guest, &c_member,
+        ] {
             assert!(r.allows(RightType::Artifacts, "read", Some(aid), &none));
             assert!(r.allows(RightType::Comments, "read", Some(aid), &none));
             assert!(!r.allows(RightType::Artifacts, "read", Some("8q3k9mzx2b4t"), &none));
@@ -1424,9 +1464,81 @@ mod tests {
             }
         }
         for a in ["write", "reply", "send"] {
-            assert!(!v.allows(RightType::Comments, a, Some(aid), &none), "{a}");
-            assert!(c.allows(RightType::Comments, a, Some(aid), &none), "{a}");
+            assert!(
+                !v_guest.allows(RightType::Comments, a, Some(aid), &none),
+                "{a}"
+            );
+            assert!(
+                !v_member.allows(RightType::Comments, a, Some(aid), &none),
+                "{a}"
+            );
+            assert!(
+                !r_guest.allows(RightType::Comments, a, Some(aid), &none),
+                "{a}"
+            );
+            assert!(
+                r_member.allows(RightType::Comments, a, Some(aid), &none),
+                "{a}"
+            );
+            assert!(
+                c_guest.allows(RightType::Comments, a, Some(aid), &none),
+                "{a}"
+            );
+            assert!(
+                c_member.allows(RightType::Comments, a, Some(aid), &none),
+                "{a}"
+            );
         }
+        assert_eq!(
+            LinkAccess::parse("registered_commenter"),
+            Some(LinkAccess::RegisteredCommenter)
+        );
+        assert_eq!(
+            LinkAccess::RegisteredCommenter.as_str(),
+            "registered_commenter"
+        );
+        assert_eq!(
+            serde_json::to_value(LinkAccess::RegisteredCommenter).unwrap(),
+            serde_json::json!("registered_commenter")
+        );
         assert_eq!(LinkAccess::parse("editor"), None);
+    }
+
+    #[test]
+    fn session_viewer_and_signin_peek_include_github_login() {
+        use crate::github::GitHubUser;
+        let (_d, st, _c) = store();
+        let (signed_gh, _) = st
+            .github_sign_in(
+                &AuditCtx::DAEMON,
+                &GitHubUser {
+                    id: 42,
+                    login: "octo".into(),
+                    name: Some("Octo Cat".into()),
+                    avatar_url: None,
+                },
+                true,
+            )
+            .unwrap();
+        assert_eq!(signed_gh.who.github_login.as_deref(), Some("octo"));
+        let session = st
+            .browser_session(signed_gh.session.expose())
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.github_login.as_deref(), Some("octo"));
+        let (code, _) = st.create_signin_link(&signed_gh.who.viewer.id).unwrap();
+        let peek = st.peek_signin_link(code.expose()).unwrap().unwrap();
+        assert_eq!(peek.github_login.as_deref(), Some("octo"));
+
+        // An invite-based member and a guest have no linked GitHub login.
+        let (_, inv) = st
+            .create_invite(&AuditCtx::DAEMON, InvitePerson::New("Sam".into()), None)
+            .unwrap();
+        let sam = st
+            .redeem_invite_in_browser(&AuditCtx::DAEMON, inv.expose())
+            .unwrap();
+        assert_eq!(sam.who.github_login, None);
+        let guest = st.create_guest(&AuditCtx::DAEMON, "Mia").unwrap();
+        assert_eq!(guest.who.github_login, None);
     }
 }

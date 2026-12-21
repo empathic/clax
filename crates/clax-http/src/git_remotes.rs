@@ -346,7 +346,7 @@ fn link_allows(st: &Store, scope: Scope, aid: &str) -> clax_core::Result<bool> {
     let none = |_: &str| false;
     Ok(st
         .link_access(aid)?
-        .is_some_and(|a| a.rights(aid).allows(kind, action, Some(aid), &none)))
+        .is_some_and(|a| a.guest_rights(aid).allows(kind, action, Some(aid), &none)))
 }
 
 /// Whether person `p`'s rights, or the artifact's link's, allow `scope` at
@@ -384,7 +384,7 @@ fn person_allows(
     let none = |_: &str| false;
     Ok(st
         .link_access(aid)?
-        .is_some_and(|a| a.rights(aid).allows(kind, action, Some(aid), &none)))
+        .is_some_and(|a| a.member_rights(aid).allows(kind, action, Some(aid), &none)))
 }
 
 /// The authors of `aid`'s repository history that agents of `reader` may

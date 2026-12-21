@@ -918,7 +918,7 @@ async fn golden_now() -> Value {
 /// (its session's, for its own person: on a single-owner install the
 /// owner, whose every agent is) are in every listing the owner reads, on
 /// every install.
-pub const ADDITIVE_KEYS: [&str; 30] = [
+pub const ADDITIVE_KEYS: [&str; 32] = [
     "owner",
     "taken_by",
     "name",
@@ -931,6 +931,8 @@ pub const ADDITIVE_KEYS: [&str; 30] = [
     "may_resolve",
     "may_edit",
     "may_share",
+    "may_comment",
+    "comment_gate",
     "linked",
     "wake",
     "wakes",
@@ -985,8 +987,9 @@ pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
         }
         "owner" | "taken_by" => owners_agent(v),
         "rights" => *v == clax_core::rights::Rights::full().to_json(),
-        "may_fork" | "may_tag" | "may_resolve" | "may_edit" => *v == json!(true),
+        "may_fork" | "may_tag" | "may_resolve" | "may_edit" | "may_comment" => *v == json!(true),
         "may_share" => *v == json!(false),
+        "comment_gate" => *v == json!("allowed"),
         "linked" => v.is_null(),
         "wake" => v["when_idle"].is_boolean() && v["do"].is_string(),
         "wakes" => v.is_boolean() || v == "unsure",

@@ -93,7 +93,7 @@
   let me = $state<api.HostedMe | null>(meIn ?? null);
   let publicList = $state<api.PublicArtifact[]>(publicIn ?? []);
   let invite = $state<{ name: string | null } | null | false>(inviteIn ?? null);
-  let link = $state<{ public_id: string; name: string | null; owner: boolean } | null | false>(linkIn ?? null);
+  let link = $state<{ public_id: string; name: string | null; github_login?: string | null; owner: boolean } | null | false>(linkIn ?? null);
   let name = $state("");
   // The setup secret, from `?secret=` (which leaves the address bar at mount).
   let secret = $state(page.kind === "setup" ? new URLSearchParams(location.search).get("secret") ?? "" : "");
@@ -101,9 +101,24 @@
   // The control whose action is pending (its ring), while `busy`; the GitHub link's until the page is left.
   let pressed = $state<string | null>(null);
   let err = $state<string | null>(null);
+  let waitlistEmail = $state("");
+  let waitlistBusy = $state(false);
+  let waitlistDone = $state(false);
+  let waitlistErr = $state<string | null>(null);
   const msg = refusal;
   const next = nextOfPage();
   const github = next === null ? "/auth/github" : `/auth/github?next=${encodeURIComponent(next)}`;
+
+  function accountLabel(p: { display_name?: string | null; name?: string | null; github_login?: string | null; public_id: string }): string {
+    const display = (p.display_name ?? p.name ?? "").trim();
+    const login = p.github_login?.trim() || "";
+    if (display && login) return `${display} (@${login})`;
+    if (login) return `@${login}`;
+    if (display) return `${display} (${p.public_id})`;
+    return p.public_id;
+  }
+
+  const originHost = $derived(me?.origin ? (() => { try { return new URL(me.origin).host; } catch { return me.origin; } })() : "");
 
   const TITLE = { setup: "Set up Clax", join: "Join Clax", signin: "Sign in", device: "Connect a Clax", status: "Sign in" } as const;
 
@@ -165,11 +180,33 @@
   const join = () => run(() => page.kind === "join" ? api.acceptInvite(page.code, current !== null) : Promise.resolve(), "join");
   const signin = () => run(() => page.kind === "signin" ? api.acceptSignin(page.code, current !== null) : Promise.resolve(), "signin");
   const linkName = $derived(link ? (link.name ?? "an unnamed person") : "");
+  const linkIdentity = $derived(link ? accountLabel(link) : "");
   const currentName = $derived(current?.display_name ?? "an unnamed person");
   const legal = $derived(me?.legal ?? null);
   async function signOut() {
     busy = true; pressed = "signout";
     try { await forgetThenSignOut(api.signOut); me = await api.me(); } catch (x) { err = msg(x); } finally { busy = false; pressed = null; }
+  }
+  async function switchAccount() {
+    if (busy) return;
+    busy = true; pressed = "signout"; err = null;
+    try {
+      await forgetThenSignOut(api.signOut);
+      me = await api.me();
+      device = null;
+      decided = null;
+    } catch (x) { err = msg(x); } finally { busy = false; pressed = null; }
+  }
+  async function submitWaitlist(e: Event) {
+    e.preventDefault();
+    const em = waitlistEmail.trim();
+    if (waitlistBusy || !em) return;
+    waitlistBusy = true; waitlistErr = null;
+    try {
+      await api.joinWaitlist(em);
+      waitlistDone = true;
+      waitlistEmail = "";
+    } catch (x) { waitlistErr = msg(x); } finally { waitlistBusy = false; }
   }
   // The GitHub link leaves the page: pending until it does, and no longer
   // when the page comes back from history.
@@ -187,7 +224,7 @@
   const needsDevice = () => page.kind === "device" && !!deviceCode.trim() && !!me?.person && !me.person.guest && device === null;
   const codeOf = () => page.kind === "device" ? new URLSearchParams(location.search).get("code") ?? "" : "";
   let ready = $state(meIn !== undefined
-    && !(page.kind === "status" && meIn.person && next !== null)
+    && !(page.kind === "status" && meIn.person && !meIn.person.guest && next !== null)
     && (page.kind !== "status" || !!meIn.person || publicIn !== undefined)
     && (page.kind !== "join" || inviteIn !== undefined)
     && (page.kind !== "signin" || linkIn !== undefined)
@@ -198,7 +235,7 @@
     if (page.kind === "setup" && new URLSearchParams(location.search).has("secret")) history.replaceState(null, "", "/setup");
     if (page.kind === "device" && new URLSearchParams(location.search).has("code")) history.replaceState(null, "", "/device");
     if (meIn === undefined) { try { me = await api.me(); } catch (x) { err = msg(x); } }
-    if (page.kind === "status" && me?.person && next !== null) { location.replace(next); return; }
+    if (page.kind === "status" && me?.person && !me.person.guest && next !== null) { location.replace(next); return; }
     if (page.kind === "status" && !me?.person && publicIn === undefined) {
       try { publicList = (await api.publicArtifacts()).artifacts; } catch { publicList = []; }
     }
@@ -254,10 +291,10 @@
         <p>This sign-in link is not valid. It may have been used, or its ten minutes passed: make a new one on People, on a device that is signed in.</p>
         {#if current}<p class="hint">You are signed in here as <strong>{currentName}</strong>.</p>{/if}
       {:else if current && current.public_id === link.public_id}
-        <p>This browser is already signed in as <strong>{linkName}</strong>. The link is not needed here.</p>
+        <p>This browser is already signed in as <strong>{linkIdentity}</strong>. The link is not needed here.</p>
         <div class="acts"><a class="go" href="/">Open the gallery</a></div>
       {:else}
-        <p>This link signs this browser in as <strong>{linkName}</strong>{link.owner ? ", the owner" : ""}, once. Everything you do here afterwards is done as {linkName}. Use it only if you made it yourself.</p>
+        <p>This link signs this browser in as <strong>{linkIdentity}</strong>{link.owner ? ", the owner" : ""}, once. Everything you do here afterwards is done as {linkName}. Use it only if you made it yourself.</p>
         {#if current}
           <p class="now" data-testid="signed-in-now">You are signed in here as <strong>{currentName}</strong>{current.guest ? " (a guest)" : current.owner ? ", the owner" : ""}. Signing in as {linkName} signs you out of {currentName}.</p>
         {/if}
@@ -286,22 +323,22 @@
       {:else if decided === "denied"}
         <p>Denied: that Clax is not signed in.{back ? "" : " You can close this tab."}</p>
       {:else if device && queueOnly}
-        <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue from you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
+        <p><strong>{device.client_name}</strong>, from {device.peer_ip || "an unknown address"}, asks to request a report queue on <strong>{originHost || "this Clax"}</strong> from <strong>{accountLabel(me.person)}</strong>{me.person.owner ? " (the owner)" : ""}.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this yourself, just now, on that machine.</p>{/if}
         <p class="hint" data-testid="device-queue">It gets a token that can only ask you for a report queue: you approve or deny the queue itself in your inbox. The token ends once that request is decided, or after an hour, and shows on People, where you can revoke it.</p>
-        <div class="acts"><button class="primary" type="button" disabled={busy} onclick={() => decide(true)}>Approve</button><button type="button" disabled={busy} onclick={() => decide(false)}>Deny</button></div>
+        <div class="acts"><button class="primary busy-able" type="button" disabled={busy} aria-busy={pressed === "approve"} onclick={() => decide(true)}>Approve</button><button class="busy-able" type="button" disabled={busy} aria-busy={pressed === "deny"} onclick={() => decide(false)}>Deny</button><button type="button" class="ghost" data-testid="device-switch-account" disabled={busy} onclick={switchAccount}>Switch account</button></div>
         {#if back}<p class="hint" data-testid="device-return">Approving or denying takes you back to {new URL(back).host}.</p>{/if}
       {:else if device && !isApp}
-        <p><strong>{device.client_name}</strong> wants to work on your pages here as you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that the code you were given is <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
+        <p><strong>{device.client_name}</strong> asks to publish to <strong>{originHost || "this Clax"}</strong> as <strong>{accountLabel(me.person)}</strong>{me.person.owner ? " (the owner)" : ""}.{#if !own}{" "}Check that the code you were given is <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this sign-in yourself, just now, on that machine: anyone who sent you this link would publish as you.</p>{/if}
         <p class="hint" data-testid="device-own">It can then publish pages and reply to comments for you. What it publishes stays private until you share it. You can disconnect it in Settings, under Agents &amp; machines.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
-        <div class="acts"><button class="primary busy-able" type="button" disabled={busy} aria-busy={pressed === "approve"} onclick={() => decide(true)}>Approve</button><button class="busy-able" type="button" disabled={busy} aria-busy={pressed === "deny"} onclick={() => decide(false)}>Deny</button></div>
+        <div class="acts"><button class="primary busy-able" type="button" disabled={busy} aria-busy={pressed === "approve"} onclick={() => decide(true)}>Approve</button><button class="busy-able" type="button" disabled={busy} aria-busy={pressed === "deny"} onclick={() => decide(false)}>Deny</button><button type="button" class="ghost" data-testid="device-switch-account" disabled={busy} onclick={switchAccount}>Switch account</button></div>
         {#if back}<p class="hint" data-testid="device-return">{onward ? "Approving opens the page. Denying takes" : "Approving or denying takes"} you back to {new URL(back).host}.</p>{/if}
       {:else if device}
-        <p><strong>{device.client_name}</strong>, the Clax app, from {device.peer_ip || "an unknown address"}, asks to publish here as you, <strong>{me.person.display_name ?? "you"}</strong>.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
+        <p><strong>{device.client_name}</strong>, the Clax app, from {device.peer_ip || "an unknown address"}, asks to publish to <strong>{originHost || "this Clax"}</strong> as <strong>{accountLabel(me.person)}</strong>{me.person.owner ? " (the owner)" : ""}.{#if !own}{" "}Check that it shows the code <code>{deviceCode.trim().toUpperCase()}</code>.{/if}</p>
         {#if !device.same_address}<p class="now" data-testid="other-address">It asked from another address than this browser's. Approve only if you started this sign-in yourself, just now, on that machine: anyone who sent you this link would publish as you.</p>{/if}
         <p class="hint" data-testid="device-app">It gets an agent token of yours: what it publishes is yours, within your rights, and an app it publishes stays private until you share it. As the Clax app, it may also change who can see or edit the pages you made{me.person.owner ? " and, as the owner, any page on this site" : ""}, and whether anyone may comment on them. It shows on People among your devices, where you can revoke it.{#if legal}{" "}<span class="legal">What it does here is yours under the <a href={legal.terms_url} target="_blank" rel="noopener">Terms of Service</a>.</span>{/if}</p>
-        <div class="acts"><button class="primary busy-able" type="button" disabled={busy} aria-busy={pressed === "approve"} onclick={() => decide(true)}>Approve</button><button class="busy-able" type="button" disabled={busy} aria-busy={pressed === "deny"} onclick={() => decide(false)}>Deny</button></div>
+        <div class="acts"><button class="primary busy-able" type="button" disabled={busy} aria-busy={pressed === "approve"} onclick={() => decide(true)}>Approve</button><button class="busy-able" type="button" disabled={busy} aria-busy={pressed === "deny"} onclick={() => decide(false)}>Deny</button><button type="button" class="ghost" data-testid="device-switch-account" disabled={busy} onclick={switchAccount}>Switch account</button></div>
         {#if back}<p class="hint" data-testid="device-return">Approving or denying takes you back to {new URL(back).host}.</p>{/if}
       {:else}
         <form onsubmit={lookUp}>
@@ -311,10 +348,14 @@
         </form>
       {/if}
     {:else if me?.person && !me.person.guest}
-      <p>You are signed in as <strong>{me.person.display_name ?? "an unnamed person"}</strong>{me.person.owner ? ", the owner" : ""}.</p>
+      <p>You are signed in as <strong>{me.person.display_name ?? "an unnamed person"}</strong>{#if me.person.github_login}{" "}(@{me.person.github_login}){/if}{me.person.owner ? ", the owner" : ""}.</p>
       <div class="acts"><a class="go" href="/">Open the gallery</a><button class="busy-able" type="button" onclick={signOut} disabled={busy} aria-busy={pressed === "signout"}>Sign out</button></div>
     {:else if me?.person}
       <p>You are a guest named <strong>{me.person.display_name}</strong>. Guests see only the pages shared with them by link, and may comment on those that allow it.</p>
+      {#if me.github}
+        {@render githubButton(github)}
+        {@render agree("signing in")}
+      {/if}
       <div class="acts"><button class="busy-able" type="button" onclick={signOut} disabled={busy} aria-busy={pressed === "signout"}>Sign out</button></div>
     {:else}
       {#if me?.github}
@@ -322,6 +363,18 @@
         {@render githubButton(github)}
         {@render agree("signing in")}
         <p class="hint">Or ask someone here for an invite, or, on a device that is signed in, make a sign-in link on People.</p>
+        <details class="waitlist" data-testid="waitlist">
+          <summary>No GitHub account? Get notified when email sign-up opens</summary>
+          {#if waitlistDone}
+            <p class="hint" role="status" data-testid="waitlist-done">You are on the list. We will email you when sign-up without GitHub opens.</p>
+          {:else}
+            <form class="waitlist-form" onsubmit={submitWaitlist}>
+              <label class="field">Email address <input type="email" name="waitlist_email" required autocomplete="email" placeholder="you@example.com" value={waitlistEmail} oninput={e => { waitlistEmail = e.currentTarget.value; }} /></label>
+              <button type="submit" disabled={waitlistBusy || !waitlistEmail.trim()}>Notify me</button>
+            </form>
+            {#if waitlistErr}<p class="err" role="alert" data-testid="waitlist-err">{waitlistErr}</p>{/if}
+          {/if}
+        </details>
       {:else}
         <p>You are not signed in. Ask someone here for an invite, or, on a device that is signed in, make a sign-in link on People.</p>
       {/if}
@@ -347,3 +400,12 @@
   <footer class="silegal">{#if ready}{#if legal}<a href={legal.terms_url}>Terms of Service</a>{" · "}<a href={legal.privacy_url}>Privacy Policy</a>{" · "}{/if}<a href="https://github.com/empathic/clax" target="_blank" rel="noopener">Source on GitHub</a>{/if}</footer>
 </main>
 
+<style>
+  :global {
+    .signin .waitlist { border-top: 1px solid var(--border); padding-top: 10px; }
+    .signin .waitlist summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+    .signin .waitlist summary:hover { color: var(--fg); }
+    .signin .waitlist-form { margin-top: 10px; }
+    .signin .waitlist-form button { align-self: flex-start; }
+  }
+</style>

@@ -28,8 +28,15 @@ const accessLabel = {
   'editor': 'Can edit',
 };
 
+/// The words for each access a link may give (`LINK_ACCESS_LABEL`).
+const linkAccessLabel = {
+  'viewer': 'Can view',
+  'registered_commenter': 'Signed-in users can comment',
+  'commenter': 'Anyone can comment',
+};
+
 /// The accesses anyone with the link may have (`LINK_ACCESSES`).
-const linkAccesses = ['viewer', 'commenter'];
+const linkAccesses = ['viewer', 'registered_commenter', 'commenter'];
 
 /// The words for each general access (`GENERAL_LABEL`).
 const generalLabel = {
@@ -47,6 +54,17 @@ const generalNote = {
       "Anyone with the link can open it, and it is listed on this Clax's " // copy-check: allow
       'public page.',
 };
+
+/// The line under general access, accounting for `registered_commenter`.
+String generalNoteFor(String general, String linkAccess) {
+  if (general == 'restricted' || linkAccess != 'registered_commenter') {
+    return generalNote[general] ?? '';
+  }
+  return general == 'public'
+      ? 'Anyone with the link can open it, and it is listed on the public '
+          'page; commenting requires signing in.'
+      : 'Anyone with the link can open it; commenting requires signing in.';
+}
 
 /// The Comments switch's label (`COMMENTS_LABEL`).
 const commentsLabel = 'Comments';
@@ -588,10 +606,10 @@ class _ShareSheetState extends State<ShareSheet> {
             _Choice(
               key: const ValueKey('share-link-access'),
               semanticLabel: 'Access for anyone with the link',
-              label: accessLabel[link]!,
+              label: linkAccessLabel[link] ?? link,
               items: [
                 for (final a in linkAccesses)
-                  ClaxMenuItem(a, accessLabel[a]!, checked: a == link),
+                  ClaxMenuItem(a, linkAccessLabel[a]!, checked: a == link),
               ],
               onPicked: _busy
                   ? null
@@ -599,7 +617,7 @@ class _ShareSheetState extends State<ShareSheet> {
             ),
         ],
       ),
-      _Line(generalNote[general] ?? ''),
+      _Line(generalNoteFor(general, link)),
     ];
   }
 
