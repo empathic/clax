@@ -975,32 +975,65 @@ To replace a token, add a new consumer and remove the old one.
 
 ### `clax queue consume`
 
-`clax queue consume` runs as a consumer and works each report it is
-offered with a harness, one at a time:
+`clax queue consume` runs as a consumer: it claims each report it is
+offered and posts the outcome written for it. With `--agent` or `--exec`
+it runs a worker on each report; with neither it hands each one off on
+stdout, for a worker of your own:
 
 ```sh
 clax queue consume <qid>                          # your own sign-in; --as <consumer> when there are several
 clax queue consume --remote clax.example <qid>    # a public Clax you signed in to with `clax remote add`
 CLAX_URL=https://clax.example CLAX_CONSUMER_TOKEN=cxk_… clax queue consume   # a machine with no sign-in
-clax queue consume <qid> --allow-edits            # let the agent edit files and run commands unasked
+clax queue consume <qid> --agent claude --allow-edits   # Claude Code works each report, editing files and running commands unasked
 clax queue consume <qid> --agent codex --allow-edits
 clax queue consume <qid> --exec ./work-report     # any program
+clax queue consume <qid> --parallel 3             # up to three reports at once
 ```
 
-For each report it claims it, writes `report.json`, `clip.png` and
-`diagnostics.jsonl` to a new directory, runs the harness in the current
-directory, renews the claim while it runs, and posts the `outcome.json`
-the run writes there:
+For each report it claims it, writes `report.json`, `clip.png`,
+`diagnostics.jsonl` and `instructions.md` to a new directory, renews the
+claim until it has the report's `outcome.json` there, posts it, and
+removes the directory. The outcome is one of
 `{"outcome":"fix","summary":…,"url"?:…,"verify_url"?:…}`,
 `{"outcome":"reply","body":…}` (then the claim is released) or
-`{"outcome":"release","note"?:…}`. No outcome, or a failed run, releases
-the report with a note saying why. A claim lost during a run stops it and
-posts nothing. Ctrl-C stops the run and releases its report. Without the
-harness's program it exits before claiming anything.
+`{"outcome":"release","note"?:…}`. An `outcome.json` that is not one
+releases the report with a note saying why. A claim lost meanwhile posts
+nothing. Ctrl-C stops every worker and releases every report held.
 
-Stdout has one line per report: its outcome and its link (`--json`: one
-JSON object). Stderr says what it is doing: the report it claimed, with
-its link, where the run works, `still working` at each renewal, and
+`instructions.md` is the prompt a harness would be given: the report's
+files, what to write in `outcome.json`, and the procedure (see
+`--prompt` below).
+
+Stdout has one line per report once it is done: its outcome and its link
+(`--json`: one JSON object with `report`, `url`, `outcome` and, when it
+was released for a reason, `failed`). Stderr says what it is doing: the
+report it claimed, with its link, and `still working` (or `still
+waiting`) at each renewal.
+
+#### Without a worker
+
+With neither `--agent` nor `--exec`, nothing runs. At each claim stdout
+has a hand-off line, `claimed: <link> in <dir>`; with `--json`, one
+object:
+
+```json
+{"event":"claimed","report":"01JB9T…","url":"https://…/queues/…/01JB9T…","title":"Invoice 4821","dir":"/tmp/clax-report-01JB9T…","instructions":"/tmp/clax-report-01JB9T…/instructions.md"}
+```
+
+Whatever works the report reads `instructions.md` and writes
+`outcome.json` in that directory. The claim is renewed until the file
+appears; a file that is not yet JSON is taken as still being written
+until it stops changing. There is no time limit: a report whose
+`outcome.json` never comes stays claimed while the command runs.
+`--allow-edits` and arguments after `--` are refused here.
+
+#### With a harness or a program
+
+`--agent` or `--exec` runs the worker in the current directory, renews
+the claim while it runs, and reads `outcome.json` when it exits. No
+outcome, or a failed run, releases the report with a note saying why. A
+claim lost during a run stops it. Without the worker's program it exits
+before claiming anything. Stderr also shows where the run works and
 Claude Code's steps, one line each (`reading report.json`, `running:
 cargo test`). Other harnesses' output goes to stderr as they print it.
 
@@ -1008,8 +1041,7 @@ By default the agent works each report in a new git worktree on a new
 branch, commits the fix there, and names the branch and the worktree in
 the fix's summary.
 
-`--agent` names the harness (default `claude`); arguments after `--` go
-to it:
+`--agent` names the harness; arguments after `--` go to it:
 
 | `--agent` | Runs | `--allow-edits` adds |
 |---|---|---|
@@ -1029,8 +1061,15 @@ report's directory in `CLAX_REPORT_DIR` and no consumer token.
 
 `--prompt <file>` replaces the default procedure, `--instructions <file>`
 adds to it, `--pr` asks for a pull request linked as the fix's `url`, and
-`--print-prompt` shows the prompt those make. `--report <id>` works one
+`--print-prompt` shows the prompt those make. `--report <ID>` works one
 report; `--once` works the next one offered.
+
+`--parallel <N>` holds and works up to N reports at once, in every mode
+(not with `--report` or `--once`). Each stderr line about one report
+then starts with a tag, the last six characters of its ID
+(`[ABC123] still working, 2m`). Parallel harnesses all start in the
+current directory: the default procedure has each work in its own git
+worktree, and a `--prompt` of your own must keep them apart as well.
 
 ### Your own consumer
 
