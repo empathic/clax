@@ -590,7 +590,7 @@ mod tests {
         st.add_asset(DAEMON, &aid, "text/plain", b"notes").unwrap();
         let to = ShareTo::Person(mia.who.viewer.public_id.clone());
         let share = st
-            .share_artifact(DAEMON, aid.as_str(), &to, ShareAccess::Viewer, None)
+            .share_artifact_for_test(DAEMON, aid.as_str(), &to, ShareAccess::Viewer, None)
             .unwrap()
             .id;
         (d, st, mia, aid, share)
@@ -662,7 +662,7 @@ mod tests {
         b.import_clax(&rows(&a, &aid)).unwrap();
         a.unshare_artifact(DAEMON, aid.as_str(), &share).unwrap();
         version(&a, &aid, 1);
-        a.set_site_open_to_world(&aid, true).unwrap();
+        a.set_site_open_to_world_for_test(&aid, true).unwrap();
         b.import_clax(&rows(&a, &aid)).unwrap();
         assert_eq!(rows(&b, &aid), rows(&a, &aid));
         assert!(b.artifact_shares(aid.as_str()).unwrap().is_empty());
@@ -681,7 +681,7 @@ mod tests {
         let (_a, a, mia, x, _) = source();
         let y = artifact(&a, None);
         let to = ShareTo::Person(mia.who.viewer.public_id);
-        a.share_artifact(DAEMON, y.as_str(), &to, ShareAccess::Viewer, None)
+        a.share_artifact_for_test(DAEMON, y.as_str(), &to, ShareAccess::Viewer, None)
             .unwrap();
         let (_b, b) = store();
         b.import_clax(&rows(&a, &x)).unwrap();

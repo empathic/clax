@@ -171,7 +171,7 @@ fn world() -> (tempfile::TempDir, Store, People, Vec<Clax>) {
                             let id = ArtifactId::parse(&a.id).unwrap();
                             for (to, access) in [(&sam, sam_share), (&owner, owner_share)] {
                                 if let Some(access) = access {
-                                    st.share_artifact(
+                                    st.share_artifact_for_test(
                                         DAEMON,
                                         id.as_str(),
                                         &ShareTo::Person(to.clone()),
@@ -181,9 +181,9 @@ fn world() -> (tempfile::TempDir, Store, People, Vec<Clax>) {
                                     .unwrap();
                                 }
                             }
-                            st.set_general_access(DAEMON, id.as_str(), link, None)
+                            st.set_general_access_for_test(DAEMON, id.as_str(), link, None)
                                 .unwrap();
-                            st.set_site_open_to_world(&id, world).unwrap();
+                            st.set_site_open_to_world_for_test(&id, world).unwrap();
                             if deleted {
                                 st.delete_artifact(DAEMON, &id).unwrap();
                             }

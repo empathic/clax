@@ -118,6 +118,22 @@
 //! at its first call. When an artifact is deleted (`Event::ArtifactDeleted`)
 //! its object's storage is erased ([`erase_deleted`]).
 //!
+//! # Access
+//!
+//! Each clax's access record is its own shell object's (`crate::shell`):
+//! the server's `AppState::access` is `MovingAccess` over
+//! `crate::shell::WorkerAccess`, which moves a clax's record there at its
+//! first change; each alarm moves the next [`PASS_BATCH`] claxen that have
+//! not moved and erases the shell objects of deleted ones
+//! (`clax_http::access_host::pass`), until a pass finds none owed.
+//! `POST /_internal/clax-shell/record` at `crate::INSTANCE_INTERNAL` takes
+//! a record a shell object sends from its alarm into the instance's rows,
+//! and answers 404 for a clax that is gone, which the object erases itself
+//! on. Each change holds the clax's lock (`AppState::access_changes`)
+//! from its call to the shell object to the write of the answer, though
+//! the object awaits between the two, so its changes are written in the
+//! order the shell object answered them.
+//!
 //! # Pushes
 //!
 //! `POST /_internal/pushed` at the host `crate::INSTANCE_INTERNAL`
@@ -341,6 +357,11 @@ pub(crate) struct Instance {
     /// What keeps the claxen's own servers in step
     /// (`clax_http::site_host::SiteSync`): in the instance role alone.
     pub(crate) sync: Option<clax_http::site_host::SiteSync>,
+    /// The pass moving each clax's access record to its shell object
+    /// (`clax_http::access_host::pass`) found nothing owed, or every one
+    /// it tried failed, since this server was built: the alarm runs it no
+    /// more until the next.
+    access_passed: Cell<bool>,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
     web: Option<Arc<dyn clax_bot::WebSource>>,
@@ -1116,6 +1137,17 @@ impl Instance {
         .map_err(rust_err)?;
         // Each artifact's object, not the default (no stores on wasm32).
         app.app_data = app_data;
+        // Each clax's access record is its shell object's (`crate::shell`),
+        // moved there from the instance's rows; a clax's own server keeps
+        // none.
+        app.access = match role {
+            Role::Instance => Arc::new(clax_http::access_host::MovingAccess::new(
+                crate::shell::WorkerAccess::new(env.clone()),
+                app.store.clone(),
+                app.hosted.is_some(),
+            )),
+            Role::Artifact => Arc::new(clax_http::access_host::NoAccess),
+        };
         // A clax's visitors are the instance's: known by its keys, which
         // its copies carry.
         if role == Role::Artifact && !absent {
@@ -1220,6 +1252,7 @@ impl Instance {
             bot,
             heard,
             sync,
+            access_passed: Cell::new(role == Role::Artifact),
             web,
             test_web,
             _shutdown: shutdown_tx,
@@ -1359,11 +1392,13 @@ impl Instance {
 }
 
 /// Erases each deleted artifact's store (`AppDataHost::erase`: its object's
-/// storage) as the instance publishes its deletion, from a task of its own.
+/// storage) and its shell object (`AccessHost::erase`) as the instance
+/// publishes its deletion, from a task of its own.
 fn erase_deleted(app: &AppState) {
     use tokio::sync::broadcast::error::RecvError;
     let mut rx = app.events.subscribe();
     let host = app.app_data.clone();
+    let access = app.access.clone();
     wasm_bindgen_futures::spawn_local(async move {
         loop {
             let aid = match rx.recv().await {
@@ -1384,6 +1419,11 @@ fn erase_deleted(app: &AppState) {
             };
             if let Err(e) = host.erase(&id).await {
                 worker::console_error!("the store of deleted artifact {aid} was not erased: {e}");
+            }
+            // Its shell object too; one not erased now is erased by the
+            // access pass (`clax_http::access_host::pass`).
+            if let Err(e) = access.erase(&id).await {
+                worker::console_error!("the shell of deleted artifact {aid} was not erased: {e}");
             }
         }
     });
@@ -1797,7 +1837,9 @@ impl Host {
                 .map(|t| t.timestamp_millis() as f64),
             None => None,
         };
-        [sweep, grants, leases, optimize, unseen, pass]
+        // The pass moving each clax's access record, while it owes any.
+        let access = (!inst.access_passed.get()).then_some(now);
+        [sweep, grants, leases, optimize, unseen, pass, access]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -2043,6 +2085,10 @@ impl Host {
     ///   object_doc}`, the documents the instance's database still holds
     ///   for it, whether its object holds a store, and the document at
     ///   `path` there, read from the object directly (not through the move);
+    /// - `GET /_worker/access?artifact=<ID>`: where the clax's access record
+    ///   stands: `{instance: {moved, version, shares, link, listed, world},
+    ///   shell}`, the instance's rows and the record its shell object holds
+    ///   (`null` with none), read from the object directly;
     /// - `GET /_worker/requests`: `{requests, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
     ///   sessions}}`, the
@@ -2066,6 +2112,7 @@ impl Host {
             "/_worker/hibernate"
                 | "/_worker/alarm"
                 | "/_worker/app-data"
+                | "/_worker/access"
                 | "/_worker/sandbox"
                 | REQUESTS_PATH
         ) || var(&self.env, "CLAX_TEST_ROUTES") != "1"
@@ -2086,6 +2133,12 @@ impl Host {
         if path == "/_worker/app-data" {
             return Some(
                 self.app_data_probe(inst, req.uri().query().unwrap_or(""))
+                    .await,
+            );
+        }
+        if path == "/_worker/access" {
+            return Some(
+                self.access_probe(inst, req.uri().query().unwrap_or(""))
                     .await,
             );
         }
@@ -2217,6 +2270,84 @@ impl Host {
         }
         web.replace(fake);
         Ok(Response::from_json(&serde_json::json!({ "ok": true })))
+    }
+
+    /// `POST /_internal/clax-shell/record` (`crate::shell`): a clax's
+    /// record its shell object sent, taken when its version is larger than
+    /// the rows'; `{taken}`, 400 for a body that is no record, 404 for a
+    /// clax that is missing or deleted, 503 when it was not taken in.
+    async fn take_record(&self, inst: &Rc<Instance>, mut req: Request) -> Result<Response> {
+        let sent: crate::shell::Sent = match req.json().await {
+            Ok(s) => s,
+            Err(e) => return Response::error(format!("{e}"), 400),
+        };
+        let Ok(aid) = clax_core::ArtifactId::parse(&sent.artifact) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        // A clax that is gone: its shell object erases itself.
+        let id = aid.clone();
+        if let Err(clax_core::CoreError::NotFound) =
+            inst.app.store.call(move |st| st.access_state(&id)).await
+        {
+            return Response::error("no such clax", 404);
+        }
+        match clax_http::access_host::take_replica(&inst.app, &aid, &sent.replica).await {
+            Ok(taken) => Response::from_json(&serde_json::json!({ "taken": taken })),
+            Err(clax_core::CoreError::Invalid { message, .. }) => Response::error(message, 400),
+            Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
+    /// `GET /_worker/access?artifact=<ID>` (see [`InstanceDo::test_route`]).
+    async fn access_probe(&self, inst: &Rc<Instance>, query: &str) -> Result<Response> {
+        use clax_http::access_host::{AccessHost, AccessOp};
+        let url = worker::Url::parse(&format!("http://probe/?{query}")).map_err(rust_err)?;
+        let arg = url
+            .query_pairs()
+            .find(|(k, _)| k == "artifact")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+        let Ok(aid) = clax_core::ArtifactId::parse(&arg) else {
+            return Response::error("not an artifact ID", 400);
+        };
+        let id = aid.clone();
+        let rows = inst
+            .app
+            .store
+            .call(move |st| {
+                let state = st.access_state(&id)?;
+                let access = st
+                    .clax_access(id.as_str())?
+                    .ok_or(clax_core::CoreError::NotFound)?;
+                let listed = st.link_listed(id.as_str())?;
+                Ok((state, access, listed))
+            })
+            .await;
+        let (state, access, listed) = match rows {
+            Ok(r) => r,
+            Err(e) => return Response::error(format!("{e}"), 500),
+        };
+        let mut shares: Vec<_> = (access.shares.iter())
+            .map(|s| (s.public_id.clone(), s.access.as_str().to_string()))
+            .collect();
+        shares.sort();
+        let direct = crate::shell::WorkerAccess::new(self.env.clone());
+        let shell = match direct.call(&aid, AccessOp::Record).await {
+            Ok(r) => serde_json::to_value(r.replica).map_err(rust_err)?,
+            Err(clax_core::CoreError::NotFound) => serde_json::Value::Null,
+            Err(e) => return Response::error(format!("{e}"), 500),
+        };
+        Response::from_json(&serde_json::json!({
+            "instance": {
+                "moved": state.moved,
+                "version": state.version,
+                "shares": shares,
+                "link": access.link.map(|l| l.as_str()),
+                "listed": listed,
+                "world": access.world,
+            },
+            "shell": shell,
+        }))
     }
 
     /// `GET /_worker/app-data` (see [`InstanceDo::test_route`]).
@@ -2398,6 +2529,12 @@ impl Host {
                     Err(e) => Response::error(format!("{e}"), 503),
                 };
             }
+            if url.path() == crate::shell::RECORD_PATH {
+                let out = self.take_record(&inst, req).await;
+                self.flush(&inst).await;
+                self.schedule(&inst).await;
+                return out;
+            }
             if url.path().starts_with(crate::clax::FROM_CLAX_PREFIX) {
                 return self.answer_clax(&inst, &url, req).await;
             }
@@ -2570,6 +2707,11 @@ impl Host {
             sync.pass(&inst.app, pass_batch(&self.env)).await;
             // What became due while the pass held an artifact's send.
             sync.flush(&inst.app).await;
+        }
+        if !inst.access_passed.get()
+            && clax_http::access_host::pass(&inst.app, pass_batch(&self.env)).await <= Some(0)
+        {
+            inst.access_passed.set(true);
         }
         if let Some(bot) = inst.bot.as_ref().filter(|b| b.is_due(now_ms())) {
             let budget = bot.budget();

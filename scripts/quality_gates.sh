@@ -131,6 +131,9 @@ lane_lint() {
     run "no unsafe code"        scripts/check-no-unsafe.sh &&
     # Each crate depends only on the crates above it in the layout.
     run "crate layers"          scripts/test-check-crate-layers.sh &&
+    # Product code changes a clax's access through change_access, never a
+    # store writer kept for tests.
+    run "access writers"        bash -c "scripts/test-check-access-writers.sh >/dev/null && scripts/check-access-writers.sh" &&
     # No hard links in any source or script; a symbolic link does instead.
     run "no hard links"         bash -c "scripts/test-check-no-hard-links.sh >/dev/null && scripts/check-no-hard-links.sh" &&
     # No pipefail pipeline ends in a reader that stops early (grep -q,

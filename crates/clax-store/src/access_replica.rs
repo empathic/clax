@@ -164,14 +164,17 @@ impl Store {
     }
 
     /// Marks clax `aid`'s record moved to its shell object, once its import
-    /// landed (at version 0: the shell object's first change is larger).
-    /// Marking it again changes nothing.
-    pub fn access_moved(&self, aid: &ArtifactId) -> Result<()> {
+    /// landed, at `version`, the version of the record the import made from
+    /// these rows (0 when unknown: the shell object's first change is
+    /// larger, and it sends the record until confirmed). It records no
+    /// audit: the rows are those the import was made from. Marking it again
+    /// never lowers the version.
+    pub fn access_moved(&self, aid: &ArtifactId, version: u64) -> Result<()> {
         self.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO clax_access_moved (artifact_id, version) VALUES (?1, 0)
-                 ON CONFLICT (artifact_id) DO UPDATE SET version = COALESCE(version, 0)",
-                params![aid.as_str()],
+                "INSERT INTO clax_access_moved (artifact_id, version) VALUES (?1, ?2)
+                 ON CONFLICT (artifact_id) DO UPDATE SET version = MAX(COALESCE(version, 0), ?2)",
+                params![aid.as_str(), version as i64],
             )?;
             Ok(())
         })

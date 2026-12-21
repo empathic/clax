@@ -12,6 +12,7 @@
 //! approvals, grants and artifacts (`views`). The routes themselves, the
 //! router and `serve` are `clax-server`'s.
 
+pub mod access_host;
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod access_matrix;

@@ -918,18 +918,19 @@ impl Store {
 
     /// Shares artifact `aid` by link with `access`, or stops (`None`, which
     /// also unlists it from the public gallery), keeping its listing
-    /// otherwise: [`Store::set_general_access`] without `listed`.
+    /// otherwise: [`Store::set_general_access_for_test`] without `listed`.
     ///
     /// # Errors
     /// `NotFound` when the artifact does not exist.
     #[doc(hidden)]
-    pub fn set_link_access(
+    pub fn set_link_access_for_test(
         &self,
         ctx: &AuditCtx,
         aid: &str,
         access: Option<LinkAccess>,
     ) -> Result<()> {
-        self.set_general_access(ctx, aid, access, None).map(drop)
+        self.set_general_access_for_test(ctx, aid, access, None)
+            .map(drop)
     }
 
     /// Every artifact shared by link, with its access.

@@ -1,0 +1,352 @@
+//! Each clax's shell object (the access design of 2026-12-17, "Access
+//! lives with the clax"): [`ClaxShellDo`], a SQLite-backed Durable Object
+//! named by the clax's artifact ID (`CLAX_SHELL`, `get_by_name(<artifact
+//! ID>)`), keeps the clax's access record and what it keeps beside it
+//! (`clax_store::shell_access::ShellAccess::open_on`) in its own storage
+//! through the VFS ([`DoPageStore`]), and [`WorkerAccess`] is the
+//! instance's `AccessHost` over it, which the instance wraps in
+//! `MovingAccess` as the daemon wraps its files.
+//!
+//! The object answers only calls at the host [`CLAX_SHELL_INTERNAL`], which
+//! the instance's object makes and the Worker never forwards (it answers
+//! any request for `/_internal/` with 404, whatever its host, and binds no
+//! route to `CLAX_SHELL`):
+//!
+//! - `POST /_internal/clax-shell`: the body is an `AccessOp` as JSON, the
+//!   answer (200) its `AccessReply`; 404 when the object holds no store
+//!   and the operation is not an import, 400 for a body that is no
+//!   operation, 500 for another failure.
+//! - `POST /_internal/clax-shell/erase`: deletes everything the object
+//!   keeps (`deleteAll`) and its alarm, for a clax that was deleted.
+//!
+//! # What it owes
+//!
+//! While the instance has not confirmed the record's version (a change
+//! whose answer was lost, or written by the instance before a crash), the
+//! object's alarm, [`RESEND`] after the change, sends the record to the
+//! instance (`POST /_internal/clax-shell/record` at
+//! `crate::INSTANCE_INTERNAL`, `{artifact, replica}`), which takes only a
+//! larger version, and confirms it on the instance's 200. A failure sets
+//! the alarm again, [`RESEND`] doubled for each failure in a row (kept in
+//! the object's storage, so an evicted object goes on from it), at most
+//! `clax_http::clax_link::RETRY_MAX`, as a clax's outbox backs off. The
+//! instance's 404 says the clax is gone: the object erases itself, as the
+//! instance's erase would. What it owes its app object goes through
+//! `clax_http::access_host::deliver_to_app`, which delivers to nothing
+//! until the app object exists, so the alarm is set for the instance alone.
+//!
+//! The store's file is named by the object's ID, so the objects an isolate
+//! holds at once never share one in the VFS's registry.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use clax_core::{ArtifactId, CoreError};
+use clax_do_vfs::PageStore;
+use clax_http::access_host::{AccessHost, AccessOp, AccessReply, WireReplica};
+use clax_store::shell_access::ShellAccess;
+use worker::{DurableObject, Env, Request, Response, Result, State, durable_object};
+
+use crate::store::DoPageStore;
+
+/// The Durable Object binding of the shell objects (`wrangler.jsonc`).
+pub const CLAX_SHELL_BINDING: &str = "CLAX_SHELL";
+/// The host of calls to a shell object (see the module docs).
+pub const CLAX_SHELL_INTERNAL: &str = "clax-shell.internal";
+/// The path of an operation.
+const CALL_PATH: &str = "/_internal/clax-shell";
+/// The path of an erase.
+const ERASE_PATH: &str = "/_internal/clax-shell/erase";
+/// The path at the instance a shell object sends its record to.
+pub const RECORD_PATH: &str = "/_internal/clax-shell/record";
+/// How long after a change that owes the instance its record the alarm
+/// sends it: long enough for the change's own answer to be written and
+/// confirmed first.
+const RESEND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The storage key of the alarm's failures in a row.
+const FAILURES_KEY: &str = "resend_failures";
+
+/// How an alarm's send ended.
+enum Owed {
+    /// Taken, or nothing was owed.
+    Done,
+    /// The instance answered that the clax is gone.
+    Gone,
+}
+
+/// The wait after `n` failures in a row: [`RESEND`] doubled `n - 1` times,
+/// at most `RETRY_MAX`.
+fn backoff(n: u32) -> std::time::Duration {
+    let doubled = RESEND.saturating_mul(1u32 << n.saturating_sub(1).min(16));
+    doubled.min(clax_http::clax_link::RETRY_MAX)
+}
+
+/// A record sent to the instance from the alarm.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Sent {
+    pub artifact: String,
+    pub replica: WireReplica,
+}
+
+/// The store as one object holds it, open.
+struct Opened {
+    shell: ShellAccess,
+    /// Dropped after `shell`'s connection: keeps the file in the VFS.
+    _db: clax_do_vfs::Registered,
+}
+
+/// One clax's shell object (see the module docs).
+#[durable_object]
+pub struct ClaxShellDo {
+    state: State,
+    env: Env,
+    opened: RefCell<Option<Rc<Opened>>>,
+}
+
+fn io(e: impl std::fmt::Display) -> CoreError {
+    CoreError::Io(std::io::Error::other(e.to_string()))
+}
+
+impl ClaxShellDo {
+    fn file(&self) -> String {
+        format!("shell-{}.db", self.state.id())
+    }
+
+    /// The store, opened now when it is not yet; `None` when the object
+    /// holds none and `create` is false.
+    fn store(&self, create: bool) -> clax_core::Result<Option<Rc<Opened>>> {
+        if let Some(o) = self.opened.borrow().as_ref() {
+            return Ok(Some(o.clone()));
+        }
+        let pages = Rc::new(DoPageStore::new(self.state.storage()).map_err(io)?);
+        let file = self.file();
+        if !create && pages.size(&file).map_err(io)?.is_none() {
+            return Ok(None);
+        }
+        let (conn, db) = clax_do_vfs::open(&file, pages)?.into_parts();
+        let opened = Rc::new(Opened {
+            shell: ShellAccess::open_on(conn)?,
+            _db: db,
+        });
+        *self.opened.borrow_mut() = Some(opened.clone());
+        Ok(Some(opened))
+    }
+
+    /// `op` on the store; `NotFound` when the object holds none and `op`
+    /// is not an import. The seed of an import comes from the platform's
+    /// random source (`crypto.getRandomValues`).
+    fn apply(&self, op: AccessOp) -> clax_core::Result<AccessReply> {
+        let create = matches!(op, AccessOp::Import { .. });
+        let opened = self.store(create)?.ok_or(CoreError::NotFound)?;
+        clax_http::access_host::apply(&opened.shell, op, clax_core::secret::random_bytes::<32>)
+    }
+
+    /// Sets the alarm [`RESEND`] ahead unless one is set.
+    async fn resend_later(&self) {
+        let storage = self.state.storage();
+        if let Ok(Some(_)) = storage.get_alarm().await {
+            return;
+        }
+        if let Err(e) = storage.set_alarm(RESEND).await {
+            worker::console_warn!("a shell object's alarm was not set: {e}");
+        }
+    }
+
+    /// Erases everything the object keeps, its alarm included.
+    async fn erase(&self) -> Result<()> {
+        // The connection and its file go before the storage does.
+        self.opened.borrow_mut().take();
+        self.state.storage().delete_alarm().await?;
+        self.state.storage().delete_all().await
+    }
+
+    /// Sends the instance the record it has not confirmed, and confirms
+    /// it on its answer.
+    async fn send_owed(&self) -> std::result::Result<Owed, String> {
+        let Some(opened) = self.store(false).map_err(|e| e.to_string())? else {
+            return Ok(Owed::Done);
+        };
+        let sends = opened.shell.owed().map_err(|e| e.to_string())?;
+        // What it owes its app object: nothing takes it yet.
+        let _ = clax_http::access_host::deliver_to_app(&sends);
+        let Some(replica) = sends.instance else {
+            return Ok(Owed::Done);
+        };
+        let body = serde_json::to_string(&Sent {
+            artifact: replica.clax.clone(),
+            replica: WireReplica::from(&replica),
+        })
+        .map_err(|e| e.to_string())?;
+        let mut init = worker::RequestInit::new();
+        init.with_method(worker::Method::Post)
+            .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+        let req = Request::new_with_init(
+            &format!("http://{}{RECORD_PATH}", crate::INSTANCE_INTERNAL),
+            &init,
+        )
+        .map_err(|e| e.to_string())?;
+        let stub = crate::instance_stub(&self.env).map_err(|e| e.to_string())?;
+        let mut res = stub
+            .fetch_with_request(req)
+            .await
+            .map_err(|e| e.to_string())?;
+        if res.status_code() == 404 {
+            return Ok(Owed::Gone);
+        }
+        if res.status_code() != 200 {
+            let text = res.text().await.unwrap_or_default();
+            return Err(format!(
+                "the instance answered {}: {text}",
+                res.status_code()
+            ));
+        }
+        // A store erased meanwhile has nothing to confirm.
+        if let Some(opened) = self.store(false).map_err(|e| e.to_string())? {
+            opened
+                .shell
+                .instance_confirms(replica.version)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(Owed::Done)
+    }
+}
+
+impl DurableObject for ClaxShellDo {
+    fn new(state: State, env: Env) -> Self {
+        crate::log::init();
+        ClaxShellDo {
+            state,
+            env,
+            opened: RefCell::new(None),
+        }
+    }
+
+    async fn fetch(&self, mut req: Request) -> Result<Response> {
+        let url = req.url()?;
+        if url.host_str() != Some(CLAX_SHELL_INTERNAL) || req.method() != worker::Method::Post {
+            return Response::error("Not found", 404);
+        }
+        match url.path() {
+            CALL_PATH => {
+                let op: AccessOp = match req.json().await {
+                    Ok(op) => op,
+                    Err(e) => return Response::error(format!("{e}"), 400),
+                };
+                match self.apply(op) {
+                    Ok(reply) => {
+                        if reply.replica.is_some() {
+                            self.resend_later().await;
+                        }
+                        Response::from_json(&reply)
+                    }
+                    Err(CoreError::NotFound) => Response::error("no record", 404),
+                    Err(e) => Response::error(format!("{e}"), 500),
+                }
+            }
+            ERASE_PATH => {
+                self.erase().await?;
+                Response::ok("erased")
+            }
+            _ => Response::error("Not found", 404),
+        }
+    }
+
+    async fn alarm(&self) -> Result<Response> {
+        let storage = self.state.storage();
+        match self.send_owed().await {
+            Ok(Owed::Done) => {
+                storage.delete(FAILURES_KEY).await?;
+            }
+            Ok(Owed::Gone) => self.erase().await?,
+            Err(e) => {
+                let n = storage.get::<u32>(FAILURES_KEY).await?.unwrap_or(0) + 1;
+                storage.put(FAILURES_KEY, n).await?;
+                let wait = backoff(n);
+                worker::console_warn!(
+                    "a shell object's record did not reach the instance ({n} in a row, again in {}s): {e}",
+                    wait.as_secs()
+                );
+                storage.set_alarm(wait).await?;
+            }
+        }
+        Response::ok("")
+    }
+}
+
+/// The Worker's access stores: each clax's [`ClaxShellDo`], reached from
+/// the instance's object by `get_by_name(<artifact ID>)`.
+pub struct WorkerAccess {
+    env: worker::send::SendWrapper<Env>,
+}
+
+impl WorkerAccess {
+    pub fn new(env: Env) -> WorkerAccess {
+        WorkerAccess {
+            env: worker::send::SendWrapper(env),
+        }
+    }
+
+    /// POSTs `body` to `path` on `aid`'s object; the answer when it is
+    /// 200, `NotFound` when it is 404.
+    async fn post(
+        &self,
+        aid: &ArtifactId,
+        path: &str,
+        body: String,
+    ) -> clax_core::Result<Response> {
+        let stub = (self.env.0.durable_object(CLAX_SHELL_BINDING))
+            .and_then(|ns| ns.get_by_name(aid.as_str()))
+            .map_err(io)?;
+        let mut init = worker::RequestInit::new();
+        init.with_method(worker::Method::Post)
+            .with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+        let req = Request::new_with_init(&format!("http://{CLAX_SHELL_INTERNAL}{path}"), &init)
+            .map_err(io)?;
+        let mut res = stub.fetch_with_request(req).await.map_err(io)?;
+        match res.status_code() {
+            200 => Ok(res),
+            404 => Err(CoreError::NotFound),
+            status => {
+                let text = res.text().await.unwrap_or_default();
+                Err(io(format!(
+                    "the shell object of {aid} answered {status}: {text}"
+                )))
+            }
+        }
+    }
+}
+
+/// The calls hold the runtime's objects, which are not `Send`; a Worker
+/// runs on one thread, so [`worker::send::SendFuture`] meets the trait's
+/// bound natively (for the crate's native build) as on wasm32.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl AccessHost for WorkerAccess {
+    async fn call(&self, aid: &ArtifactId, op: AccessOp) -> clax_core::Result<AccessReply> {
+        let body = serde_json::to_string(&op).map_err(io)?;
+        worker::send::SendFuture::new(async move {
+            let mut res = self.post(aid, CALL_PATH, body).await?;
+            res.json::<AccessReply>().await.map_err(io)
+        })
+        .await
+    }
+
+    async fn erase(&self, aid: &ArtifactId) -> clax_core::Result<()> {
+        worker::send::SendFuture::new(async move {
+            self.post(aid, ERASE_PATH, String::new()).await.map(drop)
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    #[test]
+    fn a_failing_resend_waits_twice_as_long_each_time_up_to_the_outbox_s_most() {
+        let waits: Vec<u64> = (1..=7).map(|n| super::backoff(n).as_secs()).collect();
+        assert_eq!(waits, [30, 60, 120, 240, 480, 600, 600]);
+        assert_eq!(super::backoff(u32::MAX).as_secs(), 600);
+    }
+}
