@@ -6,6 +6,7 @@
 //! what its `package.json` ships, and the opencode plugin what `clax init`
 //! installs.
 
+#[cfg(not(clax_no_plugins))]
 use rust_embed::RustEmbed;
 
 /// One embed per embedded directory, under `CLAX_PLUGINS_DIR` (set by
@@ -13,6 +14,7 @@ use rust_embed::RustEmbed;
 /// build reads embeds from disk on
 /// every call, so one embed of all of `plugins/` would walk
 /// `plugins/pi/node_modules` each time.
+#[cfg(not(clax_no_plugins))]
 macro_rules! plugin_dir {
     ($name:ident, $folder:literal, $prefix:literal) => {
         #[derive(RustEmbed)]
@@ -24,38 +26,56 @@ macro_rules! plugin_dir {
         struct $name;
     };
 }
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(ClaudeCode, "$CLAX_PLUGINS_DIR/claude-code/", "claude-code/");
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(Codex, "$CLAX_PLUGINS_DIR/clax/", "clax/");
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(Grok, "$CLAX_PLUGINS_DIR/clax-grok/", "clax-grok/");
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(
     Antigravity,
     "$CLAX_PLUGINS_DIR/clax-antigravity/",
     "clax-antigravity/"
 );
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(PiSrc, "$CLAX_PLUGINS_DIR/pi/src/", "pi/src/");
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(PiSkills, "$CLAX_PLUGINS_DIR/pi/skills/", "pi/skills/");
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(PiScripts, "$CLAX_PLUGINS_DIR/pi/scripts/", "pi/scripts/");
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(
     OpencodeSkills,
     "$CLAX_PLUGINS_DIR/opencode/skills/",
     "opencode/skills/"
 );
+#[cfg(not(clax_no_plugins))]
 plugin_dir!(
     OpencodeScripts,
     "$CLAX_PLUGINS_DIR/opencode/scripts/",
     "opencode/scripts/"
 );
 
+#[cfg(not(clax_no_plugins))]
 const CLAUDE_MARKETPLACE: &str = include_str!("../../../.claude-plugin/marketplace.json");
+#[cfg(not(clax_no_plugins))]
 const CODEX_MARKETPLACE: &str = include_str!("../../../.agents/plugins/marketplace.json");
+#[cfg(not(clax_no_plugins))]
 const GROK_MARKETPLACE: &str = include_str!("../../../.grok-plugin/marketplace.json");
+#[cfg(not(clax_no_plugins))]
 const PI_PACKAGE: &[u8] = include_bytes!("../../../plugins/pi/package.json");
+#[cfg(not(clax_no_plugins))]
 const PI_README: &[u8] = include_bytes!("../../../plugins/pi/README.md");
+#[cfg(not(clax_no_plugins))]
 const OPENCODE_SERVER: &[u8] = include_bytes!("../../../plugins/opencode/server.ts");
+#[cfg(not(clax_no_plugins))]
 const OPENCODE_PACKAGE: &[u8] = include_bytes!("../../../plugins/opencode/package.json");
+#[cfg(not(clax_no_plugins))]
 const OPENCODE_README: &[u8] = include_bytes!("../../../plugins/opencode/README.md");
 
 /// Every file of an embed: (path under `plugins/`, contents).
+#[cfg(not(clax_no_plugins))]
 fn embedded<E: RustEmbed>() -> impl Iterator<Item = (String, Vec<u8>)> {
     E::iter().map(|p| {
         let f = E::get(&p).expect("an embedded file lists itself");
@@ -65,6 +85,7 @@ fn embedded<E: RustEmbed>() -> impl Iterator<Item = (String, Vec<u8>)> {
 
 /// Every file of the marketplace tree: (path relative to its root,
 /// contents), sorted.
+#[cfg(not(clax_no_plugins))]
 pub fn plugin_files() -> Vec<(String, Vec<u8>)> {
     let mut out = vec![
         (
@@ -107,7 +128,14 @@ pub fn plugin_files() -> Vec<(String, Vec<u8>)> {
     out
 }
 
-#[cfg(test)]
+/// Empty plugin tree for Bazel test binaries (`//crates/clax-cli:clax_test`,
+/// `//crates/clax-embed`, `//crates/clax-fleet`) that never install plugins.
+#[cfg(clax_no_plugins)]
+pub fn plugin_files() -> Vec<(String, Vec<u8>)> {
+    Vec::new()
+}
+
+#[cfg(all(test, not(clax_no_plugins)))]
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;

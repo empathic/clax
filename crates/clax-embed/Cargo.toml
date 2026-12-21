@@ -11,7 +11,7 @@ license.workspace = true
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(clax_embedded)', 'cfg(clax_split)', 'cfg(clax_split, values(any()))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(clax_embedded)', 'cfg(clax_no_plugins)', 'cfg(clax_split)', 'cfg(clax_split, values(any()))'] }
 
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]

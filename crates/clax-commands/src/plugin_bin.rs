@@ -67,6 +67,210 @@ pub fn pinned_version(launcher: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The four per-target archive checksum variables in `scripts/ensure-clax.sh`.
+const SHA256_VARS: [&str; 4] = [
+    "SHA256_AARCH64_APPLE_DARWIN",
+    "SHA256_X86_64_APPLE_DARWIN",
+    "SHA256_X86_64_UNKNOWN_LINUX_MUSL",
+    "SHA256_AARCH64_UNKNOWN_LINUX_MUSL",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedLauncher {
+    /// The script text with each of the five pin/checksum assignment lines
+    /// replaced by a fixed placeholder, preserving line endings.
+    body: String,
+    /// Value of `PINNED_VERSION="..."`.
+    pin: String,
+    /// Values of the four `SHA256_*="..."` variables in [`SHA256_VARS`] order.
+    sha256s: [String; 4],
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// Parses `text` into its pin values and normalized script body. Returns
+/// `None` if any of the five pin/checksum assignment lines is missing or
+/// duplicated.
+fn parse_launcher(text: &str) -> Option<ParsedLauncher> {
+    let mut pin: Option<String> = None;
+    let mut sha256s: [Option<String>; 4] = Default::default();
+    let mut body = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (raw, eol) = match line.strip_suffix('\n') {
+            Some(r) => (r, "\n"),
+            None => (line, ""),
+        };
+        if let Some(val) = raw
+            .strip_prefix("PINNED_VERSION=\"")
+            .and_then(|r| r.strip_suffix('"'))
+            && !val.contains('"')
+        {
+            if pin.is_some() {
+                return None;
+            }
+            pin = Some(val.to_string());
+            body.push_str("PINNED_VERSION=\"<PIN>\"");
+            body.push_str(eol);
+            continue;
+        }
+        let mut matched_sha = false;
+        for (idx, var) in SHA256_VARS.iter().enumerate() {
+            if let Some(rest) = raw.strip_prefix(var)
+                && let Some(val) = rest.strip_prefix("=\"").and_then(|r| r.strip_suffix('"'))
+                && !val.contains('"')
+            {
+                if sha256s[idx].is_some() {
+                    return None;
+                }
+                sha256s[idx] = Some(val.to_string());
+                body.push_str(var);
+                body.push_str("=\"<SHA256>\"");
+                body.push_str(eol);
+                matched_sha = true;
+                break;
+            }
+        }
+        if !matched_sha {
+            body.push_str(line);
+        }
+    }
+    Some(ParsedLauncher {
+        body,
+        pin: pin?,
+        sha256s: [
+            sha256s[0].take()?,
+            sha256s[1].take()?,
+            sha256s[2].take()?,
+            sha256s[3].take()?,
+        ],
+    })
+}
+
+/// Rewrites `PINNED_VERSION` to `version` and clears all four `SHA256_*`
+/// lines in `embedded_launcher`, preserving the rest of the script verbatim.
+fn rewrite_launcher_pin(embedded_launcher: &str, version: &str) -> String {
+    let mut out = String::with_capacity(embedded_launcher.len() + version.len());
+    for line in embedded_launcher.split_inclusive('\n') {
+        let (raw, eol) = match line.strip_suffix('\n') {
+            Some(r) => (r, "\n"),
+            None => (line, ""),
+        };
+        if raw
+            .strip_prefix("PINNED_VERSION=\"")
+            .and_then(|r| r.strip_suffix('"'))
+            .is_some_and(|v| !v.contains('"'))
+        {
+            out.push_str("PINNED_VERSION=\"");
+            out.push_str(version);
+            out.push('"');
+            out.push_str(eol);
+            continue;
+        }
+        if let Some(var) = SHA256_VARS.iter().find(|var| {
+            raw.strip_prefix(*var)
+                .and_then(|r| r.strip_prefix("=\""))
+                .and_then(|r| r.strip_suffix('"'))
+                .is_some_and(|v| !v.contains('"'))
+        }) {
+            out.push_str(var);
+            out.push_str("=\"\"");
+            out.push_str(eol);
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// The `host/ensure-clax.sh` written by `clax extension install`: keeps
+/// `embedded_launcher` verbatim when it already pins `version` with four valid
+/// 64-hex `SHA256_*` values (for example a build from `main` after carry), and
+/// otherwise rewrites `PINNED_VERSION` to `version` with all four `SHA256_*`
+/// empty (so an existing verified managed install of `version` runs while
+/// downloads without checksums remain refused).
+pub fn host_wrapper(embedded_launcher: &str, version: &str) -> String {
+    if let Some(parsed) = parse_launcher(embedded_launcher)
+        && parsed.pin == version
+        && parsed.sha256s.iter().all(|s| is_sha256_hex(s))
+    {
+        return embedded_launcher.to_string();
+    }
+    rewrite_launcher_pin(embedded_launcher, version)
+}
+
+/// True when `launcher_text` carries a non-empty `PINNED_VERSION` and four
+/// valid 64-hex `SHA256_*` archive checksums.
+pub fn launcher_has_checksums(launcher_text: &str) -> bool {
+    parse_launcher(launcher_text)
+        .is_some_and(|p| !p.pin.is_empty() && p.sha256s.iter().all(|s| is_sha256_hex(s)))
+}
+
+/// True when an installed `host/ensure-clax.sh` is current for `version`: its
+/// script body matches `embedded_launcher`, its `PINNED_VERSION` equals
+/// `version`, and its four `SHA256_*` values are either all empty or all valid
+/// 64-hex digests.
+pub fn launcher_matches_host(installed: &str, embedded_launcher: &str, version: &str) -> bool {
+    let (Some(inst), Some(emb)) = (parse_launcher(installed), parse_launcher(embedded_launcher))
+    else {
+        return false;
+    };
+    if inst.body != emb.body || inst.pin != version {
+        return false;
+    }
+    let all_empty = inst.sha256s.iter().all(String::is_empty);
+    let all_valid = inst.sha256s.iter().all(|s| is_sha256_hex(s));
+    all_empty || all_valid
+}
+
+/// Validates an installed plugin's `scripts/ensure-clax.sh` against this
+/// binary's `embedded_launcher` and `binary_version`.
+///
+/// Accepts a matching script body when either:
+/// - `PINNED_VERSION` is empty and all four `SHA256_*` are empty (`clax init`
+///   from an unpinned release binary), or
+/// - `PINNED_VERSION` equals `binary_version` and all four `SHA256_*` are
+///   valid 64-hex digests (marketplace plugins after carry, or `main` builds).
+pub fn check_plugin_launcher(
+    installed: &str,
+    embedded_launcher: &str,
+    binary_version: &str,
+) -> Result<(), String> {
+    let (Some(inst), Some(emb)) = (parse_launcher(installed), parse_launcher(embedded_launcher))
+    else {
+        return Err("its scripts/ensure-clax.sh differs from this clax's".into());
+    };
+    if inst.body != emb.body {
+        return Err("its scripts/ensure-clax.sh differs from this clax's".into());
+    }
+    let all_empty = inst.sha256s.iter().all(String::is_empty);
+    let all_valid = inst.sha256s.iter().all(|s| is_sha256_hex(s));
+    if inst.pin.is_empty() {
+        if all_empty {
+            Ok(())
+        } else {
+            Err(
+                "its scripts/ensure-clax.sh has stray SHA256 checksums with no pinned version"
+                    .into(),
+            )
+        }
+    } else if inst.pin != binary_version {
+        Err(format!(
+            "its scripts/ensure-clax.sh pins {}, not {binary_version}",
+            inst.pin
+        ))
+    } else if all_valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "its scripts/ensure-clax.sh pins {binary_version} without valid SHA256 checksums"
+        ))
+    }
+}
+
 /// True when the line assigns the top-level key `bin`, in any TOML spelling.
 fn assigns_bin(line: &str) -> bool {
     let l = line.trim_start();
@@ -129,11 +333,7 @@ pub fn managed_problem(dir: &Path, version: &str) -> Option<String> {
     }
     let recorded = std::fs::read_to_string(dir.join("clax.sha256")).unwrap_or_default();
     let recorded = recorded.trim_end_matches('\n');
-    if recorded.len() != 64
-        || !recorded
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
+    if !is_sha256_hex(recorded) {
         return Some("its sha256 record is missing or malformed".into());
     }
     if sha256_hex(&bin).as_deref() != Some(recorded) {
@@ -584,5 +784,134 @@ mod tests {
                 .unwrap()
                 .contains("does not match")
         );
+    }
+
+    fn sample_launcher(pin: &str, shas: [&str; 4], extra: &str) -> String {
+        format!(
+            "#!/usr/bin/env bash\nCLAX_VERSION=\"0.7.1\"\nPINNED_VERSION=\"{pin}\"\nSHA256_AARCH64_APPLE_DARWIN=\"{}\"\nSHA256_X86_64_APPLE_DARWIN=\"{}\"\nSHA256_X86_64_UNKNOWN_LINUX_MUSL=\"{}\"\nSHA256_AARCH64_UNKNOWN_LINUX_MUSL=\"{}\"\necho ok{extra}\n",
+            shas[0], shas[1], shas[2], shas[3]
+        )
+    }
+
+    #[test]
+    fn host_wrapper_keeps_matching_pinned_launcher_and_rewrites_unpinned_or_stale() {
+        let h1 = "a".repeat(64);
+        let h2 = "b".repeat(64);
+        let h3 = "c".repeat(64);
+        let h4 = "d".repeat(64);
+        let pinned = sample_launcher("0.7.1", [&h1, &h2, &h3, &h4], "");
+        assert_eq!(host_wrapper(&pinned, "0.7.1"), pinned);
+
+        let unpinned = sample_launcher("", ["", "", "", ""], "");
+        let expected_unhashed = sample_launcher("0.7.1", ["", "", "", ""], "");
+        assert_eq!(host_wrapper(&unpinned, "0.7.1"), expected_unhashed);
+        assert!(!launcher_has_checksums(&expected_unhashed));
+        assert!(launcher_has_checksums(&pinned));
+
+        let stale = sample_launcher("0.6.0", [&h1, &h2, &h3, &h4], "");
+        assert_eq!(host_wrapper(&stale, "0.7.1"), expected_unhashed);
+    }
+
+    #[test]
+    fn launcher_matches_host_accepts_unhashed_or_hashed_matching_pin_and_rejects_stale() {
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        let h3 = "3".repeat(64);
+        let h4 = "4".repeat(64);
+        let emb_unpinned = sample_launcher("", ["", "", "", ""], "");
+        let emb_pinned = sample_launcher("0.7.1", [&h1, &h2, &h3, &h4], "");
+
+        let inst_unhashed = sample_launcher("0.7.1", ["", "", "", ""], "");
+        let inst_hashed = sample_launcher(
+            "0.7.1",
+            [
+                &"9".repeat(64),
+                &"8".repeat(64),
+                &"7".repeat(64),
+                &"6".repeat(64),
+            ],
+            "",
+        );
+        for emb in [&emb_unpinned, &emb_pinned] {
+            assert!(launcher_matches_host(&inst_unhashed, emb, "0.7.1"));
+            assert!(launcher_matches_host(&inst_hashed, emb, "0.7.1"));
+            // Previous release, empty pin, partial/malformed hashes, or edited body fail.
+            assert!(!launcher_matches_host(
+                &sample_launcher("0.6.0", [&h1, &h2, &h3, &h4], ""),
+                emb,
+                "0.7.1"
+            ));
+            assert!(!launcher_matches_host(
+                &sample_launcher("", ["", "", "", ""], ""),
+                emb,
+                "0.7.1"
+            ));
+            assert!(!launcher_matches_host(
+                &sample_launcher("0.7.1", [&h1, "", &h3, &h4], ""),
+                emb,
+                "0.7.1"
+            ));
+            assert!(!launcher_matches_host(
+                &sample_launcher("0.7.1", ["not-hex", &h2, &h3, &h4], ""),
+                emb,
+                "0.7.1"
+            ));
+            assert!(!launcher_matches_host(
+                &sample_launcher("0.7.1", ["", "", "", ""], " # edited"),
+                emb,
+                "0.7.1"
+            ));
+        }
+    }
+
+    #[test]
+    fn check_plugin_launcher_accepts_marketplace_pinned_and_unpinned_init_and_rejects_stale() {
+        let h1 = "a".repeat(64);
+        let h2 = "b".repeat(64);
+        let h3 = "c".repeat(64);
+        let h4 = "d".repeat(64);
+        let emb_release = sample_launcher("", ["", "", "", ""], "");
+        let emb_main = sample_launcher("0.7.1", [&h1, &h2, &h3, &h4], "");
+
+        let marketplace = sample_launcher(
+            "0.7.1",
+            [
+                &"0".repeat(64),
+                &"1".repeat(64),
+                &"2".repeat(64),
+                &"3".repeat(64),
+            ],
+            "",
+        );
+        let unpinned_init = sample_launcher("", ["", "", "", ""], "");
+        let stale = sample_launcher("0.6.0", [&h1, &h2, &h3, &h4], "");
+        let missing_sha = sample_launcher("0.7.1", [&h1, "", &h3, &h4], "");
+        let stray_sha = sample_launcher("", [&h1, "", "", ""], "");
+        let edited_body = sample_launcher("0.7.1", [&h1, &h2, &h3, &h4], "\necho extra");
+
+        for emb in [&emb_release, &emb_main] {
+            assert_eq!(check_plugin_launcher(&marketplace, emb, "0.7.1"), Ok(()));
+            assert_eq!(check_plugin_launcher(&unpinned_init, emb, "0.7.1"), Ok(()));
+            assert!(
+                check_plugin_launcher(&stale, emb, "0.7.1")
+                    .unwrap_err()
+                    .contains("pins 0.6.0, not 0.7.1")
+            );
+            assert!(
+                check_plugin_launcher(&missing_sha, emb, "0.7.1")
+                    .unwrap_err()
+                    .contains("without valid SHA256 checksums")
+            );
+            assert!(
+                check_plugin_launcher(&stray_sha, emb, "0.7.1")
+                    .unwrap_err()
+                    .contains("stray SHA256")
+            );
+            assert!(
+                check_plugin_launcher(&edited_body, emb, "0.7.1")
+                    .unwrap_err()
+                    .contains("ensure-clax.sh differs")
+            );
+        }
     }
 }

@@ -78,6 +78,20 @@ npm_script_test(
     script = "test",
 )
 
+# Only the opencode skill file clax-commands' unit tests include.
+filegroup(
+    name = "skills",
+    srcs = ["skills/clax/SKILL.md"],
+    visibility = ["//crates/clax-commands:__pkg__"],
+)
+
+# The opencode wrapper copy checked by crates/clax-server/src/routes/guards.rs.
+filegroup(
+    name = "scripts",
+    srcs = ["scripts/ensure-clax.sh"],
+    visibility = ["//crates/clax-server:__pkg__"],
+)
+
 # The files the release script test copies (scripts/test-release.files).
 exports_files(
     glob(

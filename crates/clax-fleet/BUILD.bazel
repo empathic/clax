@@ -1,6 +1,8 @@
 load("//bazel:cargo.bzl", "cargo_package")
 
 cargo_package(
+    # clax-fleet serves only the web UI, never the plugins.
+    dep_overrides = {"//crates/clax-embedded:clax_embedded": "//crates/clax-embedded:clax_embedded_no_plugins"},
     # The Kubernetes manifests, which the binary's tests check against its
     # flags (src/main.rs), and the guide's overlay against them.
     test_data = [
