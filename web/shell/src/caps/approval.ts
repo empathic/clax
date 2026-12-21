@@ -82,15 +82,17 @@ export function barText(p: PendingCapabilities, titles: ClaxTitles = new Map()):
   return `v${p.version} asks for: ${pendingItems(p, true, titles).map(i => i.label).join(", ")}`;
 }
 
-/** `PUT /api/artifacts/<id>/capability-approval` for the declaration `p` showed.
+/** `PUT /api/artifacts/<id>/capability-approval` for the declaration `p` showed:
+ * its version, its digest, and `frames`, the IDs of the waiting frame sites
+ * the person was shown (`p.frames`), the only sites the approval covers.
  * Rejects with the `ApiError` of a refusal; a 409 (`stale_version`) means a
  * version or declaration came since, so the caller refetches and shows the new bar. */
-export async function approveCapabilities(id: string, version: number, declarationSha256: string): Promise<void> {
+export async function approveCapabilities(id: string, version: number, declarationSha256: string, frames: readonly string[] = []): Promise<void> {
   const token = await getToken();
   const res = await fetch(`/api/artifacts/${id}/capability-approval`, {
     method: "PUT",
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ version, declaration_sha256: declarationSha256 }),
+    body: JSON.stringify({ version, declaration_sha256: declarationSha256, frames }),
   });
   if (!res.ok) throw await readError(res);
 }

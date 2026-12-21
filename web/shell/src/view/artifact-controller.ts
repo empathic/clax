@@ -215,24 +215,48 @@ export function commentsOff(s: ViewState): boolean {
 }
 
 /** The artifact and its site are known: the islands show. */
+/** The list at `d[name][key]` (`net.hosts`, `frame.sites`): the entries
+ * approved one by one; none for anything else. */
+const listOf = (d: Declared, name: string, key: string): string[] => {
+  const v = d[name]?.[key];
+  return Array.isArray(v) ? (v as string[]) : [];
+};
+
 /** How the declaration in force `next` differs from `served`, the one a
- * frame was served: "removed" when a name or a `net` host it had is gone,
- * "added" when it only gained, else "same". */
+ * frame was served: "removed" when a name, a `net` host or a `frame.sites`
+ * entry it had is gone, "added" when it only gained, else "same". */
 export function declarationMoved(served: Declared, next: Declared): "same" | "added" | "removed" {
-  const hosts = (d: Declared): string[] => (Array.isArray(d.net?.hosts) ? (d.net.hosts as string[]) : []);
-  const nextHosts = hosts(next);
-  if (Object.keys(served).some(k => !Object.hasOwn(next, k)) || hosts(served).some(h => !nextHosts.includes(h))) return "removed";
+  const gone = (name: string, key: string) => { const now = listOf(next, name, key); return listOf(served, name, key).some(x => !now.includes(x)); };
+  if (Object.keys(served).some(k => !Object.hasOwn(next, k)) || gone("net", "hosts") || gone("frame", "sites")) return "removed";
   return JSON.stringify(served) === JSON.stringify(next) ? "same" : "added";
 }
 
 /** The capabilities whose declaration takes effect only once approved
  * (crates/clax-core/src/capabilities.rs `GATED`): an approval or a
- * withdrawal changes only these. */
+ * withdrawal changes only these, and the entries of `frame.sites`. */
 export const GATED: ReadonlySet<string> = new Set(["net", "sample", "account", "shell", "notify", "share", "file", "camera", "location"]);
 
-/** Whether `served` and `next` differ only in `GATED` names. */
+/** `frame` without its `sites`, the part of it an approval never changes
+ * (none read as `{}`: the active declaration drops a `frame` left with
+ * nothing once its sites are cut). */
+const frameRest = (d: Declared): string => {
+  const rest: Record<string, unknown> = { ...(d.frame ?? {}) };
+  delete rest.sites;
+  return JSON.stringify(rest);
+};
+
+/** Whether `served` and `next` differ only in `GATED` names and in the
+ * entries of `frame.sites` (an approval or a withdrawal). */
 export function onlyGatedMoved(served: Declared, next: Declared): boolean {
-  return [...new Set([...Object.keys(served), ...Object.keys(next)])].every(k => GATED.has(k) || JSON.stringify(served[k]) === JSON.stringify(next[k]));
+  return [...new Set([...Object.keys(served), ...Object.keys(next)])].every(k =>
+    GATED.has(k) || JSON.stringify(served[k]) === JSON.stringify(next[k]) || (k === "frame" && frameRest(served) === frameRest(next)));
+}
+
+/** Whether the approved `frame.sites` of `served` and `next` differ: the
+ * claxen a page may frame are in its response's `frame-src`, so only a
+ * reload serves the page the new list. */
+export function framesMoved(served: Declared, next: Declared): boolean {
+  return JSON.stringify(listOf(served, "frame", "sites")) !== JSON.stringify(listOf(next, "frame", "sites"));
 }
 
 export function viewReady(s: ViewState): s is ViewState & { data: Loaded } {
@@ -2034,7 +2058,7 @@ export class ArtifactController {
     if (!p || this.s.approving) return;
     this.set({ approving: true });
     try {
-      await approveCapabilities(this.id, p.version, p.declaration_sha256);
+      await approveCapabilities(this.id, p.version, p.declaration_sha256, p.frames ?? []);
     } catch (e) {
       if (this.disposed) return;
       if (e instanceof ApiError && e.status === 409) await this.refetchArtifact();
@@ -2063,7 +2087,8 @@ export class ArtifactController {
    * moved (an approval landed, or one was withdrawn), it goes to the
    * capability host (`CapabilityHost.redeclare`), which tells the page what
    * it gained or lost (`clax:available`, the page's `onAvailable`), with no
-   * reload. Any other change (a name that needs no approval, or a frame on
+   * reload; but when the approved `frame.sites` moved, the page is reloaded
+   * at once, since what it may frame is its response's `frame-src`. Any other change (a name that needs no approval, or a frame on
    * an older version, which the current version's declaration does not
    * describe) reloads at once when something is gone, and shows Reload in
    * the top bar when something was only gained. */
@@ -2083,6 +2108,9 @@ export class ArtifactController {
     // Live only what an approval or a withdrawal changes, and only for the
     // version the declaration in force is the current version's.
     if (this.shown() === a.current_version && onlyGatedMoved(this.served, next)) {
+      // A framed clax approved or withdrawn is in the page's `frame-src`,
+      // which only a new response carries: the page is reloaded at once.
+      if (framesMoved(this.served, next)) { this.reloadHere(); return; }
       this.served = next;
       void this.host?.redeclare(next);
       return;

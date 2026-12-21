@@ -81,7 +81,17 @@ describe("approveCapabilities", () => {
     await approveCapabilities("a1", 3, SHA);
     const put = calls.find(c => c.url === "/api/artifacts/a1/capability-approval")!;
     expect(put.init?.method).toBe("PUT");
-    expect(JSON.parse(String(put.init?.body))).toEqual({ version: 3, declaration_sha256: SHA });
+    expect(JSON.parse(String(put.init?.body))).toEqual({ version: 3, declaration_sha256: SHA, frames: [] });
+  });
+
+  it("names the waiting frame sites the person was shown, and those alone", async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url !== "/api/token") bodies.push(JSON.parse(String(init?.body)));
+      return url === "/api/token" ? new Response(JSON.stringify({ token: "tk" })) : new Response("{}");
+    }));
+    await approveCapabilities("a1", 3, SHA, ["8r4m0nay3c5v", "7q3k9mzx2b4t"]);
+    expect(bodies).toEqual([{ version: 3, declaration_sha256: SHA, frames: ["8r4m0nay3c5v", "7q3k9mzx2b4t"] }]);
   });
 
   it("rejects with the refusal's status and code", async () => {

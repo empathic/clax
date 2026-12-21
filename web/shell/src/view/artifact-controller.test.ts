@@ -1723,7 +1723,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       },
     });
     await ctl.approve();
-    expect(puts).toEqual([{ version: 2, declaration_sha256: "a".repeat(64) }]);
+    expect(puts).toEqual([{ version: 2, declaration_sha256: "a".repeat(64), frames: [] }]);
     await vi.waitFor(() => expect(ctl.pending()).toEqual(second));
     expect(ctl.state.get().approving).toBe(false);
     expect(ctl.state.get().notice).toBeNull();
@@ -1895,6 +1895,54 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(onlyGatedMoved({ db: {} }, { db: {}, room: {} })).toBe(false);
     expect(onlyGatedMoved({ comments: {} }, { comments: { composer_only: true } })).toBe(false);
     expect(onlyGatedMoved({ db: {}, shell: {} }, {})).toBe(false);
+  });
+
+  it("frame_sites_move_as_net_hosts_do_and_frame_share_does_not_count_as_an_approval", async () => {
+    const { declarationMoved, framesMoved, onlyGatedMoved } = await import("./artifact-controller");
+    expect(declarationMoved({ frame: { sites: ["b", "c"] } }, { frame: { sites: ["b"] } })).toBe("removed");
+    expect(declarationMoved({ frame: { sites: ["b"] } }, { frame: { sites: ["b", "c"] } })).toBe("added");
+    expect(declarationMoved({ frame: { sites: ["b"], share: "*" } }, { frame: { share: "*" } })).toBe("removed");
+    expect(onlyGatedMoved({ frame: { share: "*" } }, { frame: { sites: ["b"], share: "*" } })).toBe(true);
+    expect(onlyGatedMoved({ db: {} }, { db: {}, frame: { sites: ["b"] } })).toBe(true);
+    expect(framesMoved({ frame: { share: "*" } }, { frame: { sites: ["b"], share: "*" } })).toBe(true);
+    expect(framesMoved({ shell: {}, frame: { sites: ["b"] } }, { frame: { sites: ["b"] } })).toBe(false);
+    // A changed frame.share is no approval's doing.
+    expect(onlyGatedMoved({ frame: { share: ["b"] } }, { frame: { share: "*" } })).toBe(false);
+    expect(declarationMoved({ frame: { share: ["b"] } }, { frame: { share: "*" } })).toBe("added");
+    expect(declarationMoved({ frame: { share: ["b"] } }, {})).toBe("removed");
+  });
+
+  it("an_approved_or_withdrawn_frame_site_reloads_the_page_at_once", async () => {
+    const { ctl, frame, answer, assign, changes } = await servedWith({ shell: {} });
+    const es = await streamOf(frame);
+    assign.mockClear();
+    answer.v = { shell: {}, frame: { sites: ["8r4m0nay3c5v"] } };
+    es.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(changes()).toEqual([]);
+    ctl.dispose();
+    const w = await servedWith({ frame: { sites: ["8r4m0nay3c5v"], share: "*" } });
+    const es2 = await streamOf(w.frame);
+    w.assign.mockClear();
+    w.answer.v = { frame: { share: "*" } };
+    es2.emit("permissions", { type: "permissions", artifact_id: ID });
+    await vi.waitFor(() => expect(w.assign).toHaveBeenCalledTimes(1));
+    w.ctl.dispose();
+  });
+
+  it("approve_names_the_waiting_frame_sites_the_bar_showed", async () => {
+    const pending = { version: 2, capabilities: ["shell"], hosts: [], frames: ["8r4m0nay3c5v"], declaration_sha256: "e".repeat(64) };
+    const puts: unknown[] = [];
+    const { ctl } = await started({
+      artifact: { pending_capabilities: pending, may_approve: true },
+      routes: (url, init) => {
+        if (url.endsWith("/capability-approval") && init?.method === "PUT") { puts.push(JSON.parse(String(init.body))); return { ok: true }; }
+        return undefined;
+      },
+    });
+    await ctl.approve();
+    expect(puts).toEqual([{ version: 2, declaration_sha256: "e".repeat(64), frames: ["8r4m0nay3c5v"] }]);
+    ctl.dispose();
   });
 
   it("carries app=1 in its URLs and no other query", async () => {

@@ -404,7 +404,8 @@ approval in Clax: the internet (api.example.com), Claude.` (the
 labels are the Clax shell's approval bar's: the internet, Claude, sign-in,
 Clax's controls, notifications, sharing, files, the camera, your
 location, and last other claxen, with the IDs of the `frame.sites` entries
-that wait). A version that needs no approval carries no `waiting`.
+that wait, which the bar names by title where it can). A version that needs
+no approval carries no `waiting`.
 
 When the version is served under a `clax@` root and its page text (HTML,
 JavaScript and SVG files) still calls the legacy runtime it is not served
@@ -8984,6 +8985,21 @@ grants only the hosts in force and answers 400 `not_declared` when none is.
 ### Fetching from the network (`net`)
 
 An app page cannot connect anywhere itself, nor load anything from another
+In the Clax shell, the approval bar and its dialog name what waits in
+`frame.sites` last, as "other claxen", each clax by its title where the
+viewer lists it (`GET /api/artifacts?artifact=<ID>`), else by its ID. The
+Permissions panel lists them as one row waiting for approval, with
+**Review**; the approved ones (the active `frame.sites`) as one row,
+"Other claxen (…)", "Approved for v<n>", whose **Revoke** withdraws
+`frame`, shown only while at least one site is approved; and, under the
+rows, one line on who the active `frame.share` lets show this clax inside
+their pages: the claxen it names, or for `"*"` any website, even while the
+viewer is signed in to it. That line states the page's declaration and
+has no control. An approval or a withdrawal of a `frame.sites` entry
+reloads an open view of the current version at once, since what a page
+may frame is in its response's headers; any other change of `frame` is
+judged as a change of a name that needs no approval.
+
 site: its content security policy lets it fetch only its own files and
 assets, and load only those, `data:` and `blob:` (see "Security model"),
 unless its `content_security_policy` is `unrestricted`, which `net` does
@@ -12952,7 +12968,10 @@ was made; and a run's end, sent until it is acknowledged.
   load from other sites, and Clax blocked it.". Once the setting is
   `unrestricted`, the first says "This clax is now served without Clax's
   Content Security Policy. Reload to let it reach these sites." with
-  **Reload**, and the second goes. **Dismiss**
+  **Reload**, and the second goes. A frame of another clax that the
+  page's approved `frame.sites` does not hold is refused like any other
+  site and named by its site's origin; a clax that waits for approval is
+  listed in the panel as waiting (see "Approving capabilities"). **Dismiss**
   hides it until another document greets; nothing of it is kept. A page
   of a site open to the world visited outside the shell has no shell to
   tell: its viewer sees only what the browser's console says.
