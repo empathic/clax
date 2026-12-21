@@ -205,7 +205,7 @@ export default {
       await api(base, token, `/api/sessions/${sid}/feedback?tier=piggyback`);
       await setWorking(base, token, sid, aid, { message: WORKING, thread_ids: [tid] });
     });
-    await d.until(async () => (await alex.locator(".who .sum b.l1").textContent())?.includes(WORKING) === true, "Alex's top bar shows the agent working");
+    await d.until(async () => (await quietIn<string>(alex, alex.mainFrame(), `document.querySelector(".topbar button.who-work")?.getAttribute("aria-label") ?? ""`)).includes(WORKING), "Alex's top bar shows the agent working");
     await d.hold(1100);
     // Alex's view marks his thread looked at once it has been on screen a
     // while, on the shell's clock, which only the film moves: within this

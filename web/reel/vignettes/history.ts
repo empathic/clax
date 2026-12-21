@@ -130,8 +130,9 @@ async function landed(d: Director, cast: Cast, n: number, latest: number): Promi
 
 /**
  * Closes the threads panel, which every load of the shell opens at this
- * width and which is empty here, so the page keeps the whole width: as the
- * panel's own toggle, pressed off camera with no pointer moved.
+ * width and which is empty here, so the page keeps the width but for the
+ * strip the collapsed drawer leaves: as the drawer's own collapse control,
+ * pressed off camera with no pointer moved.
  */
 async function closeThreads(d: Director, page: Page): Promise<void> {
   await d.offstage(() => hideThreads(page));
