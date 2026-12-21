@@ -196,11 +196,15 @@ test("a clax waiting to be framed is approved in the Permissions panel and liste
   const dialog = page.getByRole("dialog", { name: "Let “Forecast frames it” use these?" });
   await expect(dialog).toContainText(`“Ledger” (${B})`);
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
-  const approved = panel.locator("[data-permission='approved:frame']");
+  // The server holds it: nothing waits. A frame site approved reloads the
+  // page, which closes the panel; opened again, it lists the clax approved.
+  await expect.poll(async () => ((await api(d.base, d.token, `/api/artifacts/${artifact.id}`)) as { artifact: { pending_capabilities?: unknown } }).artifact.pending_capabilities ?? null).toBeNull();
+  await page.goto("about:blank");
+  await openArtifact(page, d.base, artifact.id, 1);
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Permissions…" }).click();
+  const approved = page.getByRole("dialog", { name: /Permissions for/ }).locator("[data-permission='approved:frame']");
   await expect(approved).toContainText(`Other claxen (“Ledger” (${B}))`);
   await expect(approved).toContainText("Approved for v1");
-  await expect(panel.locator("[data-permission='pending:frame']")).toHaveCount(0);
-  // The server holds it: nothing waits.
-  const held = await api(d.base, d.token, `/api/artifacts/${artifact.id}`) as { artifact: { pending_capabilities?: unknown } };
-  expect(held.artifact.pending_capabilities ?? null).toBeNull();
+  await expect(page.getByRole("dialog", { name: /Permissions for/ }).locator("[data-permission='pending:frame']")).toHaveCount(0);
 });
