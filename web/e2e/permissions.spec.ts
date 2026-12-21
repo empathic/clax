@@ -184,3 +184,23 @@ test("a clax waiting to be framed is named by its title in the bar and the panel
   await expect(page.getByRole("dialog", { name: /Permissions for/ }).locator("[data-testid=frame-share]"))
     .toHaveText("This clax's declaration lets any website show it inside its pages, even while you are signed in to it.");
 });
+
+test("a clax waiting to be framed is approved in the Permissions panel and listed there as approved, by its title and ID", async ({ page }) => {
+  const B = (await publishWith(d.base, d.token, "Ledger", PAGE, { frame: { share: "*" } }, CONTRACT)).artifact.id;
+  const { artifact } = await publishWith(d.base, d.token, "Forecast frames it", PAGE, { frame: { sites: [B] } }, CONTRACT);
+  await openArtifact(page, d.base, artifact.id, 1);
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Permissions…" }).click();
+  const panel = page.getByRole("dialog", { name: /Permissions for/ });
+  await panel.locator("[data-permission='pending:frame']").getByRole("button", { name: "Review" }).click();
+  const dialog = page.getByRole("dialog", { name: "Let “Forecast frames it” use these?" });
+  await expect(dialog).toContainText(`“Ledger” (${B})`);
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  const approved = panel.locator("[data-permission='approved:frame']");
+  await expect(approved).toContainText(`Other claxen (“Ledger” (${B}))`);
+  await expect(approved).toContainText("Approved for v1");
+  await expect(panel.locator("[data-permission='pending:frame']")).toHaveCount(0);
+  // The server holds it: nothing waits.
+  const held = await api(d.base, d.token, `/api/artifacts/${artifact.id}`) as { artifact: { pending_capabilities?: unknown } };
+  expect(held.artifact.pending_capabilities ?? null).toBeNull();
+});
