@@ -2587,8 +2587,9 @@ mod agents {
         assert!(n > 0, "clax-antigravity");
         // Pi: it resolves the binary through the wrapper (no arguments: the
         // path; `which`: the path, never installing), then runs it directly
-        // only for `--version`, `status --json` and `serve --json`, the last
-        // two with CLAX_CHANNEL=agent.
+        // only for `--version`, `status --json`, `serve --json` and
+        // `queue_consume`'s `--json … queue consume`, the last three with
+        // CLAX_CHANNEL=agent.
         let daemon = read("plugins/pi/src/daemon.ts");
         for (i, _) in daemon.match_indices("runWrapper(") {
             let call = line_at(&daemon, i);
@@ -2601,10 +2602,12 @@ mod agents {
         }
         let clax = read("plugins/pi/src/clax.ts");
         let client = read("plugins/pi/src/client.ts");
+        let consume = read("plugins/pi/src/consume.ts");
         for (file, text) in [
             ("daemon.ts", &daemon),
             ("clax.ts", &clax),
             ("client.ts", &client),
+            ("consume.ts", &consume),
         ] {
             for (i, _) in text
                 .match_indices("execFile(")
@@ -2621,7 +2624,11 @@ mod agents {
                         && call.contains("CLAX_CHANNEL: \"agent\""))
                     || (call.contains("execFile(bin, args,")
                         && call.contains("CLAX_CHANNEL: \"agent\"")
-                        && daemon.contains("const args = [\"serve\", \"--json\""));
+                        && daemon.contains("const args = [\"serve\", \"--json\""))
+                    || (file == "consume.ts"
+                        && call.starts_with("spawn(bin, args,")
+                        && call.contains("CLAX_CHANNEL: \"agent\"")
+                        && consume.contains("\"queue\", \"consume\", queue,"));
                 assert!(ok, "plugins/pi/src/{file}: {call}");
             }
         }
