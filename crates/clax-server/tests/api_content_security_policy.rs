@@ -986,19 +986,36 @@ async fn a_share_lets_its_claxen_frame_the_live_root_and_nothing_else() {
     };
     for aid in [&named, &anyone, &none] {
         // The live root, each of its files, and a path it lacks (404).
-        for (path, status) in [("/", 200), ("/app.js", 200), ("/pic.svg", 200), ("/missing.html", 404)] {
+        for (path, status) in [
+            ("/", 200),
+            ("/app.js", 200),
+            ("/pic.svg", 200),
+            ("/missing.html", 404),
+        ] {
             let res = ts.site_get(aid, path).await;
             assert_eq!(res.status(), status, "{aid} {path}");
             let p = policy(&res);
-            assert!(p.starts_with(&format!("{}; default-src", shared(aid))), "{aid} {path}: {p}");
+            assert!(
+                p.starts_with(&format!("{}; default-src", shared(aid))),
+                "{aid} {path}: {p}"
+            );
             assert!(lockdown(&p), "{aid} {path}: {p}");
         }
         // A pinned version, Clax's own paths and an error under /_clax/: the
         // shell's alone.
-        for path in ["/_clax/v/1/", "/_clax/v/1/app.js", "/_clax/v/1/missing.html", "/_clax/healthz", "/_clax/v/9/"] {
+        for path in [
+            "/_clax/v/1/",
+            "/_clax/v/1/app.js",
+            "/_clax/v/1/missing.html",
+            "/_clax/healthz",
+            "/_clax/v/9/",
+        ] {
             let res = ts.site_get(aid, path).await;
             let p = policy(&res);
-            assert!(p.starts_with(&format!("{shells}; default-src")), "{aid} {path}: {p}");
+            assert!(
+                p.starts_with(&format!("{shells}; default-src")),
+                "{aid} {path}: {p}"
+            );
         }
     }
 }
@@ -1014,7 +1031,12 @@ async fn approved_sites_are_what_the_content_frames() {
     assert!(!policy(&res).contains("frame-src"), "{}", policy(&res));
     ts.approve(&aid).await.expect("the site waited");
     // The artifact's own content, revalidated: the approved site.
-    for path in ["/", "/app.js", "/_clax/v/1/", "/missing-at-the-root-is-not-content.html"] {
+    for path in [
+        "/",
+        "/app.js",
+        "/_clax/v/1/",
+        "/missing-at-the-root-is-not-content.html",
+    ] {
         let res = ts.site_get(&aid, path).await;
         let p = policy(&res);
         assert_eq!(p.ends_with(&src), res.status() == 200, "{path}: {p}");
@@ -1023,7 +1045,11 @@ async fn approved_sites_are_what_the_content_frames() {
     // content, frames nothing beyond the lockdown's.
     for path in ["/_clax/v/1/app.js", "/_clax/v/9/", "/_clax/healthz"] {
         let res = ts.site_get(&aid, path).await;
-        assert!(!policy(&res).contains("frame-src"), "{path}: {}", policy(&res));
+        assert!(
+            !policy(&res).contains("frame-src"),
+            "{path}: {}",
+            policy(&res)
+        );
     }
     // At unrestricted, no source restriction at all.
     let (s, v) = set(&ts, &aid, "unrestricted").await;
@@ -1034,7 +1060,11 @@ async fn approved_sites_are_what_the_content_frames() {
 #[tokio::test]
 async fn a_withdrawn_approval_holds_from_the_next_revalidation() {
     let ts = TestServer::spawn().await;
-    let aid = declaring(&ts, json!({"frame": {"sites": [OTHER], "share": [ANOTHER]}})).await;
+    let aid = declaring(
+        &ts,
+        json!({"frame": {"sites": [OTHER], "share": [ANOTHER]}}),
+    )
+    .await;
     ts.approve(&aid).await.expect("the site waited");
     let cookie = ts.site_cookie(&aid).await;
     for path in ["/", "/app.js", "/_clax/v/1/"] {
@@ -1080,7 +1110,10 @@ async fn with_no_frame_declared_the_tags_are_as_before() {
     let res = site_get_if(&ts, &aid, &cookie, "/", None).await;
     let (_, tag) = caching(&res);
     let body = res.text().await.unwrap();
-    assert_eq!(tag.as_deref(), Some(clax_http::http_cache::etag_of(body.as_bytes()).as_str()));
+    assert_eq!(
+        tag.as_deref(),
+        Some(clax_http::http_cache::etag_of(body.as_bytes()).as_str())
+    );
 }
 
 #[tokio::test]
@@ -1119,5 +1152,9 @@ async fn the_visitor_cookie_set_for_a_frame_is_partitioned() {
         cookie(&framed)
     );
     let top = visit("document").await.unwrap();
-    assert!(cookie(&top).ends_with("; HttpOnly; SameSite=Lax"), "{}", cookie(&top));
+    assert!(
+        cookie(&top).ends_with("; HttpOnly; SameSite=Lax"),
+        "{}",
+        cookie(&top)
+    );
 }
