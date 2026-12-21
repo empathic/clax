@@ -1311,6 +1311,35 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_clax_json_whose_frame_names_its_own_page_is_refused() {
+    let f = fixture().await;
+    for list in ["sites", "share"] {
+        f.write(
+            "clax.json",
+            &format!(
+                r#"{{"contract": "clax@1.0", "capabilities": {{"frame": {{"{list}": ["{}"]}}}}}}"#,
+                f.id.as_str()
+            ),
+        );
+        f.commit(&format!("Frame itself through {list}")).await;
+        f.push_as(Pusher::default()).await;
+        let head = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+        let n =
+            f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+                .await
+                .unwrap()
+                .len();
+        assert_eq!(n, 0, "{list}");
+        assert_eq!(
+            f.refusals().last(),
+            Some(&(head, "invalid_capabilities".to_string())),
+            "{list}"
+        );
+    }
+    assert_eq!(f.versions().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_pushed_first_clax_root_is_anyones_and_a_move_between_clax_roots_the_makers() {
     let f = fixture().await;
     let reconcile = async || {

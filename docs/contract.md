@@ -8844,7 +8844,10 @@ included, never the artifact's own ID; a repeated ID is then kept once.
 `frame` takes only `sites`, `share` and `version`, and `"*"` is accepted in
 `share` alone. Anything else is 400 `invalid_capabilities` on publish and
 `PATCH`; a list naming the artifact's own ID is refused where the artifact
-exists (a `PATCH`, a new version, a push).
+exists (a `PATCH`, a new version, a push, a restore). A restore of a
+version whose `frame` declaration no longer validates (one recorded before
+`frame` was a capability, out of shape or naming the artifact itself) is
+refused the same way, 400 `invalid_capabilities`.
 
 Declaring `frame.sites` grants nothing alone: each listed clax waits for
 approval on its own, as a `net` host does (see "Approving capabilities"),

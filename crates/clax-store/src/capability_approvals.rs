@@ -999,6 +999,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn restoring_a_version_whose_frame_no_longer_validates_is_refused() {
+        let (_d, st) = store();
+        let a = artifact_declaring(&st, json!({}));
+        publish(&st, &a, 1, json!({}));
+        // Version 1's declaration as recorded before `frame` was a
+        // capability, or naming its own artifact.
+        for recorded in [
+            json!({"frame": {"embed": ["8r4m0nay3c5v"]}}),
+            json!({"frame": {"sites": [a.as_str()]}}),
+        ] {
+            st.with_tx(|tx| {
+                tx.execute(
+                    "UPDATE versions SET capabilities_json = ?2 WHERE artifact_id = ?1 AND n = 1",
+                    params![a.as_str(), recorded.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let r = st.restore_version(
+                DAEMON,
+                &a,
+                1,
+                2,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            );
+            assert!(
+                matches!(
+                    r,
+                    Err(CoreError::Invalid {
+                        code: "invalid_capabilities",
+                        ..
+                    })
+                ),
+                "{recorded}: {r:?}"
+            );
+            assert_eq!(st.list_versions(&a).unwrap().len(), 2, "{recorded}");
+        }
+    }
+
     fn draft(st: &Store, of: &ArtifactId, caps: Value) -> (ArtifactId, u32) {
         let req = serde_json::from_value(json!({"contract": "clax@1.0",
             "title": "Draft",

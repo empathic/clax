@@ -888,3 +888,28 @@ async fn an_approval_covers_only_the_frame_sites_it_names() {
     assert_eq!((status, &body["in_force"]), (200, &declared), "{body}");
     assert_eq!(waits(&ts, &aid).await, Value::Null);
 }
+
+#[tokio::test]
+async fn a_frame_list_naming_its_own_artifact_is_refused_on_a_new_version_and_a_push() {
+    let ts = TestServer::spawn().await;
+    let aid = app(&ts, json!({})).await;
+    for caps in [
+        json!({"frame": {"sites": [aid]}}),
+        json!({"frame": {"share": [SITE_B, aid]}}),
+    ] {
+        let (status, body) = send(
+            authed(&ts, Method::POST, &format!("/api/artifacts/{aid}/versions")).json(&json!({
+                "if_version": 1,
+                "capabilities": caps,
+                "files": {"index.html": {"content": "<p>2</p>"}},
+            })),
+        )
+        .await;
+        assert_eq!(
+            (status, code(&body)),
+            (400, "invalid_capabilities"),
+            "{caps}: {body}"
+        );
+    }
+    assert_eq!(view(&ts, &aid).await["current_version"], json!(1));
+}
