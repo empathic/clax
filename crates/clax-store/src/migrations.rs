@@ -2823,8 +2823,12 @@ pub const MIGRATIONS: &[&str] = &[
     // its mode and its token's SHA-256; the consumer a report is sent to
     // and when (`threads.consumer_id`, `threads.consumer_sent_at`); when a
     // consumer last let a report go (`queue_claims.released_at`; a
-    // consumer's claim is keyed by its ID in `session_id`); and the
-    // consumer that proposed a fix (`report_fixes.proposer_consumer_id`).
+    // consumer's claim is keyed by its ID in `session_id`); the consumer
+    // that proposed a fix (`report_fixes.proposer_consumer_id`); and the
+    // consumer whose claim a feedback row tells its session of
+    // (`feedback.consumer_id`, set on a `claimed` wake, whose `queue_event`
+    // is NULL: that column's CHECK, from migration 61, admits no other
+    // value without rebuilding the table).
     //
     // `queue_consumers` is the migration's mark (`MARKS_AFTER_APP`).
     "CREATE TABLE queue_consumers (
@@ -2839,7 +2843,8 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN consumer_id TEXT;
     ALTER TABLE threads ADD COLUMN consumer_sent_at TEXT;
     ALTER TABLE queue_claims ADD COLUMN released_at TEXT;
-    ALTER TABLE report_fixes ADD COLUMN proposer_consumer_id TEXT;",
+    ALTER TABLE report_fixes ADD COLUMN proposer_consumer_id TEXT;
+    ALTER TABLE feedback ADD COLUMN consumer_id TEXT;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -6496,6 +6501,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE feedback DROP COLUMN consumer_id;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
@@ -6583,6 +6589,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE feedback DROP COLUMN consumer_id;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6649,6 +6656,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE feedback DROP COLUMN consumer_id;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6804,6 +6812,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE feedback DROP COLUMN consumer_id;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6925,6 +6934,7 @@ mod tests {
         }
         assert!(super::has_column(&c, "queue_reporter_tokens", "profile_json").unwrap());
         assert!(super::has_column(&c, "feedback", "queue_event").unwrap());
+        assert!(super::has_column(&c, "feedback", "consumer_id").unwrap());
         for column in ["report_capture", "clip_key"] {
             assert!(
                 super::has_column(&c, "comments", column).unwrap(),

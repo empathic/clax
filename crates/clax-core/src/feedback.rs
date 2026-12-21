@@ -148,8 +148,9 @@ pub struct FeedbackItem {
     /// a reopen rejected (none when a person proposed it; spec
     /// 2026-10-29-feedback-loop-design §6.3), or of the
     /// session whose claim a triage person released: it is read with
-    /// `queue_get` and taken with `queue_claim`. Absent for a comment sent
-    /// to the session.
+    /// `queue_get` and taken with `queue_claim`; or of the session a
+    /// consumer claimed it for (`claimed`), which takes its directory with
+    /// `queue_consume`. Absent for a comment sent to the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_event: Option<QueueEvent>,
     /// For a `reopened` wake by a triage person on the reporter's behalf,
@@ -161,6 +162,10 @@ pub struct FeedbackItem {
     /// claim; absent for anything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_by: Option<String>,
+    /// For a `claimed` wake, the name of the consumer that claimed the
+    /// report for the session; absent for anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by: Option<String>,
     /// The Clax instance the comment is on, for a remote artifact this
     /// home follows: `artifact_id`, `thread_id`, `comment_id`, `url` and
     /// `version` are then the remote's, and the comment tools act on it
@@ -187,14 +192,18 @@ fn reopener(by: Option<&str>) -> String {
 
 /// What a queue tells the sessions watching it (spec
 /// 2026-10-29-feedback-loop-design §7.3): a report was filed, or its
-/// reporter (or triage on their behalf) reopened it; and what it tells
-/// the session whose claim a triage person released (`released`).
+/// reporter (or triage on their behalf) reopened it; what it tells the
+/// session whose claim a triage person released (`released`); and what it
+/// tells the session a consumer claimed a report for (`claimed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueEvent {
     Filed,
     Reopened,
     Released,
+    /// Never stored in `feedback.queue_event`: a row is this event when
+    /// its `consumer_id` is set.
+    Claimed,
 }
 
 impl QueueEvent {
@@ -204,6 +213,7 @@ impl QueueEvent {
             QueueEvent::Filed => "filed",
             QueueEvent::Reopened => "reopened",
             QueueEvent::Released => "released",
+            QueueEvent::Claimed => "claimed",
         }
     }
 
@@ -213,6 +223,7 @@ impl QueueEvent {
             "filed" => Some(QueueEvent::Filed),
             "reopened" => Some(QueueEvent::Reopened),
             "released" => Some(QueueEvent::Released),
+            "claimed" => Some(QueueEvent::Claimed),
             _ => None,
         }
     }
@@ -539,6 +550,10 @@ pub fn render_item(i: &FeedbackItem) -> String {
             by = releaser(i.released_by.as_deref()),
             tail = released_tail(q, &i.thread_id),
         ),
+        (Some(q), Some(QueueEvent::Claimed)) => format!(
+            "This report was claimed for you by consumer \"{by}\" of queue {q}: call queue_consume with queue \"{q}\" for its directory, then work it as the consume-queue skill says. If you already gave it to a worker, do nothing.",
+            by = display_name(i.claimed_by.as_deref().unwrap_or_default()),
+        ),
         (Some(q), None) => format!(
             "This thread is a report of queue {q}: reply with queue_reply, then queue_resolve when done (queue {q}, report_id {tid}).",
             tid = i.thread_id
@@ -660,6 +675,9 @@ pub struct Notice {
     /// As [`FeedbackItem::released_by`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_by: Option<String>,
+    /// As [`FeedbackItem::claimed_by`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by: Option<String>,
     /// The Clax instance the comment is on, for a remote artifact this
     /// home follows: `artifact_id`, `thread_id`, `comment_id` and `url`
     /// are then the remote's, and the line names the artifact by `url`.
@@ -704,6 +722,12 @@ pub fn render_notice(n: &Notice) -> String {
             tid = n.thread_id,
             by = releaser(n.released_by.as_deref()),
             tail = released_tail(q, &n.thread_id),
+        ),
+        (Some(q), Some(QueueEvent::Claimed)) => format!(
+            "[clax] Consumer \"{by}\" claimed a report for you in queue {q}: \"{title}\" ({url}), report {tid}. Call queue_consume with queue \"{q}\" for its directory; if you already gave it to a worker, do nothing.",
+            by = display_name(n.claimed_by.as_deref().unwrap_or_default()),
+            url = n.url,
+            tid = n.thread_id,
         ),
         (Some(q), None) => format!(
             "[clax] New comment on \"{title}\" ({url}), thread {tid}, a report of queue {q}. Call queue_list with queue \"{q}\" to read it, and answer with queue_reply and queue_resolve; if you have already handled it, do nothing.",
@@ -788,6 +812,7 @@ mod tests {
             queue_event: None,
             reopened_by: None,
             released_by: None,
+            claimed_by: None,
             remote: None,
         }
     }
@@ -1281,6 +1306,7 @@ mod tests {
             event: None,
             reopened_by: None,
             released_by: None,
+            claimed_by: None,
             remote: None,
         };
         assert_eq!(
@@ -1302,6 +1328,7 @@ mod tests {
             event: None,
             reopened_by: None,
             released_by: None,
+            claimed_by: None,
             remote: Some(RemoteAt {
                 origin: "https://clax.example".into(),
                 name: "acme".into(),
@@ -1347,6 +1374,7 @@ mod tests {
             event: None,
             reopened_by: None,
             released_by: None,
+            claimed_by: None,
             remote: None,
         };
         let line = render_notice(&n);
@@ -1368,6 +1396,7 @@ mod tests {
             event: Some(QueueEvent::Released),
             reopened_by: None,
             released_by: Some("Ana\nLee".into()),
+            claimed_by: None,
             remote: None,
         };
         assert_eq!(
@@ -1380,6 +1409,7 @@ mod tests {
             queue_id: Some("01JQ".into()),
             queue_event: Some(QueueEvent::Released),
             released_by: Some("Ana".into()),
+            claimed_by: None,
             ..item()
         };
         let text = render_item(&i);
@@ -1400,6 +1430,53 @@ mod tests {
     }
 
     #[test]
+    fn a_claimed_wake_names_its_consumer_and_queue_consume() {
+        let n = Notice {
+            feedback_id: "f".into(),
+            comment_id: "c".into(),
+            thread_id: "01J9T".into(),
+            artifact_id: "7q3k9mzx2b4t".into(),
+            title: "Invoice \"4821\"\n total".into(),
+            url: "http://localhost:7480/a/7q3k9mzx2b4t".into(),
+            queue_id: Some("01JQ".into()),
+            event: Some(QueueEvent::Claimed),
+            reopened_by: None,
+            released_by: None,
+            claimed_by: Some("ci\n\"box\"".into()),
+            remote: None,
+        };
+        assert_eq!(
+            render_notice(&n),
+            "[clax] Consumer \"ci box\" claimed a report for you in queue 01JQ: \"Invoice '4821' total\" (http://localhost:7480/a/7q3k9mzx2b4t), report 01J9T. Call queue_consume with queue \"01JQ\" for its directory; if you already gave it to a worker, do nothing."
+        );
+        let v = serde_json::to_value(&n).unwrap();
+        assert_eq!(v["event"], "claimed");
+        assert_eq!(v["claimed_by"], "ci\n\"box\"");
+        let i = FeedbackItem {
+            queue_id: Some("01JQ".into()),
+            queue_event: Some(QueueEvent::Claimed),
+            claimed_by: Some("ci".into()),
+            ..item()
+        };
+        let text = render_item(&i);
+        assert!(
+            text.ends_with(
+                "\nThis report was claimed for you by consumer \"ci\" of queue 01JQ: call queue_consume with queue \"01JQ\" for its directory, then work it as the consume-queue skill says. If you already gave it to a worker, do nothing."
+            ),
+            "{text}"
+        );
+        assert_eq!(serde_json::to_value(&i).unwrap()["queue_event"], "claimed");
+        assert_eq!(QueueEvent::parse("claimed"), Some(QueueEvent::Claimed));
+        assert_eq!(QueueEvent::Claimed.as_str(), "claimed");
+        assert!(
+            serde_json::to_value(item())
+                .unwrap()
+                .get("claimed_by")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_queue_event_notice_names_queue_get() {
         let n = Notice {
             feedback_id: "f".into(),
@@ -1412,6 +1489,7 @@ mod tests {
             event: Some(QueueEvent::Filed),
             reopened_by: None,
             released_by: None,
+            claimed_by: None,
             remote: None,
         };
         assert_eq!(

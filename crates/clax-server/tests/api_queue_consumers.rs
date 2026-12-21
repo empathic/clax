@@ -671,3 +671,98 @@ async fn a_members_browser_writes_as_a_consumer_from_the_shells_origin_alone() {
             .unwrap();
     assert_eq!(r.status(), 200);
 }
+
+/// A claim made for an agent session tells it: the session's wait for
+/// feedback wakes with the `claimed` wake, though it watches nothing.
+#[tokio::test]
+async fn a_claim_for_a_session_tells_it_and_wakes_its_wait() {
+    let q = setup().await;
+    let (kid, token) = q.consumer("ci", "auto").await;
+    let sid = q.ts.register_session("claude", "w1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wait = q.ts.authed(q.ts.client.get(format!(
+        "{}/api/sessions/{sid}/feedback?tier=wait&wait=600",
+        q.ts.base
+    )));
+    let waiter = tokio::spawn(async move {
+        let body: Value = wait.send().await.unwrap().json().await.unwrap();
+        body
+    });
+    q.ts.wait_feedback_waiters(&sid, 1).await;
+    let (s, v) = q
+        .with_token(
+            &token,
+            "POST",
+            &q.report(&kid, "/claim"),
+            json!({"session": sid}),
+            &[],
+        )
+        .await;
+    assert_eq!((s, &v["told"]), (200, &json!(true)), "{v}");
+    assert_eq!(v["report"]["claim"]["holder_name"], "ci", "{v}");
+    assert!(v["fence"].as_u64().is_some(), "{v}");
+    let got = within("the claim's wake of the session's wait", waiter)
+        .await
+        .unwrap();
+    let items = got["feedback"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{got}");
+    assert_eq!(items[0]["queue_event"], "claimed", "{got}");
+    assert_eq!(items[0]["claimed_by"], "ci", "{got}");
+    assert_eq!(items[0]["thread_id"], q.tid.as_str(), "{got}");
+    assert!(
+        got["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("call queue_consume with queue \"{}\"", q.qid)),
+        "{got}"
+    );
+}
+
+/// A claim for a session that may not be told, or for none, tells no one
+/// and is made as any other.
+#[tokio::test]
+async fn a_claim_tells_no_unknown_or_ended_session_and_none_without_one() {
+    let q = setup().await;
+    let (kid, token) = q.consumer("ci", "auto").await;
+    let ended = q.ts.register_session("claude", "gone").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    q.ts.end_session(&ended).await;
+    for body in [
+        json!({"session": "01J0000000000000000000000Z"}),
+        json!({"session": ended}),
+        json!({}),
+    ] {
+        let (s, v) = q
+            .with_token(&token, "POST", &q.report(&kid, "/claim"), body.clone(), &[])
+            .await;
+        assert_eq!((s, &v["told"]), (200, &json!(false)), "{body}: {v}");
+        assert_eq!(v["report"]["state"], "claimed", "{body}: {v}");
+        let fence = v["fence"].clone();
+        let (s, v) = q
+            .with_token(
+                &token,
+                "POST",
+                &q.report(&kid, "/release"),
+                json!({"retry": true, "fence": fence}),
+                &[],
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+    }
+    let rows = q.ts.store.feedback_rows(&q.tid).unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
+    let (s, v) = q
+        .with_token(
+            &token,
+            "POST",
+            &q.report(&kid, "/claim"),
+            json!({"session": 7}),
+            &[],
+        )
+        .await;
+    assert_eq!((s, code(&v)), (400, "invalid_args"), "{v}");
+}

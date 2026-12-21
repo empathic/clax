@@ -409,7 +409,26 @@ impl Store {
     /// holds it, its own included; `NotFound` for a report not offered to
     /// it, or a consumer that is gone.
     pub fn claim_as_consumer(&self, ctx: &AuditCtx, k: &Consumer, tid: &str) -> Result<Lease> {
-        self.claim_by(ctx, &k.queue_id, tid, &k.id, Some(k))
+        self.claim_as_consumer_for(ctx, k, tid, None)
+            .map(|(lease, _)| lease)
+    }
+
+    /// [`Store::claim_as_consumer`] on behalf of agent session `session`,
+    /// which the claim tells of it ([`Store::tell_claim_in`]) while that
+    /// session is live and acts for a member of the queue. Answers the
+    /// lease and the session and thread told (empty when none was).
+    ///
+    /// # Errors
+    /// [`Store::claim_as_consumer`]'s; a session that may not be told is
+    /// none.
+    pub fn claim_as_consumer_for(
+        &self,
+        ctx: &AuditCtx,
+        k: &Consumer,
+        tid: &str,
+        session: Option<&str>,
+    ) -> Result<(Lease, Touched)> {
+        self.claim_by(ctx, &k.queue_id, tid, &k.id, Some(k), session)
     }
 
     /// Extends consumer `k`'s live lease on report `tid`, as

@@ -2435,12 +2435,15 @@ impl Store {
     /// (`fix_proposed`, until it is reopened); `unknown_session` for a
     /// session that is not live.
     pub fn claim(&self, ctx: &AuditCtx, qid: &str, tid: &str, sid: &str) -> Result<Lease> {
-        self.claim_by(ctx, qid, tid, sid, None)
+        self.claim_by(ctx, qid, tid, sid, None, None)
+            .map(|(lease, _)| lease)
     }
 
     /// [`Store::claim`] by session `sid`, or with `consumer` by that
     /// consumer (`sid` its ID), which claims only a report it sees
-    /// ([`consumers`]) and owns no thread.
+    /// ([`consumers`]) and owns no thread. A consumer's claim tells session
+    /// `tell` of it ([`Store::tell_claim_in`]) in the same transaction;
+    /// answers the lease and the sessions told.
     fn claim_by(
         &self,
         ctx: &AuditCtx,
@@ -2448,7 +2451,8 @@ impl Store {
         tid: &str,
         sid: &str,
         consumer: Option<&Consumer>,
-    ) -> Result<Lease> {
+        tell: Option<&str>,
+    ) -> Result<(Lease, Touched)> {
         let now_utc = self.now_utc();
         let now = clax_core::time::stamp(now_utc);
         let expires_at = later(now_utc, LEASE_SECS);
@@ -2528,14 +2532,19 @@ impl Store {
             rec.ids.artifact = Some(aid);
             rec.ids.thread = Some(tid.to_string());
             self.record_audit(tx, ctx, rec)?;
+            let told = match (consumer, tell) {
+                (Some(_), Some(session)) => self.tell_claim_in(tx, qid, tid, sid, session)?,
+                _ => Touched::default(),
+            };
             let report =
                 report_in(tx, &q, tid, Visibility::All, &now)?.ok_or(CoreError::NotFound)?;
-            Ok(Lease {
+            let lease = Lease {
                 lease_id,
                 expires_at: expires_at.clone(),
                 fence,
                 report,
-            })
+            };
+            Ok((lease, told))
         })
     }
 

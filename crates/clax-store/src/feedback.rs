@@ -94,9 +94,9 @@ fn live_targets(c: &Connection, aid: &str, owner: Option<&str>) -> Result<Vec<St
 /// Releases session `sid` after it ended: drops its watches, scope watches and queue watches; each of its
 /// undelivered rows is deleted when another live session is a target of the
 /// same comment, else untargeted for the next session that publishes or watches.
-/// Its undelivered queue wakes ([`Store::notify_queue_event_in`]) are
-/// deleted: a wake is that session's alone, and the report waits in its
-/// queue for whoever lists it.
+/// Its undelivered queue wakes ([`Store::notify_queue_event_in`], and a
+/// consumer's claim, [`Store::tell_claim_in`]) are deleted: a wake is that
+/// session's alone, and the report waits in its queue for whoever lists it.
 pub(crate) fn release_session(tx: &Transaction<'_>, sid: &str, now: &str) -> Result<Touched> {
     let mut touched = Touched::default();
     tx.execute("DELETE FROM watches WHERE session_id = ?1", params![sid])?;
@@ -110,7 +110,8 @@ pub(crate) fn release_session(tx: &Transaction<'_>, sid: &str, now: &str) -> Res
     )?;
     let rows: Vec<(String, String, String, String, bool)> = {
         let mut stmt = tx.prepare(
-            "SELECT f.id, f.comment_id, f.thread_id, t.artifact_id, f.queue_event IS NOT NULL
+            "SELECT f.id, f.comment_id, f.thread_id, t.artifact_id,
+                    f.queue_event IS NOT NULL OR f.consumer_id IS NOT NULL
              FROM feedback f JOIN threads t ON t.id = f.thread_id
              WHERE f.target_session_id = ?1 AND f.delivered_at IS NULL",
         )?;
@@ -128,7 +129,7 @@ pub(crate) fn release_session(tx: &Transaction<'_>, sid: &str, now: &str) -> Res
         let other_live: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM feedback f JOIN sessions s ON s.id = f.target_session_id
               WHERE f.comment_id = ?1 AND f.id <> ?2 AND s.ended_at IS NULL
-                AND f.queue_event IS NULL)",
+                AND f.queue_event IS NULL AND f.consumer_id IS NULL)",
             params![comment_id, id],
             |r| r.get(0),
         )?;
@@ -182,6 +183,16 @@ enum QueueRow {
     /// The session's person is no longer a member, the session ended, or
     /// the queue is gone: never handed over or told of.
     Gone,
+}
+
+/// The queue's wake a feedback row is: `claimed` when it names a consumer
+/// (`claimed`, [`Store::tell_claim_in`]), else its stored `queue_event`.
+fn wake_event(stored: Option<&str>, claimed: bool) -> Option<QueueEvent> {
+    if claimed {
+        Some(QueueEvent::Claimed)
+    } else {
+        stored.and_then(QueueEvent::parse)
+    }
 }
 
 /// [`QueueRow`] for a row on a thread of queue `queue_id` (`None`: of no
@@ -545,6 +556,8 @@ struct Pending {
     queue_id: Option<String>,
     /// The queue's wake the row is, when it is one.
     queue_event: Option<QueueEvent>,
+    /// For a `claimed` wake, its consumer's name (its ID once it is gone).
+    claimed_by: Option<String>,
     /// The comment is a reporter's (through a reporter token).
     by_reporter: bool,
 }
@@ -1147,6 +1160,61 @@ impl Store {
         self.queue_wake_rows_in(tx, qid, tid, &aid, comment_id, event, vec![sid.to_string()])
     }
 
+    /// Tells session `sid` that consumer `consumer_id` claimed report `tid`
+    /// of queue `qid` for it, in the claim's transaction: a `claimed` wake,
+    /// a feedback row for the report's first comment (the filing's note, as
+    /// a `filed` wake has) with `consumer_id` set and no `queue_event`,
+    /// only while `sid` is live and acts for a member of the queue. A row
+    /// the session already has for that comment (a `filed` wake, a comment
+    /// sent to it, an earlier claim's) becomes this claim's, undelivered
+    /// and unannounced again, so each claim is told once. Answers the
+    /// session and the thread when it was told, else nothing.
+    ///
+    /// # Errors
+    /// `NotFound` for no such thread; database errors.
+    pub(crate) fn tell_claim_in(
+        &self,
+        tx: &Transaction<'_>,
+        qid: &str,
+        tid: &str,
+        consumer_id: &str,
+        sid: &str,
+    ) -> Result<Touched> {
+        let mut touched = Touched::default();
+        if !super::queues::session_is_member_in(tx, qid, sid)? {
+            return Ok(touched);
+        }
+        let (aid, comment_id): (String, String) = tx
+            .query_row(
+                "SELECT t.artifact_id, c.id FROM threads t JOIN comments c ON c.thread_id = t.id
+                 WHERE t.id = ?1 ORDER BY c.created_at, c.id LIMIT 1",
+                params![tid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)?;
+        let now = self.now();
+        let again = tx.execute(
+            "UPDATE feedback SET consumer_id = ?3, queue_event = NULL, created_at = ?4,
+                delivered_at = NULL, delivery_tier = NULL, acknowledged_at = NULL,
+                resend_count = 0, last_sent_at = NULL, untargeted_at = NULL,
+                push_failed_at = NULL, notified_at = NULL, placeholder_at = NULL,
+                no_access_at = NULL, batch_id = NULL
+             WHERE comment_id = ?1 AND target_session_id = ?2",
+            params![comment_id, sid, consumer_id, now],
+        )?;
+        if again == 0 {
+            tx.execute(
+                "INSERT INTO feedback (id, thread_id, comment_id, target_session_id, created_at, consumer_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![new_ulid(), tid, comment_id, sid, now, consumer_id],
+            )?;
+        }
+        touched.targets.insert(sid.to_string());
+        touched.threads.insert((aid, tid.to_string()));
+        Ok(touched)
+    }
+
     /// One queue wake row for comment `comment_id` of report `tid` (on
     /// artifact `aid`) per session of `sessions` that is live and acts for
     /// a member of queue `qid`, and has no row for the comment yet.
@@ -1558,10 +1626,14 @@ impl Store {
                             told: r.get(18)?,
                             gone_told: r.get(21)?,
                             queue_id: r.get(22)?,
-                            queue_event: r
-                                .get::<_, Option<String>>(23)?
-                                .as_deref()
-                                .and_then(QueueEvent::parse),
+                            queue_event: wake_event(
+                                r.get::<_, Option<String>>(23)?.as_deref(),
+                                r.get::<_, Option<String>>(25)?.is_some(),
+                            ),
+                            claimed_by: match r.get::<_, Option<String>>(25)? {
+                                Some(id) => Some(r.get::<_, Option<String>>(26)?.unwrap_or(id)),
+                                None => None,
+                            },
                             by_reporter: r.get(24)?,
                             writer: if r.get::<_, String>(19)? == AUTHOR_AGENT {
                                 Author::System
@@ -1810,6 +1882,7 @@ impl Store {
                 queue_id: p.queue_id,
                 reopened_by,
                 released_by,
+                claimed_by: p.claimed_by,
                 queue_event: p.queue_event,
                 remote: None,
             };
@@ -2190,7 +2263,9 @@ impl Store {
             let rows = {
                 let mut stmt = tx.prepare(
                     "SELECT f.id, f.comment_id, f.thread_id, t.artifact_id, a.title, t.queue_id,
-                            f.queue_event, c.reporter_id IS NOT NULL, c.author_name, c.author_public_id
+                            f.queue_event, c.reporter_id IS NOT NULL, c.author_name, c.author_public_id,
+                            f.consumer_id,
+                            (SELECT k.name FROM queue_consumers k WHERE k.id = f.consumer_id)
                      FROM feedback f
                      JOIN comments c ON c.id = f.comment_id
                      JOIN threads t ON t.id = f.thread_id
@@ -2199,7 +2274,7 @@ impl Store {
                        AND f.delivered_at IS NULL AND f.notified_at IS NULL
                        AND a.deleted_at IS NULL AND t.status = 'open'
                        AND (?2 IS NULL OR t.queue_id = ?2)
-                       AND (f.queue_event IS NOT NULL
+                       AND (f.queue_event IS NOT NULL OR f.consumer_id IS NOT NULL
                             OR EXISTS (SELECT 1 FROM watches w WHERE w.session_id = f.target_session_id
                                        AND w.artifact_id = t.artifact_id AND w.replies_armed = 1))
                      ORDER BY f.created_at, f.id",
@@ -2216,6 +2291,8 @@ impl Store {
                         r.get::<_, bool>(7)?,
                         r.get::<_, String>(8)?,
                         r.get::<_, Option<String>>(9)?,
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<String>>(11)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
@@ -2233,9 +2310,12 @@ impl Store {
                 by_reporter,
                 author,
                 author_public_id,
+                consumer_id,
+                consumer_name,
             ) in rows
             {
-                let event = event.as_deref().and_then(QueueEvent::parse);
+                let event = wake_event(event.as_deref(), consumer_id.is_some());
+                let claimed_by = consumer_id.map(|id| consumer_name.unwrap_or(id));
                 // A triage person's reopen names them; a reporter's names no one.
                 let reopened_by = (event == Some(QueueEvent::Reopened) && !by_reporter).then(|| {
                     vis.label(&author, &Author::of_viewer(author_public_id.as_deref()))
@@ -2302,6 +2382,7 @@ impl Store {
                         event,
                         reopened_by,
                         released_by,
+                        claimed_by,
                         remote: None,
                     };
                     // A followed remote artifact's comment is named as there.
@@ -2388,7 +2469,8 @@ impl Store {
 }
 
 /// The rows [`Store::take_feedback`] hands over: targeted to session `?1`,
-/// of artifact `?2` (`NULL`: any), armed watches only when `?3`, resends
+/// of artifact `?2` (`NULL`: any), armed watches only when `?3` (a queue's
+/// wake, `queue_event` or `consumer_id` set, needs no watch), resends
 /// when `?4` (under `?5` resends, last sent at or before `?6`), and none
 /// that `codex queue` failed to take when `?7`.
 pub(crate) const TAKE_FEEDBACK: &str = "SELECT f.id, f.thread_id, f.comment_id, f.delivered_at IS NOT NULL AS delivered,
@@ -2396,7 +2478,8 @@ pub(crate) const TAKE_FEEDBACK: &str = "SELECT f.id, f.thread_id, f.comment_id, 
                         c.author_name, c.body, c.created_at, c.via_page,
                         f.batch_id, b.size, b.note, b.sent_by, b.sender, f.placeholder_at IS NOT NULL,
                         c.author_kind, c.author_public_id, f.no_access_at IS NOT NULL, t.queue_id,
-                        f.queue_event, c.reporter_id IS NOT NULL
+                        f.queue_event, c.reporter_id IS NOT NULL, f.consumer_id,
+                        (SELECT k.name FROM queue_consumers k WHERE k.id = f.consumer_id)
                  FROM feedback f
                  LEFT JOIN send_batches b ON b.id = f.batch_id
                  JOIN threads t ON t.id = f.thread_id
@@ -2405,7 +2488,7 @@ pub(crate) const TAKE_FEEDBACK: &str = "SELECT f.id, f.thread_id, f.comment_id, 
                  WHERE f.target_session_id = ?1
                    AND a.deleted_at IS NULL AND t.status = 'open'
                    AND (?2 IS NULL OR t.artifact_id = ?2)
-                   AND (NOT ?3 OR f.queue_event IS NOT NULL
+                   AND (NOT ?3 OR f.queue_event IS NOT NULL OR f.consumer_id IS NOT NULL
                         OR EXISTS (SELECT 1 FROM watches w WHERE w.session_id = f.target_session_id
                                    AND w.artifact_id = t.artifact_id AND w.replies_armed = 1))
                    AND (?7 = 0 OR f.push_failed_at IS NULL)
@@ -2457,7 +2540,7 @@ pub(crate) const FEEDBACK_STATES: &str =
        JOIN threads t ON t.id = f.thread_id
        LEFT JOIN sessions s ON s.id = f.target_session_id
        LEFT JOIN watches w ON w.session_id = f.target_session_id AND w.artifact_id = t.artifact_id
-      WHERE f.queue_event IS NULL
+      WHERE f.queue_event IS NULL AND f.consumer_id IS NULL
       ORDER BY f.thread_id, f.created_at, f.id";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3558,6 +3641,126 @@ mod tests {
             .unwrap();
         assert!(woken.targets.is_empty(), "{woken:?}");
         assert!(take(&st, &m, Tier::Wait).is_empty());
+    }
+
+    /// Queue `qid`'s `auto` consumer named `ci`.
+    fn ci(st: &Store, qid: &str) -> clax_core::queue::Consumer {
+        st.create_consumer(DAEMON, qid, "ci", clax_core::queue::ConsumerMode::Auto)
+            .unwrap()
+            .0
+    }
+
+    /// `k` claims report `tid` for session `sid`; the sessions told.
+    fn claim_for(st: &Store, k: &clax_core::queue::Consumer, tid: &str, sid: &str) -> Vec<String> {
+        let (_, told) = st.claim_as_consumer_for(DAEMON, k, tid, Some(sid)).unwrap();
+        told.targets.into_iter().collect()
+    }
+
+    /// `k` lets report `tid` go, still offered to it.
+    fn let_go(st: &Store, k: &clax_core::queue::Consumer, tid: &str) {
+        st.release_as_consumer(DAEMON, k, tid, None, true, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_consumers_claim_tells_its_session_once_per_claim_without_a_watch() {
+        let (_d, st) = store();
+        let (qid, tok) = report_queue(&st);
+        let tid = file_titled(&st, &qid, &tok, "Invoice 4821");
+        let k = ci(&st, &qid);
+        // Watching nothing: not the queue, not the report's artifact.
+        let s = session(&st, "claude", "s");
+        assert_eq!(claim_for(&st, &k, &tid, &s), [s.as_str()]);
+        assert_eq!(st.feedback_rows(&tid).unwrap().len(), 1);
+        assert_eq!(
+            st.feedback_state(&tid, false).unwrap(),
+            None,
+            "a claim's wake is no delivery of the report"
+        );
+
+        // The notices path announces it once.
+        let n = notices(&st, &s);
+        assert_eq!(n.len(), 1, "{n:?}");
+        assert_eq!(
+            (
+                n[0].event,
+                n[0].claimed_by.as_deref(),
+                n[0].queue_id.as_deref(),
+                n[0].thread_id.as_str()
+            ),
+            (
+                Some(QueueEvent::Claimed),
+                Some("ci"),
+                Some(qid.as_str()),
+                tid.as_str()
+            )
+        );
+        assert!(
+            clax_core::feedback::render_notice(&n[0]).starts_with("[clax] Consumer \"ci\" claimed"),
+            "{n:?}"
+        );
+        assert!(notices(&st, &s).is_empty(), "announced once");
+
+        // Each armed-only tier takes it, once per claim: the Stop hook's
+        // now, then Pi's inject and Codex's queue after the report is
+        // claimed for the session again.
+        for tier in [Tier::StopHook, Tier::Inject, Tier::Queue] {
+            let items = take(&st, &s, tier);
+            assert_eq!(items.len(), 1, "{tier:?}: {items:?}");
+            assert_eq!(items[0].queue_event, Some(QueueEvent::Claimed), "{tier:?}");
+            assert_eq!(items[0].claimed_by.as_deref(), Some("ci"), "{tier:?}");
+            assert_eq!(items[0].thread_id, tid, "{tier:?}");
+            assert!(take(&st, &s, tier).is_empty(), "{tier:?}: told once");
+            let_go(&st, &k, &tid);
+            assert_eq!(claim_for(&st, &k, &tid, &s), [s.as_str()], "{tier:?}");
+            assert_eq!(
+                st.feedback_rows(&tid).unwrap().len(),
+                1,
+                "the claim again reuses the session's row"
+            );
+        }
+        // The last claim is announced again too.
+        assert_eq!(notices(&st, &s).len(), 1);
+        // A claim's wake is not the session's report: the thread stays
+        // unowned.
+        assert_eq!(st.thread_target(&tid).unwrap(), None);
+    }
+
+    #[test]
+    fn a_claim_for_a_session_holding_the_filed_wake_takes_that_row() {
+        let (_d, st) = store();
+        let (qid, tok) = report_queue(&st);
+        let w = session(&st, "claude", "w");
+        st.watch_queue(&qid, &w).unwrap();
+        let tid = file_titled(&st, &qid, &tok, "Invoice 4821");
+        let k = ci(&st, &qid);
+        let items = take(&st, &w, Tier::StopHook);
+        assert_eq!(items[0].queue_event, Some(QueueEvent::Filed));
+        assert_eq!(claim_for(&st, &k, &tid, &w), [w.as_str()]);
+        let rows = st.feedback_rows(&tid).unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].delivered_at, None, "undelivered again");
+        let items = take(&st, &w, Tier::StopHook);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].queue_event, Some(QueueEvent::Claimed));
+    }
+
+    #[test]
+    fn a_claim_tells_no_session_that_may_not_be_told() {
+        let (_d, st) = store();
+        let (qid, tok) = report_queue(&st);
+        let tid = file_titled(&st, &qid, &tok, "Invoice 4821");
+        let k = ci(&st, &qid);
+        let ended = session(&st, "claude", "ended");
+        st.end_session(DAEMON, &ended).unwrap();
+        for sid in ["01J0000000000000000000000Z", ended.as_str()] {
+            assert!(claim_for(&st, &k, &tid, sid).is_empty(), "{sid}");
+            let_go(&st, &k, &tid);
+        }
+        let (lease, told) = st.claim_as_consumer_for(DAEMON, &k, &tid, None).unwrap();
+        assert!(told.is_empty());
+        assert_eq!(lease.report.claim.unwrap().holder_name, "ci");
+        assert!(st.feedback_rows(&tid).unwrap().is_empty());
     }
 
     #[test]

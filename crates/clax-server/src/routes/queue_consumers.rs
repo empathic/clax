@@ -7,9 +7,10 @@
 //!   [`MAX_CONSUMER_WAIT_SECS`]) for one; `{report: null}` after the wait.
 //! - `GET …/reports/<tid>` → `{report}`; `…/clip`, `…/comments/<cid>/clip`
 //!   → the PNG; `…/diagnostics?capture=` → `{lines}`.
-//! - `POST …/reports/<tid>/claim` → the lease, of a report offered to it
-//!   now that no live lease holds (409 `thread_taken` otherwise, its own
-//!   included); `…/renew {fence?}` → the lease; `…/release {note?, retry?,
+//! - `POST …/reports/<tid>/claim {session?}` → the lease and `told`, of a
+//!   report offered to it now that no live lease holds (409
+//!   `thread_taken` otherwise, its own included), telling `session` of it
+//!   when that session may be told; `…/renew {fence?}` → the lease; `…/release {note?, retry?,
 //!   fence?}` → `{report}`; `…/comments {body, fence?}` → 201 `{comment,
 //!   report}`; `…/fix {summary, url?, commit?, release?, verify_url?,
 //!   verify_after?, fence?}` → `{report}`; `…/resolve {reason?, fence?}` →
@@ -357,24 +358,41 @@ pub async fn diagnostics(
     Ok(Json(json!({ "lines": lines.unwrap_or_default() })))
 }
 
-/// `POST …/reports/<tid>/claim` → the lease: the consumer claims a report
-/// offered to it now that no live lease holds, its own included.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimBody {
+    #[serde(default)]
+    session: Option<String>,
+}
+
+/// `POST …/reports/<tid>/claim {session?}` → the lease and `told`: the
+/// consumer claims a report offered to it now that no live lease holds,
+/// its own included. With `session`, the agent session the claim is made
+/// for is told of it (a `claimed` wake, `told: true`) while it is live and
+/// acts for a member of the queue; any other session is not told, and the
+/// claim stands.
 pub async fn claim(
     State(s): State<AppState>,
     k: ConsumerCall<ConsumerClaim>,
     _o: SameOrigin,
     audit: DeferredAudit,
     p: Result<Path<(String, String, String)>, PathRejection>,
+    raw: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let (qid, _, tid) = path(p)?;
+    let b: ClaimBody = optional_body(&raw)?;
     let ctx = k.ctx(audit);
     let k = k.consumer;
     let t = tid.clone();
-    let lease = s
-        .store_call(move |st| st.claim_as_consumer(&ctx, &k, &t))
+    let (lease, woken) = s
+        .store_call(move |st| st.claim_as_consumer_for(&ctx, &k, &t, b.session.as_deref()))
         .await?;
     announce_report(&s, &qid, &tid).await;
-    Ok(Json(json!(lease)))
+    let told = !woken.targets.is_empty();
+    super::queue_reporter::wake_watchers(&s, woken).await;
+    let mut v = json!(lease);
+    v["told"] = json!(told);
+    Ok(Json(v))
 }
 
 #[derive(Deserialize, Default)]
