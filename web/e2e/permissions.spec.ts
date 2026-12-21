@@ -162,3 +162,25 @@ test("the Permissions panel revokes the internet and the page asks again", async
   await ask.getByRole("button", { name: "Don't allow", exact: true }).click();
   expect(await answer).toBe("not_granted");
 });
+
+test("a clax waiting to be framed is named by its title in the bar and the panel, and the framed clax's panel says who may show it", async ({ page }) => {
+  const shown = await publishWith(d.base, d.token, "Budget", PAGE, { frame: { share: "*" } }, CONTRACT);
+  const B = shown.artifact.id;
+  const { artifact } = await publishWith(d.base, d.token, "Forecast frames", PAGE, { frame: { sites: [B] } }, CONTRACT);
+  await openArtifact(page, d.base, artifact.id, 1);
+  await expect(barText(page)).toHaveText("v1 asks for: other claxen (“Budget”)");
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Permissions…" }).click();
+  const panel = page.getByRole("dialog", { name: /Permissions for/ });
+  const row = panel.locator("[data-permission='pending:frame']");
+  await expect(row).toContainText("Other claxen (“Budget”)");
+  await expect(row).toContainText("Waiting for approval");
+  await expect(panel.locator("[data-testid=frame-share]")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  await openArtifact(page, d.base, B, 1);
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Permissions…" }).click();
+  await expect(page.getByRole("dialog", { name: /Permissions for/ }).locator("[data-testid=frame-share]"))
+    .toHaveText("This clax's declaration lets any website show it inside its pages, even while you are signed in to it.");
+});
