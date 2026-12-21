@@ -50,17 +50,17 @@ worker-test-native:
 fmt:
     cargo fmt --all
 
-# Install clax from this checkout into $CARGO_HOME/bin (~/.cargo/bin), built with Bazel (natively without it), stop the agents' daemon if it runs that binary (the next agent call starts the new build), register the plugins with each harness found, and point the plugins at that binary (clax init sets the bin setting)
+# Install clax from this checkout into $CARGO_HOME/bin (~/.cargo/bin), built with Bazel (natively without it), stop the agents' daemon if it runs that binary (the next agent call starts the new build), register the plugins with each harness found, and point the plugins at that binary (clax init sets the bin setting); stops when a harness keeps its own copy of the plugin, such as Pi's npm package (clax init --stop-if-installed)
 install:
     ./scripts/run.sh install
     . scripts/dev-home.sh && stop_installed_daemon "${CLAX_HOME:-$HOME/.clax}" "${CARGO_HOME:-$HOME/.cargo}/bin/clax"
-    "${CARGO_HOME:-$HOME/.cargo}/bin/clax" init
+    "${CARGO_HOME:-$HOME/.cargo}/bin/clax" init --stop-if-installed
 
 # Install clax from this checkout, built natively (Cargo and pnpm)
 install-native:
     CLAX_BUILD=native ./scripts/run.sh install
     . scripts/dev-home.sh && stop_installed_daemon "${CLAX_HOME:-$HOME/.clax}" "${CARGO_HOME:-$HOME/.cargo}/bin/clax"
-    "${CARGO_HOME:-$HOME/.cargo}/bin/clax" init
+    "${CARGO_HOME:-$HOME/.cargo}/bin/clax" init --stop-if-installed
 
 # Remove the plugin registrations and the bin setting naming the installed clax (clax uninit), stop the agents' daemon if it runs that clax, and remove it
 uninstall:
