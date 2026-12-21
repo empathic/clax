@@ -117,6 +117,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
     let result = rt.block_on(shim::run(
         harness,
         home,
+        port,
         refresh,
         discover,
         Duration::from_millis(a.heartbeat_interval_ms.max(1)),

@@ -129,6 +129,7 @@ async fn mcp_lists_the_tools(path: &str) {
             "publish",
             "publish_public",
             "queue_claim",
+            "queue_consume",
             "queue_fix",
             "queue_get",
             "queue_list",

@@ -24,6 +24,9 @@ use std::time::Duration;
 pub const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(60);
 /// Deadline for ending the session once the transport has closed.
 const END_TIMEOUT: Duration = Duration::from_secs(3);
+/// Deadline for the `queue_consume` processes to release what they hold
+/// and exit once the transport has closed; each is killed after it.
+const CONSUMERS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The harness that spawned the shim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,9 +202,16 @@ fn parse_lsof_cwd(out: &str) -> Option<PathBuf> {
 /// shim when it unloads or reloads a project, and its sessions go on. A
 /// session ended meanwhile (the plugin's `session-end` hook) is not
 /// registered again until that opencode session's next call.
+///
+/// `queue_consume` runs this same binary as `clax queue consume` on
+/// `home` with `--port port` ([`crate::consume`]); once the transport has
+/// closed, every such process is stopped (its claims released) before the
+/// sessions are ended, and the pipe that stops it closes with the shim
+/// however it exits.
 pub async fn run(
     harness: Harness,
     home: &Home,
+    port: u16,
     refresh: Refresh,
     discover: Refresh,
     heartbeat: Duration,
@@ -281,6 +291,25 @@ pub async fn run(
     let mut tools = ClaxTools::new(client.clone(), String::new(), None, home.log_path())
         .with_plugin_version(plugin_version)
         .with_git(git);
+    let consumers = match std::env::current_exe() {
+        Ok(exe) => Some(crate::consume::Consumers::new(
+            exe,
+            home.root().to_path_buf(),
+            port,
+        )),
+        Err(e) => {
+            tracing::warn!("queue_consume cannot run: this binary's path is unknown: {e}");
+            None
+        }
+    };
+    if let Some(c) = &consumers {
+        tools = tools.with_consumers(c.clone());
+    }
+    let stop_consumers = async || {
+        if let Some(c) = &consumers {
+            c.stop_all(CONSUMERS_TIMEOUT).await;
+        }
+    };
     if let Some(probe) = upgrade_hold {
         tools = tools.with_upgrade_hold(probe);
     }
@@ -294,6 +323,7 @@ pub async fn run(
     if harness == Harness::Opencode {
         let conversations = Arc::new(Conversations::new(harness, tools, reg, connect, heartbeat));
         let served = serve(conversations.clone(), None).await;
+        stop_consumers().await;
         conversations.leave_all(END_TIMEOUT).await;
         return served;
     }
@@ -302,6 +332,7 @@ pub async fn run(
         let tools = tools.with_unbounded_wait(true);
         let conversations = Arc::new(Conversations::new(harness, tools, reg, connect, heartbeat));
         let served = serve(conversations.clone(), None).await;
+        stop_consumers().await;
         for root in conversations.end_all(END_TIMEOUT).await {
             remove_hook_files(home, &root);
         }
@@ -310,6 +341,7 @@ pub async fn run(
     }
     let beating = tokio::spawn(beat(client.clone(), heartbeat, false));
     let served = serve(tools.clone(), forward.then(|| client.clone())).await;
+    stop_consumers().await;
     beating.abort();
     end(&tools, END_TIMEOUT).await;
     served

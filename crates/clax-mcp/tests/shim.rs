@@ -385,6 +385,7 @@ async fn serves_the_tools_and_registers_the_harness_session() {
             "publish",
             "publish_public",
             "queue_claim",
+            "queue_consume",
             "queue_fix",
             "queue_get",
             "queue_list",
@@ -550,7 +551,7 @@ async fn a_daemon_that_cannot_start_is_reported_as_unreachable() {
     std::fs::write(dir.path().join("ax"), "not a directory").unwrap();
     let mut shim = Shim::start_in(dir, None).await;
 
-    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 43);
+    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 44);
     let r = within("the tool's answer", shim.call("list", json!({}))).await;
     let (v, is_error) = body(&r);
     assert!(is_error, "{v}");
@@ -836,7 +837,7 @@ async fn comment(shim: &Shim, aid: &str, body: &'static str) {
 #[tokio::test]
 async fn an_antigravity_shim_registers_no_session_before_a_call() {
     let shim = Shim::start_antigravity().await;
-    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 43);
+    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 44);
     assert_eq!(shim.antigravity_sessions().await, Vec::<Value>::new());
     shim.finish().await;
 }
@@ -1236,5 +1237,169 @@ async fn a_wait_with_a_timeout_is_bounded() {
     assert_eq!(shim.expire(&sid).await, 1);
     let v = ok(&wait_result(wait).await);
     assert_eq!(v["call_again"], true, "{v}");
+    shim.finish().await;
+}
+
+/// Files a report titled `title` into queue `qid` of `shim`'s home, as a
+/// reporter of the app would; its ID.
+fn file_report(shim: &Shim, qid: &str, title: &str) -> String {
+    use clax_store::queues::{ExternalScope, NewReport, ReporterToken};
+    let token = ReporterToken {
+        queue_id: qid.to_string(),
+        service_grant_id: "g1".into(),
+        reporter_id: "emp-1".into(),
+        origin: "https://app.example.com".into(),
+        public_key: String::new(),
+        expires_at: "2099-01-01T00:00:00.000Z".into(),
+        profile: None,
+    };
+    clax_store::Store::open(&shim.home())
+        .unwrap()
+        .file_report(
+            &clax_core::audit::AuditCtx::DAEMON,
+            qid,
+            Some(&token),
+            ExternalScope::Instance,
+            NewReport {
+                external_id: Some(format!("invoice:{title}")),
+                url: "https://app.example.com/invoices/4821".into(),
+                title: title.into(),
+                anchor: serde_json::from_value(clax_testkit::element_anchor()).unwrap(),
+                body: "The total is wrong".into(),
+                author_name: "emp-1".into(),
+                metadata: Value::Null,
+                revision: None,
+                clip: None,
+                context: None,
+                server: None,
+                diagnostics: None,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+/// A `queue_consume` result's JSON, and the text of the feedback handed
+/// over with it (empty when none was).
+async fn consume(shim: &Shim, args: Value) -> (Value, String) {
+    let r = shim.call("queue_consume", args).await;
+    let text = |i: usize| r.content[i].as_text().expect("text content").text.clone();
+    let v: Value = serde_json::from_str(&text(0)).expect("result text is JSON");
+    assert_ne!(r.is_error, Some(true), "{v}");
+    let handed = (1..r.content.len()).map(text).collect();
+    (v, handed)
+}
+
+/// `queue_consume` hosts `clax queue consume` for the shim's session: it
+/// starts it, the session is told of each claim, a report's files and
+/// instructions are in its `dir`, an outcome written there moves it to
+/// `ended`, `release` gives one back, and `stop` ends the process.
+#[tokio::test]
+async fn queue_consume_runs_a_consumer_for_the_session() {
+    let shim = Shim::start(None).await;
+    ok(&shim.call("status", json!({})).await);
+    let qid = clax_store::Store::open(&shim.home())
+        .unwrap()
+        .create_queue(
+            &clax_core::audit::AuditCtx::DAEMON,
+            None,
+            clax_store::queues::NewQueue {
+                name: "App reports".into(),
+                origins: vec!["https://app.example.com".into()],
+                reporters_see: clax_core::queue::ReportersSee::Own,
+            },
+        )
+        .unwrap()
+        .id;
+    let fixed = file_report(&shim, &qid, "Invoice 4821");
+    let released = file_report(&shim, &qid, "Invoice 4822");
+    let added = std::process::Command::new(clax_bin(None))
+        .args(["queue", "consumer", "add", "ci", "--auto", "--queue", &qid])
+        .env("CLAX_HOME", shim.home().root())
+        .env("CLAX_CODEX_BIN", "")
+        .env("CLAX_CHANNEL", "owner")
+        .env("HOME", shim.dir.path())
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{added:?}");
+
+    let (started, handed) = consume(&shim, json!({"queue": qid})).await;
+    assert_eq!(started["running"], true, "{started}");
+    assert_eq!(started["consumer"]["name"], "ci", "{started}");
+    assert_eq!(started["parallel"], 1, "{started}");
+    assert!(started["wake"]["do"].is_string(), "{started}");
+
+    // Each claim is told to the session, and handed over with a call.
+    let told = std::cell::RefCell::new(handed);
+    let status = || async {
+        let (v, handed) = consume(&shim, json!({"queue": qid})).await;
+        told.borrow_mut().push_str(&handed);
+        v
+    };
+    let held = until("the first report held", || async {
+        let v = status().await;
+        (v["held"][0]["report"] == fixed.as_str()).then_some(v)
+    })
+    .await;
+    let h = &held["held"][0];
+    assert_eq!(h["title"], "Invoice 4821", "{held}");
+    let dir = PathBuf::from(h["dir"].as_str().unwrap());
+    assert!(dir.join("report.json").is_file(), "{held}");
+    assert_eq!(
+        h["instructions"],
+        dir.join("instructions.md").to_str().unwrap()
+    );
+    assert!(dir.join("instructions.md").is_file(), "{held}");
+
+    std::fs::write(
+        dir.join("outcome.json"),
+        r#"{"outcome":"fix","summary":"Totals now include tax"}"#,
+    )
+    .unwrap();
+    let next = until("the fix posted and the next report held", || async {
+        let v = status().await;
+        (v["ended"][0]["report"] == fixed.as_str() && v["held"][0]["report"] == released.as_str())
+            .then_some(v)
+    })
+    .await;
+    assert_eq!(next["ended"][0]["outcome"], "fix", "{next}");
+    let report = async |tid: &str| {
+        shim.get(&format!("/api/queues/{qid}/reports/{tid}")).await["report"].clone()
+    };
+    assert_eq!(report(&fixed).await["state"], "fix_proposed");
+    let told = told.take();
+    let claim = format!("This report was claimed for you by consumer \"ci\" of queue {qid}");
+    assert_eq!(told.matches(&claim).count(), 2, "{told}");
+    for tid in [&fixed, &released] {
+        assert!(
+            told.contains(&format!("thread {tid}\n")),
+            "the claim of {tid} was not handed over: {told}"
+        );
+    }
+
+    let (after, _) = consume(
+        &shim,
+        json!({"queue": qid, "release": released, "note": "Needs the customer's data"}),
+    )
+    .await;
+    let after = if after["held"] == json!([]) {
+        after
+    } else {
+        until("the release posted", || async {
+            let (v, _) = consume(&shim, json!({"queue": qid})).await;
+            (v["held"] == json!([])).then_some(v)
+        })
+        .await
+    };
+    assert_eq!(after["ended"][1]["report"], released.as_str(), "{after}");
+    assert_eq!(after["ended"][1]["outcome"], "release", "{after}");
+    let r = report(&released).await;
+    assert_eq!(r["state"], "open", "{r}");
+    assert!(r["claim"].is_null(), "{r}");
+
+    let (stopped, _) = consume(&shim, json!({"queue": qid, "stop": true})).await;
+    assert_eq!(stopped["running"], false, "{stopped}");
+    assert!(stopped.get("error").is_none(), "{stopped}");
+    assert_eq!(stopped["ended"].as_array().unwrap().len(), 2, "{stopped}");
     shim.finish().await;
 }
