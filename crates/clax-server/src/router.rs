@@ -11,8 +11,7 @@ use crate::routes::{
     people, perf, permissions, questions, queue_agent, queue_reporter, queue_requests, queues,
     remote_apps, remote_artifacts, remote_requests, remotes, resolve, room, sample, sessions,
     settings, setup, site_signin, sites, snapshot, stream, surface, tags, threads, token, toolpath,
-    version_tags,
-    viewers, watches, working,
+    version_tags, viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::routes::{bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net};
