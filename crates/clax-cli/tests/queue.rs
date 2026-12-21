@@ -1172,12 +1172,14 @@ fn ctrl_c_stops_claudes_whole_group_and_releases_the_report() {
 }
 
 impl Daemon {
-    /// Starts `clax queue consume --queue <queue> <args>`, with stdout and
-    /// stderr piped; the lines of its stdout arrive on the receiver.
+    /// Starts `clax queue consume --queue <queue> <args>`, with stdin,
+    /// stdout and stderr piped; the lines of its stdout arrive on the
+    /// receiver.
     fn consume_piped(&self, args: &[&str]) -> (Child, Receiver<String>) {
         let mut child = clax(&self.home())
             .args(["queue", "consume", "--queue", &self.queue])
             .args(args)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -1222,6 +1224,13 @@ fn consume_without_a_worker_hands_each_report_off_and_posts_its_outcome() {
     let (child, lines) = d.consume_piped(&["--once", "--json"]);
     let _stop = Stop(child.id());
 
+    let consuming = json_line("the consuming line", &lines);
+    let kid = d.queue_json(&["consumer", "ls"])["consumers"][0]["id"].clone();
+    assert_eq!(
+        consuming,
+        json!({"event": "consuming", "queue": d.queue, "consumer": {"id": kid, "name": "ci"},
+            "parallel": 1})
+    );
     let claimed = json_line("the claimed line", &lines);
     let url = format!(
         "http://localhost:{}/queues/{}/{tid}",
@@ -1280,6 +1289,7 @@ fn consume_in_parallel_holds_several_reports_at_once() {
         let _ = said.send(err.lines().map_while(Result::ok).collect::<Vec<_>>());
     });
 
+    assert_eq!(json_line("the consuming line", &lines)["parallel"], 2);
     // Both are claimed before either has an outcome.
     let claimed: Vec<Value> = (0..2)
         .map(|_| json_line("a claimed line", &lines))
@@ -1419,4 +1429,157 @@ impl Drop for Stop {
     fn drop(&mut self) {
         let _ = Command::new("kill").arg(self.0.to_string()).status();
     }
+}
+
+#[test]
+fn consume_tells_the_session_named_of_each_claim() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let sid = d.session("fixer");
+    let mut f = Follower::spawn(
+        &d,
+        &[&d.queue, "--session", &sid, "--once", "--poll-secs", "1"],
+    );
+    f.watching();
+    let (child, lines) = d.consume_piped(&["--once", "--json", "--session", &sid]);
+    let _stop = Stop(child.id());
+    json_line("the consuming line", &lines);
+    let claimed = json_line("the claimed line", &lines);
+    assert_eq!(claimed["report"], tid.as_str());
+
+    // The session hears of the claim, though it watched only the queue.
+    let told = clax_testkit::recv_within("the follower's line", &f.lines);
+    let v: Value = serde_json::from_str(&told).unwrap();
+    assert_eq!(v["event"], "claimed", "{v}");
+    assert_eq!(v["claimed_by"], "ci", "{v}");
+    assert_eq!(v["report_id"], tid.as_str(), "{v}");
+    assert_eq!(v["title"], "Invoice 4821", "{v}");
+
+    let dir = PathBuf::from(claimed["dir"].as_str().unwrap());
+    std::fs::write(dir.join("outcome.json"), r#"{"outcome":"release"}"#).unwrap();
+    json_line("the outcome line", &lines);
+    let out = exited(child);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("was not told"), "{stderr}");
+}
+
+#[test]
+fn consume_says_when_the_session_named_was_not_told() {
+    let d = Daemon::start();
+    d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let (child, lines) = d.consume_piped(&["--once", "--session", "01J0000000000000000000000Z"]);
+    let _stop = Stop(child.id());
+    let l = clax_testkit::recv_within("the claimed line", &lines);
+    let dir = l.rsplit(" in ").next().unwrap().to_string();
+    std::fs::write(
+        Path::new(&dir).join("outcome.json"),
+        r#"{"outcome":"release"}"#,
+    )
+    .unwrap();
+    let out = exited(child);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "session 01J0000000000000000000000Z was not told of the claim: it is not a live session of a member of the queue"
+        ),
+        "{stderr}"
+    );
+}
+
+/// Starts `consume` without a worker with `args`, waits for its claim of
+/// the one report filed, stops it with `stop`, and checks it exited 130
+/// having released the report.
+fn stopped_releases_the_report(args: &[&str], stop: impl FnOnce(&mut Child)) {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let (mut child, lines) = d.consume_piped(args);
+    let _stop = Stop(child.id());
+    let l = clax_testkit::recv_within("the claimed line", &lines);
+    assert!(l.starts_with("claimed: "), "{l}");
+    assert_eq!(d.report(&tid)["state"], "claimed");
+    stop(&mut child);
+    let out = exited(child);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(130), "{stderr}");
+    assert!(
+        stderr.contains("interrupted: released the claim"),
+        "{stderr}"
+    );
+    let r = d.report(&tid);
+    assert_eq!(r["state"], "open", "{r}");
+    assert!(r["claim"].is_null(), "{r}");
+}
+
+#[test]
+fn stop_on_eof_releases_what_it_holds_when_stdin_closes() {
+    stopped_releases_the_report(&["--stop-on-eof"], |child| {
+        drop(child.stdin.take());
+    });
+}
+
+#[test]
+fn sigterm_releases_what_it_holds_as_ctrl_c_does() {
+    stopped_releases_the_report(&[], |child| {
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    });
+}
+
+#[test]
+fn a_report_held_past_the_limit_is_released_saying_why() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    // A zero limit (the hidden seconds form) is reached at the first look.
+    let (child, lines) = d.consume_piped(&["--once", "--json", "--limit-secs", "0"]);
+    let _stop = Stop(child.id());
+    json_line("the consuming line", &lines);
+    let claimed = json_line("the claimed line", &lines);
+    assert_eq!(claimed["report"], tid.as_str());
+    let done = json_line("the outcome line", &lines);
+    assert_eq!(done["outcome"], "release", "{done}");
+    assert_eq!(done["failed"], "no outcome after 0 seconds", "{done}");
+    let out = exited(child);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r = d.report(&tid);
+    assert_eq!(r["state"], "open", "{r}");
+    let note = r["comments"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        note["body"], "clax queue consume: no outcome after 0 seconds",
+        "{note}"
+    );
+
+    // A worker past the limit is stopped first. Sending the report again
+    // is news, so it is offered again.
+    d.queue(&["send", &tid, "--to", "ci"]);
+    let out = d.consume(
+        &d.home(),
+        &["--queue", &d.queue, "--once", "--limit-secs", "0"],
+        "block",
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout.starts_with("released (no outcome after 0 seconds): "),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("stopped claude: no outcome after 0 seconds"),
+        "{stderr}"
+    );
 }

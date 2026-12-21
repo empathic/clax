@@ -103,6 +103,27 @@ pub struct ConsumeArgs {
     /// Seconds between renewals of the claim while a report is worked.
     #[arg(long, hide = true, default_value_t = 120)]
     pub renew_secs: u64,
+    /// The agent session each claim is made for: the instance tells it of
+    /// each one, as a comment sent to it reaches it, while it is a live
+    /// session of a member of the queue.
+    #[arg(long, value_name = "ID")]
+    pub session: Option<String>,
+    /// Stop as Ctrl-C does once standard input closes: for a process that
+    /// starts this one with a pipe, so it cannot outlive it holding claims.
+    #[arg(long)]
+    pub stop_on_eof: bool,
+    /// Release a report held this many minutes with no outcome, as a
+    /// failed run is (a worker is stopped first). No limit by default.
+    #[arg(
+        long,
+        value_name = "MINUTES",
+        value_parser = clap::value_parser!(u64).range(1..),
+        conflicts_with = "limit_secs"
+    )]
+    pub limit: Option<u64>,
+    /// --limit in seconds.
+    #[arg(long, hide = true, value_name = "SECS")]
+    pub limit_secs: Option<u64>,
     /// Arguments for the harness or program, after `--`.
     #[arg(last = true, value_name = "ARGS")]
     pub worker_args: Vec<String>,
@@ -759,15 +780,17 @@ fn runnable(bin: &std::ffi::OsStr) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|d| runs(&d.join(p))))
 }
 
-/// What a wait on a report hears: its worker's exit, or Ctrl-C.
+/// What a wait on a report hears: its worker's exit, or a stop (Ctrl-C,
+/// SIGTERM, or with `--stop-on-eof` the end of standard input).
 enum Heard {
     Exited(std::io::Result<ExitStatus>),
     Interrupted,
 }
 
-/// The reports this process holds, and how Ctrl-C reaches the waits on
-/// them. A report is held from just before its claim until its outcome
-/// line is printed. Once stopping (Ctrl-C, or an error working another
+/// The reports this process holds, and how a stop ([`listen`]) reaches the
+/// waits on them. A report is held from just before its claim until its
+/// outcome line is printed. Once stopping (Ctrl-C, SIGTERM, the end of
+/// standard input with `--stop-on-eof`, or an error working another
 /// report), nothing more is taken and every wait listening hears
 /// [`Heard::Interrupted`].
 #[derive(Default)]
@@ -809,7 +832,7 @@ impl Hands {
         s.count
     }
 
-    /// Sends Ctrl-C to `tx` until [`Hands::unlisten`] with the key
+    /// Sends each stop to `tx` until [`Hands::unlisten`] with the key
     /// returned; `None` once stopping.
     fn listen(&self, tx: Sender<Heard>) -> Option<u64> {
         let mut s = self.lock();
@@ -836,8 +859,8 @@ impl Hands {
         self.stop_telling(false)
     }
 
-    /// Ctrl-C: stops, and tells every wait listening, again at each
-    /// Ctrl-C (a worker being stopped is then killed); whether no report
+    /// A stop from [`listen`]: stops, and tells every wait listening, again
+    /// at each one (a worker being stopped is then killed); whether no report
     /// is held.
     fn interrupt(&self) -> bool {
         self.stop_telling(true)
@@ -863,12 +886,26 @@ impl Hands {
     }
 }
 
-/// Listens for Ctrl-C from now on: each one interrupts `hands`
-/// ([`Hands::interrupt`]), and ends the process (130) when it holds no
-/// report.
-fn listen(hands: Arc<Hands>) {
+/// Listens from now on for Ctrl-C and SIGTERM, and with `eof` for the end
+/// of standard input: each interrupts `hands` ([`Hands::interrupt`]), and
+/// ends the process (130) when it holds no report.
+fn listen(hands: Arc<Hands>, eof: bool) {
+    let stop = move || {
+        if hands.interrupt() {
+            std::process::exit(130);
+        }
+    };
+    if eof {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            // Whatever is written is passed over: only its end matters.
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            stop();
+        });
+    }
     let (ready, listening) = mpsc::channel();
     std::thread::spawn(move || {
+        use tokio::signal::unix::{SignalKind, signal};
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -876,18 +913,27 @@ fn listen(hands: Arc<Hands>) {
             let _ = ready.send(());
             return;
         };
-        let signal = {
+        let signals = {
             let _g = rt.enter();
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+            (
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::terminate()),
+            )
         };
         let _ = ready.send(());
-        let Ok(mut s) = signal else {
+        let (Ok(mut int), Ok(mut term)) = signals else {
             return;
         };
-        while rt.block_on(s.recv()).is_some() {
-            if hands.interrupt() {
-                std::process::exit(130);
-            }
+        while rt
+            .block_on(async {
+                tokio::select! {
+                    s = int.recv() => s,
+                    s = term.recv() => s,
+                }
+            })
+            .is_some()
+        {
+            stop();
         }
     });
     let _ = listening.recv();
@@ -965,6 +1011,10 @@ struct Run {
     extra: Vec<String>,
     allow_edits: bool,
     renew_every: Duration,
+    /// How long a report is held with no outcome before it is released.
+    limit: Option<Duration>,
+    /// The agent session each claim is made for (`--session`).
+    session: Option<String>,
     /// The one report to work (`--report`): a refused claim is an error.
     report: Option<String>,
     once: bool,
@@ -983,13 +1033,24 @@ struct Run {
 /// A refused call, a file that cannot be written, a worker that does not
 /// start (the claim released to retry), or [`Interrupted`].
 fn work(r: &Run, tid: &str) -> anyhow::Result<Option<Worked>> {
-    let lease = match r.c.post(&r.k.report(tid, "/claim"), &json!({})) {
+    let body = match &r.session {
+        Some(sid) => json!({"session": sid}),
+        None => json!({}),
+    };
+    let lease = match r.c.post(&r.k.report(tid, "/claim"), &body) {
         Ok(l) => l,
         Err(e) if r.report.is_none() && gone(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     let fence = lease["fence"].as_u64().unwrap_or_default();
     let tag = tag(tid, r.parallel);
+    if let Some(sid) = &r.session
+        && lease["told"] != true
+    {
+        eprintln!(
+            "{tag}clax queue consume: session {sid} was not told of the claim: it is not a live session of a member of the queue"
+        );
+    }
     let title = lease["report"]["artifact"]["title"]
         .as_str()
         .filter(|t| !t.trim().is_empty())
@@ -1071,23 +1132,40 @@ fn run_worker(
     std::thread::spawn(move || {
         let _ = tx.send(Heard::Exited(child.wait()));
     });
+    let mut renewed = started;
     let status = loop {
-        match heard.recv_timeout(r.renew_every) {
+        let to_renew = r.renew_every.saturating_sub(renewed.elapsed());
+        let wait = r.limit.map_or(to_renew, |l| {
+            to_renew.min(l.saturating_sub(started.elapsed()))
+        });
+        match heard.recv_timeout(wait) {
             Ok(Heard::Exited(s)) => break s.map_err(|e| e.to_string()),
             Ok(Heard::Interrupted) => {
                 stop_group(pid, &heard);
                 r.hands.unlisten(key);
                 return interrupted(r, tid, fence, tag, Some(&who));
             }
-            Err(RecvTimeoutError::Timeout) => match renew(r, tid, fence) {
-                Ok(()) => eprintln!("{tag}still working, {}", took(started.elapsed())),
-                Err(e) if gone(&e) => {
-                    stop_group(pid, &heard);
-                    r.hands.unlisten(key);
-                    return Ok(Worked::Lost(format!("{e:#}")));
+            Err(RecvTimeoutError::Timeout) if r.limit.is_some_and(|l| started.elapsed() >= l) => {
+                stop_group(pid, &heard);
+                r.hands.unlisten(key);
+                let why = over_limit(r.limit.unwrap_or_default());
+                eprintln!("{tag}stopped {}: {why}", term::clean_line(&who));
+                return post(r, tid, fence, Ended::Failed(why));
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                renewed = Instant::now();
+                match renew(r, tid, fence) {
+                    Ok(()) => eprintln!("{tag}still working, {}", took(started.elapsed())),
+                    Err(e) if gone(&e) => {
+                        stop_group(pid, &heard);
+                        r.hands.unlisten(key);
+                        return Ok(Worked::Lost(format!("{e:#}")));
+                    }
+                    Err(e) => {
+                        eprintln!("{tag}clax queue consume: renewing the claim on {tid}: {e:#}")
+                    }
                 }
-                Err(e) => eprintln!("{tag}clax queue consume: renewing the claim on {tid}: {e:#}"),
-            },
+            }
             Err(RecvTimeoutError::Disconnected) => break Err("lost the run".into()),
         }
     };
@@ -1099,6 +1177,16 @@ fn run_worker(
     let file = std::fs::read_to_string(dir.join("outcome.json")).ok();
     let e = ended(&who, status, file, w.gated(r.allow_edits, &r.extra));
     post(r, tid, fence, e)
+}
+
+/// Why a report held for `limit` with no outcome was released: `no outcome
+/// after 30 minutes` (seconds for a limit that is not whole minutes).
+fn over_limit(limit: Duration) -> String {
+    match limit.as_secs() {
+        60 => "no outcome after 1 minute".into(),
+        s if s % 60 == 0 && s > 0 => format!("no outcome after {} minutes", s / 60),
+        s => format!("no outcome after {s} seconds"),
+    }
 }
 
 /// How often a hand-off looks for its outcome.json.
@@ -1154,6 +1242,12 @@ fn hand_off(
             Look::Done(text) => break text,
             Look::Waiting => before = now,
         }
+        if let Some(limit) = r.limit
+            && started.elapsed() >= limit
+        {
+            r.hands.unlisten(key);
+            return post(r, tid, fence, Ended::Failed(over_limit(limit)));
+        }
         if renewed.elapsed() >= r.renew_every {
             renewed = Instant::now();
             match renew(r, tid, fence) {
@@ -1183,7 +1277,7 @@ fn release(r: &Run, tid: &str, fence: u64) -> anyhow::Result<Value> {
     )
 }
 
-/// After Ctrl-C reached the work on report `tid`, whose worker `who` (if
+/// After a stop reached the work on report `tid`, whose worker `who` (if
 /// any) was stopped: releases the report and says so.
 fn interrupted(
     r: &Run,
@@ -1231,7 +1325,7 @@ fn post(r: &Run, tid: &str, fence: u64, e: Ended) -> anyhow::Result<Worked> {
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// Stops the process group the worker (process `pid`) leads: SIGTERM, then
-/// SIGKILL after [`STOP_GRACE`] or at another Ctrl-C; returns once the
+/// SIGKILL after [`STOP_GRACE`] or at another stop; returns once the
 /// worker has exited.
 fn stop_group(pid: u32, heard: &mpsc::Receiver<Heard>) {
     use nix::sys::signal::{Signal, killpg};
@@ -1268,6 +1362,9 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
     if let Some(r) = &a.report {
         check_id(r, "report")?;
     }
+    if let Some(s) = &a.session {
+        check_id(s, "session")?;
+    }
     let worker = match (&a.exec, a.agent) {
         (Some(p), _) => Some(Worker::Exec(p.clone())),
         (None, Some(agent)) => Some(Worker::Agent(agent)),
@@ -1294,7 +1391,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
     }
     let (c, k) = open(cli, home, a)?;
     let hands = Arc::new(Hands::default());
-    listen(hands.clone());
+    listen(hands.clone(), a.stop_on_eof);
     let n = a.parallel;
     if let Some(w) = &worker
         && w.gated(a.allow_edits, &a.worker_args)
@@ -1323,6 +1420,17 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
         k.queue,
         k.shown()
     );
+    if cli.json && worker.is_none() {
+        println!(
+            "{}",
+            json!({
+                "event": "consuming",
+                "queue": k.queue,
+                "consumer": {"id": k.id, "name": k.name},
+                "parallel": n,
+            })
+        );
+    }
     let r = Arc::new(Run {
         c,
         k,
@@ -1331,6 +1439,11 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
         extra: a.worker_args.clone(),
         allow_edits: a.allow_edits,
         renew_every: Duration::from_secs(a.renew_secs.max(1)),
+        limit: match (a.limit, a.limit_secs) {
+            (Some(m), _) => Some(Duration::from_secs(m.saturating_mul(60))),
+            (None, s) => s.map(Duration::from_secs),
+        },
+        session: a.session.clone(),
         report: a.report.clone(),
         once: a.once,
         parallel: n > 1,
@@ -1852,6 +1965,18 @@ mod tests {
         assert_eq!(h.put(), 0);
         h.wait_idle();
         assert!(h.interrupt(), "nothing is held");
+    }
+
+    #[test]
+    fn a_limit_reached_says_how_long_in_minutes() {
+        for (secs, why) in [
+            (60, "no outcome after 1 minute"),
+            (1800, "no outcome after 30 minutes"),
+            (0, "no outcome after 0 seconds"),
+            (90, "no outcome after 90 seconds"),
+        ] {
+            assert_eq!(over_limit(Duration::from_secs(secs)), why);
+        }
     }
 
     #[test]

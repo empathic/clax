@@ -116,15 +116,20 @@ pub enum Cmd {
     /// the current directory with any arguments after `--`, and reads the
     /// outcome when the run exits; no outcome, or a failed run, releases
     /// the report. With neither, it prints a line naming the report's
-    /// directory on stdout and waits for outcome.json to appear there.
-    /// Prints one line per report when it is done: its outcome and its
-    /// address. --parallel N holds up to N reports at once.
+    /// directory on stdout and waits for outcome.json to appear there
+    /// (with --json, its first line names the queue and the consumer:
+    /// `{"event":"consuming",…}`). Prints one line per report when it is
+    /// done: its outcome and its address. --parallel N holds up to N
+    /// reports at once. --limit M releases a report held M minutes with no
+    /// outcome. --session names the agent session each claim is made for,
+    /// which the instance tells of it.
     ///
     /// Runs with your own credentials (the local daemon, a `clax connect`
     /// connection, or with --remote a `clax remote` sign-in), as any
     /// consumer of a queue you are a member of; or with the consumer's
     /// token (--token or CLAX_CONSUMER_TOKEN, with --url or CLAX_URL) and
-    /// no daemon. Ctrl-C stops every worker and releases every report held.
+    /// no daemon. Ctrl-C or SIGTERM, or with --stop-on-eof the end of
+    /// standard input, stops every worker and releases every report held.
     Consume(consume::ConsumeArgs),
 }
 
