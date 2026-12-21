@@ -226,7 +226,7 @@ test("openComposer anchors beside its target, flips on collision, respects place
     <div class="box" id="top-box"><button id="open-top">Top</button></div>
     <p id="ready">waiting</p>
     <script>(async () => {
-      const c = await claude.use("comments");
+      const c = await clax.use("comments");
       const left = document.getElementById("left-box");
       const right = document.getElementById("right-box");
       const top = document.getElementById("top-box");
@@ -319,7 +319,7 @@ test("openComposer on a narrow viewport opens directly as a bottom sheet", async
     <div id="box" style="margin:24px"><button id="open">Comment</button></div>
     <p id="ready">waiting</p>
     <script>(async () => {
-      const c = await claude.use("comments");
+      const c = await clax.use("comments");
       document.getElementById("open").onclick = () => c.openComposer({ element: document.getElementById("box") });
       document.getElementById("ready").textContent = "ready";
     })();</script>

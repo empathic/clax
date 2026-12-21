@@ -223,7 +223,7 @@ describe("Panel", () => {
     const l = link(state({ threads: [done as never] }));
     const { container, rerender } = render(Panel, { props: { link: l as never, now: new Date("2026-10-05T10:01:00.000Z") } });
     (container.querySelector<HTMLDetailsElement>(".section-resolved")!).open = true;
-    const input = () => container.querySelector<HTMLInputElement>(`[data-thread="${thread.id}"] input[aria-label="Reply"]`)!;
+    const input = () => container.querySelector<HTMLTextAreaElement>(`[data-thread="${thread.id}"] textarea[aria-label="Reply"]`)!;
     await fireEvent.input(input(), { target: { value: "Still misaligned" } });
     await fireEvent.click(within(container.querySelector<HTMLElement>(`[data-thread="${thread.id}"]`)!).getByRole("button", { name: "Reopen" }));
     expect(l.sent).toContainEqual({ t: "reopen", threadId: thread.id });
