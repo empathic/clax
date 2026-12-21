@@ -1178,13 +1178,26 @@ pub(crate) mod test_util {
     }
 
     /// A one-version artifact declaring `caps`, its declaration approved
-    /// (recorded as approved by `owner`, with no grant made), so all of it
-    /// is in force: a test of grants starts from what an approved app has.
+    /// (recorded as approved by `owner`, every `frame.sites` entry shown,
+    /// with no grant made), so all of it is in force: a test of grants
+    /// starts from what an approved app has.
     pub fn artifact_with_caps(store: &Store, caps: serde_json::Value) -> ArtifactId {
         let id = artifact_declaring(store, caps.clone());
+        let sites: Vec<String> = clax_core::frame::frame_sites(&caps)
+            .iter()
+            .map(|s| s.as_str().to_string())
+            .collect();
         store
             .with_tx(|tx| {
-                crate::capability_approvals::record_in(tx, &id, 1, &caps, "owner", &store.now())
+                crate::capability_approvals::record_in(
+                    tx,
+                    &id,
+                    1,
+                    &caps,
+                    &sites,
+                    "owner",
+                    &store.now(),
+                )
             })
             .unwrap();
         id

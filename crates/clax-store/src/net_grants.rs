@@ -347,6 +347,7 @@ mod tests {
             &app,
             p.version,
             &p.declaration_sha256,
+            &[],
             "owner",
             true,
         )
@@ -519,7 +520,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .declaration_sha256;
-        st.approve_capabilities(DAEMON, &a, v, &sha, "owner", true)
+        st.approve_capabilities(DAEMON, &a, v, &sha, &[], "owner", true)
             .unwrap();
         assert!(
             st.net_access(&a).unwrap().allows("new.example.com"),

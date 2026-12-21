@@ -323,7 +323,7 @@ impl Store {
 /// version's transaction, after the write narrowed any earlier approval.
 fn approve_as_clax(tx: &Transaction<'_>, id: &ArtifactId, n: u32, now: &str) -> Result<()> {
     let caps = super::artifacts::version_capabilities_in(tx, id.as_str(), n)?;
-    super::capability_approvals::record_in(tx, id, n, &caps, "clax", now)?;
+    super::capability_approvals::record_in(tx, id, n, &caps, &[], "clax", now)?;
     Ok(())
 }
 
@@ -1034,8 +1034,16 @@ mod tests {
                     .is_none()
             );
             let p = st.pending_capabilities(&id).unwrap().expect("shell waits");
-            st.approve_capabilities(DAEMON, &id, p.version, &p.declaration_sha256, by, false)
-                .unwrap();
+            st.approve_capabilities(
+                DAEMON,
+                &id,
+                p.version,
+                &p.declaration_sha256,
+                &[],
+                by,
+                false,
+            )
+            .unwrap();
             assert_eq!(
                 st.quickstart_of(None)
                     .unwrap()

@@ -8851,8 +8851,10 @@ approval on its own, as a `net` host does (see "Approving capabilities"),
 and the active declaration (`capabilities_in_force`, and the
 `capabilities` a site's page reads) holds `frame.sites` cut to the approved
 IDs, without the key when none is approved (and without `frame` when it
-then holds nothing but its `version`). A version that drops an ID
-un-approves it. `frame.share` never waits: it is active as declared.
+then holds nothing but its `version`). An approval covers only the
+waiting IDs it names in `frames` (see `PUT …/capability-approval`), so a
+client that shows the person no sites approves none. A version that drops
+an ID un-approves it. `frame.share` never waits: it is active as declared.
 `frame` is served at no capability version, so a `frame` that names a
 `version` is refused (400 `contract_unsupported`, see "Runtime
 capabilities").
@@ -8918,7 +8920,8 @@ never a page (403 `not_for_pages`, for a request carrying
 `x-clax-via: page`). Publishing, creating a version and restoring never
 approve, whoever does it. Declarations in force before approvals existed
 count as approved (by `migration`), and versions Clax itself seeds or
-updates for its quickstart are approved by `clax`.
+updates for its quickstart are approved by `clax`; neither approves a
+`frame.sites` entry.
 
 **What waits.** The artifact view (`GET /api/artifacts/<id>`) always
 carries `capabilities_in_force`; for a caller who may approve it also
@@ -8934,11 +8937,21 @@ force as its `capabilities`. The artifact's event topic carries
 `{"type": "permissions", "artifact_id"}` when an approval changes.
 
 - `PUT /api/artifacts/<id>/capability-approval`, body `{version,
-  declaration_sha256}` (both required: 400 `invalid_args`), the
-  `pending_capabilities` the person was shown: approves the current
-  version's declaration, recorded by `owner` or `person:<ID>`; answers
-  `{approval, in_force}`. 409 `stale_version` with `current` when a
-  version was published, or the declaration changed, since what was shown;
+  declaration_sha256, frames?}` (the first two required: 400
+  `invalid_args`), the `pending_capabilities` the person was shown:
+  approves the current version's declaration, recorded by `owner` or
+  `person:<ID>`; answers `{approval, in_force}`, `approval` being
+  `{version, capabilities, approved_at, by}` with the declaration as
+  recorded. `frames` is an array of the artifact IDs of the waiting
+  `frame.sites` entries the person was shown: of `frame.sites` only those
+  and the ones already approved become approved, and the rest wait on
+  (`pending_capabilities.frames` still lists them). Without `frames`, or
+  with `[]`, no new site is approved and everything else is, as before; a
+  client written before `frame` sends none. An ID in `frames` that the
+  current declaration does not list in `frame.sites` is 400
+  `invalid_args`, and nothing is recorded. 409 `stale_version` with
+  `current` when a version was published, or the declaration changed,
+  since what was shown;
   403 `draft` for a draft, which is held to its app's approval. Same
   origin only (403 `forbidden_origin`). The owner's approval also grants the
   `net` hosts and the `sample` that waited; a hosted maker's approval puts

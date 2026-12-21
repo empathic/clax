@@ -815,3 +815,76 @@ async fn a_frame_declaration_out_of_shape_is_refused() {
         "{made}"
     );
 }
+
+/// `PUT capability-approval` of `aid` naming its current
+/// `pending_capabilities` and, when given, `frames`.
+async fn approve_frames(ts: &TestServer, aid: &str, frames: Option<Value>) -> (u16, Value) {
+    let pending = view(ts, aid).await["pending_capabilities"].clone();
+    let mut body = shown(&pending);
+    if let Some(f) = frames {
+        body["frames"] = f;
+    }
+    send(approval(ts, aid).json(&body)).await
+}
+
+const SITE_D: &str = "5n2p8wqr3k7m";
+
+#[tokio::test]
+async fn an_approval_covers_only_the_frame_sites_it_names() {
+    let ts = TestServer::spawn().await;
+    let declared = json!({"shell": {}, "frame": {"sites": [SITE_B, SITE_C], "share": "*"}});
+    let aid = app(&ts, declared.clone()).await;
+
+    // A client that names no sites (one written before `frames`)
+    // approves the rest; the sites wait on, and the answer says so.
+    let (status, body) = approve_frames(&ts, &aid, None).await;
+    assert_eq!(status, 200, "{body}");
+    let unframed = json!({"shell": {}, "frame": {"share": "*"}});
+    assert_eq!(body["in_force"], unframed, "{body}");
+    assert_eq!(body["approval"]["capabilities"], unframed, "{body}");
+    assert_eq!(
+        waits(&ts, &aid).await,
+        json!({"capabilities": [], "hosts": [], "frames": [SITE_B, SITE_C]})
+    );
+    assert_eq!(view(&ts, &aid).await["capabilities_in_force"], unframed);
+    let (status, body) = approve_frames(&ts, &aid, Some(json!([]))).await;
+    assert_eq!((status, &body["in_force"]), (200, &unframed), "{body}");
+
+    // An ID the declaration does not list as a site: refused, nothing
+    // recorded.
+    for stray in [json!([SITE_D]), json!([SITE_B, "abc"]), json!([7])] {
+        let (status, body) = approve_frames(&ts, &aid, Some(stray.clone())).await;
+        assert_eq!(
+            (status, code(&body)),
+            (400, "invalid_args"),
+            "{stray}: {body}"
+        );
+    }
+    assert_eq!(view(&ts, &aid).await["capabilities_in_force"], unframed);
+
+    // Naming one site approves that one alone.
+    let (status, body) = approve_frames(&ts, &aid, Some(json!([SITE_C]))).await;
+    assert_eq!(status, 200, "{body}");
+    let with_c = json!({"shell": {}, "frame": {"sites": [SITE_C], "share": "*"}});
+    assert_eq!(body["in_force"], with_c, "{body}");
+    assert_eq!(
+        waits(&ts, &aid).await,
+        json!({"capabilities": [], "hosts": [], "frames": [SITE_B]})
+    );
+
+    // An approval that names none keeps the site already approved.
+    let (status, body) = approve_frames(&ts, &aid, None).await;
+    assert_eq!((status, &body["in_force"]), (200, &with_c), "{body}");
+    let (_, p) = send(authed(
+        &ts,
+        Method::GET,
+        &format!("/api/artifacts/{aid}/permissions"),
+    ))
+    .await;
+    assert_eq!(p["approved"]["capabilities"], with_c, "{p}");
+    assert_eq!(p["pending"]["frames"], json!([SITE_B]), "{p}");
+
+    let (status, body) = approve_frames(&ts, &aid, Some(json!([SITE_B]))).await;
+    assert_eq!((status, &body["in_force"]), (200, &declared), "{body}");
+    assert_eq!(waits(&ts, &aid).await, Value::Null);
+}

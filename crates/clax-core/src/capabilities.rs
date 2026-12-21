@@ -422,6 +422,38 @@ pub fn in_force(approved: Option<&Value>, next: &Value) -> Value {
     out
 }
 
+/// What an approval of `next`, the current declaration, records when the
+/// person was shown the waiting `frame.sites` entries `shown`, the
+/// declaration on record before it being `before`: `next` with
+/// `frame.sites` cut to the sites in `shown` and those `before` already
+/// approves at `frame`'s major ([`pending`]), the key removed when none
+/// remains and `frame` when nothing but its `version` is left. Everything
+/// else of `next` is approved as declared. So a client that shows no frame
+/// sites (`shown` empty) approves none, and they keep waiting.
+///
+/// # Errors
+/// `invalid_args` naming the first entry of `shown` that `next` does not
+/// list in `frame.sites`.
+pub fn approvable(before: Option<&Value>, next: &Value, shown: &[String]) -> Result<Value> {
+    let declared = FRAME_SITES.of(next);
+    if let Some(stray) = shown.iter().find(|s| !declared.contains(&s.as_str())) {
+        return Err(CoreError::invalid(
+            "invalid_args",
+            format!(
+                "frames names {stray}, which the current declaration does not list in frame.sites"
+            ),
+        ));
+    }
+    let empty = Value::Object(serde_json::Map::new());
+    let mut ok = FRAME_SITES.kept(before.unwrap_or(&empty), next);
+    ok.extend(shown.iter().map(String::as_str));
+    let mut out = next.clone();
+    if let Some(map) = out.as_object_mut() {
+        FRAME_SITES.cut(map, next, &ok);
+    }
+    Ok(out)
+}
+
 /// `approved` cut to what `next` still declares: each [`GATED`] name `next`
 /// lacks is removed, `net.hosts` is narrowed to the hosts `next` lists
 /// (`net` removed when none remain), and `frame.sites` to the sites `next`
@@ -464,8 +496,8 @@ pub fn declaration_sha256(caps: &Value) -> String {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::{
-        Added, added, check_for, declaration_sha256, describe, in_force, narrow, net_hosts,
-        pending, validate, version_of, withdrawable,
+        Added, added, approvable, check_for, declaration_sha256, describe, in_force, narrow,
+        net_hosts, pending, validate, version_of, withdrawable,
     };
     use crate::contract::Version;
     use serde_json::json;
@@ -873,6 +905,57 @@ mod tests {
             json!({"frame": {"share": [C]}})
         );
         assert_eq!(narrow(&framed, &next), json!({"frame": {"share": [C]}}));
+    }
+
+    #[test]
+    fn an_approval_covers_only_the_frame_sites_shown() {
+        let next = json!({"net": {"hosts": ["a.com"]}, "frame": {"sites": [B, C], "share": "*"}});
+        assert_eq!(
+            approvable(None, &next, &[]).unwrap(),
+            json!({"net": {"hosts": ["a.com"]}, "frame": {"share": "*"}}),
+            "nothing shown: no site, the rest as declared"
+        );
+        assert_eq!(
+            approvable(None, &next, &strings(&[C])).unwrap(),
+            json!({"net": {"hosts": ["a.com"]}, "frame": {"sites": [C], "share": "*"}})
+        );
+        assert_eq!(
+            approvable(None, &next, &strings(&[C, B])).unwrap(),
+            next,
+            "in the declaration's order"
+        );
+        // B approved before and still declared stays approved, unshown.
+        let before = json!({"frame": {"sites": [B]}});
+        let next = json!({"frame": {"sites": [B, C]}});
+        let a = approvable(Some(&before), &next, &[]).unwrap();
+        assert_eq!(a, json!({"frame": {"sites": [B]}}));
+        assert_eq!(pending(Some(&a), &next).frames, vec![C]);
+        assert_eq!(
+            approvable(None, &json!({"frame": {"sites": [B]}}), &[]).unwrap(),
+            json!({}),
+            "frame goes when nothing but its cut list was in it"
+        );
+        // Another major: what was approved counts for nothing.
+        let v2 = json!({"frame": {"version": "2.0", "sites": [B]}});
+        assert_eq!(
+            approvable(Some(&before), &v2, &[]).unwrap(),
+            json!({}),
+            "only a version is left"
+        );
+        for stray in [D, "not-an-id"] {
+            let e = approvable(None, &next, &strings(&[B, stray])).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    crate::CoreError::Invalid {
+                        code: "invalid_args",
+                        ..
+                    }
+                ),
+                "{e}"
+            );
+            assert!(e.to_string().contains(stray), "{e}");
+        }
     }
 
     #[test]
