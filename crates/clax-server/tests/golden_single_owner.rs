@@ -918,7 +918,7 @@ async fn golden_now() -> Value {
 /// (its session's, for its own person: on a single-owner install the
 /// owner, whose every agent is) are in every listing the owner reads, on
 /// every install.
-pub const ADDITIVE_KEYS: [&str; 30] = [
+pub const ADDITIVE_KEYS: [&str; 33] = [
     "owner",
     "taken_by",
     "name",
@@ -949,6 +949,9 @@ pub const ADDITIVE_KEYS: [&str; 30] = [
     "content_security_policy",
     "started_at",
     "branch",
+    "external_info",
+    "turn",
+    "resolved_turn",
 ];
 
 /// Whether `v`, the value of item 6's key `key` that the golden lacks, is
@@ -1003,6 +1006,8 @@ pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
         "pending_capabilities" => v.is_null(),
         "content_security_policy" => *v == json!("self"),
         "started_at" | "branch" => v.as_str().is_some_and(|t| !t.is_empty()),
+        "external_info" => *v == json!(true),
+        "turn" | "resolved_turn" => v.is_object(),
         _ => false,
     }
 }

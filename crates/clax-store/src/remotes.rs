@@ -1635,6 +1635,7 @@ mod tests {
                         name: "Ada".into(),
                     },
                     body: "there".into(),
+                    turn_meta: None,
                 },
             },
         )
@@ -1677,6 +1678,7 @@ mod tests {
                 name: "Their agent".into(),
             },
             body: "Done there".into(),
+            turn_meta: None,
         };
         let made = st
             .mirror_comment(&clax_core::audit::AuditCtx::DAEMON, &tid, rid, &reply)
@@ -1742,6 +1744,7 @@ mod tests {
                         name: "Ada".into(),
                     },
                     body: "there".into(),
+                    turn_meta: None,
                 },
             },
         )

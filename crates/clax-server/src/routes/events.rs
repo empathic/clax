@@ -200,6 +200,7 @@ pub async fn events(
                 | Event::Tags { .. }
                 | Event::ArtifactMeta { .. }
                 | Event::Comments { .. }
+                | Event::ExternalInfo { .. }
                 | Event::FeedbackState { .. }
                 | Event::SiteAccess { .. }
                 | Event::SiteRows { .. }
