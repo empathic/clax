@@ -726,7 +726,7 @@ async function main() {
     check(policyOf(waiting) === `${SHELL}${TAIL}`, "a site waiting for approval frames nothing more", policyOf(waiting));
     const pending = (await api(origin, `/api/artifacts/${embedder.id}`)).artifact.pending_capabilities;
     check(JSON.stringify(pending?.frames) === JSON.stringify([shared.id]), "the site waits for approval", pending);
-    await api(origin, `/api/artifacts/${embedder.id}/capability-approval`, { method: "PUT", body: JSON.stringify({ version: pending.version, declaration_sha256: pending.declaration_sha256 }) });
+    await api(origin, `/api/artifacts/${embedder.id}/capability-approval`, { method: "PUT", body: JSON.stringify({ version: pending.version, declaration_sha256: pending.declaration_sha256, frames: pending.frames }) });
     const approvedPolicy = `${SHELL}${TAIL}; frame-src 'self' data: blob: ${siteOf(shared.id)}`;
     const approved = await raw(`${siteOf(embedder.id)}/`);
     const approvedTag = approved.headers.get("etag");
