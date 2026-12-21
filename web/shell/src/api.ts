@@ -73,9 +73,10 @@ export type Artifact = {
  * from, and send what they read to, any site. */
 export type ContentSecurityPolicy = "self" | "unrestricted";
 /** What a version declares that waits for approval: gated capability names,
- * hosts `net` has not approved, and the digest of the declaration shown,
- * which an approval must name. */
-export type PendingCapabilities = { version: number; capabilities: string[]; hosts: string[]; declaration_sha256: string };
+ * hosts `net` has not approved, the IDs of the claxen in `frame.sites` not
+ * approved (`frames`; a daemon before it sends none), and the digest of the
+ * declaration shown, which an approval must name. */
+export type PendingCapabilities = { version: number; capabilities: string[]; hosts: string[]; frames?: string[]; declaration_sha256: string };
 /** A person as an app's header names them: their name, their GitHub login
  * when they have one, and their public ID (null when they have none), which
  * alone tells two people apart. */

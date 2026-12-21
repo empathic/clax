@@ -16,6 +16,7 @@ const WORDS: Record<string, Words> = {
   file: { label: "files", detail: "Ask for a file on your device through the Clax app." },
   camera: { label: "the camera", detail: "Use your device's camera through the Clax app." },
   location: { label: "your location", detail: "Read your device's location through the Clax app." },
+  frame: { label: "other claxen", detail: "Show the claxen listed inside this page." },
 };
 
 /** The `net.hosts` entry that stands for every host (`ANY_HOST` in `crates/clax-core/src/capabilities.rs`). */
@@ -40,15 +41,18 @@ export type PendingItem = { name: string; label: string; detail: string };
 
 /** The items of `p` (as approved by the owner, or, with `owner` false, by a
  * member whose approval leaves `net` and `sample` to the owner's first ask), in the order the daemon lists them; `net` stands for its
- * new hosts too, and leads when only hosts are new. The label of `net` names
- * its hosts. */
+ * new hosts too, and leads when only hosts are new; `frame` stands for the
+ * claxen waiting in `frames`, last. The labels of `net` and `frame` name
+ * their hosts and IDs, as `describe` in `crates/clax-core/src/capabilities.rs` does. */
 export function pendingItems(p: PendingCapabilities, owner = true): PendingItem[] {
-  const names = p.capabilities.includes("net") || p.hosts.length === 0 ? p.capabilities : ["net", ...p.capabilities];
+  const frames = p.frames ?? [];
+  const names = p.capabilities.includes("net") || p.hosts.length === 0 ? [...p.capabilities] : ["net", ...p.capabilities];
+  if (frames.length && !names.includes("frame")) names.push("frame");
   return names.map(name => {
     const w = WORDS[name] ?? { label: name, detail: `Use ${name}.` };
-    const hosts = name === "net" && p.hosts.length ? ` (${hostWords(p.hosts)})` : "";
+    const listed = name === "net" && p.hosts.length ? ` (${hostWords(p.hosts)})` : name === "frame" && frames.length ? ` (${frames.join(", ")})` : "";
     const detail = name === "net" && p.hosts.includes(ANY_HOST) ? "Fetch from any site on the internet, through Clax." : w.detail;
-    return { name, label: w.label + hosts, detail: owner || !ASKS_OWNER.has(name) ? detail : `${detail} The owner is asked at the page's first request.` };
+    return { name, label: w.label + listed, detail: owner || !ASKS_OWNER.has(name) ? detail : `${detail} The owner is asked at the page's first request.` };
   });
 }
 

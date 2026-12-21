@@ -20,6 +20,13 @@ describe("the approval bar's copy", () => {
     expect(pendingItems(p, false)[0].detail).toBe("Fetch from any site on the internet, through Clax. The owner is asked at the page's first request.");
   });
 
+  it("claxen waiting in frame.sites are named with their IDs, last", () => {
+    expect(barText({ version: 3, capabilities: [], hosts: [], frames: ["8r4m0nay3c5v", "7q3k9mzx2b4t"], declaration_sha256: SHA }))
+      .toBe("v3 asks for: other claxen (8r4m0nay3c5v, 7q3k9mzx2b4t)");
+    expect(pendingItems({ version: 3, capabilities: ["sample"], hosts: ["a.example.com"], frames: ["8r4m0nay3c5v"], declaration_sha256: SHA }).map(i => i.label))
+      .toEqual(["the internet (a.example.com)", "Claude", "other claxen (8r4m0nay3c5v)"]);
+  });
+
   it("each item says what approving lets the page do", () => {
     expect(pendingItems({ version: 1, capabilities: ["sample"], hosts: [], declaration_sha256: SHA })[0].detail)
       .toBe("Ask Claude, paid for by this machine's Anthropic API key, within a daily spending cap.");
