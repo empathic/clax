@@ -5,7 +5,7 @@
   // viewer it says may approve). Review opens the dialog that says what each
   // item lets the page do (ApprovalDialog), where the viewer approves or
   // hides the bar for this view. A clax waiting to be framed is named by its
-  // title where `titles` has it, else by its ID.
+  // ID, after its title where `titles` has it (`claxName`).
   import type { PendingCapabilities } from "../api";
   import { type ClaxTitles, barText } from "../caps/approval";
 

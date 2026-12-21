@@ -404,7 +404,7 @@ approval in Clax: the internet (api.example.com), Claude.` (the
 labels are the Clax shell's approval bar's: the internet, Claude, sign-in,
 Clax's controls, notifications, sharing, files, the camera, your
 location, and last other claxen, with the IDs of the `frame.sites` entries
-that wait, which the bar names by title where it can). A version that needs
+that wait, which the bar names by title and ID where it can). A version that needs
 no approval carries no `waiting`.
 
 When the version is served under a `clax@` root and its page text (HTML,
@@ -8986,8 +8986,12 @@ force as its `capabilities`. The artifact's event topic carries
   as `GET …/net-grants` with `waiting`, the hosts that wait for approval).
 
 In the Clax shell, the approval bar and its dialog name what waits in
-`frame.sites` last, as "other claxen", each clax by its title where the
-viewer lists it (`GET /api/artifacts?artifact=<ID>`), else by its ID. The
+`frame.sites` last, as "other claxen", each clax by its ID, after its
+title where the viewer lists it (`GET /api/artifacts?artifact=<ID>`):
+`“Budget” (8r4m0nay3c5v)`. The title is cut to 40 characters, its double
+quotes shown as `'` and its control characters and direction marks as
+spaces, so it never stands in for the ID; the share line below names
+claxen the same way. The
 Permissions panel lists them as one row waiting for approval, with
 **Review**; the approved ones (the active `frame.sites`) as one row,
 "Other claxen (…)", "Approved for v<n>", whose **Revoke** withdraws

@@ -109,10 +109,25 @@ describe("PermissionsPanel", () => {
     permissionsOpen.current!();
     await vi.waitFor(() => expect(document.querySelector("[data-permission='approved:frame']")).not.toBeNull());
     expect(document.querySelector("[data-permission='pending:frame']")!.textContent).toContain(`Other claxen (${C})`);
-    expect(document.querySelector("[data-permission='approved:frame']")!.textContent).toContain("Other claxen (“Budget”)Approved for v2");
-    expect(document.querySelector("[data-testid=frame-share]")!.textContent).toBe("This clax's declaration lets these claxen show it inside their pages: “Dashboard”.");
+    expect(document.querySelector("[data-permission='approved:frame']")!.textContent).toContain(`Other claxen (“Budget” (${B}))Approved for v2`);
+    expect(document.querySelector("[data-testid=frame-share]")!.textContent).toBe(`This clax's declaration lets these claxen show it inside their pages: “Dashboard” (${D}).`);
     (document.querySelector("[data-permission='approved:frame'] button") as HTMLButtonElement).click();
     await vi.waitFor(() => expect(calls.some(c => c.method === "DELETE" && c.url === `/api/artifacts/${ID}/capability-approval/frame`)).toBe(true));
+  });
+
+  it("approves the declaration its own dialog shows, never the controller's newer list", async () => {
+    const [B, C] = ["8r4m0nay3c5v", "2b4t7q3k9mzx"];
+    const shown = { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) };
+    const { ctl } = setup(answer({ pending: shown, approved: null, in_force: {} }));
+    // The controller's artifact state has since been read with B waiting too.
+    ctl.state.update(s => ({ ...s, data: { artifact: { ...s.data.artifact, pending_capabilities: { ...shown, frames: [B, C] } } } }));
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(button("Review")).toBeDefined());
+    button("Review")!.click();
+    await vi.waitFor(() => expect(button("Approve")).toBeDefined());
+    expect(document.querySelector(".approval-panel")!.textContent).toContain(`other claxen (${C})`);
+    button("Approve")!.click();
+    expect(ctl.approve).toHaveBeenCalledWith(shown);
   });
 
   it("says nothing of framing for a page that declares none", async () => {

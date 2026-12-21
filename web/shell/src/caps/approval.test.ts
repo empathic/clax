@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
-import { approveCapabilities, barText, claxTitles, pendingItems } from "./approval";
+import { TITLE_SHOWN_MAX, approveCapabilities, barText, claxName, claxTitles, pendingItems } from "./approval";
 
 const SHA = "a".repeat(64);
 
@@ -30,8 +30,25 @@ describe("the approval bar's copy", () => {
   it("a clax waiting to be framed is named by its title where it is known, in quotes, else by its ID", () => {
     const titles = new Map([["8r4m0nay3c5v", "Budget"]]);
     const p = { version: 3, capabilities: [], hosts: [], frames: ["8r4m0nay3c5v", "7q3k9mzx2b4t"], declaration_sha256: SHA };
-    expect(barText(p, titles)).toBe("v3 asks for: other claxen (“Budget”, 7q3k9mzx2b4t)");
+    expect(barText(p, titles)).toBe("v3 asks for: other claxen (“Budget” (8r4m0nay3c5v), 7q3k9mzx2b4t)");
     expect(pendingItems(p, true, titles)[0].detail).toBe("Show these claxen inside this page, each as its own site.");
+  });
+
+  it("a title never stands alone: its ID is beside it, its quotes cannot close the entry, and a long one is cut", () => {
+    const [B, C] = ["8r4m0nay3c5v", "7q3k9mzx2b4t"];
+    // A title written to read as two entries, the second with a borrowed ID.
+    const forged = new Map([[B, "Budget” (2b4t7q3k9mzx), “Calendar"]]);
+    const name = claxName(B, forged);
+    expect(name).toBe(`“Budget' (2b4t7q3k9mzx), 'Calendar” (${B})`);
+    expect(name.match(/[“”]/g)).toEqual(["“", "”"]);
+    expect(name.endsWith(`” (${B})`)).toBe(true);
+    // Every titled clax carries its ID, whole, in each list it is named in.
+    const titles = new Map([[B, "Budget"], [C, "x".repeat(200)]]);
+    const label = pendingItems({ version: 1, capabilities: [], hosts: [], frames: [B, C], declaration_sha256: SHA }, true, titles)[0].label;
+    expect(label).toBe(`other claxen (“Budget” (${B}), “${"x".repeat(TITLE_SHOWN_MAX - 1)}…” (${C}))`);
+    // Direction marks and line breaks cannot reorder or hide the ID.
+    expect(claxName(B, new Map([[B, "a\u202Eb\nc"]]))).toBe(`“a b c” (${B})`);
+    expect(claxName(B, new Map([[B, " \u200F "]]))).toBe(B);
   });
 
   it("each item says what approving lets the page do", () => {

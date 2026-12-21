@@ -69,7 +69,7 @@ describe("permissionRows", () => {
     expect(claxIds(p).sort()).toEqual([C, B].sort());
     expect(permissionRows(p, null, new Map([[B, "Budget"]]))).toEqual([
       { key: "pending:frame", label: `Other claxen (${C})`, state: "Waiting for approval", revoke: null },
-      { key: "approved:frame", label: "Other claxen (“Budget”)", state: "Approved for v2", revoke: { method: "DELETE", path: `${base}/capability-approval/frame` } },
+      { key: "approved:frame", label: `Other claxen (“Budget” (${B}))`, state: "Approved for v2", revoke: { method: "DELETE", path: `${base}/capability-approval/frame` } },
     ]);
     // An approval that holds no site the active declaration keeps shows none.
     expect(permissionRows(view({ approved: { version: 2, capabilities: { frame: { share: "*" } }, approved_at: "2026-10-01T00:00:00Z", by: "owner" }, in_force: { frame: { share: "*" } } }), null)).toEqual([]);
@@ -81,7 +81,7 @@ describe("permissionRows", () => {
     expect(frameShareLine(view({ in_force: { frame: { share: [] } } }))).toBeNull();
     const listed = view({ in_force: { frame: { share: [B, ID.replace("7", "9")] } } });
     expect(claxIds(listed)).toEqual([B, ID.replace("7", "9")]);
-    expect(frameShareLine(listed, new Map([[B, "Budget"]]))).toBe(`This clax's declaration lets these claxen show it inside their pages: “Budget”, ${ID.replace("7", "9")}.`);
+    expect(frameShareLine(listed, new Map([[B, "Budget"]]))).toBe(`This clax's declaration lets these claxen show it inside their pages: “Budget” (${B}), ${ID.replace("7", "9")}.`);
     const any = view({ in_force: { frame: { share: "*" } } });
     expect(claxIds(any)).toEqual([]);
     expect(frameShareLine(any)).toBe("This clax's declaration lets any website show it inside its pages, even while you are signed in to it.");

@@ -168,12 +168,12 @@ test("a clax waiting to be framed is named by its title in the bar and the panel
   const B = shown.artifact.id;
   const { artifact } = await publishWith(d.base, d.token, "Forecast frames", PAGE, { frame: { sites: [B] } }, CONTRACT);
   await openArtifact(page, d.base, artifact.id, 1);
-  await expect(barText(page)).toHaveText("v1 asks for: other claxen (“Budget”)");
+  await expect(barText(page)).toHaveText(`v1 asks for: other claxen (“Budget” (${B}))`);
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("menuitem", { name: "Permissions…" }).click();
   const panel = page.getByRole("dialog", { name: /Permissions for/ });
   const row = panel.locator("[data-permission='pending:frame']");
-  await expect(row).toContainText("Other claxen (“Budget”)");
+  await expect(row).toContainText(`Other claxen (“Budget” (${B}))`);
   await expect(row).toContainText("Waiting for approval");
   await expect(panel.locator("[data-testid=frame-share]")).toHaveCount(0);
   await panel.getByRole("button", { name: "Close" }).click();

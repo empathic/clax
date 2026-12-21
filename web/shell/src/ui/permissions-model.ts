@@ -34,7 +34,9 @@ function frameList(inForce: Record<string, unknown>, key: "sites" | "share"): st
 }
 
 /** Every clax ID the panel may name for `p`: those waiting to be framed, the
- * approved ones, and those its `frame.share` lists. */
+ * approved ones, and those its `frame.share` lists; each list holds at most
+ * 16, so at most 32 distinct IDs (the waiting and the approved ones are
+ * both of `frame.sites`), one title read each. */
 export function claxIds(p: PermissionsView): string[] {
   const sites = frameList(p.in_force, "sites");
   const share = frameList(p.in_force, "share");
@@ -44,7 +46,7 @@ export function claxIds(p: PermissionsView): string[] {
 /** The panel's one line on who may show this clax inside their pages, from
  * the active declaration's `frame.share` (a statement of the page's own
  * declaration, with no control); null when it shares with none. A clax is
- * named by its title where `titles` has it, else by its ID. */
+ * named by its ID, after its title where `titles` has it (`claxName`). */
 export function frameShareLine(p: PermissionsView, titles: ClaxTitles = new Map()): string | null {
   const share = frameList(p.in_force, "share");
   if (share === "*") return "This clax's declaration lets any website show it inside its pages, even while you are signed in to it.";
@@ -54,8 +56,8 @@ export function frameShareLine(p: PermissionsView, titles: ClaxTitles = new Map(
 
 /** Rows for `p`, the ones waiting for approval first. `comments` is this
  * viewer's state of the page's comments, null where the page has none. A
- * clax the page frames, or waits to frame, is named by its title where
- * `titles` has it, else by its ID. */
+ * clax the page frames, or waits to frame, is named by its ID, after its
+ * title where `titles` has it (`claxName`). */
 export function permissionRows(p: PermissionsView, comments: PermissionState | null, titles: ClaxTitles = new Map()): PermissionRow[] {
   const base = `/api/artifacts/${p.id}`;
   const rows: PermissionRow[] = [];

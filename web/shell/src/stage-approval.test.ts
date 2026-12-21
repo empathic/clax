@@ -32,7 +32,7 @@ it("the bar names a clax waiting to be framed by its title once it is read", asy
   const bar = () => m.root.querySelector("[data-approval-bar] span")?.textContent;
   expect(bar()).toBe("v2 asks for: other claxen (8r4m0nay3c5v, 7q3k9mzx2b4t)");
   release();
-  await vi.waitFor(() => { flush(); expect(bar()).toBe("v2 asks for: other claxen (“Budget”, 7q3k9mzx2b4t)"); });
+  await vi.waitFor(() => { flush(); expect(bar()).toBe("v2 asks for: other claxen (“Budget” (8r4m0nay3c5v), 7q3k9mzx2b4t)"); });
   expect(urls.filter(u => u.startsWith("/api/artifacts?")).sort()).toEqual(["/api/artifacts?artifact=7q3k9mzx2b4t", "/api/artifacts?artifact=8r4m0nay3c5v"]);
   m.unmount();
 });

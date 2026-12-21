@@ -42,11 +42,22 @@ export type PendingItem = { name: string; label: string; detail: string };
 /** Titles of claxen by ID, as far as this viewer can list them (`claxTitles`). */
 export type ClaxTitles = ReadonlyMap<string, string>;
 
+/** The most characters of a clax's title the bar, the dialog and the
+ * Permissions panel show; a longer one ends in "…". */
+export const TITLE_SHOWN_MAX = 40;
+
 /** How the bar, the dialog and the Permissions panel name clax `id`: its
- * title in quotes where `titles` has it, else its ID. */
+ * ID, always whole, after its title in quotes where `titles` has it:
+ * `“Budget” (8r4m0nay3c5v)`. The title is its author's text, so it is
+ * never shown alone: its double quotes become `'` (so it cannot close
+ * the quotes and read as two entries), its runs of white space, control
+ * characters and direction marks one space (so it cannot reorder the ID), and it is cut to `TITLE_SHOWN_MAX` characters. */
 export function claxName(id: string, titles: ClaxTitles = new Map()): string {
-  const t = titles.get(id);
-  return t ? `“${t}”` : id;
+  // oxlint-disable-next-line no-control-regex -- a title's control characters are what is taken out
+  const t = [...(titles.get(id) ?? "").replace(/[“”„‟"″〝〞＂]/g, "'").replace(/[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").trim()];
+  if (!t.length) return id;
+  const shown = t.length > TITLE_SHOWN_MAX ? `${t.slice(0, TITLE_SHOWN_MAX - 1).join("").trimEnd()}…` : t.join("");
+  return `“${shown}” (${id})`;
 }
 
 /** The titles of the claxen `ids` that this viewer lists, one
@@ -64,7 +75,7 @@ export async function claxTitles(ids: readonly string[]): Promise<Map<string, st
  * new hosts too, and leads when only hosts are new; `frame` stands for the
  * claxen waiting in `frames`, last. The labels of `net` and `frame` name
  * their hosts and claxen, as `describe` in `crates/clax-core/src/capabilities.rs`
- * does; a clax by its title where `titles` has it, else by its ID. */
+ * does; a clax by its ID, after its title where `titles` has it (`claxName`). */
 export function pendingItems(p: PendingCapabilities, owner = true, titles: ClaxTitles = new Map()): PendingItem[] {
   const frames = p.frames ?? [];
   const names = p.capabilities.includes("net") || p.hosts.length === 0 ? [...p.capabilities] : ["net", ...p.capabilities];
