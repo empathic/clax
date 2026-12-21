@@ -15,6 +15,21 @@ export function shellOrigins(origin: string | undefined): string[] {
   } catch { return []; }
 }
 
+/** Whether the document whose window is `self` is the shell's frame: framed
+ * (`parent` is another window) and, where the browser says whose page its
+ * parent is (`location.ancestorOrigins`, which Chromium and WebKit give),
+ * by a page at one of `origins`. A frame of any other page (another site's
+ * that the artifact lets frame it, or the artifact's own) is not, and the
+ * bridge there behaves as it does top-level. Where the browser does not say
+ * (no `ancestorOrigins`, or a parent it names `null`), a frame is taken for
+ * the shell's, as before: the bridge greets its parent and takes orders
+ * only from a parent at one of `origins` (`acceptFromShell`). */
+export function shellFramed(self: Window, parent: Window, ancestors: ArrayLike<string> | undefined, origins: string[]): boolean {
+  if (parent === self) return false;
+  const first = ancestors && ancestors.length > 0 ? String(ancestors[0]) : "null";
+  return first === "null" || origins.includes(first);
+}
+
 /** The keys the shell forwards to comment mode (`clax:key`). */
 const FORWARDED_KEYS: ReadonlySet<string> = new Set(["Alt", "ArrowUp", "ArrowDown", "Escape"]);
 

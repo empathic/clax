@@ -8330,8 +8330,9 @@ it needs a root contract, declared or carried. Publishing refuses a contract
 or a version the daemon does not serve (`contract_unsupported`). Render
 without a capability first and light features up when its `available`
 resolves `true`: it is `false` for a name the page did not declare and
-outside the Clax viewer (on the artifact's own site opened directly, `db`,
-`assets`, `user` and `room` still work). `permissions` and `user` need no
+outside the Clax viewer (on the artifact's own site opened directly, or
+framed by any page but the viewer's, `db`, `assets`, `user` and `room`
+still work). `permissions` and `user` need no
 declaration.
 
 A page published before root contracts, which declares no `contract`, still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`). Its next version must declare one, whether or not it has a `clax.json` yet, and declaring `clax@1.0` removes `window.claude`, so port the page's calls in that version: `await window.claude.use("x")` becomes `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` becomes `clax.assetUrl(id)`. A publish whose files still call `window.claude` answers `warnings` naming each line.
@@ -12902,9 +12903,9 @@ was made; and a run's end, sent until it is acknowledged.
   counting visits** or **Count visits**, which sends the change at once.
 - When the lockdown refuses a page something from another origin, the
   shell framing it is told. The bridge, the first script of every HTML
-  page a site serves, listens for `securitypolicyviolation` and, framed,
-  posts `{type: "clax:blocked", directive, origin}` to the shell after its
-  welcome: the `effectiveDirective` (one of `script-src`,
+  page a site serves, listens for `securitypolicyviolation` and, framed
+  by the shell, posts `{type: "clax:blocked", directive, origin}` to the
+  shell after its welcome: the `effectiveDirective` (one of `script-src`,
   `script-src-elem`, `style-src`, `style-src-elem`, `img-src`, `font-src`,
   `media-src`, `frame-src`, `child-src`, `worker-src`, `manifest-src`,
   `object-src`, `connect-src`, `form-action`, `default-src`) and the
