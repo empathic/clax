@@ -516,8 +516,10 @@ Clax frames shares that origin, so listing it lets any of them file into the
 queue as whoever is viewing it; remove the origin to stop it, and revoke
 the `Clax pages` grant to end the tokens already minted. No one signed in,
 or a queue that does not list the origin, gets no token. Only pages Clax
-frames on a path (`[serve] trusted_host_frames`) work today; a page served
-on its own site host does not yet.
+frames on a path (`[serve] trusted_host_frames`) work today, opened in Clax
+(`/a/<id>`). The frame's own address opened alone shows the page with no
+report button, since no shell is there to relay; a page served on its own
+site host does not file yet either, opened alone or framed.
 
 ### A script tag
 
