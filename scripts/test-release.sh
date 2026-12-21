@@ -27,6 +27,8 @@ for f in $FILES; do
     mkdir -p "$T/$(dirname "$f")"
     cp "$HERE/$f" "$T/$f"
 done
+# Inputs can be read-only (a remote worker's), and cp keeps the mode.
+chmod -R u+w "$T"
 V="$("$HERE/scripts/check-version.sh" --print)"
 
 if (cd "$T" && scripts/check-version.sh); then pass "the versions agree"; else fail "the versions agree"; fi
@@ -66,6 +68,7 @@ else fail "a stray version is named ($out)"; fi
 fresh() {
     rm -rf "$1"; mkdir -p "$1"
     (cd "$HERE" && for f in $FILES; do mkdir -p "$1/$(dirname "$f")"; cp "$f" "$1/$f"; done)
+    chmod -R u+w "$1"
 }
 for f in plugins/claude-code/scripts/ensure-clax.sh plugins/clax/scripts/ensure-clax.sh plugins/clax-grok/scripts/ensure-clax.sh plugins/clax-antigravity/scripts/ensure-clax.sh plugins/pi/scripts/ensure-clax.sh; do
     fresh "$T/stray"

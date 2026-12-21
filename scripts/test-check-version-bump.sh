@@ -19,6 +19,8 @@ for f in $FILES; do
     mkdir -p "$T/$(dirname "$f")"
     cp "$HERE/$f" "$T/$f"
 done
+# Inputs can be read-only (a remote worker's), and cp keeps the mode.
+chmod -R u+w "$T"
 g() { git -C "$T" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false "$@"; }
 if ! { g init -q -b main && g add -A && g commit -qm base; }; then echo "FAIL: scratch repository"; exit 1; fi
 g branch prod
