@@ -38,11 +38,17 @@ two lines, which consumer you run as, how many reports at once, and what
 
 ## 2. When a report is claimed
 
-A claim reaches you as a comment sent to you does, as a line such as:
+A claim reaches you as a comment sent to you does. Where a notice wakes
+you, it is one line:
 
     [clax] Consumer "triage" claimed a report for you in queue 01J…: "Total is wrong" (http://…), report 01J…. Call queue_consume …
 
-Call `queue_consume` with `queue` alone. Its `held` lists every report
+Where the comment itself is handed to you, it is the reporter's note
+followed by `This report was claimed for you by consumer "triage" of
+queue 01J…`. Do not answer that note as a comment: it is the report, and
+its worker will read it.
+
+Either way, call `queue_consume` with `queue` alone. Its `held` lists every report
 claimed and not yet ended, each with its `dir` (the report's files) and
 its `instructions` (a file that says how to work it). For each held report
 that has no worker yet, start one worker, as "Workers" below says, with
