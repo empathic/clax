@@ -47,11 +47,12 @@ describe("net in the shell", () => {
     expect(isAvailable("net", {}, true)).toBe(false);
   });
 
-  it("refuses an undeclared host, a URL that is not https, and malformed requests before any request", async () => {
+  it("refuses an undeclared host, a URL that is not https or http, and malformed requests before any request", async () => {
     const { h, requests, prompt } = setup();
     for (const [arg, code] of [
       [fetchCall("https://evil.example.com/"), "not_declared"],
-      [fetchCall("http://api.example.com/"), "https_only"],
+      [fetchCall("http://evil.example.com/"), "not_declared"],
+      [fetchCall("ftp://api.example.com/"), "invalid_argument"],
       [fetchCall("api.example.com/x"), "invalid_argument"],
       [fetchCall("https://api.example.com/", { headers: { a: 1 } }), "invalid_argument"],
       [fetchCall("https://api.example.com/", { body: { a: 1 } }), "invalid_argument"],
@@ -77,6 +78,21 @@ describe("net in the shell", () => {
     expect(requests.filter(r => r.method === "PUT" && r.url.endsWith("/net-grants")).map(r => r.body)).toEqual([{ hosts: ["api.example.com", "cdn.example.com"] }]);
     await h.call("fetch", [fetchCall("https://cdn.example.com/y")]);
     expect(prompts).toHaveLength(1);
+  });
+
+  it("sends an http URL on a declared host to the daemon as written", async () => {
+    const { h, requests } = setup({ granted: true });
+    await h.call("fetch", [fetchCall("http://api.example.com/feed")]);
+    expect(requests.filter(r => r.url.endsWith("net:fetch")).map(r => (r.body as { url: string }).url)).toEqual(["http://api.example.com/feed"]);
+  });
+
+  it("a declared \"*\" reaches any host, is asked for as any site, and is granted as \"*\"", async () => {
+    const { h, requests, prompts } = setup({ hosts: ["*"] });
+    await h.call("fetch", [fetchCall("https://feeds.example.org/rss.xml")]);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].body).toContain("will send requests to any site on the internet, and read");
+    expect(requests.find(r => r.method === "PUT")?.body).toEqual({ hosts: ["*"] });
+    expect(requests.filter(r => r.url.endsWith("net:fetch"))).toHaveLength(2);
   });
 
   it("shows every host it asks for, however many, and grants exactly those", async () => {

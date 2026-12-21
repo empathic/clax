@@ -84,7 +84,7 @@ const inflight = new Set();
 const wanted = new Map(); // map key -> urls, nearest the center first
 const listeners = new Set();
 const blocked = new Map(); // host ('*' for every host) -> code
-const TERMINAL = new Set(['not_granted', 'not_declared', 'https_only', 'redirect_refused', 'blocked_address', 'session_expired', 'no_net']);
+const TERMINAL = new Set(['not_granted', 'not_declared', 'redirect_refused', 'blocked_address', 'session_expired', 'no_net']);
 let netPromise;
 let retryTimer = null;
 let retryAt = 0;

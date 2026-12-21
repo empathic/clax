@@ -43,6 +43,12 @@ describe("permissionRows", () => {
     expect(rows).toEqual([{ key: "net", label: "The internet (api.example.com)", state: "Asks on first use", revoke: null }]);
   });
 
+  it("a_declared_wildcard_is_named_any_site", () => {
+    const rows = permissionRows(view({ net: { declared: ["*"], waiting: [], grants: [{ host: "*", granted_at: "2026-10-02T12:00:00Z" }], granted: true } }), null);
+    expect(rows.map(r => r.label)).toEqual(["The internet (any site)"]);
+    expect(rows[0].revoke).not.toBeNull();
+  });
+
   it("pending_items_come_first", () => {
     const rows = permissionRows(view({
       pending: { version: 3, capabilities: ["shell"], hosts: [], declaration_sha256: "abc" },

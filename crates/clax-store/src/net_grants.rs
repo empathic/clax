@@ -15,7 +15,7 @@ use super::Store;
 use super::capability_approvals::in_force_in;
 use super::docs::caps_in;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
-use clax_core::capabilities::net_hosts;
+use clax_core::capabilities::{ANY_HOST, net_hosts};
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -42,10 +42,26 @@ pub struct NetAccess {
 }
 
 impl NetAccess {
-    /// Whether a fetch may reach `host`: in force and granted.
+    /// Whether a fetch may reach `host`: it, or [`ANY_HOST`], is in force
+    /// and granted.
     #[must_use]
     pub fn allows(&self, host: &str) -> bool {
-        self.declared.iter().any(|h| h == host) && self.grants.iter().any(|g| g.host == host)
+        let granted = |h: &str| {
+            self.declared.iter().any(|d| d == h) && self.grants.iter().any(|g| g.host == h)
+        };
+        granted(host) || granted(ANY_HOST)
+    }
+
+    /// Whether the declaration in force lists `host` or [`ANY_HOST`].
+    #[must_use]
+    pub fn declares(&self, host: &str) -> bool {
+        self.declared.iter().any(|h| h == host || h == ANY_HOST)
+    }
+
+    /// Whether `host`, or [`ANY_HOST`], waits for approval.
+    #[must_use]
+    pub fn awaits(&self, host: &str) -> bool {
+        self.waiting.iter().any(|h| h == host || h == ANY_HOST)
     }
 
     /// Whether every declared host is granted (and at least one is declared).
@@ -406,6 +422,53 @@ mod tests {
     fn rows(st: &Store) -> i64 {
         st.with_read(|c| Ok(c.query_row("SELECT COUNT(*) FROM net_grants", [], |r| r.get(0))?))
             .unwrap()
+    }
+
+    #[test]
+    fn any_host_is_allowed_while_the_wildcard_is_declared_and_granted() {
+        let (_d, st) = store();
+        let a = artifact_with_caps(&st, json!({"net": {"hosts": ["*"]}}));
+        let acc = st.net_access(&a).unwrap();
+        assert_eq!(acc.declared, vec!["*"]);
+        assert!(acc.declares("feeds.example.org"));
+        assert!(!acc.allows("feeds.example.org"), "declared, not granted");
+
+        // A grant of a host by name is not the wildcard's.
+        st.grant_net(DAEMON, &a, &hosts(&["feeds.example.org"]))
+            .unwrap();
+        assert!(!st.net_access(&a).unwrap().allows("feeds.example.org"));
+
+        let acc = st.grant_net(DAEMON, &a, &hosts(&["*"])).unwrap();
+        assert!(acc.allows("feeds.example.org") && acc.allows("other.example.com"));
+        assert!(acc.all_granted());
+
+        // A version that names hosts again reaches only those it is granted.
+        set_caps(&st, &a, json!({"net": {"hosts": ["api.example.com"]}}));
+        let acc = st.net_access(&a).unwrap();
+        assert!(!acc.declares("feeds.example.org"));
+        assert!(!acc.allows("feeds.example.org") && !acc.allows("api.example.com"));
+
+        st.revoke_net(DAEMON, &a).unwrap();
+        set_caps(&st, &a, json!({"net": {"hosts": ["*"]}}));
+        assert!(!st.net_access(&a).unwrap().allows("feeds.example.org"));
+    }
+
+    #[test]
+    fn a_wildcard_a_version_adds_waits_for_approval() {
+        let (_d, st) = store();
+        let a = artifact_with_caps(&st, json!({"net": {"hosts": ["api.example.com"]}}));
+        st.grant_net(DAEMON, &a, &hosts(&["api.example.com"]))
+            .unwrap();
+        set_caps(&st, &a, json!({"net": {"hosts": ["api.example.com", "*"]}}));
+        let acc = st.net_access(&a).unwrap();
+        assert_eq!(acc.waiting, hosts(&["*"]));
+        assert!(acc.awaits("feeds.example.org") && !acc.declares("feeds.example.org"));
+        st.grant_net(DAEMON, &a, &hosts(&["*"])).unwrap();
+        assert!(
+            !st.net_access(&a).unwrap().allows("feeds.example.org"),
+            "a wildcard waiting for approval is not granted"
+        );
+        assert!(st.net_access(&a).unwrap().allows("api.example.com"));
     }
 
     #[test]
