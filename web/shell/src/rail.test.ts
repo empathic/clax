@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { writable } from "svelte/store";
 import { flush, mount } from "./test/svelte";
 import type { Thread } from "./threads";
@@ -530,11 +530,16 @@ describe("the sidebar island with the panel closed", () => {
     });
 
     it("fades six seconds after it appears, the strip's mark staying; not while the pointer or focus is in it", async () => {
+      // The test clock is real time plus its skew: real time stands still
+      // here, so the box falls due 6000 ms after it appears however long the
+      // steps between take, and the advance below stops 1 ms short of it.
+      const realNow = performance.now();
+      const frozen = vi.spyOn(performance, "now").mockImplementation(() => realNow);
+      onTestFinished(() => frozen.mockRestore());
       const { m } = await posted();
-      const due = clock().dueIn("strip-flag")!;
-      expect(due).toBeGreaterThan(0);
-      expect(due).toBeLessThanOrEqual(6000);
-      flush(() => clock().advance(due - 1));
+      // (to float rounding: the clock adds its skew to the reading)
+      expect(clock().dueIn("strip-flag")).toBeCloseTo(6000, 6);
+      flush(() => clock().advance(5999));
       expect(box(m)).not.toBeNull();
       flush(() => box(m)!.dispatchEvent(new Event("pointerenter")));
       flush(() => clock().advance(1));
