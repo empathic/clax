@@ -39,13 +39,12 @@
   const threads = $derived(s.threads);
   const versions = $derived(s.data.versions);
   const working = $derived(s.working);
-  const claimed = $derived(botView.claimed);
   const me = $derived(s.me);
   // Agents by handle, as the shell names them (ClaxBot too): the box writes each as `@name`,
   // the timeline a version's publisher. An equal map keeps the last one (`sameNames`).
   let lastNames: Map<string, string> | undefined;
   const names = $derived((lastNames = sameNames(lastNames, new Map(agentNames(working, s.agents)).set(BOT, "ClaxBot"))));
-  const tl = $derived(timeline({ threads, versions, working, claimed, me, names }));
+  const tl = $derived(timeline({ threads, versions, working, me, names }));
   let height = $state(0);
   let box: HTMLElement | undefined;
   // Expanding puts the drawer in the strip's place, taking the strip's
@@ -84,7 +83,7 @@
   let flag: (Flag & { key: number }) | null = $state(null);
   let key = 0;
   // svelte-ignore state_referenced_locally
-  let seen: Seen = { threads, versions, claimed };
+  let seen: Seen = { threads, versions };
   // svelte-ignore state_referenced_locally
   let told = posted;
   // Where the box's own Send went: a thread sent to no agent in particular
@@ -92,11 +91,11 @@
   let sentTo: { tid: string; to: string } | null = null;
   const tell = (x: News) => {
     const n = x.kind === "sent" && !x.to && sentTo?.tid === x.tid ? { ...x, to: sentTo.to } : x;
-    flag = { ...flagOf(n, id => numbers.get(id), id => threads.find(t => t.id === id), names, claimed), key: ++key };
+    flag = { ...flagOf(n, id => numbers.get(id), id => threads.find(t => t.id === id), names), key: ++key };
     fresh = true;
   };
   $effect(() => {
-    const now: Seen = { threads, versions, claimed };
+    const now: Seen = { threads, versions };
     const mine = posted;
     const list = news(seen, now, untrack(() => names));
     seen = now;

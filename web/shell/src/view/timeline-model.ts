@@ -33,9 +33,9 @@ export type Line = {
 };
 /** `lines` oldest first; `pending` and `waiting` (thread IDs, now) newest first. */
 export type Timeline = { lines: Line[]; pending: string[]; waiting: string[]; stateOf: Map<string, ThreadState> };
-/** `claimed`: the threads ClaxBot took; `me`: the viewer, for "You". */
+/** `me`: the viewer, for "You". */
 /** `names`: agents by participant handle, so a version reads as its publisher's name. */
-export type TimelineInput = { threads: Thread[]; versions: Version[]; working: Working[]; claimed: readonly string[]; me?: Viewer | null; names?: ReadonlyMap<string, string> };
+export type TimelineInput = { threads: Thread[]; versions: Version[]; working: Working[]; me?: Viewer | null; names?: ReadonlyMap<string, string> };
 
 export const isPending = (s: ThreadState): boolean => s.kind === "unsent" || s.kind === "with-agent" || s.kind === "answered" || s.kind === "stalled";
 export const isWaiting = (s: ThreadState): boolean => s.kind === "unsent" || s.kind === "answered" || s.kind === "stalled";
@@ -131,18 +131,17 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
   return { steps, lines };
 }
 
-/** The thread's state now: the walk's last state (a claimed thread is with
- * the agent from the walk's start), refined only while it is with the
- * agent: `working` while a working record lists it, stalled while its
- * delivery waits on a person, or while the agent it went to has ended and
- * neither ClaxBot took it (`claimed`) nor a working record lists it. Every thread this calls unsent is one
- * `unsent()` (`batch-model.ts`) lists: it is open, never sent and not
- * claimed. A never-sent thread a version addressed is addressed. */
-function present(t: Thread, last: ThreadState, working: Set<string>, claimed: boolean): ThreadState {
+/** The thread's state now: the walk's last state (a thread sent with no
+ * send recorded, as a ClaxBot run's take, is with the agent from the walk's
+ * start), refined only while it is with the agent: `working` while a
+ * working record lists it, stalled while its delivery waits on a person.
+ * Every thread this calls unsent is one `unsent()` (`batch-model.ts`)
+ * lists: it is open and never sent. A never-sent thread a version
+ * addressed is addressed. */
+function present(t: Thread, last: ThreadState, working: Set<string>): ThreadState {
   if (last.kind !== "with-agent") return last;
   const fs = t.feedback_state?.state;
-  const taken = fs === "agent_ended" && (claimed || working.has(t.id));
-  if (fs && STALLED.has(fs) && !taken) return { kind: "stalled", why: fs as "withheld" | "declined" | "no_access" | "agent_ended" };
+  if (fs && STALLED.has(fs)) return { kind: "stalled", why: fs as "withheld" | "declined" | "no_access" | "agent_ended" };
   return { kind: "with-agent", working: working.has(t.id) };
 }
 
@@ -162,7 +161,7 @@ export function timeline(i: TimelineInput): Timeline {
   const raw: Raw[] = [];
   const versionLine = new Map<number, Raw>();
   for (const v of [...i.versions].sort((a, b) => a.n - b.n)) {
-    const line: Raw = { key: `version:${v.n}`, at: v.created_at, kind: "version", who: agentShown((v.agent && i.names?.get(v.agent)) || agentName(v.agent_harness), v.agent_harness ?? undefined), agent: true, mine: false, v: v.n, note: v.note ?? null, ids: (v.addresses ?? []).filter(id => known.has(id)) };
+    const line: Raw = { key: `version:${v.n}`, at: v.created_at, kind: "version", who: agentShown((v.agent && i.names?.get(v.agent)) || v.agent_name || agentName(v.agent_harness), v.agent_harness ?? undefined), agent: true, mine: false, v: v.n, note: v.note ?? null, ids: (v.addresses ?? []).filter(id => known.has(id)) };
     versionLine.set(v.n, line);
     raw.push(line);
   }
@@ -173,7 +172,7 @@ export function timeline(i: TimelineInput): Timeline {
   const stateOf = new Map<string, ThreadState>();
   for (const t of i.threads) {
     const facts = factsOf(t, versionAt);
-    const implicit = (t.sent_to_agent && !t.sends?.length) || i.claimed.includes(t.id);
+    const implicit = t.sent_to_agent && !t.sends?.length;
     const w = walk(t, facts, implicit, i.me);
     steps.set(t.id, w.steps);
     raw.push(...w.lines);
@@ -195,7 +194,7 @@ export function timeline(i: TimelineInput): Timeline {
         if (f.first) firstSends.set(line.key, (firstSends.get(line.key) ?? new Set()).add(t.id));
       }
     }
-    stateOf.set(t.id, present(t, w.steps.at(-1)?.s ?? { kind: "unsent" }, working, i.claimed.includes(t.id)));
+    stateOf.set(t.id, present(t, w.steps.at(-1)?.s ?? { kind: "unsent" }, working));
   }
 
   // A made line directly before its thread's first send (with only other

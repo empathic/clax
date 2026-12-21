@@ -420,6 +420,41 @@ async fn a_run_edits_publishes_and_replies_as_claxbot_for_its_person() {
     assert_eq!(replies.len(), 1, "{:?}", t.comments);
     assert_eq!(replies[0].body, "Changed it to say hello.");
     assert!(replies[0].author_name.starts_with("ClaxBot"));
+    // The run took the thread as an agent takes one, by its session, which
+    // its reply and its version name, and its end released it.
+    let sid = clax_store::bot_sessions::bot_session_id(&rid);
+    assert_eq!(replies[0].via_harness.as_deref(), Some("claxbot"));
+    assert_eq!(
+        replies[0].agent.as_ref().map(|a| a.name.as_str()),
+        Some("ClaxBot")
+    );
+    let v2 = ts
+        .store
+        .get_version(&clax_core::ArtifactId::parse(&aid).unwrap(), 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(v2.agent_name.as_deref(), Some("ClaxBot"));
+    assert_eq!(v2.session_id.as_deref(), Some(sid.as_str()));
+    assert!(t.sent_to_agent);
+    assert_eq!(ts.store.thread_owner(&tid).unwrap(), None, "released");
+    assert!(
+        ts.store
+            .get_session(&sid)
+            .unwrap()
+            .unwrap()
+            .ended_at
+            .is_some()
+    );
+    let kinds: Vec<String> = ts
+        .store
+        .events_after(0, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.body.contains(sid.as_str()))
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.iter().any(|k| k == "thread.take"), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k == "thread.release"), "{kinds:?}");
     // Recorded as ClaxBot acting for the owner.
     let publish = ts
         .store

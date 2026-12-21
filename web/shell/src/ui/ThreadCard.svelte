@@ -70,8 +70,6 @@
     when: string;
     /** An agent working on the thread now: replaces the waiting line. */
     marker?: { text: string; since: string } | null;
-    /** ClaxBot took the thread (a run names it): it has no Send, and every reply reaches ClaxBot. */
-    bot?: boolean;
     /** The artifact's versions: an agent's reply says which one addressed the thread. */
     versions?: VersionTag[];
     /** The card has been at least half visible for a second (decided: Q4). */
@@ -117,7 +115,7 @@
     onagent?: OpenAgent;
     onSelect(t: Thread): void; onSend(t: Thread, to?: string | null): void; onResolve(t: Thread): void; onReply(t: Thread, body: string): void | Promise<unknown>; onHover?(t: Thread | null): void;
   };
-  let { t, n, now, me, selected, file, fresh = false, history, outdated, agent, who = [], onWant, dests, when, marker = null, bot = false, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noSend = false, writers, onReplyText, draft = "", onagent, onSelect, onSend, onResolve, onUndo, onReply, onHover }: Props = $props();
+  let { t, n, now, me, selected, file, fresh = false, history, outdated, agent, who = [], onWant, dests, when, marker = null, versions = [], onSeen, checked = false, onToggle, send: sendButton, fold, badge, meta, tools, clip, readOnly: ro = false, noReply = false, noSend = false, writers, onReplyText, draft = "", onagent, onSelect, onSend, onResolve, onUndo, onReply, onHover }: Props = $props();
   // A thread whose link ended is history here: read-only.
   const readOnly = $derived(ro || !!t.linked?.unlinked);
   const tag = $derived(linkTag(t));
@@ -184,10 +182,8 @@
   const canSend = $derived(!noSend && !readOnly);
   // A chosen agent that is no longer live is no choice.
   const picked = $derived.by(() => { const c = chosen; return c?.kind === "agent" && dests && !dests.agents.some(a => a.live && a.handle === c.handle) ? undefined : c; });
-  // Who has the thread beyond what it says: ClaxBot, or an agent working on it.
-  const taken = $derived({ bot, working: !!marker });
-  const action = $derived(primaryOf({ t, text: reply, mentions, chosen: picked, fallback, canSend, taken }));
-  const routeLine = $derived(routeOf({ t, text: reply, mentions, chosen: picked, taken }));
+  const action = $derived(primaryOf({ t, text: reply, mentions, chosen: picked, fallback, canSend }));
+  const routeLine = $derived(routeOf({ t, text: reply, mentions, chosen: picked }));
   const toOf = (d: Dest): string | null | undefined => (d.kind === "none" || ("fallback" in d && d.fallback) ? undefined : d.kind === "any" ? null : d.handle);
   const go = (e: Event) => {
     const a = action;
@@ -263,8 +259,8 @@
   // or an agent started since), so the card offers Send again.
   const waiting = $derived(t.status === "open" && t.sent_to_agent ? waitingLabel(t.feedback_state, now) : null);
   // Where the send is, naming its agent (a button that opens the agent's card).
-  const delivery = $derived(deliveryLine(t, now, taken));
-  const offerSend = $derived(sendable(t, taken) && canSend);
+  const delivery = $derived(deliveryLine(t, now));
+  const offerSend = $derived(sendable(t) && canSend);
   // The caller's own Send (the extension's panel), while the box is empty and the card has no menu of its own.
   const legacySend = $derived(!!sendButton && !dests && offerSend && !reply.trim());
   // Each version's "addressed it" among the comments, where it was published; the rest of the history at the foot.

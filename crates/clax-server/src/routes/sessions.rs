@@ -1066,6 +1066,8 @@ mod tests {
         assert!(check_harness("antigravity", false).is_ok());
         assert!(check_harness("opencode", false).is_ok());
         assert!(check_harness("agy", false).is_err());
+        // ClaxBot's runs alone have sessions of this harness (`routes::bot_joins`).
+        assert!(check_harness("claxbot", false).is_err());
     }
 
     #[test]

@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { botView } from "./bot/send.svelte";
 import { flush, mount } from "./test/svelte";
 import type { Thread, Viewer } from "./threads";
 import ShellRail from "./ui/ShellRail.svelte";
@@ -31,7 +30,6 @@ const state = (threads: Thread[]) => ({
 const ctl = { id: AID, holds: () => true, shown: () => 1, setNotice: vi.fn(), togglePanel: vi.fn(), hover: vi.fn() } as never;
 
 beforeEach(() => {
-  botView.claimed = [];
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
   try { localStorage.clear(); } catch { /* none */ }
 });

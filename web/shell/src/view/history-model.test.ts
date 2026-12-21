@@ -49,6 +49,12 @@ describe("history-model", () => {
     expect(historyOf(t, published, names, { agents: new Map() }).find(e => e.verb === "addressed it")?.who).toBe("@claude");
   });
 
+  it("names a version a ClaxBot run published by its session's name, which no roster lists", () => {
+    const t = T({ addressed_in: [3] });
+    const published = [...vs.slice(0, 2), { ...vs[2], agent: "a_bot1111", agent_harness: "claxbot", agent_name: "ClaxBot" }];
+    expect(historyOf(t, published, names, { agents: new Map() }).find(e => e.verb === "addressed it")?.who).toBe("@ClaxBot");
+  });
+
   it("shows an address waiting for a live page's next snapshot", () => {
     const t = { ...T({ comments: [C("1", "viewer", "alex", "2026-10-05T10:00:00.000Z")] }), addressed_pending: { harness: "claude", at: "2026-10-05T10:05:00.000Z" } };
     const h = historyOf(t, [], by => by);

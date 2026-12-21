@@ -6,12 +6,11 @@
 // timeline's model with the sidebar's chunk.
 import type { ViewState } from "../view/artifact-controller";
 import { type ThreadState, timeline } from "../view/timeline-model";
-import { botView } from "../bot/send.svelte";
 
 export { default as PinCard } from "./PinCard.svelte";
 export { pinTone } from "../view/pins-model";
 
 /** Each thread's state, by thread ID, as the drawer's timeline reads it: the pins' colours (`pinTone`) and their cards' state. */
 export function pinStates(s: Pick<ViewState, "threads" | "working" | "me" | "data">): Map<string, ThreadState> {
-  return timeline({ threads: s.threads, versions: s.data?.versions ?? [], working: s.working, claimed: botView.claimed, me: s.me }).stateOf;
+  return timeline({ threads: s.threads, versions: s.data?.versions ?? [], working: s.working, me: s.me }).stateOf;
 }

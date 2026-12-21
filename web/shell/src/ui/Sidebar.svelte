@@ -104,8 +104,6 @@
     onNote?(v: string): void;
     onSendSelection?(): void;
     onSendUnsent?(): void;
-    /** The IDs of threads ClaxBot took, which are not unsent. */
-    claimed?: readonly string[];
     /** The agent picker chose `handle`. */
     onChoose?(handle: string): void;
     /** The pins' numbers, when `threads` is a filtered part of the threads they were counted over. */
@@ -210,7 +208,7 @@
   // The cards in the order shown, for a Shift range: the Addressed group,
   // Open, then Detached (the timeline gives its own).
   const order = $derived([...group, ...open, ...detached].filter(t => selectable(t, false)).map(t => t.id));
-  const unsentCount = $derived(unsent(p.threads, p.claimed).length);
+  const unsentCount = $derived(unsent(p.threads).length);
   let unsentHint: string | null = $state(null);
   $effect(() => keyboardTrail.onClear(() => { unsentHint = null; }));
   // A card resolved or reopened from inside it moves to another group, where
@@ -280,7 +278,7 @@
 {#snippet card(t: Thread, row?: { order: string[]; close(): void })}
     <ThreadCard {t} n={(p.numbers ?? s.numbers).get(t.id)} now={clock.now} me={p.me} selected={p.selected} file={s.file} fresh={!row && p.fresh === t.id}
       history={historyOf(t, p.versions, names(t), { working: t.status === "open" ? threadAgent(p.working ?? [], t.id, agentsByHandle) : null, agents: agentsByHandle })}
-      marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} bot={!!p.claimed?.includes(t.id)} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} {who} onWant={p.onWant} dests={p.readOnly ? undefined : dests} when={relativeTime(t.created_at, clock.now)}
+      marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} {who} onWant={p.onWant} dests={p.readOnly ? undefined : dests} when={relativeTime(t.created_at, clock.now)}
       versions={p.versions} onSeen={p.onSeen} fold={row ? far(t) ? { open: true, onToggle: o => { if (!o) row.close(); } } : undefined : foldOf(t)} clip={p.clip} tools={far(t) ? go : undefined}
       checked={ticked.has(t.id)} onToggle={p.onToggle && !p.readOnly && !p.noSend && selectable(t, false) ? (x, shift) => p.onToggle?.(x, shift, row?.order ?? order) : undefined} readOnly={p.readOnly} noReply={!!p.noReply} noSend={p.noSend}
       writers={p.live?.writers} onReplyText={p.live || p.view ? replyText : undefined} draft={p.view ? drafts.get(t.id) : undefined}
@@ -333,7 +331,7 @@
 {/snippet}
 
 {#snippet views(SidebarViews: typeof SidebarViewsT)}
-  <SidebarViews view={p.view!} names={agentsByHandle} threads={p.threads} versions={p.versions} working={p.working} claimed={p.claimed} me={p.me} now={clock.now} selected={p.selected}
+  <SidebarViews view={p.view!} names={agentsByHandle} threads={p.threads} versions={p.versions} working={p.working} me={p.me} now={clock.now} selected={p.selected}
     numbers={p.numbers ?? s.numbers} detached={s.detached} fresh={p.fresh ?? null} onFresh={p.onFresh} above={p.above} onSeen={p.onSeen} onSelect={p.onSelect} {card} {sections} {empty} note={p.noReply && p.threads.length ? p.noReply : ""} />
 {/snippet}
 
@@ -365,7 +363,7 @@
   {#if unsentCount && p.onSendUnsent && !p.readOnly && !p.noSend && pick}
     <!-- No target yet: the bar opens the Send menu to choose one. -->
     <div class="send-unsent pick"><SendButton label={unsentLabel(unsentCount, target)} agents={p.agents ?? []} names={agentsByHandle} target={null} {me} {own} aid={asks}
-      threads={unsent(p.threads, p.claimed).map(t => t.id)} onSend={() => {}} onChoose={h => p.onChoose?.(h)} /></div>
+      threads={p.threads.filter(t => t.status === "open" && !t.sent_to_agent).map(t => t.id)} onSend={() => {}} onChoose={h => p.onChoose?.(h)} /></div>
   {:else if unsentCount && p.onSendUnsent && !p.readOnly && !p.noSend}
     <button type="button" class="primary send-unsent" data-shell-control="send" disabled={p.batchBusy}
       onclick={e => { unsentHint = guardedAction(e, "send", () => p.onSendUnsent?.()); }}>{unsentLabel(unsentCount, target)}</button>

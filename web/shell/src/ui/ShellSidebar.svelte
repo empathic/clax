@@ -69,10 +69,9 @@
   // A card's Send to the destination its menu chose: that agent, or any (null), for this thread alone.
   const sendTo = (t: Thread, to: string | null) => { if (to === BOT) void sendToBot(ctl, [t.id]); else ctl.sendThread(t, to); };
   const choose = (h: string) => { botView.choose(ctl.id, h === BOT); if (h !== BOT) ctl.chooseTarget(h); };
-  // A thread sent to the agent that no agent is running to take, and that
-  // ClaxBot has not taken: ClaxBot offers to, where it is available to
-  // this viewer (`BotOffer`).
-  const stranded = (t: Thread) => t.status === "open" && t.sent_to_agent && t.feedback_state?.state === "agent_ended" && !botView.claimed.includes(t.id);
+  // A thread sent to the agent that no agent is running to take: ClaxBot
+  // offers to, where it is available to this viewer (`BotOffer`).
+  const stranded = (t: Thread) => t.status === "open" && t.sent_to_agent && t.feedback_state?.state === "agent_ended";
   const offered = (t: Thread) => !!botView.agent?.live && !s.spectator && stranded(t);
   const always = (t: Thread) => { botView.choose(ctl.id, true); void sendToBot(ctl, [t.id]); };
   // With ClaxBot chosen here ("Always here", or the Send menu), this
@@ -124,6 +123,6 @@
   onToggle={(t, shift, order) => ctl.toggleSelect(t, shift, order)} onClear={() => ctl.clearSelection()} onNote={v => ctl.setBatchNote(v)}
   compose={s.spectator || commentsOff(s) ? undefined : { version: ctl.shown(s), host: ctl }} readOnly={!!s.spectator} noReply={commentsOff(s) ? `${COMMENTS_OFF}.` : undefined}
   noSend={commentsOff(s) && s.data.artifact.may_resolve === false} live={s.spectator ? undefined : live}
-  onSendSelection={() => go(() => s.selection.ids, () => ctl.sendSelection())} onSendUnsent={() => go(() => unsent(s.threads, botView.claimed).map(t => t.id), () => ctl.sendUnsent(botView.claimed))} claimed={botView.claimed} onChoose={choose} {above} {parts}
+  onSendSelection={() => go(() => s.selection.ids, () => ctl.sendSelection())} onSendUnsent={() => go(() => unsent(s.threads).map(t => t.id), () => ctl.sendUnsent())} onChoose={choose} {above} {parts}
   view={{ now: sidebarView.now, onChange: v => sidebarView.set(v), side: drawer.prefs.layout === "left" ? "left" : "right", pins: s.deleted ? null : pinsSwitch(s.pins, attachedThreads(s.threads, s.resolved, s.file).length, () => ctl.togglePins()) }} />
 </DrawerChrome>
