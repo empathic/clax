@@ -81,7 +81,7 @@ describe("approveCapabilities", () => {
     await approveCapabilities("a1", 3, SHA);
     const put = calls.find(c => c.url === "/api/artifacts/a1/capability-approval")!;
     expect(put.init?.method).toBe("PUT");
-    expect(JSON.parse(String(put.init?.body))).toEqual({ version: 3, declaration_sha256: SHA, frames: [] });
+    expect(JSON.parse(String(put.init?.body))).toEqual({ version: 3, declaration_sha256: SHA });
   });
 
   it("names the waiting frame sites the person was shown, and those alone", async () => {

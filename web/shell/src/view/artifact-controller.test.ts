@@ -1723,7 +1723,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
       },
     });
     await ctl.approve();
-    expect(puts).toEqual([{ version: 2, declaration_sha256: "a".repeat(64), frames: [] }]);
+    expect(puts).toEqual([{ version: 2, declaration_sha256: "a".repeat(64) }]);
     await vi.waitFor(() => expect(ctl.pending()).toEqual(second));
     expect(ctl.state.get().approving).toBe(false);
     expect(ctl.state.get().notice).toBeNull();
