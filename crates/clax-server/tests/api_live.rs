@@ -934,12 +934,21 @@ async fn deleting_an_addressed_thread_drops_its_pending_address() {
     let ts = TestServer::spawn().await;
     let (aid, tid, sid) = sent_live_thread(&ts).await;
     assert_eq!(agent_reply(&ts, &aid, &tid, &sid, true).await.status(), 201);
-    let res = ts
-        .authed(ts.client.delete(format!(
+    let delete = || {
+        ts.authed(ts.client.delete(format!(
             "{}/api/artifacts/{aid}/threads/{tid}?as=agent",
             ts.base
         )))
         .header("x-clax-session", &sid)
+    };
+    // An agent's delete waits for the owner.
+    let res = delete().send().await.unwrap();
+    assert_eq!(res.status(), 202);
+    let held: Value = res.json().await.unwrap();
+    let id = held["confirmation_id"].as_str().unwrap();
+    ts.confirm(id, true).await;
+    let res = delete()
+        .header(clax_core::confirm::CONFIRMATION_HEADER, id)
         .send()
         .await
         .unwrap();

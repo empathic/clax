@@ -974,6 +974,296 @@ async fn connecting_a_remote_and_widening_its_public_copy_ask_first() {
     assert_eq!((s, code(&v)), (404, "no_remote"), "{v}");
 }
 
+/// `method path` as an agent of the owner's: with the token and `headers`,
+/// naming confirmation `confirm`.
+async fn by_agent(
+    ts: &TestServer,
+    headers: &[(&str, &str)],
+    method: &Method,
+    path: &str,
+    body: &Value,
+    confirm: Option<&str>,
+) -> (u16, Value) {
+    let mut req = ts.authed(
+        ts.client
+            .request(method.clone(), format!("{}{path}", ts.base)),
+    );
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    if let Some(id) = confirm {
+        req = req.header(clax_core::confirm::CONFIRMATION_HEADER, id);
+    }
+    if !body.is_null() {
+        req = req.json(body);
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status().as_u16();
+    (status, res.json().await.unwrap_or_default())
+}
+
+/// A page declaring `sample` and two network hosts, all approved, none of
+/// it granted.
+async fn declaring_page(ts: &TestServer) -> String {
+    let body = json!({"contract": "clax@1.0", "title": "Weather",
+        "capabilities": {"sample": {}, "net": {"hosts": ["b.example.com", "a.example.com"]}},
+        "files": {"index.html": {"content": "<p>x</p>"}}});
+    let (s, v) = ts
+        .token_call(Method::POST, "/api/artifacts", body, None)
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let aid = v["artifact"]["id"].as_str().unwrap().to_string();
+    ts.approve(&aid).await;
+    for kind in ["net-grants", "sample-grant"] {
+        let path = format!("/api/artifacts/{aid}/{kind}");
+        ts.token_call(Method::DELETE, &path, json!(null), None)
+            .await;
+    }
+    aid
+}
+
+/// Every delete and grant an agent may ask for, each made as an agent: held,
+/// answerable by no agent, done once the owner approves, and only once.
+#[tokio::test]
+async fn an_agents_deletes_and_grants_wait_for_the_owner() {
+    let ts = TestServer::spawn().await;
+    let sid = ts.register_session("claude", "held-1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let me = [("x-clax-session", sid.as_str())];
+    let app = declaring_page(&ts).await;
+    let source = page(&ts, "Source").await;
+    let doomed = page(&ts, "Doomed").await;
+    let tid = ts.thread_as_owner(&app, "Please\n  drop this").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ts.send_thread(&app, &tid).await;
+    let (s, v) = ts
+        .token_call(Method::POST, "/api/tags", json!({"name": "old"}), None)
+        .await;
+    assert!(s < 300, "{v}");
+    let tag = v["tag"]["id"].as_str().unwrap().to_string();
+
+    let app_path = format!("/api/artifacts/{app}");
+    let cases = [
+        (
+            Method::DELETE,
+            format!("/api/artifacts/{doomed}"),
+            json!(null),
+            "delete “Doomed” and all its versions".to_string(),
+        ),
+        (
+            Method::DELETE,
+            format!("{app_path}/threads/{tid}?as=agent"),
+            json!(null),
+            "delete the comment thread “Please drop this” on “Weather”".to_string(),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/tags/{tag}"),
+            json!(null),
+            "delete the tag “old” from every page".to_string(),
+        ),
+        (
+            Method::PUT,
+            format!("{app_path}/net-grants"),
+            json!({"hosts": ["b.example.com", "a.example.com", "unseen.example.com"]}),
+            "let “Weather” exchange data with a.example.com, b.example.com".to_string(),
+        ),
+        (
+            Method::PUT,
+            format!("{app_path}/sample-grant"),
+            json!(null),
+            "let “Weather” ask a model, at your cost".to_string(),
+        ),
+        (
+            Method::PUT,
+            format!("{app_path}/db-grants/{source}"),
+            json!(null),
+            "let “Weather” read the documents of “Source”".to_string(),
+        ),
+    ];
+    let state = async || {
+        let mut out = Vec::new();
+        for path in [
+            "/api/artifacts".to_string(),
+            "/api/tags".to_string(),
+            format!("{app_path}/threads"),
+            format!("{app_path}/net-grants"),
+            format!("{app_path}/sample-grant"),
+            format!("{app_path}/db-grants"),
+        ] {
+            out.push(
+                ts.token_call(Method::GET, &path, json!(null), None)
+                    .await
+                    .1
+                    .to_string(),
+            );
+        }
+        out
+    };
+    for (method, path, body, words) in &cases {
+        let before = state().await;
+        let first = by_agent(&ts, &me, method, path, body, None).await;
+        let id = pending(&ts, &first);
+        let said = first.1["decision"].as_str().unwrap();
+        assert!(said.starts_with(words), "{said}");
+        assert!(said.ends_with(" asked"), "{said}");
+        // Still open, the agent's retry changes nothing.
+        assert_eq!(
+            pending(
+                &ts,
+                &by_agent(&ts, &me, method, path, body, Some(&id)).await
+            ),
+            id
+        );
+        // The asker cannot answer it, nor can the token it holds.
+        let answer = format!("/api/confirmations/{id}");
+        let yes = json!({"approve": true});
+        for headers in [&me[..], &[("x-clax-channel", "agent")], &[]] {
+            let (s, v) = by_agent(&ts, headers, &Method::POST, &answer, &yes, None).await;
+            assert_eq!(s, 403, "{path}: {v}");
+        }
+        assert_eq!(state().await, before, "{path}: nothing changed");
+
+        ts.confirm(&id, true).await;
+        let (s, v) = by_agent(&ts, &me, method, path, body, Some(&id)).await;
+        assert!(s == 200 || s == 204, "{path}: {s} {v}");
+        assert_ne!(state().await, before, "{path}: done");
+        let (s, v) = by_agent(&ts, &me, method, path, body, Some(&id)).await;
+        // Spent; or what it deleted is no longer there to ask about.
+        assert!(
+            (s, code(&v)) == (409, "confirmation_used") || s == 404,
+            "{path}: {s} {v}"
+        );
+    }
+}
+
+/// An agent named by its channel alone waits too, though no session is
+/// live; the owner's browser and the token by hand do not.
+#[tokio::test]
+async fn an_agents_delete_waits_with_no_session_live() {
+    let ts = TestServer::spawn().await;
+    let (a, b) = (page(&ts, "One").await, page(&ts, "Two").await);
+    let c = page(&ts, "Three").await;
+    let path = |aid: &str| format!("/api/artifacts/{aid}");
+    let marked = [("x-clax-channel", "agent")];
+    let held = by_agent(&ts, &marked, &Method::DELETE, &path(&a), &json!(null), None).await;
+    pending(&ts, &held);
+    let (s, v) = ts
+        .token_call(Method::DELETE, &path(&b), json!(null), None)
+        .await;
+    assert_eq!(s, 204, "{v}");
+    // With an agent live, the token by hand waits as for any decision of
+    // these, and the owner's browser still does not.
+    ts.register_session("claude", "held-2").await;
+    let held = ts
+        .token_call(Method::DELETE, &path(&a), json!(null), None)
+        .await;
+    pending(&ts, &held);
+    let (s, v) = ts
+        .as_browser_confirming(
+            &ts.owner_cookie(),
+            Method::DELETE,
+            &path(&c),
+            json!(null),
+            None,
+        )
+        .await;
+    assert_eq!(s, 204, "{v}");
+    assert_eq!(ts.get_authed(&path(&a)).await.status(), 200);
+}
+
+/// A confirmation lets only the agent that asked make only that call, and a
+/// declined one nothing.
+#[tokio::test]
+async fn an_agents_confirmation_is_its_own() {
+    let ts = TestServer::spawn().await;
+    let mut sids = Vec::new();
+    for hsid in ["held-3", "held-4"] {
+        let s = ts.register_session("claude", hsid).await;
+        sids.push(s["id"].as_str().unwrap().to_string());
+    }
+    let (me, other) = (
+        [("x-clax-session", sids[0].as_str())],
+        [("x-clax-session", sids[1].as_str())],
+    );
+    let app = declaring_page(&ts).await;
+    let path = format!("/api/artifacts/{app}/net-grants");
+    let one = json!({"hosts": ["a.example.com"]});
+    let two = json!({"hosts": ["a.example.com", "b.example.com"]});
+    let id = pending(
+        &ts,
+        &by_agent(&ts, &me, &Method::PUT, &path, &one, None).await,
+    );
+    ts.confirm(&id, true).await;
+    for (who, body) in [(&other, &one), (&me, &two)] {
+        let (s, v) = by_agent(&ts, who, &Method::PUT, &path, body, Some(&id)).await;
+        assert_eq!((s, code(&v)), (403, "confirmation_mismatch"), "{v}");
+    }
+    let (s, v) = ts
+        .token_call(Method::PUT, &path, one.clone(), Some(&id))
+        .await;
+    assert_eq!((s, code(&v)), (403, "confirmation_mismatch"), "{v}");
+
+    let id = pending(
+        &ts,
+        &by_agent(&ts, &me, &Method::PUT, &path, &two, None).await,
+    );
+    ts.confirm(&id, false).await;
+    let (s, v) = by_agent(&ts, &me, &Method::PUT, &path, &two, Some(&id)).await;
+    assert_eq!((s, code(&v)), (403, "declined"), "{v}");
+    let (_, v) = ts.token_call(Method::GET, &path, json!(null), None).await;
+    assert_eq!(v["grants"], json!([]), "{v}");
+}
+
+/// What an agent may not or cannot do is refused as before, and asks the
+/// owner nothing.
+#[tokio::test]
+async fn an_agents_refused_delete_asks_nothing() {
+    let ts = TestServer::spawn().await;
+    let sid = ts.register_session("claude", "held-5").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let me = [("x-clax-session", sid.as_str())];
+    let aid = page(&ts, "Plain").await;
+    let tid = ts.thread_as_owner(&aid, "Mine alone").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let del = async |path: String| {
+        by_agent(&ts, &me, &Method::DELETE, &path, &json!(null), None).await
+    };
+    let (s, v) = del(format!("/api/artifacts/{aid}/threads/{tid}?as=agent")).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["guidance"].is_string(), "{v}");
+    let gone = "00000000000000000000000000";
+    assert_eq!(del(format!("/api/tags/{gone}")).await.0, 404);
+    let (s, v) = by_agent(
+        &ts,
+        &me,
+        &Method::PUT,
+        &format!("/api/artifacts/{aid}/net-grants"),
+        &json!({"hosts": ["a.example.com"]}),
+        None,
+    )
+    .await;
+    assert_eq!((s, code(&v)), (400, "not_declared"), "{v}");
+    let (_, v) = ts
+        .as_browser_confirming(
+            &ts.owner_cookie(),
+            Method::GET,
+            "/api/confirmations",
+            json!(null),
+            None,
+        )
+        .await;
+    assert_eq!(v["confirmations"], json!([]), "{v}");
+}
+
 #[tokio::test]
 async fn a_token_push_waits_for_the_browser_while_an_agent_is_live() {
     let public = Public::new().await;

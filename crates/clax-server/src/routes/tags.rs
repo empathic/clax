@@ -205,16 +205,33 @@ pub async fn update(
 
 /// `DELETE /api/tags/<tag_id>` → `{deleted: true, artifacts}`: deletes a
 /// tag and removes it from every artifact (`artifacts`: how many carried
-/// it). The owner and the owner's agents alone; 404 for no such tag.
+/// it). The owner and the owner's agents alone; 404 for no such tag. An
+/// agent's call waits for the owner's confirmation (202
+/// `confirmation_pending`, [`clax_http::confirm`]).
 pub async fn delete(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::TagsDelete>,
     _o: clax_http::viewer::SameOrigin,
+    confirming: clax_http::confirm::Confirming,
     audit: AuditCtx,
     id: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     require_manager(&a.caller)?;
     let id = path(id)?;
+    let asked = id.clone();
+    s.store_call(move |st| {
+        st.get_tag(&asked)?
+            .map(drop)
+            .ok_or(clax_core::CoreError::NotFound)
+    })
+    .await?;
+    clax_http::confirm::require_confirmation(
+        &s,
+        &a.caller,
+        &confirming,
+        clax_http::confirm::Decision::DeleteTag { tag_id: id.clone() },
+    )
+    .await?;
     let events = s.events.clone();
     let carried = s
         .store_call(move |st| {

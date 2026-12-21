@@ -1,6 +1,6 @@
 use clax_mcp::tools::{
-    AssetUploadArgs, FileArg, FileEncoding, ForkArgs, ListArgs, ListScope, PublishArgs, ReadArgs,
-    StatusArgs, TagArgs, TagsArgs, TargetArgs,
+    AssetUploadArgs, DeleteArgs, FileArg, FileEncoding, ForkArgs, ListArgs, ListScope, PublishArgs,
+    ReadArgs, StatusArgs, TagArgs, TagsArgs, TargetArgs,
 };
 use clax_mcp::{ClaxTools, DaemonClient};
 use clax_testkit::TestServer;
@@ -498,10 +498,17 @@ async fn list_is_pinned_first_then_most_recent_and_honours_limit() {
         }))
         .await);
     assert_eq!(u["pinned"], false);
-    ok(t.delete(Parameters(TargetArgs {
-        url_or_id: ids[1].clone(),
-    }))
-    .await);
+    let delete = async |confirmation_id| {
+        ok(t.delete(Parameters(DeleteArgs {
+            url_or_id: ids[1].clone(),
+            confirmation_id,
+        }))
+        .await)
+    };
+    let held = delete(None).await;
+    let id = held["confirmation_id"].as_str().unwrap().to_string();
+    ts.confirm(&id, true).await;
+    assert_eq!(delete(Some(id)).await["deleted"], true);
     let l = ok(t.list(Parameters(ListArgs::default())).await);
     assert_eq!(l["artifacts"].as_array().unwrap().len(), 2);
     let e = err(t

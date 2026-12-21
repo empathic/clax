@@ -876,12 +876,9 @@ async fn a_draft_takes_no_content_security_policy_of_its_own() {
         );
     }
     assert!(unrestricted(&ts.store, &draft), "it follows its app");
-    let res = ts
-        .authed(ts.client.delete(format!("{}/api/artifacts/{app}", ts.base)))
-        .send()
-        .await
-        .unwrap();
-    assert!(res.status().is_success(), "{}", res.status());
+    let path = format!("/api/artifacts/{app}");
+    let res = ts.confirmed(Method::DELETE, &path, Value::Null).await;
+    assert_eq!(res.status(), 204);
     assert!(
         !unrestricted(&ts.store, &draft),
         "with its app gone, its own setting is self"

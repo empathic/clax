@@ -2,8 +2,9 @@
 
 use clax_core::model::Session;
 use clax_mcp::tools::{
-    CommentsReadArgs, CommentsReplyArgs, CommentsResolveArgs, ListArgs, PublishArgs, StatusArgs,
-    WaitArgs, WatchArgs, WhereToAskArgs, WorkingArgs,
+    CommentsCreateArgs, CommentsReadArgs, CommentsReopenArgs, CommentsReplyArgs,
+    CommentsResolveArgs, ListArgs, PublishArgs, StatusArgs, WaitArgs, WatchArgs, WhereToAskArgs,
+    WorkingArgs,
 };
 use clax_mcp::{ClaxTools, DaemonClient};
 use clax_testkit::{FAKE_PNG, TestServer, until, within};
@@ -13,6 +14,115 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// `comments_reopen` reopens a sent thread and leaves a plain one alone.
+#[tokio::test]
+async fn reopening_changes_only_threads_sent_to_the_agent() {
+    let ts = TestServer::spawn().await;
+    let (t, _) = session_tools(&ts).await;
+    let aid = publish(&t).await;
+    let tid = |v: Value| v["id"].as_str().unwrap().to_string();
+    let plain = tid(ts.thread(&aid, 1, "plain note").await);
+    let sent = tid(ts.thread(&aid, 1, "@agent fix it").await);
+    let reopen = async |thread_id: String| {
+        let args = CommentsReopenArgs {
+            url_or_id: aid.clone(),
+            thread_id,
+        };
+        blocks(&t.comments_reopen(Parameters(args)).await.unwrap()).0
+    };
+    let v = reopen(plain).await;
+    assert_eq!(v["reopened"], false, "{v}");
+    assert!(
+        v["guidance"].as_str().unwrap().contains("not sent to you"),
+        "{v}"
+    );
+    let resolve = CommentsResolveArgs {
+        url_or_id: aid.clone(),
+        thread_id: sent.clone(),
+    };
+    let (v, _) = blocks(&t.comments_resolve(Parameters(resolve)).await.unwrap());
+    assert_eq!(v["status"], "resolved", "{v}");
+    let v = reopen(sent).await;
+    assert_eq!((&v["reopened"], &v["status"]), (&json!(true), &json!("open")));
+}
+
+/// `comments_create` writes the thread as the agent and never as the
+/// person, and its mentions send it to no one.
+#[tokio::test]
+async fn a_created_thread_is_the_agents_and_wakes_no_one() {
+    let ts = TestServer::spawn().await;
+    let (t, _) = session_tools(&ts).await;
+    let aid = publish(&t).await;
+    let create = async |a: CommentsCreateArgs| {
+        blocks(&t.comments_create(Parameters(a)).await.unwrap()).0
+    };
+    let whole = create(CommentsCreateArgs {
+        url_or_id: aid.clone(),
+        text: "@agent is this figure still right?".into(),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(whole["author_kind"], "agent", "{whole}");
+    let placed = create(CommentsCreateArgs {
+        url_or_id: aid.clone(),
+        text: "This heading is a placeholder.".into(),
+        selector: Some("body > h1".into()),
+        quote: Some("Report".into()),
+        ..Default::default()
+    })
+    .await;
+    for (v, kind) in [(&whole, "artifact"), (&placed, "element")] {
+        let tid = v["thread_id"].as_str().unwrap();
+        let got: Value = ts
+            .get_authed(&format!("/api/artifacts/{aid}/threads/{tid}"))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let thread = &got["thread"];
+        assert_eq!(thread["anchor"]["kind"], kind, "{got}");
+        assert_eq!(thread["sent_to_agent"], false, "{got}");
+        let first = &thread["comments"][0];
+        assert_eq!(first["author_kind"], "agent", "{got}");
+        assert_eq!(first["author_name"], "claude", "{got}");
+        assert_eq!(first["via_harness"], "claude", "{got}");
+        assert_eq!(first["author_public_id"], Value::Null, "{got}");
+    }
+
+    for (args, says) in [
+        (
+            CommentsCreateArgs {
+                url_or_id: aid.clone(),
+                text: " ".into(),
+                ..Default::default()
+            },
+            "text must not be empty",
+        ),
+        (
+            CommentsCreateArgs {
+                url_or_id: aid.clone(),
+                text: "x".into(),
+                quote: Some("Report".into()),
+                ..Default::default()
+            },
+            "need a selector",
+        ),
+        (
+            CommentsCreateArgs {
+                url_or_id: "http://localhost:5173/".into(),
+                text: "x".into(),
+                ..Default::default()
+            },
+            "not on a web page",
+        ),
+    ] {
+        let res = t.comments_create(Parameters(args)).await.unwrap();
+        assert_eq!(res.is_error, Some(true), "{says}");
+        let text = serde_json::to_string(&res.content).unwrap();
+        assert!(text.contains(says), "{says}: {text}");
+    }
+}
 
 /// Tools attributed to a fresh `claude` session, and that session's ID.
 async fn session_tools(ts: &TestServer) -> (ClaxTools, String) {

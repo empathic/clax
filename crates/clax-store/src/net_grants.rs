@@ -128,6 +128,25 @@ fn refuse_draft(c: &Connection, id: &ArtifactId) -> Result<()> {
     Ok(())
 }
 
+/// Those of `hosts` that `acc` declares in force, sorted, each once.
+///
+/// # Errors
+/// `not_declared` (invalid) when it declares none.
+fn grantable(acc: &NetAccess, hosts: &[String]) -> Result<Vec<String>> {
+    if acc.declared.is_empty() {
+        return Err(CoreError::invalid(
+            "not_declared",
+            "this artifact has no network hosts in force (capabilities.net.hosts, approved)",
+        ));
+    }
+    let of: std::collections::BTreeSet<&String> = acc
+        .declared
+        .iter()
+        .filter(|h| hosts.contains(h))
+        .collect();
+    Ok(of.into_iter().cloned().collect())
+}
+
 /// `id`'s own hosts in force and waiting, and its grant rows.
 fn own_access_in(c: &Connection, id: &ArtifactId) -> Result<NetAccess> {
     let (declared, waiting) = hosts_in(c, id)?;
@@ -150,6 +169,19 @@ fn own_access_in(c: &Connection, id: &ArtifactId) -> Result<NetAccess> {
 }
 
 impl Store {
+    /// The hosts [`Store::grant_net`] would grant for `hosts`: those the
+    /// artifact's declaration in force lists, sorted, each once, whether or
+    /// not granted already.
+    ///
+    /// # Errors
+    /// As [`Store::grant_net`].
+    pub fn net_hosts_to_grant(&self, id: &ArtifactId, hosts: &[String]) -> Result<Vec<String>> {
+        self.with_read(|c| {
+            refuse_draft(c, id)?;
+            grantable(&access_in(c, id)?, hosts)
+        })
+    }
+
     /// Grants each host of `hosts` (the list the owner was shown) that the
     /// artifact's declaration in force lists in `capabilities.net.hosts`;
     /// other hosts, those waiting for approval among them, are ignored, so
@@ -169,15 +201,10 @@ impl Store {
         self.with_tx(|tx| {
             refuse_draft(tx, id)?;
             let before = access_in(tx, id)?;
-            if before.declared.is_empty() {
-                return Err(CoreError::invalid(
-                    "not_declared",
-                    "this artifact has no network hosts in force (capabilities.net.hosts, approved)",
-                ));
-            }
+            let hosts = grantable(&before, hosts)?;
             let now = self.now();
             let mut added = Vec::new();
-            for h in before.declared.iter().filter(|h| hosts.contains(h)) {
+            for h in &hosts {
                 let n = tx.execute(
                     "INSERT OR IGNORE INTO net_grants (artifact_id, host, granted_at) VALUES (?1, ?2, ?3)",
                     params![id.as_str(), h, now],

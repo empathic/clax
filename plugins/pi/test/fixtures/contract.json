@@ -558,7 +558,7 @@
     },
     {
       "name": "delete",
-      "description": "Delete an artifact and all its versions.",
+      "description": "Delete an artifact and all its versions. The person confirms it in Clax first: the first call deletes nothing and answers `status: confirmation_pending` with a `url` for them and a `confirmation_id`; once they have confirmed, call again with that `confirmation_id`.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -611,6 +611,26 @@
       "description": "List the tags artifacts can carry: each one's name, colour, description and how many artifacts you can see carry it. Only the owner makes and changes tags; apply them with `tag` or `publish`'s `tags`.",
       "annotations": {
         "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "tag_delete",
+      "description": "Delete a tag, which removes it from every artifact that has it. To take a tag off one artifact, use `tag`. The person confirms it in Clax first, as for `delete`.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "grant_access",
+      "description": "Ask the person to let an artifact do something it declares: exchange data with network `hosts` (`kind: network`), ask a model with `sample()` at the person's cost (`sample`), or read another artifact's documents (`read`, with `source`). The person confirms it in Clax first: the first call grants nothing and answers `status: confirmation_pending` with a `url` for them and a `confirmation_id`; once they have confirmed, call again with that `confirmation_id`.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
         "openWorldHint": false
       }
     },
@@ -678,6 +698,36 @@
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "comments_reopen",
+      "description": "Reopen a resolved comment thread that was sent to you, when the change it asked for turned out not to be done. Threads not sent to the agent are left alone (`reopened: false` with `guidance`).",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "comments_create",
+      "description": "Start a comment thread on a published artifact as the agent, for something the person should see at that place, such as an open point in a draft. It is shown as the agent's, never as the person's. Without `selector` it is about the whole artifact. Its `@agent` and `@name` mentions send nothing, and the thread is not sent to you: you can reply to or resolve it only once the person sends it to you. To answer a thread, use comments_reply; to ask the person a question, use ask. Not for a web page or an artifact on a connected instance.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "comments_delete",
+      "description": "Delete a comment thread that was sent to you, with its comments. Only when the person asked for it: to close a thread, use comments_resolve. The person confirms it in Clax first, as for `delete`. Threads not sent to the agent are left alone (`deleted: false` with `guidance`). Not for a web page or an artifact on a connected instance.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
         "idempotentHint": true,
         "openWorldHint": false
       }
@@ -925,6 +975,16 @@
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "queue_file",
+      "description": "File a report into a queue as your person: a `title` on one line and a `body` in Markdown, with optional `url` (the page it is about, http or https; the queue's own page when left out), `external_id` (the app's own ID for what it is about, which groups the reports that share one under the first one's title) and `metadata` (a JSON object). The report is recorded as your person's, filed by this agent session, and waits `open` for whoever works the queue. Your person must belong to the queue or have filed into it before: `not_a_member` otherwise. Each call files a new report. Returns `{report, url}`.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
         "openWorldHint": false
       }
     },

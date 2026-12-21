@@ -216,6 +216,8 @@ async fn the_api_answers_the_rows_sums_as_the_shell_renders_them() {
     assert_eq!(me["week"]["spent_milli"], spent);
     assert_eq!(sum(&usage["runs"]), spent);
     assert_eq!(sum(&usage["totals"]), spent);
+    assert_eq!(usage["credits"], me["week"], "the week's limit and spend");
+    assert!(usage["credits"]["weekly_milli"].is_i64(), "{usage}");
     for r in usage["runs"].as_array().unwrap() {
         assert_eq!(sum(&r["lines"]), r["credits_milli"], "{r}");
     }

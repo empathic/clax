@@ -450,16 +450,28 @@ pub async fn grant_status(
 /// `PUT /api/artifacts/{aid}/sample-grant` (token): lets the app call
 /// `sample()` until the grant is revoked; answers as [`grant_status`]. The
 /// artifact must declare `sample` (403 `not_declared`) and its declaration
-/// be approved (403 `not_approved`).
+/// be approved (403 `not_approved`). An agent's call waits for the owner's
+/// confirmation (202 `confirmation_pending`, [`clax_http::confirm`]).
 pub async fn grant(
     State(s): State<AppState>,
-    _d: clax_http::agent::DeniedToGrants,
+    d: clax_http::agent::DeniedToGrants,
     _t: RequireToken,
+    confirming: clax_http::confirm::Confirming,
     audit: AuditCtx,
     Path(aid): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let canonical = declared(&s, &aid).await?;
     let id = parse_id(&canonical)?;
+    let who = d.caller(&s).await?;
+    clax_http::confirm::require_confirmation(
+        &s,
+        &who,
+        &confirming,
+        clax_http::confirm::Decision::GrantSample {
+            artifact_id: canonical.clone(),
+        },
+    )
+    .await?;
     s.store_call(move |st| st.grant_sample(&audit, &id)).await?;
     Ok(Json(grant_json(&s, &canonical).await?))
 }

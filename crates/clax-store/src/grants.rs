@@ -101,6 +101,15 @@ impl Store {
         Ok(())
     }
 
+    /// Whether [`Store::grant_read`] would take `reader` and `source`,
+    /// changing nothing.
+    ///
+    /// # Errors
+    /// As [`Store::grant_read`].
+    pub fn check_read_grant(&self, reader: &ArtifactId, source: &ArtifactId) -> Result<()> {
+        self.with_read(|c| check_pair(c, reader, source))
+    }
+
     /// Lets `reader` read `source`'s documents, once it declares the read.
     /// Granting again changes nothing. A new grant is recorded as
     /// `artifact.update` of `reader` under `audit`.

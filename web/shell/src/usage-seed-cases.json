@@ -133,6 +133,17 @@
     }
   },
   "usage": {
+    "credits": {
+      "end": "2026-12-14T00:00:00Z",
+      "exhausted": true,
+      "lift_milli": 0,
+      "purchased_milli": 0,
+      "purchased_spent_milli": 0,
+      "spent_milli": 2000000,
+      "start": "2026-12-07T00:00:00Z",
+      "warn": true,
+      "weekly_milli": 2000000
+    },
     "runs": [
       {
         "artifact_id": "mockartifact",

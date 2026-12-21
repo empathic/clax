@@ -677,18 +677,33 @@ type GrantParams = Result<Path<(String, String)>, PathRejection>;
 /// `{grant: {source_id, granted_at}}`. Granting again keeps the first grant.
 /// 404 for an unknown artifact, and on a hosted daemon for a source out of
 /// the caller's reach ([`clax_http::hosted::require_reach`]); 400
-/// `invalid_args` when both are one.
+/// `invalid_args` when both are one. An agent's call waits for the owner's
+/// confirmation (202 `confirmation_pending`, [`clax_http::confirm`]).
 pub async fn grant(
     State(s): State<AppState>,
-    _d: clax_http::agent::DeniedToGrants,
+    d: clax_http::agent::DeniedToGrants,
     _t: RequireToken,
     hosted: Option<Extension<HostedRequest>>,
+    confirming: clax_http::confirm::Confirming,
     audit: AuditCtx,
     p: GrantParams,
 ) -> Result<Json<Value>, ApiError> {
     let (reader, source) = path(p)?;
     let (reader, source) = (parse_id(&reader)?, parse_id(&source)?);
     clax_http::hosted::require_reach(&s, hosted.as_deref(), source.as_str()).await?;
+    let who = d.caller(&s).await?;
+    let (r, o) = (reader.clone(), source.clone());
+    s.store_call(move |st| st.check_read_grant(&r, &o)).await?;
+    clax_http::confirm::require_confirmation(
+        &s,
+        &who,
+        &confirming,
+        clax_http::confirm::Decision::GrantRead {
+            artifact_id: reader.as_str().to_string(),
+            source_id: source.as_str().to_string(),
+        },
+    )
+    .await?;
     let g = s
         .store_call(move |st| {
             st.grant_read(&audit, &reader, &source)?;

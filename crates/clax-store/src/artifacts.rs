@@ -252,6 +252,19 @@ impl Store {
         self.with_read(|c| live_artifact_in(c, id.as_str()))
     }
 
+    /// Whether [`Store::delete_artifact`] would find `id` to delete.
+    ///
+    /// # Errors
+    /// `NotFound` when the artifact does not exist or is already deleted.
+    pub fn check_not_deleted(&self, id: &ArtifactId) -> Result<()> {
+        self.with_read(|c| {
+            c.prepare_cached("SELECT 1 FROM artifacts WHERE id = ?1 AND deleted_at IS NULL")?
+                .query_row(params![id.as_str()], |_| Ok(()))
+                .optional()?
+                .ok_or(CoreError::NotFound)
+        })
+    }
+
     /// Live artifacts (not deleted, at least one version, not hidden
     /// drafts, not followed remote artifacts' mirrors): pinned first, then
     /// most recently updated, ties broken by ID.

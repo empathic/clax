@@ -1099,8 +1099,12 @@ async fn every_mutation_records_one_event() {
         200
     );
     let seq = last_seq(&ts);
-    let (code, v) = status(owner(ts.client.delete(&a))).await;
-    assert_eq!(code, 204, "{v}");
+    // With a session live, the owner confirms a delete made with the token.
+    let path = a.strip_prefix(&ts.base).unwrap();
+    let res = ts
+        .confirmed(reqwest::Method::DELETE, path, Value::Null)
+        .await;
+    assert_eq!(res.status(), 204);
     table.push((
         "delete",
         events_since(&ts, seq),

@@ -145,19 +145,41 @@ pub struct GrantBody {
 /// them its live version declares (others are ignored); answers as
 /// [`grants`]. 404 for an unknown artifact, 400 `not_declared` when it
 /// declares none, 400 `invalid_argument` without `hosts`, 403 `draft` for a
-/// draft.
+/// draft. An agent's call that would grant a host waits for the owner's
+/// confirmation of those hosts (202 `confirmation_pending`,
+/// [`clax_http::confirm`]).
 pub async fn grant(
     State(s): State<AppState>,
-    _d: clax_http::agent::DeniedToGrants,
+    d: clax_http::agent::DeniedToGrants,
     _t: RequireToken,
+    confirming: clax_http::confirm::Confirming,
     audit: AuditCtx,
     aid: Result<Path<String>, PathRejection>,
     body: Result<Json<GrantBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = parse_id(&path(aid)?)?;
     let Json(b) = body.map_err(|e| ApiError::bad_request("invalid_argument", e.body_text()))?;
+    let who = d.caller(&s).await?;
+    let (asked, wanted) = (id.clone(), b.hosts);
+    let hosts = s
+        .store_call(move |st| st.net_hosts_to_grant(&asked, &wanted))
+        .await?;
+    if !hosts.is_empty() {
+        clax_http::confirm::require_confirmation(
+            &s,
+            &who,
+            &confirming,
+            clax_http::confirm::Decision::GrantNet {
+                artifact_id: id.as_str().to_string(),
+                hosts: hosts.clone(),
+            },
+        )
+        .await?;
+    }
+    // The hosts confirmed, never those asked for: the declaration may have
+    // gained one of them since.
     let acc = s
-        .store_call(move |st| st.grant_net(&audit, &id, &b.hosts))
+        .store_call(move |st| st.grant_net(&audit, &id, &hosts))
         .await?;
     Ok(Json(
         json!({"declared": acc.declared, "grants": acc.grants, "granted": acc.all_granted()}),

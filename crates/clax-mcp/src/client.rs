@@ -1316,11 +1316,79 @@ impl DaemonClient {
         .await
     }
 
-    /// `DELETE /api/artifacts/<id>`.
-    pub async fn delete(&self, id: &str) -> Result<()> {
-        self.send(|c| c.request(reqwest::Method::DELETE, &format!("/api/artifacts/{id}")))
+    /// `DELETE /api/artifacts/<id>`, with `confirmation`, the owner's
+    /// confirmation of it, when there is one. An agent's call without an
+    /// approved one is the error `confirmation_pending` (status 202), and
+    /// nothing is deleted.
+    pub async fn delete(&self, id: &str, confirmation: Option<&str>) -> Result<()> {
+        self.send(|c| {
+            let req = c.request(reqwest::Method::DELETE, &format!("/api/artifacts/{id}"));
+            confirmed(req, confirmation)
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// `DELETE /api/artifacts/<id>/threads/<tid>?as=agent`: `{deleted,
+    /// thread_id}`, or `{guidance}` on a thread not sent to the agent;
+    /// `confirmation` as in [`Self::delete`].
+    pub async fn delete_thread(
+        &self,
+        id: &str,
+        tid: &str,
+        confirmation: Option<&str>,
+    ) -> Result<Value> {
+        let path = format!(
+            "/api/artifacts/{id}/threads/{}?as=agent",
+            encode_segment(tid)
+        );
+        self.json(|c| confirmed(c.request(reqwest::Method::DELETE, &path), confirmation))
             .await
-            .map(|_| ())
+    }
+
+    /// `DELETE /api/tags/<tag_id>`: `{deleted, artifacts}`; `confirmation`
+    /// as in [`Self::delete`].
+    pub async fn delete_tag(&self, tag_id: &str, confirmation: Option<&str>) -> Result<Value> {
+        let path = format!("/api/tags/{}", encode_segment(tag_id));
+        self.json(|c| confirmed(c.request(reqwest::Method::DELETE, &path), confirmation))
+            .await
+    }
+
+    /// `PUT /api/artifacts/<id>/net-grants` `{hosts}`: `{declared, grants,
+    /// granted}`; `confirmation` as in [`Self::delete`].
+    pub async fn grant_net(
+        &self,
+        id: &str,
+        hosts: &[String],
+        confirmation: Option<&str>,
+    ) -> Result<Value> {
+        let path = format!("/api/artifacts/{id}/net-grants");
+        self.json(|c| {
+            let req = c.request(reqwest::Method::PUT, &path);
+            confirmed(req, confirmation).json(&json!({"hosts": hosts}))
+        })
+        .await
+    }
+
+    /// `PUT /api/artifacts/<id>/sample-grant`: `{granted, …}`;
+    /// `confirmation` as in [`Self::delete`].
+    pub async fn grant_sample(&self, id: &str, confirmation: Option<&str>) -> Result<Value> {
+        let path = format!("/api/artifacts/{id}/sample-grant");
+        self.json(|c| confirmed(c.request(reqwest::Method::PUT, &path), confirmation))
+            .await
+    }
+
+    /// `PUT /api/artifacts/<id>/db-grants/<source>`: `{grant}`;
+    /// `confirmation` as in [`Self::delete`].
+    pub async fn grant_read(
+        &self,
+        id: &str,
+        source: &str,
+        confirmation: Option<&str>,
+    ) -> Result<Value> {
+        let path = format!("/api/artifacts/{id}/db-grants/{source}");
+        self.json(|c| confirmed(c.request(reqwest::Method::PUT, &path), confirmation))
+            .await
     }
 
     /// The stored bytes of `path` in version `n`, unwrapped
@@ -1517,6 +1585,43 @@ impl DaemonClient {
             body["addressed"] = json!(true);
         }
         let path = format!("{api}/threads/{}/comments", encode_segment(tid));
+        self.json(|c| idempotent(c.request(reqwest::Method::POST, &path), key).json(&body))
+            .await
+    }
+
+    /// Opens a thread on version `version` of the artifact at `api` as the
+    /// agent, at `anchor`: `{thread}`. The first comment's author is this
+    /// session's agent, and its mentions send nothing.
+    pub async fn create_thread(
+        &self,
+        api: &str,
+        version: u32,
+        anchor: &Value,
+        text: &str,
+    ) -> Result<Value> {
+        let path = format!("{api}/threads");
+        // Written out whole, as an asset's is: a signed or in-process
+        // request carries its body as bytes.
+        let (content_type, body) = multipart_fields(&[
+            ("author_kind", "agent"),
+            ("version", &version.to_string()),
+            ("anchor", &anchor.to_string()),
+            ("body", text),
+        ]);
+        self.json(|c| {
+            c.request(reqwest::Method::POST, &path)
+                .header(reqwest::header::CONTENT_TYPE, &content_type)
+                .body(body.clone())
+        })
+        .await
+    }
+
+    /// Reopens as the agent: `{thread}`, or `{guidance}` on a thread not
+    /// sent to the agent; under idempotency key `key`, as
+    /// [`Self::reply`].
+    pub async fn reopen(&self, api: &str, tid: &str, key: Option<&str>) -> Result<Value> {
+        let body = json!({"as": "agent"});
+        let path = format!("{api}/threads/{}/reopen", encode_segment(tid));
         self.json(|c| idempotent(c.request(reqwest::Method::POST, &path), key).json(&body))
             .await
     }
@@ -2401,6 +2506,24 @@ fn remote_endpoint(remote: &Remote) -> Endpoint {
     }
 }
 
+/// A `multipart/form-data` body of text `fields`, `(name, value)` in order:
+/// the content type (with its boundary) and the body. The names are this
+/// module's own, so they are written as they are.
+fn multipart_fields(fields: &[(&str, &str)]) -> (String, bytes::Bytes) {
+    let boundary = format!("clax-{}", clax_core::sig::new_nonce());
+    let mut body = String::new();
+    for (name, value) in fields {
+        body.push_str(&format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    body.push_str(&format!("--{boundary}--\r\n"));
+    (
+        format!("multipart/form-data; boundary={boundary}"),
+        bytes::Bytes::from(body),
+    )
+}
+
 /// A `multipart/form-data` body with one part, `file`, holding `bytes` as
 /// `filename` of `content_type`: the content type (with its boundary) and
 /// the body. The file name is written as browsers write it, with `"`, CR
@@ -2628,6 +2751,14 @@ async fn attempt_in_process(
         body,
     })
     .await
+}
+
+/// `req` naming the owner's confirmation `id`, when there is one.
+fn confirmed(req: reqwest::RequestBuilder, id: Option<&str>) -> reqwest::RequestBuilder {
+    match id {
+        Some(id) => req.header(clax_core::confirm::CONFIRMATION_HEADER, id),
+        None => req,
+    }
 }
 
 /// `req` with an `Idempotency-Key` of `key`, when there is one.

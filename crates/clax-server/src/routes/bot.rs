@@ -822,6 +822,7 @@ pub async fn usage(
                 "week": week_of(at),
                 "runs": runs,
                 "totals": totals.iter().map(|(l, t)| line_total(&labels, l, t)).collect::<Vec<_>>(),
+                "credits": st.week_usage(&person, at)?,
             });
             let week = clax_store::credits::week_key(at);
             let rec = clax_http::bot::view(st, AuditKind::ViewUsage)

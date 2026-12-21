@@ -1436,15 +1436,29 @@ pub fn site_access_of(st: &Store, id: &ArtifactId) -> clax_core::Result<&'static
 }
 
 /// Deletes an artifact. A person's agent deletes from a session (400
-/// `no_session`), as it writes.
+/// `no_session`), as it writes. An agent's call waits for the owner's
+/// confirmation (202 `confirmation_pending`, [`clax_http::confirm`]); 404
+/// for an artifact that is not there asks for none.
 pub async fn delete(
     State(s): State<AppState>,
     a: TokenOrAgent<clax_http::agent::ArtifactsDelete>,
+    confirming: clax_http::confirm::Confirming,
     audit: AuditCtx,
     aid: Result<Path<String>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
     person_agent_session(&a.0.caller)?;
     let id = parse_id(&path(aid)?)?;
+    let asked = id.clone();
+    s.store_call(move |st| st.check_not_deleted(&asked)).await?;
+    clax_http::confirm::require_confirmation(
+        &s,
+        &a.0.caller,
+        &confirming,
+        clax_http::confirm::Decision::DeleteArtifact {
+            artifact_id: id.as_str().to_string(),
+        },
+    )
+    .await?;
     let events = s.events.clone();
     let cache = s.wrap_cache.clone();
     let working = s.working.clone();

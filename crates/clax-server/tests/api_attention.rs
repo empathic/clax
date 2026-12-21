@@ -462,14 +462,10 @@ async fn one_artifacts_attention_and_list_entry_match_the_whole_answers() {
     assert_eq!(bad.status(), 400);
     assert_eq!(ts.get("/api/artifacts?artifact=nope!").await.status(), 400);
 
+    let path = format!("/api/artifacts/{other}");
     let del = ts
-        .authed(
-            ts.client
-                .delete(format!("{}/api/artifacts/{other}", ts.base)),
-        )
-        .send()
-        .await
-        .unwrap();
+        .confirmed(reqwest::Method::DELETE, &path, Value::Null)
+        .await;
     assert_eq!(del.status(), 204);
     let gone: Value = get_with(
         &ts,

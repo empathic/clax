@@ -340,8 +340,11 @@ async fn serves_the_tools_and_registers_the_harness_session() {
         [
             "ask",
             "asset_upload",
+            "comments_create",
+            "comments_delete",
             "comments_handoff",
             "comments_read",
+            "comments_reopen",
             "comments_reply",
             "comments_resolve",
             "connect_instance",
@@ -357,6 +360,7 @@ async fn serves_the_tools_and_registers_the_harness_session() {
             "draft",
             "fork",
             "git_remote",
+            "grant_access",
             "list",
             "open",
             "pin",
@@ -376,6 +380,7 @@ async fn serves_the_tools_and_registers_the_harness_session() {
             "read",
             "status",
             "tag",
+            "tag_delete",
             "tags",
             "unpin",
             "wait_for_feedback",
@@ -529,7 +534,7 @@ async fn a_daemon_that_cannot_start_is_reported_as_unreachable() {
     std::fs::write(dir.path().join("ax"), "not a directory").unwrap();
     let mut shim = Shim::start_in(dir, None).await;
 
-    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 43);
+    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 49);
     let r = within("the tool's answer", shim.call("list", json!({}))).await;
     let (v, is_error) = body(&r);
     assert!(is_error, "{v}");
@@ -818,7 +823,7 @@ async fn comment(shim: &Shim, aid: &str, body: &'static str) {
 #[tokio::test]
 async fn an_antigravity_shim_registers_no_session_before_a_call() {
     let shim = Shim::start_antigravity().await;
-    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 43);
+    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 49);
     assert_eq!(shim.antigravity_sessions().await, Vec::<Value>::new());
     shim.finish().await;
 }

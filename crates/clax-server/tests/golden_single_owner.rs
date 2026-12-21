@@ -605,7 +605,19 @@ async fn write_script(
         comments_read,
         json!({"url_or_id": review, "thread_id": mia})
     );
-    call!(delete, json!({"url_or_id": launch}));
+    // The golden predates the owner's confirmation of an agent's delete:
+    // the call is made, confirmed and made again, and the answer recorded is
+    // the last one's.
+    let mut a = json!({"url_or_id": launch});
+    let held = tool_value(tools.delete(args(a.clone())).await);
+    let held = &held["content"][0];
+    assert_eq!(held["status"], "confirmation_pending", "{held}");
+    let id = held["confirmation_id"].as_str().unwrap();
+    ts.confirm(id, true).await;
+    let recorded = a.clone();
+    a["confirmation_id"] = json!(id);
+    let r = tool_value(tools.delete(args(a)).await);
+    out.push(json!({"tool": "delete", "args": recorded, "result": r}));
     m.artifact_ids = artifact_ids(ts)
         .into_iter()
         .filter(|id| !aids.contains(id))

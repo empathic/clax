@@ -917,6 +917,31 @@ impl Store {
             .map(Keyed::made)
     }
 
+    /// [`Store::create_thread_keyed_async`] written by agent session `via`:
+    /// the first comment is an agent's, under `t.author_name`, and names no
+    /// person as its author.
+    ///
+    /// # Errors
+    /// [`Store::create_thread`]'s.
+    pub async fn create_agent_thread_async(
+        &self,
+        ctx: &AuditCtx,
+        id: &ArtifactId,
+        t: NewThread,
+        via: &Session,
+        hidden: &[String],
+        key: Option<CommentKey<'_>>,
+    ) -> Result<Keyed<Thread>> {
+        let t = NewThread {
+            author_public_id: None,
+            ..t
+        };
+        self.create_thread_inner(ctx, id, t, Some(via), hidden, key, |_, _| {
+            Ok((None, Vec::new()))
+        })
+        .await
+    }
+
     /// [`Store::create_thread_hiding_async`] for an agent token's write
     /// keyed `key` (none: as unkeyed): the key is looked up and recorded in
     /// the transaction that writes the thread, so two writes under one key

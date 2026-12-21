@@ -19,10 +19,22 @@
 //! 5. approving a machine's connection, setting a person's rights, and
 //!    revoking a person;
 //! 6. pairing the Clax extension (minting its credential), which then
-//!    acts as the owner's browser.
+//!    acts as the owner's browser;
+//! 7. deleting an artifact, a comment thread or a tag, and granting a page
+//!    network hosts, sampling, or another page's documents.
+//!
+//! **An agent's own calls** of kind 7 always wait
+//! ([`Decision::holds_agents`]): one of the owner's agents or a person's,
+//! named by its session or its agent-channel marker, whether or not any
+//! session is live, and in the Clax app's in-process core too. The
+//! confirmation records who asked (`asked_by`), so it lets only that agent
+//! make that call. An agent never answers one (`refuse_agents`, and
+//! [`Confirming::may_answer`]). Any browser of the owner's makes these at
+//! once, passkeys or not. A hosted daemon has no confirmations, so there an
+//! agent's rights alone decide.
 //!
 //! An agent of another machine (a session with a grant) never holds the
-//! token and makes nothing wait. A session an open job names is never
+//! token, so its being live makes no one else's call wait. A session an open job names is never
 //! reaped, so it counts for as long as the job is open: its harness may
 //! still be running.
 //!
@@ -42,8 +54,8 @@
 //! frame (the Clax app's shell, relayed through `clax_embed_call`) and a
 //! paired extension decide at once, and any owner browser session or the
 //! in-process frame may answer a confirmation. Every other caller (the
-//! owner's agents, people and their agents) is left to the route, as
-//! before: this adds no power to anyone. A hosted daemon, whose token no
+//! owner's agents, outside kind 7, and people and their agents) is left to
+//! the route: this adds no power to anyone. A hosted daemon, whose token no
 //! local agent reads, asks for none.
 //!
 //! **External drivers only.** Confirmation guards the drivers outside the
@@ -53,7 +65,8 @@
 //! with no listener and no `daemon.json` (`clax-embed`), so no external
 //! driver reaches it, and every request it serves ([`AppState::embed`]) is
 //! the app's own code or its WebViews'. It asks for none, whatever sessions
-//! are live there, the app's own agent's included. On a localhost daemon a
+//! are live there, but for an agent's own calls of kind 7, the app's own
+//! agent's included. On a localhost daemon a
 //! session named `app` counts like any other: only a holder of the token,
 //! an external driver, can register one there.
 //!
@@ -158,12 +171,65 @@ pub enum Decision {
         alg: i64,
         sign_count: u32,
     },
+    /// Deleting `artifact_id` with all its versions.
+    DeleteArtifact { artifact_id: String },
+    /// Deleting comment thread `thread_id` of `artifact_id`.
+    DeleteThread {
+        artifact_id: String,
+        thread_id: String,
+    },
+    /// Deleting tag `tag_id`, from every artifact that carries it.
+    DeleteTag { tag_id: String },
+    /// Letting `artifact_id` fetch from `hosts`: those of the hosts asked
+    /// for that it declares, sorted, each once.
+    GrantNet {
+        artifact_id: String,
+        hosts: Vec<String>,
+    },
+    /// Letting `artifact_id` call `sample()`.
+    GrantSample { artifact_id: String },
+    /// Letting `artifact_id` read the documents of `source_id`.
+    GrantRead {
+        artifact_id: String,
+        source_id: String,
+    },
 }
 
 impl Decision {
     /// Whether it waits for a confirmation whatever browser makes it.
     fn asks_any_browser(&self) -> bool {
         matches!(self, Decision::RegisterPasskey { .. })
+    }
+
+    /// Whether an agent's own call of it waits for a confirmation, always,
+    /// and any browser of the owner's makes it at once (kind 7 of the
+    /// module docs).
+    pub fn holds_agents(&self) -> bool {
+        matches!(
+            self,
+            Decision::DeleteArtifact { .. }
+                | Decision::DeleteThread { .. }
+                | Decision::DeleteTag { .. }
+                | Decision::GrantNet { .. }
+                | Decision::GrantSample { .. }
+                | Decision::GrantRead { .. }
+        )
+    }
+}
+
+/// The agent `who` is, as a held decision records it (`asked_by`): its
+/// session, and a person's agent's grant and person. `None` for a caller
+/// that is not an agent.
+fn asker(who: &Caller) -> Option<Value> {
+    match who {
+        Caller::OwnerAgent { session } => Some(json!({"session": session})),
+        Caller::PersonAgent {
+            person,
+            grant,
+            session,
+            ..
+        } => Some(json!({"session": session, "grant": grant, "person": person})),
+        _ => None,
     }
 }
 
@@ -231,30 +297,39 @@ pub async fn require_confirmation(
 ) -> Result<Confirmed, ApiError> {
     // Who may ask at all, before any store read: the owner, outside the
     // in-process frame, on a local daemon that external drivers reach (not
-    // a hosted one, nor the Clax app's in-process core).
+    // a hosted one, nor the Clax app's in-process core); and an agent
+    // whose own call of `what` waits, wherever confirmations are answered.
+    let holds_agents = what.holds_agents();
+    let asked_by = if holds_agents { asker(who) } else { None };
     if s.hosted.is_some()
-        || s.embed.is_some()
-        || !matches!(who, Caller::Owner { .. })
-        || by.browser == Browser::InProcess
+        || (asked_by.is_none()
+            && (s.embed.is_some()
+                || !matches!(who, Caller::Owner { .. })
+                || by.browser == Browser::InProcess))
     {
         return Ok(Confirmed(()));
     }
     let browser = by.browser;
     let always = what.asks_any_browser();
-    let decision = json!(what);
+    let mut decision = json!(what);
+    let by_agent = asked_by.is_some();
+    if let Some(a) = asked_by {
+        decision["asked_by"] = a;
+    }
     let presented = by.presented.clone();
     let (st, base) = (s.clone(), s.browser_base.clone());
     let (outcome, announce) = s
         .store_call(move |db| {
-            let needs = match browser {
-                Browser::None => true,
-                Browser::Session
-                | Browser::Extension
-                | Browser::HostedOwner
-                | Browser::TailnetOwner => always || db.passkeys_required()?,
-                Browser::InProcess => false,
-            };
-            if !needs || !db.agent_session_live()? {
+            let needs = by_agent
+                || match browser {
+                    Browser::None => true,
+                    Browser::Session
+                    | Browser::Extension
+                    | Browser::HostedOwner
+                    | Browser::TailnetOwner => always || (!holds_agents && db.passkeys_required()?),
+                    Browser::InProcess => false,
+                };
+            if !needs || (!by_agent && !db.agent_session_live()?) {
                 return Ok((Ok(()), None));
             }
             let c = match presented {
@@ -332,7 +407,9 @@ fn unknown() -> ApiError {
 }
 
 /// Confirmation `c` as the owner's browser and the token see it: its ID,
-/// status and times, the decision as recorded and in words, its
+/// status and times, the decision as recorded and in words, the agent that
+/// asked (`asked_by`: `{name, harness, handle, cwd}`, null when none did),
+/// its
 /// `confirm_url`, and the agent sessions that make it wait (`agents`: the
 /// owner's agents on this machine live now or ended within
 /// [`CONFIRMATION_TTL_SECS`], each one's name, harness, handle, start and
@@ -355,6 +432,7 @@ pub fn view(s: &AppState, st: &Store, c: &Confirmation) -> clax_core::Result<Val
             })
         })
         .collect();
+    let by = asked_by(st, &c.decision)?;
     Ok(json!({
         "id": c.id,
         "status": c.status,
@@ -363,6 +441,7 @@ pub fn view(s: &AppState, st: &Store, c: &Confirmation) -> clax_core::Result<Val
         "answered_at": c.answered_at,
         "used_at": c.used_at,
         "decision": c.decision,
+        "asked_by": by,
         "words": words(st, &c.decision)?,
         "confirm_url": confirm_url(&s.browser_base, &c.id),
         "agents": agents,
@@ -480,7 +559,108 @@ pub fn words(st: &Store, d: &Value) -> clax_core::Result<String> {
         "register_passkey" => "add a passkey that confirms these decisions from now on".to_string(),
         "set_rights" => "change a person's rights".to_string(),
         "revoke_person" => "revoke a person".to_string(),
+        "delete_artifact" => format!(
+            "delete {} and all its versions{}",
+            title(&s("artifact_id"))?,
+            as_asked(st, d)?
+        ),
+        "delete_thread" => {
+            let said = st
+                .get_thread(&s("thread_id"))?
+                .and_then(|t| t.comments.first().map(|c| snippet(&c.body)))
+                .filter(|b| !b.is_empty())
+                .map(|b| format!(" “{b}”"))
+                .unwrap_or_default();
+            format!(
+                "delete the comment thread{said} on {}{}",
+                title(&s("artifact_id"))?,
+                as_asked(st, d)?
+            )
+        }
+        "delete_tag" => {
+            let id = s("tag_id");
+            let name = st.get_tag(&id)?.map(|t| t.name).unwrap_or(id);
+            format!(
+                "delete the tag “{name}” from every page{}",
+                as_asked(st, d)?
+            )
+        }
+        "grant_net" => {
+            let hosts: Vec<&str> = d["hosts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            format!(
+                "let {} exchange data with {}{}",
+                title(&s("artifact_id"))?,
+                hosts.join(", "),
+                as_asked(st, d)?
+            )
+        }
+        "grant_sample" => format!(
+            "let {} ask a model, at your cost{}",
+            title(&s("artifact_id"))?,
+            as_asked(st, d)?
+        ),
+        "grant_read" => format!(
+            "let {} read the documents of {}{}",
+            title(&s("artifact_id"))?,
+            title(&s("source_id"))?,
+            as_asked(st, d)?
+        ),
         _ => "make a decision".to_string(),
+    })
+}
+
+/// How much of a comment a decision's words quote, in characters.
+const SNIPPET_CHARS: usize = 60;
+
+/// The start of comment `body` on one line, without control or format
+/// characters, `…` where it is cut.
+fn snippet(body: &str) -> String {
+    let line = body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(|c: char| c.is_control() || clax_core::text::is_format_char(c), "");
+    if line.chars().count() <= SNIPPET_CHARS {
+        return line;
+    }
+    let mut cut: String = line.chars().take(SNIPPET_CHARS).collect();
+    cut.push('…');
+    cut
+}
+
+/// The agent that asked for decision `d`: its session's `{name, harness,
+/// handle, cwd}`, each null where no session names it; `None` for a decision
+/// no agent asked for.
+fn asked_by(st: &Store, d: &Value) -> clax_core::Result<Option<Value>> {
+    let Some(by) = d.get("asked_by") else {
+        return Ok(None);
+    };
+    let sess = match by["session"].as_str() {
+        Some(id) => st.get_session(id)?,
+        None => None,
+    };
+    let a = sess.as_ref();
+    Ok(Some(json!({
+        "name": a.and_then(|a| a.name.as_deref()),
+        "harness": a.map(|a| a.harness.as_str()),
+        "handle": a.map(|a| a.agent_handle.as_str()),
+        "cwd": a.map(|a| a.cwd.as_str()),
+    })))
+}
+
+/// `, as <agent> asked` for a decision an agent asked for; empty otherwise.
+fn as_asked(st: &Store, d: &Value) -> clax_core::Result<String> {
+    Ok(match asked_by(st, d)? {
+        Some(a) => {
+            let who = a["name"].as_str().or(a["harness"].as_str());
+            format!(", as {} asked", who.unwrap_or("an agent"))
+        }
+        None => String::new(),
     })
 }
 

@@ -1,4 +1,4 @@
-//! The Clax MCP tool set: forty-two tools that call the daemon's REST API.
+//! The Clax MCP tool set: forty-nine tools that call the daemon's REST API.
 
 use crate::client::{ClientError, DaemonClient};
 use crate::render;
@@ -187,6 +187,61 @@ pub struct TargetArgs {
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct DeleteArgs {
+    /// Artifact URL or ID.
+    pub url_or_id: String,
+    /// The person's confirmation of this deletion (after `call_again`).
+    pub confirmation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommentsDeleteArgs {
+    /// Artifact URL or ID.
+    pub url_or_id: String,
+    /// The thread to delete, with its comments.
+    pub thread_id: String,
+    /// The person's confirmation of this deletion (after `call_again`).
+    pub confirmation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TagDeleteArgs {
+    /// The tag's name, or its ID.
+    pub tag: String,
+    /// The person's confirmation of this deletion (after `call_again`).
+    pub confirmation_id: Option<String>,
+}
+
+/// What `grant_access` lets an artifact do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessKind {
+    /// Exchange data with network hosts it declares.
+    Network,
+    /// Ask a model with `sample()`.
+    Sample,
+    /// Read another artifact's documents.
+    Read,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrantAccessArgs {
+    /// The artifact given the access: its URL or ID.
+    pub url_or_id: String,
+    pub kind: AccessKind,
+    /// For `network`: the hosts, each one the artifact declares.
+    pub hosts: Option<Vec<String>>,
+    /// For `read`: the artifact whose documents it may read, by URL or ID.
+    pub source: Option<String>,
+    /// The person's confirmation of this grant (after `call_again`).
+    pub confirmation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ForkArgs {
     /// Artifact URL or ID. A URL naming a version (`/a/<id>/v/<n>`) forks that
     /// version unless `version` is given.
@@ -292,6 +347,33 @@ pub struct CommentsResolveArgs {
     pub url_or_id: String,
     /// The thread to resolve.
     pub thread_id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommentsReopenArgs {
+    /// Artifact URL or ID, or a web page's URL (its live page).
+    pub url_or_id: String,
+    /// The thread to reopen.
+    pub thread_id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommentsCreateArgs {
+    /// Artifact URL or ID; a version's URL comments on that version, else the
+    /// current one.
+    pub url_or_id: String,
+    /// The comment, in Markdown, shown to the person as the agent's.
+    pub text: String,
+    /// The CSS selector of the element it is about; without it, the comment
+    /// is about the whole artifact.
+    pub selector: Option<String>,
+    /// The element's text it is about, as the page has it. Needs `selector`.
+    pub quote: Option<String>,
+    /// The page's path in the artifact (default `index.html`). Needs
+    /// `selector`.
+    pub file: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -1096,6 +1178,16 @@ fn check_thread_id(tid: &str) -> Result<(), CallToolResult> {
         Ok(())
     } else {
         Err(invalid(format!("'{tid}' is not a thread ID")))
+    }
+}
+
+/// Argument `confirmation_id`, which must be shaped as a confirmation's ID.
+fn confirmation_arg(id: Option<&str>) -> Result<Option<&str>, CallToolResult> {
+    match id {
+        Some(id) if !clax_core::confirm::is_id(id) => {
+            Err(invalid(format!("'{id}' is not a confirmation ID")))
+        }
+        id => Ok(id),
     }
 }
 
@@ -2444,10 +2536,118 @@ impl ClaxTools {
         Ok(json!({"artifacts": artifacts}))
     }
 
-    async fn do_delete(&self, a: TargetArgs) -> Outcome {
+    async fn do_delete(&self, a: DeleteArgs) -> Outcome {
+        let confirmation = confirmation_arg(a.confirmation_id.as_deref())?;
         let id = self.resolve_id(&a.url_or_id).await?;
-        self.client.delete(&id).await.map_err(|e| self.fail(e))?;
-        Ok(json!({"artifact_id": id, "deleted": true}))
+        let done = self.client.delete(&id, confirmation).await;
+        self.or_pending(done, |()| json!({"artifact_id": id, "deleted": true}))
+    }
+
+    async fn do_comments_delete(&self, a: CommentsDeleteArgs) -> Outcome {
+        let confirmation = confirmation_arg(a.confirmation_id.as_deref())?;
+        check_thread_id(&a.thread_id)?;
+        let id = self.resolve_id(&a.url_or_id).await?;
+        let done = self
+            .client
+            .delete_thread(&id, &a.thread_id, confirmation)
+            .await;
+        self.or_pending(done, |res| match res["guidance"].as_str() {
+            Some(g) => json!({"thread_id": a.thread_id, "deleted": false, "guidance": g}),
+            None => json!({"thread_id": a.thread_id, "deleted": true}),
+        })
+    }
+
+    async fn do_tag_delete(&self, a: TagDeleteArgs) -> Outcome {
+        let confirmation = confirmation_arg(a.confirmation_id.as_deref())?;
+        let res = self.client.tags().await.map_err(|e| self.fail(e))?;
+        let wanted = clax_core::tags::fold(a.tag.trim());
+        let tag = res["tags"].as_array().into_iter().flatten().find(|t| {
+            t["id"] == a.tag.trim()
+                || t["name"]
+                    .as_str()
+                    .is_some_and(|n| clax_core::tags::fold(n) == wanted)
+        });
+        let Some((id, name)) = tag.and_then(|t| Some((t["id"].as_str()?, t["name"].as_str()?)))
+        else {
+            return Err(invalid(format!("no tag is '{}': see tags", a.tag)));
+        };
+        let done = self.client.delete_tag(id, confirmation).await;
+        self.or_pending(
+            done,
+            |res| json!({"tag": name, "deleted": true, "artifacts": res["artifacts"]}),
+        )
+    }
+
+    async fn do_grant_access(&self, a: GrantAccessArgs) -> Outcome {
+        let confirmation = confirmation_arg(a.confirmation_id.as_deref())?;
+        if a.hosts.is_some() != (a.kind == AccessKind::Network) {
+            return Err(invalid("`hosts` goes with kind `network`, which needs it"));
+        }
+        if a.source.is_some() != (a.kind == AccessKind::Read) {
+            return Err(invalid("`source` goes with kind `read`, which needs it"));
+        }
+        let id = self.resolve_id(&a.url_or_id).await?;
+        match a.kind {
+            AccessKind::Network => {
+                let hosts = a.hosts.unwrap_or_default();
+                let done = self.client.grant_net(&id, &hosts, confirmation).await;
+                self.or_pending(done, |res| {
+                    json!({
+                        "artifact_id": id,
+                        "kind": "network",
+                        "declared": res["declared"],
+                        "grants": res["grants"],
+                        "granted": res["granted"],
+                    })
+                })
+            }
+            AccessKind::Sample => {
+                let done = self.client.grant_sample(&id, confirmation).await;
+                self.or_pending(
+                    done,
+                    |res| json!({"artifact_id": id, "kind": "sample", "granted": res["granted"]}),
+                )
+            }
+            AccessKind::Read => {
+                let source = self.resolve_id(&a.source.unwrap_or_default()).await?;
+                let done = self.client.grant_read(&id, &source, confirmation).await;
+                self.or_pending(
+                    done,
+                    |_| json!({"artifact_id": id, "kind": "read", "source_id": source, "granted": true}),
+                )
+            }
+        }
+    }
+
+    /// `done` as a tool's result: `ok` of its answer; for a call the daemon
+    /// holds until the person confirms it, `{status:
+    /// "confirmation_pending", confirmation_id, url, decision, expires_at,
+    /// call_again, note}`, which changed nothing.
+    fn or_pending<T>(
+        &self,
+        done: Result<T, ClientError>,
+        ok: impl FnOnce(T) -> Value,
+    ) -> Outcome {
+        let e = match done {
+            Ok(v) => return Ok(ok(v)),
+            Err(e) => e,
+        };
+        match &e {
+            ClientError::Api { status: 202, error }
+                if error["code"] == clax_core::confirm::PENDING =>
+            {
+                Ok(json!({
+                    "status": clax_core::confirm::PENDING,
+                    "confirmation_id": error["confirmation_id"],
+                    "url": error["confirm_url"],
+                    "decision": error["decision"],
+                    "expires_at": error["expires_at"],
+                    "call_again": true,
+                    "note": "Nothing has changed yet: the person has to confirm this in Clax. Give them the url, and once they have confirmed, make the same call again with this confirmation_id. You cannot confirm it for them.",
+                }))
+            }
+            _ => Err(self.fail(e)),
+        }
     }
 
     async fn do_tag(&self, a: TagArgs) -> Outcome {
@@ -3233,6 +3433,74 @@ impl ClaxTools {
                 json!({"thread_id": a.thread_id, "resolved": true, "status": res["thread"]["status"]})
             }
         })
+    }
+
+    async fn do_comments_reopen(&self, a: CommentsReopenArgs) -> Outcome {
+        let target = self.resolve_any(&a.url_or_id).await?;
+        check_thread_id(&a.thread_id)?;
+        let key = target.remote.as_ref().map(|_| clax_core::new_ulid());
+        let res = self
+            .client
+            .reopen(&target.api, &a.thread_id, key.as_deref())
+            .await
+            .map_err(|e| self.fail(e))?;
+        Ok(match res["guidance"].as_str() {
+            Some(g) => json!({"thread_id": a.thread_id, "reopened": false, "guidance": g}),
+            None => {
+                json!({"thread_id": a.thread_id, "reopened": true, "status": res["thread"]["status"]})
+            }
+        })
+    }
+
+    async fn do_comments_create(&self, a: CommentsCreateArgs) -> Outcome {
+        if a.text.trim().is_empty() {
+            return Err(invalid("text must not be empty"));
+        }
+        let anchor = match &a.selector {
+            Some(s) => json!({
+                "kind": "element",
+                "selector": s,
+                "quote": a.quote,
+                "file": a.file.as_deref().unwrap_or(clax_core::publish::INDEX),
+            }),
+            None if a.quote.is_some() || a.file.is_some() => {
+                return Err(invalid(
+                    "quote and file need a selector; without one the comment is about the whole artifact",
+                ));
+            }
+            None => json!({"kind": "artifact"}),
+        };
+        let target = self.target(&a.url_or_id).await?;
+        if matches!(target, crate::target::Target::Page(_)) {
+            return Err(invalid(
+                "comments_create opens threads on published artifacts, not on a web page: a thread there is pinned to what the person's browser shows",
+            ));
+        }
+        // Only this Clax's artifacts: an older instance would not know the
+        // comment is an agent's and would sign it with the person's name.
+        let (id, version) = self.local_ref(target).await?;
+        let api = DaemonClient::artifact_path(&id);
+        let version = match version {
+            Some(n) => n,
+            None => {
+                let got = self.client.get(&api).await.map_err(|e| self.fail(e))?;
+                got["artifact"]["current_version"].as_u64().unwrap_or(0) as u32
+            }
+        };
+        let res = self
+            .client
+            .create_thread(&api, version, &anchor, &a.text)
+            .await
+            .map_err(|e| self.fail(e))?;
+        let first = &res["thread"]["comments"][0];
+        Ok(json!({
+            "thread_id": res["thread"]["id"],
+            "comment_id": first["id"],
+            "version": version,
+            "author_kind": first["author_kind"],
+            "status": res["thread"]["status"],
+            "url": self.artifact_url(&id),
+        }))
     }
 
     async fn do_watch(&self, a: WatchArgs) -> Outcome {
@@ -4657,7 +4925,12 @@ direct_tools!(
     comments_read,
     comments_reply,
     comments_resolve,
+    comments_reopen,
+    comments_create,
+    comments_delete,
     comments_handoff,
+    tag_delete,
+    grant_access,
     watch,
     wait_for_feedback,
     working,
@@ -4728,7 +5001,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Delete an artifact and all its versions.",
+        description = "Delete an artifact and all its versions. The person confirms it in Clax first: the first call deletes nothing and answers `status: confirmation_pending` with a `url` for them and a `confirmation_id`; once they have confirmed, call again with that `confirmation_id`.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -4738,9 +5011,57 @@ impl ClaxTools {
     )]
     pub async fn delete(
         &self,
-        Parameters(args): Parameters<TargetArgs>,
+        Parameters(args): Parameters<DeleteArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.finish(self.do_delete(args).await).await
+    }
+
+    #[tool(
+        description = "Delete a comment thread that was sent to you, with its comments. Only when the person asked for it: to close a thread, use comments_resolve. The person confirms it in Clax first, as for `delete`. Threads not sent to the agent are left alone (`deleted: false` with `guidance`). Not for a web page or an artifact on a connected instance.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn comments_delete(
+        &self,
+        Parameters(args): Parameters<CommentsDeleteArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_comments_delete(args).await).await
+    }
+
+    #[tool(
+        description = "Delete a tag, which removes it from every artifact that has it. To take a tag off one artifact, use `tag`. The person confirms it in Clax first, as for `delete`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn tag_delete(
+        &self,
+        Parameters(args): Parameters<TagDeleteArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_tag_delete(args).await).await
+    }
+
+    #[tool(
+        description = "Ask the person to let an artifact do something it declares: exchange data with network `hosts` (`kind: network`), ask a model with `sample()` at the person's cost (`sample`), or read another artifact's documents (`read`, with `source`). The person confirms it in Clax first: the first call grants nothing and answers `status: confirmation_pending` with a `url` for them and a `confirmation_id`; once they have confirmed, call again with that `confirmation_id`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn grant_access(
+        &self,
+        Parameters(args): Parameters<GrantAccessArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_grant_access(args).await).await
     }
 
     #[tool(
@@ -4929,6 +5250,38 @@ impl ClaxTools {
         Parameters(args): Parameters<CommentsResolveArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.finish(self.do_comments_resolve(args).await).await
+    }
+
+    #[tool(
+        description = "Reopen a resolved comment thread that was sent to you, when the change it asked for turned out not to be done. Threads not sent to the agent are left alone (`reopened: false` with `guidance`).",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn comments_reopen(
+        &self,
+        Parameters(args): Parameters<CommentsReopenArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_comments_reopen(args).await).await
+    }
+
+    #[tool(
+        description = "Start a comment thread on a published artifact as the agent, for something the person should see at that place, such as an open point in a draft. It is shown as the agent's, never as the person's. Without `selector` it is about the whole artifact. Its `@agent` and `@name` mentions send nothing, and the thread is not sent to you: you can reply to or resolve it only once the person sends it to you. To answer a thread, use comments_reply; to ask the person a question, use ask. Not for a web page or an artifact on a connected instance.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    pub async fn comments_create(
+        &self,
+        Parameters(args): Parameters<CommentsCreateArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_comments_create(args).await).await
     }
 
     #[tool(
@@ -5857,14 +6210,20 @@ mod tests {
         assert!(OpenWait::take(&tools.waiting).is_some());
     }
 
-    /// Forty-three tools, `connect_instance` (spec 2026-10-29 §3),
+    /// Forty-nine tools, `connect_instance` (spec 2026-10-29 §3),
     /// `comments_handoff` (spec 2026-10-08 §16), `where_to_ask` (spec
-    /// 2026-10-16 §1), `tag`, `tags`, the nine queue tools (spec
-    /// 2026-10-27 §7, spec 2026-10-29 §7.1) and `queue_request` among them.
+    /// 2026-10-16 §1), `tag`, `tags`, the ten queue tools (spec
+    /// 2026-10-27 §7, spec 2026-10-29 §7.1), `queue_request` and those the
+    /// person confirms among them.
     #[test]
-    fn tool_count_is_43() {
-        assert_eq!(ClaxTools::tool_count(), 43);
+    fn tool_count_is_49() {
+        assert_eq!(ClaxTools::tool_count(), 49);
         for name in [
+            "comments_create",
+            "comments_reopen",
+            "comments_delete",
+            "tag_delete",
+            "grant_access",
             "connect_instance",
             "comments_handoff",
             "where_to_ask",

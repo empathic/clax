@@ -105,8 +105,11 @@ async fn mcp_lists_the_tools(path: &str) {
         [
             "ask",
             "asset_upload",
+            "comments_create",
+            "comments_delete",
             "comments_handoff",
             "comments_read",
+            "comments_reopen",
             "comments_reply",
             "comments_resolve",
             "connect_instance",
@@ -122,6 +125,7 @@ async fn mcp_lists_the_tools(path: &str) {
             "draft",
             "fork",
             "git_remote",
+            "grant_access",
             "list",
             "open",
             "pin",
@@ -141,6 +145,7 @@ async fn mcp_lists_the_tools(path: &str) {
             "read",
             "status",
             "tag",
+            "tag_delete",
             "tags",
             "unpin",
             "wait_for_feedback",
@@ -306,6 +311,16 @@ async fn mcp_reply_and_resolve_without_a_session_are_unknown_session(path: &str)
             3,
             "comments_resolve",
             json!({"url_or_id": aid, "thread_id": tid}),
+        ),
+        (
+            4,
+            "comments_reopen",
+            json!({"url_or_id": aid, "thread_id": tid}),
+        ),
+        (
+            5,
+            "comments_create",
+            json!({"url_or_id": aid, "text": "an open point"}),
         ),
     ] {
         let call = mcp_call(&ts, path, &session, id, name, args).await;

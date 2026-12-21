@@ -697,6 +697,10 @@ pub(crate) fn resolve_named(
 /// announcement come after the thread's transaction, so the first write
 /// may have ended before them: a thread still open and sent to no agent is
 /// sent and announced now, and any other announced again.
+///
+/// A thread agent session `via` writes is authored by that agent and is
+/// sent to no one, whatever its body mentions: an agent's words never wake
+/// an agent as a person's do.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_thread_keyed_now(
     st: &Store,
@@ -704,16 +708,25 @@ pub(crate) async fn create_thread_keyed_now(
     audit: &AuditCtx,
     id: &ArtifactId,
     t: NewThread,
+    via: Option<&Session>,
     live_page: bool,
     hidden: &[String],
     key: Option<CommentKey<'_>>,
 ) -> clax_core::Result<(Thread, Vec<String>)> {
-    let mention = !t.via_page && mentions_agent(&t.body);
-    let named = (!t.via_page).then(|| t.body.clone());
-    let thread = match st
-        .create_thread_keyed_async(audit, id, t, hidden, key)
-        .await?
-    {
+    let person = !t.via_page && via.is_none();
+    let mention = person && mentions_agent(&t.body);
+    let named = person.then(|| t.body.clone());
+    let made = match via {
+        Some(sess) => {
+            st.create_agent_thread_async(audit, id, t, sess, hidden, key)
+                .await?
+        }
+        None => {
+            st.create_thread_keyed_async(audit, id, t, hidden, key)
+                .await?
+        }
+    };
+    let thread = match made {
         Keyed::Made(t) => t,
         Keyed::Before { thread_id, .. } => {
             let t = thread_of(st, id, &thread_id)?;
@@ -815,6 +828,15 @@ async fn refuse_merged_away(s: &AppState, aid: &str) -> Result<(), ApiError> {
     Err(e)
 }
 
+/// Opens a thread on an artifact's version and answers 201 `{thread}`.
+///
+/// Multipart `author_kind: "agent"` writes it as the agent (token and
+/// `X-Clax-Session` naming a live session, else 400 `unknown_session`): the
+/// first comment's author is that session's agent, never the person, and
+/// its `@agent` and `@name` mentions send nothing. It takes no `via_page`
+/// (400 `invalid_via_page`), and not on a live page (400 `invalid_args`),
+/// whose threads are pinned to a snapshot the browser takes. Without the
+/// field, or with `viewer`, the caller's viewer writes it.
 pub async fn create(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadsCreate>,
@@ -835,6 +857,7 @@ pub async fn create(
     let mut mp = mp.map_err(|e| multipart_error(e.status(), e.body_text()))?;
     let (mut anchor, mut text, mut version, mut clip) = (None, None, None, None);
     let mut via_page = false;
+    let mut agent = false;
     while let Some(field) = mp
         .next_field()
         .await
@@ -882,6 +905,22 @@ pub async fn create(
                     }
                 };
             }
+            "author_kind" => {
+                let v = field
+                    .text()
+                    .await
+                    .map_err(|e| multipart_error(e.status(), e.body_text()))?;
+                agent = match v.as_str() {
+                    "agent" => true,
+                    "viewer" => false,
+                    _ => {
+                        return Err(ApiError::bad_request(
+                            "invalid_author_kind",
+                            "multipart field 'author_kind' is viewer or agent",
+                        ));
+                    }
+                };
+            }
             "clip" => {
                 clip = Some(
                     field
@@ -899,6 +938,24 @@ pub async fn create(
     })?)
     .map_err(|e| ApiError::bad_request("invalid_anchor", e.to_string()))?;
     person_agent_comments(&a.caller, via_page)?;
+    let live_page = s.live_ids.contains(id.as_str());
+    if agent {
+        if !may_act_as_agent(&a) {
+            return Err(ApiError::unauthorized());
+        }
+        if via_page {
+            return Err(ApiError::bad_request(
+                "invalid_via_page",
+                "via_page marks viewer comments only",
+            ));
+        }
+        if live_page {
+            return Err(ApiError::bad_request(
+                "invalid_args",
+                "an agent opens threads on published artifacts, not on a live page: a thread there is pinned to what the person's browser shows",
+            ));
+        }
+    }
     if via_page && anchor.is_whole() {
         return Err(ApiError::bad_request(
             "invalid_anchor",
@@ -920,14 +977,21 @@ pub async fn create(
     let clip = if clip_error.is_some() { None } else { clip };
     let ctx = s.feedback_ctx();
     let with_path = a.holds_token();
-    let live_page = s.live_ids.contains(id.as_str());
+    let (session, grant) = acting(&a.caller);
     let vf = VisFor::of(&a.caller, &s);
     let (view, unresolved) = s
         .store_call_async(move |st| async move {
             let st = &*st;
             let vis = vf.build(st)?;
+            let via = match agent {
+                true => Some(agent_session(st, &session, grant.as_deref())?),
+                false => None,
+            };
             let audit = audit.resolve(st)?;
-            let (author_name, author_public_id) = author(st, &who)?;
+            let (author_name, author_public_id) = match &via {
+                Some(sess) => (sess.harness.clone(), None),
+                None => author(st, &who)?,
+            };
             // A file the reader may not see is, to it, a file the version
             // lacks (spec §8.3).
             let version = match vis.filters() {
@@ -943,7 +1007,7 @@ pub async fn create(
                     .collect(),
                 None => Vec::new(),
             };
-            if !via_page {
+            if !via_page && via.is_none() {
                 check_named_reads(st, &id, text.as_deref().unwrap_or_default(), live_page)?;
             }
             // The key is checked, and recorded, in the thread's own
@@ -963,6 +1027,7 @@ pub async fn create(
                     clip,
                     via_page,
                 },
+                via.as_ref(),
                 live_page,
                 &hidden,
                 key.as_ref().map(|(g, k)| (g.as_str(), k.as_str())),
@@ -1895,12 +1960,17 @@ pub struct DeleteQuery {
 /// `thread_deleted`, and each open question asked in the thread again as a
 /// `question` event, its `thread` now null. A person's agent deletes from a session (400
 /// `no_session`) and only where it may read threads (403 `not_permitted`).
-/// A request with a foreign `Origin` is refused ([`SameOrigin`]).
+/// A request with a foreign `Origin` is refused ([`SameOrigin`]). An agent's
+/// call waits for the owner's confirmation, `?as=agent` or not (202
+/// `confirmation_pending`, [`clax_http::confirm`]); one that would delete
+/// nothing asks for none.
+#[allow(clippy::too_many_arguments)]
 pub async fn delete(
     State(s): State<AppState>,
     a: Agent<clax_http::agent::ThreadDelete>,
     _o: SameOrigin,
     who: Identity,
+    confirming: clax_http::confirm::Confirming,
     audit: DeferredAudit,
     p: Result<Path<(String, String)>, PathRejection>,
     q: Result<Query<DeleteQuery>, QueryRejection>,
@@ -1918,17 +1988,39 @@ pub async fn delete(
     require_interact(&s, authed, who).await?;
     sees_threads(&a, &s, &id).await?;
     let (session, grant) = acting(&a.caller);
+    // Whether the call may delete the thread; the guidance when it is not
+    // the agent's to delete.
+    let check = move |st: &Store, id: &ArtifactId, tid: &str| {
+        let t = thread_of(st, id, tid)?;
+        if agent {
+            agent_session(st, &session, grant.as_deref())?;
+            if !t.sent_to_agent {
+                return Ok(Some(GUIDANCE_DELETE));
+            }
+        }
+        clax_core::Result::Ok(None)
+    };
+    let (first, of, thread) = (check.clone(), id.clone(), tid.clone());
+    if let Some(g) = s.store_call(move |st| first(st, &of, &thread)).await? {
+        return Ok(respond(Outcome::Guidance(g), StatusCode::OK));
+    }
+    clax_http::confirm::require_confirmation(
+        &s,
+        &a.caller,
+        &confirming,
+        clax_http::confirm::Decision::DeleteThread {
+            artifact_id: id.as_str().to_string(),
+            thread_id: tid.clone(),
+        },
+    )
+    .await?;
     let ctx = s.feedback_ctx();
     let app = s.clone();
     let o = s
         .store_call_async(move |st| async move {
             let st = &*st;
-            let t = thread_of(st, &id, &tid)?;
-            if agent {
-                agent_session(st, &session, grant.as_deref())?;
-                if !t.sent_to_agent {
-                    return Ok(Outcome::Guidance(GUIDANCE_DELETE));
-                }
+            if let Some(g) = check(st, &id, &tid)? {
+                return Ok(Outcome::Guidance(g));
             }
             let audit = audit.resolve(st)?;
             let (_, touched) = st.delete_thread_touched_async(&audit, &tid).await?;
