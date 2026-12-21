@@ -1130,6 +1130,7 @@ pub(super) fn row_to_version(r: &Row<'_>) -> rusqlite::Result<Result<Version>> {
         addresses: Vec::new(),
         agent: r.get("agent")?,
         agent_harness: r.get("agent_harness")?,
+        agent_name: r.get("agent_name")?,
         content_sha256: r.get("content_sha256")?,
         authors: VersionAuthors {
             person: r.get("person")?,
@@ -1143,7 +1144,8 @@ pub(super) const SELECT_VERSION: &str =
     "SELECT artifact_id, n, label, created_at, session_id, files_json, note, content_sha256,
         person, by_page, file_authors_json,
         (SELECT agent_handle FROM sessions s WHERE s.id = versions.session_id) AS agent,
-        (SELECT harness FROM sessions s WHERE s.id = versions.session_id) AS agent_harness
+        (SELECT harness FROM sessions s WHERE s.id = versions.session_id) AS agent_harness,
+        (SELECT name FROM sessions s WHERE s.id = versions.session_id) AS agent_name
      FROM versions";
 
 /// Author tokens, each once in first-seen order.
