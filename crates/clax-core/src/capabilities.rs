@@ -174,22 +174,30 @@ pub const GATED: &[&str] = &[
 
 /// A capability's list each of whose entries waits for approval on its
 /// own: `net.hosts` and `frame.sites`. The active declaration
-/// ([`in_force`]) cuts the list to the approved entries, removing the key
-/// when none remains, and the capability when nothing but its `version` is
-/// left; a version that drops an entry un-approves it ([`narrow`]).
+/// ([`in_force`]) cuts the list to the approved entries; a version that
+/// drops an entry un-approves it ([`narrow`]). What goes when none remains
+/// is [`Self::whole`]'s.
 struct GatedList {
     capability: &'static str,
     key: &'static str,
+    /// Whether the capability is nothing without its list: then it goes
+    /// with its last entry (`net`, whose other options grant nothing
+    /// alone). Otherwise only the key goes, and the capability with it
+    /// when nothing but its `version` is left (`frame`, whose `share`
+    /// stands alone).
+    whole: bool,
 }
 
 const NET_HOSTS: GatedList = GatedList {
     capability: "net",
     key: "hosts",
+    whole: true,
 };
 
 const FRAME_SITES: GatedList = GatedList {
     capability: "frame",
     key: "sites",
+    whole: false,
 };
 
 impl GatedList {
@@ -236,8 +244,9 @@ impl GatedList {
     }
 
     /// Cuts the list in `map` (a declaration) to the entries of `from` that
-    /// `ok` holds, in `from`'s order; when none remains the key goes, and
-    /// the capability with it when nothing but its `version` is left.
+    /// `ok` holds, in `from`'s order. When none remains the capability goes
+    /// if it is [`Self::whole`]; otherwise the key goes, and the capability
+    /// with it when nothing but its `version` is left.
     fn cut(&self, map: &mut serde_json::Map<String, Value>, from: &Value, ok: &[&str]) {
         let Some(cfg) = map.get_mut(self.capability).and_then(Value::as_object_mut) else {
             return;
@@ -248,6 +257,10 @@ impl GatedList {
             .filter(|e| ok.contains(e))
             .map(|e| Value::String(e.to_string()))
             .collect();
+        if kept.is_empty() && self.whole {
+            map.remove(self.capability);
+            return;
+        }
         if kept.is_empty() {
             cfg.remove(self.key);
         } else {
@@ -343,12 +356,14 @@ pub fn version_of(cfg: &Value) -> Version {
         .unwrap_or(Version::FIRST)
 }
 
-/// What `next` declares beyond `live`: the Clax app's `addedCapabilities`
-/// (`apps/clax_app/lib/bundle/updater.dart`), and the `frame.sites` IDs
-/// `live` does not list. A [`GATED`] name `live` declares at another major
-/// ([`version_of`]) is added as a new name is, so it waits for approval
-/// again, and a `frame` declared at another major adds every site; a minor
-/// change adds nothing.
+/// What `next` declares beyond `live`: new names, new `net` hosts and the
+/// `frame.sites` IDs `live` does not list. A [`GATED`] name `live` declares
+/// at another major ([`version_of`]) is added as a new name is, so it waits
+/// for approval again, and a `frame` declared at another major adds every
+/// site; a minor change adds nothing. Its `capabilities` and `hosts` are
+/// the Clax app's `addedCapabilities`
+/// (`apps/clax_app/lib/bundle/updater.dart`); `frames` has no counterpart
+/// there.
 #[must_use]
 pub fn added(live: &Value, next: &Value) -> Added {
     Added {
@@ -835,6 +850,29 @@ mod tests {
             pending(Some(&n), &json!({"frame": {"sites": [B]}})).frames,
             vec![B]
         );
+    }
+
+    #[test]
+    fn net_goes_with_its_last_host_and_frame_stays_with_its_share() {
+        let approved = json!({"net": {"hosts": ["a.com"]}});
+        let next = json!({"net": {"hosts": ["b.com"], "x": 1}});
+        assert_eq!(
+            in_force(Some(&approved), &next),
+            json!({}),
+            "no approved host: no net, whatever else it holds"
+        );
+        assert_eq!(narrow(&approved, &next), json!({}));
+        assert_eq!(
+            narrow(&json!({"net": {"hosts": ["a.com"], "x": 1}}), &next),
+            json!({})
+        );
+        let framed = json!({"frame": {"sites": [B], "share": [C]}});
+        let next = json!({"frame": {"sites": [D], "share": [C]}});
+        assert_eq!(
+            in_force(Some(&framed), &next),
+            json!({"frame": {"share": [C]}})
+        );
+        assert_eq!(narrow(&framed, &next), json!({"frame": {"share": [C]}}));
     }
 
     #[test]
