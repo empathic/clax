@@ -248,7 +248,10 @@ output base, so `warm_binary` (`bazel/warm.bzl`) runs it in an action that
 is never taken from any cache (`no-cache`; `no-remote-cache` does not keep
 an action out of the disk cache), and every test that runs `clax` depends
 on that action's stamp. Once the file is assessed the action costs one
-`clax --version`, and its unchanged stamp reruns nothing. Tests then run the same
+`clax --version`, and its unchanged stamp reruns nothing. Only a binary
+built for macOS gets `no-cache` and `no-remote-exec`: one built for Linux
+(CI, or `--config=remote-linux` from a Mac) is warmed by an ordinary
+action, on a worker when the build targets the workers. Tests then run the same
 file through runfiles links. The fake executables keep one store across
 tests and runs (`CLAX_FAKE_EXE_DIR`, set by `scripts/bazel-test.sh`). Tests
 find `clax` through `clax_fake_exe::clax_bin`, which makes `CLAX_TEST_BIN`
@@ -278,12 +281,20 @@ alone: the plugin imports no package at run time.
 The browser tests and time to usable run on a Chromium pinned by checksum
 (`@chromium//:browsers`, `bazel/playwright/repo.bzl`): the build the locked
 Playwright would download, laid out as `PLAYWRIGHT_BROWSERS_PATH` expects.
-Nothing downloads while a test runs. `web/e2e/bazel-env.ts` makes the paths
+It is the build for the platform the tests target, not for the machine
+running Bazel: each system's is a repository of its own
+(`@chromium_linux_x64`, `@chromium_mac_arm64`, ...) that `@chromium` selects
+from, so a Mac building with `--config=remote-linux` hands the workers
+Linux's. Nothing downloads while a test runs. `web/e2e/bazel-env.ts` makes the paths
 Bazel hands the tests absolute. The targets are tagged `no-sandbox`: under
 macOS's sandbox the `rest` project ran in 31 minutes instead of one, and
 user-activation tests timed out. In CI,
 `bazelisk run //web:playwright -- install-deps chromium` installs the
-system libraries Chromium needs.
+system libraries Chromium needs. barnburner's workers' image
+(`ubuntu:act-22.04`) does not carry them yet (libnspr4, libnss3,
+libatk-bridge, libgbm, libxkbcommon, libasound and others), so
+`bazelisk test --config=remote-linux //web:e2e_queues` builds and reaches a
+worker, but every test fails at `browserType.launch` until it does.
 
 Cases written for every engine (`web/e2e/lockdown.spec.ts`,
 `web/e2e/content-security-policy.spec.ts`) skip WebKit and Firefox there, having no
