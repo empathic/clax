@@ -16,6 +16,8 @@ const thread = (id: string, created_at: string, author = ME.public_id): Thread =
   feedback_state: ended(id),
   comments: [{ id: `c_${id}`, thread_id: id, author_kind: "viewer", author_name: "Alex", author_public_id: author, via_harness: null, body: "@agent use the new layout", created_at }],
 });
+/** `t` as the server sends it once a ClaxBot run took it: its owner ClaxBot's session, the comment read. */
+const taken = (t: Thread): Thread => ({ ...t, owner: { handle: "a_bot1111", name: "ClaxBot", person: null, live: true }, feedback_state: { ...ended(t.id), state: "acknowledged", tier: "wait" } });
 await import("./bot/BotOffer.svelte");
 const settle = settled;
 const click = (el: Element) => flush(() => { dispatchTrusted(el, new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })); });
@@ -34,7 +36,7 @@ function shell(threads: Thread[]) {
 }
 
 beforeEach(() => {
-  botView.run = null; botView.started = []; botView.claimed = []; botView.chosen = false;
+  botView.run = null; botView.started = []; botView.chosen = false;
   botView.me = meBot({ estimate_milli: { low: 2000, high: 6000 } });
   botView.agent = { handle: BOT, harness: BOT, name: "ClaxBot", live: true, builtin: true, line: "" };
   try { localStorage.clear(); } catch { /* none */ }
@@ -56,8 +58,13 @@ describe("ClaxBot's offer on a thread no agent takes", () => {
     await vi.waitFor(() => expect(runs).toHaveLength(1));
     await settle();
     expect(runs).toEqual([{ thread_ids: ["t1"], artifact_id: AID }]);
-    expect(m.root.querySelector(".bot-offer")).toBeNull();
     m.unmount();
+    // The run took the thread: it reads as ClaxBot's, as the server sends
+    // it, and is offered no more.
+    const { m: m2 } = shell([taken(thread("t1", "2026-10-09T10:00:00.000Z"))]);
+    await settle();
+    expect(m2.root.querySelector(".bot-offer")).toBeNull();
+    m2.unmount();
   });
 
   it("is not offered where ClaxBot is unavailable to this viewer", async () => {
@@ -84,7 +91,9 @@ describe("ClaxBot's offer on a thread no agent takes", () => {
     await vi.waitFor(() => expect(runs2).toHaveLength(1));
     await settle();
     expect(runs2).toEqual([{ thread_ids: ["t2"], artifact_id: AID }]);
-    expect(m2.root.querySelectorAll(".bot-offer").length).toBe(2);
+    // t3 and t4 keep the offer; t2's goes once the server sends it as
+    // ClaxBot's, which this fixed state does not.
+    expect(m2.root.querySelectorAll(".bot-offer").length).toBe(3);
     m2.unmount();
   });
 });

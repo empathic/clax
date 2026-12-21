@@ -53,3 +53,36 @@ test("attention across viewers: addressed, new version, a mention, and looking c
     await d.stop();
   }
 });
+
+async function setStatus(page: Page, aid: string, tid: string, to: "resolve" | "reopen"): Promise<void> {
+  const status = await page.evaluate(async ([id, t, path]) => (await fetch(`/api/artifacts/${id}/threads/${t}/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, [aid, tid, to] as const);
+  expect(status).toBe(200);
+}
+
+test("a resolved thread no longer needs your eyes, and reopening it brings it back", async ({ browser }) => {
+  const { d, origin } = await hostedDaemon();
+  try {
+    const s = await registerSession(d.base, d.token, "claude", "att-resolve");
+    const { artifact } = await publishAs(d.base, d.token, s.id, "Settled", { "index.html": PAGE });
+    const alex = await ownerOf(browser, origin, "alex");
+    const mia = await memberOf(browser, alex, origin, "Mia", rightsOn(artifact.id));
+    await openAt(mia, origin, artifact.id, 1);
+    await alex.goto(`${origin}/`);
+    const tid = await comment(alex, artifact.id, "Two columns");
+    await comment(mia, artifact.id, "Or three?", tid);
+    await alex.reload();
+    const needs = alex.locator(".grp.needs .card-wrap", { hasText: "Settled" });
+    await expect(needs.locator(".chip.rep")).toHaveText("1 new reply");
+    await setStatus(alex, artifact.id, tid, "resolve");
+    await alex.reload();
+    await expect(alex.locator(".grp.rest .card-wrap", { hasText: "Settled" })).toHaveCount(1);
+    await expect(needs).toHaveCount(0);
+    await setStatus(alex, artifact.id, tid, "reopen");
+    await alex.reload();
+    await expect(needs.locator(".chip.rep")).toHaveText("1 new reply");
+    await alex.context().close();
+    await mia.context().close();
+  } finally {
+    await d.stop();
+  }
+});

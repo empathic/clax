@@ -8,6 +8,7 @@
 // at once where this browser holds the owner's proof (as the inline script
 // preloads it), else once the token says it is that shell; then it comes
 // late, in its slot.
+import type { PinsSwitch } from "../view/pins-model";
 import type { Component } from "svelte";
 import type WhoT from "./Who.svelte";
 import { getToken } from "../api";
@@ -27,7 +28,7 @@ export type UsageItem = { href: string; text: string; label: string; title: stri
 export type ThreadsItem = { open: boolean; count: number; toggle(): void };
 /** A hosted Clax's Terms of Service and Privacy Policy, which the more menu links. */
 export type LegalLinks = { terms_url: string; privacy_url: string };
-type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?: (() => void) | null; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null; inspectHref?: string | null; threads?: ThreadsItem | null }>;
+type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?: (() => void) | null; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null; inspectHref?: string | null; threads?: ThreadsItem | null; pins?: PinsSwitch | null }>;
 type CloneT = Component<{ id: string }>;
 type GetT = Component<{ id: string; ghost?: boolean }>;
 type ForkT = Component<{ id: string; shown: number; title: string }>;

@@ -68,8 +68,10 @@ const SELECT: &str =
 /// ago, so ending every session with the token does not turn the
 /// confirmations off at once. A session an open job names is never reaped
 /// (`OPEN_JOB_SESSIONS`), so it counts while the job is open: its harness
-/// may still be running, and asking errs on the safe side.
-pub(crate) const LIVE_AGENT: &str = "grant_id IS NULL AND (ended_at IS NULL OR ended_at > ?1)";
+/// may still be running, and asking errs on the safe side. ClaxBot's
+/// sessions (`crate::bot_sessions`) never count: no harness runs them.
+pub(crate) const LIVE_AGENT: &str =
+    "grant_id IS NULL AND harness <> 'claxbot' AND (ended_at IS NULL OR ended_at > ?1)";
 
 /// `?1` of [`LIVE_AGENT`] at `now`: [`CONFIRMATION_TTL_SECS`] before it.
 pub(crate) fn live_cutoff(now: chrono::DateTime<chrono::Utc>) -> String {

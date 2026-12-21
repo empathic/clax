@@ -221,7 +221,7 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     await waitFor(() => lastMode()?.on === true && lastMode()?.canArea === true, "areas on in comment mode");
     const card = await waitFor(() => root.querySelector('[data-thread="tS"]'), "the thread");
     // A pointer's click: every load starts with the keyboard trail tainted (`keyboardTrail`).
-    pointerClick(buttonNamed(card, "Send to claude"));
+    pointerClick(buttonNamed(card, "Send to @claude"));
     await waitFor(() => lastMode()?.canArea === false, "areas off while the send is in flight");
     answerSend(new Response(JSON.stringify({ thread: { ...thread, sent_to_agent: true } })));
     await waitFor(() => lastMode()?.canArea === true, "areas on again");
@@ -387,14 +387,14 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     // The viewer's press in the shell clears the keyboard trail that the
     // composer's focus tainted (`keyboardTrail`).
     (await import("./view/trail")).keyboardTrail.clear();
-    buttonNamed(await waitFor(() => root.querySelector('[data-thread="t1"]'), "the posted thread"), "Send to claude").click();
+    buttonNamed(await waitFor(() => root.querySelector('[data-thread="t1"]'), "the posted thread"), "Send to @claude").click();
     await waitFor(() => sends === 1, "the send");
     await settled();
     expect(pressed()).toBe(true);
     // A post that sends itself to the agent (`@agent`) closes it too.
     viewerPick(frame, pick("p3", "Costs"));
     await type("@agent third");
-    buttonNamed(root, "Post comment").click();
+    buttonNamed(root, "Post & send to @agent").click();
     await waitFor(() => !root.querySelector(".composer") && pressed(), "comment mode back after a post to the agent");
     expect(bodies).toEqual(["first", "second", "@agent third"]);
     // Escape in the composer cancels it: back on.
@@ -474,7 +474,7 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     await cancelStaysOff();
     // A reply on a thread card does not turn it on.
     const card = await waitFor(() => root.querySelector('[data-thread="tR"]'), "the thread");
-    const input = card.querySelector<HTMLInputElement>("input[aria-label=Reply]")!;
+    const input = card.querySelector<HTMLInputElement>("textarea[aria-label=Reply]")!;
     input.value = "more";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settled();

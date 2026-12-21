@@ -21,6 +21,19 @@ export const appQuery = (search: string): string => {
   const q = new URLSearchParams(search);
   return q.get("app") !== "1" ? "" : q.get("inspect") !== "1" ? "?app=1" : q.get("migrate") === "1" ? MIGRATE_QUERY : INSPECT_QUERY;
 };
+/** `search` (a URL's query, `?` included or empty) with its `thread`
+ * parameter set to `tid`, or taken away for null; the rest kept as it is.
+ * The view writes the thread selected on the page it is on in its own URL
+ * (`history.replaceState`), so a reload or a copied address opens on it;
+ * it never rides along to another page, version or artifact: those URLs
+ * carry `appQuery` alone. */
+export const threadQuery = (search: string, tid: string | null): string => {
+  const q = new URLSearchParams(search);
+  if (tid === null) q.delete("thread");
+  else q.set("thread", tid);
+  const out = q.toString();
+  return out ? `?${out}` : "";
+};
 /** Whether `search` asks for the Clax app's inspect view (the migration view
  * included): `inspect=1` with `app=1`. */
 export const inspectQuery = (search: string): boolean => appQuery(search).startsWith(INSPECT_QUERY);

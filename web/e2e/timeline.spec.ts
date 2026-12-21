@@ -77,15 +77,16 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await openArtifact(page, d.base, aid, 1);
     await expect(tab(page, "Timeline")).toHaveAttribute("aria-selected", "true");
     await expect(tab(page, "Threads")).toHaveAttribute("aria-selected", "false");
-    await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by claude" })).toHaveCount(1);
+    await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by @claude" })).toHaveCount(1);
     await expect.poll(() => lineOf(page, ids[0])).toMatch(/sent to no one$/);
     await expect(row(page, ids[0])).toHaveAttribute("aria-expanded", "false");
-    await expect(row(page, ids[0]).locator(".tl-st")).toHaveText("Send");
+    await expect(row(page, ids[0]).locator(".tl-st")).toHaveText("not sent");
     // The rows stand for the cards, which open on demand; the list's
     // group headings are a tab away.
     await expect(page.locator(".thread-card")).toHaveCount(0);
     await expect(page.locator(".section-open")).toHaveCount(0);
-    await expect(page.locator(".sb-tabs .tl-needs")).toHaveText("1 needs you");
+    await expect(page.locator("#sb-tab-threads .sb-badge")).toHaveText("1");
+    await expect(tab(page, "Threads")).toHaveAccessibleName("Threads, 1 needs you");
   });
 
   test(`a whole-artifact comment posted above the Timeline closes its composer, and its thread is a row`, async ({ page }) => {
@@ -99,7 +100,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await composer.getByRole("button", { name: "Post comment" }).click();
     await expect(composer).toHaveCount(0);
     const [t] = (await api(d.base, d.token, `/api/artifacts/${aid}/threads`)).threads as { id: string }[];
-    await expect(row(page, t.id).locator(".tl-st")).toHaveText("Send");
+    await expect(row(page, t.id).locator(".tl-st")).toHaveText("not sent");
     await expect(row(page, t.id).locator(".tl-q")).toHaveText("Make the colours warmer.");
   });
 
@@ -121,10 +122,10 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect.poll(() => lineOf(page, tid)).toBe("v2 · Two columns");
     // Listed once, under its newest line.
     await expect(page.locator(`.timeline .tl-row[data-row="${tid}"]`)).toHaveCount(1);
-    await expect(page.locator(".sb-tabs .tl-needs")).toHaveCount(0);
+    await expect(page.locator("#sb-tab-threads .sb-badge")).toHaveCount(0);
     await row(page, tid).click();
     // Reply posts on a key only once a pointer has pressed in the shell.
-    const reply = card.getByRole("textbox", { name: "Reply" });
+    const reply = card.getByRole("combobox", { name: "Reply" });
     await reach(page, reply);
     await reply.click();
     // Marks the card's element: the reply writes a newer line, and the card
@@ -157,7 +158,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await card.getByRole("button", { name: /^Send to / }).click();
     expect((await sent).ok()).toBe(true);
     await expect(row(page, tid).locator(".tl-st")).toHaveText("sent");
-    const reply = card.getByRole("textbox", { name: "Reply" });
+    const reply = card.getByRole("combobox", { name: "Reply" });
     await reach(page, reply);
     await reply.click();
     await page.keyboard.type("Half a thought");
@@ -166,8 +167,8 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect.poll(() => lineOf(page, tid)).toBe("Viewer commented");
     // The agent answers from outside the page: a newer line, "claude replied".
     await api(d.base, d.token, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Which half?", author_kind: "agent" }) });
-    await expect.poll(() => lineOf(page, tid)).toMatch(/^claude(-\d+)? replied$/);
-    await expect(row(page, tid).locator(".tl-st")).toHaveText("Reply");
+    await expect.poll(() => lineOf(page, tid)).toMatch(/^@claude(-\d+)? replied$/);
+    await expect(row(page, tid).locator(".tl-st")).toHaveText("needs reply");
     await expect(card).toContainText("Which half?");
     await expect(card).toHaveAttribute("data-e2e-kept", "1");
     await expect(row(page, tid)).toHaveAttribute("aria-expanded", "true");
@@ -195,9 +196,78 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await expect(row(page, tid)).toBeFocused();
     await row(page, tid).evaluate(e => { e.dataset.e2eKept = "1"; });
     await api(d.base, d.token, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Which part?", author_kind: "agent" }) });
-    await expect.poll(() => lineOf(page, tid)).toMatch(/^claude(-\d+)? replied$/);
+    await expect.poll(() => lineOf(page, tid)).toMatch(/^@claude(-\d+)? replied$/);
     await expect(row(page, tid)).toHaveAttribute("data-e2e-kept", "1");
     await expect(row(page, tid)).toBeFocused();
+  });
+
+  test(`scrolled down, the Timeline holds its place across a reply, a new comment and a send, and a "N new" pill takes it up to them`, async ({ page }) => {
+    await prefer(page, TIMELINE);
+    const { sid, aid, ids } = await fresh(`Holds`, 16);
+    const send = (id: string) => api(d.base, d.token, `/api/artifacts/${aid}/threads/${id}/send`, { method: "POST", body: "{}" });
+    // The thread to read is an early one, sent, with a dozen rows below it
+    // and the later versions and comments above.
+    const open = ids[3];
+    await send(open);
+    for (let v = 1; v <= 3; v++) {
+      await publishNext(d.base, d.token, sid, aid, v, { note: `Spacer ${v}` });
+      for (let i = 0; i < 4; i++) ids.push((await postThread(d.base, aid, `Later ${v}.${i}`)).id);
+    }
+    await openArtifact(page, d.base, aid, 4);
+    await streamLive(page);
+    // The viewer opens an older thread's card and scrolls down to read it,
+    // with more of the list below.
+    await row(page, open).click();
+    const card = page.locator(`.tl-thread .thread-card[data-thread="${open}"]`);
+    await expect(card).toBeVisible();
+    await card.evaluate(e => e.scrollIntoView({ block: "end" }));
+    await page.mouse.move(0, 0);
+    const aside = page.locator("aside.sidebar");
+    expect(await aside.evaluate(e => e.scrollTop)).toBeGreaterThan(100);
+    expect(await aside.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeGreaterThan(await card.evaluate(e => e.parentElement!.getBoundingClientRect().height));
+    // Their place: the row above the card, which nothing changes, on screen.
+    const mark = row(page, await page.locator(".tl-thread:has(+ .tl-thread.open) > .tl-rowbox > .tl-row").getAttribute("data-row") ?? "");
+    await expect(mark).toBeInViewport();
+    const y = async () => (await box(mark)).y;
+    const was = await y();
+    const held = async () => expect.poll(async () => Math.abs((await y()) - was)).toBeLessThanOrEqual(2);
+    const pill = page.locator(".timeline .tl-new");
+    await expect(pill).toHaveCount(0);
+
+    // The agent answers the open thread: its row and card move up to the newer line, the list stays.
+    await api(d.base, d.token, `/api/artifacts/${aid}/threads/${open}/comments`, { method: "POST", session: sid, body: JSON.stringify({ body: "Which part?", author_kind: "agent" }) });
+    await expect.poll(() => lineOf(page, open)).toMatch(/^@claude(-\d+)? replied$/);
+    await held();
+    await expect(row(page, open)).toHaveAttribute("aria-expanded", "true");
+    await expect(card).toContainText("Which part?");
+    await expect(pill).toHaveText("↑ 1 new");
+
+    // A new comment, then a send that changes a thread's state.
+    const newest = (await postThread(d.base, aid, "Newest")).id;
+    await expect(row(page, newest)).toHaveCount(1);
+    await held();
+    await expect(pill).toHaveText("↑ 2 new");
+    await send(ids[15]);
+    await expect(row(page, ids[15]).locator(".tl-st")).toHaveText("sent");
+    await held();
+    // A send writes a line once the thread's sends are known; until then only its state changes.
+    await expect(pill).toHaveText(/^↑ [23] new$/);
+    await expect(row(page, open)).toHaveAttribute("aria-expanded", "true");
+
+    // The pill takes the viewer up to them and clears.
+    await pill.click();
+    // Scrolled until the list's top is just inside the sidebar's.
+    await expect.poll(() => aside.evaluate(a => Math.round(document.querySelector(".timeline")!.getBoundingClientRect().top - a.getBoundingClientRect().top))).toBe(8);
+    await expect(page.locator(".timeline .tl-line").first()).toBeInViewport();
+    await expect(pill).toHaveCount(0);
+    await expect(row(page, open)).toHaveAttribute("aria-expanded", "true");
+
+    // At the top, a new line just appears there.
+    const top = await aside.evaluate(e => e.scrollTop);
+    const last = (await postThread(d.base, aid, "At the top")).id;
+    await expect(row(page, last)).toBeInViewport();
+    expect(await aside.evaluate(e => e.scrollTop)).toBe(top);
+    await expect(pill).toHaveCount(0);
   });
 
   test(`a reply half typed in a card is there again after a switch to the other tab and back`, async ({ page }) => {
@@ -205,7 +275,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     const { aid, ids: [tid] } = await fresh(`Draft tabs`, 1);
     await openArtifact(page, d.base, aid, 1);
     await row(page, tid).click();
-    const reply = page.locator(`.thread-card[data-thread="${tid}"]`).getByRole("textbox", { name: "Reply" });
+    const reply = page.locator(`.thread-card[data-thread="${tid}"]`).getByRole("combobox", { name: "Reply" });
     await reach(page, reply);
     await reply.click();
     await page.keyboard.type("Half a thought");
@@ -245,22 +315,22 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await prefer(page, TIMELINE);
     const { aid } = await fresh(`Strip`, 1);
     await openArtifact(page, d.base, aid, 1);
-    await page.getByRole("button", { name: "Hide threads" }).click();
+    await page.getByRole("button", { name: "Collapse activity" }).click();
     await expect(page.locator("div.drawer")).toHaveCount(0);
-    const strip = page.locator("button.rail");
-    await expect(strip).toHaveAccessibleName("Threads: 1 pending, 1 needs you. Show threads");
+    const strip = page.locator(".rail-toggle");
+    await expect(strip).toHaveAccessibleName("Expand activity: 1 pending, 1 needs you");
     const r = await box(page.locator("aside.rail"));
     const width = page.viewportSize()!.width;
     expect(r.width).toBe(56);
     expect(r.x + r.width).toBe(width);
     expect((await box(page.locator(".stage"))).width).toBe(width - 56);
     await airAround(page);
-    // From the keyboard: the drawer it opens takes the focus, on its Hide threads.
+    // From the keyboard: the drawer it opens takes the focus, on its collapse control in the same corner.
     await strip.focus();
     await page.keyboard.press("Enter");
     await expect(page.locator("div.drawer")).toBeVisible();
     await expect(page.locator("aside.rail")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Hide threads" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Collapse activity" })).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(strip).toBeVisible();
     // And by a click.
@@ -275,9 +345,9 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     await openArtifact(page, d.base, aid, 1);
     await expect(page.locator("div.drawer")).toBeVisible();
     expect((await box(page.locator("div.drawer"))).x).toBe(0);
-    await page.getByRole("button", { name: "Hide threads" }).click();
-    const strip = page.locator("button.rail");
-    await expect(strip).toHaveAccessibleName("Threads: 2 pending, 2 need you. Show threads");
+    await page.getByRole("button", { name: "Collapse activity" }).click();
+    const strip = page.locator(".rail-toggle");
+    await expect(strip).toHaveAccessibleName("Expand activity: 2 pending, 2 need you");
     const r = await box(page.locator("aside.rail"));
     expect(r.x).toBe(0);
     expect(r.width).toBe(56);
@@ -296,15 +366,16 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     expect((await box(page.locator(".stage"))).x).toBe(56);
   });
 
-  test(`an artifact with no threads leaves no strip, and the page its whole width`, async ({ page }) => {
+  test(`an artifact with no threads still leaves the strip, saying No comments over its versions`, async ({ page }) => {
     await prefer(page, TIMELINE);
     const { aid } = await fresh(`Empty`, 0);
     await openArtifact(page, d.base, aid, 1);
-    await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by claude" })).toHaveCount(1);
-    await page.getByRole("button", { name: "Hide threads" }).click();
+    await expect(page.locator(".timeline .tl-line").filter({ hasText: "v1 · published by @claude" })).toHaveCount(1);
+    await page.getByRole("button", { name: "Collapse activity" }).click();
     await expect(page.locator("div.drawer")).toHaveCount(0);
-    await expect(page.locator("aside.rail")).toHaveCount(0);
-    expect((await box(page.locator(".stage"))).width).toBe(page.viewportSize()!.width);
+    await expect(page.locator("aside.rail .rail-quiet")).toHaveText("No comments");
+    await expect(page.locator("aside.rail .rail-l.rail-lv")).toHaveText(["v1"]);
+    expect((await box(page.locator(".stage"))).width).toBe(page.viewportSize()!.width - 56);
   });
 
   test(`at phone width the Timeline is the Threads sheet, and there is no strip`, async ({ page }) => {
@@ -315,7 +386,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
     // The threads start hidden on a phone: the page, and no strip.
     await expect(page.locator(".phone-tabs")).toBeVisible();
     await expect(page.locator("aside.rail")).toHaveCount(0);
-    await page.locator(".phone-tabs").getByRole("button", { name: /^Threads/ }).click();
+    await page.locator(".phone-tabs").getByRole("button", { name: /^Activity/ }).click();
     await expect(tab(page, "Timeline")).toHaveAttribute("aria-selected", "true");
     await expect(row(page, tid)).toBeVisible();
     expect((await box(page.locator("aside.sidebar"))).width).toBe(390);
@@ -339,7 +410,7 @@ const lineOf = (page: Page, id: string) => row(page, id).evaluate(r => {
         expect(list.width).toBeLessThanOrEqual(720);
         expect(list.x).toBe((await box(page.locator(".sb-tabs"))).x);
       }
-      await page.getByRole("button", { name: "Hide threads" }).click();
+      await page.getByRole("button", { name: "Collapse activity" }).click();
       await expect(page.locator("div.drawer")).toHaveCount(0);
       await expect(page.locator("aside.rail")).toHaveCount(0);
       expect(await fits()).toBe(true);
@@ -404,7 +475,7 @@ test(`with Comments off, the Timeline says why its cards have no reply box`, asy
     const [t] = (await api(hd.base, hd.token, `/api/artifacts/${aid}/threads`)).threads as { id: string }[];
     await row(owner, t.id).click();
     await expect(owner.locator(`.tl-thread .thread-card[data-thread="${t.id}"]`)).toBeVisible();
-    await expect(owner.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+    await expect(owner.getByRole("combobox", { name: "Reply" })).toHaveCount(0);
   } finally {
     await hd.stop();
   }

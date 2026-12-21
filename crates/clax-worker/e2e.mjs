@@ -68,14 +68,14 @@ function watchSockets(page) {
 
 /** The threads panel, open. */
 async function threads(page) {
-  // The top bar has no Threads button: the closed sidebar's strip, else the more menu's Show threads.
+  // The top bar has no Activity button: the closed drawer's strip, else the more menu's Show activity.
   await page.locator(".topbar .more > button.icon").waitFor({ timeout: HANG_MS });
   if (!(await page.locator("aside.sidebar").isVisible())) {
-    const strip = page.locator(".viewer button.rail");
+    const strip = page.locator(".viewer .rail-toggle");
     if (await strip.isVisible()) await strip.click();
     else {
       await page.locator(".topbar .more > button.icon").click();
-      await page.getByRole("menuitem", { name: /^Show threads/ }).click();
+      await page.getByRole("menuitem", { name: /^Show activity/ }).click();
     }
   }
   await page.locator(".new-comment-open").waitFor({ timeout: HANG_MS });

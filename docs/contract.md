@@ -3612,7 +3612,7 @@ and is then sent with `Cache-Control: private, no-cache` and `Vary: Cookie`:
 | `open_in` | Open threads the viewer is in, oldest first. |
 | `addressed` | Open threads the viewer is in that a version was linked to after the viewer last looked at them (or that it never looked at). |
 | `addressed_v` | The newest version among those links; `null` when `addressed` is empty. |
-| `new_replies` | Threads the viewer is in with a comment by someone else after its last look. |
+| `new_replies` | Open threads the viewer is in with a comment by someone else after its last look. |
 | `seen` | The viewer's seen mark on the artifact, or `null`. |
 | `looked` | The viewer's looked-at marks on the artifact's threads, `{<thread ID>: <time>}`. |
 
@@ -8978,11 +8978,11 @@ The controls a page names:
 | Name | Wider than 700 px | 700 px or narrower |
 |---|---|---|
 | `comment` | the top bar's Comment button | the same |
-| `threads` | the closed sidebar's strip; where it does not show (the sidebar open, no threads, the sidebar at the bottom or floating), the more menu's button, whose menu has Show threads | the Threads tab |
+| `threads` | the expand control of the closed Activity drawer's strip; where it does not show (the drawer open, at the bottom or floating), the more menu's button, whose menu has Show activity | the Activity tab |
 | `versions` | the version menu's button | not shown (in the more menu) |
 | `publish` | Publish, or the linked site's button on the owner's local daemon | not shown |
 | `fork` | the top bar's Fork button | not shown |
-| `send` | the first Send to agent in the threads sidebar (a thread card's, the unsent bar's, the selection bar's) | the same, while the Threads tab shows the sidebar |
+| `send` | the first Send to agent in the Activity drawer (a thread card's, the unsent bar's, the selection bar's) | the same, while the Activity tab shows the drawer |
 
 A control is shown when it is laid out with a box, visible (opacity and
 visibility included), not disabled, and under nothing inert or hidden from

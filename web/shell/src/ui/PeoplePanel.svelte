@@ -18,13 +18,14 @@
   import { agentMark } from "../view/agent-display";
   import type { ArtifactController, Loaded, ViewState } from "../view/artifact-controller";
   import { personLine, roster } from "../view/presence-model";
-  import { agentNames, clock, midName, newestFirst, stripText, whose } from "../view/working-model";
+  import { agentNames, agentShown, clock, midName, newestFirst, stripText, whose } from "../view/working-model";
   import type { PeopleRaises, RosterAgent } from "../api";
   import type RaiseHereT from "./RaiseHere.svelte";
   import { blockedOn, waitedFor } from "../people/strip";
   import HaikuLine from "./HaikuLine.svelte";
   import { ticker } from "./ticker.svelte";
   import ViewerName from "./ViewerName.svelte";
+  import { agentCardState, focusPeopleRow, openAgentCard } from "./agent-card.svelte";
 
   let { ctl, s, onClose }: { ctl: ArtifactController; s: ViewState & { data: Loaded }; onClose(): void } = $props();
   let panel: HTMLDivElement | undefined = $state();
@@ -47,6 +48,10 @@
   }));
   const agents = $derived(all.filter(a => !a.ended));
   const earlier = $derived(all.filter(a => a.ended));
+  // Earlier is folded each time the panel opens, behind its heading's
+  // disclosure; it opens unfolded where the panel opens on one of its rows.
+  let unfolded = $state(false);
+  const showEarlier = $derived(unfolded || (!!agentCardState.focus && earlier.some(a => a.handle === agentCardState.focus)));
   const mine = $derived(new Set(s.attention?.open_in ?? []));
   // The agents roster (`GET /api/agents`): a LAN viewer has none.
   let listed = $state<RosterAgent[]>([]);
@@ -116,6 +121,7 @@
   // Asked for a name to reopen a thread: closed with none given, the reopen
   // is forgotten, and focus goes back to that thread's card.
   function close() {
+    focusPeopleRow(null);
     const back = s.askName ? askedHead() : null;
     if (s.askName && !s.me?.display_name && !panel?.querySelector<HTMLInputElement>(".viewer-name")?.value.trim()) ctl.forgetReopen();
     onClose();
@@ -131,12 +137,24 @@
   });
   function outside(e: PointerEvent) {
     const t = e.target as Element;
-    // A press in another dialog (a page's consent prompt over the shell) leaves it open.
+    // A press in another dialog (a page's consent prompt over the shell, an agent's card over the panel) leaves it open.
     if (!panel || panel.contains(t) || t.closest?.("button.who, [role=dialog], [role=alertdialog]")) return;
+    focusPeopleRow(null);
     // Focus stays where the press put it: moving it by script after a press
     // elsewhere (a consent dialog's Allow) would be shell input of its own.
     onClose();
   }
+  // Opened on an agent's row (an agent card's "here now ↑"): that row is
+  // brought into view and its name takes focus.
+  $effect(() => {
+    const h = agentCardState.focus;
+    if (!h || !panel) return;
+    void settled().then(() => {
+      const row = panel?.querySelector<HTMLElement>(`.prow.agent[data-handle="${CSS.escape(h)}"]`);
+      row?.scrollIntoView({ block: "nearest" });
+      row?.querySelector<HTMLElement>("button.aname")?.focus({ preventScroll: true });
+    });
+  });
   // On wide screens the panel opens under the roster, kept inside the bar.
   let left: string | undefined = $state();
   $effect(() => {
@@ -168,27 +186,29 @@
   <h3 class="ah"><span class="sw"></span>Agents · {agents.length}</h3>
   {#each agents as a (a.handle)}{@render agentRow(a)}{/each}
   {#if earlier.length}
-    <h3 class="ah eh"><span class="sw"></span>Earlier · {earlier.length}</h3>
+    <h3 class="ah eh"><button type="button" class="ghost eh-t" aria-expanded={showEarlier} aria-controls="people-earlier" onclick={() => { unfolded = !showEarlier; if (!unfolded && agentCardState.focus && earlier.some(a => a.handle === agentCardState.focus)) focusPeopleRow(null); }}><span class="sw"></span>Earlier · {earlier.length}<svg class="eh-chev" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2L6.5 5L3.5 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></h3>
+    <div id="people-earlier" hidden={!showEarlier}>
     {#each earlier as a (a.handle)}
       {@const name = names.get(a.handle) ?? a.harness}
-      <div class="prow agent ended">
+      <div class={["prow agent ended", agentCardState.focus === a.handle && "on"]} data-handle={a.handle}>
         <span class="tok a" aria-hidden="true">{agentMark(names.get(a.handle), a.harness)}</span>
-        <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}>{theirs(a.handle) ? `${name} · ${midName(personOf(a.handle)!.name)}` : name}</b>
+        <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}>{theirs(a.handle) ? `${agentShown(name, a.harness)} · ${midName(personOf(a.handle)!.name)}` : agentShown(name, a.harness)}</b>
         <p class="muted">{idleLine(a.handle, true)}</p>
       </div>
     {/each}
+    </div>
   {/if}
   {#snippet agentRow(a: { handle: string; harness: string; asleep: boolean; unsure: boolean })}
     {@const name = names.get(a.handle) ?? a.harness}
     {@const w = newestFirst(s.working).find(x => x.agent === a.handle)}
     {@const held = waiting(a.handle, name)}
-    <div class="prow agent">
+    <div class={["prow agent", agentCardState.focus === a.handle && "on"]} data-handle={a.handle}>
       <span class={["tok a", w && "work"]} aria-hidden="true">{agentMark(names.get(a.handle), a.harness)}</span>
-      <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}>{theirs(a.handle) ? `${name} · ${midName(personOf(a.handle)!.name)}` : name}</b>
+      <b title={personOf(a.handle) ? `${whose(personOf(a.handle)!.name)} agent` : undefined}><button type="button" class="aname" aria-haspopup="dialog" onclick={e => openAgentCard(a.handle, e.currentTarget)}>{theirs(a.handle) ? `${agentShown(name, a.harness)} · ${midName(personOf(a.handle)!.name)}` : agentShown(name, a.harness)}</button></b>
       {#if held}
         <p class="on">{held}</p>
       {:else if w}
-        <p><span class="on">{onWhat(stripText(w, names, numbers, mine), name)}</span> · {clock(w.started_at, tick.now)}</p>
+        <p><span class="on">{onWhat(stripText(w, names, numbers, mine), agentShown(name, w.harness))}</span> · {clock(w.started_at, tick.now)}</p>
         {#if !s.commenting}<HaikuLine seed={w.key} />{/if}
       {:else}
         <p>{idleLine(a.handle)}</p>
@@ -214,6 +234,9 @@
   :global {
     .people { position: absolute; top: 56px; left: 16px; z-index: 20; width: 420px; max-height: 70vh; overflow: auto; background: var(--raised); border: 1px solid var(--border-hover); border-radius: var(--radius); box-shadow: var(--elev-lg); padding: 6px 0 8px; }
     .people h3 { margin: 10px 16px 6px; font: 600 13px var(--font); color: var(--muted); display: flex; align-items: center; gap: 8px; }
+    .people h3 .eh-t { display: flex; align-items: center; gap: 8px; min-height: 0; margin: -2px -6px; padding: 2px 6px; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+    .people h3 .eh-t:not(:disabled):hover { background: var(--hover); color: var(--fg); }
+    .people .eh-chev { width: 10px; height: 10px; } .people .eh-t[aria-expanded="true"] .eh-chev { transform: rotate(90deg); }
     .people h3 .sw { width: 7px; height: 14px; } .people .eh .sw { opacity: .45; } .prow.ended .tok { opacity: .55; } .people .ph .sw { border-radius: 0 7px 7px 0; background: var(--you); } .people .ah .sw { border-radius: 7px 0 0 7px; background: var(--agent); }
     .prow.edit .ask { flex-basis: 100%; margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--accent-tint); color: var(--fg); font-size: 13px; line-height: 1.45; }
     .prow { display: grid; grid-template-columns: 52px 1fr; gap: 2px 10px; padding: 7px 16px; align-items: start; }
@@ -225,6 +248,9 @@
     .people:focus { outline: none; }
     .prow p.muted { color: var(--muted); } .prow .on { color: var(--agent-ink); font-weight: 600; }
     .prow p.nowake { color: var(--muted); font-style: italic; }
+    .prow b .aname { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .prow b .aname:not(:disabled):hover { background: none; text-decoration: underline; text-underline-offset: 2px; }
+    .prow.agent.on { background: var(--accent-tint); }
     .prow .hk { font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 2px; }
     .prow.edit .nm { font: 600 14px var(--font); color: var(--fg); }
     .prow.edit .viewer-name { flex: 1; min-width: 140px; }

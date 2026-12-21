@@ -11,13 +11,20 @@
   // here, its text as typed. Every string in the tree is text; a link's
   // address is checked again here (`safeHref`), opens in a new tab, and a
   // click on it is its own, not the card's.
+  // With `marks`, the text runs it finds (@mentions: view/mention-model.ts
+  // `segments`) are drawn by `mark`; the rest stays text. A link's text is
+  // never marked: a mention drawn as a button would be a control inside a link.
+  import type { Snippet } from "svelte";
   import type { Block, Inline, Item } from "../view/markdown";
-  let { text, class: cls }: { text: string; class?: string } = $props();
+  type Run = { text: string; mention: unknown };
+  let { text, class: cls, marks, mark }: { text: string; class?: string; marks?: (s: string) => Run[]; mark?: Snippet<[Run]> } = $props();
   const tree = $derived(md.m ? md.m.parse(text) : null);
   const href = (h: string) => md.m?.safeHref(h) ?? null;
 </script>
 
-<div class={["md", cls]}>{#if tree}{@render blocks(tree)}{:else}<p>{text}</p>{/if}</div>
+<div class={["md", cls]}>{#if tree}{@render blocks(tree)}{:else}<p>{@render txt(text, false)}</p>{/if}</div>
+
+{#snippet txt(v: string, bare: boolean)}{#if marks && mark && !bare}{#each marks(v) as r, i (i)}{#if r.mention}{@render mark(r)}{:else}{r.text}{/if}{/each}{:else}{v}{/if}{/snippet}
 
 {#snippet blocks(bs: Block[])}{#each bs as b, i (i)}{@render block(b)}{/each}{/snippet}
 
@@ -26,7 +33,7 @@
 
 {#snippet items(list: Item[])}{#each list as it, i (i)}<li class={[it.task && "task"]}>{#if it.task}<input type="checkbox" disabled checked={it.checked} aria-label={it.checked ? "done" : "not done"} />{/if}{@render blocks(it.c)}</li>{/each}{/snippet}
 
-{#snippet inline(c: Inline[])}{#each c as x, i (i)}{#if x.t === "text"}{x.v}{:else if x.t === "code"}<code>{x.v}</code>{:else if x.t === "em"}<em>{@render inline(x.c)}</em>{:else if x.t === "strong"}<strong>{@render inline(x.c)}</strong>{:else if x.t === "del"}<del>{@render inline(x.c)}</del>{:else if x.t === "br"}<br />{:else if x.t === "link"}{@const h = href(x.href)}{#if h}<a href={h} target="_blank" rel="noopener noreferrer nofollow" onclick={e => e.stopPropagation()}>{@render inline(x.c)}</a>{:else}{@render inline(x.c)}{/if}{/if}{/each}{/snippet}
+{#snippet inline(c: Inline[], bare = false)}{#each c as x, i (i)}{#if x.t === "text"}{@render txt(x.v, bare)}{:else if x.t === "code"}<code>{x.v}</code>{:else if x.t === "em"}<em>{@render inline(x.c, bare)}</em>{:else if x.t === "strong"}<strong>{@render inline(x.c, bare)}</strong>{:else if x.t === "del"}<del>{@render inline(x.c, bare)}</del>{:else if x.t === "br"}<br />{:else if x.t === "link"}{@const h = href(x.href)}{#if h}<a href={h} target="_blank" rel="noopener noreferrer nofollow" onclick={e => e.stopPropagation()}>{@render inline(x.c, true)}</a>{:else}{@render inline(x.c, bare)}{/if}{/if}{/each}{/snippet}
 
 <!-- Sized for a comment card: headings a step above the text, code and
      tables scrolling within the card rather than widening it. -->

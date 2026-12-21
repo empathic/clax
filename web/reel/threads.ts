@@ -1,7 +1,7 @@
 // Showing and hiding an artifact page's threads in a vignette, as a person
-// does at its width: the top bar has no Threads button. Wider than a phone,
-// the strip the closed sidebar leaves (with a thread, docked left or
-// right), else the more menu's Show threads or Hide threads. On camera the
+// does at its width: the top bar has no Activity button. Wider than a phone,
+// the expand control of the strip the closed drawer leaves (docked left or
+// right), else the more menu's Show activity or Hide activity. On camera the
 // director's pointer presses them; off camera they are pressed in the page,
 // with no pointer moved.
 import type { Locator, Page } from "@playwright/test";
@@ -9,8 +9,8 @@ import { quietIn } from "./camera.ts";
 import type { Director } from "./director.ts";
 
 const MORE = ".topbar .more > button.icon";
-const STRIP = ".viewer button.rail";
-const item = (page: Page, verb: "Show" | "Hide") => page.getByRole("menuitem", { name: new RegExp(`^${verb} threads`) });
+const STRIP = ".viewer .rail-toggle";
+const item = (page: Page, verb: "Show" | "Hide") => page.getByRole("menuitem", { name: new RegExp(`^${verb} activity`) });
 const shown = (page: Page) => page.locator("aside.sidebar").isVisible();
 
 /** Presses `sel` (or the more menu's `verb` item) in `page` without moving the pointer. */

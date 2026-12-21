@@ -5,16 +5,29 @@
   // posts and sends to the agent) rather than Post comment. `onDropped`
   // hears that a post queued behind the screenshot was cancelled (an edit,
   // or a move to another anchor), so an owner waiting on it can say so.
+  // `movable` (the stage's composer): wider than a phone, it opens beside its
+  // pick, covering none of it where it can (view/composer-model.ts
+  // `composerPlace`), clear of a floating Activity window's side of the stage
+  // (`--float-clear-*`); its grip moves it, by a drag (Escape puts it back)
+  // or the arrow keys (Shift for further), and it stays where it was put for
+  // as long as it is open. Without a pick it keeps the stage's corner.
   import { onDestroy, untrack } from "svelte";
   import { type Anchor, INDEX_FILE } from "../../../bridge/src/protocol";
-  import { type Draft, composerQuote, isSubmitKey, submitKeysLabel } from "../view/composer-model";
+  import { type Draft, composerPlace, composerQuote, isSubmitKey, submitKeysLabel } from "../view/composer-model";
   import { nextFrame } from "../view/after-paint";
   import { guardedAction } from "../view/trail";
+  import { type Mentionable, findMentions } from "../view/mention-model";
+  import { newComment } from "../view/route-model";
+  import MentionBox from "./MentionBox.svelte";
+  import RouteLine from "./RouteLine.svelte";
 
   // `inline`: a failed post says why in the composer's own status line, in
-  // the words `inline` gives for its error.
-  type Props = { draft: Draft; onCancel(): void; onSubmit(body: string): Promise<void>; onText?(text: string): void; onFocused?(): void; onDropped?(): void; send?: boolean; inline?(e: unknown): string };
-  let { draft, onCancel, onSubmit, onText, onFocused, onDropped, send, inline }: Props = $props();
+  // the words `inline` gives for its error. `who`: who an @ can name here
+  // (view/mention-model.ts `mentionables`); mentions are highlighted as
+  // typed, `@` opens a list of them, and the line beside the button says who
+  // will hear of the comment, as the daemon routes a new thread.
+  type Props = { draft: Draft; onCancel(): void; onSubmit(body: string): Promise<void>; onText?(text: string): void; onFocused?(): void; onDropped?(): void; send?: boolean; inline?(e: unknown): string; who?: readonly Mentionable[]; onWant?(): void; movable?: boolean };
+  let { draft, onCancel, onSubmit, onText, onFocused, onDropped, send, inline, who = [], onWant, movable = false }: Props = $props();
   const uid = $props.id();
   let body = $state("");
   let busy = $state(false);
@@ -44,6 +57,87 @@
     untrack(() => onFocused?.());
   };
 
+  // Where the composer goes: the stage's size, the composer's own, the room a
+  // floating window leaves, and the viewer's move.
+  let stageW = $state(0), stageH = $state(0), boxW = $state(0), boxH = $state(0);
+  let clearL = $state(0), clearR = $state(0);
+  let phone = $state(false);
+  let moved = $state({ x: 0, y: 0 });
+  const room = $derived({ left: clearL, right: stageW - clearR, height: stageH });
+  const pick = $derived(movable && !phone && stageW > 0 && boxW > 0 ? draft.anchor.rect : null);
+  const placed = $derived(pick ? composerPlace(pick, room, boxW, boxH, moved) : null);
+  const px = (v: string) => Number.parseFloat(v) || 0;
+  const place = (el: HTMLFormElement) => {
+    if (!movable) return;
+    const stage = el.offsetParent as HTMLElement | null;
+    const read = () => {
+      if (stage) { stageW = stage.clientWidth; stageH = stage.clientHeight; }
+      boxW = el.offsetWidth; boxH = el.offsetHeight;
+      const css = getComputedStyle(document.documentElement);
+      clearL = px(css.getPropertyValue("--float-clear-left"));
+      clearR = px(css.getPropertyValue("--float-clear-right"));
+      phone = typeof matchMedia === "function" && matchMedia("(max-width: 480px)").matches;
+    };
+    read();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(read) : null;
+    ro?.observe(el);
+    if (stage) ro?.observe(stage);
+    const mo = new MutationObserver(read);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "data-drawer"] });
+    addEventListener("resize", read);
+    return () => { ro?.disconnect(); mo.disconnect(); removeEventListener("resize", read); };
+  };
+  /** Keeps the move as far as the room let it go, so a move back starts from where it shows. */
+  const settleMove = () => {
+    if (!pick || !placed) return;
+    const at = composerPlace(pick, room, boxW, boxH);
+    moved = { x: placed.left - at.left, y: placed.top - at.top };
+  };
+  function nudge(e: KeyboardEvent) {
+    const step = e.shiftKey ? 40 : 8;
+    const d = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, [number, number]>)[e.key];
+    if (!d || !placed) return;
+    e.preventDefault();
+    moved = { x: moved.x + d[0], y: moved.y + d[1] };
+    settleMove();
+  }
+  let stopDrag: ((cancel: boolean) => void) | null = null;
+  $effect(() => () => stopDrag?.(false));
+  // A drag: while it lasts the page takes no pointer (`.composer-drag`), so
+  // the frame cannot swallow its moves; it ends at the pointer's release,
+  // cancel or lost capture, or at Escape, which puts the composer back.
+  function drag(e: PointerEvent) {
+    if (e.button !== 0 || !placed) return;
+    e.preventDefault();
+    const t = e.currentTarget as HTMLElement;
+    try { t.setPointerCapture(e.pointerId); } catch { /* the pointer is gone */ }
+    const viewer = t.closest(".viewer") ?? document.body;
+    viewer.classList.add("composer-drag");
+    const from = moved;
+    const [x0, y0, id] = [e.clientX, e.clientY, e.pointerId];
+    const move = (ev: PointerEvent) => { if (ev.pointerId === id) moved = { x: from.x + ev.clientX - x0, y: from.y + ev.clientY - y0 }; };
+    const up = (ev: PointerEvent) => { if (ev.pointerId === id) end(false); };
+    const esc = (ev: KeyboardEvent) => { if (ev.key !== "Escape") return; ev.preventDefault(); ev.stopPropagation(); end(true); };
+    const on = (add: boolean) => {
+      const f = add ? document.addEventListener.bind(document) : document.removeEventListener.bind(document);
+      f("pointermove", move as EventListener, true);
+      for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) f(type, up as EventListener, true);
+      f("keydown", esc as EventListener, true);
+    };
+    const end = (cancel: boolean) => {
+      if (stopDrag !== end) return;
+      stopDrag = null;
+      on(false);
+      try { if (t.hasPointerCapture(id)) t.releasePointerCapture(id); } catch { /* the pointer is gone */ }
+      viewer.classList.remove("composer-drag");
+      if (cancel) moved = from; else settleMove();
+    };
+    stopDrag?.(false);
+    stopDrag = end;
+    on(true);
+  }
+
+  const said = $derived(newComment(body, findMentions(body, who)));
   const canPost = $derived(!busy && !!body.trim() && !draft.capturing);
   // Set before the first await, so a second Post or shortcut in the same
   // turn cannot post twice.
@@ -109,7 +203,8 @@
     : `No screenshot${draft.clipError ? `: ${draft.clipError}` : ""}`);
 </script>
 
-<form class="composer" onsubmit={e => { e.preventDefault(); request(); }}>
+<form class="composer" class:placed={!!placed} class:movable={movable && !phone} {@attach place} style={placed ? `left: ${Math.round(placed.left)}px; top: ${Math.round(placed.top)}px; right: auto; bottom: auto;` : undefined}
+  onsubmit={e => { e.preventDefault(); request(); }}>
   <p class="composer-quote">{composerQuote(draft)}</p>
   {#if draft.anchor.file !== INDEX_FILE}<p class="file-label muted small">on {draft.anchor.file}</p>{/if}
   {#if clipUrl}
@@ -117,23 +212,53 @@
   {:else}
     <p class="muted small" id={`${uid}-status`} role="status">{status}</p>
   {/if}
-  <textarea {@attach focus} rows={3} placeholder="Comment… (@agent sends it to the agent)" value={body}
-    oninput={e => { const v = e.currentTarget.value; drop(); body = v; onText?.(v); }}
+  <MentionBox bind:value={body} {who} onwant={onWant} label="Comment" rows={3} placeholder="Comment… @agent sends it to an agent" attach={focus}
+    oninput={e => { const v = (e.target as HTMLTextAreaElement).value; drop(); body = v; onText?.(v); }}
     onkeydown={e => {
       if (e.key === "Escape") onCancel();
       else if (isSubmitKey(e)) {
         e.preventDefault();
         guard(e, request);
       }
-    }}></textarea>
+    }} />
   <div class="actions">
-    <span class="muted small" style="margin-right: auto; align-self: center">Markdown supported</span>
+    <RouteLine r={said.route} id={`${uid}-route`} />
+    <span class="btns">
     <button type="button" onclick={onCancel}>Cancel</button>
     <!-- While the screenshot is taken, Post stays focusable (Tab order does
          not change) and waits: pressing it queues the post, which the status
          line it is described by announces. -->
-    <button type="submit" class="primary" onclick={e => { if (!guard(e, () => {})) e.preventDefault(); }} title={draft.capturing ? "Posts once the screenshot is taken" : `${send ? "Send" : "Post comment"} (${submitKeysLabel()})`} disabled={busy || !body.trim()}
-      aria-disabled={draft.capturing ? "true" : undefined} aria-describedby={draft.capturing && !clipUrl ? `${uid}-status` : undefined}>{send ? "Send" : "Post comment"}</button>
+    <button type="submit" class="primary" onclick={e => { if (!guard(e, () => {})) e.preventDefault(); }} title={draft.capturing ? "Posts once the screenshot is taken" : `${send ? "Send" : said.label} (${submitKeysLabel()})`} disabled={busy || !body.trim()}
+      aria-disabled={draft.capturing ? "true" : undefined} aria-describedby={draft.capturing && !clipUrl ? `${uid}-status ${uid}-route` : `${uid}-route`}>{send ? "Send" : said.label}</button>
+    </span>
   </div>
   <p class="act-hint" class:act-failed={!hint && !!failed} role="status">{hint ?? failed ?? ""}</p>
+  {#if placed}
+    <button type="button" class="ghost composer-grip" aria-label="Move the comment box" title="Drag to move it, or use the arrow keys; Escape during a drag puts it back"
+      onpointerdown={drag} onkeydown={nudge}><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="4" cy="3" r="1" /><circle cx="8" cy="3" r="1" /><circle cx="4" cy="6" r="1" /><circle cx="8" cy="6" r="1" /><circle cx="4" cy="9" r="1" /><circle cx="8" cy="9" r="1" /></svg></button>
+  {/if}
 </form>
+
+<style>
+  :global {
+    .composer .ta { margin: 0; border: 1px solid var(--border-hover); border-radius: var(--radius-sm); background: var(--card); }
+    .composer .ta:focus-within { border-color: var(--you); }
+    .composer .ta textarea, .composer .ta .ta-bk { margin: 0; padding: 8px 10px; font: 400 13.5px/1.5 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; border: 0; width: 100%; box-sizing: border-box; letter-spacing: normal; }
+    .composer .ta textarea { position: relative; display: block; resize: none; background: transparent; color: var(--fg); min-height: calc(3 * 1.5em + 16px); outline: none; box-shadow: none; }
+    .composer .mm { margin-top: 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--raised); }
+    /* Who hears of it, then Cancel and the button. When they do not fit whole on one line, the buttons wrap under the route line (flex-wrap breaks on each item's whole width) and keep their labels; only a label wider than the box ends in an ellipsis, its whole text in its title. */
+    .composer .actions { flex-wrap: wrap; align-items: center; }
+    .composer .actions > span.route { flex: 1 1 auto; min-width: 0; }
+    .composer .actions .btns { display: flex; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: auto; }
+    .composer .actions .btns > button { flex: none; }
+    /* A block, so its text ends in an ellipsis (a centred flex button clips both ends). */
+    /* The grip sits in the top right corner; the quote keeps clear of it. */
+    .composer.placed .composer-quote { margin-right: 26px; }
+    .composer .composer-grip { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; min-height: 0; padding: 0; display: grid; place-items: center; cursor: grab; touch-action: none; color: var(--muted); border-radius: var(--radius-xs); }
+    .composer .composer-grip:hover { color: var(--fg); background: var(--hover); }
+    .composer .composer-grip svg { width: 12px; height: 12px; fill: currentColor; }
+    .composer-drag, .composer-drag * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+    .composer-drag .stage > :not(.composer) { pointer-events: none !important; }
+    .composer .actions .btns > button.primary { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  }
+</style>

@@ -46,10 +46,13 @@ const MODELS = { data: [
   { type: "model", id: "claude-opus-5-5", display_name: "Claude Opus 5.5", created_at: "2026-09-01T00:00:00Z" },
 ], has_more: false, first_id: "claude-sonnet-5-5", last_id: "claude-opus-5-5" };
 
-/** Starts the fake API with `turns`; more can be added with `push`. */
-export async function fakeMessages(turns: Turn[] = []) {
+/** Starts the fake API with `turns`; more can be added with `push`. With
+ * `hold`, a request that finds no turn left waits for the next `push`
+ * instead of failing, so a run stays mid-turn (and working) until then. */
+export async function fakeMessages(turns: Turn[] = [], { hold = false }: { hold?: boolean } = {}) {
   const queue = [...turns];
   const requests: unknown[] = [];
+  const parked: ServerResponse[] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     req.on("data", c => chunks.push(c as Buffer));
@@ -61,6 +64,7 @@ export async function fakeMessages(turns: Turn[] = []) {
       if (req.method === "POST" && req.url?.startsWith("/v1/messages")) {
         try { requests.push(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch { requests.push(null); }
         const t = queue.shift();
+        if (!t && hold) { parked.push(res); return; }
         if (!t) {
           res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "no scripted turn left" } }));
           return;
@@ -76,7 +80,9 @@ export async function fakeMessages(turns: Turn[] = []) {
   return {
     base: `http://127.0.0.1:${port}`,
     requests,
-    push: (t: Turn) => queue.push(t),
+    push: (t: Turn) => { const res = parked.shift(); if (res) res.writeHead(200, { "content-type": "text/event-stream" }).end(sse(t)); else queue.push(t); },
+    /** How many requests wait for a turn (`hold`). */
+    parked: () => parked.length,
     left: () => queue.length,
     stop: () => new Promise<void>(r => server.close(() => r())),
   };

@@ -167,7 +167,7 @@ const CASES: Record<string, Case> = {
       await reach(page, f.locator("#canvas"));
       await f.locator("#canvas").click({ position: { x: 50, y: 50 } });
       await expect(page.getByText("Red square")).toBeVisible();
-      await page.locator("textarea").fill("Make it blue.");
+      await page.locator(".composer textarea").fill("Make it blue.");
       await post.click();
       // Posted, and the composer closed: a page's openComposer while one is
       // open closes it instead (shell/src/caps/comments.ts).
@@ -179,7 +179,7 @@ const CASES: Record<string, Case> = {
       await f.locator(".comment").click();
       await expect(f.locator("#status")).toContainText('"opened":true');
       await expect(post).toBeVisible();
-      await page.locator("textarea").fill("Split this card in two.");
+      await page.locator(".composer textarea").fill("Split this card in two.");
       await post.click();
       await expect(post).toHaveCount(0);
       type Thread = { anchor: { kind: string; quote?: string | null; custom_name?: string | null }; comments: { body: string; via_page: boolean }[] };

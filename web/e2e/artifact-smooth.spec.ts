@@ -433,7 +433,7 @@ function frameHolds(stages: Stage[]): string[] {
  * tags, the threads' count (the phone's Threads tab's, drawn at every
  * width), the drawer's Open count and the closed drawer's strip's pending
  * count. */
-const STRIP_COUNT = ".viewer button.rail .rail-n";
+const STRIP_COUNT = ".viewer div.rail .rail-n";
 const TEXTS = [".topbar .ttl h1", ".topbar .ttl .by", ".topbar .vbtn", ".topbar .ttl .tchips", '.phone-tabs [data-shell-control="threads"] .cnt', ".viewer .drawer .section-open .gh .c", STRIP_COUNT];
 
 const hasBlock = (page: Page) => quietEval<boolean>(page, `!!document.getElementById("clax-boot")`);
@@ -666,7 +666,7 @@ test.describe("on a desktop, answers that never come", () => {
 test.describe("on a narrow window, an artifact without threads", () => {
   const use: BrowserContextOptions = { viewport: { width: 820, height: 900 } };
   test.use(use);
-  test("a second visit without the block holds no strip, and the stage its whole width", async ({ page, freshDaemon: d }) => {
+  test("a second visit without the block holds the strip from its first frame, which says No comments, and the stage beside it", async ({ page, freshDaemon: d }) => {
     const id = (await publish(d.base, d.token, "Quiet page", { "index.html": PAGE })).artifact.id as string;
     const quiet = async (p: Page) => [...await pageShown(p), ...await quietEval<string[]>(p, `(() => {
       const m = [];
@@ -681,8 +681,10 @@ test.describe("on a narrow window, an artifact without threads", () => {
     await keep("narrow no threads", { shifts, stages, order });
     expect.soft(shiftTotal(shifts), formatShifts(shifts)).toBe(0);
     expect.soft(holds(stages)).toEqual([]);
-    expect.soft(stages.at(-1)!.places.stage?.w, "the stage's width").toBe(820);
-    expect.soft(await page.locator(".viewer > :is(.rail, .rail-held)").count(), "a strip").toBe(0);
+    expect.soft(stages.at(-1)!.places.stage?.w, "the stage's width").toBe(820 - 56);
+    // The strip is drawn in the sidebar's island (.viewer > .island), the held one beside it.
+    await expect.soft(page.locator(".viewer :is(aside.rail, .rail-held)"), "a strip").toHaveCount(1);
+    await expect(page.locator(".viewer .rail-quiet")).toHaveText("No comments");
   });
 });
 

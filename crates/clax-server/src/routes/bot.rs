@@ -1289,6 +1289,7 @@ pub async fn create(
     let live = s.live_ids.contains(id.as_str());
     clax_http::seats::require_seat(&s, &caller, &id).await?;
     let (hosted, bot) = (s.hosted.is_some(), s.bot.clone());
+    let fctx = s.feedback_ctx();
     let run = s
         .store_call(move |st| {
             st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
@@ -1316,6 +1317,8 @@ pub async fn create(
                 RequestKind::Thread,
                 b.thread_ids,
             )?;
+            // The run took its threads (`clax_store::bot_sessions`).
+            super::threads::publish_threads(&fctx, st, &run.thread_ids);
             run_view(st, &run)
         })
         .await?;

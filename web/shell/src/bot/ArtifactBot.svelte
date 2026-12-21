@@ -91,7 +91,6 @@
   });
   const panel = $state({ aid: "", runs: [] as RunSummary[], quotes, onThread, onStep, mine });
   $effect(() => { panel.runs = runs; });
-  $effect(() => { botView.claimed = [...new Set(runs.flatMap(r => r.thread_ids))]; });
   const load = () => listRuns(ctl.id).then(r => { runs = sorted(Array.isArray(r?.runs) ? r.runs : []); return runs; }, () => runs);
   // The run shown changed state: read the list again.
   let seen = botView.changes;
