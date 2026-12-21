@@ -6376,7 +6376,10 @@ mod tests {
             super::BOT_SESSIONS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 38].contains("CREATE TABLE signup_waitlist ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            MIGRATIONS.len() as u32,
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
     }
 
     #[test]
@@ -6582,7 +6585,10 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6656,7 +6662,10 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6787,7 +6796,10 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6862,7 +6874,10 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
@@ -6952,9 +6967,7 @@ mod tests {
             "editor is still rejected by link_access CHECK"
         );
         assert_eq!(table_count(&c, "signup_waitlist"), 1);
-        assert!(
-            super::has_mark(&c, &super::Mark::Index("signup_waitlist_by_created")).unwrap()
-        );
+        assert!(super::has_mark(&c, &super::Mark::Index("signup_waitlist_by_created")).unwrap());
         assert_eq!(
             c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
                 .unwrap(),
@@ -7002,7 +7015,10 @@ mod tests {
         assert_eq!(super::SESSION_BRANCH_MIGRATION, 78);
         assert_eq!(super::BOT_SESSIONS_MIGRATION, 79);
         assert_eq!(super::WAITLIST_AND_REGISTERED_LINK_MIGRATION, 80);
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7782,7 +7798,10 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8291,7 +8310,10 @@ mod tests {
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+            assert_eq!(
+                user_version(&c),
+                super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+            );
             (columns_of(&c), every_row(&c))
         };
 
@@ -8319,7 +8341,10 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&copied),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         assert_eq!(
             every_row(&copied),
             before,
@@ -8333,7 +8358,11 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::WAITLIST_AND_REGISTERED_LINK_MIGRATION + 1, schema, rows)
+            (
+                super::WAITLIST_AND_REGISTERED_LINK_MIGRATION + 1,
+                schema,
+                rows
+            )
         );
     }
 
@@ -9235,7 +9264,10 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9511,7 +9543,10 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9601,7 +9636,10 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9923,7 +9961,10 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -10183,7 +10224,10 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::WAITLIST_AND_REGISTERED_LINK_MIGRATION);
+        assert_eq!(
+            user_version(&c),
+            super::WAITLIST_AND_REGISTERED_LINK_MIGRATION
+        );
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
