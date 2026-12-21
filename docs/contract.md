@@ -12853,7 +12853,11 @@ was made; and a run's end, sent until it is acknowledged.
   `/site-signin?host=<site host>&next=<path>&state=<the frame's
   state>&frame=1` in a new tab: top-level, so the browser's own session
   there decides as above (signed out, the sign-in page and back; without
-  the right, the artifact's page). With `frame=1` the code is partitioned,
+  the right, the artifact's page). With `frame=1` a code is minted only
+  for an artifact whose active `frame.share` is not empty; any other
+  answers as one the browser may not read (the artifact's page, and 404
+  from `site-code` with `"hand_back": true`), so a clax that shares to no
+  one cannot be told from one the visitor cannot read. The code is partitioned,
   bound to the frame's state, and sent to the site's
   `/_clax/session/hand-back?code=<code>&next=<path>` in place of
   `/_clax/session`: a page that takes the code out of its address, posts

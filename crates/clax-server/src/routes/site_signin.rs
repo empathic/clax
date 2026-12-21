@@ -10,7 +10,9 @@
 //!   without a state, 404 when the caller may not read the artifact. With
 //!   `"hand_back": true` (a local daemon's framed sign-in tab,
 //!   [`frame_relay_page`]) the code is partitioned and `src` is the site's
-//!   `/_clax/session/hand-back`.
+//!   `/_clax/session/hand-back`, and only an artifact whose active
+//!   `frame.share` is not empty gets one (404 for any other, as for who may
+//!   not read it).
 //! - `GET /site-signin?host=<site host>&next=<path>&state=<state>`: a visit
 //!   the site sent here with a state (400 without one). An unknown host is
 //!   404; with no session and no link to the artifact, the sign-in page,
@@ -26,7 +28,9 @@
 //! - With `&frame=1` ([`clax_http::site_access::FRAME_SIGNIN_PARAM`]): the
 //!   tab a framed sign-in page opened
 //!   ([`clax_http::site_access::framed_signin_page`]), top-level, with the
-//!   frame's state. Decided as above; the code is partitioned and goes to
+//!   frame's state. Decided as above, and an artifact whose active
+//!   `frame.share` is empty answers as one the browser may not read (the
+//!   artifact's page); the code is partitioned and goes to
 //!   the site's `/_clax/session/hand-back`, which posts it to the frame
 //!   that opened the tab, which redeems it beside its own state cookie. On
 //!   a local daemon the tab carries no session proof, so the gate refuses
@@ -123,7 +127,12 @@ fn host_of(headers: &HeaderMap) -> &str {
 
 /// A code for `holder` (bound to `browser`) on `aid`, when they may read
 /// it, and the address that redeems it for `next`; `None` when they may not
-/// (or the artifact is a live page they may not see).
+/// (or the artifact is a live page they may not see). A code for the framed
+/// sign-in page (handed to [`clax_http::site_access::HAND_BACK_PATH`]) is
+/// minted only for an artifact a clax other than the shell may frame (its
+/// active `frame.share` is not empty, never a draft artifact's): for any
+/// other it is `None`, as for a caller who may not read it, so a clax that
+/// shares to no one answers as one the caller cannot read.
 async fn mint(
     s: &AppState,
     headers: &HeaderMap,
@@ -133,6 +142,7 @@ async fn mint(
     ask: Ask<'_>,
 ) -> Result<Option<String>, ApiError> {
     let (next, partitioned, state, to) = (ask.next, ask.partitioned, ask.state.to_string(), ask.to);
+    let for_frame = to == clax_http::site_access::HAND_BACK_PATH;
     if sees.check(&s.live_ids, aid.as_str()).is_err() {
         return Ok(None);
     }
@@ -143,6 +153,12 @@ async fn mint(
     let code = s
         .store_call(move |st| {
             st.get_artifact(&lookup)?.ok_or(CoreError::NotFound)?;
+            if for_frame
+                && clax_core::frame::frame_share(&st.site_policy(&lookup)?.capabilities)
+                    == clax_core::frame::FrameShare::None
+            {
+                return Ok(None);
+            }
             if !holder_reads(st, hosted, &holder, &lookup)? {
                 return Ok(None);
             }

@@ -6186,3 +6186,104 @@ async fn a_local_owners_tab_signs_the_frame_in() {
     assert_eq!(r.status(), 200);
     assert!(r.text().await.unwrap().contains("<h1>Doc</h1>"));
 }
+
+/// A draft artifact made with the token, declaring `frame.share` `share`:
+/// its ID. A draft's share is never active.
+async fn draft_sharing(ts: &TestServer, share: Value) -> String {
+    let r = ts
+        .authed(ts.client.post(format!("{}/api/drafts", ts.base)))
+        .json(&json!({"of": null, "contract": "clax@1.0", "title": "Draft secret",
+            "capabilities": {"frame": {"share": share}},
+            "files": {"index.html": "<h1>Draft secret</h1>"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    r.json::<Value>().await.unwrap()["draft"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The public host's `/site-signin` address for `aid`'s site, for `/`, with
+/// [`FRAME_STATE`], and `frame=1` when `frame`.
+fn signin_path(ts: &TestServer, aid: &str, frame: bool) -> String {
+    let host: String = url::form_urlencoded::byte_serialize(ts.site_host(aid).as_bytes()).collect();
+    format!(
+        "/site-signin?host={host}&next=%2F&state={FRAME_STATE}{}",
+        if frame { "&frame=1" } else { "" }
+    )
+}
+
+#[tokio::test]
+async fn a_frames_code_is_minted_only_for_a_clax_another_may_frame() {
+    let site = Site::new().await;
+    let ts = &site.ts;
+    let owner = site.owner().await;
+    let named = declaring(ts, "Named", json!({"frame": {"share": [FRAMER]}})).await;
+    let none = declaring(ts, "No share", json!({})).await;
+    let draft = draft_sharing(ts, json!("*")).await;
+    let to = |r: &reqwest::Response| r.headers()[LOCATION].to_str().unwrap().to_string();
+    // A clax another may frame: the tab's code, handed back.
+    let r = tab(&site, &owner, &signin_path(ts, &named, true)).await;
+    assert!(to(&r).contains("/_clax/session/hand-back?code="), "{}", to(&r));
+    let (s, src) = site
+        .code(&owner, &named, json!({"partitioned": true, "hand_back": true}))
+        .await;
+    assert_eq!(s, 200);
+    assert!(src.contains("/_clax/session/hand-back?code="), "{src}");
+    // One that shares to no one, and a draft whatever it declares: as for a
+    // browser that may not read it, the artifact's page and 404.
+    for aid in [&none, &draft] {
+        let r = tab(&site, &owner, &signin_path(ts, aid, true)).await;
+        assert_eq!(r.status(), 302, "{aid}");
+        assert_eq!(to(&r), format!("/a/{aid}"), "{aid}");
+        let (s, src) = site
+            .code(&owner, aid, json!({"partitioned": true, "hand_back": true}))
+            .await;
+        assert_eq!((s, src.as_str()), (404, ""), "{aid}");
+    }
+    // Without frame=1 it signs the browser in as before.
+    let r = tab(&site, &owner, &signin_path(ts, &none, false)).await;
+    assert!(to(&r).contains("/_clax/session?code="), "{}", to(&r));
+    let (s, _) = site.code(&owner, &none, json!({"partitioned": true})).await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn a_local_frames_code_is_minted_only_for_a_clax_another_may_frame() {
+    let ts = TestServer::spawn().await;
+    let named = declaring(&ts, "Named", json!({"frame": {"share": [FRAMER]}})).await;
+    let none = declaring(&ts, "No share", json!({})).await;
+    let draft = draft_sharing(&ts, json!([FRAMER])).await;
+    let raw = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    // `/site-signin` with the owner's credential, and `site-code`.
+    let signin = |aid: &str, frame: bool| {
+        let r = ts.authed(raw.get(format!("{}{}", ts.base, signin_path(&ts, aid, frame))));
+        async move {
+            let r = r.send().await.unwrap();
+            assert_eq!(r.status(), 302);
+            r.headers()[LOCATION].to_str().unwrap().to_string()
+        }
+    };
+    let code = |aid: &str, hand_back: bool| {
+        let r = ts
+            .authed(
+                ts.client
+                    .post(format!("{}/api/artifacts/{aid}/site-code", ts.base)),
+            )
+            .json(&json!({"next": "/", "partitioned": true, "state": FRAME_STATE, "hand_back": hand_back}));
+        async move { r.send().await.unwrap().status() }
+    };
+    assert!(signin(&named, true).await.contains("/_clax/session/hand-back?code="));
+    assert_eq!(code(&named, true).await, 200);
+    for aid in [&none, &draft] {
+        assert_eq!(signin(aid, true).await, format!("/a/{aid}"), "{aid}");
+        assert_eq!(code(aid, true).await, 404, "{aid}");
+    }
+    assert!(signin(&none, false).await.contains("/_clax/session?code="));
+    assert_eq!(code(&none, false).await, 200);
+}
