@@ -320,36 +320,53 @@ pub async fn page(
 /// The page a local daemon answers a framed sign-in's tab with
 /// (`GET /site-signin?host=&next=&state=&frame=1` refused for want of the
 /// owner browser session's proof, which a navigation never carries:
-/// `crate::shell::bare_page`); `None` for any other query. The same page
-/// for everyone, read from no store: its script reads the host, `next` and
-/// state from its own address, presents the proofs the browser keeps
-/// (`clax_http::local_trust::proofs_kept_js`, as the login's page does) to
-/// `POST /api/artifacts/<id>/site-code` with `hand_back`, and goes on to
-/// the `src` answered, the site's hand-back page; refused, it says how to
-/// open Clax. It runs only its own script (a nonce), reaches only this
-/// origin, is `no-store` and `Referrer-Policy: no-referrer`, and nothing may
-/// frame it.
-pub fn frame_relay_page(query: Option<&str>) -> Option<Response> {
+/// `crate::shell::bare_page`); `None` for any other query, and when `host`
+/// names no site ([`clax_http::host::SiteHosts::target`]), so the refusal
+/// stands. The same page for everyone, read from no store: it names the
+/// site's `POST /api/artifacts/<id>/site-code`, and its script reads
+/// `next` and the state from its own address, presents the proofs the
+/// browser keeps (`clax_http::local_trust::proofs_kept_js`, as the login's
+/// page does) to that route with `hand_back`, and goes on to the `src`
+/// answered, the site's hand-back page; refused, it says how to open Clax.
+/// It runs only its own script and style (a nonce), reaches only this
+/// origin, is `no-store` and `Referrer-Policy: no-referrer`, and nothing
+/// may frame it.
+pub fn frame_relay_page(s: &AppState, query: Option<&str>) -> Option<Response> {
     use clax_http::local_trust::{MAX_PROOFS, PROOF_HEADER, proofs_kept_js};
-    let frame = url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
-        .any(|(k, v)| k == clax_http::site_access::FRAME_SIGNIN_PARAM && v == "1");
+    let mut frame = false;
+    let mut host = None;
+    for (k, v) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+        if k == clax_http::site_access::FRAME_SIGNIN_PARAM && v == "1" {
+            frame = true;
+        } else if k == "host" && host.is_none() {
+            host = Some(v.into_owned());
+        }
+    }
     if !frame {
         return None;
     }
+    let target = s.sites().target(&host?)?;
     let nonce = clax_core::secret::token("").expose().to_string();
-    let header = serde_json::to_string(PROOF_HEADER).expect("a string serialises");
+    // Inside a script element: no `<` may close it.
+    let script = |v: &str| {
+        serde_json::to_string(v)
+            .expect("a string serialises")
+            .replace('<', "\\u003c")
+    };
+    let api = script(&format!("/api/artifacts/{}/site-code", target.artifact));
+    let header = script(PROOF_HEADER);
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Signing in</title>\
-<style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;margin:0;padding:2rem 16px;background:Canvas;color:CanvasText}}</style>\
+<style nonce=\"{nonce}\">:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;margin:0;padding:2rem 16px;background:Canvas;color:CanvasText}}</style>\
 </head><body><p id=\"w\">Signing in…</p>\
 <p id=\"m\" hidden>Open Clax through your agent or terminal (<code>clax open</code>), then sign in from the page again.</p>\
-<script nonce=\"{nonce}\">(function(){{var q=new URLSearchParams(location.search),id=(q.get(\"host\")||\"\").split(\".\")[0],\
+<script nonce=\"{nonce}\">(function(){{var q=new URLSearchParams(location.search),\
 P={kept},ps=[],h={{\"content-type\":\"application/json\"}};\
 function no(){{document.getElementById(\"w\").hidden=true;document.getElementById(\"m\").hidden=false}}\
 try{{ps=P(localStorage,null,{max}).map(function(x){{return x[1]}})}}catch(e){{}}\
 h[{header}]=ps.join(\",\");\
-fetch(\"/api/artifacts/\"+encodeURIComponent(id)+\"/site-code\",{{method:\"POST\",credentials:\"same-origin\",cache:\"no-store\",headers:h,\
+fetch({api},{{method:\"POST\",credentials:\"same-origin\",cache:\"no-store\",headers:h,\
 body:JSON.stringify({{next:q.get(\"next\")||\"/\",partitioned:true,state:q.get(\"state\")||\"\",hand_back:true}})}})\
 .then(function(r){{return r.ok?r.json():null}}).then(function(a){{if(a&&typeof a.src===\"string\")location.replace(a.src);else no()}},no)}})()</script>\
 </body></html>",
@@ -364,7 +381,7 @@ body:JSON.stringify({{next:q.get(\"next\")||\"/\",partitioned:true,state:q.get(\
         HeaderValue::from_static("no-referrer"),
     );
     if let Ok(v) = HeaderValue::from_str(&format!(
-        "default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )) {
         h.insert(header::CONTENT_SECURITY_POLICY, v);
     }

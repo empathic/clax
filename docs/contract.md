@@ -12875,14 +12875,15 @@ was made; and a run's end, sent until it is acknowledged.
   is `no-store` and `Referrer-Policy: no-referrer`, and its policy ends
   `frame-ancestors 'none'`. On a local daemon the tab's navigation carries
   the owner browser session's cookie but never its proof, so
-  `/site-signin?…&frame=1` answers, to every browser, a page of the
-  public origin (read from no store; `no-store`, `Referrer-Policy:
-  no-referrer`, its own script alone, `connect-src 'self'`,
-  `frame-ancestors 'none'`) that presents the proofs the browser keeps to
-  `POST /api/artifacts/<id>/site-code` with `"hand_back": true` (the code
+  `/site-signin?…&frame=1` whose `host` names a site answers, to every
+  browser, a page of the public origin (read from no store; `no-store`,
+  `Referrer-Policy: no-referrer`, its own script and style alone (a
+  nonce), `connect-src 'self'`, `frame-ancestors 'none'`) that presents
+  the proofs the browser keeps to that site's
+  `POST /api/artifacts/<id>/site-code`, named in the page, with `"hand_back": true` (the code
   is then partitioned and its `src` is the hand-back page) and goes on to
   that `src`; refused, it says how to open Clax. `/site-signin` without
-  `frame=1` keeps its refusal there. The sign-in page takes the message only from
+  `frame=1`, or for a host that is no site, keeps its refusal there. The sign-in page takes the message only from
   the window it opened and its own origin, answers that window
   `{"type": "clax:site-code-taken"}` at its own origin, and goes to
   `/_clax/session?code=<code>&next=<path>`, which redeems it beside the

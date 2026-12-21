@@ -5780,18 +5780,23 @@ async fn a_frame_of_a_private_root_another_clax_may_show_gets_the_sign_in_page()
         );
         assert_eq!(site.on_site(aid, "/", None).await.status(), 401);
     }
-    // With no share, nothing changes.
-    let r = navigate(ts, &none, "/", true, None).await;
-    assert_eq!(r.status(), 200);
-    assert!(
-        r.headers()["content-security-policy"]
-            .to_str()
-            .unwrap()
-            .ends_with(&format!("; frame-ancestors {}", site.origin))
-    );
-    assert!(!r.text().await.unwrap().contains("Sign in to view"));
-    let r = navigate(ts, &none, "/", true, Some(&state_cookie)).await;
-    assert_eq!(r.status(), 302);
+    // With no share, and on a draft artifact whatever it declares, nothing
+    // changes: the no-cookie page, or the redirect to sign in.
+    let draft = draft_sharing(ts, json!("*")).await;
+    for aid in [&none, &draft] {
+        let r = navigate(ts, aid, "/", true, None).await;
+        assert_eq!(r.status(), 200, "{aid}");
+        assert!(
+            r.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .ends_with(&format!("; frame-ancestors {}", site.origin)),
+            "{aid}"
+        );
+        assert!(!r.text().await.unwrap().contains("Sign in to view"), "{aid}");
+        let r = navigate(ts, aid, "/", true, Some(&state_cookie)).await;
+        assert_eq!(r.status(), 302, "{aid}");
+    }
     // Open to the world: a visitor, served the page, as before.
     let owner = site.owner().await;
     let (s, v) = site
@@ -6124,24 +6129,50 @@ async fn a_local_owners_tab_signs_the_frame_in() {
         assert_eq!(h["cache-control"], "no-store");
         assert_eq!(h["referrer-policy"], "no-referrer");
         let csp = h["content-security-policy"].to_str().unwrap();
-        assert!(
-            csp.starts_with("default-src 'none'; script-src 'nonce-")
-                && csp.contains("; connect-src 'self';")
-                && csp.ends_with("; frame-ancestors 'none'"),
-            "{csp}"
+        let nonce = csp
+            .strip_prefix("default-src 'none'; script-src 'nonce-")
+            .and_then(|r| r.split_once('\''))
+            .map(|(n, _)| n.to_string())
+            .unwrap_or_default();
+        assert_eq!(
+            csp,
+            format!(
+                "default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            )
         );
+        assert!(html.contains(&format!("<style nonce=\"{nonce}\">")), "{html}");
+        // The server names the site's route; the page computes no ID.
         assert!(
-            html.contains("\"/site-code\"")
+            html.contains(&format!("fetch(\"/api/artifacts/{aid}/site-code\","))
+                && !html.contains("split(")
                 && html.contains("hand_back:true")
                 && html.contains(clax_http::local_trust::PROOF_HEADER),
             "{html}"
         );
         assert!(!html.contains("Doc"), "nothing of the daemon's: {html}");
     }
-    // Without frame=1, /site-signin keeps its refusal.
+    // Without frame=1, and with frame=1 for a host that is no site,
+    // /site-signin keeps its refusal.
+    for q in [
+        "host=x&next=%2F&state=s".to_string(),
+        "host=x&next=%2F&state=s&frame=1".to_string(),
+        format!("host=localhost%3A{port}&next=%2F&state=s&frame=1"),
+    ] {
+        let r = raw
+            .get(format!("{}/site-signin?{q}", ts.base))
+            .header(ACCEPT, "text/html")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{q}");
+    }
+    // The page's request without the proof is refused.
     let r = raw
-        .get(format!("{}/site-signin?host=x&next=%2F&state=s", ts.base))
-        .header(ACCEPT, "text/html")
+        .post(format!("{}/api/artifacts/{aid}/site-code", ts.base))
+        .header(COOKIE, ts.owner_cookie())
+        .json(&json!({"next": "/", "partitioned": true, "state": state, "hand_back": true}))
         .send()
         .await
         .unwrap();

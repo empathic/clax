@@ -474,7 +474,7 @@ async fn bare_page(
     // code with the session's proof. Any other `/site-signin` keeps its
     // refusal.
     if req.uri().path() == "/site-signin" {
-        return crate::routes::site_signin::frame_relay_page(req.uri().query())
+        return crate::routes::site_signin::frame_relay_page(&s, req.uri().query())
             .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
     }
     let h = req.headers();
