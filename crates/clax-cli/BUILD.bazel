@@ -47,6 +47,7 @@ cargo_package(
         "integration__plugins": [
             "//:marketplaces",
             "//plugins:embedded",
+            "//plugins/opencode:embedded",
             "//plugins/pi:embedded",
         ],
     },
