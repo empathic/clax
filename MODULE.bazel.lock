@@ -399,7 +399,7 @@
     },
     "//bazel/playwright:repo.bzl%playwright": {
       "general": {
-        "bzlTransitiveDigest": "HFxWs3TtJk/GQ6Fa2Kyhat96h4pPnXCfLoUj3+WzqXI=",
+        "bzlTransitiveDigest": "9+6XQB8kxOakO53i17w2LnkUbcW1RUXJgQKudJ+Aqz0=",
         "usagesDigest": "5T+uIbGuA8jtIb0caxUReMFMggtAvTuAWbMBnM0pv58=",
         "recordedInputs": [],
         "generatedRepoSpecs": {

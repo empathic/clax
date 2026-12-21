@@ -39,11 +39,6 @@ jobs:
       # scripts/test-justfile.sh and scripts/test-dev.sh run `just`.
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
-      # Chromium's system libraries, installed by the locked Playwright
-      # (which runs apt through sudo); the browser itself comes from Bazel.
-      - name: Install Chromium's system libraries
-        run: bazelisk run //web:playwright -- install-deps chromium
-
       # Every check: the sync check, then the quick checks (format, clippy,
       # the web lint, the script gates that need no clax), stopping there
       # on a failure, then the Rust tests, the web and Pi checks, the other
@@ -153,8 +148,6 @@ jobs:
         with:
           name: bazel
           commit: "false"
-      - name: Install Chromium's system libraries
-        run: bazelisk run //web:playwright -- install-deps chromium
       # The measuring may fail (a benchmark that cannot finish); the record
       # is still made from whatever was measured.
       - name: Run the benchmarks

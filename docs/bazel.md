@@ -111,7 +111,9 @@ a new use of a crate already in a `Cargo.toml`. A change to any
   and lockfile of `@crates_wasm`, the hosted Worker's wasm32 crates
   (`bazel/wasm/README.md`);
 - `bazel/playwright/browsers.bzl`: the Chromium the locked Playwright runs,
-  with checksums (rewritten only when the locked version moves);
+  with checksums (rewritten only when the locked version moves; the Linux
+  browser's libraries, `bazel/playwright/linux_libs.bzl`, are not derived
+  here but by `scripts/chromium-linux-libs.py`, "Browser tests");
 - `MODULE.bazel.lock`.
 
 `scripts/bazel-sync.sh --check` (the first step of every Bazel run, and of
@@ -288,13 +290,32 @@ from, so a Mac building with `--config=remote-linux` hands the workers
 Linux's. Nothing downloads while a test runs. `web/e2e/bazel-env.ts` makes the paths
 Bazel hands the tests absolute. The targets are tagged `no-sandbox`: under
 macOS's sandbox the `rest` project ran in 31 minutes instead of one, and
-user-activation tests timed out. In CI,
-`bazelisk run //web:playwright -- install-deps chromium` installs the
-system libraries Chromium needs. barnburner's workers' image
-(`ubuntu:act-22.04`) does not carry them yet (libnspr4, libnss3,
-libatk-bridge, libgbm, libxkbcommon, libasound and others), so
-`bazelisk test --config=remote-linux //web:e2e_queues` builds and reaches a
-worker, but every test fails at `browserType.launch` until it does.
+user-activation tests timed out.
+
+On Linux x86_64 the browser brings its own system libraries and fonts, and
+never uses the machine's: CI's runners and barnburner's workers run it
+alike, and neither installs anything for it. They are Ubuntu 22.04
+packages from one dated snapshot of snapshot.ubuntu.com, pinned by
+checksum in `bazel/playwright/linux_libs.bzl`: the packages of the
+libraries Chrome links (`ldd`), DejaVu and Liberation fonts, and their
+dependency closure, less glibc. `@chromium_linux_x64` unpacks them into
+`browsers/linux-libs` and replaces each browser executable with a script
+that sets `LD_LIBRARY_PATH` to them alone, points `FONTCONFIG_FILE` at a
+`fonts.conf` naming only those fonts, and runs the real executable: the
+browser and its child processes see them, node and clax do not. Still the
+machine's: glibc (libc, libm, libdl, libpthread, librt, libresolv and the
+dynamic loader, which must match each other and the kernel's loader path)
+and `/bin/sh`. To move to newer packages, set `SNAPSHOT` in
+`scripts/chromium-linux-libs.py`, run
+`scripts/chromium-linux-libs.py > bazel/playwright/linux_libs.bzl` and
+commit both; a library Chrome comes to link goes in its `ROOTS`. Linux
+arm64 has no such set and uses the machine's libraries.
+
+From a Mac, any browser lane runs on the workers as it is:
+
+```
+bazelisk test --config=remote-linux //web:e2e_queues
+```
 
 Cases written for every engine (`web/e2e/lockdown.spec.ts`,
 `web/e2e/content-security-policy.spec.ts`) skip WebKit and Firefox there, having no
