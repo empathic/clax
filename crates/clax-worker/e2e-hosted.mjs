@@ -703,10 +703,10 @@ async function main() {
     })).artifact;
     const toWorld = (aid) => api(origin, `/api/artifacts/${aid}`, { method: "PATCH", body: JSON.stringify({ site_access: "world" }) });
     const embedder = await made("Tide embedder", {});
-    const shared = await made("Tide shared", { frame: { share: [embedder.id] } });
-    await toWorld(shared.id);
+    const framed = await made("Tide framed", { frame: { share: [embedder.id] } });
+    await toWorld(framed.id);
     await toWorld(embedder.id);
-    const sharedPolicy = `${SHELL} ${siteOf(shared.id).replace(shared.id, embedder.id)}${TAIL}`;
+    const sharedPolicy = `${SHELL} ${siteOf(framed.id).replace(framed.id, embedder.id)}${TAIL}`;
     for (const [path, status, want] of [
       ["/", 200, sharedPolicy],
       ["/app.js", 200, sharedPolicy],
@@ -714,20 +714,20 @@ async function main() {
       ["/_clax/v/1/", 200, `${SHELL}${TAIL}`],
       ["/_clax/v/1/app.js", 200, `${SHELL}${TAIL}`],
     ]) {
-      const r = await raw(`${siteOf(shared.id)}${path}`);
-      check(r.status === status && policyOf(r) === want, `a shared clax's ${path} names ${path.startsWith("/_clax/") ? "the shell alone" : "who it shares to"}`, { status: r.status, csp: policyOf(r), want });
+      const r = await raw(`${siteOf(framed.id)}${path}`);
+      check(r.status === status && policyOf(r) === want, `a framed clax's ${path} names ${path.startsWith("/_clax/") ? "the shell alone" : "who it shares to"}`, { status: r.status, csp: policyOf(r), want });
     }
     const next = await fetch(`${origin}/api/artifacts/${embedder.id}/versions`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
-      body: JSON.stringify({ if_version: 1, capabilities: { frame: { sites: [shared.id] } }, files: { "index.html": { content: "<title>Tide embedder</title><h1>Tide embedder</h1>", encoding: "utf8" } } }),
+      body: JSON.stringify({ if_version: 1, capabilities: { frame: { sites: [framed.id] } }, files: { "index.html": { content: "<title>Tide embedder</title><h1>Tide embedder</h1>", encoding: "utf8" } } }),
     });
     check(next.status === 201, "the embedder's next version declares the clax it frames", next.status);
     const waiting = await raw(`${siteOf(embedder.id)}/`);
     check(policyOf(waiting) === `${SHELL}${TAIL}`, "a site waiting for approval frames nothing more", policyOf(waiting));
     const pending = (await api(origin, `/api/artifacts/${embedder.id}`)).artifact.pending_capabilities;
-    check(JSON.stringify(pending?.frames) === JSON.stringify([shared.id]), "the site waits for approval", pending);
+    check(JSON.stringify(pending?.frames) === JSON.stringify([framed.id]), "the site waits for approval", pending);
     await api(origin, `/api/artifacts/${embedder.id}/capability-approval`, { method: "PUT", body: JSON.stringify({ version: pending.version, declaration_sha256: pending.declaration_sha256, frames: pending.frames }) });
-    const approvedPolicy = `${SHELL}${TAIL}; frame-src 'self' data: blob: ${siteOf(shared.id)}`;
+    const approvedPolicy = `${SHELL}${TAIL}; frame-src 'self' data: blob: ${siteOf(framed.id)}`;
     const approved = await raw(`${siteOf(embedder.id)}/`);
     const approvedTag = approved.headers.get("etag");
     check(approved.status === 200 && policyOf(approved) === approvedPolicy, "an approved site is the frame-src of the embedder's content", policyOf(approved));
@@ -737,7 +737,7 @@ async function main() {
     const withdrawn = await raw(`${siteOf(embedder.id)}/`, { "if-none-match": approvedTag });
     check(withdrawn.status === 200 && policyOf(withdrawn) === `${SHELL}${TAIL}`, "withdrawn, a copy kept from before is answered whole without the frame-src", { status: withdrawn.status, csp: policyOf(withdrawn) });
     const visitorCookie = (dest) => new Promise((resolve, reject) => {
-      const u = new URL(`${siteOf(shared.id)}/`);
+      const u = new URL(`${siteOf(framed.id)}/`);
       const req = request({ host: u.hostname, port: u.port, path: "/", headers: { host: u.host, "sec-fetch-mode": "navigate", "sec-fetch-dest": dest } }, (res) => {
         res.resume();
         res.on("end", () => resolve([res.headers["set-cookie"] ?? []].flat().find((c) => c.startsWith("clax_visitor=")) ?? ""));
