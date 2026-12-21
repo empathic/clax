@@ -35,7 +35,12 @@
 //   their framing alone, revalidated under a tag naming the policy, and its
 //   own service worker script, where at `self` it has the lockdown and
 //   Clax's kill switch, and at `self` again a copy kept from while
-//   `unrestricted` is answered whole with the lockdown; an
+//   `unrestricted` is answered whole with the lockdown; a clax that shares
+//   to another (`frame.share`) names it in its live root's
+//   `frame-ancestors`, and the other's approved `frame.sites` is its
+//   content's `frame-src` until the approval is withdrawn, a `304`
+//   carrying it, all as the daemon sends them; the visitor cookie set for
+//   a frame is partitioned; an
 //   old keyed asset URL serves no bytes, at most a redirect to its
 //   artifact's site;
 // - a guest with the link of a page shared for comments names themselves
@@ -680,6 +685,70 @@ async function main() {
     }
     const reselfSw = await raw(`${openHost}/sw.js`, { "service-worker": "script" });
     check(reselfSw.status === 200 && reselfSw.text === KILL, "self again, the worker's update check is answered the kill switch", { status: reselfSw.status, text: reselfSw.text.slice(0, 120) });
+
+    // One clax framing another (docs/contract.md, "Framing other claxen"),
+    // with the headers the daemon sends, byte for byte: the framed clax's
+    // live root names the claxen it shares to after the shell, everything
+    // else of it the shell alone; what the framing clax approved is its
+    // content's frame-src, until withdrawn, from the next revalidation on;
+    // the visitor cookie set for a frame is partitioned.
+    const TAIL = "; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+    const SHELL = `frame-ancestors 'self' ${origin}`;
+    const made = async (title, capabilities) => (await api(origin, "/api/artifacts", {
+      method: "POST",
+      body: JSON.stringify({ contract: "clax@1.0", title, capabilities, files: {
+        "index.html": { content: `<title>${title}</title><h1>${title}</h1>`, encoding: "utf8" },
+        "app.js": { content: "export {}", encoding: "utf8" },
+      } }),
+    })).artifact;
+    const toWorld = (aid) => api(origin, `/api/artifacts/${aid}`, { method: "PATCH", body: JSON.stringify({ site_access: "world" }) });
+    const embedder = await made("Tide embedder", {});
+    const shared = await made("Tide shared", { frame: { share: [embedder.id] } });
+    await toWorld(shared.id);
+    await toWorld(embedder.id);
+    const sharedPolicy = `${SHELL} ${siteOf(shared.id).replace(shared.id, embedder.id)}${TAIL}`;
+    for (const [path, status, want] of [
+      ["/", 200, sharedPolicy],
+      ["/app.js", 200, sharedPolicy],
+      ["/missing.html", 404, sharedPolicy],
+      ["/_clax/v/1/", 200, `${SHELL}${TAIL}`],
+      ["/_clax/v/1/app.js", 200, `${SHELL}${TAIL}`],
+    ]) {
+      const r = await raw(`${siteOf(shared.id)}${path}`);
+      check(r.status === status && policyOf(r) === want, `a shared clax's ${path} names ${path.startsWith("/_clax/") ? "the shell alone" : "who it shares to"}`, { status: r.status, csp: policyOf(r), want });
+    }
+    const next = await fetch(`${origin}/api/artifacts/${embedder.id}/versions`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ if_version: 1, capabilities: { frame: { sites: [shared.id] } }, files: { "index.html": { content: "<title>Tide embedder</title><h1>Tide embedder</h1>", encoding: "utf8" } } }),
+    });
+    check(next.status === 201, "the embedder's next version declares the clax it frames", next.status);
+    const waiting = await raw(`${siteOf(embedder.id)}/`);
+    check(policyOf(waiting) === `${SHELL}${TAIL}`, "a site waiting for approval frames nothing more", policyOf(waiting));
+    const pending = (await api(origin, `/api/artifacts/${embedder.id}`)).artifact.pending_capabilities;
+    check(JSON.stringify(pending?.frames) === JSON.stringify([shared.id]), "the site waits for approval", pending);
+    await api(origin, `/api/artifacts/${embedder.id}/capability-approval`, { method: "PUT", body: JSON.stringify({ version: pending.version, declaration_sha256: pending.declaration_sha256 }) });
+    const approvedPolicy = `${SHELL}${TAIL}; frame-src 'self' data: blob: ${siteOf(shared.id)}`;
+    const approved = await raw(`${siteOf(embedder.id)}/`);
+    const approvedTag = approved.headers.get("etag");
+    check(approved.status === 200 && policyOf(approved) === approvedPolicy, "an approved site is the frame-src of the embedder's content", policyOf(approved));
+    const notModified = await raw(`${siteOf(embedder.id)}/`, { "if-none-match": approvedTag });
+    check(notModified.status === 304 && policyOf(notModified) === approvedPolicy, "its 304 carries the policy", { status: notModified.status, csp: policyOf(notModified) });
+    await api(origin, `/api/artifacts/${embedder.id}/capability-approval/frame`, { method: "DELETE" });
+    const withdrawn = await raw(`${siteOf(embedder.id)}/`, { "if-none-match": approvedTag });
+    check(withdrawn.status === 200 && policyOf(withdrawn) === `${SHELL}${TAIL}`, "withdrawn, a copy kept from before is answered whole without the frame-src", { status: withdrawn.status, csp: policyOf(withdrawn) });
+    const visitorCookie = (dest) => new Promise((resolve, reject) => {
+      const u = new URL(`${siteOf(shared.id)}/`);
+      const req = request({ host: u.hostname, port: u.port, path: "/", headers: { host: u.host, "sec-fetch-mode": "navigate", "sec-fetch-dest": dest } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve([res.headers["set-cookie"] ?? []].flat().find((c) => c.startsWith("clax_visitor=")) ?? ""));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    const framedCookie = await visitorCookie("iframe");
+    check(framedCookie.endsWith("; HttpOnly; Secure; SameSite=None; Partitioned"), "the visitor cookie set for a frame is partitioned", framedCookie);
+    const topCookie = await visitorCookie("document");
+    check(topCookie.endsWith("; HttpOnly; SameSite=Lax"), "the visitor cookie set top-level is SameSite=Lax", topCookie);
 
     // Deleting the artifact erases its object.
     await api(origin, `/api/artifacts/${notes.id}`, { method: "DELETE" });
