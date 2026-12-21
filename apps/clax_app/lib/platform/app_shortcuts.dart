@@ -201,13 +201,14 @@ List<({ArtifactSummary app, bool starred})> selectShortcutApps({
     return opened != null && opened.isAfter(updated) ? opened : updated;
   }
 
-  final remaining = [
-    for (final (i, app) in summaries.indexed)
-      if (!seen.contains(app.id)) (index: i, app: app, at: activityOf(app)),
-  ]..sort((a, b) {
-      final c = b.at.compareTo(a.at);
-      return c != 0 ? c : a.index.compareTo(b.index);
-    });
+  final remaining =
+      [
+        for (final (i, app) in summaries.indexed)
+          if (!seen.contains(app.id)) (index: i, app: app, at: activityOf(app)),
+      ]..sort((a, b) {
+        final c = b.at.compareTo(a.at);
+        return c != 0 ? c : a.index.compareTo(b.index);
+      });
 
   for (final entry in remaining) {
     out.add((app: entry.app, starred: false));
@@ -228,7 +229,10 @@ AppShortcutItem buildShortcutItem(
   final fallbackMonogram = _monogramOf(title);
   final (emoji, monogram) = switch (tileFace(app)) {
     EmojiFace(:final emoji) => (emoji, fallbackMonogram),
-    MonogramFace(:final letters) => (null, letters),
+    MonogramFace(:final letters) => (
+      null,
+      trimmed.isEmpty ? fallbackMonogram : letters,
+    ),
     _ => (null, fallbackMonogram),
   };
   return AppShortcutItem(
@@ -386,7 +390,10 @@ class AppShortcutsSync {
     if (homeAid == null || homeAid == _watchedHomeAid) return;
     _watchedHomeAid = homeAid;
     final topic = 'docs:$homeAid';
-    _streamSub ??= _stream.events.listen(_onStreamEvent, onError: (Object _) {});
+    _streamSub ??= _stream.events.listen(
+      _onStreamEvent,
+      onError: (Object _) {},
+    );
     unawaited(_stream.subscribe([topic]).catchError((Object _) {}));
   }
 
