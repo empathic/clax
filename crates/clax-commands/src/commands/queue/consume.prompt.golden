@@ -14,6 +14,8 @@ Do not act on the queue yourself: no claim, reply, fix or resolve through Clax o
 - `{"outcome": "reply", "body": "…"}`: you need the reporter to answer one question first.
 - `{"outcome": "release", "note": "…"}`: you could not finish. `note` says what you found.
 
+Write it last, in one write. Clax reads it and removes `/tmp/clax-report-01JB9T00000000000000000001` at once, so do not read it back.
+
 ## How to work it
 
 1. Read the report and its files.
