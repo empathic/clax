@@ -988,6 +988,7 @@ clax queue consume <qid> --agent claude --allow-edits   # Claude Code works each
 clax queue consume <qid> --agent codex --allow-edits
 clax queue consume <qid> --exec ./work-report     # any program
 clax queue consume <qid> --parallel 3             # up to three reports at once
+clax queue consume <qid> --limit 30               # release a report with no outcome after 30 minutes
 ```
 
 For each report it claims it, writes `report.json`, `clip.png`,
@@ -998,7 +999,12 @@ removes the directory. The outcome is one of
 `{"outcome":"reply","body":…}` (then the claim is released) or
 `{"outcome":"release","note"?:…}`. An `outcome.json` that is not one
 releases the report with a note saying why. A claim lost meanwhile posts
-nothing. Ctrl-C stops every worker and releases every report held.
+nothing. Ctrl-C or SIGTERM stops every worker and releases every report
+held (exit 130); with `--stop-on-eof`, so does the end of standard input,
+for a process that starts `consume` with a pipe and must not leave it
+holding claims after it is gone. `--limit <minutes>` releases a report
+held that long with no outcome, as a failed run is (`no outcome after 30
+minutes`), stopping its worker first; there is no limit by default.
 
 `instructions.md` is the prompt a harness would be given: the report's
 files, what to write in `outcome.json`, and the procedure (see
@@ -1014,18 +1020,29 @@ waiting`) at each renewal.
 
 With neither `--agent` nor `--exec`, nothing runs. At each claim stdout
 has a hand-off line, `claimed: <link> in <dir>`; with `--json`, one
-object:
+object, after a first line, once the consumer is known and before any
+report is waited for, naming the queue and the consumer (its `name` is
+null when it runs with a consumer's token):
 
 ```json
+{"event":"consuming","queue":"01JBQQ…","consumer":{"id":"01JBQK…","name":"ci"},"parallel":1}
 {"event":"claimed","report":"01JB9T…","url":"https://…/queues/…/01JB9T…","title":"Invoice 4821","dir":"/tmp/clax-report-01JB9T…","instructions":"/tmp/clax-report-01JB9T…/instructions.md"}
 ```
 
 Whatever works the report reads `instructions.md` and writes
 `outcome.json` in that directory. The claim is renewed until the file
 appears; a file that is not yet JSON is taken as still being written
-until it stops changing. There is no time limit: a report whose
+until it stops changing. Without `--limit`, a report whose
 `outcome.json` never comes stays claimed while the command runs.
 `--allow-edits` and arguments after `--` are refused here.
+
+`--session <ID>` names the agent session each claim is made for. The
+instance tells that session of each claim, while it is a live session of
+a member of the queue, as it tells it of a comment sent to it, whether or
+not it watches anything: `clax queue follow` prints `{"event":"claimed",
+…,"claimed_by":"<consumer>"}`, and its other tiers deliver `This report
+was claimed for you by consumer "<consumer>" of queue <qid>: …`. A
+session that may not be told is not, and `consume` says so on stderr.
 
 #### With a harness or a program
 

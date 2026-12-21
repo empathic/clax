@@ -4915,8 +4915,8 @@ and reopening a report on the reporter's behalf are a person's alone (403
 `not_for_agents`) and are no tools.
 
 A queue wake reaching a session launched with the Claude Code channel
-carries `queue_id` and `queue_event` (`filed` or `reopened`) in its
-channel event's `meta`.
+carries `queue_id` and `queue_event` (`filed`, `reopened`, `released` or
+`claimed`) in its channel event's `meta`.
 
 #### Report queue routes
 
@@ -5264,7 +5264,7 @@ It never verifies, reopens, sends or administers. `GET
 | `GET …/reports/<tid>` | | `{report}` |
 | `GET …/reports/<tid>/clip`, `…/comments/<cid>/clip` | | the PNG |
 | `GET …/reports/<tid>/diagnostics?capture=` | | `{lines}` |
-| `POST …/reports/<tid>/claim` | | the lease (`fence` names it); 409 `thread_taken`, 404 `not_found` as above |
+| `POST …/reports/<tid>/claim` | `{session?}` | the lease (`fence` names it) and `told`; 409 `thread_taken`, 404 `not_found` as above. `session` is the ID of the agent session the claim is made for: while it is live and acts for a member of the queue, its `claimed` wake (below) is written in the claim's transaction and `told` is `true`; for any other session, or none, no one is told (`told: false`) and the claim is made as without it. 400 `invalid_args` for another body |
 | `POST …/reports/<tid>/renew` | `{fence?}` | the lease |
 | `POST …/reports/<tid>/release` | `{note?, retry?, fence?}` | `{report}`, `open`; not offered to it again until the report's next news, unless `retry`; `note` is posted as its comment with `triage_only` |
 | `POST …/reports/<tid>/comments` | `{body, fence?}` | 201 `{comment, report}` |
@@ -5316,23 +5316,32 @@ as sent to or delivered to an agent. A person's release of a claim
 (`…/release`) wakes the session that held it alone, the same way, for
 the release's note (`queue_event` `released`), while that session has not
 ended and its person is a member; the queue's watchers are not woken by
-it. Its item carries `queue_id`,
-`queue_event` (`filed`, `reopened` or `released`) and, for a reopen by a triage
+it. A consumer's claim made for a session (`…/consumers/<kid>/reports/<tid>/claim`
+with `session`) wakes that session alone, the same way, for the report's
+first comment (`queue_event` `claimed`), while it is live and its person
+is a member: each claim tells it once, a claim of the same report again
+telling it again. Its row is the session's row for that comment, made
+undelivered and unannounced again when the session has one already (a
+`filed` wake, a comment sent to it, an earlier claim's). Its item carries
+`queue_id`,
+`queue_event` (`filed`, `reopened`, `released` or `claimed`) and, for a reopen by a triage
 person, `reopened_by` (their name), for a release `released_by` (the
-person's name), and its text ends, in place of the
-queue-tools line of a comment:
+person's name), for a claim `claimed_by` (the consumer's name), and its
+text ends, in place of the queue-tools line of a comment:
 
     This is a new report in queue <qid>: call queue_get with queue "<qid>" and report_id "<report ID>", then queue_claim to work on it; if you have already handled it, do nothing.
     Report <report ID> in queue <qid> was reopened by <who>: call queue_get with queue "<qid>" and report_id "<report ID>", then queue_claim to work on it; if you have already handled it, do nothing.
     Your claim on report <report ID> in queue <qid> was released by <name>: stop working on it: queue_renew and queue_fix now answer lease_lost. To take it again, call queue_get with queue "<qid>" and report_id "<report ID>", then queue_claim to work on it; if you have already handled it, do nothing.
+    This report was claimed for you by consumer "<consumer>" of queue <qid>: call queue_consume with queue "<qid>" for its directory, then work it as the consume-queue skill says. If you already gave it to a worker, do nothing.
 
 where `<who>` is `its reporter`, or `<name> for its reporter` for a
 triage person's reopen on the reporter's behalf. Its notice (`GET
-/api/sessions/<sid>/notices`, with `event`, `reopened_by` and `released_by`) is one of:
+/api/sessions/<sid>/notices`, with `event`, `reopened_by`, `released_by` and `claimed_by`) is one of:
 
     [clax] New report in queue <qid>: "<title>" (<url>), report <report ID>. Call queue_get with queue "<qid>" and report_id "<report ID>", then queue_claim to work on it; if you have already handled it, do nothing.
     [clax] Report <report ID> in queue <qid> was reopened by <who>: "<title>" (<url>). Call queue_get with queue "<qid>" and report_id "<report ID>", then queue_claim to work on it; if you have already handled it, do nothing.
     [clax] Your claim on report <report ID> in queue <qid> was released by <name>: "<title>" (<url>). Stop working on it: queue_renew and queue_fix now answer lease_lost. To take it again, call queue_get with queue "<qid>" and report_id "<report ID>", then queue_claim to work on it; if you have already handled it, do nothing.
+    [clax] Consumer "<consumer>" claimed a report for you in queue <qid>: "<title>" (<url>), report <report ID>. Call queue_consume with queue "<qid>" for its directory; if you already gave it to a worker, do nothing.
 
 An undelivered wake of a session that ends is deleted, never handed to
 another session: the report waits in its queue.
