@@ -1328,7 +1328,7 @@ test("auto-reloads on agent changes without stale snapshots, defers while busy, 
 
   // 2. Unsent reply in side panel defers auto-reload; "Reload now" reloads immediately.
   await panel.eval<void>(`(() => {
-    const input = document.querySelector('input[aria-label="Reply"]');
+    const input = document.querySelector('textarea[aria-label="Reply"]');
     input.value = "Hold on";
     input.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
@@ -1348,7 +1348,7 @@ test("auto-reloads on agent changes without stale snapshots, defers while busy, 
   await expect.poll(() => panel.text()).toContain("Page updated. Waiting until you finish.");
   await expect(page.locator("#save")).toHaveText("Save deferred");
   await panel.eval<void>(`(() => {
-    const input = document.querySelector('input[aria-label="Reply"]');
+    const input = document.querySelector('textarea[aria-label="Reply"]');
     input.value = "";
     input.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
