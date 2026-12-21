@@ -759,6 +759,17 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   host list. Only the person's own views get it:
   elsewhere `clax.net.available` is `false`. Types:
   `net/1.0/net.d.ts`.
+- `frame` (declaration only: `window.clax` has no `frame`): one clax shown
+  in another's `<iframe>`, when both declare it. The page that frames lists
+  the claxen it shows by artifact ID, `{"frame": {"sites": ["<ID>"]}}`; each
+  waits for the person's approval, as a `net` host does. The clax framed
+  lists who may show it, `{"frame": {"share": ["<ID>"]}}`, or `"*"` for any
+  site; that never waits. At most 16 IDs in each list, never the artifact's
+  own. Frame the root of the other clax's own site (its current version:
+  the page's own origin with its ID replaced by the other's), never a
+  `/_clax/` address or a pinned version. It runs there as an ordinary site
+  with no Clax shell: no bridge to the page around it, and no comments,
+  prompts or capabilities relayed through it.
 - `shell` (Clax's own): `highlight(control)` rings one of Clax's controls,
   `"comment"`, `"threads"`, `"versions"`, `"publish"`, `"fork"` or
   `"send"`, for 6 s or until the viewer presses anywhere in Clax's own bar or panels or presses Escape there (a press in the page does not reach Clax: call `highlight` again to move the ring, or let it lapse), and resolves `false` when that control is not shown to them now
