@@ -5693,7 +5693,7 @@ fn signin_page(h: &reqwest::header::HeaderMap, html: &str) -> (String, String) {
         html.contains(
             "if(!w||e.source!==w||e.origin!==location.origin||!m||m.type!==\"clax:site-code\"||typeof m.code!==\"string\")return;\
 e.source.postMessage({type:\"clax:site-code-taken\"},location.origin);location.replace("
-        ),
+        ) && html.contains("next:typeof m.next===\"string\"?m.next:N,signin:\"frame\"}))"),
         "{html}"
     );
     let at = html.find("const U=\"").expect("the sign-in address") + "const U=\"".len();
@@ -5836,8 +5836,8 @@ fn code_in(to: &str) -> String {
         .into_owned()
 }
 
-/// A redemption of `code` for `/` on `aid`'s site, framed or not, by a
-/// browser holding `state`.
+/// The framed sign-in page's redemption of `code` for `/` on `aid`'s site
+/// (`signin=frame`), framed or not, by a browser holding `state`.
 async fn redeem_framed(
     ts: &TestServer,
     aid: &str,
@@ -5845,11 +5845,25 @@ async fn redeem_framed(
     framed: bool,
     state: Option<&str>,
 ) -> reqwest::Response {
+    redeem_marked(ts, aid, code, framed, state, true).await
+}
+
+/// [`redeem_framed`], naming the framed sign-in page (`signin=frame`) when
+/// `marked`, as the shell's own handshake does not.
+async fn redeem_marked(
+    ts: &TestServer,
+    aid: &str,
+    code: &str,
+    framed: bool,
+    state: Option<&str>,
+    marked: bool,
+) -> reqwest::Response {
     let cookie = state.map(|s| format!("clax_site_state={s}"));
+    let marker = if marked { "&signin=frame" } else { "" };
     navigate(
         ts,
         aid,
-        &format!("/_clax/session?code={code}&next=%2F"),
+        &format!("/_clax/session?code={code}&next=%2F{marker}"),
         framed,
         cookie.as_deref(),
     )
@@ -6045,6 +6059,36 @@ async fn a_frames_code_signs_in_no_other_browser_and_a_failed_one_lands_on_the_s
             );
         }
     }
+    // A failed redemption that does not name the framed sign-in page (the
+    // shell's own handshake) keeps the old path: in a frame that holds a
+    // state, the redirect to sign in at the public host; in one that holds
+    // none of the site's cookies, the no-cookie page only the shell may
+    // frame. Both are what a framed navigation off the live root already
+    // gets.
+    for marked in [false, true] {
+        let r = redeem_marked(ts, &aid, "nope", true, Some(OTHER_STATE), marked).await;
+        if marked {
+            assert_eq!(r.status(), 200);
+            assert!(r.text().await.unwrap().contains(">Sign in to view</button>"));
+        } else {
+            assert_eq!(r.status(), 302);
+            let to = r.headers()[LOCATION].to_str().unwrap();
+            assert!(
+                to.starts_with(&format!("{}/site-signin?", site.origin))
+                    && to.contains(&format!("&state={OTHER_STATE}"))
+                    && !to.contains("frame=1"),
+                "{to}"
+            );
+        }
+    }
+    let r = redeem_marked(ts, &aid, "nope", true, None, false).await;
+    assert_eq!(r.status(), 200);
+    let first = r.headers()["content-security-policy"].to_str().unwrap();
+    assert!(
+        first.ends_with(&format!("; frame-ancestors {}", site.origin)),
+        "the no-cookie page: {first}"
+    );
+    assert!(!r.text().await.unwrap().contains("Sign in to view"));
     // Opened with no opener (or one of another origin), the hand-back page
     // posts the code to no one: its only post is to a window of the site's
     // own origin, and it loads nothing that could carry it off.

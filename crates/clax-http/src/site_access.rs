@@ -820,6 +820,20 @@ pub const FRAME_SIGNIN_PARAM: &str = "frame";
 /// `/_clax/session/hand-back?code=<code>&next=<path>`.
 pub const HAND_BACK_PATH: &str = "/_clax/session/hand-back";
 
+/// The query parameter, with the value [`FRAMED_REDEEM_VALUE`], by which
+/// the framed sign-in page's redemption names itself:
+/// `/_clax/session?code=&next=&signin=frame`. A code that does not redeem
+/// there lands back on the framed sign-in page ([`framed_signin`]); without
+/// it a failed redemption takes [`signin`], as the shell's own handshake
+/// (begun at `/_clax/session/start`) always has. It grants nothing: with
+/// it, a frame gets only the page a framed navigation of the live root
+/// without a session already gets; without it, only what a framed
+/// navigation of any other path without a session already gets.
+pub const FRAMED_REDEEM_PARAM: &str = "signin";
+
+/// The value of [`FRAMED_REDEEM_PARAM`]: `frame`.
+pub const FRAMED_REDEEM_VALUE: &str = "frame";
+
 /// The message the framed sign-in page answers the hand-back page's code
 /// with, to the hand-back window and its own origin alone; the hand-back
 /// page closes only on it ([`hand_back_page`]).
@@ -907,7 +921,8 @@ pub async fn framed_signin(
 /// "clax:site-code", code, next}` only from the window it opened and its
 /// own origin, answers that window `{"type": "clax:site-code-taken"}`
 /// ([`CODE_TAKEN`]) at its own origin, and goes on to
-/// `/_clax/session?code=&next=`, which redeems the code beside this frame's partitioned state cookie; a
+/// `/_clax/session?code=&next=&signin=frame` ([`FRAMED_REDEEM_PARAM`]),
+/// which redeems the code beside this frame's partitioned state cookie; a
 /// code that does not redeem lands back here.
 ///
 /// Its `Content-Security-Policy` is `default-src 'none'`, its own script
@@ -952,9 +967,11 @@ document.getElementById(\"signin\").addEventListener(\"click\",()=>{{w=open(U,\"
 addEventListener(\"message\",e=>{{const m=e.data;\
 if(!w||e.source!==w||e.origin!==location.origin||!m||m.type!==\"clax:site-code\"||typeof m.code!==\"string\")return;\
 e.source.postMessage({{type:{taken}}},location.origin);\
-location.replace(\"/_clax/session?\"+new URLSearchParams({{code:m.code,next:typeof m.next===\"string\"?m.next:N}}))}});</script>",
+location.replace(\"/_clax/session?\"+new URLSearchParams({{code:m.code,next:typeof m.next===\"string\"?m.next:N,{marker}:{marker_value}}}))}});</script>",
         href = escape_html(next),
         taken = script_json(&serde_json::json!(CODE_TAKEN)),
+        marker = FRAMED_REDEEM_PARAM,
+        marker_value = script_json(&serde_json::json!(FRAMED_REDEEM_VALUE)),
         signin_js = script_json(&serde_json::json!(signin)),
         next_js = script_json(&serde_json::json!(next)),
     );

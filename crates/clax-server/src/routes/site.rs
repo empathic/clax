@@ -119,10 +119,14 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
 /// may be signing in with it ([`clax_http::site_access::state_for`]). A
 /// code that does not redeem sets no session and sends the browser to
 /// `/site-signin` for `next` ([`clax_http::site_access::signin`]: a frame
-/// that sent none of the site's cookies gets the no-cookie page instead),
-/// except a frame of a private site's live root that another clax may
-/// show, which gets the framed sign-in page again
-/// ([`clax_http::site_access::framed_signin`]).
+/// that sent none of the site's cookies gets the no-cookie page instead).
+/// The framed sign-in page's redemption, which names itself with
+/// `signin=frame` ([`clax_http::site_access::FRAMED_REDEEM_PARAM`]), lands
+/// instead back on that page when it is a frame of a private site's live
+/// root that another clax may show
+/// ([`clax_http::site_access::framed_signin`]); the shell's own handshake
+/// names nothing and keeps the redirect, so a hosted Clax signs its frame
+/// in again without a click.
 async fn session(
     State(s): State<AppState>,
     site: Extension<SiteRequest>,
@@ -140,10 +144,13 @@ async fn session(
         .store_call(move |st| st.site_code_redeem(&code, &aid, state.as_deref()))
         .await?;
     let Some((id, _, partitioned)) = redeemed else {
-        // A frame another clax may show lands back on its sign-in page,
-        // which carries the live root's framing: never a page only the
-        // shell may frame, nor a redirect off the site.
-        if let Some(page) = sa::framed_signin(&s, &headers, &site.artifact, &next).await {
+        // The framed sign-in page's own redemption, in a frame another
+        // clax may show, lands back on that page, which carries the live
+        // root's framing: never a page only the shell may frame, nor a
+        // redirect off the site.
+        if q.signin.as_deref() == Some(sa::FRAMED_REDEEM_VALUE)
+            && let Some(page) = sa::framed_signin(&s, &headers, &site.artifact, &next).await
+        {
             return Ok(page);
         }
         return Ok(sa::signin(&s, &headers, &next));
@@ -166,6 +173,9 @@ async fn session(
 struct SessionQuery {
     code: Option<String>,
     next: Option<String>,
+    /// `frame` from the framed sign-in page
+    /// ([`clax_http::site_access::FRAMED_REDEEM_PARAM`]).
+    signin: Option<String>,
 }
 
 /// `/_clax/session/start?next=<path>`: the framed handshake's first step.

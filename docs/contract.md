@@ -12886,12 +12886,19 @@ was made; and a run's end, sent until it is acknowledged.
   `frame=1`, or for a host that is no site, keeps its refusal there. The sign-in page takes the message only from
   the window it opened and its own origin, answers that window
   `{"type": "clax:site-code-taken"}` at its own origin, and goes to
-  `/_clax/session?code=<code>&next=<path>`, which redeems it beside the
-  frame's partitioned state cookie and sets the partitioned site cookie. A
-  code that does not redeem there (another browser's, a used one, or a
-  browser that keeps even partitioned cookies from the frame) lands back
-  on the sign-in page, never on a redirect, so nothing loops without a
-  click and **Open in a tab** stays. No lookup by state hands out a code or
+  `/_clax/session?code=<code>&next=<path>&signin=frame`, which redeems it
+  beside the frame's partitioned state cookie and sets the partitioned
+  site cookie. A code that does not redeem there (another browser's, a
+  used one, or a browser that keeps even partitioned cookies from the
+  frame) lands back on the sign-in page, never on a redirect, so nothing
+  loops without a click and **Open in a tab** stays. A failed redemption
+  without `signin=frame` (the shell's own handshake) is answered as
+  before: the redirect to `/site-signin`, or in a frame that sent none of
+  the site's cookies the no-cookie page, so a hosted Clax signs the
+  shell's frame in again without a click. Neither answer is one a frame
+  could not get already: with `signin=frame`, the page a framed
+  navigation of the live root without a session gets; without it, what a
+  framed navigation of any other path gets. No lookup by state hands out a code or
   a session: a code reaches only a page of the site's own origin in the
   browser that signed in, and redeems only beside the state cookie of the
   frame that asked, so opening a `/site-signin` address that carries

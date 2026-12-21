@@ -756,7 +756,8 @@ async function main() {
     // sign-in page (the live root's framing, its state in a partitioned
     // cookie); the owner's top-level tab gets a code handed to the site's
     // hand-back page; the frame redeems it beside its own state, and a code
-    // that does not redeem lands back on the sign-in page.
+    // that does not redeem lands back on the sign-in page when the
+    // redemption names it (signin=frame), and is sent to sign in otherwise.
     const hidden = await made("Tide private", { frame: { share: [embedder.id] } });
     const nav = (url, headers = {}) => new Promise((resolve, reject) => {
       const u = new URL(url);
@@ -799,13 +800,23 @@ async function main() {
       "the hand-back page posts the code to its opener at its own origin alone, and closes only on its acknowledgement",
       { status: handed.status, headers: handed.headers },
     );
-    const redeemed = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F`, { cookie: `clax_site_state=${frameState}` });
+    check(
+      signinPage.text.includes(`e.source.postMessage({type:"clax:site-code-taken"},location.origin);location.replace(`) && signinPage.text.includes(`signin:"frame"}))`),
+      "the sign-in page acknowledges the code to the tab, then redeems it naming itself",
+    );
+    const redeemed = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F&signin=frame`, { cookie: `clax_site_state=${frameState}` });
     const frameSession = redeemed.cookies.find((c) => c.startsWith("clax_site=")) ?? "";
     check(redeemed.status === 302 && frameSession.includes("; Partitioned"), "the frame redeems the code beside its own state", { status: redeemed.status, cookies: redeemed.cookies });
     const signedIn = await nav(`${siteOf(hidden.id)}/`, { cookie: frameSession.split(";")[0] });
     check(signedIn.status === 200 && signedIn.text.includes("<h1>Tide private</h1>"), "the framed clax renders signed in", signedIn.status);
-    const reused = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F`, { cookie: `clax_site_state=${frameState}` });
+    const reused = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F&signin=frame`, { cookie: `clax_site_state=${frameState}` });
     check(reused.status === 200 && reused.text.includes(">Sign in to view</button>") && !reused.cookies.some((c) => c.startsWith("clax_site=")), "a code that does not redeem lands back on the sign-in page", reused.status);
+    const unmarked = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F`, { cookie: `clax_site_state=${frameState}` });
+    check(
+      unmarked.status === 302 && (unmarked.headers.location ?? "").startsWith(`${origin}/site-signin?`) && !unmarked.cookies.some((c) => c.startsWith("clax_site=")),
+      "a failed redemption that does not name the sign-in page (the shell's own) is sent to sign in as before",
+      { status: unmarked.status, location: unmarked.headers.location },
+    );
 
     // Deleting the artifact erases its object.
     await api(origin, `/api/artifacts/${notes.id}`, { method: "DELETE" });
