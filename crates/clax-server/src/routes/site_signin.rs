@@ -7,7 +7,10 @@
 //!   "partitioned": true, "state": "<state>"}`): the shell's frame, with
 //!   the state its frame's `/_clax/session/start` handed it. Answers
 //!   `{"src": "<site origin>/_clax/session?code=<code>&next=<path>"}`, 400
-//!   without a state, 404 when the caller may not read the artifact.
+//!   without a state, 404 when the caller may not read the artifact. With
+//!   `"hand_back": true` (a local daemon's framed sign-in tab,
+//!   [`frame_relay_page`]) the code is partitioned and `src` is the site's
+//!   `/_clax/session/hand-back`.
 //! - `GET /site-signin?host=<site host>&next=<path>&state=<state>`: a visit
 //!   the site sent here with a state (400 without one). An unknown host is
 //!   404; with no session and no link to the artifact, the sign-in page,
@@ -16,8 +19,19 @@
 //!   is sent here too (`Sec-Fetch-Dest: iframe`: a partitioned code), a
 //!   hosted Clax's fallback for a frame whose shell asked no code: its
 //!   session cookie is `SameSite=Lax`, so a frame of the public origin's
-//!   shell carries it; a local daemon's owner cookie is scoped to `/api`
-//!   and `/a`, so a local frame needs the shell's code.
+//!   shell carries it; on a local daemon the shell's frame takes the
+//!   shell's code. A top-level visit carries either: the local owner
+//!   cookie (`SameSite=Lax`) is on every path of the daemon's host
+//!   (`clax_http::local_trust::OWNER_COOKIE_PATHS`).
+//! - With `&frame=1` ([`clax_http::site_access::FRAME_SIGNIN_PARAM`]): the
+//!   tab a framed sign-in page opened
+//!   ([`clax_http::site_access::framed_signin_page`]), top-level, with the
+//!   frame's state. Decided as above; the code is partitioned and goes to
+//!   the site's `/_clax/session/hand-back`, which posts it to the frame
+//!   that opened the tab, which redeems it beside its own state cookie. On
+//!   a local daemon the tab carries no session proof, so the gate refuses
+//!   it and it gets [`frame_relay_page`], which asks `site-code` with the
+//!   proof the browser keeps.
 //!
 //! Every code is bound to its state: `/_clax/session` redeems it only
 //! beside the state cookie that names it. Where the artifact's site is
@@ -43,6 +57,9 @@ use clax_store::site_sessions::Holder;
 use serde::Deserialize;
 use serde_json::json;
 
+/// The site path that redeems a code.
+const SESSION_PATH: &str = "/_clax/session";
+
 /// `POST /api/artifacts/<id>/site-code`'s body.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -56,14 +73,22 @@ pub struct CodeBody {
     /// The handshake's state, from the frame's `/_clax/session/start`.
     #[serde(default)]
     state: Option<String>,
+    /// For a framed sign-in page's tab ([`frame_relay_page`]): the code is
+    /// partitioned and its `src` is the site's hand-back page
+    /// ([`clax_http::site_access::HAND_BACK_PATH`]).
+    #[serde(default)]
+    hand_back: bool,
 }
 
 /// What a code is minted for: where it leads, whether its session is
-/// partitioned, and the state it is bound to.
+/// partitioned, the state it is bound to, and the site path it is handed
+/// to (`/_clax/session`, or for a framed sign-in page
+/// [`clax_http::site_access::HAND_BACK_PATH`]).
 struct Ask<'a> {
     next: &'a str,
     partitioned: bool,
     state: &'a str,
+    to: &'a str,
 }
 
 /// The state a request names: 400 `invalid_args` without one.
@@ -107,7 +132,7 @@ async fn mint(
     (holder, browser): (Holder, Option<String>),
     ask: Ask<'_>,
 ) -> Result<Option<String>, ApiError> {
-    let (next, partitioned, state) = (ask.next, ask.partitioned, ask.state.to_string());
+    let (next, partitioned, state, to) = (ask.next, ask.partitioned, ask.state.to_string(), ask.to);
     if sees.check(&s.live_ids, aid.as_str()).is_err() {
         return Ok(None);
     }
@@ -151,10 +176,7 @@ async fn mint(
             .append_pair("code", &c)
             .append_pair("next", next)
             .finish();
-        format!(
-            "{}/_clax/session?{q}",
-            site_origin(s, &aid, host_of(headers))
-        )
+        format!("{}{to}?{q}", site_origin(s, &aid, host_of(headers)))
     }))
 }
 
@@ -181,8 +203,13 @@ pub async fn site_code(
     let state = state_of(body.state.as_deref())?;
     let ask = Ask {
         next: &next,
-        partitioned: body.partitioned,
+        partitioned: body.partitioned || body.hand_back,
         state,
+        to: if body.hand_back {
+            clax_http::site_access::HAND_BACK_PATH
+        } else {
+            SESSION_PATH
+        },
     };
     match mint(&s, &headers, &sees, aid, holder, ask).await? {
         Some(src) => Ok(private(Json(json!({"src": src})).into_response())),
@@ -196,6 +223,9 @@ pub struct SigninQuery {
     host: Option<String>,
     next: Option<String>,
     state: Option<String>,
+    /// `1`: the code is for a framed sign-in page
+    /// ([`clax_http::site_access::FRAME_SIGNIN_PARAM`]).
+    frame: Option<String>,
 }
 
 fn found(to: &str) -> Response {
@@ -242,10 +272,19 @@ pub async fn page(
     }
     let src = match holder {
         Some(h) => {
+            // For a frame's sign-in page, opened top-level in a tab: the
+            // code is the frame's (partitioned, bound to its state) and is
+            // handed back to it by a page of the site's own origin.
+            let for_frame = q.frame.as_deref() == Some("1");
             let ask = Ask {
                 next: &next,
-                partitioned: clax_http::site_access::framed(&headers),
+                partitioned: for_frame || clax_http::site_access::framed(&headers),
                 state: state_of(q.state.as_deref())?,
+                to: if for_frame {
+                    clax_http::site_access::HAND_BACK_PATH
+                } else {
+                    SESSION_PATH
+                },
             };
             mint(&s, &headers, &sees, aid.clone(), h, ask).await?
         }
@@ -256,4 +295,58 @@ pub async fn page(
         // The artifact's own page says it is not theirs to read.
         None => Ok(found(&format!("/a/{aid}"))),
     }
+}
+
+/// The page a local daemon answers a framed sign-in's tab with
+/// (`GET /site-signin?host=&next=&state=&frame=1` refused for want of the
+/// owner browser session's proof, which a navigation never carries:
+/// `crate::shell::bare_page`); `None` for any other query. The same page
+/// for everyone, read from no store: its script reads the host, `next` and
+/// state from its own address, presents the proofs the browser keeps
+/// (`clax_http::local_trust::proofs_kept_js`, as the login's page does) to
+/// `POST /api/artifacts/<id>/site-code` with `hand_back`, and goes on to
+/// the `src` answered, the site's hand-back page; refused, it says how to
+/// open Clax. It runs only its own script (a nonce), reaches only this
+/// origin, is `no-store` and `Referrer-Policy: no-referrer`, and nothing may
+/// frame it.
+pub fn frame_relay_page(query: Option<&str>) -> Option<Response> {
+    use clax_http::local_trust::{MAX_PROOFS, PROOF_HEADER, proofs_kept_js};
+    let frame = url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
+        .any(|(k, v)| k == clax_http::site_access::FRAME_SIGNIN_PARAM && v == "1");
+    if !frame {
+        return None;
+    }
+    let nonce = clax_core::secret::token("").expose().to_string();
+    let header = serde_json::to_string(PROOF_HEADER).expect("a string serialises");
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Signing in</title>\
+<style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;margin:0;padding:2rem 16px;background:Canvas;color:CanvasText}}</style>\
+</head><body><p id=\"w\">Signing in…</p>\
+<p id=\"m\" hidden>Open Clax through your agent or terminal (<code>clax open</code>), then sign in from the page again.</p>\
+<script nonce=\"{nonce}\">(function(){{var q=new URLSearchParams(location.search),id=(q.get(\"host\")||\"\").split(\".\")[0],\
+P={kept},ps=[],h={{\"content-type\":\"application/json\"}};\
+function no(){{document.getElementById(\"w\").hidden=true;document.getElementById(\"m\").hidden=false}}\
+try{{ps=P(localStorage,null,{max}).map(function(x){{return x[1]}})}}catch(e){{}}\
+h[{header}]=ps.join(\",\");\
+fetch(\"/api/artifacts/\"+encodeURIComponent(id)+\"/site-code\",{{method:\"POST\",credentials:\"same-origin\",cache:\"no-store\",headers:h,\
+body:JSON.stringify({{next:q.get(\"next\")||\"/\",partitioned:true,state:q.get(\"state\")||\"\",hand_back:true}})}})\
+.then(function(r){{return r.ok?r.json():null}}).then(function(a){{if(a&&typeof a.src===\"string\")location.replace(a.src);else no()}},no)}})()</script>\
+</body></html>",
+        kept = proofs_kept_js(),
+        max = MAX_PROOFS,
+    );
+    let mut res = axum::response::Html(html).into_response();
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    Some(res)
 }

@@ -8909,7 +8909,15 @@ served with are described under "Security model"):
   response whose policy `frame` widens names that policy in its `ETag`, so
   a copy kept from before is answered `200` with the policy now current.
 - A world-open B is read in another site's frame as an anonymous visitor,
-  whose visitor cookie is partitioned there (see "Security model"). The
+  whose visitor cookie is partitioned there (see "Security model"). A
+  private B framed with no site session shows a sign-in page in the frame
+  (see "Security model", the framed sign-in): its **Sign in to view**
+  opens the public origin's `/site-signin` in a new tab, which mints a
+  partitioned code bound to the frame's state and ends on a page of B's
+  own origin that posts the code to the frame (to B's origin alone) and
+  closes; the frame redeems it beside its own partitioned state cookie
+  and renders signed in, its holder checked on every request as anywhere
+  on the site. **Open in a tab** opens B top-level instead. The
   bridge of a page framed by any page but the shell's behaves as it does
   top-level: it posts nothing to its parent, waits for no welcome, and its
   shell capabilities are unavailable at once (`db`, `assets`, `user` and
@@ -12780,7 +12788,9 @@ was made; and a run's end, sent until it is acknowledged.
   until they are reinstated. Without one, a navigation (a browser's
   `Sec-Fetch-Mode: navigate` of a document or frame, or a `GET` that
   accepts `text/html` and names no subresource) is sent (302) to the main
-  origin's `/site-signin?host=<site host>&next=<path>&state=<state>`, and
+  origin's `/site-signin?host=<site host>&next=<path>&state=<state>`
+  (a frame of its live root that another clax may show gets the framed
+  sign-in page instead, below), and
   anything else answers 401 `site_session_required`. Such a site's
   responses are private to the browser: `Cache-Control` `private,
   no-cache` (the current version), `private, max-age=31536000, immutable`
@@ -12801,7 +12811,8 @@ was made; and a run's end, sent until it is acknowledged.
   alone (the public origin, or a local daemon's loopback names at its
   port; its page runs only its own script and only the shell may frame
   it), and the shell asks `POST /api/artifacts/<id>/site-code` (`{"next":
-  "<path>", "partitioned": true, "state": "<state>"}`, the owner's
+  "<path>", "partitioned": true, "state": "<state>"}`, and `"hand_back":
+  true` for the framed sign-in's tab below; the owner's
   credential on a local daemon, the browser's session on a hosted Clax; 400
   without a state, 404 for who may not read it) for `{"src": "<site
   origin>/_clax/session?code=<code>&next=<path>"}`. `/site-signin` (400
@@ -12816,10 +12827,62 @@ was made; and a run's end, sent until it is acknowledged.
   `/a/<ID>`, and every other sign-in to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
   sent there gets a partitioned session, a hosted Clax's fallback only (a
-  local daemon's owner cookie is not sent there). The cookie is
+  local daemon's shell frame takes the shell's code). A top-level visit
+  carries the browser's own session either way: a hosted Clax's session
+  cookie, or a local daemon's owner cookie, which is on every path of its
+  host. The cookie is
   `SameSite=None; Secure; Partitioned` for a frame, else `SameSite=Lax`;
   `next` is a path on that host of at most 2048 bytes (anything else is
   `/`). A session lasts an hour from its last use.
+- **The framed sign-in.** A framed navigation (`Sec-Fetch-Dest: iframe`)
+  of a private site's live root (a path not under `/_clax/`) that finds no
+  site session, on an artifact whose active `frame.share` is not empty (so
+  a clax other than the shell may frame it; never a draft artifact or a
+  live page), is answered 200 with a page of the site in place of the
+  sign-in redirect: a **Sign in to view** button and an **Open in a tab**
+  link (the same address, `target="_blank"`, `rel="noopener"`). It sets
+  the browser's state in the partitioned state cookie, says nothing of the
+  artifact, is `no-store`, and its `Content-Security-Policy` is
+  `default-src 'none'; script-src 'nonce-<n>'; style-src 'nonce-<n>';
+  base-uri 'none'; form-action 'none'; ` and the live root's
+  `frame-ancestors` (the shell and whom `frame.share` names, or `*`). In a
+  frame that sent none of the site's cookies it also posts
+  `clax:no-cookie` and answers `clax:storage-access` as the no-cookie page
+  does (below), so the shell's own frame is told as before. The button
+  opens (`window.open`, on the click) the public origin's
+  `/site-signin?host=<site host>&next=<path>&state=<the frame's
+  state>&frame=1` in a new tab: top-level, so the browser's own session
+  there decides as above (signed out, the sign-in page and back; without
+  the right, the artifact's page). With `frame=1` the code is partitioned,
+  bound to the frame's state, and sent to the site's
+  `/_clax/session/hand-back?code=<code>&next=<path>` in place of
+  `/_clax/session`: a page that posts `{"type": "clax:site-code", "code",
+  "next"}` to `window.opener` with its own origin as the target (a window
+  of another origin gets nothing), takes the code out of its address and
+  closes, and with no opener says the sign-in is done and to return to the
+  page. It runs only its own script and style (a nonce), loads nothing,
+  is `no-store` and `Referrer-Policy: no-referrer`, and its policy ends
+  `frame-ancestors 'none'`. On a local daemon the tab's navigation carries
+  the owner browser session's cookie but never its proof, so
+  `/site-signin?…&frame=1` answers, to every browser, a page of the
+  public origin (read from no store; `no-store`, `Referrer-Policy:
+  no-referrer`, its own script alone, `connect-src 'self'`,
+  `frame-ancestors 'none'`) that presents the proofs the browser keeps to
+  `POST /api/artifacts/<id>/site-code` with `"hand_back": true` (the code
+  is then partitioned and its `src` is the hand-back page) and goes on to
+  that `src`; refused, it says how to open Clax. `/site-signin` without
+  `frame=1` keeps its refusal there. The sign-in page takes the message only from
+  the window it opened and its own origin, and goes to
+  `/_clax/session?code=<code>&next=<path>`, which redeems it beside the
+  frame's partitioned state cookie and sets the partitioned site cookie. A
+  code that does not redeem there (another browser's, a used one, or a
+  browser that keeps even partitioned cookies from the frame) lands back
+  on the sign-in page, never on a redirect, so nothing loops without a
+  click and **Open in a tab** stays. No lookup by state hands out a code or
+  a session: a code reaches only a page of the site's own origin in the
+  browser that signed in, and redeems only beside the state cookie of the
+  frame that asked, so opening a `/site-signin` address that carries
+  someone else's state signs no other browser in.
 - A site is private until whoever administers its artifact (the page's
   maker, and on a local Clax the owner, by hand or in their browser) sends `PATCH
   /api/artifacts/<id> {"site_access": "world"}` (`"private"` closes it;
@@ -13127,7 +13190,8 @@ was made; and a run's end, sent until it is acknowledged.
   answered. A frame whose browser keeps the site's cookies from it says
   so with `{"type": "clax:no-cookie"}`: the site posts it from the page
   it serves a framed navigation (or redemption) that sent none of its
-  cookies, in place of the sign-in redirect, and the bridge when the
+  cookies, in place of the sign-in redirect (the no-cookie page, or the
+  framed sign-in page above), and the bridge when the
   site's first `/_clax/api/whoami` answers 401 while
   `document.hasStorageAccess()` is false. The shell then asks that
   document for storage access (`{"type": "clax:storage-access"}`,

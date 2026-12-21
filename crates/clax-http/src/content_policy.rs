@@ -149,25 +149,9 @@ pub fn site_policy(
     csp: clax_store::site_sessions::ContentSecurityPolicy,
     kind: PolicyFor,
 ) -> String {
-    use clax_core::frame::{FrameShare, frame_share, frame_sites};
+    use clax_core::frame::frame_sites;
     use clax_store::site_sessions::ContentSecurityPolicy;
-    let mut ancestors = String::from("frame-ancestors 'self'");
-    for o in &site.shells {
-        ancestors.push(' ');
-        ancestors.push_str(o);
-    }
-    if matches!(kind, PolicyFor::LiveRoot | PolicyFor::RootMissing) {
-        match frame_share(active) {
-            FrameShare::None => {}
-            FrameShare::These(ids) => {
-                for id in &ids {
-                    ancestors.push(' ');
-                    ancestors.push_str(&site.origin(id));
-                }
-            }
-            FrameShare::Anyone => ancestors.push_str(" *"),
-        }
-    }
+    let ancestors = frame_ancestors(site, active, kind);
     match kind {
         PolicyFor::Snapshot => ancestors,
         PolicyFor::Other | PolicyFor::RootMissing => lockdown(&ancestors),
@@ -189,6 +173,35 @@ pub fn site_policy(
             p
         }
     }
+}
+
+/// The `frame-ancestors` directive of [`site_policy`]: `'self'` and the
+/// shell's origins, then on the live root ([`PolicyFor::LiveRoot`],
+/// [`PolicyFor::RootMissing`]) the site origin of each artifact the active
+/// `frame.share` names, or `*` for `"*"`. A page of Clax's own that stands
+/// in for the live root in a frame (the framed sign-in page,
+/// [`crate::site_access::framed_signin_page`]) carries it after its own
+/// sources.
+pub fn frame_ancestors(site: &SiteFraming, active: &serde_json::Value, kind: PolicyFor) -> String {
+    use clax_core::frame::{FrameShare, frame_share};
+    let mut ancestors = String::from("frame-ancestors 'self'");
+    for o in &site.shells {
+        ancestors.push(' ');
+        ancestors.push_str(o);
+    }
+    if matches!(kind, PolicyFor::LiveRoot | PolicyFor::RootMissing) {
+        match frame_share(active) {
+            FrameShare::None => {}
+            FrameShare::These(ids) => {
+                for id in &ids {
+                    ancestors.push(' ');
+                    ancestors.push_str(&site.origin(id));
+                }
+            }
+            FrameShare::Anyone => ancestors.push_str(" *"),
+        }
+    }
+    ancestors
 }
 
 /// Response extension: the content route set this response's policy itself

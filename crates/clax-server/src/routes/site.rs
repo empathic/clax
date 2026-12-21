@@ -12,7 +12,9 @@
 //!   its artifact exists: it says nothing of the artifact.
 //! - `/_clax/session?code=&next=`: redeems a site code for a site session
 //!   beside the browser's state cookie ([`clax_http::site_access`]);
-//!   `/_clax/session/start?next=` begins a frame's handshake with a state.
+//!   `/_clax/session/start?next=` begins a frame's handshake with a state;
+//!   `/_clax/session/hand-back?code=&next=` relays a code to the framed
+//!   sign-in page that asked for it.
 //! - `/_clax/api/…`: the page runtime's backend, on this artifact alone
 //!   ([`super::site_api`]).
 //! - `/_clax/…`: the UI's files and the bridge (`crate::shell::static_file`);
@@ -101,6 +103,7 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
         )
         .route("/_clax/session", get(session))
         .route("/_clax/session/start", get(session_start))
+        .route(clax_http::site_access::HAND_BACK_PATH, get(hand_back))
         .route("/_clax/{*path}", get(crate::shell::static_file))
         .merge(site)
         .fallback(|| async { ApiError::not_found() })
@@ -116,7 +119,10 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
 /// may be signing in with it ([`clax_http::site_access::state_for`]). A
 /// code that does not redeem sets no session and sends the browser to
 /// `/site-signin` for `next` ([`clax_http::site_access::signin`]: a frame
-/// that sent none of the site's cookies gets the no-cookie page instead).
+/// that sent none of the site's cookies gets the no-cookie page instead),
+/// except a frame of a private site's live root that another clax may
+/// show, which gets the framed sign-in page again
+/// ([`clax_http::site_access::framed_signin`]).
 async fn session(
     State(s): State<AppState>,
     site: Extension<SiteRequest>,
@@ -134,6 +140,12 @@ async fn session(
         .store_call(move |st| st.site_code_redeem(&code, &aid, state.as_deref()))
         .await?;
     let Some((id, _, partitioned)) = redeemed else {
+        // A frame another clax may show lands back on its sign-in page,
+        // which carries the live root's framing: never a page only the
+        // shell may frame, nor a redirect off the site.
+        if let Some(page) = sa::framed_signin(&s, &headers, &site.artifact, &next).await {
+            return Ok(page);
+        }
         return Ok(sa::signin(&s, &headers, &next));
     };
     let mut res = (StatusCode::FOUND, [(header::LOCATION, next)]).into_response();
@@ -209,6 +221,17 @@ async fn session_start(
 #[derive(serde::Deserialize)]
 struct StartQuery {
     next: Option<String>,
+}
+
+/// `/_clax/session/hand-back?code=<code>&next=<path>`: the page the public
+/// host's `/site-signin` with `frame=1` ends on, top-level in the tab a
+/// framed sign-in page opened; it posts the code to that page alone
+/// ([`clax_http::site_access::hand_back_page`]).
+async fn hand_back(q: Query<SessionQuery>) -> Response {
+    clax_http::site_access::hand_back_page(
+        q.code.as_deref().unwrap_or(""),
+        q.next.as_deref().unwrap_or("/"),
+    )
 }
 
 /// On a clax's own server (`AppState::instance_link`), a site request it
