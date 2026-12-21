@@ -53,11 +53,7 @@ impl World {
     }
 
     fn host(&self) -> MovingAccess<LocalAccess> {
-        MovingAccess::new(
-            LocalAccess::new(self.st.home().clone()),
-            self.st.clone(),
-            true,
-        )
+        MovingAccess::new(LocalAccess::of(&self.st), self.st.clone(), true)
     }
 
     /// A clax of the owner's, moved to its store by `host`.
