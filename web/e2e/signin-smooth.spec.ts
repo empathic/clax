@@ -301,7 +301,7 @@ for (const [form, size] of FORMS) {
         }
       });
 
-      test("the journey: a signed-out visit to /, the landing, sign-in by GitHub, the person's own quickstart, sign-out", async ({ browser }) => {
+      test("the journey: a signed-out visit to /, the landing, sign-in by GitHub, the person's own quickstart, sign-out, and the landing's sign-in again to the gallery", async ({ browser }) => {
         // Five pages, each loaded one response at a time.
         test.setTimeout(HANG_MS);
         const s = await site();
@@ -356,6 +356,20 @@ for (const [form, size] of FORMS) {
           await page.reload({ waitUntil: "commit" });
           const out = await drive(page, again, settled(`!!document.querySelector("[data-testid=github-signin]")`), documents);
           await judge(page, out, "/signin after signing out");
+
+          // The Start page is the account's first sign-in's alone:
+          // signed out, as on a new device, the landing's sign-in opens the gallery.
+          await page.unroute("**/*");
+          await page.goto(`${s.origin}/`);
+          await page.waitForURL(`${s.origin}/start/`);
+          await expect(page.locator("#app .gbar .primary")).toHaveText("Sign in");
+          await page.locator("#app .gbar .primary").click();
+          await page.waitForURL(`${s.origin}/signin?next=%2Fstart%2F`);
+          documents.length = 0;
+          await page.getByTestId("github-signin").click();
+          await page.waitForURL(`${s.origin}/`);
+          await expect(page.locator("#app main.gal")).toBeVisible();
+          expect.soft(documents.at(-1), "the landing's sign-in again").toBe("200 /");
         } finally {
           await s.stop();
         }
