@@ -1,5 +1,5 @@
 import { type Page } from "@playwright/test";
-import { test, expect, type Daemon, lookedMarks, contentFrame, openArtifact, publishAs, publishNext, reach, registerSession, requestFence, seenOf } from "./fixtures";
+import { test, expect, type Daemon, api, lookedMarks, contentFrame, openArtifact, publishAs, publishNext, reach, registerSession, requestFence, seenOf } from "./fixtures";
 import { advance, settle } from "./time";
 import { showThreads } from "./threads-helpers";
 
@@ -107,5 +107,28 @@ async function commentAs(page: Page, aid: string, name: string, body: string): P
     await expect(frame.locator("clax-overlay .o.flash")).toHaveCount(1);
     await card.getByRole("button", { name: "Resolve thread" }).click();
     await expect(card.locator(".hist")).toContainText("alex resolved");
+  });
+
+  test(`each version's "addressed it" sits in the card between the comments before and after it; the latest stays at the foot`, async ({ page }) => {
+    const s = await registerSession(d.base, d.token, "claude", `inline`);
+    const { artifact } = await publishAs(d.base, d.token, s.id, `Inline`, { "index.html": PAGE });
+    await openArtifact(page, d.base, artifact.id, 1);
+    const tid = await commentAs(page, artifact.id, "alex", "Two columns");
+    const reply = (body: string, agent: boolean) => agent
+      ? api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${tid}/comments`, { method: "POST", session: s.id, body: JSON.stringify({ body, author_kind: "agent" }) })
+      : page.evaluate(async ([a, t, text]) => { await fetch(`/api/artifacts/${a}/threads/${t}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: text }) }); }, [artifact.id, tid, body] as const);
+    // Only a thread sent to agents takes an agent's reply.
+    await page.evaluate(async ([a, t]) => { await fetch(`/api/artifacts/${a}/threads/${t}/send`, { method: "POST" }); }, [artifact.id, tid] as const);
+    await reply("Done", true);
+    await publishNext(d.base, d.token, s.id, artifact.id, 1, { addresses: [tid] });
+    await reply("And the footer", false);
+    await reply("Footer too", true);
+    await publishNext(d.base, d.token, s.id, artifact.id, 2, { addresses: [tid] });
+    await openArtifact(page, d.base, artifact.id, 3);
+    await showThreads(page);
+    const card = page.locator(`.thread-card[data-thread="${tid}"]`).first();
+    await expect(card.locator(".card-body").locator(".msg .body, .hist-at, .hist")).toHaveText([
+      "Two columns", "Done", `v2 @${s.name ?? "claude"} addressed it`, "And the footer", "Footer too", new RegExp(`^v3 @${s.name ?? "claude"} addressed it`),
+    ]);
   });
 }

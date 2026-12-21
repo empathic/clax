@@ -67,6 +67,49 @@ export function historyOf(t: Thread, versions: VersionTag[], names: (by: string)
   return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map(x => x.e);
 }
 
+/** A row of a thread card's conversation: a comment, the fold of `earlier`
+ * replies, or a history event placed among the comments. */
+export type ConversationRow<C> = { c: C } | { earlier: number } | { e: HistoryEvent };
+
+/** A thread card's conversation and what is left for the history line at
+ * its foot. Each "vN … addressed it" event sits where that version was
+ * published: after the comments made at or before the version's
+ * `created_at`, before the first one made after it. An event no comment
+ * follows (the latest address, as a rule), one whose version is not in
+ * `versions`, and every other event (sends, the resolve, "working on it",
+ * an address waiting for a snapshot) stay in `foot`, in `history`'s order.
+ * With `fold` (`foldReplies`), the hidden replies become one `earlier` row
+ * whose count is of replies only; an event placed before a hidden reply
+ * folds with it, and one placed before the first reply after the fold
+ * shows just after the fold. */
+export function conversationOf<C extends { created_at: string }>(
+  comments: readonly C[],
+  history: readonly HistoryEvent[],
+  versions: readonly Pick<VersionTag, "n" | "created_at">[],
+  fold: { head: number; hidden: number } | null = null,
+): { rows: ConversationRow<C>[]; foot: HistoryEvent[] } {
+  const before = new Map<number, HistoryEvent[]>();
+  const foot: HistoryEvent[] = [];
+  for (const e of history) {
+    const at = e.agent && e.v !== null && e.verb === "addressed it" ? versions.find(x => x.n === e.v)?.created_at : undefined;
+    const i = at === undefined ? -1 : comments.findIndex(c => c.created_at > at);
+    // The first comment opened the thread: no version addressed it before that.
+    const k = i < 0 ? -1 : Math.max(1, i);
+    if (k < 1 || k >= comments.length) { foot.push(e); continue; }
+    before.set(k, [...(before.get(k) ?? []), e]);
+  }
+  const rows: ConversationRow<C>[] = [];
+  comments.forEach((c, k) => {
+    if (fold && k >= fold.head && k < fold.head + fold.hidden) {
+      if (k === fold.head) rows.push({ earlier: fold.hidden });
+      return;
+    }
+    for (const e of before.get(k) ?? []) rows.push({ e });
+    rows.push({ c });
+  });
+  return { rows, foot };
+}
+
 /** The version a comment is tagged with beside its time: the thread's
  * first comment, the version it was made on; a person's reply, the version
  * current then (none while `versions` is not known); an agent's reply, none

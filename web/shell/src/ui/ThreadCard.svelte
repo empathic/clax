@@ -22,7 +22,7 @@
   import { isSubmitKey } from "../view/composer-model";
   import { type Thread, type Viewer, anchorLabel as pickLabel, anchorTitle } from "../threads";
   import { relativeTime } from "../format";
-  import { type HistoryEvent, type VersionTag, addressedNote, commentVersion } from "../view/history-model";
+  import { type HistoryEvent, type VersionTag, addressedNote, commentVersion, conversationOf } from "../view/history-model";
   import Clip from "./Clip.svelte";
   import Markdown from "./Markdown.svelte";
   import { plainText } from "../view/md-load.svelte";
@@ -267,10 +267,8 @@
   const offerSend = $derived(sendable(t, taken) && canSend);
   // The caller's own Send (the extension's panel), while the box is empty and the card has no menu of its own.
   const legacySend = $derived(!!sendButton && !dests && offerSend && !reply.trim());
-  const shownComments = $derived.by(() => {
-    const f = foldReplies(t.comments.length, earlierShown.has(t.id));
-    return f ? [t.comments[0], f.hidden, ...t.comments.slice(-f.tail)] : t.comments;
-  });
+  // Each version's "addressed it" among the comments, where it was published; the rest of the history at the foot.
+  const convo = $derived(conversationOf(t.comments, history, versions, foldReplies(t.comments.length, earlierShown.has(t.id))));
   // The owner agent (spec 2026-10-08 §12, §26 (e)): its name, with its
   // person when it is not this viewer's (the owner's agents have none; a
   // viewer unknown is taken for the owner); the person shows on hover.
@@ -324,10 +322,14 @@
     <div class="card-body" id={body}>
     {#if elsewhere}<p class="link-where small"><a href={elsewhere.url} target="_blank" rel="noopener noreferrer" onclick={e => e.stopPropagation()}>{elsewhere.label} ↗</a></p>{/if}
     {#if t.clip_url}{#if clip}<Clip load={() => clip(t)} />{:else}<Clip src={t.clip_url} />{/if}{/if}
-    {#each shownComments as c (typeof c === "number" ? "earlier" : c.id)}
-      {#if typeof c === "number"}
+    {#each convo.rows as row ("c" in row ? row.c.id : "e" in row ? `v${row.e.v}` : "earlier")}
+      {#if "earlier" in row}
+        {@const c = row.earlier}
         <button type="button" class="earlier" aria-expanded="false" onclick={e => { e.stopPropagation(); earlierShown.add(t.id); }}><span aria-hidden="true">⋯</span>{c} earlier {c === 1 ? "reply" : "replies"}</button>
+      {:else if "e" in row}
+        <p class="hist-at"><span class={["ev", row.e.agent && "agent"]}><span class="vt">v{row.e.v}</span>{" "}<b>{row.e.who}</b>{" "}{row.e.verb}</span></p>
       {:else}
+      {@const c = row.c}
       {@const note = addressedNote(t, c, versions)}
       {@const v = commentVersion(t, c, versions)}
       {@const ra = remoteAuthor(c)}
@@ -352,9 +354,9 @@
     {#if lines.thread}
       <p class={["st link", lines.thread.failed && "failed"]}><span>{lines.thread.text}</span>{#if lines.thread.retry}{@render retryButton()}{/if}</p>
     {/if}
-    {#if history.length}
+    {#if convo.foot.length}
       <ul class="hist" aria-label="History">
-        {#each history as e, i (i)}{#if i && e.v !== null}<li class="br" aria-hidden="true"></li>{/if}<li class={["ev", e.agent && "agent", i && e.v !== null && "nl"]}>{#if i}{" "}<span class="sep">·</span>{" "}{/if}{#if e.v !== null}<span class="vt">v{e.v}</span>{" "}{/if}<b>{e.who}</b>{" "}{e.verb}</li>{/each}
+        {#each convo.foot as e, i (i)}{#if i && e.v !== null}<li class="br" aria-hidden="true"></li>{/if}<li class={["ev", e.agent && "agent", i && e.v !== null && "nl"]}>{#if i}{" "}<span class="sep">·</span>{" "}{/if}{#if e.v !== null}<span class="vt">v{e.v}</span>{" "}{/if}<b>{e.who}</b>{" "}{e.verb}</li>{/each}
       </ul>
     {/if}
     {#if !readOnly && (!noReply || offerSend)}
@@ -478,7 +480,9 @@
     .hist .br { flex-basis: 100%; height: 0; }
     .hist .nl .sep { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .hist .ev b { font-weight: 600; color: var(--fg); }
-    .hist .ev.agent .vt { background: var(--accent-tint); color: var(--agent-ink); }
+    .hist .ev.agent .vt, .hist-at .ev.agent .vt { background: var(--accent-tint); color: var(--agent-ink); }
+    .hist-at { margin: 8px 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
+    .hist-at .ev b { font-weight: 600; color: var(--fg); }
     .thread-card .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 8px; }
     .thread-card .actions button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
     .thread-card .actions button.primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
