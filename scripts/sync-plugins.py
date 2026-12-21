@@ -117,8 +117,9 @@ def block(plugin, tools):
 def skill(path, parts, tools):
     plugin = path.split("/")[1]
     texts = [block(plugin, tools) if p == TOOLS else part(p) for p in parts]
-    # The marker follows the frontmatter, which must open the file.
-    if parts[0] == "frontmatter.md":
+    # The marker follows the frontmatter, which must open the file: a
+    # first part that opens with `---` is the frontmatter.
+    if texts[0].startswith("---\n"):
         texts[0] += "\n" + MARKER
     else:
         texts.insert(0, MARKER)

@@ -1,7 +1,7 @@
 // The plugin against a fake opencode context and a fake `clax`, which the
 // plugin's own wrapper runs through CLAX_BIN.
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -186,6 +186,42 @@ test("it registers the Clax MCP server and skill", { timeout: HANG_MS }, async (
     assert.equal(skill.path, join(stage, "skills/clax/SKILL.md"));
     assert.ok(!skill.content.startsWith("---"));
     assert.match(skill.content, /## Live feedback in opencode/);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("it registers every skill the plugin ships, each under its directory's name", { timeout: HANG_MS }, async () => {
+  home("skills");
+  // The staged plugin with a second skill, and a directory without a SKILL.md.
+  const two = join(scratch, "plugin-two");
+  cpSync(stage, two, { recursive: true });
+  mkdirSync(join(two, "skills/other"));
+  writeFileSync(join(two, "skills/other/SKILL.md"), "---\nname: other\ndescription: Another skill\n---\n\n# Other\n");
+  mkdirSync(join(two, "skills/notes"));
+  writeFileSync(join(two, "skills/notes/README.md"), "Not a skill.\n");
+  const withTwo: typeof plugin = (await import(pathToFileURL(join(two, "server.ts")).href)).default;
+  const f = fakeContext();
+  const cleanup = await withTwo.setup(f.ctx);
+  try {
+    const clax = readFileSync(join(stage, "skills/clax/SKILL.md"), "utf8");
+    const body = clax.slice(clax.indexOf("\n---\n", 3) + "\n---\n".length);
+    assert.deepEqual(f.skills, [
+      {
+        id: "clax",
+        name: "clax",
+        description: /^description: (.*)$/m.exec(clax)![1],
+        path: join(two, "skills/clax/SKILL.md"),
+        content: body,
+      },
+      {
+        id: "other",
+        name: "other",
+        description: "Another skill",
+        path: join(two, "skills/other/SKILL.md"),
+        content: "\n# Other\n",
+      },
+    ]);
   } finally {
     await cleanup();
   }

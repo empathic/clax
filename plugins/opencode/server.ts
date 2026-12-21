@@ -1,5 +1,5 @@
 // The Clax plugin for opencode (the V2 plugin API, `@opencode/plugin`): the
-// Clax MCP server and skill, a follower per opencode session that wakes it
+// Clax MCP server and skills, a follower per opencode session that wakes it
 // when a comment is sent to it, and the hooks that hand comments over when
 // a session goes idle and end its Clax session when it is deleted.
 //
@@ -7,7 +7,7 @@
 // (`server.ts` at its root). At run time it imports nothing but Node's
 // built-in modules, so the directory needs no install.
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ import type { Plugin, Skill } from "@opencode/plugin";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const WRAPPER = join(ROOT, "scripts", "ensure-clax.sh");
-const SKILL = join(ROOT, "skills", "clax", "SKILL.md");
+const SKILLS = join(ROOT, "skills");
 const AGENT = ["--agent", "opencode"];
 /** Where a session that used Clax is kept, `follow/<session ID>`: true
  * while it has a follower to start with the plugin, false once its Clax
@@ -28,6 +28,15 @@ export function parseSkill(text: string): { description?: string; content: strin
   if (!m) return { content: text };
   const description = /^description:\s*(.*)$/m.exec(m[1])?.[1]?.trim();
   return { description, content: text.slice(m[0].length) };
+}
+
+/** Every skill the plugin ships, `skills/<name>/SKILL.md`: its name and
+ * path, sorted by name. */
+function shippedSkills(): { name: string; path: string }[] {
+  return readdirSync(SKILLS, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && existsSync(join(SKILLS, e.name, "SKILL.md")))
+    .map((e) => ({ name: e.name, path: join(SKILLS, e.name, "SKILL.md") }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Runs the wrapper with `args`, writing `input` to its stdin; its stdout. */
@@ -49,7 +58,7 @@ function hook(event: string, input: Record<string, unknown>): Promise<string> {
 }
 
 async function setup(ctx: Plugin.Context) {
-  const skill = parseSkill(readFileSync(SKILL, "utf8"));
+  const skills = shippedSkills().map((s) => ({ ...s, ...parseSkill(readFileSync(s.path, "utf8")) }));
   await ctx.mcp.transform((editor) => {
     editor.set("clax", {
       type: "local",
@@ -62,13 +71,15 @@ async function setup(ctx: Plugin.Context) {
   });
   await ctx.skill.transform((editor) => {
     // opencode brands these strings in its types only.
-    editor.add({
-      id: "clax" as Skill.ID,
-      name: "clax" as Skill.Name,
-      description: skill.description,
-      path: SKILL as Skill.Info["path"],
-      content: skill.content,
-    });
+    for (const skill of skills) {
+      editor.add({
+        id: skill.name as Skill.ID,
+        name: skill.name as Skill.Name,
+        description: skill.description,
+        path: skill.path as Skill.Info["path"],
+        content: skill.content,
+      });
+    }
   });
 
   // The sessions that used Clax, and the follower of each.

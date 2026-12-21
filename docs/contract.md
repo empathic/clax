@@ -10173,9 +10173,10 @@ layer between a harness and the daemon, each `ok` or failed with the fix:
   count once. Failed when two of the entries are user entries; not failed
   when the second copy is a project entry, which Pi loads only in a project
   it trusts.
-- `skill`: the installed skill's stated version and tool count, and whether
-  it is the skill this binary was built with (for Antigravity, also each
-  file under `skills/clax/references/`).
+- `skill`: the installed `clax` skill's stated version and tool count, and
+  whether each file of the plugin's skills (everything under `skills/`, such
+  as Antigravity's `skills/clax/references/`) is the one this binary
+  carries.
 - `mcp`: whether the daemon has a live session of the harness.
 - `hooks`: the harness's latest lines in `hooks.log`; failed when the latest
   is a `launcher` failure, or when no Claude Code, Grok or Antigravity hook
