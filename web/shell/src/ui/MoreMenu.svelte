@@ -1,9 +1,9 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
-  // The top bar's ⋯ menu: wider than a phone, where the bar has no Threads
-  // button (the closed sidebar's strip and this item reach the threads; the
-  // phone has its Threads tab), it leads with Show threads or Hide threads
+  // The top bar's ⋯ menu: wider than a phone, where the bar has no Activity
+  // button (the closed sidebar's strip and this item reach the drawer; the
+  // phone has its Activity tab), it leads with Show activity or Hide activity
   // (`threads`), as the sidebar is, with the open threads' count, which
   // shows or hides the sidebar and closes the menu with focus back on its
   // button; while an agent's question about the artifact is open and the
@@ -14,7 +14,7 @@
   // (`shell-controls.ts`). Then open raw and copy link, and Versions at phone width,
   // where the version button is hidden; Versions closes the menu and opens
   // the version menu (`onVersions`), and Fork (`onFork`, when the viewer may
-  // fork) forks the shown version. On a live page (`pageHref`, the page's
+  // fork) opens the Fork dialog for the shown version. On a live page (`pageHref`, the page's
   // URL) phone width also lists Open page, and Versions reads Snapshots; where
   // the viewer may clone the artifact (`onClone`), it lists Clone with git at
   // every width (the bar has no Clone button), which opens the Clone dialog;
@@ -31,7 +31,11 @@
   // week's credits, linking to the page that details them. Where the viewer administers the artifact on
   // a hosted Clax (`onAnalytics`), it lists Analytics…. On a hosted
   // Clax that shows Terms of Service and a Privacy Policy (`legal`), it ends
-  // with links to both and to Clax's source on GitHub. A menu button: opening
+  // with links to both and to Clax's source on GitHub. At every width,
+  // before Open raw (after the phone's items), it lists Hide pins or Show
+  // pins (`pins`, the Pins switch, also in the Activity drawer's tab row)
+  // with how many pins the page has, which closes the menu with focus back
+  // on its button. A menu button: opening
   // focuses the first item; Up, Down, Home and End move between the items;
   // Escape, Open raw and Copy link close it with focus back on the button; a
   // press outside, or Tab or focus leaving it, closes it. The items are out of
@@ -48,9 +52,10 @@
   import { tick } from "svelte";
   import { onHost } from "../transport";
   import { ASKING, asking } from "./asking.svelte";
+  import type { PinsSwitch } from "../view/pins-model";
   import type { PublishOpener, ThreadsItem, UsageItem } from "./more-menu.svelte";
 
-  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null, threads = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null; threads?: ThreadsItem | null } = $props();
+  let { rawHref, canCopy, onCopy, onVersions, pageHref = null, getHref = null, onFork, onClone = null, onShare = null, onPublish = null, onPermissions = null, onAnalytics = null, onPeople = null, onBot = null, usage = null, legal = null, inspectHref = null, threads = null, pins = null }: { rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?: (() => void) | null; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: { label: string; open(): void } | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: { terms_url: string; privacy_url: string } | null; inspectHref?: string | null; threads?: ThreadsItem | null; pins?: PinsSwitch | null } = $props();
   let open = $state(false);
   const app = onHost();
   // Phone width, as the bar's `hide-sm` rule draws it; read on each open.
@@ -106,13 +111,14 @@
   </button>
   {#if open}
     <div class="more-menu" role="menu" bind:this={menu}>
-      {#if reach && !phone}<button type="button" role="menuitem" tabindex="-1" class="ghost threads-item" aria-label={`${threads!.open ? "Hide" : "Show"} threads, ${threads!.count} open${asks ? `, ${ASKING}` : ""}`} onclick={() => { close(); threads!.toggle(); }}>{threads!.open ? "Hide" : "Show"} threads <span class="usage-n">{threads!.count}</span></button>{/if}
+      {#if reach && !phone}<button type="button" role="menuitem" tabindex="-1" class="ghost threads-item" aria-label={`${threads!.open ? "Hide" : "Show"} activity, ${threads!.count} open${asks ? `, ${ASKING}` : ""}`} onclick={() => { close(); threads!.toggle(); }}>{threads!.open ? "Hide" : "Show"} activity <span class="usage-n">{threads!.count}</span></button>{/if}
       {#if phone && getHref}<a role="menuitem" tabindex="-1" href={getHref} onclick={close}>Get in Clax</a>{/if}
       {#if phone && onVersions}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onVersions(); }}>{pageHref ? "Snapshots" : "Versions"}</button>{/if}
       {#if phone && onPeople}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onPeople(); }}>People and agents</button>{/if}
       {#if narrow && onBot}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onBot.open(); }}>{onBot.label}</button>{/if}
-      {#if phone && onFork}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onFork(); }}>Fork</button>{/if}
+      {#if phone && onFork}<button type="button" role="menuitem" tabindex="-1" class="ghost" onclick={() => { open = false; onFork(); }}>Fork…</button>{/if}
       {#if phone && pageHref && /^https?:\/\//.test(pageHref)}<a role="menuitem" tabindex="-1" href={pageHref} target="_blank" rel="noopener noreferrer" onclick={close}>Open page</a>{/if}
+      {#if pins}<button type="button" role="menuitem" tabindex="-1" class="ghost pins-item" aria-label={`${pins.on ? "Hide" : "Show"} pins, ${pins.count} on the page`} onclick={() => { close(); pins.toggle(); }}>{pins.on ? "Hide" : "Show"} pins <span class="usage-n">{pins.count}</span></button>{/if}
       {#if app}
         <!-- The app's bar has Share. -->
       {:else if rawHref}
@@ -148,7 +154,7 @@
   .more-menu > a:hover, .more-menu > button:not([aria-disabled]):hover { background: var(--hover); }
   .more-menu > button[aria-disabled]:hover { background: none; }
   .more-menu > button[aria-disabled] { cursor: default; }
-  .more-menu > a.usage, .more-menu > button.threads-item { display: flex; justify-content: space-between; gap: 12px; }
+  .more-menu > a.usage, .more-menu > button.threads-item, .more-menu > button.pins-item { display: flex; justify-content: space-between; gap: 12px; }
   /* The question's dot, over the button's corner: it takes no room. */
   .more.asks > button.icon::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--you); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
   @media (max-width: 700px) { .more.asks > button.icon::after { display: none; } }

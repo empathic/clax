@@ -738,8 +738,9 @@ async function dropText(page: Page, x: number, y: number, text: string) {
         await advance(page, SHELL_QUIET_MS + 500);
         await f.evaluate(v => { (window as unknown as { arm(v: string): void }).arm(v); }, verb);
         await dropText(page, at.x, at.y, "quoted text");
-        // The viewer moves over the page; the page's timer starts.
-        await page.mouse.move(fb.x + 150, fb.y + 300, { steps: 10 });
+        // The viewer moves over the page, clear of the composer beside the
+        // pick; the page's timer starts.
+        await page.mouse.move(fb.x + 600, fb.y + 500, { steps: 10 });
         // Until the activation the viewer's input gave has lapsed: after
         // that, no call of the page's can pass.
         await activationLapsed(page);

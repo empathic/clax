@@ -354,6 +354,11 @@ function commentBodies(v, seen = new Set()) {
   return [...own, ...Object.values(v).flatMap((x) => commentBodies(x, seen))];
 }
 
+/** Thread `tid` of a threads answer (`{threads: [...]}`), or undefined. */
+function threadOf(answer, tid) {
+  return (answer?.threads ?? []).find((t) => t.id === tid);
+}
+
 /** The object's alarm as `GET /_worker/alarm` reads it: when it is set
  * (`at`, ms since the epoch, `null` with none), how far ahead of the
  * object's now (`in`), and how far ahead ClaxBot's driver wants it
@@ -427,6 +432,15 @@ async function main() {
     check(art.artifact.current_version === 2, "the artifact is at version 2 on the Worker", art.artifact.current_version);
     const threads = JSON.stringify(await ok(base, "GET", `/api/artifacts/${aid}/threads`));
     check(threads.includes("Changed it to 06:15."), "ClaxBot's reply is on the thread", threads.slice(0, 500));
+    // The run took the thread as an agent takes one: ClaxBot's session owns
+    // it, sent, and the reply and the version it wrote name that session.
+    const held = threadOf(await ok(base, "GET", `/api/artifacts/${aid}/threads`), tid);
+    check(held?.sent_to_agent === true && held?.owner?.name === "ClaxBot" && held.owner.live === true,
+      "while the run works, the thread is sent and ClaxBot's live session is its owner", held?.owner);
+    const reply = held?.comments?.find((c) => c.author_kind === "agent");
+    check(reply?.agent?.name === "ClaxBot" && reply?.via_harness === "claxbot", "ClaxBot's reply names its session's agent", reply);
+    const v2 = (await ok(base, "GET", `/api/artifacts/${aid}/versions`)).versions?.find((v) => v.n === 2);
+    check(v2?.agent_name === "ClaxBot" && v2?.agent_harness === "claxbot", "version 2 names ClaxBot's session", v2);
     check(fake.seen.every((s) => s.key === KEY), "every model request carried the instance key");
     // The alarm drives; it is kept RESUME_MS ahead, and renewed.
     const a1 = await alarm(base);
@@ -496,6 +510,8 @@ async function main() {
     check(after2.artifact.current_version === 2, "the resumed run published nothing twice", after2.artifact.current_version);
     const replies = (JSON.stringify(await ok(base, "GET", `/api/artifacts/${aid}/threads`)).match(/Changed it to 06:15\./g) ?? []).length;
     check(replies === 1, "and replied once", replies);
+    const released = threadOf(await ok(base, "GET", `/api/artifacts/${aid}/threads`), tid);
+    check(released?.sent_to_agent === true && !released?.owner?.live, "its end released the thread, as an agent's end does", released?.owner);
     const usage = await ok(base, "GET", "/api/me/usage");
     const line = (l) => usage.totals.find((t) => t.line === l);
     check(line("do.requests")?.qty > 0 && line("toolpath.storage")?.qty > 0, "the hosted lines (DO requests, Toolpath storage) are charged", usage.totals.map((t) => t.line));

@@ -287,14 +287,14 @@ test("a thread on another page is read, answered, resolved and reopened in place
   // A reply from elsewhere shows in the open card.
   await api(d.base, d.token, `/api/artifacts/${id}/threads/${tid}/comments`, { method: "POST", body: JSON.stringify({ body: "Seen it." }) });
   await expect(card.locator(".msg .body")).toHaveText(["Name the team.", "Done: the Makers.", "Seen it."]);
-  await card.getByRole("button", { name: "Resolve" }).click();
+  await card.getByRole("button", { name: "Resolve thread" }).click();
   await expect.poll(async () => (await api(d.base, d.token, `/api/artifacts/${id}/threads/${tid}`)).thread.status).toBe("resolved");
   // It stays open where it went (Resolved), and reopens there.
   await expect(head).toHaveAttribute("aria-expanded", "true");
   await card.getByRole("button", { name: "Reopen" }).click();
   await expect.poll(async () => (await api(d.base, d.token, `/api/artifacts/${id}/threads/${tid}`)).thread.status).toBe("open");
   // The card moved back to Open, a new card there, still open, with focus on its head.
-  await expect(page.locator(`.section-open [data-thread="${tid}"]`).getByRole("button", { name: "Resolve" })).toBeVisible();
+  await expect(page.locator(`.section-open [data-thread="${tid}"]`).getByRole("button", { name: "Resolve thread" })).toBeVisible();
   await expect(head).toBeFocused();
   await expect(page).toHaveURL(`${d.base}/a/${id}`);
   // The frame stayed on the index.

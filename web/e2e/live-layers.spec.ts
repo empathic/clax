@@ -191,7 +191,7 @@ test("one person's pointer, selection, pick, typing and drafts show in the other
 
   // Mia types a reply in the thread: "Mia is typing…" and her draft on Alex's card.
   await threads(mia);
-  const reply = mia.locator(`.thread-card[data-thread="${t.id}"] input[aria-label="Reply"]`);
+  const reply = mia.locator(`.thread-card[data-thread="${t.id}"] textarea[aria-label="Reply"]`);
   await reply.click();
   await reply.pressSequentially("Yes, year on year");
   const writers = alex.locator(`.thread-card[data-thread="${t.id}"] .live-writers`);

@@ -5,6 +5,8 @@ export { ApiError } from "./trouble";
 
 export type Artifact = {
   id: string; title: string; description: string | null; icon: string | null;
+  /** It has no title of its own: `title` is its page's `<title>`, else "Untitled" (docs/contract.md "Title on create"). */
+  untitled?: boolean;
   created_at?: string; updated_at: string; current_version: number; pinned: boolean;
   capabilities?: Record<string, unknown>; contract_version?: string; owner_session_id?: string | null;
   /** From `GET /api/artifacts` and `GET /api/artifacts/<id>`: the owner session exists and has not ended. */
@@ -94,6 +96,10 @@ export type ForkedFrom = { artifact_id: string; version: number; title: string |
 export type Participants = { people: { public_id: string; display_name: string | null; seen: number | null }[]; agents: { handle: string; harness: string; live: boolean; name?: string | null; person?: CardPerson;
   /** Another Clax's session (signed in by device code): whose Clax it relays from, "Alex's Clax". */
   via?: string; wakes?: boolean | "unsure";
+  /** When its session started; absent for another Clax's relayed agent and from older daemons. */
+  started_at?: string;
+  /** Its session's branch: sent only to the agent's own person (the owner for the owner's agents). */
+  branch?: string;
   /** Clax's own agent, ClaxBot (spec 2026-10-21-claxbot §6.4), which the
    * Send menu lists first, live or not, under `line`: its availability;
    * `unavailable` says why it is not live. */
@@ -104,8 +110,8 @@ export type Attention = AttentionSummary & { looked: Record<string, string> };
 export type FileMeta = { content_type: string; size: number; sha256?: string };
 export type Version = {
   artifact_id: string; n: number; label: string | null; created_at: string; files: Record<string, FileMeta>;
-  /** The publishing session's agent handle and harness. */
-  agent?: string | null; agent_harness?: string | null;
+  /** The publishing session's agent handle and harness, and its name where it has one. */
+  agent?: string | null; agent_harness?: string | null; agent_name?: string | null;
   /** `sha256:` and the hex SHA-256 of the file manifest; `null` on versions written before content hashes. */
   content_sha256?: string | null;
   /** The agent's note on what changed; the IDs of the threads this version addresses. */
@@ -162,6 +168,10 @@ export function getToken(): Promise<string | null> {
   }
   return tokenPromise;
 }
+/** One agent as `GET /api/agents` lists it: another person's agent has no
+ * handle there, only its name. `person` is its person's public ID; null for
+ * the owner's agents. */
+export type ListedAgent = { handle: string | null; name: string | null; person: string | null; live: boolean; harness?: string | null; builtin?: boolean; state?: string };
 export async function patchArtifact(id: string, patch: Partial<Pick<Artifact, "title" | "description" | "icon" | "pinned">>, token: string): Promise<Artifact> {
   return (await json<{ artifact: Artifact }>(await fetch(`/api/artifacts/${id}`, { method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(patch) }))).artifact;
 }

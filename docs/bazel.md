@@ -85,7 +85,7 @@ never runs `cargo check` into a `target/`; for VS Code, in
 | `cargo nextest run -p clax-server -E 'test(shell)'` | `bazelisk test //crates/clax-server:integration --test_arg=shell` |
 | `cargo build -p clax-cli` | `bazelisk build //crates/clax-cli:clax` (`bazel-bin/crates/clax-cli/clax`) |
 | `pnpm run lint`, `typecheck`, `test` in `web/` | `just web-test`, or `bazelisk test //web:lint //web:typecheck //web:unit` |
-| `pnpm run e2e` in `web/` | `just web-e2e` (`//web:e2e_gesture`, `//web:e2e_chrome_overlay`, `//web:e2e_smooth`, `//web:e2e_smooth_pages`, `//web:e2e_rest`) |
+| `pnpm run e2e` in `web/` | `just web-e2e` (`//web:e2e_gesture`, `//web:e2e_chrome_overlay`, `//web:e2e_smooth`, `//web:e2e_smooth_pages`, `//web:e2e_smooth_inspect`, `//web:e2e_rest`) |
 | `scripts/build-web.sh` | `just web` (copies of Bazel's build into `web/dist` and `web/dist-extension`) |
 
 Use `scripts/bazel-test.sh` rather than `--config=clippy` by hand: it gives
@@ -648,7 +648,7 @@ Performance gates nothing in either (`just perf` measures on demand).
 | web typecheck | `//web:typecheck` |
 | pi extension | `//plugins/pi:typecheck`, `//plugins/pi:test` |
 | opencode plugin | `//plugins/opencode:typecheck`, `//plugins/opencode:test` |
-| playwright browser, web e2e | `//web:e2e_gesture`, `//web:e2e_chrome_overlay`, `//web:e2e_smooth`, `//web:e2e_smooth_pages`, `//web:e2e_rest` (Chromium from `@chromium//:browsers`) |
+| playwright browser, web e2e | `//web:e2e_gesture`, `//web:e2e_chrome_overlay`, `//web:e2e_smooth`, `//web:e2e_smooth_pages`, `//web:e2e_smooth_inspect`, `//web:e2e_rest` (Chromium from `@chromium//:browsers`) |
 | build clax, build tests | the build of `//crates/...` in the one `bazel test` |
 | cargo nextest (or cargo test) | every Rust test target, `tests(//crates/...)`, the integration tests in a few targets per crate |
 | cargo fmt --check | `--config=fmt` over `//crates/...` |

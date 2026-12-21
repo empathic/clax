@@ -42,6 +42,7 @@
   import { BOT, botView, sendToBot, withBot } from "../bot/send.svelte";
   import { type ArtifactController, type Loaded, type ViewState, commentsOff } from "../view/artifact-controller";
   import { emptyLayer, writersIn } from "../view/live-layers";
+  import { attachedThreads, pinsSwitch } from "../view/pins-model";
   import AddressedGroup from "./AddressedGroup.svelte";
   import DrawerChrome from "./DrawerChrome.svelte";
   import { drawer } from "./drawer.svelte";
@@ -65,11 +66,12 @@
     if (target && target !== s.sendTo) ctl.chooseTarget(target);
     send();
   };
+  // A card's Send to the destination its menu chose: that agent, or any (null), for this thread alone.
+  const sendTo = (t: Thread, to: string | null) => { if (to === BOT) void sendToBot(ctl, [t.id]); else ctl.sendThread(t, to); };
   const choose = (h: string) => { botView.choose(ctl.id, h === BOT); if (h !== BOT) ctl.chooseTarget(h); };
-  // A thread sent to the agent that no agent is running to take, and that
-  // ClaxBot has not taken: ClaxBot offers to, where it is available to
-  // this viewer (`BotOffer`).
-  const stranded = (t: Thread) => t.status === "open" && t.sent_to_agent && t.feedback_state?.state === "agent_ended" && !botView.claimed.includes(t.id);
+  // A thread sent to the agent that no agent is running to take: ClaxBot
+  // offers to, where it is available to this viewer (`BotOffer`).
+  const stranded = (t: Thread) => t.status === "open" && t.sent_to_agent && t.feedback_state?.state === "agent_ended";
   const offered = (t: Thread) => !!botView.agent?.live && !s.spectator && stranded(t);
   const always = (t: Thread) => { botView.choose(ctl.id, true); void sendToBot(ctl, [t.id]); };
   // With ClaxBot chosen here ("Always here", or the Send menu), this
@@ -111,16 +113,16 @@
 {/snippet}
 
 <DrawerChrome onClose={() => ctl.togglePanel()}>
-<Sidebar threads={s.threads} resolved={s.resolved} selected={s.selected} file={pageFile} holds={f => ctl.holds(f, s)} me={s.me}
+<Sidebar threads={s.threads} resolved={s.resolved} selected={s.selected} fresh={s.fresh ?? null} onFresh={() => ctl.freshSeen()} file={pageFile} holds={f => ctl.holds(f, s)} me={s.me}
   versions={s.data.versions} shown={ctl.shown(s)} agent={s.data.artifact.owner_name || s.data.artifact.owner_harness || "agent"}
-  working={s.working} commenting={s.commenting} {agents} mine={s.attention?.open_in ?? []}
+  working={s.working} commenting={s.commenting} {agents} people={s.data.artifact.participants?.people} reach={s.reach} onWant={() => ctl.wantReach()} mine={s.attention?.open_in ?? []}
   decided={s.decided} onSeen={t => ctl.look(t)} {clip}
-  onSelect={t => ctl.selectThread(t)} onHover={t => ctl.hover(t)} onSend={t => go(() => [t.id], () => ctl.sendThread(t))}
-  onResolve={t => ctl.resolveThread(t)} onReply={(t, body) => ctl.reply(t, body)}
+  onSelect={t => ctl.selectThread(t)} onHover={t => ctl.hover(t)} onSend={(t, to) => (to === undefined ? go(() => [t.id], () => ctl.sendThread(t)) : sendTo(t, to))}
+  onResolve={t => ctl.resolveThread(t)} onUndo={t => void ctl.undoResolve(t)} onReply={(t, body) => ctl.reply(t, body)}
   selection={s.selection} batchNote={s.batchNote} batchBusy={s.batchBusy} sendTo={target}
   onToggle={(t, shift, order) => ctl.toggleSelect(t, shift, order)} onClear={() => ctl.clearSelection()} onNote={v => ctl.setBatchNote(v)}
   compose={s.spectator || commentsOff(s) ? undefined : { version: ctl.shown(s), host: ctl }} readOnly={!!s.spectator} noReply={commentsOff(s) ? `${COMMENTS_OFF}.` : undefined}
   noSend={commentsOff(s) && s.data.artifact.may_resolve === false} live={s.spectator ? undefined : live}
-  onSendSelection={() => go(() => s.selection.ids, () => ctl.sendSelection())} onSendUnsent={() => go(() => unsent(s.threads, botView.claimed).map(t => t.id), () => ctl.sendUnsent(botView.claimed))} claimed={botView.claimed} onChoose={choose} {above} {parts}
-  view={{ now: sidebarView.now, onChange: v => sidebarView.set(v), side: drawer.prefs.layout === "left" ? "left" : "right" }} />
+  onSendSelection={() => go(() => s.selection.ids, () => ctl.sendSelection())} onSendUnsent={() => go(() => unsent(s.threads).map(t => t.id), () => ctl.sendUnsent())} onChoose={choose} {above} {parts}
+  view={{ now: sidebarView.now, onChange: v => sidebarView.set(v), side: drawer.prefs.layout === "left" ? "left" : "right", pins: s.deleted ? null : pinsSwitch(s.pins, attachedThreads(s.threads, s.resolved, s.file).length, () => ctl.togglePins()) }} />
 </DrawerChrome>

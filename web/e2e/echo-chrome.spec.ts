@@ -119,14 +119,16 @@ test("C and ? are the shell's only letter keys: T, J, K, S, R and Enter do nothi
   await expect(card).toHaveClass(/selected/);
   const sidebar = page.locator("aside.sidebar");
   const panel = await sidebar.isVisible();
-  await page.locator(".topbar h1").click();
+  // A press in the top bar's own padding: the title is a Rename button for
+  // an owner, which would open its text field.
+  await page.locator(".topbar").click({ position: { x: 4, y: 4 } });
   const writes = threadWrites(page, artifact.id);
   for (const k of ["t", "j", "k", "s", "r", "Shift+S", "Enter"]) await page.keyboard.press(k);
   await settle(page);
   expect(writes()).toEqual([]);
   await expect(sidebar).toBeVisible({ visible: panel });
   await expect(card).toHaveClass(/selected/);
-  await expect(card.getByRole("textbox", { name: "Reply" })).not.toBeFocused();
+  await expect(card.getByRole("combobox", { name: "Reply" })).not.toBeFocused();
   const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; sent_to_agent: boolean }[] };
   expect(list.find(x => x.id === t.id)).toMatchObject({ status: "open", sent_to_agent: false });
   await page.keyboard.press("Shift+?");
@@ -164,7 +166,7 @@ test("after a reload the page's publish caused, the viewer's typing stays inert 
   await expect(comment).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toHaveCount(0);
   // The viewer's own press in the shell gives the keys back, and a later load starts with them.
-  await page.locator(".topbar h1").click();
+  await page.locator(".topbar").click({ position: { x: 4, y: 4 } });
   await page.keyboard.press("c");
   await expect(comment).toHaveAttribute("aria-pressed", "true");
   await page.reload();
@@ -251,7 +253,7 @@ for (const closer of ["Space", "Enter", "Escape"]) {
     const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; sent_to_agent: boolean }[] };
     expect(list.find(x => x.id === t.id)).toMatchObject({ status: "open", sent_to_agent: false });
     // The viewer's own press in the shell gives the keys back.
-    await page.locator(".topbar h1").click();
+    await page.locator(".topbar").click({ position: { x: 4, y: 4 } });
     await page.keyboard.press("c");
     await expect(comment).toHaveAttribute("aria-pressed", "true");
   });
@@ -454,19 +456,20 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     await page.locator(".thread-card").first().waitFor();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
-    const send = page.getByRole("button", { name: /^Send to / });
-    await expect.poll(() => tabsFromPin(send)).toBe(14);
+    const send = page.locator("aside.sidebar").getByRole("button", { name: /^Send to / });
+    await expect.poll(() => tabsFromPin(send)).toBe(16);
     await frame.locator("#a").click();
     // No stop mounted late, after the count above.
-    expect(await tabsFromPin(send)).toBe(14);
-    // What looks like a sixteen-field form: Smith, Jones, Unit, City, Zone,
-    // Box, Code, Main, Lot, Apt, Zip, Ward, Ref, Pike, Elm, New York. Its
-    // Tabs walk the pin, the drawer's four layouts, Hide threads and its
-    // edge, New comment, Send N unsent, the sidebar's selected tab and its
-    // "1 needs you", the card's box, its head and Resolve, so the Space in
-    // "New York" lands on Send.
-    await typeOn(page, [..."Smith", "Tab", ..."Jones", "Tab", ..."Unit", "Tab", ..."City", "Tab", ..."Zone", "Tab", ..."Box", "Tab", ..."Code", "Tab", ..."Main", "Tab", ..."Lot", "Tab", ..."Apt", "Tab", ..."Zip", "Tab", ..."Ward", "Tab", ..."Ref", "Tab", ..."Pike", "Tab", ..."Elm", "Tab", ..."New", "Space", ..."York"], 0);
-    await expect(page.locator(".act-hint").filter({ hasText: /^Click to send$/ })).toHaveCount(1);
+    expect(await tabsFromPin(send)).toBe(16);
+    // What looks like an eighteen-field form: Smith, Jones, Unit, City, Zone,
+    // Box, Code, Main, Lot, Apt, Zip, Ward, Ref, Elm, Oak, Pike, Lane, New
+    // York. Its Tabs walk the pin, the drawer's title, its four layouts, its
+    // collapse control and its edge, New comment, Send N unsent, the
+    // sidebar's selected tab, the Pins switch, the card's box, its head,
+    // Resolve and its Reply box (which takes "Lane", so the button reads
+    // Reply), so the Space in "New York" lands on that button.
+    await typeOn(page, [..."Smith", "Tab", ..."Jones", "Tab", ..."Unit", "Tab", ..."City", "Tab", ..."Zone", "Tab", ..."Box", "Tab", ..."Code", "Tab", ..."Main", "Tab", ..."Lot", "Tab", ..."Apt", "Tab", ..."Zip", "Tab", ..."Ward", "Tab", ..."Ref", "Tab", ..."Elm", "Tab", ..."Oak", "Tab", ..."Pike", "Tab", ..."Lane", "Tab", ..."New", "Space", ..."York"], 0);
+    await expect(page.locator(".act-hint").filter({ hasText: /^Click to reply$/ })).toHaveCount(1);
     expect(await threadState(artifact.id, t.id)).toMatchObject({ status: "open", sent_to_agent: false });
   });
 
@@ -478,19 +481,18 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     await page.locator(".thread-card").first().waitFor();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
-    const reply = page.getByRole("textbox", { name: "Reply" });
-    await expect.poll(() => tabsFromPin(reply)).toBe(15);
+    const reply = page.getByRole("combobox", { name: "Reply" });
+    await expect.poll(() => tabsFromPin(reply)).toBe(14);
     await frame.locator("#a").click();
     // No stop mounted late, after the count above.
-    expect(await tabsFromPin(reply)).toBe(15);
+    expect(await tabsFromPin(reply)).toBe(14);
     const writes = threadWrites(page, artifact.id);
-    // The pin, the drawer's four layouts, Hide threads and its edge, New
-    // comment, the sidebar's selected tab and its "1 needs you", the card's
-    // box, its head, Resolve, the Send button and its
-    // target menu (no agent is running to take the thread, so it may be
-    // sent on), then the Reply field: the Escape a page can coax ("Esc to
-    // close") clears nothing.
-    await typeOn(page, [..."Smith", "Tab", ..."Jones", "Escape", "Tab", ..."Unit", "Tab", ..."City", "Tab", ..."Zone", "Tab", ..."Box", "Tab", ..."Code", "Tab", ..."Ref", "Tab", ..."Ward", "Tab", ..."Main", "Tab", ..."Apt", "Tab", ..."Flat", "Tab", ..."Lane", "Tab", ..."Town", "Tab", ..."Pike", "Tab", ..."Elm", "Tab", ..."pwd", "Space", ..."hunter2", "Enter"], 0);
+    // The pin, the drawer's title, its four layouts, its collapse control and
+    // its edge, New comment, the sidebar's selected tab, the Pins switch, the
+    // card's box, its head and Resolve, then the Reply field (before the card's Send button and its
+    // target menu: no agent is running to take the thread, so it may be
+    // sent on): the Escape a page can coax ("Esc to close") clears nothing.
+    await typeOn(page, [..."Smith", "Tab", ..."Jones", "Escape", "Tab", ..."Unit", "Tab", ..."City", "Tab", ..."Zone", "Tab", ..."Box", "Tab", ..."Code", "Tab", ..."Ref", "Tab", ..."Ward", "Tab", ..."Main", "Tab", ..."Apt", "Tab", ..."Lot", "Tab", ..."Zip", "Tab", ..."Flat", "Tab", ..."Lane", "Tab", ..."pwd", "Space", ..."hunter2", "Enter"], 0);
     await settle(page);
     expect(writes()).toEqual([]);
     const { threads: list } = await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads`) as { threads: { id: string; status: string; comments: unknown[] }[] };
@@ -521,21 +523,24 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     await page.locator(".thread-card").first().waitFor();
     // The pin is placed too: the viewer's Tabs walk it.
     await expect(page.locator("button.thread-pin")).toHaveCount(1);
-    const send = page.getByRole("button", { name: /^Send to / });
-    await expect.poll(() => tabsFromPin(send)).toBe(14);
+    const send = page.locator("aside.sidebar").getByRole("button", { name: /^Send to / });
+    await expect.poll(() => tabsFromPin(send)).toBe(16);
     await frame.locator("#b").click();
     await page.keyboard.press("Tab");
     await expect(page.locator("button.thread-pin")).toBeFocused();
-    // On through the drawer's four layouts, Hide threads and its edge, New
-    // comment, Send N unsent, the sidebar's selected tab and its "1 needs
-    // you", the card's box, its head and Resolve, until Send has focus; the
+    // Focus on the pin shows its card beside it, inert: Tab walks past it.
+    await expect(page.locator(".pin-card")).toBeVisible();
+    // On through the drawer's title, its four layouts, its collapse control
+    // and its edge, New comment, Send N unsent, the sidebar's selected tab,
+    // the Pins switch, the card's box, its head, Resolve and its Reply box,
+    // until Send has focus; the
     // count of stops between bounds the walk.
     const stops = await tabsFromPin(send);
     for (let i = 0; i < stops && !(await send.evaluate(el => el === document.activeElement)); i++) await page.keyboard.press("Tab");
     await expect(send).toBeFocused();
     const writes = threadWrites(page, artifact.id);
     await page.keyboard.press("Space");
-    await expect(page.locator(".thread-card .act-hint")).toHaveText("Click to send");
+    await expect(page.locator("aside.sidebar .thread-card .act-hint")).toHaveText("Click to send");
     await page.keyboard.press("Escape");
     await page.keyboard.press("Enter");
     await settle(page);

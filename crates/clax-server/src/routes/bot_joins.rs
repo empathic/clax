@@ -150,9 +150,11 @@ pub fn joined_bindings(
 /// host's operation or for what one reads, and so a run whose threads
 /// hold one is made as a run with no join. The person's own comment is
 /// one they wrote as a viewer under their own public ID, not through a
-/// page (`via_page`); ClaxBot's reply is an agent comment of no session
-/// under ClaxBot's name ([`clax_http::bot::NAME`], or "ClaxBot (for
-/// <name>)"). Every other comment, a thread that is not there, and an
+/// page (`via_page`); ClaxBot's reply is an agent comment under ClaxBot's
+/// name ([`clax_http::bot::NAME`], or "ClaxBot (for <name>)") by a run's
+/// session (harness [`clax_store::bot_sessions::BOT_HARNESS`], which no
+/// agent may register: `routes::sessions::HARNESSES`), or, written before
+/// runs had sessions, by none. Every other comment, a thread that is not there, and an
 /// owner that is not known count as someone else's words. With no
 /// threads, `true`.
 ///
@@ -177,9 +179,15 @@ pub fn only_the_senders_words(st: &Store, person: &str, thread_ids: &[String]) -
             let by_sender = c.author_kind == AUTHOR_VIEWER
                 && !c.via_page
                 && c.author_public_id.as_deref() == Some(senders.as_str());
+            let by_run = match (&c.via_harness, &c.agent) {
+                (None, None) => true,
+                (Some(h), Some(a)) => {
+                    h == clax_store::bot_sessions::BOT_HARNESS && a.name == clax_http::bot::NAME
+                }
+                _ => false,
+            };
             let by_claxbot = c.author_kind == AUTHOR_AGENT
-                && c.via_harness.is_none()
-                && c.agent.is_none()
+                && by_run
                 && (c.author_name == clax_http::bot::NAME || c.author_name.starts_with(&claxbots));
             by_sender || by_claxbot
         });

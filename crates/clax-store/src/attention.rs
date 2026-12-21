@@ -37,6 +37,27 @@ pub struct AgentView {
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wakes: Option<serde_json::Value>,
+    /// When its session started (RFC 3339), for how long it has been live.
+    /// Set by the daemon from [`AgentView::session_started_at`] for the
+    /// browsers it marks `wakes` for (the owner, connected people); absent
+    /// otherwise, so agents' outputs stay as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// Its session's start as stored; `None` for another Clax's session,
+    /// whose start is not its agent's. Never serialised.
+    #[serde(skip)]
+    pub session_started_at: Option<String>,
+    /// The branch its session's repository was on when its harness last
+    /// registered or joined. Set by the daemon from
+    /// [`AgentView::session_branch`] for the agent's own person alone, who
+    /// is the one a branch name tells something private to; absent
+    /// otherwise and when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Its session's branch as stored; never serialised: a listing copies
+    /// it to [`AgentView::branch`] for the viewers it shows it to.
+    #[serde(skip)]
+    pub session_branch: Option<String>,
     /// Its session; never serialised.
     #[serde(skip)]
     pub session_id: String,
@@ -163,8 +184,9 @@ macro_rules! people_sql {
 /// it (live, and the owner or a watcher), as `live_agent` checks. Activity:
 /// the newest of its versions, its comments on the artifact's threads and its
 /// watch, else its registration. SQLite's many-argument MAX is NULL when any
-/// argument is, hence the COALESCEs. Ordered by artifact, then live first,
-/// most recently active first.
+/// argument is, hence the COALESCEs. `branch` and `started_at` are its
+/// session's. Ordered by artifact, then live first, most recently active
+/// first.
 macro_rules! agents_sql {
     ($arts:expr) => {
         concat!(
@@ -175,7 +197,7 @@ macro_rules! agents_sql {
                 UNION SELECT a.id, a.owner, v.session_id FROM arts a CROSS JOIN versions v ON v.artifact_id = a.id
                        WHERE v.session_id IS NOT NULL),
             ranked AS (
-                SELECT k.aid, s.id, s.agent_handle, s.harness, s.name, s.person,
+                SELECT k.aid, s.id, s.agent_handle, s.harness, s.name, s.person, s.branch, s.started_at,
                        (SELECT w.relay_name FROM watches w WHERE w.session_id = s.id AND w.artifact_id = k.aid) AS relay_name,
                        (SELECT w.relay_harness FROM watches w WHERE w.session_id = s.id AND w.artifact_id = k.aid) AS relay_harness,
                        (s.grant_id IS NOT NULL AND EXISTS (SELECT 1 FROM device_codes d WHERE d.grant_id = s.grant_id)) AS relay,
@@ -188,8 +210,8 @@ macro_rules! agents_sql {
                            COALESCE((SELECT w.created_at FROM watches w WHERE w.session_id = s.id AND w.artifact_id = k.aid), ''),
                            s.started_at) AS active_at
                   FROM rel k CROSS JOIN sessions s ON s.id = k.sid)
-            SELECT aid, agent_handle, harness, live, name, person, relay_name, relay_harness, relay, id, hsk, gr FROM
-              (SELECT aid, agent_handle, harness, live, name, person, relay_name, relay_harness, relay, id, hsk, gr,
+            SELECT aid, agent_handle, harness, live, name, person, relay_name, relay_harness, relay, id, hsk, gr, branch, started_at FROM
+              (SELECT aid, agent_handle, harness, live, name, person, relay_name, relay_harness, relay, id, hsk, gr, branch, started_at,
                       ROW_NUMBER() OVER (PARTITION BY aid ORDER BY live DESC, active_at DESC, id) AS rn
                  FROM ranked)
              WHERE rn <= :limit ORDER BY aid, rn"
@@ -366,13 +388,16 @@ fn summaries_in(
         let (artifact, tid): (String, String) = (r.get(0)?, r.get(1)?);
         let (open, addressed_v, replied): (bool, Option<u32>, bool) =
             (r.get(2)?, r.get(3)?, r.get(4)?);
+        // A resolved thread needs no one: it counts toward nothing here,
+        // and reopening it brings back what it held.
+        if !open {
+            return Ok(());
+        }
         let s = out.entry(artifact).or_default();
-        if open {
-            s.open_in.push(tid.clone());
-            if addressed_v.is_some() {
-                s.addressed_v = s.addressed_v.max(addressed_v);
-                s.addressed.push(tid.clone());
-            }
+        s.open_in.push(tid.clone());
+        if addressed_v.is_some() {
+            s.addressed_v = s.addressed_v.max(addressed_v);
+            s.addressed.push(tid.clone());
         }
         if replied {
             s.new_replies.push(tid);
@@ -455,6 +480,9 @@ fn participants_in(c: &Connection, aid: Option<&str>) -> Result<BTreeMap<String,
         let (relay_name, relay_harness, relay): (Option<String>, Option<String>, bool) =
             (r.get(6)?, r.get(7)?, r.get(8)?);
         let via = relay.then(|| relay_via(&person.name));
+        // Another Clax's session relays for an agent there: its own branch
+        // and start are not that agent's, so neither is shown.
+        let (session_branch, started_at): (Option<String>, String) = (r.get(12)?, r.get(13)?);
         out.entry(r.get(0)?).or_default().agents.push(AgentView {
             handle: r.get(1)?,
             harness: relay_harness.unwrap_or(r.get(2)?),
@@ -463,6 +491,10 @@ fn participants_in(c: &Connection, aid: Option<&str>) -> Result<BTreeMap<String,
             person,
             via,
             wakes: None,
+            started_at: None,
+            session_started_at: (!relay).then_some(started_at),
+            branch: None,
+            session_branch: session_branch.filter(|_| !relay),
             session_id: r.get(9)?,
             harness_session_known: r.get(10)?,
             grant: r.get(11)?,

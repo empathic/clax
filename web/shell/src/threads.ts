@@ -227,12 +227,29 @@ export function respaced(quote: string | null | undefined, text: unknown): strin
 
 /** A short label for an anchor: the quote (its `label` when it has one) in
  * «», else `Area in <selector> (<w>% × <h>%)` for a drawn area, else the
- * selector. */
+ * element's name as read at pick time (`name`), else the selector. */
 export function anchorLabel(a: Anchor): string {
   const q = (respaced(a.quote, a.label) ?? a.quote)?.replace(/\s+/g, " ").trim();
   if (q) return `«${q.length > 80 ? `${q.slice(0, 80)}…` : q}»`;
   if (a.kind === "area") return areaLabel(a);
-  return a.kind === "custom" ? `custom: ${a.custom_name ?? ""}` : a.selector ?? "";
+  if (a.kind === "custom") return `custom: ${a.custom_name ?? ""}`;
+  return a.name?.trim() || (a.selector ?? "");
+}
+
+/** What an anchor label means, for its title: what the comment is anchored
+ * to, by kind, that a press shows it (`press`), and that it stays with that part of
+ * the page across versions; for a whole-artifact comment, that it is on no
+ * part of the page. */
+export function anchorTitle(a: Anchor, press = true): string {
+  if (a.kind === "artifact") return "On the whole artifact, not one part of the page.";
+  const named = a.name?.trim();
+  const q = (respaced(a.quote, a.label) ?? a.quote)?.replace(/\s+/g, " ").trim();
+  const short = (x: string) => (x.length > 80 ? `${x.slice(0, 80)}…` : x);
+  const what = a.kind === "range" && q ? `the text «${short(q)}»`
+    : a.kind === "area" ? `an area drawn in ${named ? `“${short(named)}”` : `the element ${a.selector ?? ""}`}`
+    : a.kind === "custom" ? `the part the page names “${a.custom_name ?? ""}”`
+    : named ? `“${short(named)}”` : q ? `«${short(q)}»` : `the element ${a.selector ?? ""}`;
+  return `Anchored to ${what} on the page.${press ? " Press to show it." : ""}\nThe comment stays with this part of the page across versions.`;
 }
 
 /** `Area in <selector> (<w>% × <h>%)`: the share of its element's width and

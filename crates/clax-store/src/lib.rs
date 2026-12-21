@@ -110,6 +110,7 @@ pub mod bot_joins;
 pub mod bot_messages;
 pub mod bot_pending;
 pub mod bot_runs;
+pub mod bot_sessions;
 pub mod bot_settings;
 pub mod bot_surfaces;
 pub mod bot_web;

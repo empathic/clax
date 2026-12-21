@@ -268,7 +268,7 @@ describe("ClaxBot in the artifact view", () => {
     history.replaceState(null, "", "/");
   });
 
-  it("claims its runs' threads, and loads the version a run this viewer follows published once it finishes", async () => {
+  it("loads the version a run this viewer follows published once it finishes", async () => {
     history.replaceState(null, "", "/a/7q3k9mzx2b4t");
     const stream = sse();
     daemon({
@@ -282,7 +282,6 @@ describe("ClaxBot in the artifact view", () => {
     const ctl = { id: "7q3k9mzx2b4t", state, selectThread: vi.fn(), here: () => "/a/7q3k9mzx2b4t" } as unknown as ArtifactController;
     const m = mount(ArtifactBot, { ctl });
     await settle();
-    expect(botView.claimed).toEqual(["t_brief"]);
     botView.open("r1");
     flush();
     await settle();

@@ -48,12 +48,15 @@ const span = (doc: Document, cls: string, text: string): HTMLSpanElement => {
 
 /** Hides the chips of `box` that do not fit whole on its line, last first
  * (the first too: a chip is never cut to a sliver), and says how many in
- * its "+N" (`.tmore[data-over]`). A no-op where the chips are not laid out
+ * its "+N" (`.tmore[data-over]`), and holds the box as wide as its buttons
+ * (with no tags, Add tags alone). A no-op where the chips are not laid out
  * (at phone width, or with no layout at all). */
 export function fitTitleTags(box: HTMLElement): void {
   const chips = box.querySelector<HTMLElement>(":scope > .tchips");
   const more = box.querySelector<HTMLElement>(":scope > .tmore");
-  if (!chips || !more) return;
+  if (!chips) return;
+  // With no tags there is no "+N", and Add tags alone still holds its column.
+  if (!more) { holdButtons(box, chips); return; }
   const all = [...chips.children] as HTMLElement[];
   for (const c of all) c.hidden = false;
   more.removeAttribute("data-over");

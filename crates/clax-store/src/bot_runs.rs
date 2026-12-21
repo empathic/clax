@@ -1815,7 +1815,7 @@ impl Store {
                     serde_json::to_string(&new.clax_request()).expect("serialisable IDs")
                 ],
             )?;
-            let mut rec = AuditRecord::new(AuditKind::BotRunStart, now)
+            let mut rec = AuditRecord::new(AuditKind::BotRunStart, now.clone())
                 .with("run", id.as_str())
                 .with("request", new.request.as_str())
                 .with("thread_ids", new.thread_ids.clone())
@@ -1823,6 +1823,19 @@ impl Store {
                 .with("key_source", new.key_source.as_str());
             rec.ids.artifact = Some(new.artifact_id.clone());
             self.record_audit(tx, ctx, rec)?;
+            // A run of threads takes them, as an agent takes a thread
+            // (`crate::bot_sessions`).
+            if new.request == RequestKind::Thread && !new.thread_ids.is_empty() {
+                self.bot_take_in(
+                    tx,
+                    ctx,
+                    &id,
+                    &new.artifact_id,
+                    &new.person,
+                    &new.thread_ids,
+                    &now,
+                )?;
+            }
             Ok(run_in(tx, &id)?.expect("the run was just made"))
         }
     }
@@ -2549,6 +2562,9 @@ impl Store {
                     .with("credits_milli", total);
                 file_on(&mut rec, subject);
                 self.record_audit(tx, ctx, rec)?;
+                // Its session ends with it, releasing the threads it holds
+                // (`crate::bot_sessions`).
+                self.bot_end_in(tx, ctx, id, &now)?;
             }
             let step = Step {
                 committed_at: Some(now),

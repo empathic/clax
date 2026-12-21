@@ -95,7 +95,6 @@ async function postFromComposer(page: Page, aid: string, text: string) {
   await frame.locator("h2").click();
   const composer = page.locator(".composer");
   await expect(composer).toBeVisible();
-  await expect(composer).toContainText("Markdown supported");
   await composer.locator("textarea").fill(text);
   if (process.env.CLAX_MD_SHOTS) {
     mkdirSync(process.env.CLAX_MD_SHOTS, { recursive: true });
@@ -146,7 +145,7 @@ test("a Markdown comment and an agent's reply render as elements, with no image,
 
   // The agent's reply renders the same way: its heading set under the page's.
   await card.getByRole("button", { name: /^Send to / }).click();
-  await expect(card.locator(".waiting")).toContainText("sent");
+  await expect(card.locator(".waiting")).toContainText(/sent/i);
   const tid = (await card.getAttribute("data-thread"))!;
   await api(d.base, d.token, `/api/artifacts/${artifact.id}/threads/${tid}/comments`, { method: "POST", session: s.id, body: JSON.stringify({ body: REPLY, author_kind: "agent" }) });
   const reply = card.locator(".msg.agent .body");

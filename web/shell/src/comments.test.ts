@@ -1,8 +1,8 @@
-import type { Component } from "svelte";
+import { type Component, createRawSnippet } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchTrusted } from "../../bridge/test/trusted";
 import { flush, mount } from "./test/svelte";
-import { type Thread, areaLabel } from "./threads";
+import { type Thread, anchorLabel, anchorTitle, areaLabel } from "./threads";
 import Composer from "./ui/Composer.svelte";
 import Pins from "./ui/Pins.svelte";
 import Sidebar from "./ui/Sidebar.svelte";
@@ -118,6 +118,31 @@ describe("Pins", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lets a card that stays go on a pointer's click on its pin, and closes it on a tap or Enter there", () => {
+    const card = createRawSnippet(() => ({ render: () => `<p class="c">card</p>` }));
+    const onSelect = vi.fn(), onRelease = vi.fn();
+    const { root, done } = mountIt(Pins, { threads: [thread("a")], resolved: { a: at("a", 40) }, onSelect, onRelease, width: 800, card });
+    const pin = root.querySelector<HTMLButtonElement>("button.thread-pin")!;
+    const press = (pointerType: string, detail = 1) => flush(() => { const down = new Event("pointerdown", { bubbles: true }); Object.defineProperty(down, "pointerType", { value: pointerType }); pin.dispatchEvent(down); pin.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); });
+    press("mouse");
+    expect(root.querySelector(".pin-card")).not.toBeNull();
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    // A mouse click on its pin: no longer kept (a hover card), the selection undone; still open under the pointer.
+    press("mouse");
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(root.querySelector(".pin-card")).not.toBeNull();
+    // Kept again, then a tap on its pin closes it.
+    press("mouse");
+    press("touch");
+    expect(root.querySelector(".pin-card")).toBeNull();
+    // And Enter (a click with no pointer: detail 0).
+    press("mouse");
+    press("mouse", 0);
+    expect(root.querySelector(".pin-card")).toBeNull();
+    done();
   });
 
   it("keeps a full-width region's pin inside the stage and clear of the frame's scrollbar", () => {
@@ -349,7 +374,8 @@ describe("the submit shortcut", () => {
     const status = m.root.querySelector<HTMLElement>("[role=status]")!;
     expect(status.textContent).toBe("Taking the screenshot…");
     expect(status.id).not.toBe("");
-    expect(postButton.getAttribute("aria-describedby")).toBe(status.id);
+    // The status line first, then who hears of it (the route line, read with the button).
+    expect(postButton.getAttribute("aria-describedby")!.split(" ")).toEqual([status.id, m.root.querySelector(".route")!.id]);
     const ta = m.root.querySelector("textarea")!;
     flush(() => { ta.value = "Ship it"; ta.dispatchEvent(new Event("input", { bubbles: true })); });
     flush(() => { postButton.click(); });
@@ -357,7 +383,7 @@ describe("the submit shortcut", () => {
     expect(status.textContent).toBe("Posting once the screenshot is taken…");
     m.update({ draft: { ...d, capturing: false, clipToken: undefined, clipError: "blank" }, onCancel: vi.fn(), onSubmit });
     expect(m.root.querySelector("[role=status]")!.textContent).toBe("No screenshot: blank");
-    expect(postButton.hasAttribute("aria-describedby")).toBe(false);
+    expect(postButton.getAttribute("aria-describedby")).toBe(m.root.querySelector(".route")!.id);
     m.done();
   });
 
@@ -378,7 +404,7 @@ describe("the submit shortcut", () => {
   it("sends a sidebar reply on Cmd+Enter or Ctrl+Enter, never an empty one or mid-composition", () => {
     const onReply = vi.fn();
     const { root, done } = mountIt(Sidebar, { versions: [], shown: 1, agent: "claude", threads: [thread("a")], resolved: {}, now: new Date(), selected: null, onSelect: vi.fn(), onSend: vi.fn(), onResolve: vi.fn(), onReply });
-    const input = root.querySelector<HTMLInputElement>("input[aria-label=Reply]")!;
+    const input = root.querySelector<HTMLInputElement>("textarea[aria-label=Reply]")!;
     const typeText = (v: string) => flush(() => { input.value = v; input.dispatchEvent(new Event("input", { bubbles: true })); });
     key(input, { metaKey: true });
     typeText("First reply.");
@@ -392,5 +418,23 @@ describe("the submit shortcut", () => {
     expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "a" }), "Second reply.");
     expect(onReply).toHaveBeenCalledTimes(2);
     done();
+  });
+});
+
+describe("anchorLabel and anchorTitle", () => {
+  it("label an element by its quote, else its name, else its selector, and say what a press does and that it stays across versions", () => {
+    const el = { ...anchor, quote: null, selector: "#title" };
+    expect(anchorLabel(el)).toBe("#title");
+    expect(anchorTitle(el)).toBe("Anchored to the element #title on the page. Press to show it.\nThe comment stays with this part of the page across versions.");
+    const named = { ...el, name: "Chart under ‘p95’" };
+    expect(anchorLabel(named)).toBe("Chart under ‘p95’");
+    expect(anchorTitle(named)).toMatch(/^Anchored to “Chart under ‘p95’” on the page\. Press to show it\./);
+    expect(anchorLabel(anchor)).toBe("«Goals»");
+    expect(anchorTitle(anchor)).toMatch(/^Anchored to «Goals» on the page\./);
+    expect(anchorTitle({ ...anchor, kind: "range" })).toMatch(/^Anchored to the text «Goals» on the page\./);
+    expect(anchorTitle({ ...el, kind: "area" })).toMatch(/^Anchored to an area drawn in the element #title on the page\./);
+    expect(anchorTitle({ ...el, kind: "custom", custom_name: "Revenue row" })).toMatch(/^Anchored to the part the page names “Revenue row” on the page\./);
+    expect(anchorTitle(el, false)).toBe("Anchored to the element #title on the page.\nThe comment stays with this part of the page across versions.");
+    expect(anchorTitle({ ...el, kind: "artifact", selector: null, file: "" })).toBe("On the whole artifact, not one part of the page.");
   });
 });

@@ -531,7 +531,10 @@ impl ServerHost {
     }
 
     /// The plan of ClaxBot's reply `markdown` on the run's thread `tid`,
-    /// as agent ClaxBot for its person, announced as any comment is.
+    /// as agent ClaxBot for its person, announced as any comment is; by
+    /// the run's session where its take made one
+    /// (`Store::bot_session`), so the reply names its agent as an agent's
+    /// reply by its session does.
     fn reply_plan<'s>(&'s self, cx: &OpCtx<'_>, tid: &str, markdown: &str) -> WritePlan<'s> {
         let (state, ctx, run, tid, body) = (
             self.state.clone(),
@@ -550,7 +553,7 @@ impl ServerHost {
                             author_kind: clax_core::model::AUTHOR_AGENT,
                             author_name: ServerHost::author(st, &run),
                             author_public_id: None,
-                            via_session_id: None,
+                            via_session_id: st.bot_session(&run.id)?,
                             body,
                             via_page: false,
                         };
@@ -1019,8 +1022,11 @@ impl BotHost for ServerHost {
                                 "update",
                             )
                         };
+                        // By the run's session, where its take made one, as
+                        // an agent's version is by its session.
+                        let by = st.bot_session(&run.id)?;
                         let j = st
-                            .publish_version_journaled(&ctx, &id, p, None, &entry, &guard)
+                            .publish_version_journaled(&ctx, &id, p, by.as_deref(), &entry, &guard)
                             .await?;
                         if let Some(a) = st.get_artifact(&id)? {
                             events.publish(clax_core::Event::Version {
@@ -1069,15 +1075,26 @@ impl BotHost for ServerHost {
         if on {
             return;
         }
-        // The run ended (or stopped): the people queued on its threads
-        // meanwhile start their follow-ups, one thread's at a time.
+        // The run ended (or stopped): its end released its threads
+        // (`clax_store::bot_sessions`), and the people queued on them
+        // meanwhile start their follow-ups, one thread's at a time, each
+        // taking its thread again; the threads are announced as they are
+        // then.
         let (bot, id, wake) = (self.state.bot.clone(), run.id.clone(), self.wake.clone());
+        let ctx = self.state.feedback_ctx();
         let started = self
             .state
             .store
-            .call(move |st| match st.run(&id)? {
-                Some(r) => crate::routes::bot::after_run(st, &bot, &r),
-                None => Ok(Vec::new()),
+            .call(move |st| {
+                let started = match st.run(&id)? {
+                    Some(r) => {
+                        let started = crate::routes::bot::after_run(st, &bot, &r);
+                        crate::routes::threads::publish_threads(&ctx, st, &r.thread_ids);
+                        started?
+                    }
+                    None => Vec::new(),
+                };
+                Ok(started)
             })
             .await;
         match started {
@@ -1093,11 +1110,12 @@ impl BotHost for ServerHost {
     }
 }
 
-/// The working record a run shows on its threads, by session key
-/// `claxbot:<run>` (no harness session has one).
+/// The working record a run shows on its threads, by the run's session
+/// (`claxbot:<run>`, `clax_store::bot_sessions`), the owner of the threads
+/// it took.
 fn working_actor(run: &Run) -> clax_core::working::Actor {
     clax_core::working::Actor {
-        session_id: format!("claxbot:{}", run.id),
+        session_id: clax_store::bot_sessions::bot_session_id(&run.id),
         harness: clax_http::bot::HANDLE.into(),
         agent: clax_http::bot::HANDLE.into(),
         name: Some(clax_http::bot::NAME.into()),

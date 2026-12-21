@@ -27,8 +27,8 @@ test(`comment in the browser, the agent receives it, replies, and resolves`, asy
   await composer.getByRole("button", { name: "Post comment" }).click();
   const card = page.locator(".section-open .thread-card").first();
   await card.getByRole("button", { name: /^Send to / }).click();
-  await expect(card.locator(".waiting")).toContainText("sent, waiting for the agent");
-  await expect(card.locator(".waiting")).toContainText("waiting on the agent finishing its current work");
+  await expect(card.locator(".waiting")).toContainText(/^Sent to @/);
+  await expect(card.locator(".waiting")).toHaveAttribute("title", /waiting on the agent finishing its current work/);
   const tid = (await card.getAttribute("data-thread"))!;
 
   // Agent side: the next tool result's feedback, exactly as the shim fetches it.
@@ -43,7 +43,7 @@ test(`comment in the browser, the agent receives it, replies, and resolves`, asy
   // Taking the comment marks the agent working on it, which replaces the waiting line.
   // The shell names the agent (spec 2026-10-08 §19 item 1): `claude`, or
   // `claude-2` and so on while other tests' agents on this daemon hold it.
-  await expect(card.locator(".st.ag")).toContainText(`${s.name ?? "claude"} is working on it`);
+  await expect(card.locator(".st.ag")).toContainText(`@${s.name ?? "claude"} is working on it`);
   await expect(card.locator(".waiting")).toHaveCount(0);
 
   // The agent replies and resolves; the browser shows both live.

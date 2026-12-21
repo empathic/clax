@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Version } from "../api";
 import type { Comment, FeedbackState, Thread, Viewer } from "../threads";
 import { unsent } from "./batch-model";
-import { type Day, type Line, type ThreadState, type Timeline, daySummary, days, isPending, isWaiting, lineText, rowStatus, timeline } from "./timeline-model";
+import { type Day, type Line, type RowTone, type ThreadState, type Timeline, daySummary, days, isPending, isWaiting, lineText, rowStatus, timeline } from "./timeline-model";
 import type { Working } from "./working-model";
 
 const AT = (min: number, sec = 0) => new Date(Date.UTC(2026, 10, 13, 10, min, sec)).toISOString();
@@ -24,8 +24,8 @@ const version = (n: number, at: string, addresses: string[] = [], note: string |
   ({ artifact_id: "a", n, label: null, created_at: at, files: {}, agent_harness: "claude", note, addresses });
 const send = (batch_id: string, sent_at: string, size: number, note: string | null = null, sent_by = "Alex") => ({ batch_id, size, note, sent_by, sent_at });
 const v1 = version(1, AT(0));
-const run = (threads: Thread[], versions: Version[] = [v1], more: { working?: Working[]; claimed?: string[]; me?: Viewer | null } = {}) =>
-  timeline({ threads, versions, working: more.working ?? [], claimed: more.claimed ?? [], me: "me" in more ? more.me : me });
+const run = (threads: Thread[], versions: Version[] = [v1], more: { working?: Working[]; me?: Viewer | null } = {}) =>
+  timeline({ threads, versions, working: more.working ?? [], me: "me" in more ? more.me : me });
 const shape = (tl: Timeline) => tl.lines.map(l => [l.kind, l.ids, l.here, l.pending, l.waiting]);
 const V1 = ["version", [], [], 0, 0];
 
@@ -45,8 +45,8 @@ describe("timeline", () => {
     expect(tl.waiting).toEqual([]);
   });
 
-  it("does the same for a thread ClaxBot claimed", () => {
-    const tl = run([thread("a")], [v1], { claimed: ["a"] });
+  it("does the same for a thread a ClaxBot run took: sent, to ClaxBot as its owner", () => {
+    const tl = run([thread("a", { sent_to_agent: true, owner: { handle: "a_bot", name: "ClaxBot", person: null, live: true } })]);
     expect(shape(tl)).toEqual([V1, ["made", ["a"], ["a"], 1, 0]]);
     expect(tl.stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
   });
@@ -78,8 +78,8 @@ describe("timeline", () => {
     const base = { sent_to_agent: true, sends: [send("b1", AT(2), 1)] };
     const answered = run([thread("a", { ...base, comments })]);
     expect(shape(answered)).toEqual([V1, ["sent", ["a"], [], 1, 0], ["answered", ["a"], ["a"], 1, 1]]);
-    expect(answered.lines[2]).toMatchObject({ who: "claude", agent: true });
-    expect(answered.stateOf.get("a")).toEqual({ kind: "answered", agent: "claude" });
+    expect(answered.lines[2]).toMatchObject({ who: "@claude", agent: true });
+    expect(answered.stateOf.get("a")).toEqual({ kind: "answered", agent: "@claude" });
     expect(answered.waiting).toEqual(["a"]);
 
     const replied = run([thread("a", { ...base, comments: [...comments, C("a.4", "viewer", AT(4))] })]);
@@ -105,7 +105,7 @@ describe("timeline", () => {
       thread("b", { comments: [C("b.1", "viewer", AT(2))], status: "resolved", resolved_by: "agent:claude", resolved_at: AT(4) }),
     ]);
     expect(shape(tl)).toEqual([V1, ["made", ["a", "b"], [], 2, 2], ["resolved", ["a"], ["a"], 1, 1], ["resolved", ["b"], ["b"], 0, 0]]);
-    expect(tl.lines.slice(2).map(l => [l.who, l.agent, l.mine])).toEqual([["Alex", false, true], ["claude", true, false]]);
+    expect(tl.lines.slice(2).map(l => [l.who, l.agent, l.mine])).toEqual([["Alex", false, true], ["@claude", true, false]]);
     expect(tl.stateOf.get("a")).toEqual({ kind: "resolved" });
   });
 
@@ -113,7 +113,17 @@ describe("timeline", () => {
     const ts = ["a", "b"].map((id, i) => thread(id, { comments: [C(`${id}.1`, "viewer", AT(i + 1))], sent_to_agent: true, addressed_in: [2] }));
     const tl = run(ts, [v1, version(2, AT(3), ["a", "b"], "Tighter header")]);
     expect(shape(tl)).toEqual([V1, ["made", ["a", "b"], [], 2, 0], ["version", ["a", "b"], ["a", "b"], 0, 0]]);
-    expect(tl.lines[2]).toMatchObject({ who: "claude", agent: true, v: 2, note: "Tighter header" });
+    expect(tl.lines[2]).toMatchObject({ who: "@claude", agent: true, v: 2, note: "Tighter header" });
+  });
+
+  it("names a version by its publisher's agent name when the shell knows the handle", () => {
+    const tl = timeline({ threads: [], versions: [v1, { ...version(2, AT(3), [], "Tighter header"), agent: "a_1" }], working: [], names: new Map([["a_1", "launch-plan"]]) });
+    expect(tl.lines.find(l => l.kind === "version" && l.v === 2)).toMatchObject({ who: "@launch-plan" });
+  });
+
+  it("names a version by its session's name where the shell does not know the handle, as a ClaxBot run's", () => {
+    const tl = timeline({ threads: [], versions: [v1, { ...version(2, AT(3), [], "Cents"), agent: "a_bot1111", agent_harness: "claxbot", agent_name: "ClaxBot" }], working: [] });
+    expect(tl.lines.find(l => l.kind === "version" && l.v === 2)).toMatchObject({ who: "@ClaxBot" });
   });
 
   it("lists a thread only under its newest line", () => {
@@ -233,7 +243,7 @@ describe("timeline", () => {
     expect(tl.stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
     expect(tl.waiting).toEqual([]);
     expect(tl.lines.at(-1)).toMatchObject({ pending: 1, waiting: 0 });
-    expect(unsent([a], []).map(t => t.id)).toEqual([]);
+    expect(unsent([a]).map(t => t.id)).toEqual([]);
   });
 
   it("writes no line with an empty author for a thread with no comments", () => {
@@ -244,19 +254,19 @@ describe("timeline", () => {
 
   it("reads one walk for the present and the history: the newest line's counts match the present, but for stalled threads", () => {
     const fs = (id: string, state: FeedbackState["state"]): FeedbackState => ({ thread_id: id, state, tier: null, since: AT(2), resends: 0, exhausted: false });
-    const cases: { threads: Thread[]; versions: Version[]; claimed: string[] }[] = [
-      { threads: [thread("a", { addressed_in: [2] }), thread("b")], versions: [v1, version(2, AT(3), ["a"])], claimed: [] },
-      { threads: [thread("a", { status: "resolved", resolved_by: "agent:claude" }), thread("b", { comments: [C("b.1", "viewer", AT(2)), C("b.2", "agent", AT(3))], sent_to_agent: true })], versions: [v1], claimed: [] },
-      { threads: [thread("a", { sent_to_agent: true, feedback_state: fs("a", "withheld") }), thread("b", { sent_to_agent: true, feedback_state: fs("b", "delivered") }), thread("c")], versions: [v1], claimed: ["c"] },
-      { threads: [thread("a", { comments: [C("a.1", "viewer", AT(1)), C("a.2", "viewer", AT(5))], addressed_in: [2] })], versions: [v1, version(2, AT(3), ["a"])], claimed: [] },
+    const cases: { threads: Thread[]; versions: Version[] }[] = [
+      { threads: [thread("a", { addressed_in: [2] }), thread("b")], versions: [v1, version(2, AT(3), ["a"])] },
+      { threads: [thread("a", { status: "resolved", resolved_by: "agent:claude" }), thread("b", { comments: [C("b.1", "viewer", AT(2)), C("b.2", "agent", AT(3))], sent_to_agent: true })], versions: [v1] },
+      { threads: [thread("a", { sent_to_agent: true, feedback_state: fs("a", "withheld") }), thread("b", { sent_to_agent: true, feedback_state: fs("b", "delivered") }), thread("c", { sent_to_agent: true, feedback_state: fs("c", "acknowledged") })], versions: [v1] },
+      { threads: [thread("a", { comments: [C("a.1", "viewer", AT(1)), C("a.2", "viewer", AT(5))], addressed_in: [2] })], versions: [v1, version(2, AT(3), ["a"])] },
     ];
     for (const c of cases) {
-      const tl = run(c.threads, c.versions, { claimed: c.claimed });
+      const tl = run(c.threads, c.versions);
       const last = tl.lines.at(-1)!;
       const stalled = [...tl.stateOf.values()].filter(s => s.kind === "stalled").length;
       expect(last.pending).toBe(tl.pending.length);
       expect(last.waiting).toBe(tl.waiting.length - stalled);
-      const listed = new Set(unsent(c.threads, c.claimed).map(t => t.id));
+      const listed = new Set(unsent(c.threads).map(t => t.id));
       for (const [id, s] of tl.stateOf) if (s.kind === "unsent") expect(listed.has(id)).toBe(true);
     }
   });
@@ -307,20 +317,24 @@ describe("lineText", () => {
 });
 
 describe("rowStatus", () => {
-  it("words each state and asks the viewer to act only where the next move is theirs", () => {
-    const cases: [ThreadState, string, boolean][] = [
-      [{ kind: "addressed", v: 6 }, "✓ v6", false],
-      [{ kind: "unsent" }, "Send", true],
-      [{ kind: "answered", agent: "claude" }, "Reply", true],
-      [{ kind: "with-agent", working: true }, "working", false],
-      [{ kind: "with-agent", working: false }, "sent", false],
-      [{ kind: "resolved" }, "resolved", false],
-      [{ kind: "stalled", why: "withheld" }, "approve", true],
-      [{ kind: "stalled", why: "declined" }, "declined", true],
-      [{ kind: "stalled", why: "no_access" }, "no access", true],
-      [{ kind: "stalled", why: "agent_ended" }, "no agent", true],
+  it("words each state as a state, asks the viewer to act only where the next move is theirs, and tones the pill by whose move it is", () => {
+    const cases: [ThreadState, string, boolean, RowTone][] = [
+      [{ kind: "addressed", v: 6 }, "✓ v6", false, "quiet"],
+      [{ kind: "unsent" }, "not sent", true, "act"],
+      [{ kind: "answered", agent: "claude" }, "needs reply", true, "act"],
+      [{ kind: "with-agent", working: true }, "working", false, "agent"],
+      [{ kind: "with-agent", working: false }, "sent", false, "agent"],
+      [{ kind: "resolved" }, "resolved", false, "quiet"],
+      [{ kind: "stalled", why: "withheld" }, "needs approval", true, "act"],
+      [{ kind: "stalled", why: "declined" }, "declined", true, "act"],
+      [{ kind: "stalled", why: "no_access" }, "no access", true, "act"],
+      [{ kind: "stalled", why: "agent_ended" }, "no agent", true, "act"],
     ];
-    expect(cases.map(([s]) => rowStatus(s))).toEqual(cases.map(([, text, act]) => ({ text, act })));
+    expect(cases.map(([s]) => { const { text, act, tone } = rowStatus(s); return { text, act, tone }; })).toEqual(cases.map(([, text, act, tone]) => ({ text, act, tone })));
+    // Each says what it means in its title; an unsent thread says how to send it.
+    expect(cases.every(([s]) => rowStatus(s).hint.length > 0)).toBe(true);
+    expect(rowStatus({ kind: "unsent" }).hint).toBe("No agent has this thread yet. Send it below, or mention one with @");
+    expect(rowStatus({ kind: "answered", agent: "@claude" }).hint).toBe("@claude answered. It waits on your reply");
     expect(cases.map(([s]) => [isPending(s), isWaiting(s)])).toEqual([
       [false, false], [true, true], [true, true], [true, false], [true, false], [false, false], [true, true], [true, true], [true, true], [true, true],
     ]);

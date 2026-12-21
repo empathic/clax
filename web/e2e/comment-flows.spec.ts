@@ -174,10 +174,11 @@ async function firstPick(page: Page, f: Frame) {
     await page.mouse.up();
     await expect(hint(page)).toHaveText("Move the pointer to pick");
     await expect(composer(page)).toHaveCount(0);
-    // After a move, a drag over the empty area draws an area.
-    await page.mouse.move(at.x - 200, at.y - 150, { steps: 6 });
+    // After a move, a drag over the page's empty lower part draws an area.
+    const fb = (await page.locator("iframe.frame").boundingBox())!;
+    await page.mouse.move(fb.x + 300, fb.y + 380, { steps: 6 });
     await page.mouse.down();
-    await page.mouse.move(at.x - 60, at.y - 60, { steps: 6 });
+    await page.mouse.move(fb.x + 440, fb.y + 470, { steps: 6 });
     await page.mouse.up();
     await expect(quote(page)).toHaveText(/^Area in/);
   });
@@ -203,7 +204,7 @@ async function firstPick(page: Page, f: Frame) {
     await expect(page.locator(".thread-card")).toHaveCount(1);
     await clickShell(page, page.getByRole("button", { name: "Comment", exact: true }));
     await commentModeIn(f);
-    const reply = page.getByRole("textbox", { name: "Reply" }).first();
+    const reply = page.getByRole("combobox", { name: "Reply" }).first();
     await clickShell(page, reply);
     await page.keyboard.type("A reply.");
     await page.keyboard.press("Enter");
@@ -218,7 +219,7 @@ async function firstPick(page: Page, f: Frame) {
     await expect(page.locator(".thread-card")).toHaveCount(1);
     await clickShell(page, page.getByRole("button", { name: "Comment", exact: true }));
     await commentModeIn(f);
-    const reply = page.getByRole("textbox", { name: "Reply" }).first();
+    const reply = page.getByRole("combobox", { name: "Reply" }).first();
     await clickShell(page, reply);
     await page.keyboard.type("A reply by shortcut.");
     await page.keyboard.press("Meta+Enter");

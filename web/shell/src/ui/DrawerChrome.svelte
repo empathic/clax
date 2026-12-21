@@ -1,13 +1,20 @@
 <svelte:options css="injected" />
 
 <script lang="ts">
-  // The thread drawer around the sidebar (`children`), in the artifact view
+  // The Activity drawer around the sidebar (`children`), in the artifact view
   // only, never the extension's side panel. Its docked box is laid out by
   // the sidebar island's rules (SidebarIsland.svelte), its floating box by
   // these: the island draws a floating drawer only once this has loaded.
   // Its controls wider than a phone: a bar with the layout switch (dock
-  // left, at the bottom, right, or float over the page) and Hide threads,
-  // and the edges that resize the drawer. A docked drawer has one edge,
+  // left, at the bottom, right, or float over the page) and the collapse
+  // control (the bar's title collapses the drawer too), and the edges that
+  // resize the drawer. The collapse control is
+  // the strip's expand control in its other state (Rail.svelte): the same
+  // panel icon, its arrow turned, in the same corner, the bar's outer end.
+  // Docked left or right the drawer grows out of the strip as the strip's
+  // control expands it (`motion`), and shrinks back to the strip's width at
+  // its outer edge before its own control collapses it, unless the viewer
+  // asks for reduced motion. A docked drawer has one edge,
   // toward the page; the floating window moves by its bar and resizes by
   // its right and bottom edges and its corner. Each edge is a separator:
   // arrow keys move it, Shift further, Home and End to its least and
@@ -15,14 +22,14 @@
   // a drag lasts the page takes no pointer (`.drawer-drag`), so the frame
   // cannot take the drag over. The prefs are this browser's
   // (drawer.svelte.ts), remembered as each change ends.
-  import { type Snippet, tick } from "svelte";
+  import { type Snippet, tick, untrack } from "svelte";
   import { type DrawerLayout, type Grip, LAYOUTS, type Rect, type Size, keyMove, moved, reset, sizeOf } from "../view/drawer-model";
-  import { drawer } from "./drawer.svelte";
+  import { drawer, motion } from "./drawer.svelte";
   import { findControl } from "./shell-controls";
 
   let { onClose, children }: { onClose(): void; children: Snippet } = $props();
   const p = $derived(drawer.prefs);
-  const LABELS: Record<DrawerLayout, string> = { left: "Dock threads left", bottom: "Dock threads at the bottom", right: "Dock threads right", float: "Float threads over the page" };
+  const LABELS: Record<DrawerLayout, string> = { left: "Dock activity left", bottom: "Dock activity at the bottom", right: "Dock activity right", float: "Float activity over the page" };
   // The filled part of each layout's icon, in a 16 × 16 frame.
   const PANES: Record<DrawerLayout, string> = { left: "M3 3.5h3.5v9H3z", bottom: "M3 9h10v3.5H3z", right: "M9.5 3.5H13v9H9.5z", float: "M7.5 6H12v5H7.5z" };
 
@@ -149,18 +156,46 @@
   }
 
   const choose = (layout: DrawerLayout) => drawer.set({ ...p, layout });
-  // Hiding takes the focused button away with the drawer: focus goes to what
-  // opens it again, as a page's `shell.highlight("threads")` finds it: the
-  // strip the drawer leaves, else the phone's Threads tab, else the top
-  // bar's more menu button (`shell-controls.ts`).
-  const hide = () => {
+  // Collapsing takes the focused button away with the drawer: focus goes to
+  // what expands it again, as a page's `shell.highlight("threads")` finds
+  // it: the strip's expand control, in the same corner, else the phone's
+  // Activity tab, else the top bar's more menu button (`shell-controls.ts`).
+  const close = () => {
     onClose();
     void tick().then(() => findControl("threads")?.focus());
+  };
+  let closing = false;
+  const hide = () => {
+    if (closing) return;
+    const f = frames();
+    if (!f || !root) { close(); return; }
+    closing = true;
+    root.animate([...f].reverse(), { ...MOTION, fill: "forwards" }).finished.then(close, close);
   };
   const barDown = (e: PointerEvent) => {
     if (p.layout === "float" && !(e.target as Element).closest("button")) drag(e, "move");
   };
   const edgeOf = (l: DrawerLayout) => (l === "left" ? "right" : l === "bottom" ? "top" : "left");
+
+  // The strip's width: docked left or right, the drawer grows from it and shrinks into it.
+  const STRIP = 56;
+  const MOTION = { duration: 220, easing: "cubic-bezier(.4, 0, .2, 1)" };
+  const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  /** The drawer seen from the strip to the whole of it: docked left or right
+   * wider than a phone, with motion allowed, a clip from the strip's width
+   * at the outer edge to none. Docked at the bottom or floating there is no
+   * strip, and nothing moves. */
+  function frames(): Keyframe[] | null {
+    const el = root;
+    if (!el || typeof el.animate !== "function" || !isWide || still() || (p.layout !== "left" && p.layout !== "right")) return null;
+    const hidden = Math.max(0, el.offsetWidth - STRIP);
+    return [{ clipPath: p.layout === "left" ? `inset(0 ${hidden}px 0 0)` : `inset(0 0 0 ${hidden}px)` }, { clipPath: "inset(0 0 0 0)" }];
+  }
+  // As the strip's expand control mounts it, the drawer grows out of the strip.
+  $effect(() => {
+    if (!root) return;
+    untrack(() => { if (!motion.take()) return; const f = frames(); if (f) root!.animate(f, MOTION); });
+  });
 </script>
 
 {#snippet edge(grip: Grip, side: string, label: string)}
@@ -177,31 +212,34 @@
   <!-- The bar moves the floating window for a pointer; its move button does for the keys. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="drawer-bar" bind:this={bar} onpointerdown={barDown}>
-    <span class="drawer-title">Threads</span>
+    <!-- The title collapses the drawer as its collapse control does; the
+         rest of the bar still moves the floating window. -->
+    <button type="button" class="ghost drawer-title" title="Collapse activity" onclick={hide}>Activity</button>
+    <span class="drawer-gap"></span>
     {#if p.layout === "float"}
-      <button type="button" class="icon ghost drawer-move" aria-label="Move the threads window" title="Drag or use the arrow keys to move"
+      <button type="button" class="icon ghost drawer-move" aria-label="Move the activity window" title="Drag or use the arrow keys to move"
         onpointerdown={e => drag(e, "move")} onkeydown={e => key(e, "move")}>
         <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><circle cx="6" cy="4" r="1.2"/><circle cx="10" cy="4" r="1.2"/><circle cx="6" cy="8" r="1.2"/><circle cx="10" cy="8" r="1.2"/><circle cx="6" cy="12" r="1.2"/><circle cx="10" cy="12" r="1.2"/></g></svg>
       </button>
     {/if}
-    <div class="drawer-layouts" role="group" aria-label="Threads layout">
+    <div class="drawer-layouts" role="group" aria-label="Activity layout">
       {#each LAYOUTS as l (l)}
         <button type="button" class="icon ghost" aria-pressed={p.layout === l} aria-label={LABELS[l]} title={LABELS[l]} onclick={() => choose(l)}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1.75" fill="none" stroke="currentColor" stroke-width="1.3"/><path d={PANES[l]} fill="currentColor"/></svg>
         </button>
       {/each}
     </div>
-    <button type="button" class="icon ghost" aria-label="Hide threads" title="Hide threads" onclick={hide}>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg>
+    <button type="button" class="icon ghost drawer-toggle" aria-expanded="true" aria-label="Collapse activity" title="Collapse activity" onclick={hide}>
+      <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="2.5" width="15" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M11.5 2.5v13" stroke="currentColor" stroke-width="1.4"/><path d="M5 6.5L7.5 9 5 11.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
   </div>
   {#if p.layout === "float"}
-    {@render edge("fw", "right", "Resize threads window width")}
-    {@render edge("fh", "bottom", "Resize threads window height")}
+    {@render edge("fw", "right", "Resize activity window width")}
+    {@render edge("fh", "bottom", "Resize activity window height")}
     <!-- Both edges at once, for a pointer; the keys use the edges. -->
     <div class="drawer-handle" data-grip="corner" aria-hidden="true" onpointerdown={e => drag(e, "corner")} ondblclick={() => drawer.set(reset(p, "corner"))}></div>
   {:else}
-    {@render edge("dock", edgeOf(p.layout), p.layout === "bottom" ? "Resize threads height" : "Resize threads width")}
+    {@render edge("dock", edgeOf(p.layout), p.layout === "bottom" ? "Resize activity height" : "Resize activity width")}
   {/if}
   {@render children()}
 </div>
@@ -228,12 +266,20 @@
       [data-drawer="float"] .stage-foot { left: calc(var(--float-clear-left, 0px) + 16px); right: calc(var(--float-clear-right, 0px) + 16px); }
       .drawer-bar { display: flex; align-items: center; gap: 2px; flex: none; height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); background: var(--bg); }
       [data-drawer="float"] .drawer .drawer-bar { cursor: move; background: var(--card); touch-action: none; }
-      .drawer-title { flex: 1; min-width: 0; font: 600 13px/1.2 var(--font); color: var(--muted); }
+      /* The title is a button that reads as the bar's label until pointed at or focused. */
+      .drawer-bar button.drawer-title { flex: none; min-width: 0; min-height: 28px; margin-left: -8px; padding: 0 8px; font: 600 13px/1.2 var(--font); color: var(--muted); }
+      .drawer-bar button.drawer-title:not(:disabled):hover, .drawer-bar button.drawer-title:focus-visible { color: var(--fg); }
+      .drawer-gap { flex: 1; align-self: stretch; }
       .drawer-layouts { display: flex; gap: 2px; margin-right: 4px; padding-right: 6px; border-right: 1px solid var(--border); }
       .drawer-bar button.icon { width: 28px; min-height: 28px; color: var(--muted); }
       .drawer-bar button.icon:not(:disabled):hover { color: var(--fg); }
       .drawer-bar button[aria-pressed="true"], .drawer-bar button[aria-pressed="true"]:not(:disabled):hover { background: var(--hover); color: var(--fg); }
       .drawer-bar .drawer-move { cursor: move; touch-action: none; }
+      /* The collapse control at the bar's outer end, where the strip's expand control sits (Rail.svelte's .rail-toggle). */
+      .drawer-bar button.drawer-toggle svg { width: 18px; height: 18px; }
+      [data-drawer="left"] .drawer-bar { padding: 0 14px 0 6px; }
+      [data-drawer="left"] .drawer-bar button.drawer-toggle { order: -1; margin-right: 8px; }
+      [data-drawer="left"] .drawer-bar button.drawer-toggle svg { transform: scaleX(-1); }
       .drawer-handle { display: block; position: absolute; z-index: 2; touch-action: none; }
       .drawer-handle:focus-visible { outline: none; }
       .drawer-handle[data-edge="left"], .drawer-handle[data-edge="right"] { top: 0; bottom: 0; width: 8px; cursor: col-resize; }

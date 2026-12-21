@@ -162,8 +162,7 @@ test("the demo on the Worker: two people live, agents drafting and publishing, c
     await ready;
     for (const p of [rae, mia]) await showLatest(p);
     for (const p of [rae, mia]) {
-      const who = p.locator(".who .sum b");
-      await expect(who).toContainText("summary-writer");
+      await expect(p.locator(".who .tok.a[title^='summary-writer']")).toHaveCount(1);
       const frame = p.frameLocator("iframe.frame");
       await expect(frame.locator("#summary")).toContainText("Ask: two engineers and one designer for one quarter.");
       await expect(frame.locator("#users")).toContainText("often with no signal for hours");

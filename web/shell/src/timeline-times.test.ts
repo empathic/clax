@@ -26,7 +26,7 @@ it("words a line's time by its day's date, whatever the day's label says", async
     anchor: { kind: "element", selector: "body > h2", quote: "Goals", prefix: null, suffix: null, html_hash: null, rect: null, custom_name: null, file: "index.html" },
     comments: [{ id: "tm1.1", thread_id: "tm1", author_kind: "viewer", author_name: "Mia", via_harness: null, body: "Shorter", created_at: made }],
   };
-  const tl = timeline({ threads: [t], versions: [], working: [], claimed: [] });
+  const tl = timeline({ threads: [t], versions: [], working: [] });
   const view = mount(Timeline, { tl, threads: [t], now, selected: null, numbers: new Map(), detached: new Set<string>(), side: "right" as const,
     expanded: [], onExpand: () => {}, card: (() => {}) as never });
   expect(view.root.querySelector(".tl-day")!.textContent).toBe("Heute");
