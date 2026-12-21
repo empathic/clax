@@ -6,14 +6,15 @@
   // focus starts on Not now, Tab stays inside it, Escape or a click outside
   // the panel closes it, and focus goes back to where it was.
   // It sits at the stage's root, not in the stage's foot, whose pointer
-  // events are off. A clax waiting to be framed is named by its title where
-  // `titles` has it, else by its ID.
+  // events are off. A clax waiting to be framed is named by its ID, after
+  // its title where `titles` has it (`claxName`). Approve hands back the `pending` the
+  // dialog shows, the one declaration and list of claxen to approve.
   import type { PendingCapabilities } from "../api";
   import { type ClaxTitles, pendingItems } from "../caps/approval";
   import { inertOutside, trapTab } from "./modal";
 
   let { pending, title, titles, busy, owner, onApprove, onNotNow, onClose }: {
-    pending: PendingCapabilities; title: string; titles?: ClaxTitles; busy: boolean; owner: boolean; onApprove(): void; onNotNow(): void; onClose(): void;
+    pending: PendingCapabilities; title: string; titles?: ClaxTitles; busy: boolean; owner: boolean; onApprove(shown: PendingCapabilities): void; onNotNow(): void; onClose(): void;
   } = $props();
   const back = document.activeElement as HTMLElement | null;
   let panel: HTMLElement | undefined = $state();
@@ -43,7 +44,7 @@
     </ul>
     <div class="foot">
       <button type="button" {@attach focus} onclick={() => { onClose(); onNotNow(); }}>Not now</button>
-      <button type="button" class="primary" disabled={busy} onclick={() => { onClose(); onApprove(); }}>Approve</button>
+      <button type="button" class="primary" disabled={busy} onclick={() => { const shown = pending; onClose(); onApprove(shown); }}>Approve</button>
     </div>
   </div>
 </div>

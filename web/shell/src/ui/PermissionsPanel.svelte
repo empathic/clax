@@ -8,9 +8,11 @@
   // token, so a viewer without one sees those rows without Revoke. A row
   // waiting for approval offers Review, which opens the approval dialog
   // (ApprovalDialog). A clax the page frames, waits to frame, or lets frame
-  // it is named by its title where this viewer lists it (`claxTitles`),
-  // else by its ID; under the rows, one line says who the declaration's
-  // `frame.share` lets show this clax inside their pages, with no control. Withdrawing an approval changes what the page is
+  // it is named by its ID, after its title where this viewer lists it
+  // (`claxTitles`, `claxName`); under the rows, one line says who the
+  // declaration's `frame.share` lets show this clax inside their pages,
+  // with no control. Review's Approve sends the `pending` of this panel's
+  // own read, the one its dialog shows. Withdrawing an approval changes what the page is
   // served: the open page hears it without a reload
   // (ArtifactController.permissionsChanged), and the panel stays open and
   // reads the answer again. Loaded after the
@@ -191,7 +193,7 @@
     </div>
   </div>
   {#if reviewing && answer?.pending}
-    <ApprovalDialog pending={answer.pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} owner={token !== null} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve().then(load); }} onClose={() => { reviewing = false; }} />
+    <ApprovalDialog pending={answer.pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} owner={token !== null} onNotNow={() => ctl.notNow()} onApprove={shown => { void ctl.approve(shown).then(load); }} onClose={() => { reviewing = false; }} />
   {/if}
 {/if}
 

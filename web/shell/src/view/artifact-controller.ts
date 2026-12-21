@@ -214,7 +214,6 @@ export function commentsOff(s: ViewState): boolean {
   return s.data?.artifact.comments === false;
 }
 
-/** The artifact and its site are known: the islands show. */
 /** The list at `d[name][key]` (`net.hosts`, `frame.sites`): the entries
  * approved one by one; none for anything else. */
 const listOf = (d: Declared, name: string, key: string): string[] => {
@@ -259,6 +258,7 @@ export function framesMoved(served: Declared, next: Declared): boolean {
   return JSON.stringify(listOf(served, "frame", "sites")) !== JSON.stringify(listOf(next, "frame", "sites"));
 }
 
+/** The artifact and its site are known: the islands show. */
 export function viewReady(s: ViewState): s is ViewState & { data: Loaded } {
   return !s.error && !!s.data && s.origin !== undefined;
 }
@@ -2048,14 +2048,15 @@ export class ArtifactController {
   }
   /** Shows the bar again for a declaration "Not now" hid, so Approve acts on it (the Permissions panel's Review). */
   showApproval(): void { this.set({ approvalHidden: null }); }
-  /** Approves the declaration the bar shows, then refetches the artifact,
+  /** Approves `p`, the declaration the person was shown (the bar's, or the
+   * Permissions panel's own read): its version, its digest and its waiting
+   * frame sites, never a list read since. Then refetches the artifact,
    * so what is now in force reaches the open page without a reload
    * (`takeApproval`): the frame stays on its document and its version. A
    * 409 means the declaration changed under the bar: the artifact is
    * refetched and the bar shows the new one, with no retry. */
-  async approve(): Promise<void> {
-    const p = this.pending();
-    if (!p || this.s.approving) return;
+  async approve(p: PendingCapabilities): Promise<void> {
+    if (this.s.approving) return;
     this.set({ approving: true });
     try {
       await approveCapabilities(this.id, p.version, p.declaration_sha256, p.frames ?? []);
@@ -2088,10 +2089,11 @@ export class ArtifactController {
    * capability host (`CapabilityHost.redeclare`), which tells the page what
    * it gained or lost (`clax:available`, the page's `onAvailable`), with no
    * reload; but when the approved `frame.sites` moved, the page is reloaded
-   * at once, since what it may frame is its response's `frame-src`. Any other change (a name that needs no approval, or a frame on
-   * an older version, which the current version's declaration does not
-   * describe) reloads at once when something is gone, and shows Reload in
-   * the top bar when something was only gained. */
+   * at once, since what it may frame is its response's `frame-src`. Any
+   * other change (a name that needs no approval, or a frame on an older
+   * version, which the current version's declaration does not describe)
+   * reloads at once when something is gone, and shows Reload in the top
+   * bar when something was only gained. */
   takeApproval(t: number, a: Artifact): void {
     const fields = (x: Artifact) => JSON.stringify([x.capabilities, x.capabilities_in_force ?? null, x.may_approve === true, x.pending_capabilities ?? null]);
     const cur = this.s.data?.artifact;

@@ -1722,7 +1722,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
         return url === `/api/artifacts/${ID}` ? { ...loaded, artifact: { ...loaded.artifact, may_approve: true, pending_capabilities: now } } : undefined;
       },
     });
-    await ctl.approve();
+    await ctl.approve(first);
     expect(puts).toEqual([{ version: 2, declaration_sha256: "a".repeat(64) }]);
     await vi.waitFor(() => expect(ctl.pending()).toEqual(second));
     expect(ctl.state.get().approving).toBe(false);
@@ -1782,7 +1782,7 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     assign.mockClear();
     answer.v = { db: {}, shell: {} };
     answer.pending = null;
-    await ctl.approve();
+    await ctl.approve(pending);
     await vi.waitFor(() => expect(changes()).toEqual([["shell", true]]));
     expect(await use("shell")).toBe(true);
     expect(ctl.pending()).toBeNull();
@@ -1930,17 +1930,20 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     w.ctl.dispose();
   });
 
-  it("approve_names_the_waiting_frame_sites_the_bar_showed", async () => {
+  it("approve_names_the_waiting_frame_sites_of_the_declaration_shown_not_the_ones_held_since", async () => {
     const pending = { version: 2, capabilities: ["shell"], hosts: [], frames: ["8r4m0nay3c5v"], declaration_sha256: "e".repeat(64) };
+    // Since it was shown, a withdrawal elsewhere made another clax wait: same version and digest.
+    const held = { ...pending, frames: ["2b4t7q3k9mzx", "8r4m0nay3c5v"] };
     const puts: unknown[] = [];
     const { ctl } = await started({
-      artifact: { pending_capabilities: pending, may_approve: true },
+      artifact: { pending_capabilities: held, may_approve: true },
       routes: (url, init) => {
         if (url.endsWith("/capability-approval") && init?.method === "PUT") { puts.push(JSON.parse(String(init.body))); return { ok: true }; }
         return undefined;
       },
     });
-    await ctl.approve();
+    expect(ctl.pending()).toEqual(held);
+    await ctl.approve(pending);
     expect(puts).toEqual([{ version: 2, declaration_sha256: "e".repeat(64), frames: ["8r4m0nay3c5v"] }]);
     ctl.dispose();
   });

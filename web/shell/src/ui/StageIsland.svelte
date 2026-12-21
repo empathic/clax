@@ -157,7 +157,7 @@
     <div class="banner notice" role="alert"><span>{s.notice}</span><button onclick={() => ctl.dismissNotice()}>Dismiss</button></div>
   {/if}
   {#if reviewing && pending}
-    <ApprovalDialog {pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve(); }} onClose={() => { reviewing = false; }} />
+    <ApprovalDialog {pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={shown => { void ctl.approve(shown); }} onClose={() => { reviewing = false; }} />
   {/if}
   {#if s.ask && !s.native?.includes("ask")}<PromptDialog ask={s.ask} />{/if}
   {#if s.sheet === "keys" && KeysSheet}<KeysSheet onClose={() => ctl.closeSheet()} />{/if}
