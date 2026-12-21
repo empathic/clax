@@ -410,8 +410,9 @@ pub async fn list(
 /// draft's bytes for a path it writes (its HTML marked and tinted), or the
 /// base version's for one it does not, as stored (never wrapped: a draft
 /// page does not greet the shell). Served like content (the content
-/// policy for its origin, after its artifact's `content_security_policy`:
-/// a draft follows its app), never cached (`no-store`), and with
+/// policy of a version's page, framed by the shell alone, after its
+/// artifact's `content_security_policy` and active declaration: a draft
+/// follows its app), never cached (`no-store`), and with
 /// `Referrer-Policy: no-referrer`, so the page's requests do not carry its
 /// token in `Referer` (a page's own `<meta name="referrer">` still
 /// overrides it). A byte range is answered as a version's file answers
@@ -435,9 +436,7 @@ pub(crate) async fn serve(
         .file(id.as_str(), agent, token, &rel)
         .ok_or_else(ApiError::not_found)?;
     let i2 = id.clone();
-    let csp = s
-        .store_call(move |st| st.content_security_policy(&i2))
-        .await?;
+    let row = s.store_call(move |st| st.site_policy(&i2)).await?;
     let (bytes, content_type) = match served {
         Served::Draft {
             bytes,
@@ -467,9 +466,13 @@ pub(crate) async fn serve(
             )
                 .into_response()
         });
+    let policy =
+        super::content::content_policy(s, req, &row, clax_http::content_policy::PolicyFor::Content);
     res.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        super::content::content_policy(s, req, csp),
+        axum::http::HeaderValue::from_str(&policy).unwrap_or_else(|_| {
+            axum::http::HeaderValue::from_static("frame-ancestors 'self'; default-src 'none'")
+        }),
     );
     res.extensions_mut()
         .insert(clax_http::content_policy::ContentPolicySet);

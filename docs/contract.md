@@ -8857,10 +8857,41 @@ un-approves it. `frame.share` never waits: it is active as declared.
 capabilities").
 `frame` is not a runtime capability: `window.clax` has no `frame`.
 
-The headers a site is served with are described under "Security model".
-They do not depend on `frame`: declaring and approving it changes no
-response, so a site is framed by Clax's own pages alone, and an app page
-under the `self` policy loads no frame of another site.
+Each side's headers follow from its own active declaration alone; neither
+artifact is looked up, and the browser enforces both (the headers a site is
+served with are described under "Security model"):
+
+- B's live root (its current version's pages and files at paths not under
+  `/_clax/`, and a 404 of such a path its current version lacks) carries
+  `frame-ancestors 'self' <shell> <site origin of each frame.share ID>`,
+  or `frame-ancestors 'self' <shell> *` for `"*"` (`*` matches no
+  `clax://app`, so the shell origins stay). A site origin is
+  `<scheme>://<ID>.<site domain>[:port]`, as B's own is
+  (`http://<ID>.localhost:<port>` on a local daemon,
+  `https://<ID>.<site domain>` on a hosted Clax, `clax://<ID>.c` in the
+  Clax app). Everything else of B (`/_clax/v/<n>/…`, a draft, the rest
+  of `/_clax/`) and a live page's snapshot keep the shell-only framing,
+  so a pinned version or a draft never renders in another site's frame.
+- A's own content, while A is at `self` (its pages and files at the root,
+  under `/_clax/v/<n>/` and a draft's, but a file served immutable), carries
+  the lockdown followed by `; frame-src 'self' data: blob: <site origin of
+  each approved frame.sites ID>`, only when A has an approved site. With
+  none, every policy is the lockdown as it was. At `unrestricted` A's
+  content has no source restrictions, so it frames any site that lets it.
+- B renders in A's frame only when both hold: A has approved B and B names
+  A (or `"*"`). Every frame above B must be allowed too, so B framed by A
+  inside the shell needs both the share and the shell's origin, which B
+  always names.
+- A withdrawn approval, a version that drops an entry, or a share removed
+  changes the header on the next response, a `304` included: a revalidated
+  response whose policy `frame` widens names that policy in its `ETag`, so
+  a copy kept from before is answered `200` with the policy now current.
+- A world-open B is read in another site's frame as an anonymous visitor,
+  whose visitor cookie is partitioned there (see "Security model"). The
+  bridge of a page framed by any page but the shell's behaves as it does
+  top-level: it posts nothing to its parent, waits for no welcome, and its
+  shell capabilities are unavailable at once (`db`, `assets`, `user` and
+  `room` work against its own site).
 
 ### Approving capabilities
 
@@ -12639,11 +12670,23 @@ was made; and a run's end, sent until it is acknowledged.
   being a hosted Clax's public origin, or a local daemon's
   `http://localhost:<port>` and `http://127.0.0.1:<port>` (a policy names
   no IPv6 literal, so a shell at `[::1]` frames no site), and in the Clax
-  app its shell origin too. So a page loads and fetches its own site alone
+  app its shell origin too. The artifact's active `frame` widens two parts
+  ("Framing other claxen"): its live root (its current version's pages and
+  files at paths not under `/_clax/`, and the 404 of such a path its
+  current version lacks, which is sent with this policy rather than as an
+  error under `/_clax/` is, so a framed page's link to a page it does not
+  have shows the 404 rather than a refused frame) names after `<shell>` the
+  site origin of each artifact its `frame.share` names, or `*`; and its own
+  content at `self`, but a file served immutable, ends with `; frame-src
+  'self' data: blob:` and the site origin of each approved `frame.sites`
+  entry. A redirect keeps the shell's framing: a browser checks
+  `frame-ancestors` on the response it renders, not on a redirect it
+  follows. So a page loads and fetches its own site alone
   (its files, the bridge, its assets, its `/_clax/api/`), and `data:` and
-  `blob:` URLs; it loads no script, style, font, image, media, frame or
-  worker from another site, posts no form, and reaches the network only
-  through the `net` capability. A request there for a service worker's
+  `blob:` URLs; it loads no script, style, font, image, media, frame (but
+  an approved `frame.sites` entry's live root) or worker from another
+  site, posts no form, and reaches the network only through the `net`
+  capability. A request there for a service worker's
   script (`Service-Worker: script`), of any path, is answered with Clax's
   own script, which installs, unregisters itself and handles no fetch: a
   page's own worker never runs, and one registered before is removed at its
@@ -12898,8 +12941,11 @@ was made; and a run's end, sent until it is acknowledged.
 - On a site open to the world, a request with no site session of a holder
   who may read it is a visitor's: the first navigation or `/_clax/api/`
   response without the visitor cookie sets it (`clax_visitor`, on `https`
-  `__Host-clax_visitor`; host-only, `HttpOnly`, `Path=/`, `SameSite=Lax`,
-  a year), as `private, no-store`; a file or an asset never sets it. It
+  `__Host-clax_visitor`; host-only, `HttpOnly`, `Path=/`, a year;
+  `SameSite=Lax`, or for a framed navigation, the shell's frame or another
+  site's that may frame it, `SameSite=None; Secure; Partitioned`, so a
+  framed site keeps one visitor in that partition), as `private,
+  no-store`; a file or an asset never sets it. It
   holds a secret the daemon minted and signed (any other value is
   replaced); the visitor's ID, `v_` and 22 hex characters, is a MAC of it
   and the artifact, so it is stable per browser and site, and no ID a page
@@ -13049,7 +13095,10 @@ was made; and a run's end, sent until it is acknowledged.
   `Content-Security-Policy: sandbox`, so opening any of them as a top-level
   page cannot reach the API same-origin. Content on an artifact's own origin
   is framed only by the shell and the artifact's own pages
-  (`frame-ancestors`); the origin is the boundary. Supporting files and
+  (`frame-ancestors`), and its live root also by the claxen its active
+  `frame.share` names (or any site, for `"*"`), which then frame it as
+  another site, through their own approved `frame.sites`; the origin is
+  the boundary. Supporting files and
   blobs are sent with `X-Content-Type-Options: nosniff`.
 - The viewer routes (creating a thread, commenting, sending to the agent,
   resolving, reopening, deleting, `GET`/`PUT /api/viewers/me`, `GET`/`PUT

@@ -346,7 +346,12 @@ async fn serve_file(
 ) -> Result<Response, ApiError> {
     let elsewhere = crate::hosted::reel_elsewhere(s, &rel);
     let served = content::serve_version(s, artifact.clone(), n, rel, current, req).await;
-    let missing = matches!(&served, Err(e) if e.status == StatusCode::NOT_FOUND);
+    // A file the current version lacks is a 404 response of its own (with
+    // the live root's policy); any other, an error.
+    let missing = match &served {
+        Ok(r) => r.status() == StatusCode::NOT_FOUND,
+        Err(e) => e.status == StatusCode::NOT_FOUND,
+    };
     if let (true, Some(to)) = (missing, elsewhere) {
         let id = artifact.as_str().to_string();
         if s.store_call(move |st| st.is_quickstart(&id)).await? {

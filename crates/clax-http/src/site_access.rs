@@ -5,7 +5,8 @@
 //!   as a [`SiteCaller::Visitor`], unless a site session names its holder.
 //!   A visitor is known by the visitor cookie ([`VISITOR_COOKIE`], on
 //!   `https` [`SECURE_VISITOR_COOKIE`]: host-only, `HttpOnly`, `Path=/`,
-//!   `SameSite=Lax`, a year), which the first navigation or `/_clax/api/`
+//!   a year; `SameSite=Lax`, or set for a frame `SameSite=None; Secure;
+//!   Partitioned`), which the first navigation or `/_clax/api/`
 //!   response without one sets: it holds a secret this daemon minted
 //!   (anything else is replaced), from which [`visitor_id`] derives their
 //!   ID.
@@ -173,10 +174,16 @@ pub fn visitor_cookie_name(secure: bool) -> &'static str {
 }
 
 /// `Set-Cookie` for visitor secret `value`: host-only, `Path=/`, `HttpOnly`,
-/// `SameSite=Lax` (`Secure` when `secure`), for [`VISITOR_MAX_AGE_S`].
-pub fn visitor_cookie(secure: bool, value: &str) -> HeaderValue {
+/// for [`VISITOR_MAX_AGE_S`]; `SameSite=None; Secure; Partitioned` when
+/// `partitioned` (a framed navigation's, [`framed`]: a frame is a
+/// third-party context, the shell's or another site's, which keeps it its
+/// own visitor in that partition), else `SameSite=Lax` (`Secure` when
+/// `secure`), as [`site_cookie`] is.
+pub fn visitor_cookie(secure: bool, partitioned: bool, value: &str) -> HeaderValue {
     let name = visitor_cookie_name(secure);
-    let tail = if secure {
+    let tail = if partitioned {
+        "; Secure; SameSite=None; Partitioned"
+    } else if secure {
         "; Secure; SameSite=Lax"
     } else {
         "; SameSite=Lax"
@@ -558,22 +565,28 @@ fn shell_origins_of(hosted: Option<&str>, embed: Option<&str>, host: &str) -> Ve
     out
 }
 
-/// `frame-ancestors 'self' <shell origins>` for the site whose `Host` is
-/// `host` ([`shell_origins`]): only the artifact's own pages and the shell
-/// may frame a site page.
-pub fn frame_ancestors(s: &AppState, host: &str) -> String {
-    frame_ancestors_of(hosted_origin(s), embed_shell(s), host)
-}
-
-/// [`frame_ancestors`] from the hosted public origin and an embedding
-/// app's shell origin.
-fn frame_ancestors_of(hosted: Option<&str>, embed: Option<&str>, host: &str) -> String {
-    let mut p = String::from("frame-ancestors 'self'");
-    for o in shell_origins_of(hosted, embed, host) {
-        p.push(' ');
-        p.push_str(&o);
+/// Who frames the site whose `Host` is `host`, and where every artifact's
+/// site is served, for [`crate::content_policy::site_policy`]: the shell's
+/// origins ([`shell_origins`]) and the scheme, site domain and port of a
+/// site origin as [`site_origin`] makes it (an embedding app's content
+/// scheme and domain with no port; else the public origin's scheme, the
+/// site domain and the `Host`'s port).
+pub fn site_framing(s: &AppState, host: &str) -> crate::content_policy::SiteFraming {
+    let shells = shell_origins(s, host);
+    if let Some((scheme, domain)) = s.embed.as_ref().and_then(|e| e.site_hosts()) {
+        return crate::content_policy::SiteFraming {
+            shells,
+            scheme: scheme.to_string(),
+            domain: domain.to_string(),
+            port: None,
+        };
     }
-    p
+    crate::content_policy::SiteFraming {
+        shells,
+        scheme: if secure(s) { "https" } else { "http" }.to_string(),
+        domain: s.sites().domain().to_string(),
+        port: host.rsplit_once(':').and_then(|(_, p)| p.parse().ok()),
+    }
 }
 
 /// `max-age` of `Strict-Transport-Security` on an `https` site: a year.
@@ -591,9 +604,10 @@ pub const CORP: axum::http::HeaderName =
 /// open to the world), `Strict-Transport-Security` ([`HSTS`]) on `https`,
 /// and, unless a content route set the response's policy itself
 /// ([`ContentPolicySet`](crate::content_policy::ContentPolicySet)), the
-/// lockdown `Content-Security-Policy` after [`frame_ancestors`]
-/// ([`crate::content_policy::lockdown`]), beside any policy the response
-/// has (policies only narrow): a 404, a redirect, `/_clax/…` or a refusal
+/// lockdown `Content-Security-Policy` after `frame-ancestors 'self'` and
+/// the shell's origins ([`crate::content_policy::site_policy`] of
+/// [`PolicyFor::Other`](crate::content_policy::PolicyFor::Other)), beside
+/// any policy the response has (policies only narrow): a 404, a redirect, `/_clax/…` or a refusal
 /// a page frames or opens is held to the page's own rules. A response the
 /// access layer decided ([`SiteAnswer`]) also takes its caching and CORS
 /// headers by who it was answered to (see [`SiteAnswer`] and the module
@@ -663,11 +677,23 @@ pub fn site_headers(p: SitePolicy<'_>, host: &str, answer: Option<SiteAnswer>, h
             HeaderValue::from_static(HSTS),
         );
     }
-    if !policy_set
-        && let Ok(v) = HeaderValue::from_str(&crate::content_policy::lockdown(&frame_ancestors_of(
-            hosted, embed, host,
-        )))
-    {
+    if policy_set {
+        return;
+    }
+    // Any other response of the site: the policy names no artifact's site,
+    // so none of its domain is needed.
+    let framing = crate::content_policy::SiteFraming {
+        shells: shell_origins_of(hosted, embed, host),
+        scheme: String::new(),
+        domain: String::new(),
+        port: None,
+    };
+    if let Ok(v) = HeaderValue::from_str(&crate::content_policy::site_policy(
+        &framing,
+        &serde_json::Value::Null,
+        clax_store::site_sessions::ContentSecurityPolicy::SelfOnly,
+        crate::content_policy::PolicyFor::Other,
+    )) {
         h.append(header::CONTENT_SECURITY_POLICY, v);
     }
 }
@@ -955,6 +981,7 @@ pub async fn site_access_layer(
             let mints = held.is_none()
                 && (navigation(req.method(), req.headers())
                     || req.uri().path().starts_with("/_clax/api/"));
+            let partitioned = framed(req.headers());
             let secret = held.unwrap_or_else(|| mint_visitor_secret(&keys));
             req.extensions_mut().insert(SiteCaller::Visitor(visitor_id(
                 &keys,
@@ -963,8 +990,10 @@ pub async fn site_access_layer(
             )));
             let mut res = next.run(req).await;
             if mints {
-                res.headers_mut()
-                    .append(header::SET_COOKIE, visitor_cookie(secure, &secret));
+                res.headers_mut().append(
+                    header::SET_COOKIE,
+                    visitor_cookie(secure, partitioned, &secret),
+                );
             }
             // The runtime's answers are the caller's own (its documents,
             // its whoami): never a shared cache's.
@@ -1102,15 +1131,31 @@ mod tests {
 
     #[test]
     fn the_visitor_cookie_lasts_a_year_and_holds_a_secret_not_the_id() {
-        let c = visitor_cookie(true, "s").to_str().unwrap().to_string();
+        let c = visitor_cookie(true, false, "s")
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             c,
             "__Host-clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"
         );
-        let local = visitor_cookie(false, "s").to_str().unwrap().to_string();
+        let local = visitor_cookie(false, false, "s")
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             local,
             "clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
+        );
+        // Set for a frame (the shell's, or another site's that may frame
+        // it), partitioned as the site cookie is.
+        assert_eq!(
+            visitor_cookie(true, true, "s").to_str().unwrap(),
+            "__Host-clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=None; Partitioned"
+        );
+        assert_eq!(
+            visitor_cookie(false, true, "s").to_str().unwrap(),
+            "clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=None; Partitioned"
         );
         let tok = VisitorKeys::of_token("tok");
         let secret = mint_visitor_secret(&tok);
