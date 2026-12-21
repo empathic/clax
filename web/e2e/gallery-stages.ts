@@ -1,7 +1,8 @@
 // What the staged-load specs of the gallery's pages share
-// (`gallery-smooth.spec.ts`, `pages-smooth.spec.ts`): the order held
-// requests are released in, the seeded gallery, the staged visit that
-// records each stage's landmarks, and the checks over them.
+// (`gallery-smooth.spec.ts`, `pages-smooth.spec.ts`, `inspect-smooth.spec.ts`):
+// the order held requests are released in, the seeded gallery, the staged
+// visit that records each stage's landmarks, the staged move inside a
+// page, and the checks over them.
 //
 // Each stage records, beside the landmarks (`layout-shift.ts`
 // `landmarks`), where the bottom of what `main` shows is (the skeleton's,
@@ -12,7 +13,7 @@
 import type { Page } from "@playwright/test";
 import { expect, type Daemon, api, asLocalViewer, proofHeaders, publishAs, publishNext, registerSession } from "./fixtures";
 import { ask } from "./questions-helpers";
-import { CONTENT_MARKS, HEADER_MARKS, type Landmark, type Place, landmarks, placesDiffer, recordLayoutShifts, recordTexts } from "./layout-shift";
+import { CONTENT_MARKS, GALLERY_APART, HEADER_MARKS, type Landmark, type Place, formatShifts, landmarks, layoutShifts, overlaps, placesDiffer, recordLayoutShifts, recordTexts, shiftTotal } from "./layout-shift";
 import { type StageRule, stageLoad } from "./load-stages";
 import { quietEval } from "./time";
 
@@ -117,8 +118,12 @@ export const probeMain = (page: Page) => quietEval<{ bottom: number; loading: st
 /** Whether any skeleton card shows. */
 const skeletonCards = (page: Page) => quietEval<number>(page, `[...document.querySelectorAll("main.gal .gskel .sk-c")].filter(e => e.getBoundingClientRect().height > 0).length`);
 
-/** The key a page keeps its shape under (`gallery-shape.ts` `shapeKeyOf`). */
-export const shapeKey = (path: string) => path.replace(/[?#].*$/, "").replace(/^\/queues\/[^/]+\/[^/]+$/, "/queues/*/*").replace(/^\/queues\/[^/]+$/, "/queues/*");
+/** The key a page keeps its shape under (`gallery-shape.ts` `shapeKeyOf`):
+ * a clax's Inspect page by its whole address, query and all. */
+export const shapeKey = (path: string) => {
+  const u = new URL(path, "http://x");
+  return u.pathname.startsWith("/inspect/") ? `${u.pathname}${u.search}` : u.pathname.replace(/^\/queues\/[^/]+\/[^/]+$/, "/queues/*/*").replace(/^\/queues\/[^/]+$/, "/queues/*");
+};
 
 /** Loads `path` staged, until `missing` answers nothing; answers the release
  * order and the landmarks at each stage. Before the first release, the
@@ -134,7 +139,8 @@ export async function stagedVisit(page: Page, d: Daemon, path: string, missing: 
     await page.goto(`${d.base}${path}`);
     await expect.poll(() => missing(page)).toEqual([]);
     // Its shape kept once its first render is painted (view/gallery-shape.ts).
-    const top = shapeKey(new URL(page.url()).pathname);
+    const u = new URL(page.url());
+    const top = shapeKey(`${u.pathname}${u.search}`);
     await expect.poll(() => quietEval<boolean>(page, `(() => { try { return ${JSON.stringify(top)} in JSON.parse(localStorage.getItem("clax.shape") ?? "{}"); } catch { return false; } })()`)).toBe(true);
     // Off the page, so none of its requests reach the staged load.
     await page.goto("about:blank");
@@ -200,3 +206,74 @@ export const FORMS = [
   ["phone", { viewport: { width: 390, height: 844 } }],
   ["phone with touch", { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }],
 ] as const;
+
+/** What is still missing once a page beside the gallery has settled for
+ * `who`: the page's own `here` (a JavaScript expression answering true or
+ * what is missing), the page in the skeleton's place, the header's
+ * subtitle, and the live stream (unless `stream` is false: a browser
+ * that is not a member's opens none on `/inbox` or `/settings`). */
+export const pageMissing = (here: string, who: Who = "owner", stream = true) => (page: Page) => quietEval<string[]>(page, `(() => {
+  const missing = [];
+  const here = ${here};
+  if (here !== true) missing.push(here);
+  if (document.querySelector("main .gpage.pending, main .gskel")) missing.push("the page in place of the skeleton");
+  if (!/seen as ${NAME[who]}/.test(document.querySelector(${JSON.stringify(SUB)})?.textContent ?? "")) missing.push("the subtitle naming the viewer");
+  if (${stream} && !(window.claxStreamLive > 0)) missing.push("the live stream");
+  return missing;
+})()`);
+
+/** Runs `f` on a page of its own in `page`'s context: each staged load
+ * starts with none of another's init scripts or held routes. */
+export async function onOwnPage(page: Page, f: (p: Page) => Promise<void>): Promise<void> {
+  const p = await page.context().newPage();
+  try { await f(p); } finally { await p.close(); }
+}
+
+/** What sticks out past the window's right edge at the settled page (the
+ * page then scrolls sideways, and on a phone the browser widens its
+ * layout to fit, so the window is the viewport the test set): each such
+ * box outside a box that scrolls or clips it. */
+export const sideways = (page: Page) => quietEval<string[]>(page, `(() => {
+  const w = Math.min(document.documentElement.clientWidth, ${page.viewportSize()?.width ?? 1e9});
+  const out = [];
+  if (document.documentElement.scrollWidth > w) out.push("the page is " + document.documentElement.scrollWidth + " wide in a window of " + w);
+  const clipped = e => { for (let n = e.parentElement; n && n !== document.body; n = n.parentElement) { const o = getComputedStyle(n).overflowX; if (o !== "visible") return true; } return false; };
+  for (const e of document.querySelectorAll("#app *")) {
+    const r = e.getBoundingClientRect();
+    if (r.width && r.right > w + 0.5 && !clipped(e)) out.push(e.localName + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\\s+/).join(".") : "") + " ends at " + Math.round(r.right) + " of " + w);
+  }
+  return out.slice(0, 8);
+})()`);
+
+/** Every check of a staged load of a page beside the gallery. */
+export async function holds(page: Page, order: string[], stages: Stage[], again: boolean): Promise<void> {
+  const shifts = await layoutShifts(page);
+  const released = `released in order:\n  ${order.join("\n  ")}`;
+  expect.soft(shiftTotal(shifts), `${formatShifts(shifts)}\n${released}`).toBe(0);
+  expect.soft(await overlaps(page, GALLERY_APART), "boxes that overlap, or leave the header, at the settled page").toEqual([]);
+  expect.soft(headerHolds(stages, again), released).toEqual([]);
+  expect.soft(loadingShown(stages), `loading lines shown\n${released}`).toEqual([]);
+  expect.soft(heightHolds(stages, again), released).toEqual([]);
+  expect.soft(await sideways(page), "boxes past the window's right edge at the settled page").toEqual([]);
+}
+
+/** Moves inside the page with `act`, staged from then on, until `missing`
+ * answers nothing; answers the stages, each with the header's landmarks
+ * and the place of `frame` (what the move keeps). */
+export async function stagedMove(page: Page, act: () => Promise<void>, missing: (p: Page) => Promise<string[]>, frame: string): Promise<{ order: string[]; stages: (Stage & { frame: string | null })[] }> {
+  const load = await stageLoad(page, ORDER);
+  const stages: (Stage & { frame: string | null })[] = [];
+  const each = async (stage: string | null) => {
+    const places = await landmarks(page, [...HEADER_MARKS, { name: "frame", skeleton: null, content: frame }]);
+    const { bottom, loading } = await probeMain(page);
+    stages.push({ stage, skeleton: false, cards: 0, skeletonCards: 0, places, bottom, loading, frame: JSON.stringify(places.frame) });
+  };
+  await act();
+  let last: string[] = [];
+  const order = await load.drive(async () => (last = await missing(page)).length === 0, { each }).catch((e: unknown) => {
+    throw new Error(`${String(e)}\nstill missing: ${last.join(", ")}\nreleased in order:\n  ${load.released.join("\n  ")}`);
+  });
+  await each("settled");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  return { order, stages };
+}

@@ -371,13 +371,15 @@ npm_script_test(
 # (web/e2e/bazel-env.ts). `e2e_shots` renders the app's web pieces into
 # CLAX_SHOTS_DIR (e2e/app-shots.spec.ts) and is run on demand only.
 # `e2e_queues` saves its screenshots to CLAX_QUEUES_SHOTS_DIR when set
-# (e2e/queues.spec.ts). `e2e_smooth` and `e2e_smooth_pages` are the staged
-# page loads' (e2e/*-smooth.spec.ts, e2e/load-stages.ts; pages-smooth in the
-# second), the suite's slowest tests, apart so that no lane nears CI's five
+# (e2e/queues.spec.ts). `e2e_smooth`, `e2e_smooth_pages` and
+# `e2e_smooth_inspect` are the staged page loads' (e2e/*-smooth.spec.ts,
+# e2e/load-stages.ts; pages-smooth in the second, inspect-smooth in the
+# third), the suite's slowest tests, apart so that no lane nears CI's five
 # minutes a target (`test:ci` in .bazelrc). Run together on one Mac (8
-# cores a lane), `e2e_rest` took 72 s, `e2e_smooth` 81 s and
-# `e2e_smooth_pages` 120 s: the first two have a moderate timeout (300 s),
-# room for a machine three times slower, the third keeps the long one.
+# cores a lane), `e2e_rest` took 68 s, `e2e_smooth` 79 s,
+# `e2e_smooth_inspect` 79 s and `e2e_smooth_pages` 121 s: the first three
+# have a moderate timeout (300 s), room for a machine three times slower,
+# the last keeps the long one.
 E2E_DATA = [
     "//apps/clax_app:home",
     "//apps/clax_app:kit",
@@ -421,13 +423,14 @@ E2E_SKIPS = ["crates/clax-cli/clax"]
         "no-sandbox",
     ] + (["manual"] if project == "shots" else []),
     script = "e2e",
-    timeout = "moderate" if project in ["rest", "smooth"] else "long",
+    timeout = "moderate" if project in ["rest", "smooth", "smooth-inspect"] else "long",
 ) for project in [
     "gesture",
     "chrome-overlay",
     "queues",
     "smooth",
     "smooth-pages",
+    "smooth-inspect",
     "rest",
     "shots",
 ]]

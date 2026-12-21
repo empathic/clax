@@ -281,7 +281,7 @@
   /** Keeps the page's shape for the next load's skeleton (view/gallery-shape.ts). */
   const keepNow = () => {
     if (failed || !settledPage || (listing && (error || query.trim() || sel.length))) return;
-    keepShape(shapeKeyOf(location.pathname), measureShape(document, listing && artifacts ? { need: g?.needs.length ?? 0, rest: g?.rest.length ?? 0, tile: hdr?.me?.may_create === true, empty: artifacts.length === 0 } : undefined));
+    keepShape(shapeKeyOf(location.pathname, location.search), measureShape(document, listing && artifacts ? { need: g?.needs.length ?? 0, rest: g?.rest.length ?? 0, tile: hdr?.me?.may_create === true, empty: artifacts.length === 0 } : undefined));
   };
   // Measured once its first render is painted, laid out as the person sees it.
   let cancelKeep: (() => void) | undefined;
