@@ -1402,6 +1402,7 @@ mod tests {
             addresses: Vec::new(),
             agent: None,
             agent_harness: None,
+            agent_name: None,
             content_sha256: None,
             tags: raw.iter().map(|(t, _)| t.clone()).collect(),
             authors: VersionAuthors {
