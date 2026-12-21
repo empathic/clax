@@ -333,9 +333,9 @@ impl Store {
     /// Overwrites each field that is `Some` in `patch` (a `capabilities` value
     /// replaces the whole declaration; `{}` clears it) and leaves the others
     /// untouched; any other field therefore cannot be cleared through this
-    /// call. The caller validates `capabilities`; this call refuses a read
-    /// declaration naming the artifact itself
-    /// ([`ReadDecl::from_capabilities`](clax_core::db::ReadDecl::from_capabilities)). Does not
+    /// call. The caller validates `capabilities`; this call refuses a
+    /// `db.read`, `db.share.read` or `frame` list naming the artifact itself
+    /// ([`check_for`](clax_core::capabilities::check_for)). Does not
     /// bump `updated_at` (metadata edits are not new content). Recorded,
     /// in the same transaction, as `artifact.update` under `ctx`, naming in
     /// `fields` each field the patch sets, even to the value it had (an
@@ -347,7 +347,8 @@ impl Store {
     ///
     /// # Errors
     /// `NotFound` when the artifact does not exist or is deleted;
-    /// `invalid_capabilities` when `db.read` or `db.share.read` names it.
+    /// `invalid_capabilities` when `db.read`, `db.share.read`,
+    /// `frame.sites` or `frame.share` names it.
     pub fn update_meta(
         &self,
         ctx: &AuditCtx,
@@ -355,7 +356,7 @@ impl Store {
         patch: MetaPatch,
     ) -> Result<Artifact> {
         if let Some(caps) = &patch.capabilities {
-            clax_core::db::ReadDecl::from_capabilities(caps, id.as_str())?;
+            clax_core::capabilities::check_for(caps, id.as_str())?;
         }
         self.with_tx(|tx| {
             let Some(before) = tx
@@ -2126,8 +2127,8 @@ impl Store {
     ) -> Result<(Artifact, Version, T)> {
         if let Some(caps) = &p.capabilities {
             // The publish check has no artifact ID; a declaration may not
-            // read or share with its own artifact.
-            clax_core::db::ReadDecl::from_capabilities(caps, id.as_str())?;
+            // read, share with or frame its own artifact.
+            clax_core::capabilities::check_for(caps, id.as_str())?;
         }
         // The previous version's `clax.json`, which a version that sends
         // none carries forward with its root.

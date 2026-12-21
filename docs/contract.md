@@ -403,7 +403,8 @@ and the tool result carries `waiting`, one line such as `Waiting for
 approval in Clax: the internet (api.example.com), Claude.` (the
 labels are the Clax shell's approval bar's: the internet, Claude, sign-in,
 Clax's controls, notifications, sharing, files, the camera, your
-location). A version that needs no approval carries no `waiting`.
+location, and last other claxen, with the IDs of the `frame.sites` entries
+that wait). A version that needs no approval carries no `waiting`.
 
 When the version is served under a `clax@` root and its page text (HTML,
 JavaScript and SVG files) still calls the legacy runtime it is not served
@@ -8335,7 +8336,7 @@ declaration.
 
 A page published before root contracts, which declares no `contract`, still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`). Its next version must declare one, whether or not it has a `clax.json` yet, and declaring `clax@1.0` removes `window.claude`, so port the page's calls in that version: `await window.claude.use("x")` becomes `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` becomes `clax.assetUrl(id)`. A publish whose files still call `window.claude` answers `warnings` naming each line.
 
-A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
+A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Each clax a `frame.sites` lists (the claxen a page frames, by ID) waits for approval the same way, on its own; `frame.share` never waits. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
 
 - `artifact`: `publish(html)` saves a complete document
   (starting `<!doctype html>`) as a new version, and every open view reloads
@@ -8824,6 +8825,43 @@ the page runs, a live listener stops receiving that app's changes at once;
 its error callback gets `not_granted` at its next refresh (after a reconnect
 of the event stream), and any later `get()` rejects `not_granted`.
 
+### Framing other claxen
+
+A clax (A) may name other claxen it frames, and a clax (B) may name who
+may frame it, both in the capability `frame`:
+
+```json
+{"frame": {"sites": ["8r4m0nay3c5v"]}}
+{"frame": {"share": ["7q3k9mzx2b4t"]}}
+{"frame": {"share": "*"}}
+```
+
+`frame.sites` lists the claxen A frames, by artifact ID (never a URL).
+`frame.share` lists the claxen that may frame B, the same way, or is the
+string `"*"`, any site. Each list holds at most 16 entries, repeats
+included, never the artifact's own ID; a repeated ID is then kept once.
+`frame` takes only `sites`, `share` and `version`, and `"*"` is accepted in
+`share` alone. Anything else is 400 `invalid_capabilities` on publish and
+`PATCH`; a list naming the artifact's own ID is refused where the artifact
+exists (a `PATCH`, a new version, a push).
+
+Declaring `frame.sites` grants nothing alone: each listed clax waits for
+approval on its own, as a `net` host does (see "Approving capabilities"),
+and the active declaration (`capabilities_in_force`, and the
+`capabilities` a site's page reads) holds `frame.sites` cut to the approved
+IDs, without the key when none is approved (and without `frame` when it
+then holds nothing but its `version`). A version that drops an ID
+un-approves it. `frame.share` never waits: it is active as declared.
+`frame` is served at no capability version, so a `frame` that names a
+`version` is refused (400 `contract_unsupported`, see "Runtime
+capabilities").
+`frame` is not a runtime capability: `window.clax` has no `frame`.
+
+The headers a site is served with are described under "Security model".
+They do not depend on `frame`: declaring and approving it changes no
+response, so a site is framed by Clax's own pages alone, and an app page
+under the `self` policy loads no frame of another site.
+
 ### Approving capabilities
 
 The gated capabilities are `net`, `sample`, `shell`, `notify`, `share`,
@@ -8835,7 +8873,9 @@ declaration in force is the declaration without what waits: `net.hosts`
 cut to the approved hosts, and `net` gone when none is approved. A gated
 name declared at a `version` whose major differs from the approved
 declaration's (no `version` is `1.0`) waits as a new name does; a minor
-change does not wait.
+change does not wait. `frame` is not a gated name, but each entry of its
+`frame.sites` waits as a `net` host does (see "Framing other claxen"):
+`frame.sites` is cut to the approved IDs.
 
 **Who approves.** Only the person who answers for the artifact, in Clax
 itself: on a local Clax its owner alone (a maker who is not the owner gets
@@ -8851,10 +8891,11 @@ updates for its quickstart are approved by `clax`.
 **What waits.** The artifact view (`GET /api/artifacts/<id>`) always
 carries `capabilities_in_force`; for a caller who may approve it also
 carries `may_approve: true` and `pending_capabilities`, `{version,
-capabilities, hosts, declaration_sha256}` (`null` when nothing waits):
-the gated names the current version declares that the approval does not
-cover and the `net` hosts it does not list, with the SHA-256 of the
-declaration they come from. A publish, new-version or restore answer
+capabilities, hosts, frames, declaration_sha256}` (`null` when nothing
+waits): the gated names the current version declares that the approval
+does not cover, the `net` hosts it does not list, and the `frame.sites`
+IDs it does not list, with the SHA-256 of the declaration they come
+from. A publish, new-version or restore answer
 carries `pending_capabilities` the same way. Every artifact read by a
 site's page (a caller of the artifact's own site) serves the declaration in
 force as its `capabilities`. The artifact's event topic carries
@@ -8872,7 +8913,8 @@ force as its `capabilities`. The artifact's event topic carries
   the declaration in force and leaves those grants to the owner's answer on
   the page's first use.
 - `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes one gated
-  name out of the approval, so the current declaration of it waits again;
+  name, or `frame`, out of the approval, so the current declaration of it
+  (for `frame`, each entry of `frame.sites`) waits again;
   `{withdrawn, in_force}`, `withdrawn` false when it was not approved.
   Grants stay until revoked on their own routes. 400 `invalid_args` for a
   name that needs no approval; 403 `draft`; same origin only.
@@ -8884,8 +8926,8 @@ force as its `capabilities`. The artifact's event topic carries
 
 All three are 404 for an unknown artifact. A change to the declaration
 narrows the approval to what is still declared and revokes the `net` and
-`sample` grants it no longer covers; a name or host a later version
-declares again asks again. A declared but unapproved capability answers
+`sample` grants it no longer covers; a name, host or `frame.sites` entry a
+later version declares again asks again. A declared but unapproved capability answers
 403 `not_approved` on `net:fetch`, `sample` and the `sample-grant` write,
 where an undeclared one answers `not_declared`. The `net-grants` write
 grants only the hosts in force and answers 400 `not_declared` when none is.

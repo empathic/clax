@@ -439,7 +439,7 @@ impl Store {
             Some(FileChange::Put(f)) => {
                 let m = clax_core::manifest::parse(&f.bytes)?;
                 clax_core::capabilities::validate(&m.capabilities)?;
-                clax_core::db::ReadDecl::from_capabilities(&m.capabilities, id.as_str())?;
+                clax_core::capabilities::check_for(&m.capabilities, id.as_str())?;
                 (m.contract, m.capabilities)
             }
         };

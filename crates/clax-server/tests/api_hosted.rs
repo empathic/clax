@@ -3043,7 +3043,8 @@ async fn a_members_page_waits_for_its_maker() {
         .call(
             "publish",
             json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's controls",
-                "capabilities": {"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]}}}),
+                "capabilities": {"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]},
+                    "frame": {"sites": ["8r4m0nay3c5v"]}}}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -3081,6 +3082,7 @@ async fn a_members_page_waits_for_its_maker() {
         json!(["net", "sample", "shell"]),
         "{v}"
     );
+    assert_eq!(pending["frames"], json!(["8r4m0nay3c5v"]), "{v}");
     let shown =
         json!({"version": pending["version"], "declaration_sha256": pending["declaration_sha256"]});
     let (s, v) = site
@@ -3094,7 +3096,8 @@ async fn a_members_page_waits_for_its_maker() {
         v["approval"]["by"],
         json!(format!("person:{}", site.pid(&mia).await))
     );
-    let declared = json!({"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]}});
+    let declared = json!({"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]},
+        "frame": {"sites": ["8r4m0nay3c5v"]}});
     let (_, v) = site.get(&owner, &path).await;
     assert_eq!(v["artifact"]["capabilities_in_force"], declared, "{v}");
     // A member's approval grants nothing: the grants stand for the owner's

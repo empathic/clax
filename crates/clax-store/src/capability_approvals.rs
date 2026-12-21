@@ -2,15 +2,16 @@
 //! approved (`capability_approvals`, migration 58), one row per artifact,
 //! and the declaration in force that follows from it.
 //!
-//! A declaration's [`GATED`] names reach past the page, so a name or `net`
-//! host that the approved declaration lacks waits for approval
+//! A declaration's [`GATED`](clax_core::capabilities::GATED) names reach
+//! past the page, so a name, `net` host or `frame` site that the approved
+//! declaration lacks waits for approval
 //! ([`clax_core::capabilities::pending`]); with no approval on record the
 //! approved declaration is `{}`, so every first declaration of a gated name
 //! waits. Until it is approved, the declaration in force is the current
 //! one without what waits ([`clax_core::capabilities::in_force`]). Every
 //! write that changes the declaration narrows the approval to what the new
 //! declaration still has ([`clax_core::capabilities::narrow`]) and revokes
-//! the grants it no longer covers, so a name or host a version drops asks
+//! the grants it no longer covers, so a name, host or site a version drops asks
 //! again when a later version, or a restore, declares it. A hidden
 //! draft is held to its live app's approval and is never approved itself.
 //! Deleting the artifact removes its row (a trigger on the soft delete,
@@ -21,7 +22,7 @@ use super::Store;
 use super::docs::caps_in;
 use super::drafts::is_hidden_in;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
-use clax_core::capabilities::{Added, GATED, declaration_sha256, in_force, narrow, pending};
+use clax_core::capabilities::{Added, declaration_sha256, in_force, narrow, pending, withdrawable};
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -241,7 +242,7 @@ impl Store {
     }
 
     /// The declaration in force: the current declaration without the
-    /// gated names and `net` hosts that wait for approval. A hidden draft's
+    /// gated names, `net` hosts and `frame` sites that wait for approval. A hidden draft's
     /// declaration is held to its live app's approval.
     ///
     /// # Errors
@@ -332,14 +333,17 @@ impl Store {
     }
 
     /// Takes `name` out of `id`'s approved declaration, so the current
-    /// version's declaration of it waits for approval again; whether it was
+    /// version's declaration of it (for `frame`, each of its sites) waits
+    /// for approval again; whether it was
     /// approved. A withdrawal is recorded as `artifact.update` under
     /// `audit` and stops Clax's updates to a seeded quickstart for good
     /// (`crate::quickstart`), so a release never approves the name again.
     /// Grants made on approval stay: revoke them on their own.
     ///
     /// # Errors
-    /// `invalid_args` (invalid) when `name` is not one of [`GATED`];
+    /// `invalid_args` (invalid) when `name` is neither one of
+    /// [`GATED`](clax_core::capabilities::GATED) nor `frame`
+    /// ([`withdrawable`]);
     /// `NotFound` when the artifact is missing or deleted; `draft`
     /// (invalid) for a hidden draft, held to its app's approval.
     pub fn withdraw_capability(
@@ -348,7 +352,7 @@ impl Store {
         id: &ArtifactId,
         name: &str,
     ) -> Result<bool> {
-        if !GATED.contains(&name) {
+        if !withdrawable(name) {
             return Err(CoreError::invalid(
                 "invalid_args",
                 format!("{name} needs no approval, so it has none to withdraw"),
@@ -481,6 +485,7 @@ mod tests {
                 added: Added {
                     capabilities: strings(&["net"]),
                     hosts: strings(&["a.example.com"]),
+                    frames: vec![],
                 },
             })
         );
@@ -595,6 +600,7 @@ mod tests {
                 added: Added {
                     capabilities: vec![],
                     hosts: strings(&["b.example.com"]),
+                    frames: vec![],
                 },
             })
         );
@@ -800,6 +806,75 @@ mod tests {
             now.added.hosts,
             strings(&["a.example.com", "b.example.com"])
         );
+    }
+
+    #[test]
+    fn frame_sites_wait_and_withdrawing_frame_makes_them_wait_again() {
+        let (_d, st) = store();
+        let (b, c) = ("8r4m0nay3c5v", "7q3k9mzx2b4t");
+        let caps = json!({"frame": {"sites": [b], "share": "*"}});
+        let a = artifact_declaring(&st, caps.clone());
+        let p = st.pending_capabilities(&a).unwrap().unwrap();
+        assert_eq!(
+            (p.added.capabilities, p.added.frames),
+            (vec![], strings(&[b]))
+        );
+        assert_eq!(
+            st.capabilities_in_force(&a).unwrap(),
+            json!({"frame": {"share": "*"}})
+        );
+        approve(&st, &a);
+        assert_eq!(st.capabilities_in_force(&a).unwrap(), caps);
+        publish(
+            &st,
+            &a,
+            1,
+            json!({"frame": {"sites": [b, c], "share": "*"}}),
+        );
+        assert_eq!(
+            st.pending_capabilities(&a).unwrap().unwrap().added.frames,
+            strings(&[c])
+        );
+        assert_eq!(st.capabilities_in_force(&a).unwrap(), caps);
+        approve(&st, &a);
+        assert!(st.withdraw_capability(DAEMON, &a, "frame").unwrap());
+        assert_eq!(
+            st.pending_capabilities(&a).unwrap().unwrap().added.frames,
+            strings(&[b, c])
+        );
+        assert_eq!(
+            st.capabilities_in_force(&a).unwrap(),
+            json!({"frame": {"share": "*"}})
+        );
+    }
+
+    #[test]
+    fn a_frame_list_naming_its_own_artifact_is_refused() {
+        let (_d, st) = store();
+        let a = artifact_declaring(&st, json!({}));
+        for caps in [
+            json!({"frame": {"sites": [a.as_str()]}}),
+            json!({"frame": {"share": [a.as_str()]}}),
+        ] {
+            let r = st.update_meta(
+                DAEMON,
+                &a,
+                crate::MetaPatch {
+                    capabilities: Some(caps.clone()),
+                    ..crate::MetaPatch::default()
+                },
+            );
+            assert!(
+                matches!(
+                    r,
+                    Err(CoreError::Invalid {
+                        code: "invalid_capabilities",
+                        ..
+                    })
+                ),
+                "{caps}: {r:?}"
+            );
+        }
     }
 
     fn draft(st: &Store, of: &ArtifactId, caps: Value) -> (ArtifactId, u32) {

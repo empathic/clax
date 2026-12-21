@@ -515,8 +515,12 @@ impl ReadDecl {
     }
 }
 
-/// The artifact IDs of the list at `at`, deduplicated in first mention order.
-fn ids_at(v: Option<&Value>, at: &str, own: Option<&str>) -> Result<Vec<String>> {
+/// The artifact IDs of the list at `at`, deduplicated in first mention order:
+/// absent or `null` is empty; anything but an array of at most
+/// [`MAX_READ_IDS`] artifact ID strings, none of them `own`, is
+/// `invalid_capabilities`. `frame`'s lists follow the same rules
+/// ([`crate::frame`]).
+pub(crate) fn ids_at(v: Option<&Value>, at: &str, own: Option<&str>) -> Result<Vec<String>> {
     let arr = match v {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(a)) => a,
