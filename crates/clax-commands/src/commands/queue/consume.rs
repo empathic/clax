@@ -1,6 +1,8 @@
 //! `clax queue consume`: runs as one of a queue's consumers, working each
 //! report it is offered with a harness run once without a person (`--agent`)
-//! or with any program (`--exec`), and posting the outcome that run writes.
+//! or with any program (`--exec`), or with neither handing its directory
+//! off on stdout to be worked elsewhere, and posting the outcome written
+//! there. `--parallel` holds several reports at once.
 //!
 //! It reaches the instance through the consumer's token and the instance's
 //! URL, with no daemon; or with the person's own credentials: the local
@@ -20,8 +22,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The prompt: its fixed part, then from [`PROCEDURE`] the default
 /// procedure.
@@ -63,6 +65,15 @@ pub struct ConsumeArgs {
     /// Work the next report offered, then exit.
     #[arg(long)]
     pub once: bool,
+    /// Hold and work up to N reports at once.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u16).range(1..),
+        conflicts_with_all = ["report", "once"]
+    )]
+    pub parallel: u16,
     /// A file whose text replaces the default procedure.
     #[arg(long, value_name = "FILE")]
     pub prompt: Option<PathBuf>,
@@ -76,15 +87,17 @@ pub struct ConsumeArgs {
     /// Print the prompt these flags make, and exit.
     #[arg(long)]
     pub print_prompt: bool,
-    /// The harness that works each report.
-    #[arg(long, value_enum, default_value_t = Agent::Claude)]
-    pub agent: Agent,
+    /// The harness that works each report. With neither --agent nor
+    /// --exec, no worker runs: each report's directory is printed on
+    /// stdout, and its outcome.json awaited there.
+    #[arg(long, value_enum)]
+    pub agent: Option<Agent>,
     /// A program that works each report in place of a harness: it is run
     /// with the arguments after `--`, then the prompt.
     #[arg(long, value_name = "PROGRAM", conflicts_with = "agent")]
     pub exec: Option<OsString>,
     /// Let the harness edit files and run commands without asking, as it
-    /// must to fix a report and write its outcome.
+    /// must to fix a report and write its outcome (needs --agent).
     #[arg(long)]
     pub allow_edits: bool,
     /// Seconds between renewals of the claim while a report is worked.
@@ -471,7 +484,13 @@ pub fn ended(
             format!("{who} wrote no outcome.json")
         });
     };
-    match serde_json::from_str::<Outcome>(&text) {
+    outcome_of(&text)
+}
+
+/// What an `outcome.json` whose text is `text` says: its outcome, or why
+/// it is none.
+pub fn outcome_of(text: &str) -> Ended {
+    match serde_json::from_str::<Outcome>(text) {
         Ok(Outcome::Fix { summary, .. }) if summary.trim().is_empty() => {
             Ended::Failed("outcome.json's fix has no summary".into())
         }
@@ -480,6 +499,31 @@ pub fn ended(
         }
         Ok(o) => Ended::Outcome(o),
         Err(e) => Ended::Failed(format!("outcome.json is not an outcome: {e}")),
+    }
+}
+
+/// What one look at a report's `outcome.json` finds, while something
+/// outside this process writes it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Look {
+    /// No file yet, or one still being written.
+    Waiting,
+    /// The file's text, as final.
+    Done(String),
+}
+
+/// What the file's bytes `now` (`None`: no file) mean after `before`,
+/// its bytes at the look before: JSON is done; bytes that are not JSON
+/// are still being written, unless they are unchanged since the look
+/// before, when they are done (and fail as an outcome).
+pub fn look(now: Option<&[u8]>, before: Option<&[u8]>) -> Look {
+    let Some(now) = now else {
+        return Look::Waiting;
+    };
+    if serde_json::from_slice::<Value>(now).is_ok() || before == Some(now) {
+        Look::Done(String::from_utf8_lossy(now).into_owned())
+    } else {
+        Look::Waiting
     }
 }
 
@@ -639,18 +683,18 @@ fn open(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<(Clien
     Ok((conn, Consumer { queue, id, name }))
 }
 
-/// `w`'s worker's run on `prompt` for the report whose files are in `dir`:
-/// in the current directory, with `dir` named in `CLAX_REPORT_DIR`, no
-/// consumer token in its environment, and its output on stderr, or piped
-/// when it [streams](Worker::streams).
-fn command(w: &Working<'_>, prompt: &str, dir: &Path) -> anyhow::Result<Command> {
+/// `w`'s run on `prompt` for the report whose files are in `dir`: in the
+/// current directory, with `dir` named in `CLAX_REPORT_DIR`, no consumer
+/// token in its environment, and its output on stderr, or piped when it
+/// [streams](Worker::streams).
+fn command(r: &Run, w: &Worker, prompt: &str, dir: &Path) -> anyhow::Result<Command> {
     use std::os::fd::AsFd;
-    let mut c = Command::new(w.worker.program());
-    c.args(w.worker.args(prompt, dir, w.extra, w.allow_edits))
+    let mut c = Command::new(w.program());
+    c.args(w.args(prompt, dir, &r.extra, r.allow_edits))
         .env("CLAX_REPORT_DIR", dir)
         .env_remove("CLAX_CONSUMER_TOKEN")
         .stdin(Stdio::null());
-    if w.worker.streams(w.extra) {
+    if w.streams(&r.extra) {
         c.stdout(Stdio::piped());
     } else {
         c.stdout(Stdio::from(std::io::stderr().as_fd().try_clone_to_owned()?));
@@ -659,18 +703,19 @@ fn command(w: &Working<'_>, prompt: &str, dir: &Path) -> anyhow::Result<Command>
 }
 
 /// Shows each line of Claude Code's `stream-json` on `out` as its
-/// [`claude_step`] on stderr, until `out` closes; the receiver hears when
-/// it has.
-fn show_steps(out: std::process::ChildStdout, dir: &Path) -> mpsc::Receiver<()> {
+/// [`claude_step`] on stderr, after `tag`, until `out` closes; the
+/// receiver hears when it has.
+fn show_steps(out: std::process::ChildStdout, dir: &Path, tag: &str) -> mpsc::Receiver<()> {
     use std::io::BufRead;
     let dir = dir.to_path_buf();
+    let tag = tag.to_string();
     let cwd = std::env::current_dir().unwrap_or_default();
     let (done, finished) = mpsc::channel();
     std::thread::spawn(move || {
         let bases = [dir.as_path(), cwd.as_path()];
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             if let Some(step) = claude_step(&line, &bases) {
-                eprintln!("  {step}");
+                eprintln!("{tag}  {step}");
             }
         }
         let _ = done.send(());
@@ -688,6 +733,17 @@ fn took(d: Duration) -> String {
     }
 }
 
+/// The tag each stderr line about report `tid` starts with when several
+/// are worked at once (`parallel`): the last six characters of its ID.
+fn tag(tid: &str, parallel: bool) -> String {
+    if !parallel {
+        return String::new();
+    }
+    let skip = tid.chars().count().saturating_sub(6);
+    let tail: String = tid.chars().skip(skip).collect();
+    format!("[{}] ", term::clean_line(&tail))
+}
+
 /// Whether `bin` names a file that can run: as a path, or found on `PATH`.
 fn runnable(bin: &std::ffi::OsStr) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -703,20 +759,114 @@ fn runnable(bin: &std::ffi::OsStr) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|d| runs(&d.join(p))))
 }
 
-/// What the run's wait hears: the agent's exit, or Ctrl-C.
+/// What a wait on a report hears: its worker's exit, or Ctrl-C.
 enum Heard {
     Exited(std::io::Result<ExitStatus>),
     Interrupted,
 }
 
-/// Where Ctrl-C goes while a report is worked: to the sender held there;
-/// with none, it ends the process.
-type Listening = Arc<Mutex<Option<Sender<Heard>>>>;
+/// The reports this process holds, and how Ctrl-C reaches the waits on
+/// them. A report is held from just before its claim until its outcome
+/// line is printed. Once stopping (Ctrl-C, or an error working another
+/// report), nothing more is taken and every wait listening hears
+/// [`Heard::Interrupted`].
+#[derive(Default)]
+struct Hands {
+    state: Mutex<Held>,
+    idle: Condvar,
+}
 
-/// Listens for Ctrl-C from now on, as [`Listening`] says.
-fn listen() -> Listening {
-    let to: Listening = Arc::new(Mutex::new(None));
-    let held = to.clone();
+#[derive(Default)]
+struct Held {
+    stopping: bool,
+    count: usize,
+    next_key: u64,
+    listening: Vec<(u64, Sender<Heard>)>,
+}
+
+impl Hands {
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Holds one more report; `false` once stopping.
+    fn take(&self) -> bool {
+        let mut s = self.lock();
+        if s.stopping {
+            return false;
+        }
+        s.count += 1;
+        true
+    }
+
+    /// Lets a report go; how many are still held.
+    fn put(&self) -> usize {
+        let mut s = self.lock();
+        s.count = s.count.saturating_sub(1);
+        if s.count == 0 {
+            self.idle.notify_all();
+        }
+        s.count
+    }
+
+    /// Sends Ctrl-C to `tx` until [`Hands::unlisten`] with the key
+    /// returned; `None` once stopping.
+    fn listen(&self, tx: Sender<Heard>) -> Option<u64> {
+        let mut s = self.lock();
+        if s.stopping {
+            return None;
+        }
+        let key = s.next_key;
+        s.next_key += 1;
+        s.listening.push((key, tx));
+        Some(key)
+    }
+
+    fn unlisten(&self, key: u64) {
+        self.lock().listening.retain(|(k, _)| *k != key);
+    }
+
+    fn stopping(&self) -> bool {
+        self.lock().stopping
+    }
+
+    /// Stops, telling every wait listening the first time; whether no
+    /// report is held.
+    fn stop(&self) -> bool {
+        self.stop_telling(false)
+    }
+
+    /// Ctrl-C: stops, and tells every wait listening, again at each
+    /// Ctrl-C (a worker being stopped is then killed); whether no report
+    /// is held.
+    fn interrupt(&self) -> bool {
+        self.stop_telling(true)
+    }
+
+    fn stop_telling(&self, again: bool) -> bool {
+        let mut s = self.lock();
+        if !s.stopping || again {
+            for (_, tx) in &s.listening {
+                let _ = tx.send(Heard::Interrupted);
+            }
+        }
+        s.stopping = true;
+        s.count == 0
+    }
+
+    /// Returns once no report is held.
+    fn wait_idle(&self) {
+        let mut s = self.lock();
+        while s.count > 0 {
+            s = self.idle.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// Listens for Ctrl-C from now on: each one interrupts `hands`
+/// ([`Hands::interrupt`]), and ends the process (130) when it holds no
+/// report.
+fn listen(hands: Arc<Hands>) {
     let (ready, listening) = mpsc::channel();
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -735,27 +885,22 @@ fn listen() -> Listening {
             return;
         };
         while rt.block_on(s.recv()).is_some() {
-            let sender = held.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            match sender {
-                Some(tx) => {
-                    let _ = tx.send(Heard::Interrupted);
-                }
-                None => std::process::exit(130),
+            if hands.interrupt() {
+                std::process::exit(130);
             }
         }
     });
     let _ = listening.recv();
-    to
 }
 
-/// The run was interrupted: the worker named was stopped and the claim
-/// released.
+/// The run was interrupted: the report's worker, if any, was stopped and
+/// its claim released, and that was said on stderr.
 #[derive(Debug)]
-struct Interrupted(String);
+struct Interrupted;
 
 impl std::fmt::Display for Interrupted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "interrupted: stopped {} and released the claim", self.0)
+        write!(f, "interrupted")
     }
 }
 
@@ -796,7 +941,7 @@ fn write_files(c: &Client, k: &Consumer, r: &Value, dir: &Path) -> anyhow::Resul
 }
 
 /// How working a report ended: an outcome posted, or the claim lost while
-/// the worker ran (it was stopped, and nothing posted).
+/// it was worked (its worker was stopped, and nothing posted).
 enum Worked {
     Posted(Ended),
     Lost(String),
@@ -809,20 +954,42 @@ fn gone(e: &anyhow::Error) -> bool {
         .is_some_and(|r| matches!(r.status, 401 | 404 | 409))
 }
 
-/// Works report `tid`: claims it, writes its files, runs the worker on them
-/// while renewing the claim, and posts the outcome. `None` when the claim
-/// is refused (another process of the consumer took it).
+/// What every report is worked with, shared by the threads that work
+/// them.
+struct Run {
+    c: Client,
+    k: Consumer,
+    /// `None`: no worker runs; each report is handed off on stdout.
+    worker: Option<Worker>,
+    plan: Plan,
+    extra: Vec<String>,
+    allow_edits: bool,
+    renew_every: Duration,
+    /// The one report to work (`--report`): a refused claim is an error.
+    report: Option<String>,
+    once: bool,
+    /// Several reports are worked at once: stderr lines about one are
+    /// [tagged](tag).
+    parallel: bool,
+    json: bool,
+    hands: Arc<Hands>,
+}
+
+/// Works report `tid`: claims it, writes its files, has it worked while
+/// renewing the claim, and posts the outcome. `None` when the claim is
+/// refused (another process or thread of the consumer took it).
 ///
 /// # Errors
 /// A refused call, a file that cannot be written, a worker that does not
 /// start (the claim released to retry), or [`Interrupted`].
-fn work(c: &Client, k: &Consumer, tid: &str, w: &Working<'_>) -> anyhow::Result<Option<Worked>> {
-    let lease = match c.post(&k.report(tid, "/claim"), &json!({})) {
+fn work(r: &Run, tid: &str) -> anyhow::Result<Option<Worked>> {
+    let lease = match r.c.post(&r.k.report(tid, "/claim"), &json!({})) {
         Ok(l) => l,
-        Err(e) if w.skip_taken && gone(&e) => return Ok(None),
+        Err(e) if r.report.is_none() && gone(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     let fence = lease["fence"].as_u64().unwrap_or_default();
+    let tag = tag(tid, r.parallel);
     let title = lease["report"]["artifact"]["title"]
         .as_str()
         .filter(|t| !t.trim().is_empty())
@@ -831,11 +998,11 @@ fn work(c: &Client, k: &Consumer, tid: &str, w: &Working<'_>) -> anyhow::Result<
             |t| format!("\"{}\"", term::clean_line(t)),
         );
     eprintln!(
-        "claimed {title}: {}",
-        term::clean_line(&report_url(c, k, tid))
+        "{tag}claimed {title}: {}",
+        term::clean_line(&report_url(&r.c, &r.k, tid))
     );
     let dir = fresh_dir(tid)?;
-    let worked = run_on(c, k, tid, &lease["report"], fence, &dir, w);
+    let worked = run_on(r, tid, &lease["report"], fence, &dir, &tag);
     let _ = std::fs::remove_dir_all(&dir);
     worked.map(Some)
 }
@@ -845,99 +1012,202 @@ fn report_url(c: &Client, k: &Consumer, tid: &str) -> String {
     c.browser_url(&format!("/queues/{}/{tid}", k.queue))
 }
 
-/// What every report is worked with.
-struct Working<'a> {
-    worker: &'a Worker,
-    plan: &'a Plan,
-    extra: &'a [String],
-    allow_edits: bool,
-    renew_every: Duration,
-    ctrl_c: &'a Listening,
-    /// A refused claim is another process's: go on.
-    skip_taken: bool,
-}
-
 fn run_on(
-    c: &Client,
-    k: &Consumer,
+    r: &Run,
     tid: &str,
     report: &Value,
     fence: u64,
     dir: &Path,
-    w: &Working<'_>,
+    tag: &str,
 ) -> anyhow::Result<Worked> {
-    write_files(c, k, report, dir)?;
-    let text = prompt(w.plan, &k.queue, tid, &dir.to_string_lossy());
-    let who = w.worker.name();
-    let mut cmd = command(w, &text, dir)?;
+    write_files(&r.c, &r.k, report, dir)?;
+    let text = prompt(&r.plan, &r.k.queue, tid, &dir.to_string_lossy());
+    match &r.worker {
+        Some(w) => run_worker(r, w, tid, fence, dir, &text, tag),
+        None => hand_off(r, tid, report, fence, dir, &text, tag),
+    }
+}
+
+/// Runs `w` on `text` for report `tid`, renewing its claim until the run
+/// exits, then posts the outcome.json it wrote in `dir`.
+fn run_worker(
+    r: &Run,
+    w: &Worker,
+    tid: &str,
+    fence: u64,
+    dir: &Path,
+    text: &str,
+    tag: &str,
+) -> anyhow::Result<Worked> {
+    let who = w.name();
+    let mut cmd = command(r, w, text, dir)?;
     {
         // Its own process group: a terminal's Ctrl-C reaches this process
         // alone, which stops it by its PID.
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let release = |retry: bool| {
-        c.post(
-            &k.report(tid, "/release"),
-            &json!({"retry": retry, "fence": fence}),
-        )
+    let (tx, heard) = mpsc::channel();
+    let Some(key) = r.hands.listen(tx.clone()) else {
+        return interrupted(r, tid, fence, tag, None);
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     eprintln!(
-        "running {who} in {}; report files in {}",
+        "{tag}running {who} in {}; report files in {}",
         term::clean_line(&cwd.to_string_lossy()),
         term::clean_line(&dir.to_string_lossy())
     );
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            let _ = release(true);
-            bail!("cannot run {}: {e}", w.worker.program().to_string_lossy());
+            r.hands.unlisten(key);
+            let _ = release(r, tid, fence);
+            bail!("cannot run {}: {e}", w.program().to_string_lossy());
         }
     };
-    let started = std::time::Instant::now();
-    let steps = child.stdout.take().map(|out| show_steps(out, dir));
+    let started = Instant::now();
+    let steps = child.stdout.take().map(|out| show_steps(out, dir, tag));
     let pid = child.id();
-    let (tx, heard) = mpsc::channel();
-    let exited = tx.clone();
     std::thread::spawn(move || {
-        let _ = exited.send(Heard::Exited(child.wait()));
+        let _ = tx.send(Heard::Exited(child.wait()));
     });
-    *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     let status = loop {
-        match heard.recv_timeout(w.renew_every) {
+        match heard.recv_timeout(r.renew_every) {
             Ok(Heard::Exited(s)) => break s.map_err(|e| e.to_string()),
             Ok(Heard::Interrupted) => {
                 stop_group(pid, &heard);
-                *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                let _ = release(true);
-                return Err(Interrupted(who).into());
+                r.hands.unlisten(key);
+                return interrupted(r, tid, fence, tag, Some(&who));
             }
-            Err(RecvTimeoutError::Timeout) => {
-                match c.post(&k.report(tid, "/renew"), &json!({"fence": fence})) {
-                    Ok(_) => eprintln!("still working, {}", took(started.elapsed())),
-                    Err(e) if gone(&e) => {
-                        stop_group(pid, &heard);
-                        *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                        return Ok(Worked::Lost(format!("{e:#}")));
-                    }
-                    Err(e) => {
-                        eprintln!("clax queue consume: renewing the claim on {tid}: {e:#}");
-                    }
+            Err(RecvTimeoutError::Timeout) => match renew(r, tid, fence) {
+                Ok(()) => eprintln!("{tag}still working, {}", took(started.elapsed())),
+                Err(e) if gone(&e) => {
+                    stop_group(pid, &heard);
+                    r.hands.unlisten(key);
+                    return Ok(Worked::Lost(format!("{e:#}")));
                 }
-            }
+                Err(e) => eprintln!("{tag}clax queue consume: renewing the claim on {tid}: {e:#}"),
+            },
             Err(RecvTimeoutError::Disconnected) => break Err("lost the run".into()),
         }
     };
-    *w.ctrl_c.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    r.hands.unlisten(key);
     if let Some(steps) = steps {
         // A process the worker left behind may hold its output open.
         let _ = steps.recv_timeout(STOP_GRACE);
     }
     let file = std::fs::read_to_string(dir.join("outcome.json")).ok();
-    let e = ended(&who, status, file, w.worker.gated(w.allow_edits, w.extra));
+    let e = ended(&who, status, file, w.gated(r.allow_edits, &r.extra));
+    post(r, tid, fence, e)
+}
+
+/// How often a hand-off looks for its outcome.json.
+const LOOK_EVERY: Duration = Duration::from_millis(200);
+
+/// Hands report `tid` off to whatever works it outside this process:
+/// writes `text` to `instructions.md` in `dir`, prints the hand-off line
+/// on stdout, renews the claim until `outcome.json` appears in `dir`
+/// ([`look`]), and posts it.
+fn hand_off(
+    r: &Run,
+    tid: &str,
+    report: &Value,
+    fence: u64,
+    dir: &Path,
+    text: &str,
+    tag: &str,
+) -> anyhow::Result<Worked> {
+    let instructions = dir.join("instructions.md");
+    std::fs::write(&instructions, text)?;
+    let (tx, heard) = mpsc::channel();
+    let Some(key) = r.hands.listen(tx) else {
+        return interrupted(r, tid, fence, tag, None);
+    };
+    let shown = term::clean_line(&dir.to_string_lossy());
+    eprintln!("{tag}waiting for outcome.json in {shown}");
+    let url = report_url(&r.c, &r.k, tid);
+    if r.json {
+        println!(
+            "{}",
+            json!({
+                "event": "claimed",
+                "report": tid,
+                "url": url,
+                "title": report["artifact"]["title"],
+                "dir": dir.to_string_lossy(),
+                "instructions": instructions.to_string_lossy(),
+            })
+        );
+    } else {
+        println!("claimed: {} in {shown}", term::clean_line(&url));
+    }
+    let started = Instant::now();
+    let mut renewed = started;
+    let mut before: Option<Vec<u8>> = None;
+    let text = loop {
+        if let Ok(Heard::Interrupted) = heard.recv_timeout(LOOK_EVERY) {
+            r.hands.unlisten(key);
+            return interrupted(r, tid, fence, tag, None);
+        }
+        let now = std::fs::read(dir.join("outcome.json")).ok();
+        match look(now.as_deref(), before.as_deref()) {
+            Look::Done(text) => break text,
+            Look::Waiting => before = now,
+        }
+        if renewed.elapsed() >= r.renew_every {
+            renewed = Instant::now();
+            match renew(r, tid, fence) {
+                Ok(()) => eprintln!("{tag}still waiting, {}", took(started.elapsed())),
+                Err(e) if gone(&e) => {
+                    r.hands.unlisten(key);
+                    return Ok(Worked::Lost(format!("{e:#}")));
+                }
+                Err(e) => eprintln!("{tag}clax queue consume: renewing the claim on {tid}: {e:#}"),
+            }
+        }
+    };
+    r.hands.unlisten(key);
+    post(r, tid, fence, outcome_of(&text))
+}
+
+fn renew(r: &Run, tid: &str, fence: u64) -> anyhow::Result<()> {
+    r.c.post(&r.k.report(tid, "/renew"), &json!({"fence": fence}))
+        .map(drop)
+}
+
+/// Releases report `tid` under the lease of `fence`, to be offered again.
+fn release(r: &Run, tid: &str, fence: u64) -> anyhow::Result<Value> {
+    r.c.post(
+        &r.k.report(tid, "/release"),
+        &json!({"retry": true, "fence": fence}),
+    )
+}
+
+/// After Ctrl-C reached the work on report `tid`, whose worker `who` (if
+/// any) was stopped: releases the report and says so.
+fn interrupted(
+    r: &Run,
+    tid: &str,
+    fence: u64,
+    tag: &str,
+    who: Option<&str>,
+) -> anyhow::Result<Worked> {
+    let _ = release(r, tid, fence);
+    match who {
+        Some(w) => eprintln!(
+            "{tag}clax queue consume: interrupted: stopped {} and released the claim",
+            term::clean_line(w)
+        ),
+        None => eprintln!("{tag}clax queue consume: interrupted: released the claim"),
+    }
+    Err(Interrupted.into())
+}
+
+/// Posts `e` on report `tid` under the lease of `fence`. An outcome the
+/// instance refuses (400) releases the report, saying why.
+fn post(r: &Run, tid: &str, fence: u64, e: Ended) -> anyhow::Result<Worked> {
     for (tail, body) in calls(&e, fence) {
-        match c.post(&k.report(tid, tail), &body) {
+        match r.c.post(&r.k.report(tid, tail), &body) {
             Ok(_) => {}
             Err(err)
                 if err
@@ -946,7 +1216,7 @@ fn run_on(
             {
                 let why = format!("the instance refused the outcome: {err:#}");
                 for (tail, body) in calls(&Ended::Failed(why.clone()), fence) {
-                    c.post(&k.report(tid, tail), &body)?;
+                    r.c.post(&r.k.report(tid, tail), &body)?;
                 }
                 return Ok(Worked::Posted(Ended::Failed(why)));
             }
@@ -998,108 +1268,184 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
     if let Some(r) = &a.report {
         check_id(r, "report")?;
     }
-    let worker = match &a.exec {
-        Some(p) => Worker::Exec(p.clone()),
-        None => Worker::Agent(a.agent),
+    let worker = match (&a.exec, a.agent) {
+        (Some(p), _) => Some(Worker::Exec(p.clone())),
+        (None, Some(agent)) => Some(Worker::Agent(agent)),
+        (None, None) => None,
     };
-    if !runnable(worker.program()) {
-        let bin = worker.program().to_string_lossy();
-        match &worker {
-            Worker::Agent(agent) => bail!(
-                "cannot find {bin}: install {}, or name another harness with --agent",
-                agent.display()
-            ),
-            Worker::Exec(_) => bail!("cannot find {bin}: --exec names a program to run"),
+    match &worker {
+        None if a.allow_edits => bail!(
+            "--allow-edits is for a harness named with --agent: without --agent or --exec, no worker runs"
+        ),
+        None if !a.worker_args.is_empty() => bail!(
+            "arguments after `--` are for --agent's harness or --exec's program: without either, no worker runs"
+        ),
+        Some(w) if !runnable(w.program()) => {
+            let bin = w.program().to_string_lossy();
+            match w {
+                Worker::Agent(agent) => bail!(
+                    "cannot find {bin}: install {}, or name another harness with --agent",
+                    agent.display()
+                ),
+                Worker::Exec(_) => bail!("cannot find {bin}: --exec names a program to run"),
+            }
         }
+        _ => {}
     }
     let (c, k) = open(cli, home, a)?;
-    let ctrl_c = listen();
-    let w = Working {
-        worker: &worker,
-        plan: &plan,
-        extra: &a.worker_args,
-        allow_edits: a.allow_edits,
-        renew_every: Duration::from_secs(a.renew_secs.max(1)),
-        ctrl_c: &ctrl_c,
-        skip_taken: a.report.is_none(),
-    };
-    let who = worker.name();
-    if worker.gated(a.allow_edits, &a.worker_args) {
+    let hands = Arc::new(Hands::default());
+    listen(hands.clone());
+    let n = a.parallel;
+    if let Some(w) = &worker
+        && w.gated(a.allow_edits, &a.worker_args)
+    {
         eprintln!(
-            "warning: without --allow-edits, {who} can read each report but may not be allowed to change files or write its outcome"
+            "warning: without --allow-edits, {} can read each report but may not be allowed to change files or write its outcome",
+            w.name()
         );
     }
+    let with = worker
+        .as_ref()
+        .map(|w| format!(" with {}", term::clean_line(&w.name())))
+        .unwrap_or_default();
+    let at_once = if n > 1 {
+        format!(", {n} at a time")
+    } else {
+        String::new()
+    };
     let waiting = if a.report.is_some() {
         ""
     } else {
         ": waiting for reports"
     };
     eprintln!(
-        "consuming queue {} as {} with {}{waiting}",
+        "consuming queue {} as {}{with}{at_once}{waiting}",
         k.queue,
-        k.shown(),
-        term::clean_line(&who)
+        k.shown()
     );
+    let r = Arc::new(Run {
+        c,
+        k,
+        worker,
+        plan,
+        extra: a.worker_args.clone(),
+        allow_edits: a.allow_edits,
+        renew_every: Duration::from_secs(a.renew_secs.max(1)),
+        report: a.report.clone(),
+        once: a.once,
+        parallel: n > 1,
+        json: cli.json,
+        hands,
+    });
+    let (finished, results) = mpsc::channel();
+    for _ in 0..n {
+        let r = Arc::clone(&r);
+        let finished = finished.clone();
+        std::thread::spawn(move || {
+            let _ = finished.send(consume(&r));
+        });
+    }
+    drop(finished);
+    let mut done = 0;
+    for result in results {
+        match result {
+            Ok(()) => done += 1,
+            Err(err) => {
+                // Every other report's work is stopped and its claim
+                // released before the process ends.
+                r.hands.stop();
+                r.hands.wait_idle();
+                if err.is::<Interrupted>() {
+                    std::process::exit(130);
+                }
+                return Err(err);
+            }
+        }
+    }
+    if done < n {
+        bail!("a thread working reports ended without a result");
+    }
+    Ok(())
+}
+
+/// Works reports on one thread, printing each one's outcome line, until
+/// `--report` or `--once` has had its report.
+///
+/// # Errors
+/// [`work`]'s and [`next`]'s; [`Interrupted`] once the run stops.
+fn consume(r: &Run) -> anyhow::Result<()> {
     loop {
-        let tid = match &a.report {
-            Some(r) => r.clone(),
-            None => match next(&c, &k)? {
+        if r.hands.stopping() {
+            return Err(Interrupted.into());
+        }
+        let tid = match &r.report {
+            Some(t) => t.clone(),
+            None => match next(&r.c, &r.k)? {
                 Some(t) => t,
                 None => continue,
             },
         };
-        let worked = match work(&c, &k, &tid, &w) {
-            Ok(Some(worked)) => worked,
-            Ok(None) => continue,
-            Err(err) if err.is::<Interrupted>() => {
-                eprintln!("clax queue consume: {err}");
-                std::process::exit(130);
-            }
-            Err(err) => return Err(err),
-        };
-        let url = report_url(&c, &k, &tid);
-        let e = match worked {
-            Worked::Posted(e) => e,
-            Worked::Lost(why) => {
-                if cli.json {
-                    println!(
-                        "{}",
-                        json!({"report": tid, "url": url, "outcome": "lost", "failed": why})
-                    );
-                } else {
-                    println!("lost the claim: {}", term::clean_line(&url));
-                    eprintln!("clax queue consume: {}", term::clean_line(&why));
-                }
-                if a.report.is_some() || a.once {
-                    return Ok(());
-                }
-                eprintln!("waiting for reports");
-                continue;
-            }
-        };
-        if cli.json {
-            let mut line = json!({"report": tid, "url": url});
-            match &e {
-                Ended::Outcome(o) => {
-                    line["outcome"] = json!(match o {
-                        Outcome::Fix { .. } => "fix",
-                        Outcome::Reply { .. } => "reply",
-                        Outcome::Release { .. } => "release",
-                    });
-                }
-                Ended::Failed(why) => {
-                    line["outcome"] = json!("release");
-                    line["failed"] = json!(why);
-                }
-            }
-            println!("{line}");
-        } else {
-            println!("{}: {}", label(&e), term::clean_line(&url));
+        if !r.hands.take() {
+            return Err(Interrupted.into());
         }
-        if a.report.is_some() || a.once {
+        let worked = work(r, &tid);
+        if let Ok(Some(w)) = &worked {
+            print_outcome(r, &tid, w);
+        }
+        let held = r.hands.put();
+        if worked?.is_none() {
+            continue;
+        }
+        if r.report.is_some() || r.once {
             return Ok(());
         }
-        eprintln!("waiting for reports");
+        if held == 0 && !r.hands.stopping() {
+            eprintln!("waiting for reports");
+        }
+    }
+}
+
+/// Prints report `tid`'s outcome line on stdout: its outcome and its
+/// link, or one JSON object with `--json`.
+fn print_outcome(r: &Run, tid: &str, w: &Worked) {
+    let url = report_url(&r.c, &r.k, tid);
+    let e = match w {
+        Worked::Posted(e) => e,
+        Worked::Lost(why) => {
+            if r.json {
+                println!(
+                    "{}",
+                    json!({"report": tid, "url": url, "outcome": "lost", "failed": why})
+                );
+            } else {
+                println!("lost the claim: {}", term::clean_line(&url));
+                eprintln!(
+                    "{}clax queue consume: {}",
+                    tag(tid, r.parallel),
+                    term::clean_line(why)
+                );
+            }
+            return;
+        }
+    };
+    if r.json {
+        let mut line = json!({"report": tid, "url": url});
+        match e {
+            Ended::Outcome(o) => {
+                line["outcome"] = json!(match o {
+                    Outcome::Fix { .. } => "fix",
+                    Outcome::Reply { .. } => "reply",
+                    Outcome::Release { .. } => "release",
+                });
+            }
+            Ended::Failed(why) => {
+                line["outcome"] = json!("release");
+                line["failed"] = json!(why);
+            }
+        }
+        println!("{line}");
+    } else {
+        println!("{}: {}", label(e), term::clean_line(&url));
     }
 }
 
@@ -1443,6 +1789,69 @@ mod tests {
             ),
             Ended::Outcome(_)
         ));
+    }
+
+    #[test]
+    fn an_outcome_file_is_done_once_it_is_json_or_stops_changing() {
+        let fix = br#"{"outcome":"fix","summary":"S"}"#;
+        assert_eq!(look(None, None), Look::Waiting);
+        assert_eq!(look(None, Some(b"{")), Look::Waiting, "removed again");
+        assert_eq!(
+            look(Some(fix), None),
+            Look::Done(String::from_utf8_lossy(fix).into_owned())
+        );
+        // Being written: not JSON yet, and changed since the look before.
+        assert_eq!(look(Some(b""), None), Look::Waiting);
+        assert_eq!(look(Some(br#"{"outcome":"#), Some(b"")), Look::Waiting);
+        // Unchanged and still not JSON: final, and not an outcome.
+        let Look::Done(text) = look(Some(b"{\"outcome\":"), Some(b"{\"outcome\":")) else {
+            panic!("unchanged bytes are final");
+        };
+        assert!(
+            matches!(outcome_of(&text), Ended::Failed(why) if why.starts_with("outcome.json is not an outcome")),
+            "{text}"
+        );
+        // JSON that is not an outcome is final at once.
+        assert_eq!(look(Some(b"{}"), None), Look::Done("{}".into()));
+    }
+
+    #[test]
+    fn a_report_is_tagged_only_when_several_are_worked_at_once() {
+        let tid = "01JB9T00000000000000ABC123";
+        assert_eq!(tag(tid, false), "");
+        assert_eq!(tag(tid, true), "[ABC123] ");
+        assert_eq!(tag("t1", true), "[t1] ");
+    }
+
+    #[test]
+    fn stopping_tells_every_wait_and_takes_nothing_more() {
+        let h = Hands::default();
+        assert!(h.take());
+        assert!(h.take());
+        let (a, heard_a) = mpsc::channel();
+        let (b, heard_b) = mpsc::channel();
+        let ka = h.listen(a).unwrap();
+        h.listen(b).unwrap();
+        h.unlisten(ka);
+
+        assert!(!h.stop(), "two reports are held");
+        assert!(matches!(heard_b.try_recv(), Ok(Heard::Interrupted)));
+        assert!(heard_a.try_recv().is_err(), "a wait gone hears nothing");
+        assert!(!h.stop());
+        assert!(heard_b.try_recv().is_err(), "a stop is told once");
+        assert!(!h.interrupt());
+        assert!(
+            matches!(heard_b.try_recv(), Ok(Heard::Interrupted)),
+            "each Ctrl-C is told"
+        );
+
+        assert!(!h.take(), "nothing more is taken");
+        let (c, _heard_c) = mpsc::channel();
+        assert!(h.listen(c).is_none(), "nothing more listens");
+        assert_eq!(h.put(), 1);
+        assert_eq!(h.put(), 0);
+        h.wait_idle();
+        assert!(h.interrupt(), "nothing is held");
     }
 
     #[test]

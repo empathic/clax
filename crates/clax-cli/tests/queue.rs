@@ -682,12 +682,12 @@ impl Daemon {
         clax_fake_exe::install(&self.dir.path().join("bin").join("claude"), FAKE_CLAUDE)
     }
 
-    /// Runs `clax queue consume <args> -- <outcome>` with the stand-in
-    /// `claude` as `home`'s CLI.
+    /// Runs `clax queue consume --agent claude <args> -- <outcome>` with
+    /// the stand-in `claude` as `home`'s CLI.
     fn consume(&self, home: &Path, args: &[&str], outcome: &str) -> Output {
         clax(home)
             .env("PATH", path_with(&self.fake_claude()))
-            .args(["queue", "consume"])
+            .args(["queue", "consume", "--agent", "claude"])
             .args(args)
             .args(["--", outcome])
             .output()
@@ -813,7 +813,8 @@ fn consume_with_a_token_needs_no_daemon_and_releases_what_it_cannot_post() {
 
     // The token reaches nothing but its consumer's calls.
     let out = clax(&elsewhere)
-        .args(["queue", "consume", "--report", &tid, "--url", &d.base()])
+        .args(["queue", "consume", "--agent", "claude", "--report", &tid])
+        .args(["--url", &d.base()])
         .env("PATH", path_with(&d.fake_claude()))
         .env(
             "CLAX_CONSUMER_TOKEN",
@@ -848,7 +849,7 @@ fn consume_shows_claudes_steps_and_lets_it_edit_when_asked() {
     let out = clax(&d.home())
         .env("PATH", path_with(&claude))
         .args(["queue", "consume", "--queue", &d.queue, "--once"])
-        .args(["--allow-edits", "--json", "--"])
+        .args(["--agent", "claude", "--allow-edits", "--json", "--"])
         .arg(r#"{"outcome":"fix","summary":"Totals include tax, on branch fix-totals"}"#)
         .output()
         .unwrap();
@@ -901,7 +902,7 @@ fn consume_without_leave_to_edit_warns_and_says_why_nothing_was_written() {
     d.queue(&["send", &tid, "--to", "ci"]);
     let out = clax(&d.home())
         .env("PATH", path_with(&d.fake_claude()))
-        .args(["queue", "consume"])
+        .args(["queue", "consume", "--agent", "claude"])
         .args(args)
         .args(["--", "--permission-mode", "bypassPermissions", "nothing"])
         .output()
@@ -948,6 +949,7 @@ fn consume_without_claude_claims_nothing() {
     let out = clax(&d.home())
         .env("PATH", d.dir.path().join("nowhere"))
         .args(["queue", "consume", "--queue", &d.queue, "--once"])
+        .args(["--agent", "claude"])
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -1036,7 +1038,7 @@ fn consume_stops_claude_when_its_claim_is_gone_and_posts_nothing() {
     let mut child = clax(&d.home())
         .env("PATH", path_with(&d.fake_claude()))
         .args(["queue", "consume", "--queue", &d.queue, "--report", &tid])
-        .args(["--renew-secs", "1", "--", "block"])
+        .args(["--agent", "claude", "--renew-secs", "1", "--", "block"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1122,7 +1124,7 @@ fn ctrl_c_stops_claudes_whole_group_and_releases_the_report() {
     let mut child = clax(&d.home())
         .env("PATH", path_with(&fake))
         .args(["queue", "consume", "--queue", &d.queue, "--report", &tid])
-        .args(["--", "stubborn"])
+        .args(["--agent", "claude", "--", "stubborn"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1164,6 +1166,247 @@ fn ctrl_c_stops_claudes_whole_group_and_releases_the_report() {
             .success(),
         "claude's own child was stopped too"
     );
+    let r = d.report(&tid);
+    assert_eq!(r["state"], "open", "{r}");
+    assert!(r["claim"].is_null(), "{r}");
+}
+
+impl Daemon {
+    /// Starts `clax queue consume --queue <queue> <args>`, with stdout and
+    /// stderr piped; the lines of its stdout arrive on the receiver.
+    fn consume_piped(&self, args: &[&str]) -> (Child, Receiver<String>) {
+        let mut child = clax(&self.home())
+            .args(["queue", "consume", "--queue", &self.queue])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let (said, lines) = channel();
+        std::thread::spawn(move || {
+            for l in out.lines().map_while(Result::ok) {
+                let _ = said.send(l);
+            }
+        });
+        (child, lines)
+    }
+}
+
+/// The next line on `lines`, as JSON.
+fn json_line(what: &str, lines: &Receiver<String>) -> Value {
+    let l = clax_testkit::recv_within(what, lines);
+    serde_json::from_str(&l).unwrap_or_else(|e| panic!("{what}: {e}: {l}"))
+}
+
+/// `child`'s output once it has exited.
+fn exited(child: Child) -> Output {
+    let (exited, ended) = channel();
+    std::thread::spawn(move || {
+        let _ = exited.send(child.wait_with_output());
+    });
+    clax_testkit::recv_within("consume exits", &ended).unwrap()
+}
+
+/// The tag stderr lines about report `tid` start with when several are
+/// worked at once.
+fn tag(tid: &str) -> String {
+    format!("[{}] ", &tid[tid.len() - 6..])
+}
+
+#[test]
+fn consume_without_a_worker_hands_each_report_off_and_posts_its_outcome() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let (child, lines) = d.consume_piped(&["--once", "--json"]);
+    let _stop = Stop(child.id());
+
+    let claimed = json_line("the claimed line", &lines);
+    let url = format!(
+        "http://localhost:{}/queues/{}/{tid}",
+        d.info()["port"],
+        d.queue
+    );
+    assert_eq!(claimed["event"], "claimed", "{claimed}");
+    assert_eq!(claimed["report"], tid.as_str());
+    assert_eq!(claimed["url"], url.as_str());
+    assert_eq!(claimed["title"], "Invoice 4821");
+    let dir = PathBuf::from(claimed["dir"].as_str().unwrap());
+    let instructions = dir.join("instructions.md");
+    assert_eq!(claimed["instructions"], instructions.to_str().unwrap());
+    let text = std::fs::read_to_string(&instructions).unwrap();
+    assert!(
+        text.contains(&format!("`{}/outcome.json`", dir.display())),
+        "{text}"
+    );
+    assert!(dir.join("report.json").is_file());
+    assert_eq!(d.report(&tid)["state"], "claimed");
+
+    std::fs::write(
+        dir.join("outcome.json"),
+        r#"{"outcome":"fix","summary":"Totals now include tax"}"#,
+    )
+    .unwrap();
+    let done = json_line("the outcome line", &lines);
+    assert_eq!(done, json!({"report": tid, "url": url, "outcome": "fix"}));
+    let out = exited(child);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.lines().next(),
+        Some(format!("consuming queue {} as \"ci\": waiting for reports", d.queue).as_str())
+    );
+    assert!(
+        stderr.contains(&format!("waiting for outcome.json in {}", dir.display())),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("allow-edits"), "{stderr}");
+    assert!(!dir.exists(), "its directory is removed");
+    assert_eq!(d.report(&tid)["state"], "fix_proposed");
+}
+
+#[test]
+fn consume_in_parallel_holds_several_reports_at_once() {
+    let d = Daemon::start();
+    let fix = d.file("Invoice 4821", "The total is wrong");
+    let reply = d.file("Invoice 4822", "The date is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let (mut child, lines) = d.consume_piped(&["--parallel", "2", "--json"]);
+    let _stop = Stop(child.id());
+    let err = BufReader::new(child.stderr.take().unwrap());
+    let (said, stderr) = channel();
+    std::thread::spawn(move || {
+        let _ = said.send(err.lines().map_while(Result::ok).collect::<Vec<_>>());
+    });
+
+    // Both are claimed before either has an outcome.
+    let claimed: Vec<Value> = (0..2)
+        .map(|_| json_line("a claimed line", &lines))
+        .collect();
+    let mut held: Vec<&str> = claimed
+        .iter()
+        .map(|c| c["report"].as_str().unwrap())
+        .collect();
+    held.sort_unstable();
+    let mut both = [fix.as_str(), reply.as_str()];
+    both.sort_unstable();
+    assert_eq!(held, both, "{claimed:?}");
+    for c in &claimed {
+        let dir = Path::new(c["dir"].as_str().unwrap());
+        let outcome = if c["report"] == fix.as_str() {
+            r#"{"outcome":"fix","summary":"Totals now include tax"}"#
+        } else {
+            r#"{"outcome":"reply","body":"Which date?"}"#
+        };
+        std::fs::write(dir.join("outcome.json"), outcome).unwrap();
+    }
+    let mut posted: Vec<(String, String)> = (0..2)
+        .map(|_| {
+            let l = json_line("an outcome line", &lines);
+            (
+                l["report"].as_str().unwrap().into(),
+                l["outcome"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    posted.sort();
+    let mut expected = vec![
+        (fix.clone(), "fix".to_string()),
+        (reply.clone(), "reply".into()),
+    ];
+    expected.sort();
+    assert_eq!(posted, expected);
+    assert_eq!(d.report(&fix)["state"], "fix_proposed");
+    let r = d.report(&reply);
+    assert_eq!(r["state"], "open", "{r}");
+    assert!(r["claim"].is_null(), "{r}");
+
+    assert!(
+        Command::new("kill")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    exited(child);
+    let stderr = clax_testkit::recv_within("stderr closes", &stderr);
+    assert_eq!(
+        stderr[0],
+        format!(
+            "consuming queue {} as \"ci\", 2 at a time: waiting for reports",
+            d.queue
+        )
+    );
+    for tid in [&fix, &reply] {
+        let waiting: Vec<&String> = stderr
+            .iter()
+            .filter(|l| l.contains("waiting for outcome.json") && l.contains(tid.as_str()))
+            .collect();
+        assert_eq!(waiting.len(), 1, "{stderr:?}");
+        assert!(waiting[0].starts_with(&tag(tid)), "{stderr:?}");
+    }
+}
+
+#[test]
+fn ctrl_c_releases_every_report_held_in_parallel() {
+    let d = Daemon::start();
+    let first = d.file("Invoice 4821", "The total is wrong");
+    let second = d.file("Invoice 4822", "The date is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    let (child, lines) = d.consume_piped(&["--parallel", "2"]);
+    let pid = child.id();
+    let _stop = Stop(pid);
+    for _ in 0..2 {
+        let l = clax_testkit::recv_within("a claimed line", &lines);
+        assert!(l.starts_with("claimed: http://localhost:"), "{l}");
+        assert!(l.contains(" in "), "{l}");
+    }
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = exited(child);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(130), "{stderr}");
+    assert_eq!(
+        stderr.matches("interrupted: released the claim").count(),
+        2,
+        "{stderr}"
+    );
+    for tid in [&first, &second] {
+        let r = d.report(tid);
+        assert_eq!(r["state"], "open", "{r}");
+        assert!(r["claim"].is_null(), "{r}");
+    }
+}
+
+#[test]
+fn consume_without_a_worker_refuses_a_workers_options() {
+    let d = Daemon::start();
+    let tid = d.file("Invoice 4821", "The total is wrong");
+    d.queue(&["consumer", "add", "ci", "--auto"]);
+    for (args, said) in [
+        (
+            &["--allow-edits"][..],
+            "--allow-edits is for a harness named with --agent: without --agent or --exec, no worker runs",
+        ),
+        (
+            &["--", "--model", "x"][..],
+            "arguments after `--` are for --agent's harness or --exec's program",
+        ),
+        (&["--parallel", "2"][..], "cannot be used with"),
+    ] {
+        let (child, _) = d.consume_piped(&[&["--once"][..], args].concat());
+        let _stop = Stop(child.id());
+        let out = exited(child);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(stderr.contains(said), "{args:?}: {stderr}");
+    }
     let r = d.report(&tid);
     assert_eq!(r["state"], "open", "{r}");
     assert!(r["claim"].is_null(), "{r}");

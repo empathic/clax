@@ -103,22 +103,26 @@ pub enum Cmd {
     /// Send a report to one of the queue's consumers, or with --nobody to
     /// none. A claim another holder has on it ends.
     Send(consumers::SendArgs),
-    /// Run as one of the queue's consumers: work each report it is offered
-    /// with Claude Code (`claude -p`), one at a time, until interrupted.
+    /// Run as one of the queue's consumers: claim each report it is
+    /// offered and post the outcome written for it, until interrupted.
     ///
     /// For each report it claims it, writes report.json (with clip.png and
-    /// diagnostics.jsonl when present) to a new directory, runs `claude -p`
-    /// in the current directory with any arguments after `--`, renews the
-    /// claim while it runs, and posts the outcome.json the agent writes
-    /// there: a fix, a reply (then a release) or a release. No outcome, or
-    /// a failed run, releases the report. Prints one line per report: its
-    /// outcome and its address.
+    /// diagnostics.jsonl when present) and instructions.md to a new
+    /// directory, and renews the claim until it has the outcome.json
+    /// written there: a fix, a reply (then a release) or a release, which
+    /// it posts. With --agent or --exec it runs that harness or program in
+    /// the current directory with any arguments after `--`, and reads the
+    /// outcome when the run exits; no outcome, or a failed run, releases
+    /// the report. With neither, it prints a line naming the report's
+    /// directory on stdout and waits for outcome.json to appear there.
+    /// Prints one line per report when it is done: its outcome and its
+    /// address. --parallel N holds up to N reports at once.
     ///
     /// Runs with your own credentials (the local daemon, a `clax connect`
     /// connection, or with --remote a `clax remote` sign-in), as any
     /// consumer of a queue you are a member of; or with the consumer's
     /// token (--token or CLAX_CONSUMER_TOKEN, with --url or CLAX_URL) and
-    /// no daemon. Ctrl-C stops the agent and releases its report.
+    /// no daemon. Ctrl-C stops every worker and releases every report held.
     Consume(consume::ConsumeArgs),
 }
 
