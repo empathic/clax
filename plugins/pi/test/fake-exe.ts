@@ -11,8 +11,12 @@
 // first run. So each text is stored once, read-only, in the temporary
 // directory under a hash of the text, run once with CLAX_FAKE_EXE_WARMUP set
 // (a line added after the #! line makes that run exit at once), and the path
-// asked for is a symbolic link to it. The store is CLAX_FAKE_EXE_DIR when set
-// (Bazel's tests set it, so it outlives one test's temporary directory).
+// asked for is a symbolic link to it. The store is CLAX_FAKE_EXE_DIR when it
+// names a directory that exists (scripts/lib/bazel-test-flags.sh makes one
+// on the host, so it outlives one test's temporary directory). A test on a
+// remote worker does not find the host's directory, and the worker's /tmp can
+// be mounted noexec, so the store is then in the test's own temporary
+// directory.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -34,7 +38,8 @@ export function fakeExe(at: string, text: string): string {
   const first = nl < 0 ? text : text.slice(0, nl);
   if (!first.startsWith("#!")) throw new Error(`a fake executable starts with a #! line: ${first}`);
   const full = `${first}\n[ -z "\${CLAX_FAKE_EXE_WARMUP:-}" ] || exit 0\n${nl < 0 ? "" : text.slice(nl + 1)}`;
-  const dir = process.env.CLAX_FAKE_EXE_DIR || join(tmpdir(), "clax-fake-exe");
+  const set = process.env.CLAX_FAKE_EXE_DIR;
+  const dir = set && existsSync(set) ? set : join(tmpdir(), "clax-fake-exe");
   const shared = join(dir, `sha256-${createHash("sha256").update(full).digest("hex")}`);
   if (!warmed.has(shared)) {
     mkdirSync(dir, { recursive: true });

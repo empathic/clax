@@ -30,10 +30,16 @@ FAKE_EXE_MV="$(command -v mv)"
 FAKE_EXE_LN="$(command -v ln)"
 FAKE_EXE_RM="$(command -v rm)"
 FAKE_EXE_SUM="$(command -v shasum || command -v sha256sum)"
-# The store: CLAX_FAKE_EXE_DIR when set (Bazel's tests set it, so the store
-# outlives one test's temporary directory), else $TMPDIR/clax-fake-exe.
+# The store: CLAX_FAKE_EXE_DIR when it names a directory that exists
+# (scripts/lib/bazel-test-flags.sh makes one on the host, so the store
+# outlives one test's temporary directory), else $TMPDIR/clax-fake-exe. A
+# test on a remote worker does not find the host's directory, and the
+# worker's /tmp can be mounted noexec.
 FAKE_EXE_DIR="${TMPDIR:-/tmp}"
-FAKE_EXE_DIR="${CLAX_FAKE_EXE_DIR:-${FAKE_EXE_DIR%/}/clax-fake-exe}"
+FAKE_EXE_DIR="${FAKE_EXE_DIR%/}/clax-fake-exe"
+if [ -n "${CLAX_FAKE_EXE_DIR:-}" ] && [ -d "$CLAX_FAKE_EXE_DIR" ]; then
+    FAKE_EXE_DIR="$CLAX_FAKE_EXE_DIR"
+fi
 # The stored copies this gate has run once already.
 FAKE_EXE_WARMED=" "
 
