@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { expect, openArtifact, postThread, publish, startDaemon, test } from "./fixtures";
 import { fakeMessages, finishTurn, scriptTurn } from "./fake-messages";
 import { showThreads } from "./threads-helpers";
+import { WALKTHROUGH_DIR, walkthroughShot } from "./walkthrough";
 
 /** A daemon of the test's own, on `fake`. */
 const botDaemon = (fake: { base: string }) => startDaemon({
@@ -86,12 +87,24 @@ test("while ClaxBot works on a thread, its card, the drawer's working strip and 
     await expect(card).not.toContainText("not sent");
     await card.getByLabel("Reply").fill("Cents, please");
     await expect(card.locator(".route")).toHaveText("To @ClaxBot");
+    if (WALKTHROUGH_DIR) {
+      // The run panel lies over the drawer: hidden for the card's capture only.
+      const runPanel = await page.getByRole("complementary", { name: "ClaxBot" }).elementHandle();
+      await runPanel?.evaluate(el => { (el as HTMLElement).style.visibility = "hidden"; });
+      await walkthroughShot(page, "card-working", { clip: card });
+      await runPanel?.evaluate(el => { (el as HTMLElement).style.visibility = ""; });
+    }
+    await walkthroughShot(page, "topbar-working", { clip: page.locator(".topbar") });
     await card.getByLabel("Reply").fill("");
     fake.push(finishTurn("The totals row now rounds to cents."));
     await expect(page.getByRole("complementary", { name: "ClaxBot" }).locator(".st")).toHaveText("Finished");
     await expect(card).toContainText("The totals row now rounds to cents.");
     // Its reply is signed by its participant, as an agent's is.
     await expect(card.locator(".msg.agent .by .author").last()).toContainText("@ClaxBot");
+    if (WALKTHROUGH_DIR) {
+      await page.getByRole("complementary", { name: "ClaxBot" }).getByRole("button", { name: "Close" }).click();
+      await walkthroughShot(page, "card-replied", { clip: card });
+    }
   } finally {
     await d.stop();
     await fake.stop();
