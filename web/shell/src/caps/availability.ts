@@ -11,7 +11,9 @@
 // owner shell when declared; `shell` to the owner shell and editors (the
 // viewer's `may_edit`) when declared; `webauthn` to the owner shell when
 // declared; `site` (no capability a page declares: the relay of a page's
-// own site API calls) where the Clax app hosts the view; claude.ai's
+// own site API calls) where the Clax app hosts the view; `reporter` (not
+// declared either: a frame on a path's report calls) where the shell frames
+// on a path; claude.ai's
 // `files` and `mcp` never.
 
 export type Declared = Record<string, Record<string, unknown> | undefined>;
@@ -20,7 +22,7 @@ export type Declared = Record<string, Record<string, unknown> | undefined>;
 /** What this daemon serves beyond the declaration: `sample` needs a provider
  * (`GET /api/artifacts/<aid>/sample`), asked when the page names it.
  * `edits`: the viewer may edit the artifact (the daemon's `may_edit`). */
-export type Served = { sample?: boolean; device?: boolean; home?: boolean; site?: boolean; edits?: boolean };
+export type Served = { sample?: boolean; device?: boolean; home?: boolean; site?: boolean; reporter?: boolean; edits?: boolean };
 
 export const CAPABILITIES = ["artifact", "db", "downloads", "user", "comments", "assets", "room", "sample"] as const;
 
@@ -49,6 +51,10 @@ export function isAvailable(name: string, declared: Declared, owner: boolean, se
     // Not a capability a page declares: the relay of its own site's API
     // calls, which the Clax app's shell alone makes (site.ts).
     case "site": return served.site === true;
+    // Not declared either: a frame on a path's report calls, which only a
+    // shell framing on a path relays (reporter.ts); the queue's origins
+    // decide what it may file.
+    case "reporter": return served.reporter === true;
     default: return false;
   }
 }

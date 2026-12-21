@@ -496,6 +496,29 @@ the same overlay to any origin, without credentials:
 - `<instance>/_clax/overlay.mjs`: an ES module exporting the same names;
 - `<instance>/_clax/overlay.d.ts`: the TypeScript types of both.
 
+### A Clax page
+
+A page you publish to Clax needs no token route: Clax mints the token for
+the person signed in to Clax, as their public ID. Add Clax's own origin
+(such as `https://clax.corp.example`) to the queue's origins, then put the
+queue's tag on the page with `data-auth="clax:page"`:
+
+```html
+<script src="https://clax.corp.example/_clax/overlay.js"
+        data-container="<queue ID>" data-auth="clax:page"></script>
+```
+
+The shell that frames the page relays the overlay's calls
+(`POST /api/queues/<qid>/page-reporter-token`, then the signed reporter
+routes) from Clax's origin. No one holds a `cxq_` grant for this: Clax mints
+with the queue's own `Clax pages` grant, made on the first mint. Every page
+Clax frames shares that origin, so listing it lets any of them file into the
+queue as whoever is viewing it; remove the origin to stop it, and revoke
+the `Clax pages` grant to end the tokens already minted. No one signed in,
+or a queue that does not list the origin, gets no token. Only pages Clax
+frames on a path (`[serve] trusted_host_frames`) work today; a page served
+on its own site host does not yet.
+
 ### A script tag
 
 ```html

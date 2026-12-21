@@ -216,7 +216,7 @@ export function mountOverlay(opts: OverlayOptions, pluginList: readonly ClaxPlug
   const start = (s: Settings) => {
     if (!open) return;
     settings = s;
-    client = new ReporterClient({ instance, queue: s.queue, auth: opts.auth, user: opts.user });
+    client = new ReporterClient({ instance, queue: s.queue, auth: opts.auth, user: opts.user, fetch: opts.fetch });
     if (s.brandColor) addSheet(root, `:host{--you:${s.brandColor};--you-ink:${s.brandColor};}`);
     app = mount(Overlay, {
       target,

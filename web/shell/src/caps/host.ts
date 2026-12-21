@@ -240,6 +240,7 @@ export class CapabilityHost {
   private refreshServed(env: CapEnv): void {
     this.served.device = deviceLink.call !== null;
     this.served.site = onHost() || onPathFrames();
+    this.served.reporter = onPathFrames();
     this.served.edits = env.mayEdit === true;
   }
 

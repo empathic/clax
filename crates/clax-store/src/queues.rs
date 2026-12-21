@@ -167,6 +167,12 @@ pub const OWN_FEEDBACK_QUEUE: &str = "clax-feedback";
 /// The name of the service grant it makes for that queue.
 pub const OWN_FEEDBACK_GRANT: &str = "instance";
 
+/// The name of a queue's pages grant ([`Store::page_grant`]): the service
+/// grant the reporter tokens minted for Clax's own pages are of. No one
+/// holds its token or key; a grant made through the routes cannot take the
+/// name.
+pub const PAGE_GRANT_NAME: &str = "Clax pages";
+
 /// The instance's own feedback queue and the service grant it mints with
 /// ([`Store::own_feedback`]). Its `Debug` shows neither secret.
 #[derive(Clone)]
@@ -1724,6 +1730,12 @@ impl Store {
         origins: Option<&[String]>,
     ) -> Result<(ServiceGrant, Secret, KeyPair)> {
         let name = check_queue_name(name)?;
+        if name.eq_ignore_ascii_case(PAGE_GRANT_NAME) {
+            return Err(CoreError::invalid(
+                "invalid_name",
+                format!("'{PAGE_GRANT_NAME}' is the name of the grant Clax's own pages mint with"),
+            ));
+        }
         let origins = origins.map(normalize_origins).transpose()?;
         self.with_tx(|tx| self.create_service_grant_in(tx, ctx, qid, &name, origins.as_deref()))
     }
@@ -1784,6 +1796,44 @@ impl Store {
             created_at: now,
         };
         Ok((grant, token, key))
+    }
+
+    /// Queue `qid`'s pages grant: its live service grant named
+    /// [`PAGE_GRANT_NAME`] (the latest made), or, when it has none, one
+    /// made now under `ctx` (recorded as [`Store::create_service_grant`]
+    /// records one), whose token and private key are dropped at once, so
+    /// no one holds them. The reporter tokens Clax mints for its own pages
+    /// (`POST /api/queues/<qid>/page-reporter-token`) are of this grant:
+    /// revoking it ends them, and the next page mint makes another.
+    ///
+    /// # Errors
+    /// `NotFound` for no such live queue.
+    pub fn page_grant(&self, ctx: &AuditCtx, qid: &str) -> Result<ServiceGrant> {
+        let find = |c: &Connection| -> Result<Option<ServiceGrant>> {
+            Ok(c.prepare_cached(
+                "SELECT g.id, g.queue_id, g.name, g.public_key, g.created_at, g.origins_json
+                 FROM queue_service_grants g JOIN queues q ON q.id = g.queue_id
+                 WHERE g.queue_id = ?1 AND g.name = ?2 AND g.revoked_at IS NULL
+                   AND q.deleted_at IS NULL
+                 ORDER BY g.created_at DESC, g.id DESC LIMIT 1",
+            )?
+            .query_row(params![qid, PAGE_GRANT_NAME], grant_row)
+            .optional()?)
+        };
+        if let Some(g) = self.with_read(|c| find(c))? {
+            return Ok(g);
+        }
+        self.with_tx(|tx| {
+            if let Some(g) = find(tx)? {
+                return Ok(g);
+            }
+            if queue_in(tx, qid)?.is_none() {
+                return Err(CoreError::NotFound);
+            }
+            let (grant, _token, _key) =
+                self.create_service_grant_in(tx, ctx, qid, PAGE_GRANT_NAME, None)?;
+            Ok(grant)
+        })
     }
 
     /// The instance's own feedback queue and service grant (spec

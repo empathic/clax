@@ -5109,6 +5109,31 @@ URL with a path, query or fragment is a `TypeError`. `QueueErrorCode`
 (`web/sdk/src/types.ts`) lists the codes the queue routes answer, and the
 reporter routes' tests fail on a refusal whose code it lacks.
 
+A page Clax itself serves files with no backend of its own. Its tag says
+`data-auth="clax:page"`, and Clax mints its token for the person signed in
+to Clax: `POST /api/queues/<qid>/page-reporter-token` (same origin, the
+shell's session; agents 403 `not_for_agents`), body `{public_key}`, answers
+`{token, expires_at}` (`Cache-Control: no-store`) for `reporter_id` = the
+person's public ID (the owner's too), with profile `{name?, github?}` as
+`/_app/feedback/token` gives it, bound to the request's exact `Origin`,
+Clax's own. The queue must list that origin: 403 `wrong_origin` otherwise,
+403 `origin_required` for a request with no `Origin` (or `null`), 403
+`forbidden_origin` for another site's, 401 with no one signed in, 403
+`not_a_person` for a viewer, 404 `not_found` for no such queue. It mints
+with the queue's own service grant named `Clax pages`, which the store
+makes on the first such mint and no one holds (no `cxq_` is ever shown);
+the name is reserved (400 `invalid_name` for a grant given it). Revoking
+that grant ends every page token it minted; the next mint makes a new one.
+A frame on a path (`[serve] trusted_host_frames`) is sandboxed without
+`allow-same-origin` and sends `Origin: null` and no cookie, so the shell
+framing it relays its two kinds of call through its `reporter` capability
+(`web/shell/src/caps/reporter.ts`): the mint, with the shell's session,
+and `/api/queues/<qid>/reporter/…`, with no credentials and the token and
+signature byte-exact (the signature covers no `Origin`). Every page framed
+on that host shares the origin: listing it lets any of them file into the
+queue as the person viewing it, and removing it stops them. A page on its
+own site host (`<id>.<site domain>`) is not served yet.
+
 | Route | Body | Answer |
 |---|---|---|
 | `POST /api/queues/<qid>/reporter-tokens` (`Clax-Queue`, the service grant's signature, no `Origin`) | `{reporter_id, origin, public_key, profile?}` | `{token, expires_at}`, bound to exact `origin`; 403 `wrong_origin` for one the queue does not allow, 400 `invalid_origin` for a pattern |

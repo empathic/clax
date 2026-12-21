@@ -328,7 +328,7 @@ const PROFILE_FIELD_BYTES: usize = 256;
 /// # Errors
 /// 401 without a credential; 403 `not_for_agents` for an agent; 403
 /// `not_a_person` for a viewer who is no connected person.
-fn filer(caller: &Caller) -> Result<String, ApiError> {
+pub(crate) fn filer(caller: &Caller) -> Result<String, ApiError> {
     match caller {
         Caller::Owner { .. } => Ok(OWNER.to_string()),
         Caller::Person { viewer } => Ok(viewer.public_id.clone()),
@@ -359,7 +359,7 @@ fn field(s: Option<&str>) -> Option<String> {
 
 /// The reporter `person` (a person key) files as: their public ID and
 /// their profile.
-fn reporter(st: &Store, person: &str) -> clax_core::Result<(String, Option<Profile>)> {
+pub(crate) fn reporter(st: &Store, person: &str) -> clax_core::Result<(String, Option<Profile>)> {
     let public_id = if person == OWNER {
         st.owner_viewer(false)?.public_id
     } else {

@@ -40,6 +40,8 @@ export const REGISTRY: Record<string, HandlerFactory> = {
   downloads: lazyHandler(() => import("./downloads").then(m => m.downloadsHandler)),
   net: lazyHandler(() => import("./net").then(m => m.netHandler)),
   permissions: permissionsHandler,
+  // A frame on a path's report calls, minted and relayed by the shell (reporter.ts).
+  reporter: lazyHandler(() => import("./reporter").then(m => m.reporterHandler)),
   room: lazyHandler(() => import("./room").then(m => m.roomHandler)),
   sample: lazyHandler(() => import("./sample").then(m => m.sampleHandler)),
   // `commentMode` is the composer tier's; `highlight` and `can` need no gesture.

@@ -18,6 +18,7 @@ import type { ClaxPlugin, HandoffRequest } from "../../sdk/src/plugin";
 import type { ReporterAuth } from "../../sdk/src/reporter";
 import type { Release } from "../../sdk/src/types";
 import type { Mode } from "./options";
+import { PAGE_AUTH, pageRelay } from "./page-relay";
 import type { OverlayHandle } from "./mount";
 import type { Given, HostContext } from "./options";
 import type { LogLine } from "./plugins/attachments";
@@ -32,7 +33,9 @@ export interface Snippet {
   queue?: string;
   /** Gets a reporter token for the reporter's key, from the site's backend:
    * a function, or the URL of the site's token route (a tag manager can
-   * carry no function), which the reporter's public key is POSTed to. */
+   * carry no function), which the reporter's public key is POSTed to.
+   * `"clax:page"` (`PAGE_AUTH`): a page Clax frames on a path, whose token
+   * the shell framing it mints for the person signed in (page-relay.ts). */
   auth: ReporterAuth | string;
   /** The site's defaults, under the container's config. */
   site?: ConfigLayer;
@@ -213,8 +216,10 @@ export async function install(s: Snippet): Promise<Installed> {
     const plugins = await Promise.all(names.map(n => registry[n](s, config)));
     built = [...plugins.flatMap(p => p.contributes.presentations?.map(x => x.id) ?? []), ...Object.keys(registry).filter(k => /^(presentation-|pins$)/.test(k)).map(k => k.replace("presentation-", ""))];
     const mount = s.mount ?? (await import("./mount")).mountOverlay;
+    // A page Clax frames on a path files through the shell framing it (page-relay.ts).
+    const relay = s.auth === PAGE_AUTH ? pageRelay(win, s.instance, s.queue ?? s.container) : null;
     handle = mount({
-      instance: s.instance, queue: s.queue ?? s.container, auth: authOf(s.auth, win), user: s.user, context: s.context, metadata: s.metadata, externalId: s.externalId, nonce: s.nonce,
+      instance: s.instance, queue: s.queue ?? s.container, auth: relay?.auth ?? authOf(s.auth, win), fetch: relay?.fetch, user: s.user, context: s.context, metadata: s.metadata, externalId: s.externalId, nonce: s.nonce,
       launcher: config["entry.launcher"] ? "corner" : false,
       diagnostics: { default: config["attachments.errors"] },
       presentation: config.presentation === "extension" ? "dialog" : config.presentation,

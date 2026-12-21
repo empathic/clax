@@ -3,6 +3,7 @@
 // public types (main.ts) reach this module, the SDK's reporter and plugin
 // types, and nothing of the bridge or of the overlay's model.
 import type { ClaxPlugin } from "../../sdk/src/plugin";
+import type { Fetch } from "../../sdk/src/client";
 import type { ReporterAuth } from "../../sdk/src/reporter";
 import type { Report, ReportContext } from "../../sdk/src/types";
 
@@ -64,6 +65,9 @@ export interface OverlayOptions {
   install?: string;
   /** Gets a reporter token for the reporter's public key, from the deployer's backend. */
   auth: ReporterAuth;
+  /** The reporter's calls to the instance. Default: the global `fetch`. A
+   * page Clax frames on a path passes the shell's relay (page-relay.ts). */
+  fetch?: Fetch;
   /** `"corner"` (the default): the Report and "Your reports" buttons in the
    * page's bottom right corner. `false`: none; the host starts a report
    * with `report()` and opens the list with `showReports()` from its own
