@@ -620,4 +620,93 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     press("Alt");
     expect(keys()).toHaveLength(4);
   });
+
+  it("persists anchored composer drafts across reload, avoids selector collisions by quote, migrates on area move, and clears on Cancel, Escape or post", async () => {
+    stubMedia({ "(min-width: 900px)": true, "(max-width: 480px)": false });
+    let fail = true;
+    const declared = { ...artifact(1, { "index.html": page }), artifact: { ...artifact(1).artifact, capabilities: { comments: { customAnchors: true } }, capabilities_in_force: { comments: { customAnchors: true } } } };
+    const handlers = async (url: string, init?: RequestInit) => {
+      if (url === "/api/token") return new Response(JSON.stringify({ token: "tk" }));
+      if (url.startsWith("/api/viewers/")) return new Response(JSON.stringify(viewer));
+      if (init?.method === "POST") {
+        if (fail) return new Response(JSON.stringify({ error: { code: "internal", message: "offline" } }), { status: 500 });
+        return new Response(JSON.stringify({ thread: { id: "t-saved", artifact_id: ID, version_n: 1, anchor: pick("x", "Quarterly goals").anchor, status: "open", sent_to_agent: false, has_clip: false, clip_url: null, created_at: "x", resolved_at: null, resolved_by: null, feedback_state: null, comments: [{ id: "c1", thread_id: "t-saved", author_kind: "viewer", author_name: "Viewer", via_harness: null, body: String((init.body as FormData).get("body")), created_at: "x" }] } }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ threads: [], next_cursor: null }));
+    };
+
+    // 1. Type into an anchored composer, fail post, then remount ("reload") and pick the same element: draft restores.
+    const first = await mountView(async url => new Response(JSON.stringify(url === "/api/token" ? { token: "tk" } : declared)), handlers);
+    const f1 = await waitFor(() => first.root.querySelector<HTMLIFrameElement>("iframe.frame"), "viewer 1");
+    fromFrame(f1.contentWindow!, { type: "clax:hello", artifact: ID, version: 1, file: "index.html" });
+    buttonNamed(first.root, "Comment").click();
+    await waitFor(() => buttonNamed(first.root, "Comment").getAttribute("aria-pressed") === "true", "comment mode 1");
+    viewerPick(f1, pick("p1", "Quarterly goals"));
+    const ta1 = await waitFor(() => first.root.querySelector<HTMLTextAreaElement>(".composer textarea"), "composer 1");
+    ta1.value = "Tighten the heading";
+    ta1.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => postReady(first.root), "post ready 1");
+    buttonNamed(first.root, "Post comment").click();
+    await waitFor(() => first.root.querySelector(".banner.notice")?.textContent?.includes("offline"), "failed post");
+    first.unmount();
+
+    const second = await mountView(async url => new Response(JSON.stringify(url === "/api/token" ? { token: "tk" } : declared)), handlers);
+    const f2 = await waitFor(() => second.root.querySelector<HTMLIFrameElement>("iframe.frame"), "viewer 2");
+    const win2 = f2.contentWindow!;
+    const posted2: { type: string; id?: string }[] = [];
+    win2.postMessage = ((m: { type: string; id?: string }) => { posted2.push(m); }) as typeof win2.postMessage;
+    fromFrame(win2, { type: "clax:hello", artifact: ID, version: 1, file: "index.html" });
+    await waitFor(() => posted2.some(m => m.type === "clax:welcome"), "welcome 2");
+    const pressed = () => buttonNamed(second.root, "Comment").getAttribute("aria-pressed") === "true";
+    buttonNamed(second.root, "Comment").click();
+    await waitFor(pressed, "comment mode 2");
+    // Same selector ("body > h2"), different quote: does NOT collide with "Quarterly goals".
+    viewerPick(f2, pick("p-other", "Other heading"));
+    const taOther = await waitFor(() => second.root.querySelector<HTMLTextAreaElement>(".composer textarea"), "other composer");
+    expect(taOther.value).toBe("");
+    buttonNamed(second.root, "Cancel").click();
+    await waitFor(() => !second.root.querySelector(".composer") && pressed(), "closed other");
+    // Re-pick original element: restores the persisted draft.
+    viewerPick(f2, pick("p2", "Quarterly goals"));
+    const ta2 = await waitFor(() => second.root.querySelector<HTMLTextAreaElement>(".composer textarea"), "restored composer");
+    expect(ta2.value).toBe("Tighten the heading");
+    // Successful post clears the draft.
+    fail = false;
+    buttonNamed(second.root, "Post comment").click();
+    await waitFor(() => !second.root.querySelector(".composer") && pressed(), "posted");
+    viewerPick(f2, pick("p3", "Quarterly goals"));
+    const ta3 = await waitFor(() => second.root.querySelector<HTMLTextAreaElement>(".composer textarea"), "fresh composer");
+    expect(ta3.value).toBe("");
+    // Typing and pressing Cancel clears storage.
+    ta3.value = "Drop on cancel";
+    ta3.dispatchEvent(new Event("input", { bubbles: true }));
+    buttonNamed(second.root, "Cancel").click();
+    await waitFor(() => !second.root.querySelector(".composer") && pressed(), "cancelled");
+    viewerPick(f2, pick("p4", "Quarterly goals"));
+    const ta4 = await waitFor(() => second.root.querySelector<HTMLTextAreaElement>(".composer textarea"), "after cancel");
+    expect(ta4.value).toBe("");
+    // Escape also clears storage.
+    ta4.value = "Drop on escape";
+    ta4.dispatchEvent(new Event("input", { bubbles: true }));
+    ta4.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await waitFor(() => !second.root.querySelector(".composer") && pressed(), "escaped");
+
+    // Area move via customAnchors migrates the persisted draft key from old anchor to new anchor.
+    fromFrame(win2, { type: "clax:call", id: "reg", ns: "comments", method: "register", args: [] });
+    await waitFor(() => posted2.some(m => m.type === "clax:call-result" && m.id === "reg"), "registered");
+    gestureIn(f2);
+    fromFrame(win2, { type: "clax:call", id: "a1", ns: "comments", method: "compose", args: [{ anchor: "shape-old", dom: false, area: true, version: 1 }] });
+    await waitFor(() => posted2.some(m => m.type === "clax:call-result" && m.id === "a1"), "area 1 result");
+    expect(posted2.find(m => m.type === "clax:call-result" && m.id === "a1")).toMatchObject({ ok: true, value: { opened: true } });
+    const taArea = await waitFor(() => second.root.querySelector<HTMLTextAreaElement>(".composer textarea"), "area 1");
+    taArea.value = "Moved area note";
+    taArea.dispatchEvent(new Event("input", { bubbles: true }));
+    gestureIn(f2);
+    fromFrame(win2, { type: "clax:call", id: "a2", ns: "comments", method: "compose", args: [{ anchor: "shape-new", dom: false, area: true, version: 1 }] });
+    await waitFor(() => posted2.some(m => m.type === "clax:call-result" && m.id === "a2"), "area 2");
+    expect(posted2.find(m => m.type === "clax:call-result" && m.id === "a2")).toMatchObject({ ok: true, value: { opened: true } });
+    const { loadCommentDraft, composerDraftKey } = await import("./view/comment-drafts");
+    expect(loadCommentDraft(composerDraftKey(ID, { kind: "custom", selector: null, quote: null, prefix: null, suffix: null, html_hash: null, rect: null, custom_name: "shape-old", file: "index.html" }))).toBe("");
+    expect(loadCommentDraft(composerDraftKey(ID, { kind: "custom", selector: null, quote: null, prefix: null, suffix: null, html_hash: null, rect: null, custom_name: "shape-new", file: "index.html" }))).toBe("Moved area note");
+  });
 });

@@ -26,10 +26,28 @@
   // (view/mention-model.ts `mentionables`); mentions are highlighted as
   // typed, `@` opens a list of them, and the line beside the button says who
   // will hear of the comment, as the daemon routes a new thread.
-  type Props = { draft: Draft; onCancel(): void; onSubmit(body: string): Promise<void>; onText?(text: string): void; onFocused?(): void; onDropped?(): void; send?: boolean; inline?(e: unknown): string; who?: readonly Mentionable[]; onWant?(): void; movable?: boolean };
-  let { draft, onCancel, onSubmit, onText, onFocused, onDropped, send, inline, who = [], onWant, movable = false }: Props = $props();
+  type Props = {
+    draft: Draft;
+    initialBody?: string;
+    onCancel(): void;
+    onSubmit(body: string): Promise<void>;
+    onText?(text: string, reason?: "input" | "close", pickId?: string): void;
+    onFocused?(): void;
+    onDropped?(): void;
+    placementStyle?: { left: number; top: number } | null;
+    onFormEl?(el: HTMLElement | undefined): void;
+    send?: boolean;
+    inline?(e: unknown): string;
+    who?: readonly Mentionable[];
+    onWant?(): void;
+    movable?: boolean;
+  };
+  let { draft, initialBody, onCancel, onSubmit, onText, onFocused, onDropped, placementStyle = null, onFormEl, send, inline, who = [], onWant, movable = false }: Props = $props();
   const uid = $props.id();
-  let body = $state("");
+  const pickId = untrack(() => draft.pickId);
+  let body = $state(untrack(() => initialBody ?? ""));
+  let formEl = $state<HTMLElement | undefined>();
+  $effect(() => { onFormEl?.(formEl); return () => onFormEl?.(undefined); });
   let busy = $state(false);
   // A composer the page opened posts only on a pointer's click
   // (`guardedAction`); `hint` says so when a key asked.
@@ -44,7 +62,7 @@
     return () => URL.revokeObjectURL(u);
   });
   // The composer is keyed by its pick: closing it tells the owner the text is gone.
-  onDestroy(() => onText?.(""));
+  onDestroy(() => onText?.("", "close", pickId));
 
   let textarea: HTMLTextAreaElement | undefined;
   // The viewer types at once: focus moves from the page to the textarea as
@@ -54,7 +72,10 @@
   const focus = (el: HTMLTextAreaElement) => {
     textarea = el;
     el.focus();
-    untrack(() => onFocused?.());
+    untrack(() => {
+      if (body.length > 0) el.setSelectionRange(body.length, body.length);
+      onFocused?.();
+    });
   };
 
   // Where the composer goes: the stage's size, the composer's own, the room a
@@ -203,7 +224,8 @@
     : `No screenshot${draft.clipError ? `: ${draft.clipError}` : ""}`);
 </script>
 
-<form class="composer" class:placed={!!placed} class:movable={movable && !phone} {@attach place} style={placed ? `left: ${Math.round(placed.left)}px; top: ${Math.round(placed.top)}px; right: auto; bottom: auto;` : undefined}
+<form class="composer" class:anchored={!!placementStyle} class:placed={!placementStyle && !!placed} class:movable={!placementStyle && movable && !phone} {@attach place} bind:this={formEl}
+  style={placementStyle ? `left: ${placementStyle.left}px; top: ${placementStyle.top}px;` : placed ? `left: ${Math.round(placed.left)}px; top: ${Math.round(placed.top)}px; right: auto; bottom: auto;` : undefined}
   onsubmit={e => { e.preventDefault(); request(); }}>
   <p class="composer-quote">{composerQuote(draft)}</p>
   {#if draft.anchor.file !== INDEX_FILE}<p class="file-label muted small">on {draft.anchor.file}</p>{/if}
@@ -213,7 +235,7 @@
     <p class="muted small" id={`${uid}-status`} role="status">{status}</p>
   {/if}
   <MentionBox bind:value={body} {who} onwant={onWant} label="Comment" rows={3} placeholder="Comment… @agent sends it to an agent" attach={focus}
-    oninput={e => { const v = (e.target as HTMLTextAreaElement).value; drop(); body = v; onText?.(v); }}
+    oninput={e => { const v = (e.target as HTMLTextAreaElement).value; drop(); body = v; onText?.(v, "input", pickId); }}
     onkeydown={e => {
       if (e.key === "Escape") onCancel();
       else if (isSubmitKey(e)) {

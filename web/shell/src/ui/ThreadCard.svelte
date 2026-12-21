@@ -100,8 +100,8 @@
     noSend?: boolean;
     /** Other people writing a reply here now (the live layers), given the thread's ID. */
     writers?: Snippet<[string]>;
-    /** Hears the reply box's text as it is typed, and "" once it is sent. */
-    onReplyText?(t: Thread, text: string): void;
+    /** Hears the reply box's text as it is typed, once sent, and when the card unmounts. */
+    onReplyText?(t: Thread, text: string, reason?: "input" | "sent" | "unmount"): void;
     /** The reply box's text when the card mounts (a draft its caller kept); empty by default. Told to no one. */
     draft?: string;
     /** Puts a thread this card resolved back as it was, `before` (the
@@ -161,7 +161,7 @@
     const body = reply;
     if (!body.trim() || replying) return false;
     replyErr = null;
-    const posted = () => { if (reply === body) { reply = ""; onReplyText?.(t, ""); } chosen = undefined; };
+    const posted = () => { if (reply === body) { reply = ""; onReplyText?.(t, "", "sent"); } chosen = undefined; };
     const r = onReply(t, body);
     if (!(r instanceof Promise)) { posted(); return true; }
     replying = true;
@@ -207,8 +207,9 @@
     });
   };
   // A reply left unsent goes with the card (the thread resolved, filtered
-  // out, or on another page): others stop seeing it as a draft.
-  $effect(() => () => { if (reply.trim()) onReplyText?.(t, ""); });
+  // out, or on another page): others stop seeing it as a draft, while the
+  // caller keeps the stored draft across remounts.
+  $effect(() => () => { if (reply.trim()) onReplyText?.(t, "", "unmount"); });
   // While the box holds text, the connection notice says what was written is kept.
   const uid = $props.id();
   $effect(() => {
@@ -360,7 +361,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <form class={["reply", noReply && "bare"]} onclick={e => e.stopPropagation()} onsubmit={e => e.preventDefault()}>
       {#if !noReply}
-        <MentionBox bind:value={reply} {who} onwant={onWant} label="Reply" placeholder="Reply… @agent sends it to an agent" onkeydown={replyKey} oninput={() => onReplyText?.(t, reply)} />
+        <MentionBox bind:value={reply} {who} onwant={onWant} label="Reply" placeholder="Reply… @agent sends it to an agent" onkeydown={replyKey} oninput={() => onReplyText?.(t, reply, "input")} />
       {/if}
       <div class="cbar">
         {#if !noReply}

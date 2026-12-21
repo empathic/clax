@@ -109,10 +109,25 @@ html[data-page="auth"] #app:has(> .aframe) > :is(.gbar, .gal, .glegal), html:not
 /* A page beside the gallery while it loads: laid out (what it focuses takes
    focus) but with no height, before the skeleton, until it shows its first data. */
 .gal > .gpage.pending { height: 0; overflow: hidden; }
+/* Flex-column viewport shell for the gallery and its subpages: fills the
+   viewport cleanly without forcing spurious vertical scroll, reserves classic
+   scrollbar gutters so width never jumps when loaded content exceeds 100vh,
+   and hides .glegal until the skeleton finishes so nothing shifts on reveal. */
+@media (min-width: 701px) {
+  html[data-page="gallery"], html[data-page="page"] { scrollbar-gutter: stable; }
+}
+html[data-page="gallery"] #app, html[data-page="page"] #app { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+html[data-page="gallery"] #app > .gbar, html[data-page="page"] #app > .gbar,
+html[data-page="gallery"] #app > .glegal, html[data-page="page"] #app > .glegal { flex: none; }
+html[data-page="gallery"] .gal, html[data-page="page"] .gal { flex: 1 0 auto; width: 100%; }
 /* Coming back to the gallery, `main` is held tall enough (the inline
    clax-page script's --gback, the place kept in the history entry) to be
    scrolled there at once, until the content is in (ui/Gallery.svelte). */
-html[data-page="gallery"] .gal { min-height: calc(100vh + var(--gback, 0px)); }
+html[data-page="gallery"] .gal { min-height: var(--gback, 0px); }
+/* Reserved haiku slot so the lazy HaikuLine footer never shifts .glegal. */
+.gfoot-slot { margin-top: 4px; min-height: 86px; }
+.gfoot-slot > .gfoot { margin-top: 0; }
+@media (max-width: 700px) { .gfoot-slot { min-height: 112px; } }
 /* Until the document is parsed to the end of `#app` (the `clax-framed`
    script after it), none of `#app` shows: a document painted while it
    streams in would show part of the frame (a header bar with no mark),
@@ -130,7 +145,7 @@ html[data-page="auth"] #app, #app > .aframe { display: flex; flex-direction: col
 .gbar a.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
 @media (pointer: coarse) { .gbar a.primary { min-height: 40px; } }
 /* The landing page: its header, and the quickstart's frame filling the rest of the window. */
-html[data-auth="landing"] #app > .aframe { height: 100vh; height: 100dvh; }
+html[data-auth="landing"] #app > .aframe { height: 100vh; height: 100dvh; overflow: hidden; }
 html[data-auth="landing"] #app > .aframe > main.signin { display: none; }
 html:not([data-auth="landing"]) .gbar a.lgo { display: none; }
 .aframe > .gbar { flex: none; }
@@ -139,7 +154,7 @@ html:not([data-auth="landing"]) .gbar a.lgo { display: none; }
    page's stage does (`.stage-wait`, theme.css): the quickstart's opaque
    page covers it as it paints. */
 .aframe:has(> .lframe) { position: relative; }
-.aframe > .lframe { flex: 1; width: 100%; border: 0; display: block; background: transparent; position: relative; z-index: 1; }
+.aframe > .lframe { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: transparent; position: relative; z-index: 1; }
 .aframe:has(> .lframe)::after { content: "Loading…"; position: absolute; left: 0; right: 0; bottom: 0; top: 60px; display: grid; place-items: center; color: var(--muted); font-size: 14px; animation: stage-wait 0s .6s both; }
 .signin { flex: 1 0 auto; display: flex; flex-direction: column; width: 100%; max-width: 480px; margin: 0 auto; padding: 48px var(--gutter) 40px; }
 .signin .sicard { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px 24px 24px; display: flex; flex-direction: column; gap: 12px; }

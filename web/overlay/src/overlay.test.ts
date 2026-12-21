@@ -1060,4 +1060,108 @@ describe("the overlay", () => {
       outside.remove();
     }
   });
+
+  it("persists new report, reopen note, and reply drafts across remount, retains on failure, and clears on Send, Cancel or Drop it", async () => {
+    // 1. New report draft: fails once (retained), remounts (restored), Drop it clears.
+    const origCreate = client.fileReport;
+    client.fileReport = async () => { throw new Error("network down"); };
+    click(button("Report"));
+    onPick(picked(async () => new Uint8Array([1]).buffer));
+    await settle();
+    type("Total drops cents");
+    click(button("Send"));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("Total drops cents");
+
+    view.unmount();
+    client.fileReport = origCreate;
+    view = mount(Overlay as never, props(), host);
+    await settle();
+    click(button("Report"));
+    onPick(picked(async () => new Uint8Array([1]).buffer));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("Total drops cents");
+    // Cancel discards the new report and clears storage.
+    click(button("Cancel"));
+    click(button("Report"));
+    onPick(picked(async () => new Uint8Array([1]).buffer));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("");
+    // Sending clears storage too.
+    type("Ready to file");
+    click(button("Send"));
+    await settle();
+    click(button("Report"));
+    onPick(picked(async () => new Uint8Array([1]).buffer));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("");
+    click(button("Cancel"));
+
+    // 2. Reply draft in Your reports: persists across panel close and remount, retains on failure, clears on send.
+    pages.push({ reports: [proposed("t1")], next: null });
+    click(button("Your reports"));
+    await settle();
+    click(q(".panel .row"));
+    typeIn(".panel textarea", "Still reproduces in Chrome");
+    click(q('[aria-label="Close your reports"]'));
+    view.unmount();
+    view = mount(Overlay as never, props(), host);
+    await settle();
+    pages.push({ reports: [proposed("t1")], next: null });
+    click(button("Your reports"));
+    await settle();
+    click(q(".panel .row"));
+    expect(q<HTMLTextAreaElement>(".panel textarea")?.value).toBe("Still reproduces in Chrome");
+    const origReply = client.comment;
+    client.comment = async () => { throw new Error("offline"); };
+    click(button("Reply"));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".panel textarea")?.value).toBe("Still reproduces in Chrome");
+    client.comment = async (id, body) => { comments.push([id, body]); return proposed(id); };
+    click(button("Reply"));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".panel textarea")?.value).toBe("");
+    client.comment = origReply;
+
+    // 3. Reopen ("Still broken") draft: persists across remount, clears on "Drop it" and on Send.
+    click(button("Still broken"));
+    await settle();
+    typeIn(".composer textarea", "Regressed on mobile");
+    view.unmount();
+    view = mount(Overlay as never, props(), host);
+    await settle();
+    pages.push({ reports: [proposed("t1")], next: null });
+    click(button("Your reports"));
+    await settle();
+    if (!q(".panel .verdict")) click(q(".panel .row"));
+    click(button("Still broken"));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("Regressed on mobile");
+    // Starting a new report over a reopen note asks to drop; "Drop it" clears persisted draft.
+    click(button("Report"));
+    click(button("Drop it"));
+    click(button("Cancel"));
+    pages.push({ reports: [proposed("t1")], next: null });
+    click(button("Your reports"));
+    await settle();
+    if (!q(".panel .verdict")) click(q(".panel .row"));
+    click(button("Still broken"));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("");
+    typeIn(".composer textarea", "Regressed again");
+    click(button("Send"));
+    await settle();
+    expect(reopened.map(([id, r]) => [id, r.body])).toEqual([["t1", "Regressed again"]]);
+    // Reopening again starts empty.
+    view.unmount();
+    view = mount(Overlay as never, props(), host);
+    await settle();
+    pages.push({ reports: [proposed("t1")], next: null });
+    click(button("Your reports"));
+    await settle();
+    if (!q(".panel .verdict")) click(q(".panel .row"));
+    click(button("Still broken"));
+    await settle();
+    expect(q<HTMLTextAreaElement>(".composer textarea")?.value).toBe("");
+  });
 });
