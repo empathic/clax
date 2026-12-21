@@ -56,8 +56,9 @@ bazelisk test //web:e2e_rest --test_arg=--grep --test_arg=<spec name> \
   --test_env=CLAX_WALKTHROUGH_SHOTS="$SHOTS" --sandbox_writable_path="$SHOTS"
 ```
 
-(`e2e_rest` holds most specs, `e2e_smooth` and `e2e_smooth_pages` the
-staged page loads' (`*-smooth.spec.ts`, `pages-smooth` in the second); `web/playwright.config.ts` names the others'
+(`e2e_rest` holds most specs, `e2e_smooth`, `e2e_smooth_pages` and
+`e2e_smooth_inspect` the staged page loads' (`*-smooth.spec.ts`,
+`pages-smooth` in the second, `inspect-smooth` in the third); `web/playwright.config.ts` names the others'
 projects.) This runs on this machine, since the test drives a local
 browser: it is the final check before the push, not an inner loop.
 

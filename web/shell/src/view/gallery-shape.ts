@@ -5,7 +5,9 @@
 // through history), and for the heights the block cannot say. Kept in
 // `localStorage` under `SHAPE_KEY`, one entry per page (`shapeKeyOf`'s
 // key: each Settings screen its own, a queue's view and a report's each
-// one for every queue), in the shell's kept shapes (`kept-shape.ts`): small, validated on the way
+// one for every queue, and a clax's Inspect page one for each address,
+// its query included, so one clax's or one view's shape never applies to
+// another's; the newest `MAX_INSPECT` of those), in the shell's kept shapes (`kept-shape.ts`): small, validated on the way
 // in and out, and never in the way (storage that throws keeps nothing).
 //
 // An entry holds the window's width it was measured at (`w`: its heights
@@ -40,12 +42,16 @@ export type Shape = {
 };
 
 const NUMBERS = ["w", "links", "ban", "sum", "tb", "ph", "need", "nh", "rest", "tile"] as const;
-const PAGE = /^\/([a-z]*|settings\/[a-z-]+|queues\/\*(\/\*)?)$/;
+const INSPECT = /^\/inspect\//;
+const PAGE = /^\/([a-z]*|settings\/[a-z-]+|queues\/\*(\/\*)?|inspect\/[^?#]{1,64}(\?[^#]{0,400})?)$/;
+/** How many Inspect pages' shapes are kept. */
+export const MAX_INSPECT = 24;
 
-/** The key the page at `path` keeps its shape under: its path, with a
- * queue's view and a report's each under one key for every queue (the
- * inline `clax-shape` script reads it the same way). */
-export const shapeKeyOf = (path: string): string => path.replace(/^\/queues\/[^/]+\/[^/]+$/, "/queues/*/*").replace(/^\/queues\/[^/]+$/, "/queues/*");
+/** The key the page at `path` (with its query, `search`) keeps its shape
+ * under: its path, with a queue's view and a report's each under one key
+ * for every queue, and an Inspect page's with its query (the inline
+ * `clax-shape` script reads it the same way). */
+export const shapeKeyOf = (path: string, search = ""): string => (INSPECT.test(path) ? path + search : path.replace(/^\/queues\/[^/]+\/[^/]+$/, "/queues/*/*").replace(/^\/queues\/[^/]+$/, "/queues/*"));
 
 /** `s` with only its finite, non-negative numbers and a boolean `empty`; null when no `w`. */
 export function cleanShape(s: unknown): Shape | null {
@@ -68,7 +74,7 @@ export function keptShape(path: string, store: Storage = localStorage): Shape | 
 /** Keeps `s` as the shape of the page at `path`. */
 export function keepShape(path: string, s: Shape, store: Storage = localStorage): void {
   const clean = cleanShape(s);
-  if (clean && PAGE.test(path)) keepEntry(path, clean, store);
+  if (clean && PAGE.test(path)) keepEntry(path, clean, store, INSPECT.test(path) ? { match: INSPECT, max: MAX_INSPECT } : undefined);
 }
 
 /** The cards the gallery's list showed: under Needs your eyes, in the rest, the New tile, and none at all. */

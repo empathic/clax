@@ -1,5 +1,5 @@
 //! The first-load data the daemon puts into `index.html` for the gallery's
-//! pages (`/`, `/inbox`, `/tags`, `/queues…`, `/settings…`): the answers the gallery would otherwise fetch
+//! pages (`/`, `/inbox`, `/tags`, `/queues…`, `/settings…`, `/inspect/<id>`): the answers the gallery would otherwise fetch
 //! once its script runs, so its first paint can be its settled layout. The
 //! shell reads it with `readGalleryBoot` (`web/shell/src/view/gallery-boot.ts`,
 //! whose `GalleryBoot` type is this contract's other half).
@@ -37,7 +37,19 @@
 //! /api/viewers/me/attention` and the summary's open questions,
 //! `questions` `GET /api/questions?status=open&limit=200`; on `/tags`
 //! alone `tags` `GET /api/tags` (the Tags page's list, the tags this
-//! browser may see). The inbox's routes refuse a browser without one. The route answers it itself: the
+//! browser may see). The inbox's routes refuse a browser without one. On a
+//! clax's Inspect page (`/inspect/<id>`, an ID [`ArtifactId::parse`]
+//! accepts) the page's own first data, by the view its query names as the
+//! page reads it (`parseInspect` in `web/shell/src/inspect/model.ts`;
+//! [`inspect_routes`]): `artifact` `GET /api/artifacts/<id>` on every
+//! view; with `tab=declares` `permissions` `GET
+//! /api/artifacts/<id>/permissions`; with `tab=data` `collections` `GET
+//! /api/artifacts/<id>/docs:collections`, and with a collection open (`c`)
+//! `docs`, its first page (`GET
+//! /api/artifacts/<id>/docs?collection=<c>&limit=25`); with `tab=runs`
+//! `runs` `GET /api/bot/runs?artifact=<id>`, and with a run open (`run`)
+//! `run` `GET /api/bot/runs/<run>`. A file's stored bytes are no JSON and
+//! never in the block. The route answers it itself: the
 //! daemon sends it, in process, through its whole router
 //! ([`crate::integrations::instance::Instance::router`]), so every layer and
 //! handler (the host rule, the local credential gate, a hosted daemon's gate
@@ -88,6 +100,7 @@ use super::boot::script_json;
 use crate::integrations::instance::Instance;
 use axum::body::Body;
 use axum::http::{Extensions, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, header};
+use clax_core::ArtifactId;
 use clax_http::state::AppState;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -183,6 +196,72 @@ pub fn fields_for(path: &str) -> &'static [Field] {
         "/tags" => TAGS,
         _ => HEADER,
     }
+}
+
+/// How many documents the Inspect page reads a page of a collection at
+/// (`DOCS_PAGE` in `web/shell/src/inspect/model.ts`).
+const INSPECT_DOCS_PAGE: u32 = 25;
+
+/// The Inspect page's own fields for the load at `path` with `query`, each
+/// its name in the block and the route that answers it, as the page asks
+/// them for its first render (see the module docs); none for any other
+/// page, or a path that names no clax. The query is read as
+/// `URLSearchParams` reads it: each key's first value, an empty one as
+/// none; a tab it does not name is Files.
+pub fn inspect_routes(path: &str, query: Option<&str>) -> Vec<(&'static str, String)> {
+    let Some(id) = path
+        .strip_prefix("/inspect/")
+        .map(|r| r.strip_suffix('/').unwrap_or(r))
+        .and_then(|r| ArtifactId::parse(r).ok())
+    else {
+        return Vec::new();
+    };
+    let pairs: Vec<(String, String)> = query
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .into_owned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let first = |k: &str| {
+        pairs
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+    };
+    let id = id.as_str();
+    let mut out = vec![("artifact", format!("/api/artifacts/{id}"))];
+    match first("tab") {
+        Some("declares") => out.push(("permissions", format!("/api/artifacts/{id}/permissions"))),
+        Some("data") => {
+            out.push((
+                "collections",
+                format!("/api/artifacts/{id}/docs:collections"),
+            ));
+            if let Some(c) = first("c") {
+                let q = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("collection", c)
+                    .append_pair("limit", &INSPECT_DOCS_PAGE.to_string())
+                    .finish();
+                out.push(("docs", format!("/api/artifacts/{id}/docs?{q}")));
+            }
+        }
+        Some("runs") => {
+            out.push(("runs", format!("/api/bot/runs?artifact={id}")));
+            // A run's ID is letters, digits, `-` and `_`: any other is
+            // asked by the page itself, encoded as it encodes it.
+            if let Some(r) = first("run").filter(|r| {
+                r.len() <= 64
+                    && r.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            }) {
+                out.push(("run", format!("/api/bot/runs/{r}")));
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// Where the shell learns whether this browser is the owner's.
@@ -410,17 +489,17 @@ pub async fn assemble(
     let router = instance.router();
     let budget = s.gallery_boot_budget.min(s.request_timeout);
     let fields = fields_for(path);
-    let paths: Vec<&str> = fields
+    // Each field's name and route: the page's fields, then the Inspect
+    // page's own, then the token route.
+    let routes: Vec<(&str, String)> = fields
         .iter()
-        .map(|f| f.path())
-        .chain(std::iter::once(TOKEN_PATH))
+        .map(|f| (f.name(), f.path().to_string()))
+        .chain(inspect_routes(path, uri.query()))
+        .chain(std::iter::once(("token", TOKEN_PATH.to_string())))
         .collect();
+    let paths: Vec<&str> = routes.iter().map(|(_, p)| p.as_str()).collect();
     let answers = ask_all(&router, &paths, headers, extensions, budget).await;
-    let names: Vec<&str> = fields
-        .iter()
-        .map(|f| f.name())
-        .chain(std::iter::once("token"))
-        .collect();
+    let names: Vec<&str> = routes.iter().map(|(n, _)| *n).collect();
     let late = missed(&names, &answers, Miss::Late);
     let unreadable = missed(&names, &answers, Miss::Unreadable);
     if !late.is_empty() || !unreadable.is_empty() {
@@ -444,11 +523,11 @@ pub async fn assemble(
     let mut cookies = Vec::new();
     block.insert("v".into(), json!(1));
     block.insert("kind".into(), json!("gallery"));
-    for (f, a) in fields.iter().zip(answers) {
+    for (name, a) in names.iter().zip(answers) {
         if let Some(code) = a.status {
-            status.insert(f.name().into(), json!(code));
+            status.insert((*name).into(), json!(code));
         }
-        block.insert(f.name().into(), a.body);
+        block.insert((*name).into(), a.body);
         cookies.extend(a.cookies);
     }
     // The token route's cookies too: the shell's own request would set them.
@@ -501,6 +580,72 @@ mod tests {
             names("/tags"),
             ["viewer", "hosted", "feedback", "bot", "summary", "tags"]
         );
+    }
+
+    #[test]
+    fn the_inspect_page_asks_the_routes_of_the_view_its_query_names() {
+        let at = |p: &str, q: Option<&str>| {
+            inspect_routes(p, q)
+                .into_iter()
+                .map(|(n, r)| format!("{n} {r}"))
+                .collect::<Vec<_>>()
+        };
+        let id = "7q3k9mzx2b4t";
+        let p = format!("/inspect/{id}");
+        let artifact = format!("artifact /api/artifacts/{id}");
+        assert_eq!(at(&p, None), std::slice::from_ref(&artifact));
+        assert_eq!(
+            at(&format!("{p}/"), Some("file=a.txt&v=2")),
+            std::slice::from_ref(&artifact)
+        );
+        assert_eq!(
+            at(&p, Some("tab=declares")),
+            [
+                artifact.clone(),
+                format!("permissions /api/artifacts/{id}/permissions")
+            ]
+        );
+        assert_eq!(
+            at(&p, Some("tab=data&c=my+notes%2F%26")),
+            [
+                artifact.clone(),
+                format!("collections /api/artifacts/{id}/docs:collections"),
+                format!("docs /api/artifacts/{id}/docs?collection=my+notes%2F%26&limit=25"),
+            ]
+        );
+        assert_eq!(
+            at(&p, Some("tab=data&c=")),
+            [
+                artifact.clone(),
+                format!("collections /api/artifacts/{id}/docs:collections")
+            ]
+        );
+        assert_eq!(
+            at(&p, Some("tab=runs&run=run_01-x")),
+            [
+                artifact.clone(),
+                format!("runs /api/bot/runs?artifact={id}"),
+                "run /api/bot/runs/run_01-x".to_string(),
+            ]
+        );
+        assert_eq!(
+            at(&p, Some("run=a%2Fb&tab=runs&tab=data")),
+            [
+                artifact.clone(),
+                format!("runs /api/bot/runs?artifact={id}")
+            ],
+            "the first tab, and a run ID the page encodes itself"
+        );
+        assert_eq!(at(&p, Some("tab=other")), [artifact]);
+        for none in [
+            "/inspect/nope",
+            "/inspect/",
+            "/inspect/7q3k9mzx2b4t/x",
+            "/tags",
+            "/",
+        ] {
+            assert!(at(none, Some("tab=runs")).is_empty(), "{none}");
+        }
     }
 
     #[test]
