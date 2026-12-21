@@ -729,6 +729,90 @@ pub fn render_notice(n: &Notice) -> String {
     }
 }
 
+/// Why a page's call to `comments.sendToClaude()` was refused.
+/// Closed enum: never carries untrusted page text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedPageSendReason {
+    NoSession,
+    Off,
+    CommentsOff,
+}
+
+impl RefusedPageSendReason {
+    /// Wire name of the refusal reason.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RefusedPageSendReason::NoSession => "no_session",
+            RefusedPageSendReason::Off => "off",
+            RefusedPageSendReason::CommentsOff => "comments_off",
+        }
+    }
+
+    /// Human- and agent-readable explanation for an artifact with `title`.
+    pub fn message(self, title: &str) -> String {
+        let title = quoted(title);
+        match self {
+            RefusedPageSendReason::NoSession => format!(
+                "Page call to comments.sendToClaude() on {title} was refused (no_session): no live session watches this artifact with replies armed. Call watch with replies: true to receive page sends."
+            ),
+            RefusedPageSendReason::Off => format!(
+                "Page call to comments.sendToClaude() on {title} was refused (off): page sends are disabled (composer_only)."
+            ),
+            RefusedPageSendReason::CommentsOff => format!(
+                "Page call to comments.sendToClaude() on {title} was refused (comments_off): comments are turned off on this artifact."
+            ),
+        }
+    }
+}
+
+/// One refused page send item surfaced in the `feedback` array on a watching
+/// or owning session's next `piggyback` or `wait` poll.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedPageSendView {
+    pub kind: String,
+    pub artifact_id: String,
+    pub artifact_title: String,
+    pub url: String,
+    pub reason: RefusedPageSendReason,
+    pub count: u32,
+    pub at: String,
+    pub message: String,
+}
+
+impl RefusedPageSendView {
+    pub fn new(
+        artifact_id: String,
+        artifact_title: String,
+        url: String,
+        reason: RefusedPageSendReason,
+        count: u32,
+        at: String,
+    ) -> Self {
+        let message = reason.message(&artifact_title);
+        Self {
+            kind: "page_send_refused".to_string(),
+            artifact_id,
+            artifact_title,
+            url,
+            reason,
+            count,
+            at,
+            message,
+        }
+    }
+}
+
+/// One `[clax]` prose line for a refused page send.
+pub fn render_refused_page_send(view: &RefusedPageSendView) -> String {
+    let times = if view.count > 1 {
+        format!(" ({} times)", view.count)
+    } else {
+        String::new()
+    };
+    format!("[clax] {}{} ({})", view.message, times, one_line(&view.url))
+}
+
 #[cfg(test)]
 #[warn(clippy::disallowed_methods)]
 mod tests {

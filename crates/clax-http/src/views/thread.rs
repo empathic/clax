@@ -1271,3 +1271,30 @@ impl<'a> Withhold<'a> {
         Ok(())
     }
 }
+
+/// `a`'s title as `vis` may see it: `a.title` when visible, or
+/// `"an artifact by <names>"` when withheld.
+pub fn visible_title(st: &Store, vis: &Visibility, a: &Artifact) -> clax_core::Result<String> {
+    if vis.is_all() {
+        return Ok(a.title.clone());
+    }
+    let withheld = vis.withheld_authors(
+        &visibility::authors_of_artifact_field(a, "title"),
+        &a.id,
+        None,
+    );
+    if withheld.is_empty() {
+        return Ok(a.title.clone());
+    }
+    let named = Withhold::new(st, vis).named(&withheld)?;
+    let by = if named.is_empty() {
+        "Viewer".to_string()
+    } else {
+        named
+            .into_iter()
+            .map(|n| n.name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Ok(placeholder::title_by(&by))
+}

@@ -891,6 +891,10 @@ mod l10 {
             "debug builds only; runs the daemon's grant sweep, which records its lapses as system:expiry",
         ),
         (
+            "threads::page_send_refused",
+            "records a viewer's refused page send in memory to notify watching agents; changes no history",
+        ),
+        (
             "login::test_viewer",
             "debug builds only; mints a viewer for the browser tests, of no one's content",
         ),

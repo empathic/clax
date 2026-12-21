@@ -10,8 +10,9 @@ use clax_store::{Participants, Store};
 use serde_json::{Value, json};
 
 /// `a` as JSON with `owner_live` (its owner session exists and has not ended),
-/// `owner_harness` (the owner's harness, when it exists), `owner_name` (its
-/// agent name, when it has one) and `participants`
+/// `can_send_to_agent` (at least one live session watches `a` with replies
+/// armed), `owner_harness` (the owner's harness, when it exists), `owner_name`
+/// (its agent name, when it has one) and `participants`
 /// (people by public ID, agents by handle; see [`Store::participants`]).
 /// A live page (`kind` `live`) also carries `live: {origin, path, page_url,
 /// origins}` from `live`: `origins` are its site's (spec §7.2), the most
@@ -23,12 +24,14 @@ use serde_json::{Value, json};
 pub fn with_owner(
     a: &Artifact,
     owner: Option<&Session>,
+    can_send_to_agent: bool,
     working: &[clax_core::working::WorkingView],
     participants: &Participants,
     live: Option<&LivePart>,
 ) -> Value {
     let mut v = serde_json::to_value(a).expect("serialisable artifact");
     v["owner_live"] = json!(owner.is_some_and(|o| o.ended_at.is_none()));
+    v["can_send_to_agent"] = json!(can_send_to_agent);
     v["owner_harness"] = json!(owner.map(|o| &o.harness));
     v["owner_name"] = json!(owner.and_then(|o| o.name.as_ref()));
     v["working"] = json!(working);
@@ -99,9 +102,29 @@ pub fn live_part(st: &Store, a: &Artifact) -> clax_core::Result<Option<LivePart>
     }))
 }
 
-/// Leaves out the session IDs a token-less caller must not see (spec §14):
-/// the artifact's `owner_session_id` and each version's `session_id`.
+/// Leaves out the session IDs and local working directories a token-less
+/// caller must not see (spec §14): the artifact's `owner_session_id` and
+/// `owner_cwd`, and each version's `session_id`.
 pub fn strip_sessions(v: &mut Value) {
+    strip_session_ids(v);
+    if let Some(a) = v.get_mut("artifact").and_then(Value::as_object_mut) {
+        a.remove("owner_cwd");
+    }
+    for x in v
+        .get_mut("artifacts")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(x) = x.as_object_mut() {
+            x.remove("owner_cwd");
+        }
+    }
+}
+
+/// Leaves out session IDs (`owner_session_id` and `session_id`) while keeping
+/// already-scoped `owner_cwd` fields for grant callers.
+pub fn strip_session_ids(v: &mut Value) {
     if let Some(a) = v.get_mut("artifact").and_then(Value::as_object_mut) {
         a.remove("owner_session_id");
     }
