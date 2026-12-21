@@ -922,6 +922,7 @@ impl Store {
     ///
     /// # Errors
     /// `NotFound` when the artifact does not exist.
+    #[doc(hidden)]
     pub fn set_link_access(
         &self,
         ctx: &AuditCtx,

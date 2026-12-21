@@ -23,6 +23,7 @@
 
 use super::Store;
 use super::hosted::LinkAccess;
+use super::shell_access::Replica;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
 use clax_core::rights::Rights;
 use clax_core::{CoreError, Result, new_ulid};
@@ -128,6 +129,35 @@ pub struct Share {
     pub created_by: Option<String>,
 }
 
+/// A share a GitHub login waits on, of a clax whose record moved, now
+/// that someone signed in with the login ([`Store::shares_to_bind`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareToBind {
+    pub share_id: String,
+    pub artifact_id: String,
+    /// The viewer row of the person who signed in with the login.
+    pub viewer_id: String,
+    /// That person's public ID.
+    pub person: String,
+    /// The access the person holds once bound: the larger of the waiting
+    /// share's and the one the person held already.
+    pub access: ShareAccess,
+}
+
+/// A share a claim moves from one person to another
+/// ([`Store::shares_to_fold`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareToFold {
+    /// The share as it stands, with the person it leaves.
+    pub share: Share,
+    /// The public ID of the person it moves to.
+    pub into: String,
+    /// That person's viewer row.
+    pub into_viewer: String,
+    /// The access that person holds once it moved.
+    pub access: ShareAccess,
+}
+
 /// A person the sharing dialog may suggest: their public ID, their name and
 /// their GitHub login, if they have one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -188,7 +218,9 @@ pub(super) fn share_rights(c: &Connection, viewer_id: &str) -> Result<Option<Rig
 
 /// Binds the shares waiting for GitHub login `login` to viewer row
 /// `viewer_id`, at that account's sign-in, as [`give_shares`] does.
-/// Returns how many were waiting.
+/// Returns how many were waiting. A clax whose record moved to its shell
+/// object (or is moving) keeps its waiting share: it binds through the
+/// shell object ([`Store::shares_to_bind`]).
 pub(super) fn bind_github_shares(
     tx: &Transaction<'_>,
     login: &str,
@@ -197,8 +229,9 @@ pub(super) fn bind_github_shares(
     let login = login.to_ascii_lowercase();
     let waiting = moving(
         tx,
-        "SELECT id, artifact_id, access FROM artifact_shares
-          WHERE viewer_id IS NULL AND github_login = ?1",
+        "SELECT s.id, s.artifact_id, s.access FROM artifact_shares s
+          WHERE s.viewer_id IS NULL AND s.github_login = ?1
+            AND NOT EXISTS (SELECT 1 FROM clax_access_moved m WHERE m.artifact_id = s.artifact_id)",
         &login,
     )?;
     let n = waiting.len();
@@ -309,6 +342,54 @@ fn live_artifact(tx: &Connection, aid: &str) -> Result<()> {
     }
 }
 
+/// Whom `to` names: the viewer row of a person (an unrevoked person, or
+/// the owner) or of the account that last signed in with a GitHub login,
+/// and the login when it was given by one.
+///
+/// # Errors
+/// `unknown_person` for a public ID that names no unrevoked person;
+/// `invalid_login` for a malformed login.
+fn share_subject(tx: &Connection, to: &ShareTo) -> Result<(Option<String>, Option<String>)> {
+    Ok(match to {
+        ShareTo::Person(pid) => {
+            let row: Option<(String, bool, bool, bool)> = tx
+                .query_row(
+                    "SELECT id, owner, person, person_revoked_at IS NOT NULL
+                               FROM viewers WHERE public_id = ?1",
+                    params![pid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            match row {
+                // The owner reads another person's artifact only
+                // through a share, as anyone does (the reach rule).
+                Some((id, true, _, _)) | Some((id, false, true, false)) => (Some(id), None),
+                _ => {
+                    return Err(CoreError::invalid(
+                        "unknown_person",
+                        "that names no person here",
+                    ));
+                }
+            }
+        }
+        ShareTo::GitHub(login) => {
+            let login = github_login(login)?;
+            let known: Option<String> = tx
+                .query_row(
+                    "SELECT viewer_id FROM github_identities
+                              WHERE lower(login) = ?1 ORDER BY signed_in_at DESC LIMIT 1",
+                    params![login],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match known {
+                Some(id) => (Some(id), Some(login)),
+                None => (None, Some(login)),
+            }
+        }
+    })
+}
+
 fn audit_share(
     st: &Store,
     tx: &Transaction<'_>,
@@ -338,7 +419,9 @@ impl Store {
     /// Shares artifact `aid` with `to` at `access`, or changes the access of
     /// the share it already has, recording `artifact.update` of its
     /// `share` under `ctx`. `by` is the sharer's public ID. A login a
-    /// GitHub account signed in with names that account's person now.
+    /// GitHub account signed in with names that account's person now. The
+    /// clax's shell object is not asked
+    /// ([`Store::share_artifact_answered`] writes its answer).
     ///
     /// # Errors
     /// `NotFound` for no such live artifact; `unknown_person` for a public
@@ -346,6 +429,7 @@ impl Store {
     /// the owner reads another person's artifact only through its share);
     /// `limit_reached` past
     /// [`MAX_SHARES_PER_ARTIFACT`].
+    #[doc(hidden)]
     pub fn share_artifact(
         &self,
         ctx: &AuditCtx,
@@ -354,48 +438,64 @@ impl Store {
         access: ShareAccess,
         by: Option<&str>,
     ) -> Result<Share> {
-        self.with_tx(|tx| {
+        self.share_in(ctx, aid, to, access, by, None)
+    }
+
+    /// [`Store::share_artifact`] for a share with a person the
+    /// clax's shell object answered `replica` to, taken in the same
+    /// transaction ([`Store::answered`]).
+    ///
+    /// # Errors
+    /// [`Store::share_artifact`]'s.
+    pub fn share_artifact_answered(
+        &self,
+        ctx: &AuditCtx,
+        aid: &str,
+        to: &ShareTo,
+        access: ShareAccess,
+        by: Option<&str>,
+        replica: Option<&Replica>,
+    ) -> Result<Share> {
+        self.share_in(ctx, aid, to, access, by, replica)
+    }
+
+    /// [`Store::share_artifact`] for a login no one signed in with
+    /// yet: the instance's alone, as the record holds only shares that name
+    /// a person ([`Store::bind_share_answered`] adds it there once someone
+    /// signs in with it).
+    ///
+    /// # Errors
+    /// [`Store::share_artifact`]'s; `invalid_args` for `to` naming
+    /// a person.
+    pub fn share_artifact_pending(
+        &self,
+        ctx: &AuditCtx,
+        aid: &str,
+        to: &ShareTo,
+        access: ShareAccess,
+        by: Option<&str>,
+    ) -> Result<Share> {
+        if self.with_read(|c| share_subject(c, to))?.0.is_some() {
+            return Err(CoreError::invalid(
+                "invalid_args",
+                "a share with a person is changed at the clax's shell object",
+            ));
+        }
+        self.share_in(ctx, aid, to, access, by, None)
+    }
+
+    fn share_in(
+        &self,
+        ctx: &AuditCtx,
+        aid: &str,
+        to: &ShareTo,
+        access: ShareAccess,
+        by: Option<&str>,
+        replica: Option<&Replica>,
+    ) -> Result<Share> {
+        self.answered(replica, |tx, rows| {
             live_artifact(tx, aid)?;
-            let (viewer, login): (Option<String>, Option<String>) = match to {
-                ShareTo::Person(pid) => {
-                    let row: Option<(String, bool, bool, bool)> = tx
-                        .query_row(
-                            "SELECT id, owner, person, person_revoked_at IS NOT NULL
-                               FROM viewers WHERE public_id = ?1",
-                            params![pid],
-                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                        )
-                        .optional()?;
-                    match row {
-                        // The owner reads another person's artifact only
-                        // through a share, as anyone does (the reach rule).
-                        Some((id, true, _, _)) | Some((id, false, true, false)) => {
-                            (Some(id), None)
-                        }
-                        _ => {
-                            return Err(CoreError::invalid(
-                                "unknown_person",
-                                "that names no person here",
-                            ));
-                        }
-                    }
-                }
-                ShareTo::GitHub(login) => {
-                    let login = github_login(login)?;
-                    let known: Option<String> = tx
-                        .query_row(
-                            "SELECT viewer_id FROM github_identities
-                              WHERE lower(login) = ?1 ORDER BY signed_in_at DESC LIMIT 1",
-                            params![login],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    match known {
-                        Some(id) => (Some(id), Some(login)),
-                        None => (None, Some(login)),
-                    }
-                }
-            };
+            let (viewer, login) = share_subject(tx, to)?;
             let existing: Option<String> = match &viewer {
                 Some(v) => tx
                     .query_row(
@@ -414,15 +514,16 @@ impl Store {
                     .optional()?,
             };
             let id = match existing {
-                Some(id) => {
+                Some(id) if rows => {
                     tx.execute(
                         "UPDATE artifact_shares SET access = ?2,
                                 github_login = COALESCE(?3, github_login) WHERE id = ?1",
                         params![id, access.as_str(), login],
                     )?;
-                    id
+                    Some(id)
                 }
-                None => {
+                Some(id) => Some(id),
+                None if rows => {
                     let n: i64 = tx.query_row(
                         "SELECT COUNT(*) FROM artifact_shares WHERE artifact_id = ?1",
                         params![aid],
@@ -441,14 +542,39 @@ impl Store {
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                         params![id, aid, viewer, login, access.as_str(), self.now(), by],
                     )?;
-                    id
+                    Some(id)
+                }
+                None => None,
+            };
+            // Without its rows (a later change's record holds it), the share
+            // as this change made it.
+            let share = match id {
+                Some(id) => Share {
+                    access,
+                    ..tx.query_row(
+                        &format!("{SHARE_SELECT} WHERE s.id = ?1"),
+                        params![id],
+                        row_to_share,
+                    )?
+                },
+                None => {
+                    let (person, name) = tx.query_row(
+                        "SELECT public_id, display_name FROM viewers WHERE id = ?1",
+                        params![viewer],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    Share {
+                        id: new_ulid(),
+                        artifact_id: aid.to_string(),
+                        access,
+                        github_login: login.clone(),
+                        person,
+                        name,
+                        created_at: self.now(),
+                        created_by: by.map(str::to_string),
+                    }
                 }
             };
-            let share = tx.query_row(
-                &format!("{SHARE_SELECT} WHERE s.id = ?1"),
-                params![id],
-                row_to_share,
-            )?;
             audit_share(
                 self,
                 tx,
@@ -457,30 +583,82 @@ impl Store {
                 json!({"op": "set", "id": share.id, "person": share.person,
                        "github_login": share.github_login, "access": access.as_str()}),
             )?;
-            self.visibility_changed();
+            if rows {
+                self.visibility_changed();
+            }
             Ok(share)
         })
     }
 
     /// Removes share `share_id` of artifact `aid`, recording
-    /// `artifact.update` of its `share` under `ctx`; returns it.
+    /// `artifact.update` of its `share` under `ctx`; returns it. The clax's
+    /// shell object is not asked ([`Store::unshare_artifact_answered`]
+    /// writes its answer).
     ///
     /// # Errors
     /// `NotFound` when the artifact holds no such share.
     pub fn unshare_artifact(&self, ctx: &AuditCtx, aid: &str, share_id: &str) -> Result<Share> {
-        self.with_tx(|tx| {
-            let share = tx
-                .query_row(
-                    &format!("{SHARE_SELECT} WHERE s.id = ?1 AND s.artifact_id = ?2"),
-                    params![share_id, aid],
-                    row_to_share,
-                )
-                .optional()?
-                .ok_or(CoreError::NotFound)?;
-            tx.execute(
-                "DELETE FROM artifact_shares WHERE id = ?1",
-                params![share_id],
-            )?;
+        let share = self.share_of(aid, share_id)?;
+        self.unshare_in(ctx, aid, &share, None)
+    }
+
+    /// Removes `share` (read by [`Store::share_of`]), a share with a person
+    /// the clax's shell object answered `replica` to, as
+    /// [`Store::unshare_artifact_pending`] does, taken in the same
+    /// transaction ([`Store::answered`]); returns it.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn unshare_artifact_answered(
+        &self,
+        ctx: &AuditCtx,
+        aid: &str,
+        share: &Share,
+        replica: Option<&Replica>,
+    ) -> Result<Share> {
+        self.unshare_in(ctx, aid, share, replica)
+    }
+
+    /// Removes share `share_id` of artifact `aid`, one that waits for its
+    /// login's first sign-in (the instance's alone), recording
+    /// `artifact.update` of its `share` under `ctx`; returns it.
+    ///
+    /// # Errors
+    /// `NotFound` when the artifact holds no such share; `invalid_args` for
+    /// one that names a person.
+    pub fn unshare_artifact_pending(
+        &self,
+        ctx: &AuditCtx,
+        aid: &str,
+        share_id: &str,
+    ) -> Result<Share> {
+        let share = self.share_of(aid, share_id)?;
+        if share.person.is_some() {
+            return Err(CoreError::invalid(
+                "invalid_args",
+                "a share with a person is changed at the clax's shell object",
+            ));
+        }
+        self.unshare_in(ctx, aid, &share, None)
+    }
+
+    fn unshare_in(
+        &self,
+        ctx: &AuditCtx,
+        aid: &str,
+        share: &Share,
+        replica: Option<&Replica>,
+    ) -> Result<Share> {
+        self.answered(replica, |tx, rows| {
+            if rows {
+                let n = tx.execute(
+                    "DELETE FROM artifact_shares WHERE id = ?1 AND artifact_id = ?2",
+                    params![share.id, aid],
+                )?;
+                if n == 0 && replica.is_none() {
+                    return Err(CoreError::NotFound);
+                }
+            }
             audit_share(
                 self,
                 tx,
@@ -489,9 +667,257 @@ impl Store {
                 json!({"op": "remove", "id": share.id, "person": share.person,
                        "github_login": share.github_login}),
             )?;
-            self.visibility_changed();
-            Ok(share)
+            if rows {
+                self.visibility_changed();
+            }
+            Ok(share.clone())
         })
+    }
+
+    /// Up to `limit` shares a GitHub login waits on, of claxen whose record
+    /// moved to their shell object, whose login someone has signed in with
+    /// since: each to add at the shell object, then bind
+    /// ([`Store::bind_share_answered`]).
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn shares_to_bind(&self, limit: usize) -> Result<Vec<ShareToBind>> {
+        self.with_read(|c| {
+            let mut q = c.prepare(
+                "SELECT s.id, s.artifact_id, s.access, v.id, v.public_id, held.access
+                   FROM artifact_shares s
+                   JOIN clax_access_moved m ON m.artifact_id = s.artifact_id
+                   JOIN viewers v ON v.id = (SELECT gi.viewer_id FROM github_identities gi
+                                              WHERE lower(gi.login) = s.github_login
+                                              ORDER BY gi.signed_in_at DESC LIMIT 1)
+                   LEFT JOIN artifact_shares held
+                     ON held.artifact_id = s.artifact_id AND held.viewer_id = v.id
+                  WHERE s.viewer_id IS NULL AND m.version IS NOT NULL
+                  ORDER BY s.id LIMIT ?1",
+            )?;
+            let rows = q.query_map(params![limit as i64], |r| {
+                let waiting: String = r.get(2)?;
+                let held: Option<String> = r.get(5)?;
+                let access = [Some(waiting), held]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| ShareAccess::parse(&a))
+                    .max()
+                    .unwrap_or(ShareAccess::Viewer);
+                Ok(ShareToBind {
+                    share_id: r.get(0)?,
+                    artifact_id: r.get(1)?,
+                    viewer_id: r.get(3)?,
+                    person: r.get(4)?,
+                    access,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Binds `bind` (from [`Store::shares_to_bind`]), the share the clax's
+    /// shell object answered `replica` to, as a sign-in binds one
+    /// ([`give_shares`]), taken in the same transaction
+    /// ([`Store::answered`]). Without its rows the waiting share goes: the
+    /// record taken holds the person's. Changes nothing for one bound
+    /// already.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn bind_share_answered(&self, bind: &ShareToBind, replica: Option<&Replica>) -> Result<()> {
+        self.answered(replica, |tx, rows| {
+            let waiting: Option<String> = tx
+                .query_row(
+                    "SELECT access FROM artifact_shares WHERE id = ?1 AND viewer_id IS NULL",
+                    params![bind.share_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(access) = waiting else {
+                return Ok(());
+            };
+            if rows {
+                let m = Moving {
+                    id: bind.share_id.clone(),
+                    artifact_id: bind.artifact_id.clone(),
+                    access,
+                };
+                give_shares(tx, vec![m], &bind.viewer_id)?;
+                self.visibility_changed();
+            } else {
+                tx.execute(
+                    "DELETE FROM artifact_shares WHERE id = ?1",
+                    params![bind.share_id],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The shares a claim of `cookie` for the owner
+    /// ([`Store::claim_for_owner`]) would move from one person to another,
+    /// of claxen whose record moved to their shell object: each to make
+    /// there first, the share with the person it moves to (at the larger
+    /// access of the two) and then without the one it leaves.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn shares_to_fold(&self, cookie: &str) -> Result<Vec<ShareToFold>> {
+        self.with_read(|c| {
+            let Some((from, into)) = super::viewers::claim_pair(self, c, cookie)? else {
+                return Ok(Vec::new());
+            };
+            let mut q = c.prepare(&format!(
+                "{SHARE_SELECT}
+                   JOIN clax_access_moved m ON m.artifact_id = s.artifact_id
+                  WHERE s.viewer_id = ?1 AND m.version IS NOT NULL ORDER BY s.id"
+            ))?;
+            let shares: Vec<Share> = q
+                .query_map(params![from.id], row_to_share)?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut out = Vec::new();
+            for share in shares {
+                let held: Option<String> = c
+                    .query_row(
+                        "SELECT access FROM artifact_shares WHERE artifact_id = ?1 AND viewer_id = ?2",
+                        params![share.artifact_id, into.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let access = held
+                    .as_deref()
+                    .and_then(ShareAccess::parse)
+                    .map_or(share.access, |h| h.max(share.access));
+                out.push(ShareToFold {
+                    into: into.public_id.clone(),
+                    into_viewer: into.id.clone(),
+                    access,
+                    share,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// One step of moving `fold` (from [`Store::shares_to_fold`]) that the
+    /// clax's shell object answered `replica` to, taken in the same
+    /// transaction ([`Store::answered`]): the share with the person it
+    /// moves to (`into`), or the one it leaves gone. The claim records the
+    /// move (`viewer.claim`), so neither records its own.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn fold_share_answered(
+        &self,
+        fold: &ShareToFold,
+        into: bool,
+        replica: Option<&Replica>,
+    ) -> Result<()> {
+        self.answered(replica, |tx, rows| {
+            if !rows {
+                return Ok(());
+            }
+            let aid = &fold.share.artifact_id;
+            if into {
+                let n = tx.execute(
+                    "UPDATE artifact_shares SET access = ?3 WHERE artifact_id = ?1 AND viewer_id = ?2",
+                    params![aid, fold.into_viewer, fold.access.as_str()],
+                )?;
+                if n == 0 {
+                    tx.execute(
+                        "INSERT INTO artifact_shares (id, artifact_id, viewer_id, access, created_at, created_by)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![new_ulid(), aid, fold.into_viewer, fold.access.as_str(),
+                                fold.share.created_at, fold.share.created_by],
+                    )?;
+                }
+            } else {
+                tx.execute("DELETE FROM artifact_shares WHERE id = ?1", params![fold.share.id])?;
+            }
+            self.visibility_changed();
+            Ok(())
+        })
+    }
+
+    /// Share `share_id` of artifact `aid`.
+    ///
+    /// # Errors
+    /// `NotFound` when the artifact holds no such share.
+    pub fn share_of(&self, aid: &str, share_id: &str) -> Result<Share> {
+        self.with_read(|c| {
+            c.query_row(
+                &format!("{SHARE_SELECT} WHERE s.id = ?1 AND s.artifact_id = ?2"),
+                params![share_id, aid],
+                row_to_share,
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)
+        })
+    }
+
+    /// The person (by public ID) a share of artifact `aid` with `to` would
+    /// name, checked as [`Store::share_artifact`] checks it, before the
+    /// clax's shell object is asked: `None` for a login no one signed in
+    /// with yet, whose share the record holds only once it names someone.
+    ///
+    /// # Errors
+    /// [`Store::share_artifact`]'s.
+    pub fn share_person(&self, aid: &str, to: &ShareTo) -> Result<Option<String>> {
+        self.with_read(|c| {
+            live_artifact(c, aid)?;
+            let (viewer, _) = share_subject(c, to)?;
+            let Some(viewer) = viewer else {
+                return Ok(None);
+            };
+            let (shared, n): (bool, i64) = c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM artifact_shares WHERE artifact_id = ?1 AND viewer_id = ?2),
+                        (SELECT COUNT(*) FROM artifact_shares WHERE artifact_id = ?1)",
+                params![aid, viewer],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if !shared && n as usize >= MAX_SHARES_PER_ARTIFACT {
+                return Err(CoreError::invalid(
+                    "limit_reached",
+                    format!("an artifact is shared with at most {MAX_SHARES_PER_ARTIFACT} people"),
+                ));
+            }
+            Ok(c.query_row(
+                "SELECT public_id FROM viewers WHERE id = ?1",
+                params![viewer],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Whether artifact `aid` will be listed once [`Store::set_general_access`]
+    /// sets `access` and `listed` (`None` keeps it), checked as it checks
+    /// them, before the clax's shell object is asked.
+    ///
+    /// # Errors
+    /// [`Store::set_general_access`]'s.
+    pub fn general_access_listed(
+        &self,
+        aid: &str,
+        access: Option<LinkAccess>,
+        listed: Option<bool>,
+    ) -> Result<bool> {
+        if access.is_none() && listed == Some(true) {
+            return Err(CoreError::invalid(
+                "invalid_args",
+                "only an artifact shared by link is listed in public",
+            ));
+        }
+        let held: bool = self.with_read(|c| {
+            c.query_row(
+                "SELECT link_listed FROM artifacts WHERE id = ?1 AND deleted_at IS NULL",
+                params![aid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(CoreError::NotFound)
+        })?;
+        Ok(access.is_some() && listed.unwrap_or(held))
     }
 
     /// Whether artifact `aid` is listed in the public gallery: shared by
@@ -511,11 +937,14 @@ impl Store {
     /// (`None`: not, which also unlists it), and, when `listed` is given,
     /// whether it is listed in the public gallery (`None` keeps it).
     /// Records `artifact.update` of its `link_access` and `link_listed`
-    /// under `ctx`. Returns the access and listing now held.
+    /// under `ctx`. Returns the access and listing now held. The clax's
+    /// shell object is not asked ([`Store::set_general_access_answered`]
+    /// writes its answer).
     ///
     /// # Errors
     /// `NotFound` when the artifact does not exist; `invalid_args` for
     /// listing an artifact not shared by link.
+    #[doc(hidden)]
     pub fn set_general_access(
         &self,
         ctx: &AuditCtx,
@@ -523,28 +952,46 @@ impl Store {
         access: Option<LinkAccess>,
         listed: Option<bool>,
     ) -> Result<(Option<LinkAccess>, bool)> {
+        self.set_general_access_answered(ctx, aid, access, listed, None)
+    }
+
+    /// [`Store::set_general_access`], with the record of the
+    /// clax's shell object answered, taken in the same transaction
+    /// ([`Store::answered`]).
+    ///
+    /// # Errors
+    /// [`Store::set_general_access`]'s.
+    pub fn set_general_access_answered(
+        &self,
+        ctx: &AuditCtx,
+        aid: &str,
+        access: Option<LinkAccess>,
+        listed: Option<bool>,
+        replica: Option<&Replica>,
+    ) -> Result<(Option<LinkAccess>, bool)> {
         if access.is_none() && listed == Some(true) {
             return Err(CoreError::invalid(
                 "invalid_args",
                 "only an artifact shared by link is listed in public",
             ));
         }
-        self.with_tx(|tx| {
+        self.answered(replica, |tx, rows| {
             let value = access.map(LinkAccess::as_str);
-            let n = tx.execute(
-                "UPDATE artifacts SET link_access = ?2,
-                        link_listed = CASE WHEN ?2 IS NULL THEN 0 ELSE COALESCE(?3, link_listed) END
-                  WHERE id = ?1 AND deleted_at IS NULL",
-                params![aid, value, listed],
-            )?;
-            if n == 0 {
-                return Err(CoreError::NotFound);
+            let held: bool = tx
+                .query_row(
+                    "SELECT link_listed FROM artifacts WHERE id = ?1 AND deleted_at IS NULL",
+                    params![aid],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(CoreError::NotFound)?;
+            let now_listed = access.is_some() && listed.unwrap_or(held);
+            if rows {
+                tx.execute(
+                    "UPDATE artifacts SET link_access = ?2, link_listed = ?3 WHERE id = ?1",
+                    params![aid, value, now_listed],
+                )?;
             }
-            let now_listed: bool = tx.query_row(
-                "SELECT link_listed FROM artifacts WHERE id = ?1",
-                params![aid],
-                |r| r.get(0),
-            )?;
             let mut rec = AuditRecord::new(AuditKind::ArtifactUpdate, self.now()).with(
                 "fields",
                 json!({ "link_access": value, "link_listed": now_listed }),
