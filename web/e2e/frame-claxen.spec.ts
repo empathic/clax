@@ -163,3 +163,42 @@ test("without the approval, after it is withdrawn, and once the share is dropped
   await navigate(at.outer, `${siteOf(b)}/`);
   await expect.poll(() => at.inner()?.url()).toBe(REFUSED);
 });
+
+/** A private clax's page: it says who its runtime knows the viewer as. */
+const PRIVATE = `<!doctype html><html><head><title>Private</title></head><body>
+<p id="me">waiting</p>
+<script>
+(async () => {
+  const has = await clax.user.available;
+  document.getElementById("me").textContent = JSON.stringify({ id: has && await clax.user.id(), owner: has && await clax.user.isOwner() });
+})();
+</script></body></html>`;
+
+test("a private clax framed by an approved clax it shares to signs in through a tab, and is refused once the share is dropped", async ({ page }) => {
+  const a = await placeholder("Embedder");
+  const b = (await publish(d.base, d.token, "Private shared to A", { "index.html": PRIVATE, "clax.json": manifest({ frame: { share: [a] } }) })).artifact.id;
+  await nextVersion(a, 1, framing(`${siteOf(b)}/`), { frame: { sites: [b] } });
+  await approve(d.base, d.token, a);
+  const { outer, inner } = await framedIn(page, a, 2);
+  // No session in the frame: the sign-in page, which says nothing of B.
+  const signin = await frameAt(page, new RegExp(`^${siteOf(b)}/$`));
+  const button = signin.getByRole("button", { name: "Sign in to view" });
+  await expect(button).toBeVisible();
+  await expect(signin.getByRole("link", { name: "Open in a tab" })).toHaveAttribute("target", "_blank");
+  await expect(signin.locator("body")).not.toContainText("Private shared to A");
+  // The click opens the public host's sign-in in a tab, which hands the
+  // code back to the frame and closes.
+  const popup = page.waitForEvent("popup");
+  await button.click();
+  const tab = await popup;
+  await expect.poll(() => tab.isClosed()).toBe(true);
+  // The frame redeemed it: B renders signed in, its runtime knowing the
+  // viewer (the local owner, who has no viewer ID).
+  await expect.poll(() => inner()?.locator("#me").textContent().catch(() => null)).toBe(JSON.stringify({ id: null, owner: true }));
+  expect(inner()?.url()).toBe(`${siteOf(b)}/`);
+  // B's next version drops the share: its next navigation is refused,
+  // whatever cookie the frame holds.
+  await nextVersion(b, 1, PRIVATE, {});
+  await navigate(outer, `${siteOf(b)}/`);
+  await expect.poll(() => inner()?.url()).toBe(REFUSED);
+});
