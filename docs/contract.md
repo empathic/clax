@@ -14,7 +14,7 @@ The implementation is the authority where the two disagree:
 
 ## Tools
 
-Forty-three tools: `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`,
+Forty-four tools: `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`,
 `tag` and `tags` (see "Tags"), `fork`,
 `asset_upload`, `status`, the comment tools `comments_read`,
 `comments_reply`, `comments_resolve`, `comments_handoff`, `watch`, `wait_for_feedback`, `working` (see
@@ -26,7 +26,7 @@ public Clax"), and the data tools `db_get`, `db_list`,
 `db_query`, `db_set`, `db_update`, `db_delete`, `db_str_replace`,
 `db_batch` (see "Runtime capabilities"), and the report queue tools
 `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`,
-`queue_resolve`, `queue_get`, `queue_fix`, `queue_watch` and `queue_request` (see "Report queue tools"). The MCP implementation lives in
+`queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_consume` and `queue_request` (see "Report queue tools"). The MCP implementation lives in
 `crates/clax-mcp` and is served two ways:
 
 - the stdio shim `clax mcp --agent <claude|codex|grok|antigravity|opencode>`, which
@@ -49,7 +49,7 @@ public Clax"), and the data tools `db_get`, `db_list`,
   which attributes publishes to no session.
 
 Pi's extension API cannot register an MCP server, so `plugins/pi` implements
-the same forty-three tools in TypeScript against the daemon's REST API, with the same
+the same forty-four tools in TypeScript against the daemon's REST API, with the same
 arguments and the same result and error JSON.
 
 Names as the model sees them:
@@ -4868,6 +4868,7 @@ the copy's remote, the link holds the copy's address alone.
 | `queue_resolve` | `queue`, `report_id`, optional `reason` (`fixed`, `duplicate`, `wontfix`, `cannot_reproduce` or `other`, the default) | `{report}`, resolved with `resolve_reason`; `claim_required`, `lease_lost` or `thread_taken` |
 | `queue_fix` | `queue`, `report_id`, `summary`; optional `url`, `commit`, `release`, `verify_url`, `verify_after`, `preview` | `{report}`, and with `preview: true` the fix's `ticket` ("Fix tickets"), `fix_proposed` (`POST …/fix`, with no `fence`: the session's live lease is checked); `claim_required`, `lease_lost`, `thread_taken`, `invalid_fix`, `not_claimable` or `no_preview_origins` |
 | `queue_watch` | `queue`, optional `stop` | `{queue, watching: true, wake}` (`POST /api/queues/<queue>/watch`; `wake` as `watch` gives it), or with `stop: true` `{queue, watching: false}` (`DELETE`) |
+| `queue_consume` | `queue`; optional `consumer` (name or ID), `parallel` (1 to 8, default 1), `release` (a held report's ID) with optional `note`, `stop` | `{queue, running, consumer: {id, name}, parallel, held: [{report, title, url, dir, instructions, held_s}], ended: [{report, url, outcome, failed?, ended_s}], wake, note?}` (below); `running: false` with `exit` and `error` once the process ended by itself, and after `stop: true`; `consume_failed`, `not_consuming`, `not_held`, `outcome_written`, and `not_here` where no process can run |
 | `queue_request` | `name` and `origins` (optional `reporters_see`, `note`) to ask, or `request_id` alone to keep waiting; optional `timeout_s`, `write_env` (an absolute path on the tools' machine; refused on the remote MCP endpoint) | `{request_id, status, request, call_again}` (`POST /api/queue-requests`, then `GET /api/queue-requests/<id>?wait=` until answered or the wait ends, then `POST …/take`; the card opens in the person's browser), and once approved `grant` with either `wrote` and `variables` (`CLAX_QUEUE`, `CLAX_QUEUE_TOKEN`, `CLAX_QUEUE_KEY` appended to `write_env`, made 0600 if missing) or `token`, `private_key` and `secret`; `grant_taken` when an earlier take took it ("Queue requests") |
 
 #### Report queue tools
@@ -4913,6 +4914,41 @@ says it is not attached and why. `note` says that context, metadata,
 diagnostics and comments are written by the app's users. Verifying a fix
 and reopening a report on the reporter's behalf are a person's alone (403
 `not_for_agents`) and are no tools.
+
+`queue_consume` runs `clax queue consume` for the calling session
+(docs/feedback.md, "Consumers"): this same `clax`, on the tool server's
+home and port, as `clax --json queue consume <queue> --parallel <N>
+--session <session ID> --stop-on-eof --limit 60`, with `--as=<consumer>`
+when given and `CLAX_CHANNEL=agent`, with the owner's credentials (never a
+`CLAX_CONSUMER_TOKEN` or `CLAX_URL` of the tool server's environment), and
+a pipe on its standard input that only the tool server holds. One process
+runs per session and queue. Only the stdio shim (`clax mcp`, for each of its
+sessions: Antigravity's conversations and opencode's sessions each have
+their own) and the Pi extension run one; the daemon's `/mcp` endpoints and
+the Worker answer `not_here`. A call with no process running starts one and
+waits up to 15 s for its `consuming` line; a process that exits first is
+`consume_failed` with the last lines of its stderr as the message (such as
+the consumers to choose from with `consumer`) and its `exit`. A call while
+one runs returns its status, and a `consumer` or `parallel` other than the
+running one's changes nothing and adds a `note`. The status is made from
+the process's stdout lines: `held` is every report claimed and not ended,
+oldest first, each its `claimed` line with `held_s`; `ended` is the run's
+last 20 outcome lines, oldest first, each with `ended_s` (seconds since it
+ended), the same on every call. `release` writes `{"outcome": "release",
+"note": …}` as the held report's `outcome.json` (a file of its own in the
+directory, then renamed), unless one is there (`outcome_written`), waits up
+to 3 s for the process to post it, and returns the status; a report not
+held is `not_held` with `held` (the IDs held). `stop: true` closes the
+process's standard input (it releases every report it holds and exits 130),
+waits up to 10 s, then kills it, saying so in `error`, and returns the final
+status with `running: false`; with nothing running it returns `{queue,
+running: false, held: [], ended: []}`. A process that ended by itself is
+reported once, with `running: false`, `exit` and as `error` the last lines
+of its stderr; the next call starts another. The tool server stops every
+process when it exits (the shim within 5 s each, Pi at `session_shutdown`),
+and the pipe closes however it ends. Each claim is made for the session, so
+it reaches it as a `claimed` queue wake, and `wake` says what wakes it, as
+`watch` gives it.
 
 A queue wake reaching a session launched with the Claude Code channel
 carries `queue_id` and `queue_event` (`filed`, `reopened`, `released` or
