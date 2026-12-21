@@ -12828,9 +12828,13 @@ was made; and a run's end, sent until it is acknowledged.
   the right to the artifact's page, and else to the same address; a frame
   sent there gets a partitioned session, a hosted Clax's fallback only (a
   local daemon's shell frame takes the shell's code). A top-level visit
-  carries the browser's own session either way: a hosted Clax's session
-  cookie, or a local daemon's owner cookie, which is on every path of its
-  host. The cookie is
+  on a hosted Clax carries the browser's session cookie. On a local daemon
+  it carries the owner cookie (on every path of the daemon's host) but
+  never the session's proof, which the browser keeps in the origin's
+  storage, and a cookie without its proof is no credential: the gate
+  refuses such a visit, so a local owner's browser signs a site in through
+  the shell's code (and a framed sign-in's tab through the page below that
+  presents the proof). The cookie is
   `SameSite=None; Secure; Partitioned` for a frame, else `SameSite=Lax`;
   `next` is a path on that host of at most 2048 bytes (anything else is
   `/`). A session lasts an hour from its last use.

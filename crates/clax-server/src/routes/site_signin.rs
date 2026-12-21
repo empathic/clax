@@ -22,9 +22,13 @@
 //!   hosted Clax's fallback for a frame whose shell asked no code: its
 //!   session cookie is `SameSite=Lax`, so a frame of the public origin's
 //!   shell carries it; on a local daemon the shell's frame takes the
-//!   shell's code. A top-level visit carries either: the local owner
-//!   cookie (`SameSite=Lax`) is on every path of the daemon's host
-//!   (`clax_http::local_trust::OWNER_COOKIE_PATHS`).
+//!   shell's code. A top-level visit on a local daemon carries the owner
+//!   cookie (`SameSite=Lax`, on every path of the daemon's host:
+//!   `clax_http::local_trust::OWNER_COOKIE_PATHS`) but never the session's
+//!   proof, and a cookie without its proof is no credential
+//!   (`clax_http::local_trust::gate`), so the gate refuses it before it
+//!   reaches this route: which is why a framed sign-in's tab there gets
+//!   [`frame_relay_page`], which presents the proof itself.
 //! - With `&frame=1` ([`clax_http::site_access::FRAME_SIGNIN_PARAM`]): the
 //!   tab a framed sign-in page opened
 //!   ([`clax_http::site_access::framed_signin_page`]), top-level, with the
