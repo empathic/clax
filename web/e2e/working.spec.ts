@@ -160,7 +160,15 @@ for (const width of [1070, 720]) {
     if (width >= 1000) {
       await expect(work.locator(".wlab")).toHaveText("on #1");
       expect(await work.locator(".wlab").evaluate(l => l.getBoundingClientRect().top < l.parentElement!.getBoundingClientRect().bottom), "the label shows, not wrapped out of sight").toBe(true);
-      expect((await work.boundingBox())!.width, "token and label add little to the roster").toBeLessThanOrEqual(80);
+      // The button hugs its token and the short label (its text checked
+      // above): no more than their widths, the gap between them and its end
+      // padding, whatever the font's widths.
+      const fit = await work.evaluate(b => {
+        const w = (sel: string) => b.querySelector(sel)!.getBoundingClientRect().width;
+        const cs = getComputedStyle(b);
+        return { width: b.getBoundingClientRect().width, content: w(".tok") + parseFloat(cs.columnGap) + w(".wlab") + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) };
+      });
+      expect(fit.width, "token and label add little to the roster").toBeLessThanOrEqual(fit.content + 1);
       // This is the owner's bar with Inbox, Fork, Publish to clax.dev and the
       // theme switch: Inbox drops its word before the label goes.
       const inbox = page.locator(".topbar .inbox-link");
