@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type PermissionsView, permissionRows } from "./permissions-model";
+import { type PermissionsView, claxIds, frameShareLine, permissionRows } from "./permissions-model";
 
 const ID = "7q3k9mzx2b4t";
 const view = (over: Partial<PermissionsView> = {}): PermissionsView => ({
@@ -56,5 +56,34 @@ describe("permissionRows", () => {
     }), null);
     expect(rows[0]).toMatchObject({ label: "Clax's controls", state: "Waiting for approval", revoke: null });
     expect(rows[1].label).toBe("Claude");
+  });
+
+  it("claxen_the_page_waits_to_frame_and_frames_are_rows_like_net_hosts", () => {
+    const B = "8r4m0nay3c5v", C = "2b4t7q3k9mzx";
+    const p = view({
+      declared: { frame: { sites: [B, C] } },
+      in_force: { frame: { sites: [B] } },
+      approved: { version: 2, capabilities: { frame: { sites: [B] } }, approved_at: "2026-10-01T00:00:00Z", by: "owner" },
+      pending: { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "abc" },
+    });
+    expect(claxIds(p).sort()).toEqual([C, B].sort());
+    expect(permissionRows(p, null, new Map([[B, "Budget"]]))).toEqual([
+      { key: "pending:frame", label: `Other claxen (${C})`, state: "Waiting for approval", revoke: null },
+      { key: "approved:frame", label: "Other claxen (“Budget”)", state: "Approved for v2", revoke: { method: "DELETE", path: `${base}/capability-approval/frame` } },
+    ]);
+    // An approval that holds no site the active declaration keeps shows none.
+    expect(permissionRows(view({ approved: { version: 2, capabilities: { frame: { share: "*" } }, approved_at: "2026-10-01T00:00:00Z", by: "owner" }, in_force: { frame: { share: "*" } } }), null)).toEqual([]);
+  });
+
+  it("frame_share_is_one_line_naming_who_may_show_it", () => {
+    const B = "8r4m0nay3c5v";
+    expect(frameShareLine(view())).toBeNull();
+    expect(frameShareLine(view({ in_force: { frame: { share: [] } } }))).toBeNull();
+    const listed = view({ in_force: { frame: { share: [B, ID.replace("7", "9")] } } });
+    expect(claxIds(listed)).toEqual([B, ID.replace("7", "9")]);
+    expect(frameShareLine(listed, new Map([[B, "Budget"]]))).toBe(`This clax's declaration lets these claxen show it inside their pages: “Budget”, ${ID.replace("7", "9")}.`);
+    const any = view({ in_force: { frame: { share: "*" } } });
+    expect(claxIds(any)).toEqual([]);
+    expect(frameShareLine(any)).toBe("This clax's declaration lets any website show it inside its pages, even while you are signed in to it.");
   });
 });

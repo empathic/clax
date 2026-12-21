@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
-import { approveCapabilities, barText, pendingItems } from "./approval";
+import { approveCapabilities, barText, claxTitles, pendingItems } from "./approval";
 
 const SHA = "a".repeat(64);
 
@@ -27,6 +27,13 @@ describe("the approval bar's copy", () => {
       .toEqual(["the internet (a.example.com)", "Claude", "other claxen (8r4m0nay3c5v)"]);
   });
 
+  it("a clax waiting to be framed is named by its title where it is known, in quotes, else by its ID", () => {
+    const titles = new Map([["8r4m0nay3c5v", "Budget"]]);
+    const p = { version: 3, capabilities: [], hosts: [], frames: ["8r4m0nay3c5v", "7q3k9mzx2b4t"], declaration_sha256: SHA };
+    expect(barText(p, titles)).toBe("v3 asks for: other claxen (“Budget”, 7q3k9mzx2b4t)");
+    expect(pendingItems(p, true, titles)[0].detail).toBe("Show these claxen inside this page, each as its own site.");
+  });
+
   it("each item says what approving lets the page do", () => {
     expect(pendingItems({ version: 1, capabilities: ["sample"], hosts: [], declaration_sha256: SHA })[0].detail)
       .toBe("Ask Claude, paid for by this machine's Anthropic API key, within a daily spending cap.");
@@ -42,6 +49,23 @@ describe("who approves", () => {
     expect(asMember[0]).toBe("Fetch from the hosts listed, through Clax. The owner is asked at the page's first request.");
     expect(asMember[1]).toContain("The owner is asked at the page's first request.");
     expect(pendingItems({ ...p, capabilities: ["shell"], hosts: [] }, false)[0].detail).toBe(pendingItems({ ...p, capabilities: ["shell"], hosts: [] })[0].detail);
+  });
+});
+
+describe("claxTitles", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads each clax once and leaves out one it does not list or cannot read", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      if (url.endsWith("=8r4m0nay3c5v")) return new Response(JSON.stringify({ artifacts: [{ id: "8r4m0nay3c5v", title: "Budget" }] }));
+      if (url.endsWith("=7q3k9mzx2b4t")) return new Response(JSON.stringify({ artifacts: [] }));
+      return new Response(JSON.stringify({ error: { code: "internal", message: "no" } }), { status: 500 });
+    }));
+    const t = await claxTitles(["8r4m0nay3c5v", "7q3k9mzx2b4t", "8r4m0nay3c5v", "2b4t7q3k9mzx"]);
+    expect([...t]).toEqual([["8r4m0nay3c5v", "Budget"]]);
+    expect(urls.sort()).toEqual(["/api/artifacts?artifact=2b4t7q3k9mzx", "/api/artifacts?artifact=7q3k9mzx2b4t", "/api/artifacts?artifact=8r4m0nay3c5v"]);
   });
 });
 

@@ -6,13 +6,14 @@
   // focus starts on Not now, Tab stays inside it, Escape or a click outside
   // the panel closes it, and focus goes back to where it was.
   // It sits at the stage's root, not in the stage's foot, whose pointer
-  // events are off.
+  // events are off. A clax waiting to be framed is named by its title where
+  // `titles` has it, else by its ID.
   import type { PendingCapabilities } from "../api";
-  import { pendingItems } from "../caps/approval";
+  import { type ClaxTitles, pendingItems } from "../caps/approval";
   import { inertOutside, trapTab } from "./modal";
 
-  let { pending, title, busy, owner, onApprove, onNotNow, onClose }: {
-    pending: PendingCapabilities; title: string; busy: boolean; owner: boolean; onApprove(): void; onNotNow(): void; onClose(): void;
+  let { pending, title, titles, busy, owner, onApprove, onNotNow, onClose }: {
+    pending: PendingCapabilities; title: string; titles?: ClaxTitles; busy: boolean; owner: boolean; onApprove(): void; onNotNow(): void; onClose(): void;
   } = $props();
   const back = document.activeElement as HTMLElement | null;
   let panel: HTMLElement | undefined = $state();
@@ -25,7 +26,7 @@
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); return; }
     if (panel) trapTab(e, panel);
   }
-  const items = $derived(pendingItems(pending, owner));
+  const items = $derived(pendingItems(pending, owner, titles));
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

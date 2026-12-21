@@ -4,15 +4,16 @@
   // viewer's approval (the daemon's `pending_capabilities`, shown only to a
   // viewer it says may approve). Review opens the dialog that says what each
   // item lets the page do (ApprovalDialog), where the viewer approves or
-  // hides the bar for this view.
+  // hides the bar for this view. A clax waiting to be framed is named by its
+  // title where `titles` has it, else by its ID.
   import type { PendingCapabilities } from "../api";
-  import { barText } from "../caps/approval";
+  import { type ClaxTitles, barText } from "../caps/approval";
 
-  let { pending, onReview }: { pending: PendingCapabilities; onReview(): void } = $props();
+  let { pending, titles, onReview }: { pending: PendingCapabilities; titles?: ClaxTitles; onReview(): void } = $props();
 </script>
 
 <div class="banner approval" role="status" data-approval-bar>
-  <span>{barText(pending)}</span>
+  <span>{barText(pending, titles)}</span>
   <button type="button" onclick={onReview}>Review</button>
 </div>
 

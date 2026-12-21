@@ -23,6 +23,7 @@
   import { fromStore } from "svelte/store";
   import { INDEX_FILE } from "../../../bridge/src/protocol";
   import { getToken } from "../api";
+  import { type ClaxTitles, claxTitles } from "../caps/approval";
   import { partFailed } from "../conn-notice";
   import { registerShield } from "../caps/gesture";
   import { shellPath } from "../route";
@@ -48,6 +49,17 @@
   const pending = $derived(ctl.pending(s));
   let reviewing = $state(false);
   $effect(() => { if (!pending) reviewing = false; });
+  // The titles of the claxen the version waits to frame, read once per list;
+  // until they come (or for one this viewer does not list) a clax is named by its ID.
+  let titles = $state<ClaxTitles>(new Map());
+  const framesKey = $derived((pending?.frames ?? []).join(","));
+  $effect(() => {
+    const ids = framesKey ? framesKey.split(",") : [];
+    if (!ids.length) return;
+    let gone = false;
+    void claxTitles(ids).then(t => { if (!gone) titles = t; });
+    return () => { gone = true; };
+  });
   // Whether this viewer is the owner (holds the token): the owner's approval also lets the page reach its hosts and Claude.
   let owner = $state(false);
   $effect(() => { if (pending) getToken().then(t => { owner = t !== null; }); });
@@ -118,7 +130,7 @@
       <drafts.Banner {s} {shown} onShow={a => ctl.showDraftOf(a)} onBack={() => ctl.backFromDraft()} />
     {/if}
     {#if pending && !s.deleted}
-      <ApprovalBar {pending} onReview={() => { reviewing = true; }} />
+      <ApprovalBar {pending} {titles} onReview={() => { reviewing = true; }} />
     {/if}
     {#if s.spectator && SpectatorBanner}
       <SpectatorBanner code={s.spectator.code} joinable={s.spectator.joinable} onJoin={() => ctl.joinLive()} />
@@ -145,7 +157,7 @@
     <div class="banner notice" role="alert"><span>{s.notice}</span><button onclick={() => ctl.dismissNotice()}>Dismiss</button></div>
   {/if}
   {#if reviewing && pending}
-    <ApprovalDialog {pending} title={s.data?.artifact.title ?? ""} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve(); }} onClose={() => { reviewing = false; }} />
+    <ApprovalDialog {pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve(); }} onClose={() => { reviewing = false; }} />
   {/if}
   {#if s.ask && !s.native?.includes("ask")}<PromptDialog ask={s.ask} />{/if}
   {#if s.sheet === "keys" && KeysSheet}<KeysSheet onClose={() => ctl.closeSheet()} />{/if}

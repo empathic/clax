@@ -7,7 +7,10 @@
   // revoke the internet, Claude and another app's data take the owner's
   // token, so a viewer without one sees those rows without Revoke. A row
   // waiting for approval offers Review, which opens the approval dialog
-  // (ApprovalDialog). Withdrawing an approval changes what the page is
+  // (ApprovalDialog). A clax the page frames, waits to frame, or lets frame
+  // it is named by its title where this viewer lists it (`claxTitles`),
+  // else by its ID; under the rows, one line says who the declaration's
+  // `frame.share` lets show this clax inside their pages, with no control. Withdrawing an approval changes what the page is
   // served: the open page hears it without a reload
   // (ArtifactController.permissionsChanged), and the panel stays open and
   // reads the answer again. Loaded after the
@@ -33,7 +36,8 @@
   import { CSP_HEADING, CSP_NOTE, SELF_NOTE } from "./content-security-policy-model";
   import ContentSecurityPolicySetting from "./ContentSecurityPolicySetting.svelte";
   import { setPermissionsOpener } from "./more-menu.svelte";
-  import { type PermissionRow, type PermissionsView, permissionRows } from "./permissions-model";
+  import { type ClaxTitles, claxTitles } from "../caps/approval";
+  import { type PermissionRow, type PermissionsView, claxIds, frameShareLine, permissionRows } from "./permissions-model";
   import { inertOutside, trapTab } from "./modal";
 
   let { ctl }: { ctl: ArtifactController } = $props();
@@ -44,6 +48,8 @@
   let open = $state(false);
   let answer = $state<PermissionsView | null>(null);
   let rows = $state<PermissionRow[]>([]);
+  let titles = $state<ClaxTitles>(new Map());
+  const shareLine = $derived(answer ? frameShareLine(answer, titles) : null);
   let token = $state<string | null>(null);
   let working = $state<string | null>(null);
   let error = $state<string | null>(null);
@@ -60,7 +66,10 @@
       // The answer and its rows are drawn together: never the answer
       // without its rows ("asks for nothing") while the grants are read.
       const a = { ...(await readJson<object>(res)), id: ctl.id } as PermissionsView;
-      rows = permissionRows(a, (await ctl.host?.grantState("comments")) ?? null);
+      const ids = claxIds(a);
+      const [comments, t] = await Promise.all([ctl.host?.grantState("comments") ?? null, ids.length ? claxTitles(ids) : new Map<string, string>()]);
+      rows = permissionRows(a, comments ?? null, t);
+      titles = t;
       answer = a;
       error = null;
     } catch (e) {
@@ -167,6 +176,7 @@
           </li>
         {/each}
       </ul>
+      {#if shareLine}<p class="muted share" data-testid="frame-share">{shareLine}</p>{/if}
       {#if policy && (admin || policy === "unrestricted")}
         <section class="policy" aria-labelledby="perm-policy">
           <h3 id="perm-policy">{CSP_HEADING}</h3>
@@ -181,7 +191,7 @@
     </div>
   </div>
   {#if reviewing && answer?.pending}
-    <ApprovalDialog pending={answer.pending} title={s.data?.artifact.title ?? ""} busy={s.approving} owner={token !== null} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve().then(load); }} onClose={() => { reviewing = false; }} />
+    <ApprovalDialog pending={answer.pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} owner={token !== null} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve().then(load); }} onClose={() => { reviewing = false; }} />
   {/if}
 {/if}
 
@@ -198,6 +208,7 @@
   .perm-panel .policy { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
   .perm-panel h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
   .perm-panel .policy .muted { margin: 0; font-size: 13px; }
+  .perm-panel .share { margin: 12px 0 0; font-size: 13px; overflow-wrap: anywhere; }
   /* A row's place while the rows are read: its label and state lines. */
   .perm-panel .perm-sk li { height: 34px; }
   .perm-panel .perm-sk i { display: block; width: 60%; height: 30px; border-radius: var(--radius-xs); background: var(--border); opacity: .5; }
