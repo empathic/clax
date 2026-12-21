@@ -8915,7 +8915,7 @@ served with are described under "Security model"):
   opens the public origin's `/site-signin` in a new tab, which mints a
   partitioned code bound to the frame's state and ends on a page of B's
   own origin that posts the code to the frame (to B's origin alone) and
-  closes; the frame redeems it beside its own partitioned state cookie
+  closes once the frame acknowledges it; the frame redeems it beside its own partitioned state cookie
   and renders signed in, its holder checked on every request as anywhere
   on the site. **Open in a tab** opens B top-level instead. The
   bridge of a page framed by any page but the shell's behaves as it does
@@ -12856,11 +12856,14 @@ was made; and a run's end, sent until it is acknowledged.
   the right, the artifact's page). With `frame=1` the code is partitioned,
   bound to the frame's state, and sent to the site's
   `/_clax/session/hand-back?code=<code>&next=<path>` in place of
-  `/_clax/session`: a page that posts `{"type": "clax:site-code", "code",
-  "next"}` to `window.opener` with its own origin as the target (a window
-  of another origin gets nothing), takes the code out of its address and
-  closes, and with no opener says the sign-in is done and to return to the
-  page. It runs only its own script and style (a nonce), loads nothing,
+  `/_clax/session`: a page that takes the code out of its address, posts
+  `{"type": "clax:site-code", "code", "next"}` to `window.opener` with its
+  own origin as the target (a window of another origin gets nothing), and
+  closes only when the opener answers `{"type": "clax:site-code-taken"}`
+  from that origin; otherwise (no opener, an opener of another origin, a
+  code not of a code's form) it stays open, saying the sign-in is done and
+  to return to the page, so a page of another origin that opens the
+  address learns nothing from whether the tab closes. It runs only its own script and style (a nonce), loads nothing,
   is `no-store` and `Referrer-Policy: no-referrer`, and its policy ends
   `frame-ancestors 'none'`. On a local daemon the tab's navigation carries
   the owner browser session's cookie but never its proof, so
@@ -12872,7 +12875,8 @@ was made; and a run's end, sent until it is acknowledged.
   is then partitioned and its `src` is the hand-back page) and goes on to
   that `src`; refused, it says how to open Clax. `/site-signin` without
   `frame=1` keeps its refusal there. The sign-in page takes the message only from
-  the window it opened and its own origin, and goes to
+  the window it opened and its own origin, answers that window
+  `{"type": "clax:site-code-taken"}` at its own origin, and goes to
   `/_clax/session?code=<code>&next=<path>`, which redeems it beside the
   frame's partitioned state cookie and sets the partitioned site cookie. A
   code that does not redeem there (another browser's, a used one, or a

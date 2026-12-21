@@ -794,8 +794,9 @@ async function main() {
     const handed = await nav(handBack, { "sec-fetch-dest": "document" });
     check(
       handed.status === 200 && (handed.headers["content-security-policy"] ?? "").endsWith("; frame-ancestors 'none'") && handed.headers["cache-control"] === "no-store"
-        && handed.headers["referrer-policy"] === "no-referrer" && handed.text.includes(`opener.postMessage({"code":"${frameCode}","next":"/","type":"clax:site-code"},location.origin)`),
-      "the hand-back page posts the code to its opener at its own origin alone",
+        && handed.headers["referrer-policy"] === "no-referrer" && handed.text.includes(`opener.postMessage({"code":"${frameCode}","next":"/","type":"clax:site-code"},location.origin)`)
+        && handed.text.includes(`e.source===opener&&e.origin===location.origin&&e.data&&e.data.type==="clax:site-code-taken")close()`) && handed.text.split("close()").length === 2,
+      "the hand-back page posts the code to its opener at its own origin alone, and closes only on its acknowledgement",
       { status: handed.status, headers: handed.headers },
     );
     const redeemed = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F`, { cookie: `clax_site_state=${frameState}` });

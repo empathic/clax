@@ -5687,6 +5687,15 @@ fn signin_page(h: &reqwest::header::HeaderMap, html: &str) -> (String, String) {
         html.contains("target=\"_blank\" rel=\"noopener\">Open in a tab</a>"),
         "{html}"
     );
+    // A code taken from the window it opened, at its own origin, is
+    // acknowledged to that window alone before the frame redeems it.
+    assert!(
+        html.contains(
+            "if(!w||e.source!==w||e.origin!==location.origin||!m||m.type!==\"clax:site-code\"||typeof m.code!==\"string\")return;\
+e.source.postMessage({type:\"clax:site-code-taken\"},location.origin);location.replace("
+        ),
+        "{html}"
+    );
     let at = html.find("const U=\"").expect("the sign-in address") + "const U=\"".len();
     let url = html[at..][..html[at..].find('"').unwrap()].to_string();
     assert!(
@@ -5878,7 +5887,10 @@ async fn the_sign_in_tab_hands_its_code_back_and_the_frame_redeems_it_beside_its
     let code = code_in(&to);
 
     // The hand-back page: posts the code to its opener, at its own origin
-    // alone, and loads nothing; nothing may frame it.
+    // alone, and loads nothing; nothing may frame it. It closes only on the
+    // opener's acknowledgement from its own origin: its one close() is in
+    // that handler, so an opener of another origin cannot learn from the
+    // tab closing that this browser may read the artifact.
     let r = site
         .on_site(&aid, &to[to.find("/_clax/").unwrap()..], None)
         .await;
@@ -5894,10 +5906,12 @@ async fn the_sign_in_tab_hands_its_code_back_and_the_frame_redeems_it_beside_its
     assert!(h.get(SET_COOKIE).is_none());
     assert!(
         html.contains(&format!(
-            "if(opener){{opener.postMessage({{\"code\":\"{code}\",\"next\":\"/\",\"type\":\"clax:site-code\"}},location.origin);close()}}"
+            "if(opener){{addEventListener(\"message\",e=>{{if(e.source===opener&&e.origin===location.origin&&e.data&&e.data.type===\"clax:site-code-taken\")close()}});\
+opener.postMessage({{\"code\":\"{code}\",\"next\":\"/\",\"type\":\"clax:site-code\"}},location.origin)}}"
         )),
         "{html}"
     );
+    assert_eq!(html.matches("close()").count(), 1, "{html}");
     assert_eq!(html.matches(&code).count(), 1, "{html}");
     assert!(
         !html.contains("\"*\"") && !html.contains("src=") && !html.contains("href="),
@@ -6037,9 +6051,10 @@ async fn a_frames_code_signs_in_no_other_browser_and_a_failed_one_lands_on_the_s
     .await;
     assert!(html.contains(&format!("\"code\":\"{code}\"")));
     assert_eq!(html.matches("postMessage(").count(), 1, "{html}");
-    assert!(html.contains("location.origin);close()") && !html.contains("\"*\""));
+    assert!(html.contains("location.origin)}") && !html.contains("\"*\""));
     assert!(one_policy(&h).starts_with("default-src 'none';"));
-    // A code not of a code's form is relayed to no one.
+    // A code not of a code's form is relayed to no one, and the page stays
+    // open on its text.
     let (_, html) = page_of(
         site.on_site(
             &aid,
@@ -6049,7 +6064,11 @@ async fn a_frames_code_signs_in_no_other_browser_and_a_failed_one_lands_on_the_s
         .await,
     )
     .await;
-    assert!(!html.contains("postMessage"), "{html}");
+    assert!(
+        !html.contains("postMessage") && !html.contains("close()"),
+        "{html}"
+    );
+    assert!(html.contains("Sign-in done. Return to the page you came from."));
     // An address off the site is never where it goes on to.
     let (_, html) = page_of(
         site.on_site(

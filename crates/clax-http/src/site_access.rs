@@ -820,6 +820,11 @@ pub const FRAME_SIGNIN_PARAM: &str = "frame";
 /// `/_clax/session/hand-back?code=<code>&next=<path>`.
 pub const HAND_BACK_PATH: &str = "/_clax/session/hand-back";
 
+/// The message the framed sign-in page answers the hand-back page's code
+/// with, to the hand-back window and its own origin alone; the hand-back
+/// page closes only on it ([`hand_back_page`]).
+pub const CODE_TAKEN: &str = "clax:site-code-taken";
+
 /// The longest site code the hand-back page relays.
 const MAX_CODE: usize = 128;
 
@@ -900,9 +905,10 @@ pub async fn framed_signin(
 /// session on the public host decides; its code ends on [`HAND_BACK_PATH`],
 /// which posts it back to this window. The page takes `{"type":
 /// "clax:site-code", code, next}` only from the window it opened and its
-/// own origin, and goes on to `/_clax/session?code=&next=`, which redeems
-/// the code beside this frame's partitioned state cookie; a code that does
-/// not redeem lands back here.
+/// own origin, answers that window `{"type": "clax:site-code-taken"}`
+/// ([`CODE_TAKEN`]) at its own origin, and goes on to
+/// `/_clax/session?code=&next=`, which redeems the code beside this frame's partitioned state cookie; a
+/// code that does not redeem lands back here.
 ///
 /// Its `Content-Security-Policy` is `default-src 'none'`, its own script
 /// and style (a nonce), `base-uri 'none'`, `form-action 'none'`, and the
@@ -945,8 +951,10 @@ button{{font:inherit;padding:8px 16px;border-radius:8px;border:1px solid;cursor:
 document.getElementById(\"signin\").addEventListener(\"click\",()=>{{w=open(U,\"_blank\")}});\
 addEventListener(\"message\",e=>{{const m=e.data;\
 if(!w||e.source!==w||e.origin!==location.origin||!m||m.type!==\"clax:site-code\"||typeof m.code!==\"string\")return;\
+e.source.postMessage({{type:{taken}}},location.origin);\
 location.replace(\"/_clax/session?\"+new URLSearchParams({{code:m.code,next:typeof m.next===\"string\"?m.next:N}}))}});</script>",
         href = escape_html(next),
+        taken = script_json(&serde_json::json!(CODE_TAKEN)),
         signin_js = script_json(&serde_json::json!(signin)),
         next_js = script_json(&serde_json::json!(next)),
     );
@@ -968,11 +976,15 @@ location.replace(\"/_clax/session?\"+new URLSearchParams({{code:m.code,next:type
 /// The hand-back page (`GET` [`HAND_BACK_PATH`]`?code=&next=`): where the
 /// public host's `/site-signin` with `frame=1` sends a code, top-level in
 /// the tab the framed sign-in page opened ([`framed_signin_page`]). It
-/// posts `{"type": "clax:site-code", code, next}` to `window.opener` with
-/// its own origin as the target (a window of any other origin gets
-/// nothing), takes the code out of its address, and closes; with no
-/// opener it says the sign-in is done and to return to the page. A code
-/// that is not a code's form is relayed to no one.
+/// takes the code out of its address and posts `{"type": "clax:site-code",
+/// code, next}` to `window.opener` with its own origin as the target (a
+/// window of any other origin gets nothing). It closes only when that
+/// opener answers `{"type": "clax:site-code-taken"}` ([`CODE_TAKEN`]) from
+/// its own origin; otherwise (no opener, an opener of another origin, or a
+/// code that is not a code's form, which is relayed to no one) it stays,
+/// saying the sign-in is done and to return to the page. So whether the
+/// tab closes tells a window of another origin nothing about who may read
+/// the artifact.
 ///
 /// Its `Content-Security-Policy` is `default-src 'none'`, its own script
 /// and style (a nonce), `base-uri 'none'`, `form-action 'none'` and
@@ -988,7 +1000,9 @@ pub fn hand_back_page(code: &str, next: &str) -> Response {
     let nonce = new_state();
     let relay = if code_ok {
         format!(
-            "if(opener){{opener.postMessage({},location.origin);close()}}",
+            "if(opener){{addEventListener(\"message\",e=>{{if(e.source===opener&&e.origin===location.origin&&e.data&&e.data.type==={})close()}});\
+opener.postMessage({},location.origin)}}",
+            script_json(&serde_json::json!(CODE_TAKEN)),
             script_json(&serde_json::json!({"type": "clax:site-code", "code": code, "next": next}))
         )
     } else {

@@ -187,15 +187,28 @@ test("a private clax framed by an approved clax it shares to signs in through a 
   await expect(signin.getByRole("link", { name: "Open in a tab" })).toHaveAttribute("target", "_blank");
   await expect(signin.locator("body")).not.toContainText("Private shared to A");
   // The click opens the public host's sign-in in a tab, which hands the
-  // code back to the frame and closes.
+  // code back to the frame and closes once the frame acknowledges it.
   const popup = page.waitForEvent("popup");
+  const opened = page.context().waitForEvent("request", r => r.url().includes("/site-signin?"));
   await button.click();
   const tab = await popup;
+  const address = (await opened).url();
   await expect.poll(() => tab.isClosed()).toBe(true);
   // The frame redeemed it: B renders signed in, its runtime knowing the
   // viewer (the local owner, who has no viewer ID).
   await expect.poll(() => inner()?.locator("#me").textContent().catch(() => null)).toBe(JSON.stringify({ id: null, owner: true }));
   expect(inner()?.url()).toBe(`${siteOf(b)}/`);
+  // The same address opened from a page of another origin (A's) ends on
+  // the hand-back page, which posts that page nothing and, unacknowledged,
+  // stays open on its text: whether it closes says nothing to A.
+  const strayPopup = page.waitForEvent("popup");
+  await outer.evaluate(u => { window.open(u, "_blank"); }, address);
+  const stray = await strayPopup;
+  await expect(stray.getByText("Sign-in done. Return to the page you came from.")).toBeVisible();
+  // Its script has run: the code is out of its address.
+  await expect(stray).toHaveURL(`${siteOf(b)}/_clax/session/hand-back`);
+  expect(stray.isClosed()).toBe(false);
+  await stray.close();
   // B's next version drops the share: its next navigation is refused,
   // whatever cookie the frame holds.
   await nextVersion(b, 1, PRIVATE, {});
