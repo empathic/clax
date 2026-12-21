@@ -21,14 +21,18 @@ const manifest = (capabilities: Record<string, unknown>) => JSON.stringify({ con
 const FRAMED = `<!doctype html><html><head><title>Framed</title></head><body>
 <p id="ok">waiting</p>
 <script>
+const ok = document.getElementById("ok");
+ok.textContent = "started " + typeof window.clax;
 (async () => {
   const net = await clax.net.available;
+  ok.textContent = "net " + net;
   const db = await clax.db.available;
+  ok.textContent = "db " + db;
   let v = null;
-  if (db) { await clax.db.doc("data/f/x").set({ n: 1 }); v = (await clax.db.doc("data/f/x").get()).data().n; }
+  if (db) { await clax.db.doc("data/f/e/x").set({ n: 1 }); v = (await clax.db.doc("data/f/e/x").get()).data().n; }
   document.getElementById("ok").textContent = JSON.stringify({ net, db, v });
   parent.postMessage({ type: "e2e-done" }, "*");
-})();
+})().catch(e => { ok.textContent = "failed: " + e; });
 </script></body></html>`;
 
 const FRAMED_DB = { db: { rules: [{ path: "data/f", read: "public", write: "public" }] }, net: { hosts: ["example.com"] } };
@@ -58,7 +62,7 @@ async function worldClax(title: string, html: string, capabilities: Record<strin
 
 /** Version `n + 1` of `id`: page `html`, declaring `capabilities`. */
 async function nextVersion(id: string, n: number, html: string, capabilities: Record<string, unknown>) {
-  await publish(d.base, d.token, "", { "index.html": html, "clax.json": manifest(capabilities) }, n, id);
+  await publish(d.base, d.token, "Next", { "index.html": html, "clax.json": manifest(capabilities) }, n, id);
 }
 
 /** A clax with one version and nothing declared: its ID, for others to name. */
@@ -68,6 +72,8 @@ async function placeholder(title: string): Promise<string> {
 
 /** The frame named `b` inside the shell's frame of `a`'s version `n`. */
 async function framedIn(page: Page, a: string, n: number): Promise<{ outer: Frame; inner: () => Frame | null }> {
+  // Off the shell first: an open shell reloads itself on a change of approval.
+  await page.goto("about:blank");
   const outer = await openArtifact(page, d.base, a, n);
   return { outer, inner: () => outer.childFrames().find(f => f.name() === "b") ?? null };
 }
