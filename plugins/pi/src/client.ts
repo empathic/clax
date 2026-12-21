@@ -627,6 +627,11 @@ export class DaemonClient {
     return this.json(`/api/queues/${encodeURIComponent(qid)}/reports/${encodeURIComponent(tid)}/diagnostics?capture=${capture}`, { method: "GET" });
   }
 
+  /** `POST /api/queues/<qid>/reports {title, body, url?, external_id?, metadata?}` as the session's person: `{report, url}`. */
+  queueFile(qid: string, body: unknown): Promise<any> {
+    return this.json(`/api/queues/${encodeURIComponent(qid)}/reports`, this.jsonBody("POST", body));
+  }
+
   /** `POST /api/queues/<qid>/watch` (`on`) or `DELETE` (not `on`): the session watches the queue, or no longer does. */
   async queueWatch(qid: string, on: boolean): Promise<void> {
     await this.request(`/api/queues/${encodeURIComponent(qid)}/watch`, { method: on ? "POST" : "DELETE" });

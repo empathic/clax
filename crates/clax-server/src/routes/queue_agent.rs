@@ -404,9 +404,7 @@ async fn in_report_trace<T>(
     let t = tid.to_string();
     let filed = s.store_call(move |st| st.report_traceparent(&t)).await?;
     match (clax_core::cause::current(), filed) {
-        (Some(cause), Some(tp)) => {
-            clax_core::cause::scope_traced(cause, Some(tp.into()), f).await
-        }
+        (Some(cause), Some(tp)) => clax_core::cause::scope_traced(cause, Some(tp.into()), f).await,
         _ => f.await,
     }
 }

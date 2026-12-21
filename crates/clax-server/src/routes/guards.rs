@@ -336,6 +336,7 @@ mod l10 {
         ("queue_requests::list", NoArtifact),
         ("queue_requests::approve", NoArtifact),
         ("queue_requests::deny", NoArtifact),
+        ("page_reporter::token", NoArtifact),
         ("queue_agent::list", NoArtifact),
         ("queue_agent::file", NoArtifact),
         ("queue_agent::watch", NoArtifact),
@@ -477,6 +478,7 @@ mod l10 {
             "installs" => include_str!("installs.rs"),
             "queue_requests" => include_str!("queue_requests.rs"),
             "queue_agent" => include_str!("queue_agent.rs"),
+            "page_reporter" => include_str!("page_reporter.rs"),
             "discovery" => include_str!("discovery.rs"),
             "agent" => include_str!("../../../clax-http/src/agent.rs"),
             "mcp" => include_str!("mcp.rs"),
@@ -1809,6 +1811,12 @@ mod agents {
                 "/api/queues/{qid}/reports",
                 Own,
                 Some((Comments, "read")),
+            ),
+            (
+                "POST",
+                "/api/queues/{qid}/reports",
+                Own,
+                Some((Comments, "reply")),
             ),
             (
                 "POST",

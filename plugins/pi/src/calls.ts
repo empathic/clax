@@ -39,6 +39,7 @@ export const GIT_TOOLS: ReadonlySet<string> = new Set([
   "queue_resolve",
   "queue_fix",
   "queue_watch",
+  "queue_file",
   "queue_request",
 ]);
 

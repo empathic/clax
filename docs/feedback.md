@@ -910,6 +910,7 @@ instructions, and the tools say so.
 |---|---|---|
 | Ask your person for a queue | `queue_request {name, origins, note?, write_env?}` | `clax queue create <name> --origin <origin> [--write-env <path>]` |
 | Be woken by new and reopened reports | `queue_watch {queue}`, then `wait_for_feedback` | `clax queue follow <qid> --session <SID>` (one JSON line per event) |
+| File a report as your person | `queue_file {queue, title, body, url?, external_id?, metadata?}` | `clax queue file <title> <body> --queue <qid>` |
 | List | `queue_list {queue, state?}` | `clax queue ls --queue <qid> [--state …]` |
 | Read one whole | `queue_get {queue, report_id}` (the latest screenshot attached, diagnostics inline) | `clax queue show <report> --json`, `clax queue clip`, `clax queue diagnostics` |
 | Take it | `queue_claim` (a 10-minute lease), `queue_renew`, `queue_release` | `clax queue claim`, `renew`, `release` |

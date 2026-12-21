@@ -676,10 +676,11 @@ async fn an_agent_files_a_report_as_its_person() {
     assert_eq!(r["comments"][0]["body"], "553db32, not pushed", "{v}");
 
     // The comment is the session's: an agent wrote it, not the person.
-    let t = q.ts.store.thread(&tid).unwrap().unwrap();
+    let t = q.ts.store.get_thread(&tid).unwrap().unwrap();
     let c = serde_json::to_value(&t.comments[0]).unwrap();
     assert_eq!(c["author_kind"], "agent", "{c}");
-    assert_eq!(c["via_session_id"], json!(sid), "{c}");
+    assert_eq!(c["via_harness"], "claude", "{c}");
+    assert_eq!(c["agent"]["person_name"], "The owner", "{c}");
 
     // A second report keeps its own title.
     let (s, v) = q
@@ -705,14 +706,18 @@ async fn filing_needs_an_agent_session_a_title_and_a_body() {
     let (s, v) = q.agent(None, "POST", &path, good.clone()).await;
     assert_eq!((s, code(&v)), (400, "no_session"), "{v}");
     let sid = q.session("a").await;
-    for bad in [
-        json!({"title": " ", "body": "b"}),
-        json!({"title": "t", "body": ""}),
-        json!({"title": "t"}),
-        json!({"title": "t", "body": "b", "reporter_id": "someone-else"}),
+    for (bad, why) in [
+        (json!({"title": " ", "body": "b"}), "invalid_args"),
+        (json!({"title": "t", "body": ""}), "invalid_args"),
+        (json!({"title": "t"}), "invalid_json"),
+        // An agent files as its person and no one else.
+        (
+            json!({"title": "t", "body": "b", "reporter_id": "someone-else"}),
+            "invalid_json",
+        ),
     ] {
         let (s, v) = q.agent(Some(&sid), "POST", &path, bad.clone()).await;
-        assert_eq!((s, code(&v)), (400, "invalid_args"), "{bad}: {v}");
+        assert_eq!((s, code(&v)), (400, why), "{bad}: {v}");
     }
     let (s, v) = q
         .agent(

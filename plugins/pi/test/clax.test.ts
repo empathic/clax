@@ -709,6 +709,10 @@ describe("clax Pi extension", () => {
         { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", report_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W", summary: "Fixed", url: "https://x", commit: "c", release: "r", verify_url: "https://y", verify_after: "release:1" },
       ],
       clax_queue_watch: [{ queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W" }, { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", stop: true }],
+      clax_queue_file: [
+        { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", title: "Split the page", body: "Two parts" },
+        { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", title: "Split the page", body: "Two parts", url: "https://x", external_id: "553db32", metadata: { pushed: false } },
+      ],
       clax_queue_request: [
         { name: "Acme reports", origins: ["https://app.example.com", "https://app-pr-*.example.com"], reporters_see: "all", note: "for the beta", timeout_s: 60, write_env: "/srv/app/.env" },
         { request_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W" },
@@ -751,6 +755,7 @@ describe("clax Pi extension", () => {
       clax_queue_get: [{ queue: "q" }, { queue: "q", report_id: "r", capture: 1 }],
       clax_queue_fix: [{ queue: "q", report_id: "r" }, { queue: "q", report_id: "r", summary: "s", fence: 3 }],
       clax_queue_watch: [{}, { queue: "q", stop: "yes" }],
+      clax_queue_file: [{ queue: "q", title: "t" }, { queue: "q", title: "t", body: "b", reporter_id: "someone" }, { queue: "q", title: "t", body: "b", metadata: "x" }],
       clax_queue_request: [{ bogus: 1 }, { name: "n", reporters_see: "some" }, { timeout_s: -1 }],
     };
     expect(Object.keys(valid).sort()).toEqual([...TOOLS].sort());
@@ -2047,6 +2052,7 @@ describe("report queues", () => {
       [`GET /api/queues/${Q}/reports/${R2}/clip`]: WIDE,
       [`POST /api/queues/${Q}/watch`]: null,
       [`DELETE /api/queues/${Q}/watch`]: null,
+      [`POST /api/queues/${Q}/reports`]: { report, url: `/q/${Q}` },
     });
     try {
       const { pi, ctx } = load(fake.home, "pi-queue-get");
@@ -2081,6 +2087,10 @@ describe("report queues", () => {
 
       expect(parts(await pi.callToolAsPi("clax_queue_watch", { queue: Q }, ctx)).json).toMatchObject({ queue: Q, watching: true });
       expect(parts(await pi.callToolAsPi("clax_queue_watch", { queue: Q, stop: true }, ctx)).json).toMatchObject({ queue: Q, watching: false });
+
+      const filed = parts(await pi.callToolAsPi("clax_queue_file", { queue: Q, title: "Split the page", body: "Two parts", external_id: "553db32" }, ctx)).json;
+      expect(filed).toMatchObject({ report: { id: R }, url: `/q/${Q}` });
+      expect(fake.asked).toContain(`POST /api/queues/${Q}/reports`);
     } finally {
       fake.close();
     }

@@ -282,6 +282,68 @@ fn ls_and_show_json_carry_context() {
 }
 
 #[test]
+fn file_makes_a_report_as_the_sessions_person() {
+    let d = Daemon::start();
+    let run = |args: &[&str]| {
+        clax(&d.home())
+            .args(["queue", "file", "--queue", &d.queue])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // By hand, with no session, it is refused and says what to pass.
+    let out = run(&["Settings page split", "553db32, not pushed"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("no_session") && err.contains("--session"),
+        "{err}"
+    );
+
+    let sid = d.session("filer");
+    let out = run(&[
+        "Settings page split",
+        "553db32, not pushed",
+        "--metadata",
+        r#"{"commit": "553db32"}"#,
+        "--session",
+        &sid,
+    ]);
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (tid, url) = said
+        .trim()
+        .strip_prefix("filed ")
+        .and_then(|s| s.split_once(": "))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(
+        url.ends_with(&format!("/queues/{}/{tid}", d.queue)),
+        "{url}"
+    );
+    let out = clax(&d.home())
+        .args(["--json", "queue", "show", tid, "--queue", &d.queue])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["report"]["artifact"]["title"], "Settings page split",
+        "{v}"
+    );
+    assert_eq!(v["report"]["metadata"]["commit"], "553db32", "{v}");
+
+    // Metadata that is no object is refused before anything is sent.
+    let out = run(&["t", "b", "--metadata", "[1]", "--session", &sid]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--metadata must be a JSON object"), "{err}");
+}
+
+#[test]
 fn claim_fix_then_ls_shows_fix_proposed() {
     let d = Daemon::start();
     let tid = d.file("Invoice 4821", "The total is wrong");

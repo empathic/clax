@@ -5857,13 +5857,13 @@ mod tests {
         assert!(OpenWait::take(&tools.waiting).is_some());
     }
 
-    /// Forty-three tools, `connect_instance` (spec 2026-10-29 §3),
+    /// Forty-four tools, `connect_instance` (spec 2026-10-29 §3),
     /// `comments_handoff` (spec 2026-10-08 §16), `where_to_ask` (spec
-    /// 2026-10-16 §1), `tag`, `tags`, the nine queue tools (spec
+    /// 2026-10-16 §1), `tag`, `tags`, the ten queue tools (spec
     /// 2026-10-27 §7, spec 2026-10-29 §7.1) and `queue_request` among them.
     #[test]
-    fn tool_count_is_43() {
-        assert_eq!(ClaxTools::tool_count(), 43);
+    fn tool_count_is_44() {
+        assert_eq!(ClaxTools::tool_count(), 44);
         for name in [
             "connect_instance",
             "comments_handoff",
