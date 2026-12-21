@@ -10089,7 +10089,10 @@ layer between a harness and the daemon, each `ok` or failed with the fix:
   For Pi, the copies are the Clax packages that `<pi dir>/settings.json` and
   the working directory's `.pi/settings.json` lead to (npm, git or local
   sources) and those `pi list --no-approve` prints; the detail names a
-  user package that only one of the two finds.
+  user package that only one of the two finds. When `pi list` prints a
+  user package that `<pi dir>/settings.json` does not list, Pi reads
+  another settings file (a launcher of Pi can set `PI_CODING_AGENT_DIR`
+  for Pi alone), and the detail names the variable to set where clax runs.
 - `double_load` (Pi only): each settings entry that loads the Clax package,
   when there is more than one, with its scope and the `pi remove` command
   for it (`-l` for a project entry). Pi then reports each tool of a later
