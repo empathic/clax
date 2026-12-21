@@ -25,9 +25,8 @@ export function shellOrigins(origin: string | undefined): string[] {
  * the shell's, as before: the bridge greets its parent and takes orders
  * only from a parent at one of `origins` (`acceptFromShell`). */
 export function shellFramed(self: Window, parent: Window, ancestors: ArrayLike<string> | undefined, origins: string[]): boolean {
-  if (parent === self) return false;
-  const first = ancestors && ancestors.length > 0 ? String(ancestors[0]) : "null";
-  return first === "null" || origins.includes(first);
+  const first = ancestors?.[0] ?? "null";
+  return parent !== self && (first === "null" || origins.includes(first));
 }
 
 /** The keys the shell forwards to comment mode (`clax:key`). */
