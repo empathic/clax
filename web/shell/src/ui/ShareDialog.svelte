@@ -147,7 +147,7 @@
       <label class="sw"><input type="checkbox" role="switch" aria-describedby="share-comments-note" checked={data.comments} disabled={busy} onchange={e => { void toggleComments(e.currentTarget); }} /><span class="track" aria-hidden="true"></span><span class="lbl">{COMMENTS_LABEL}</span></label>
       <p class="meta" id="share-comments-note" data-testid="comments-note">{data.comments ? COMMENTS_NOTE.on : COMMENTS_NOTE.off}</p>
       {#if data.external_info !== undefined}
-        <label class="sw ext-sw"><input type="checkbox" role="switch" aria-describedby="share-external-note" checked={data.external_info} disabled={busy} onchange={e => { void toggleExternalInfo(e.currentTarget); }} /><span class="track" aria-hidden="true"></span><span class="lbl">{EXTERNAL_INFO_LABEL}</span></label>
+        <label class="ext-sw"><input type="checkbox" role="switch" aria-describedby="share-external-note" checked={data.external_info} disabled={busy} onchange={e => { void toggleExternalInfo(e.currentTarget); }} /><span class="track" aria-hidden="true"></span><span class="lbl">{EXTERNAL_INFO_LABEL}</span></label>
         <p class="meta" id="share-external-note" data-testid="external-info-note">{data.external_info ? EXTERNAL_INFO_NOTE.on : EXTERNAL_INFO_NOTE.off}</p>
       {/if}
     </div>
@@ -246,13 +246,13 @@
   .comments-sw { margin: 0 0 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
   .comments-sw .meta { margin-top: 4px; padding-left: 44px; }
   .ext-sw { margin-top: 12px; }
-  .sw { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; font-size: 14px; position: relative; }
-  .sw input { position: absolute; opacity: 0; width: 34px; height: 20px; margin: 0; cursor: pointer; }
-  .sw .track { flex: none; width: 34px; height: 20px; border-radius: 999px; background: var(--border-strong); position: relative; transition: background-color var(--t); }
-  .sw .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--raised); box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform var(--t); }
-  .sw input:checked + .track { background: var(--fg); }
-  .sw input:checked + .track::after { transform: translateX(14px); }
-  .sw input:focus-visible + .track { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .sw, .ext-sw { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; font-size: 14px; position: relative; }
+  .sw input, .ext-sw input { position: absolute; opacity: 0; width: 34px; height: 20px; margin: 0; cursor: pointer; }
+  .sw .track, .ext-sw .track { flex: none; width: 34px; height: 20px; border-radius: 999px; background: var(--border-strong); position: relative; transition: background-color var(--t); }
+  .sw .track::after, .ext-sw .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--raised); box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform var(--t); }
+  .sw input:checked + .track, .ext-sw input:checked + .track { background: var(--fg); }
+  .sw input:checked + .track::after, .ext-sw input:checked + .track::after { transform: translateX(14px); }
+  .sw input:focus-visible + .track, .ext-sw input:focus-visible + .track { outline: 2px solid var(--focus); outline-offset: 2px; }
   .general { display: flex; flex-wrap: wrap; gap: 8px; }
   .world { display: flex; align-items: center; gap: 8px; font-size: 14px; }
   .csp { margin-top: 12px; }
