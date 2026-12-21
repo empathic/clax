@@ -912,9 +912,11 @@ impl Store {
         t: NewThread,
         hidden: &[String],
     ) -> Result<Thread> {
-        self.create_thread_inner(ctx, id, t, None, hidden, None, |_, _| Ok((None, Vec::new())))
-            .await
-            .map(Keyed::made)
+        self.create_thread_inner(ctx, id, t, None, hidden, None, |_, _| {
+            Ok((None, Vec::new()))
+        })
+        .await
+        .map(Keyed::made)
     }
 
     /// [`Store::create_thread_keyed_async`] written by agent session `via`:

@@ -476,12 +476,11 @@ pub const RELEASED_BODY: &str = "Released the claim: the report is open again.";
 /// Whether a `queue.update` record names chitin intent `intent`: the
 /// mark [`Store::set_responders_signed`] leaves.
 fn intent_used(c: &rusqlite::Connection, intent: &str) -> Result<bool> {
-    Ok(c
-        .prepare_cached(
-            "SELECT 1 FROM audit_events
+    Ok(c.prepare_cached(
+        "SELECT 1 FROM audit_events
              WHERE kind = 'queue.update' AND json_extract(body, '$.intent') = ?1 LIMIT 1",
-        )?
-        .exists(params![intent])?)
+    )?
+    .exists(params![intent])?)
 }
 
 fn queue_record(kind: AuditKind, at: &str, qid: &str) -> AuditRecord {
@@ -1804,11 +1803,14 @@ impl Store {
     /// records one), whose token and private key are dropped at once, so
     /// no one holds them. The reporter tokens Clax mints for its own pages
     /// (`POST /api/queues/<qid>/page-reporter-token`) are of this grant:
-    /// revoking it ends them, and the next page mint makes another.
+    /// revoking it ends them, and the next page mint makes another. None is
+    /// made for a queue that does not take reports from `origin`, the
+    /// page's.
     ///
     /// # Errors
-    /// `NotFound` for no such live queue.
-    pub fn page_grant(&self, ctx: &AuditCtx, qid: &str) -> Result<ServiceGrant> {
+    /// `NotFound` for no such live queue; `WrongOrigin` as above.
+    pub fn page_grant(&self, ctx: &AuditCtx, qid: &str, origin: &str) -> Result<ServiceGrant> {
+        let origin = normalize_origin(origin)?;
         let find = |c: &Connection| -> Result<Option<ServiceGrant>> {
             Ok(c.prepare_cached(
                 "SELECT g.id, g.queue_id, g.name, g.public_key, g.created_at, g.origins_json
@@ -1827,8 +1829,9 @@ impl Store {
             if let Some(g) = find(tx)? {
                 return Ok(g);
             }
-            if queue_in(tx, qid)?.is_none() {
-                return Err(CoreError::NotFound);
+            let q = queue_in(tx, qid)?.ok_or(CoreError::NotFound)?;
+            if !self.apps().admits(&q.origins, &origin) {
+                return Err(CoreError::WrongOrigin);
             }
             let (grant, _token, _key) =
                 self.create_service_grant_in(tx, ctx, qid, PAGE_GRANT_NAME, None)?;

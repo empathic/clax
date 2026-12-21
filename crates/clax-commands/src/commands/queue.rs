@@ -1261,9 +1261,11 @@ fn file(cli: &crate::Cli, c: &Client, a: &FileArgs) -> anyhow::Result<()> {
         body["metadata"] = Value::Object(m);
     }
     let s = session(c, &a.who)?;
-    let v = tools::daemon(c, s.as_ref(), |d| async move {
-        d.queue_file(&qid, &body).await
-    })?
+    let v = tools::daemon(
+        c,
+        s.as_ref(),
+        |d| async move { d.queue_file(&qid, &body).await },
+    )?
     .map_err(write_error)?;
     if cli.json {
         return print_json(&v);

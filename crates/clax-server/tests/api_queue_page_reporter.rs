@@ -42,7 +42,14 @@ fn host(ts: &TestServer) -> String {
 
 /// The mint as the shell sends it: `cookie`, from `origin` (none: no
 /// `Origin`), for `key`.
-async fn mint(ts: &TestServer, qid: &str, cookie: Option<&str>, proof: bool, origin: Option<&str>, key: &KeyPair) -> (u16, Value) {
+async fn mint(
+    ts: &TestServer,
+    qid: &str,
+    cookie: Option<&str>,
+    proof: bool,
+    origin: Option<&str>,
+    key: &KeyPair,
+) -> (u16, Value) {
     let mut req = client()
         .post(format!("{}{}", ts.base, path(qid)))
         .json(&json!({"public_key": sig::encode_public(&key.public())}));
@@ -61,7 +68,13 @@ async fn mint(ts: &TestServer, qid: &str, cookie: Option<&str>, proof: bool, ori
 }
 
 /// Files a report with `token` and `key`, from `origin`, as the shell relays it.
-async fn file(ts: &TestServer, qid: &str, token: &str, key: &KeyPair, origin: &str) -> (u16, Value) {
+async fn file(
+    ts: &TestServer,
+    qid: &str,
+    token: &str,
+    key: &KeyPair,
+    origin: &str,
+) -> (u16, Value) {
     let boundary = "clax-testboundary";
     let mut body = Vec::new();
     let anchor = clax_testkit::element_anchor().to_string();
@@ -72,7 +85,10 @@ async fn file(ts: &TestServer, qid: &str, token: &str, key: &KeyPair, origin: &s
         ("body", "The chart is empty"),
     ] {
         body.extend_from_slice(
-            format!("--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+            format!(
+                "--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
         );
     }
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
@@ -95,7 +111,10 @@ async fn file(ts: &TestServer, qid: &str, token: &str, key: &KeyPair, origin: &s
         .post(format!("{}{pq}", ts.base))
         .header("authorization", format!("Clax-Reporter {token}"))
         .header("clax-signature", signature)
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .header("origin", origin)
         .body(body)
         .send()
@@ -107,14 +126,17 @@ async fn file(ts: &TestServer, qid: &str, token: &str, key: &KeyPair, origin: &s
 
 fn page_grants(ts: &TestServer, qid: &str) -> Vec<(String, bool)> {
     let conn = rusqlite::Connection::open(ts.home.db_path()).unwrap();
-    conn.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
     let mut stmt = conn
         .prepare("SELECT id, revoked_at IS NULL FROM queue_service_grants WHERE queue_id = ?1 AND name = ?2 ORDER BY created_at, id")
         .unwrap();
-    stmt.query_map(rusqlite::params![qid, PAGE_GRANT_NAME], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+    stmt.query_map(rusqlite::params![qid, PAGE_GRANT_NAME], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
 }
 
 #[tokio::test]
@@ -123,9 +145,20 @@ async fn a_signed_in_person_files_from_clax_as_their_public_id() {
     let qid = queue(&ts, vec![ts.base.clone()]);
     let ana = ts.person("Ana").await;
     let key = KeyPair::generate();
-    let (status, v) = mint(&ts, &qid, Some(&format!("clax_viewer={}", ana.cookie)), false, Some(&ts.base), &key).await;
+    let (status, v) = mint(
+        &ts,
+        &qid,
+        Some(&format!("clax_viewer={}", ana.cookie)),
+        false,
+        Some(&ts.base),
+        &key,
+    )
+    .await;
     assert_eq!(status, 200, "{v}");
-    assert!(v["expires_at"].is_string() || v["expires_at"].is_number(), "{v}");
+    assert!(
+        v["expires_at"].is_string() || v["expires_at"].is_number(),
+        "{v}"
+    );
     let (status, filed) = file(&ts, &qid, v["token"].as_str().unwrap(), &key, &ts.base).await;
     assert_eq!(status, 201, "{filed}");
     assert_eq!(filed["report"]["reporter_id"], ana.public_id.as_str());
@@ -137,7 +170,15 @@ async fn the_owner_files_as_their_public_id() {
     let qid = queue(&ts, vec![ts.base.clone()]);
     let owner = ts.owner_public_id().await;
     let key = KeyPair::generate();
-    let (status, v) = mint(&ts, &qid, Some(&ts.owner_cookie()), true, Some(&ts.base), &key).await;
+    let (status, v) = mint(
+        &ts,
+        &qid,
+        Some(&ts.owner_cookie()),
+        true,
+        Some(&ts.base),
+        &key,
+    )
+    .await;
     assert_eq!(status, 200, "{v}");
     let (status, filed) = file(&ts, &qid, v["token"].as_str().unwrap(), &key, &ts.base).await;
     assert_eq!(status, 201, "{filed}");
@@ -175,9 +216,19 @@ async fn a_queue_that_does_not_list_clax_is_refused() {
     let ts = TestServer::spawn().await;
     let qid = queue(&ts, vec!["https://site.example".into()]);
     let ana = ts.person("Ana").await;
-    let (status, v) = mint(&ts, &qid, Some(&format!("clax_viewer={}", ana.cookie)), false, Some(&ts.base), &KeyPair::generate()).await;
+    let (status, v) = mint(
+        &ts,
+        &qid,
+        Some(&format!("clax_viewer={}", ana.cookie)),
+        false,
+        Some(&ts.base),
+        &KeyPair::generate(),
+    )
+    .await;
     assert_eq!(status, 403, "{v}");
     assert_eq!(v["error"]["code"], "wrong_origin", "{v}");
+    // Asking leaves nothing behind on a queue that never listed Clax.
+    assert!(page_grants(&ts, &qid).is_empty());
 }
 
 #[tokio::test]
@@ -186,7 +237,15 @@ async fn only_clax_s_own_origin_mints() {
     let qid = queue(&ts, vec![ts.base.clone(), "https://evil.example".into()]);
     let ana = ts.person("Ana").await;
     let cookie = format!("clax_viewer={}", ana.cookie);
-    let (status, v) = mint(&ts, &qid, Some(&cookie), false, Some("https://evil.example"), &KeyPair::generate()).await;
+    let (status, v) = mint(
+        &ts,
+        &qid,
+        Some(&cookie),
+        false,
+        Some("https://evil.example"),
+        &KeyPair::generate(),
+    )
+    .await;
     assert_eq!(status, 403, "{v}");
     assert_eq!(v["error"]["code"], "forbidden_origin", "{v}");
     // No Origin: nothing to bind the token to.
@@ -199,7 +258,15 @@ async fn only_clax_s_own_origin_mints() {
 async fn no_such_queue_is_404() {
     let ts = TestServer::spawn().await;
     let ana = ts.person("Ana").await;
-    let (status, v) = mint(&ts, "01NOSUCHQUEUE00000000000000", Some(&format!("clax_viewer={}", ana.cookie)), false, Some(&ts.base), &KeyPair::generate()).await;
+    let (status, v) = mint(
+        &ts,
+        "01NOSUCHQUEUE00000000000000",
+        Some(&format!("clax_viewer={}", ana.cookie)),
+        false,
+        Some(&ts.base),
+        &KeyPair::generate(),
+    )
+    .await;
     assert_eq!(status, 404, "{v}");
 }
 
@@ -210,7 +277,15 @@ async fn the_page_grant_is_kept_made_again_once_revoked_and_its_name_reserved() 
     let ana = ts.person("Ana").await;
     let cookie = format!("clax_viewer={}", ana.cookie);
     for _ in 0..2 {
-        let (status, v) = mint(&ts, &qid, Some(&cookie), false, Some(&ts.base), &KeyPair::generate()).await;
+        let (status, v) = mint(
+            &ts,
+            &qid,
+            Some(&cookie),
+            false,
+            Some(&ts.base),
+            &KeyPair::generate(),
+        )
+        .await;
         assert_eq!(status, 200, "{v}");
     }
     let grants = page_grants(&ts, &qid);
@@ -219,16 +294,33 @@ async fn the_page_grant_is_kept_made_again_once_revoked_and_its_name_reserved() 
     // Revoking it ends the page tokens it minted; the next mint makes a new one.
     let key = KeyPair::generate();
     let (_, old) = mint(&ts, &qid, Some(&cookie), false, Some(&ts.base), &key).await;
-    ts.store.revoke_service_grant(&AuditCtx::DAEMON, &qid, &grants[0].0).unwrap();
+    ts.store
+        .revoke_service_grant(&AuditCtx::DAEMON, &qid, &grants[0].0)
+        .unwrap();
     let (status, _) = file(&ts, &qid, old["token"].as_str().unwrap(), &key, &ts.base).await;
     assert_eq!(status, 401);
-    let (status, v) = mint(&ts, &qid, Some(&cookie), false, Some(&ts.base), &KeyPair::generate()).await;
+    let (status, v) = mint(
+        &ts,
+        &qid,
+        Some(&cookie),
+        false,
+        Some(&ts.base),
+        &KeyPair::generate(),
+    )
+    .await;
     assert_eq!(status, 200, "{v}");
     let grants = page_grants(&ts, &qid);
-    assert_eq!(grants.iter().filter(|(_, live)| *live).count(), 1, "{grants:?}");
+    assert_eq!(
+        grants.iter().filter(|(_, live)| *live).count(),
+        1,
+        "{grants:?}"
+    );
     assert_eq!(grants.len(), 2, "{grants:?}");
 
     // No one makes a grant of that name by hand.
-    let err = ts.store.create_service_grant(&AuditCtx::DAEMON, &qid, "clax pages").unwrap_err();
+    let err = ts
+        .store
+        .create_service_grant(&AuditCtx::DAEMON, &qid, "clax pages")
+        .unwrap_err();
     assert!(err.to_string().contains("Clax pages"), "{err}");
 }

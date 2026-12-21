@@ -14,7 +14,7 @@ The implementation is the authority where the two disagree:
 
 ## Tools
 
-Forty-three tools: `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`,
+Forty-four tools: `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`,
 `tag` and `tags` (see "Tags"), `fork`,
 `asset_upload`, `status`, the comment tools `comments_read`,
 `comments_reply`, `comments_resolve`, `comments_handoff`, `watch`, `wait_for_feedback`, `working` (see
@@ -26,7 +26,7 @@ public Clax"), and the data tools `db_get`, `db_list`,
 `db_query`, `db_set`, `db_update`, `db_delete`, `db_str_replace`,
 `db_batch` (see "Runtime capabilities"), and the report queue tools
 `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`,
-`queue_resolve`, `queue_get`, `queue_fix`, `queue_watch` and `queue_request` (see "Report queue tools"). The MCP implementation lives in
+`queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_file` and `queue_request` (see "Report queue tools"). The MCP implementation lives in
 `crates/clax-mcp` and is served two ways:
 
 - the stdio shim `clax mcp --agent <claude|codex|grok|antigravity>`, which
@@ -47,7 +47,7 @@ public Clax"), and the data tools `db_get`, `db_list`,
   which attributes publishes to no session.
 
 Pi's extension API cannot register an MCP server, so `plugins/pi` implements
-the same forty-three tools in TypeScript against the daemon's REST API, with the same
+the same forty-four tools in TypeScript against the daemon's REST API, with the same
 arguments and the same result and error JSON.
 
 Names as the model sees them:
@@ -4794,6 +4794,7 @@ the copy's remote, the link holds the copy's address alone.
 | `queue_resolve` | `queue`, `report_id`, optional `reason` (`fixed`, `duplicate`, `wontfix`, `cannot_reproduce` or `other`, the default) | `{report}`, resolved with `resolve_reason`; `claim_required`, `lease_lost` or `thread_taken` |
 | `queue_fix` | `queue`, `report_id`, `summary`; optional `url`, `commit`, `release`, `verify_url`, `verify_after`, `preview` | `{report}`, and with `preview: true` the fix's `ticket` ("Fix tickets"), `fix_proposed` (`POST …/fix`, with no `fence`: the session's live lease is checked); `claim_required`, `lease_lost`, `thread_taken`, `invalid_fix`, `not_claimable` or `no_preview_origins` |
 | `queue_watch` | `queue`, optional `stop` | `{queue, watching: true, wake}` (`POST /api/queues/<queue>/watch`; `wake` as `watch` gives it), or with `stop: true` `{queue, watching: false}` (`DELETE`) |
+| `queue_file` | `queue`, `title`, `body`; optional `url`, `external_id`, `metadata` | `{report, url}` (`POST /api/queues/<queue>/reports`): a report filed as the session's person. `not_a_member` when that person neither belongs to the queue nor has filed into it, `no_session` without an agent session |
 | `queue_request` | `name` and `origins` (optional `reporters_see`, `note`) to ask, or `request_id` alone to keep waiting; optional `timeout_s`, `write_env` (an absolute path on the tools' machine; refused on the remote MCP endpoint) | `{request_id, status, request, call_again}` (`POST /api/queue-requests`, then `GET /api/queue-requests/<id>?wait=` until answered or the wait ends, then `POST …/take`; the card opens in the person's browser), and once approved `grant` with either `wrote` and `variables` (`CLAX_QUEUE`, `CLAX_QUEUE_TOKEN`, `CLAX_QUEUE_KEY` appended to `write_env`, made 0600 if missing) or `token`, `private_key` and `secret`; `grant_taken` when an earlier take took it ("Queue requests") |
 
 #### Report queue tools
@@ -5156,6 +5157,7 @@ tools" says; 404 `not_a_member` otherwise):
 
 | Route | Body | Answer |
 |---|---|---|
+| `POST /api/queues/<qid>/reports` | `{title, body, url?, external_id?, metadata?}` | 201 `{report, url}`: a report an agent session files as its person, the filing recorded as the agent's (`author_kind` `agent`, `via_harness`, `agent.person_name`) and its reporter the person's public ID, which the body cannot name (400 `invalid_json` for `reporter_id` or any other field). `url` is the queue's own page and `external_id` one of its own when left out. 404 `not_a_member` unless the person is a member of the queue or a report in it has their public ID as its reporter; 400 `no_session` without an agent session; 400 `invalid_args` for an empty `title` or `body` |
 | `GET /api/queues/<qid>/reports?state=&order=&cursor=` | | `{reports, next}`; `state` one of the five states or `active`; 400 `invalid_state` for another; `order` `oldest` (the default: in order of arrival) or `newest` (the latest filed first, each page after `cursor` holding the ones filed before it); 400 `invalid_query` for another. A report's `claim`, while a live lease holds it, is `{holder_name, expires_at, person_name?}`: `holder_name` the claiming session's name (or harness), and on a member's read, when that session is a person's agent, `person_name`, the display name of the person it acts for; a reporter's read never carries `person_name` |
 | `POST …/reports/<tid>/fix` | `{summary, url?, commit?, release?, verify_url?, verify_after?, fence?, preview?}` | `{report}`, and with `preview: true` its `ticket` (above; 400 `no_preview_origins` when the queue lists no pattern), `fix_proposed`: the summary is posted as the writer's comment, the lease ends (`queue.release`, reason `fix_proposed`); an agent needs its live lease, a person none; 400 `invalid_fix` (blank summary, summary over 4 KiB, a `url` or `verify_url` not http(s) or over 2048 bytes, `commit`, `release` or `verify_after` over 256 bytes); 409 `not_claimable` for a `verified` or `resolved` report |
 | `POST …/reports/<tid>/verify` | `{note?}` | `{report}`, `verified`, on the reporter's behalf and recorded as the person's; a person's alone (403 `not_for_agents`); 409 `not_fix_proposed` |
@@ -7160,6 +7162,7 @@ router), and a test fails when it differs:
 | `GET /api/queue-requests/{id}` | Own | none | 2 MiB | yes |
 | `POST /api/queue-requests/{id}/take` | Own | none | 2 MiB | yes |
 | `GET /api/queues/{qid}/reports` | Own | `clax-comments` `read` | 2 MiB | yes |
+| `POST /api/queues/{qid}/reports` | Own | `clax-comments` `reply` | 2 MiB | yes |
 | `POST /api/queues/{qid}/watch` | Own | `clax-comments` `watch` | 2 MiB | yes |
 | `DELETE /api/queues/{qid}/watch` | Own | `clax-comments` `watch` | 2 MiB | yes |
 | `GET /api/queues/{qid}/reports/{tid}` | Own | `clax-comments` `read` | 2 MiB | yes |
@@ -7387,6 +7390,7 @@ router), and a test fails when it differs:
 | `DELETE /api/queues/{qid}/members/pending/{id}` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/queues/{qid}/members/{public_id}` | Denied | yes: 403 `not_for_agents` |
 | `PUT /api/queues/{qid}/members/{public_id}` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/queues/{qid}/page-reporter-token` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/queues/{qid}/people` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/queues/{qid}/reports/{tid}/reopen` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/queues/{qid}/reports/{tid}/verify` | Denied | yes: 403 `not_for_agents` |

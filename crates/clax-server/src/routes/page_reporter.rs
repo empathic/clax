@@ -75,6 +75,7 @@ pub async fn token(
     Path(qid): Path<String>,
     d: DeniedToGrants,
     _o: SameOrigin,
+    ctx: AuditCtx,
     headers: HeaderMap,
     req: Result<Json<TokenBody>, JsonRejection>,
 ) -> Result<Response, ApiError> {
@@ -90,7 +91,7 @@ pub async fn token(
                 github: p.github,
                 ..ReporterProfile::default()
             });
-            let grant = st.page_grant(&AuditCtx::DAEMON, &qid)?;
+            let grant = st.page_grant(&ctx, &qid, &origin)?;
             st.mint_named_reporter_token(
                 &grant,
                 &reporter_id,
@@ -101,8 +102,7 @@ pub async fn token(
             )
         })
         .await?;
-    let mut res =
-        Json(json!({"token": token.expose(), "expires_at": expires_at})).into_response();
+    let mut res = Json(json!({"token": token.expose(), "expires_at": expires_at})).into_response();
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(res)
