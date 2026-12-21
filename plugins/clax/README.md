@@ -89,6 +89,9 @@ binary differ.
   tool call starts the daemon when none is running.
 - The `clax` skill: when to publish, the page contract, and the comment
   loop.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a subagent
+  (`docs/feedback.md`, "From a harness session").
 - Hooks (`hooks/hooks.json`), run as `clax hook --agent codex <event>`:
   `SessionStart` (`session-start`) registers the Codex session with the daemon
   and records its Codex session ID and `CODEX_HOME`, and adds any comments

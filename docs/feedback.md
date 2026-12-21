@@ -1088,6 +1088,40 @@ then starts with a tag, the last six characters of its ID
 current directory: the default procedure has each work in its own git
 worktree, and a `--prompt` of your own must keep them apart as well.
 
+### From a harness session
+
+A coding agent's session can consume a queue itself, with its own
+subagents as the workers. The person asks for it ("consume the queue
+`<qid>`, two at a time"), and the plugin's `consume-queue` skill says
+what follows:
+
+1. The agent calls the `queue_consume` tool. Clax's tool server starts
+   `clax queue consume` for that session (`--session`, `--stop-on-eof`,
+   `--limit 60`) and keeps it running, so nothing depends on the
+   harness's shell: Codex's and Antigravity's sandboxes keep a shell
+   command from the Clax server.
+2. Each claim reaches the session as a comment sent to it does, by
+   whatever wakes that harness: `[clax] Consumer "ci" claimed a report
+   for you in queue …`.
+3. The agent calls `queue_consume` again for what is held, and gives each
+   report's directory to a worker: a subagent, started the way that
+   harness starts one. The worker reads `instructions.md` and writes
+   `outcome.json`; Clax posts it.
+4. When a worker ends without an outcome, the agent releases the report
+   with `queue_consume` and `release`. A report held for 60 minutes with
+   no outcome is released without it.
+5. `queue_consume` with `stop: true`, or the session's end, ends
+   consuming and releases every report still held.
+
+| Harness | The worker | What the person should know |
+|---|---|---|
+| Claude Code | A background agent (the Agent tool) | A background agent cannot ask for a permission it lacks: allow git, tests and edits first. |
+| Codex | `spawn_agent` | The default sandbox keeps `.git` read-only, so each worker asks approval for `git worktree add` and `git commit`. A finished worker does not wake the session. |
+| Grok Build | `spawn_subagent`, in the background | Workers follow the session's permission mode. |
+| Antigravity | `invoke_subagent` | A claim wakes the conversation through an open `wait_for_feedback`. Workers put their worktree under the temp directory and may ask approval for git. |
+| Pi | The `subagent` tool of pi-subagents; without it, the session itself, one report at a time | Nothing is asked. |
+| opencode | The `subagent` tool, with the `general` agent | opencode unloads an idle project after 60 minutes, which ends consuming. |
+
 ### Your own consumer
 
 Anything that speaks HTTP can be a consumer. Each call names the queue

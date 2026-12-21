@@ -42,6 +42,9 @@ server's first start downloads into `~/.clax/bin/<version>/`.
   serves every session in a project; each opencode session, a subagent's
   included, gets a Clax session of its own on its first call.
 - The `clax` skill.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a subagent
+  (`docs/feedback.md`, "From a harness session").
 - A follower per session: after a session's first Clax tool call the plugin
   runs `clax feedback follow` for it, and each comment notice it prints
   reaches the session as a message, which wakes it when idle.

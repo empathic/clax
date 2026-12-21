@@ -234,9 +234,9 @@ if grep -qF -- '--settings {"enabledPlugins":{"clax@clax":false}} -p two words |
 else fail "harness arguments ($(cat "$T/calls"))"; fi
 
 devrun pi
-if grep -qF "pi -ne -e $ROOT/plugins/pi/src/clax.ts --skill $ROOT/plugins/pi/skills/clax | clax=" "$T/calls" \
+if grep -qF "pi -ne -e $ROOT/plugins/pi/src/clax.ts --skill $ROOT/plugins/pi/skills | clax=" "$T/calls" \
     && grep -q "home=$HOME/.clax-dev " "$T/calls"; then
-    pass "just dev pi loads the checkout's extension and skill on ~/.clax-dev"
+    pass "just dev pi loads the checkout's extension and skills on ~/.clax-dev"
 else fail "just dev pi ($(cat "$T/calls"))"; fi
 
 devrun codex --search

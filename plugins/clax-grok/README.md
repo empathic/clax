@@ -82,6 +82,9 @@ https://clax.dev`, then Publish to clax.dev or the `publish_public` tool).
 - The `clax` skill: when to publish, the page contract, the comment loop,
   and how to start the monitor that wakes the session for comments ("Live
   feedback in Grok").
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a background subagent
+  (`docs/feedback.md`, "From a harness session").
 - Hooks (`hooks/hooks.json`), each run as `clax hook --agent grok <event>`
   through the wrapper:
   - `SessionStart` (`session-start`, 5 s) joins the Grok session to the

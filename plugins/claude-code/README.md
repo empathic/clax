@@ -147,6 +147,9 @@ binary differ.
   - `SessionEnd` (`session-end`, 5 s): ends the session.
 - The `clax` skill: when to publish, the page contract, and the comment
   loop.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a background agent
+  (`docs/feedback.md`, "From a harness session").
 - Commands: `/clax:open [ID]`, `/clax:list`,
   `/clax:serve [--bind 0.0.0.0|stop|status]`, `/clax:doctor`,
   `/clax:comments [ID]` (read an artifact's threads and act on those sent

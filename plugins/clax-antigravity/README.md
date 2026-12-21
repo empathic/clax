@@ -86,6 +86,9 @@ never fails a turn.
   that core and names the files in `skills/clax/references/` (the tools,
   asking the person, runtime capabilities, working beside others), which
   the model reads when it needs them.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a subagent
+  (`docs/feedback.md`, "From a harness session").
 - Hooks (`hooks.json`), each run from the plugin directory through the
   wrapper as `clax hook --agent antigravity <event>`:
   - `PreInvocation` (`prompt`, 5 s), through `scripts/tool-hook.sh

@@ -70,6 +70,10 @@ package, its skill, and the daemon's Pi sessions.
   `$CLAX_HOME/remote-cache/clips/` and the payload names that file.
 - The `clax` skill (`skills/clax/SKILL.md`): when to publish, the page
   contract, and the comment loop.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a pi-subagents worker,
+  or the session itself without that package (`docs/feedback.md`, "From a
+  harness session").
 - The `/clax` command: `/clax open [ID]` opens the gallery or an
   artifact, `/clax list` lists artifacts, `/clax status` shows the daemon
   and session.
