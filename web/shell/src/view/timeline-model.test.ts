@@ -24,8 +24,8 @@ const version = (n: number, at: string, addresses: string[] = [], note: string |
   ({ artifact_id: "a", n, label: null, created_at: at, files: {}, agent_harness: "claude", note, addresses });
 const send = (batch_id: string, sent_at: string, size: number, note: string | null = null, sent_by = "Alex") => ({ batch_id, size, note, sent_by, sent_at });
 const v1 = version(1, AT(0));
-const run = (threads: Thread[], versions: Version[] = [v1], more: { working?: Working[]; claimed?: string[]; me?: Viewer | null } = {}) =>
-  timeline({ threads, versions, working: more.working ?? [], claimed: more.claimed ?? [], me: "me" in more ? more.me : me });
+const run = (threads: Thread[], versions: Version[] = [v1], more: { working?: Working[]; me?: Viewer | null } = {}) =>
+  timeline({ threads, versions, working: more.working ?? [], me: "me" in more ? more.me : me });
 const shape = (tl: Timeline) => tl.lines.map(l => [l.kind, l.ids, l.here, l.pending, l.waiting]);
 const V1 = ["version", [], [], 0, 0];
 
@@ -45,8 +45,8 @@ describe("timeline", () => {
     expect(tl.waiting).toEqual([]);
   });
 
-  it("does the same for a thread ClaxBot claimed", () => {
-    const tl = run([thread("a")], [v1], { claimed: ["a"] });
+  it("does the same for a thread a ClaxBot run took: sent, to ClaxBot as its owner", () => {
+    const tl = run([thread("a", { sent_to_agent: true, owner: { handle: "a_bot", name: "ClaxBot", person: null, live: true } })]);
     expect(shape(tl)).toEqual([V1, ["made", ["a"], ["a"], 1, 0]]);
     expect(tl.stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
   });
@@ -117,8 +117,13 @@ describe("timeline", () => {
   });
 
   it("names a version by its publisher's agent name when the shell knows the handle", () => {
-    const tl = timeline({ threads: [], versions: [v1, { ...version(2, AT(3), [], "Tighter header"), agent: "a_1" }], working: [], claimed: [], names: new Map([["a_1", "launch-plan"]]) });
+    const tl = timeline({ threads: [], versions: [v1, { ...version(2, AT(3), [], "Tighter header"), agent: "a_1" }], working: [], names: new Map([["a_1", "launch-plan"]]) });
     expect(tl.lines.find(l => l.kind === "version" && l.v === 2)).toMatchObject({ who: "@launch-plan" });
+  });
+
+  it("names a version by its session's name where the shell does not know the handle, as a ClaxBot run's", () => {
+    const tl = timeline({ threads: [], versions: [v1, { ...version(2, AT(3), [], "Cents"), agent: "a_bot1111", agent_harness: "claxbot", agent_name: "ClaxBot" }], working: [] });
+    expect(tl.lines.find(l => l.kind === "version" && l.v === 2)).toMatchObject({ who: "@ClaxBot" });
   });
 
   it("lists a thread only under its newest line", () => {
@@ -165,18 +170,6 @@ describe("timeline", () => {
     expect(tl.pending.length).toBe(4);
     // A delivered thread stays with the agent.
     expect(run([thread("a", { sent_to_agent: true, feedback_state: fs("a", "delivered") })]).stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
-  });
-
-  it("a thread whose agent ended is not stalled once ClaxBot took it or an agent works on it", () => {
-    const fs: FeedbackState = { thread_id: "a", state: "agent_ended", tier: null, since: AT(2), resends: 0, exhausted: false };
-    const ended = thread("a", { sent_to_agent: true, feedback_state: fs });
-    const bot: Working = { key: "claxbot:r1", agent: "claxbot", harness: "claxbot", name: "ClaxBot", message: null, thread_ids: ["a"], started_at: AT(5), last_heartbeat: AT(5) };
-    expect(run([ended], [v1], { claimed: ["a"], working: [bot] }).stateOf.get("a")).toEqual({ kind: "with-agent", working: true });
-    expect(run([ended], [v1], { claimed: ["a"] }).stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
-    expect(run([ended], [v1], { working: [{ ...bot, key: "k", agent: "a_1", harness: "claude", name: null }] }).stateOf.get("a")).toEqual({ kind: "with-agent", working: true });
-    expect(rowStatus(run([ended], [v1], { claimed: ["a"], working: [bot] }).stateOf.get("a")!).text).toBe("working");
-    // A never-sent thread ClaxBot works on is working, not "not sent".
-    expect(rowStatus(run([thread("b")], [v1], { claimed: ["b"], working: [{ ...bot, thread_ids: ["b"] }] }).stateOf.get("b")!).text).toBe("working");
   });
 
   it("lists pending and waiting threads newest first", () => {
@@ -250,7 +243,7 @@ describe("timeline", () => {
     expect(tl.stateOf.get("a")).toEqual({ kind: "with-agent", working: false });
     expect(tl.waiting).toEqual([]);
     expect(tl.lines.at(-1)).toMatchObject({ pending: 1, waiting: 0 });
-    expect(unsent([a], []).map(t => t.id)).toEqual([]);
+    expect(unsent([a]).map(t => t.id)).toEqual([]);
   });
 
   it("writes no line with an empty author for a thread with no comments", () => {
@@ -261,19 +254,19 @@ describe("timeline", () => {
 
   it("reads one walk for the present and the history: the newest line's counts match the present, but for stalled threads", () => {
     const fs = (id: string, state: FeedbackState["state"]): FeedbackState => ({ thread_id: id, state, tier: null, since: AT(2), resends: 0, exhausted: false });
-    const cases: { threads: Thread[]; versions: Version[]; claimed: string[] }[] = [
-      { threads: [thread("a", { addressed_in: [2] }), thread("b")], versions: [v1, version(2, AT(3), ["a"])], claimed: [] },
-      { threads: [thread("a", { status: "resolved", resolved_by: "agent:claude" }), thread("b", { comments: [C("b.1", "viewer", AT(2)), C("b.2", "agent", AT(3))], sent_to_agent: true })], versions: [v1], claimed: [] },
-      { threads: [thread("a", { sent_to_agent: true, feedback_state: fs("a", "withheld") }), thread("b", { sent_to_agent: true, feedback_state: fs("b", "delivered") }), thread("c")], versions: [v1], claimed: ["c"] },
-      { threads: [thread("a", { comments: [C("a.1", "viewer", AT(1)), C("a.2", "viewer", AT(5))], addressed_in: [2] })], versions: [v1, version(2, AT(3), ["a"])], claimed: [] },
+    const cases: { threads: Thread[]; versions: Version[] }[] = [
+      { threads: [thread("a", { addressed_in: [2] }), thread("b")], versions: [v1, version(2, AT(3), ["a"])] },
+      { threads: [thread("a", { status: "resolved", resolved_by: "agent:claude" }), thread("b", { comments: [C("b.1", "viewer", AT(2)), C("b.2", "agent", AT(3))], sent_to_agent: true })], versions: [v1] },
+      { threads: [thread("a", { sent_to_agent: true, feedback_state: fs("a", "withheld") }), thread("b", { sent_to_agent: true, feedback_state: fs("b", "delivered") }), thread("c", { sent_to_agent: true, feedback_state: fs("c", "acknowledged") })], versions: [v1] },
+      { threads: [thread("a", { comments: [C("a.1", "viewer", AT(1)), C("a.2", "viewer", AT(5))], addressed_in: [2] })], versions: [v1, version(2, AT(3), ["a"])] },
     ];
     for (const c of cases) {
-      const tl = run(c.threads, c.versions, { claimed: c.claimed });
+      const tl = run(c.threads, c.versions);
       const last = tl.lines.at(-1)!;
       const stalled = [...tl.stateOf.values()].filter(s => s.kind === "stalled").length;
       expect(last.pending).toBe(tl.pending.length);
       expect(last.waiting).toBe(tl.waiting.length - stalled);
-      const listed = new Set(unsent(c.threads, c.claimed).map(t => t.id));
+      const listed = new Set(unsent(c.threads).map(t => t.id));
       for (const [id, s] of tl.stateOf) if (s.kind === "unsent") expect(listed.has(id)).toBe(true);
     }
   });

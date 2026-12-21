@@ -67,11 +67,6 @@ describe("news", () => {
     expect(news({ threads: [a], versions: [] }, { threads: [{ ...a, sent_to_agent: true }], versions: [] })).toEqual([{ kind: "sent", tid: "a", to: null }]);
   });
 
-  it("tells of a thread ClaxBot newly took, sent to ClaxBot", () => {
-    expect(news({ threads: [a], versions: [], claimed: [] }, { threads: [a], versions: [], claimed: ["a"] })).toEqual([{ kind: "sent", tid: "a", to: "claxbot" }]);
-    expect(news({ threads: [a], versions: [], claimed: ["a"] }, { threads: [a], versions: [], claimed: ["a"] })).toEqual([]);
-  });
-
   it("does not tell of a thread new to it: this view's posts come apart, and others' are not news", () => {
     expect(news({ threads: [], versions: [version(1)] }, { threads: [a], versions: [version(1)] })).toEqual([]);
   });
@@ -102,10 +97,10 @@ describe("flagOf", () => {
     expect(flag({ kind: "posted", tid: "b" }, thread("b", [])).text).toBe("Your comment posted. Not sent to anyone yet.");
   });
 
-  it("says a posted comment ClaxBot took went to ClaxBot, and offers no Send", () => {
-    const names = new Map([["claxbot", "ClaxBot"]]);
-    expect(flagOf({ kind: "posted", tid: "a" }, num, () => thread("a", []), names, ["a"])).toEqual({ text: "Comment 5 posted and sent to @ClaxBot.", tid: "a", send: false });
-    expect(flagOf({ kind: "sent", tid: "a", to: "claxbot" }, num, () => thread("a", []), names).text).toBe("Comment 5 sent to @ClaxBot.");
+  it("names the agent a thread went to as the thread names its owner, such as ClaxBot's run, which no roster lists", () => {
+    const bot = thread("a", [], { sent_to_agent: true, owner: { handle: "a_bot1111", name: "ClaxBot", person: null, live: true } });
+    expect(flag({ kind: "posted", tid: "a" }, bot).text).toBe("Comment 5 posted and sent to @ClaxBot.");
+    expect(flag({ kind: "sent", tid: "a", to: "a_bot1111" }, bot).text).toBe("Comment 5 sent to @ClaxBot.");
   });
 
   it("says a send, a reply and a version", () => {

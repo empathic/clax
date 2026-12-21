@@ -78,15 +78,20 @@ test("while ClaxBot works on a thread, its card, the drawer's working strip and 
     await expect(page.locator(".topbar button.who-work")).toHaveAccessibleName(/ClaxBot/);
     await expect(page.locator(".sidebar .strip.ag")).toContainText("ClaxBot is working on");
     await expect(card.locator(".st.ag")).toContainText("ClaxBot is working on it");
-    // The card offers no Send to the agent that has it, says no "no agent", and a reply goes to ClaxBot.
+    // The thread is ClaxBot's, as a thread an agent takes is that agent's:
+    // the card offers no Send, says no "no agent" nor "not sent", and a
+    // reply goes to ClaxBot.
     await expect(card.getByRole("button", { name: /^Send/ })).toHaveCount(0);
     await expect(card).not.toContainText("no agent");
+    await expect(card).not.toContainText("not sent");
     await card.getByLabel("Reply").fill("Cents, please");
-    await expect(card.locator(".route")).toHaveText("To ClaxBot");
+    await expect(card.locator(".route")).toHaveText("To @ClaxBot");
     await card.getByLabel("Reply").fill("");
     fake.push(finishTurn("The totals row now rounds to cents."));
     await expect(page.getByRole("complementary", { name: "ClaxBot" }).locator(".st")).toHaveText("Finished");
     await expect(card).toContainText("The totals row now rounds to cents.");
+    // Its reply is signed by its participant, as an agent's is.
+    await expect(card.locator(".msg.agent .by .author").last()).toContainText("@ClaxBot");
   } finally {
     await d.stop();
     await fake.stop();
