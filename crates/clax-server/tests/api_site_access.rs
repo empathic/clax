@@ -5793,7 +5793,10 @@ async fn a_frame_of_a_private_root_another_clax_may_show_gets_the_sign_in_page()
                 .ends_with(&format!("; frame-ancestors {}", site.origin)),
             "{aid}"
         );
-        assert!(!r.text().await.unwrap().contains("Sign in to view"), "{aid}");
+        assert!(
+            !r.text().await.unwrap().contains("Sign in to view"),
+            "{aid}"
+        );
         let r = navigate(ts, aid, "/", true, Some(&state_cookie)).await;
         assert_eq!(r.status(), 302, "{aid}");
     }
@@ -6069,7 +6072,12 @@ async fn a_frames_code_signs_in_no_other_browser_and_a_failed_one_lands_on_the_s
         let r = redeem_marked(ts, &aid, "nope", true, Some(OTHER_STATE), marked).await;
         if marked {
             assert_eq!(r.status(), 200);
-            assert!(r.text().await.unwrap().contains(">Sign in to view</button>"));
+            assert!(
+                r.text()
+                    .await
+                    .unwrap()
+                    .contains(">Sign in to view</button>")
+            );
         } else {
             assert_eq!(r.status(), 302);
             let to = r.headers()[LOCATION].to_str().unwrap();
@@ -6184,7 +6192,10 @@ async fn a_local_owners_tab_signs_the_frame_in() {
                 "default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
             )
         );
-        assert!(html.contains(&format!("<style nonce=\"{nonce}\">")), "{html}");
+        assert!(
+            html.contains(&format!("<style nonce=\"{nonce}\">")),
+            "{html}"
+        );
         // The server names the site's route; the page computes no ID.
         assert!(
             html.contains(&format!("fetch(\"/api/artifacts/{aid}/site-code\","))
@@ -6267,9 +6278,11 @@ async fn a_local_owners_tab_signs_the_frame_in() {
 async fn draft_sharing(ts: &TestServer, share: Value) -> String {
     let r = ts
         .authed(ts.client.post(format!("{}/api/drafts", ts.base)))
-        .json(&json!({"of": null, "contract": "clax@1.0", "title": "Draft secret",
+        .json(
+            &json!({"of": null, "contract": "clax@1.0", "title": "Draft secret",
             "capabilities": {"frame": {"share": share}},
-            "files": {"index.html": "<h1>Draft secret</h1>"}}))
+            "files": {"index.html": "<h1>Draft secret</h1>"}}),
+        )
         .send()
         .await
         .unwrap();
@@ -6301,9 +6314,17 @@ async fn a_frames_code_is_minted_only_for_a_clax_another_may_frame() {
     let to = |r: &reqwest::Response| r.headers()[LOCATION].to_str().unwrap().to_string();
     // A clax another may frame: the tab's code, handed back.
     let r = tab(&site, &owner, &signin_path(ts, &named, true)).await;
-    assert!(to(&r).contains("/_clax/session/hand-back?code="), "{}", to(&r));
+    assert!(
+        to(&r).contains("/_clax/session/hand-back?code="),
+        "{}",
+        to(&r)
+    );
     let (s, src) = site
-        .code(&owner, &named, json!({"partitioned": true, "hand_back": true}))
+        .code(
+            &owner,
+            &named,
+            json!({"partitioned": true, "hand_back": true}),
+        )
         .await;
     assert_eq!(s, 200);
     assert!(src.contains("/_clax/session/hand-back?code="), "{src}");
@@ -6353,7 +6374,11 @@ async fn a_local_frames_code_is_minted_only_for_a_clax_another_may_frame() {
             .json(&json!({"next": "/", "partitioned": true, "state": FRAME_STATE, "hand_back": hand_back}));
         async move { r.send().await.unwrap().status() }
     };
-    assert!(signin(&named, true).await.contains("/_clax/session/hand-back?code="));
+    assert!(
+        signin(&named, true)
+            .await
+            .contains("/_clax/session/hand-back?code=")
+    );
     assert_eq!(code(&named, true).await, 200);
     for aid in [&none, &draft] {
         assert_eq!(signin(aid, true).await, format!("/a/{aid}"), "{aid}");
