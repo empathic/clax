@@ -6,7 +6,13 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Artifact {
     pub id: String,
+    /// The title to show: the artifact's own, or while it has none
+    /// (`untitled`) its current page's `<title>`, else `Untitled`.
     pub title: String,
+    /// It has no title of its own (`artifacts.untitled`): `title` follows
+    /// its page. Serialised only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untitled: bool,
     pub description: Option<String>,
     pub icon: Option<String>,
     pub created_at: String,
@@ -110,6 +116,10 @@ pub struct Version {
     /// The publishing session's harness.
     #[serde(default)]
     pub agent_harness: Option<String>,
+    /// The publishing session's agent name, as the thread owner's and a
+    /// reply's agent are named; absent where it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
     /// `sha256:<hex>` of the version's file manifest
     /// ([`content_manifest_sha256`](crate::audit::content_manifest_sha256));
     /// `None` only on versions written before content hashes, until backfill.

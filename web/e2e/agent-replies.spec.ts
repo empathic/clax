@@ -1,7 +1,7 @@
 // Agents' replies as people read them (spec 2026-10-08-multi-agent-multi-
 // person §11 "Display"): the owner and a connected person (Sam) each read their own
-// person's agent's reply as `<name> (agent, via <harness>)` and the other's
-// as `<name> (<person>'s agent, via <harness>)`, in a thread's card and in
+// person's agent's reply as `@<name>` and the other's as `@<name> · <person>`
+// (the whole `@<name> (<person>'s agent, via <harness>)` in its title), in a thread's card and in
 // the inbox. The daemon listens on every interface, so its invites name
 // this machine's LAN address; on a machine with none the test skips.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -80,15 +80,17 @@ test("each reader reads its own person's agent's reply as its agent's, and anoth
 
     const card = (p: Page, body: string) => p.locator(".thread-card").filter({ hasText: body });
     await owner.reload();
-    await expect(card(owner, "Done here").locator(".by .author").last()).toHaveText(`${name} (agent, via claude)`);
-    await expect(card(owner, "Done there").locator(".by .author").last()).toHaveText("sam-notes (Sam's agent, via claude)");
+    await expect(card(owner, "Done here").locator(".by .author").last()).toHaveText(`@${name}`);
+    await expect(card(owner, "Done here").locator(".by .author button.agent-name").last()).toHaveAttribute("title", `@${name} (agent, via claude)`);
+    await expect(card(owner, "Done there").locator(".by .author").last()).toHaveText("@sam-notes · Sam");
+    await expect(card(owner, "Done there").locator(".by .author button.agent-name").last()).toHaveAttribute("title", "@sam-notes (Sam's agent, via claude)");
 
     const person = await personCtx.newPage();
     await person.goto(link);
     await person.waitForURL(/\/settings\/agents$/);
     await person.goto(new URL(`/a/${aid}`, link).href);
-    await expect(card(person, "Done here").locator(".by .author").last()).toHaveText(`${name} (Alex's agent, via claude)`);
-    await expect(card(person, "Done there").locator(".by .author").last()).toHaveText("sam-notes (agent, via claude)");
+    await expect(card(person, "Done here").locator(".by .author").last()).toHaveText(`@${name} · Alex`);
+    await expect(card(person, "Done there").locator(".by .author").last()).toHaveText("@sam-notes");
 
     // The owner's inbox names each agent as its other items do: its own by
     // name, Sam's with Sam, under Plan's heading.

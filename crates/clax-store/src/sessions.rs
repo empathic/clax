@@ -1,6 +1,7 @@
 //! Harness sessions: registration, joining by parent PID, liveness, and reaping.
 
 use super::Store;
+use super::bot_sessions::HARNESS_AGENT;
 use chrono::{DateTime, Utc};
 use clax_core::audit::{Actor, AgentActor, AuditCtx, AuditKind, AuditRecord, SystemReason};
 use clax_core::model::Session;
@@ -425,14 +426,17 @@ pub(super) fn people_names(c: &rusqlite::Connection) -> Result<Vec<String>> {
 }
 
 /// Whether a live session other than `except` has `name`, ignoring case.
+/// ClaxBot's sessions, which share their name, are not counted.
 pub(super) fn live_name_taken(
     c: &rusqlite::Connection,
     name: &str,
     except: Option<&str>,
 ) -> Result<bool> {
     Ok(c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sessions WHERE ended_at IS NULL AND name = ?1 COLLATE NOCASE
-           AND id IS NOT ?2)",
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE ended_at IS NULL AND name = ?1 COLLATE NOCASE
+               AND id IS NOT ?2 AND {HARNESS_AGENT})"
+        ),
         params![name, except],
         |r| r.get(0),
     )?)
@@ -444,14 +448,25 @@ pub(super) fn live_name_looks_like(
     c: &rusqlite::Connection,
     key: &clax_core::names::CollisionKeys,
 ) -> Result<bool> {
-    let mut stmt =
-        c.prepare_cached("SELECT name FROM sessions WHERE ended_at IS NULL AND name IS NOT NULL")?;
+    let mut stmt = c.prepare_cached(&format!(
+        "SELECT name FROM sessions WHERE ended_at IS NULL AND name IS NOT NULL AND {HARNESS_AGENT}"
+    ))?;
     for n in stmt.query_map([], |r| r.get::<_, String>(0))? {
         if clax_core::names::CollisionKeys::of(&n?).meets(key) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The branch a registration or join reports, as `sessions.branch` keeps
+/// it: trimmed; `None` when blank or longer than 255 bytes (a git ref name
+/// that long is not one a person reads), so the stored branch is one the
+/// harness reported or none, never a cut-down one.
+fn kept_branch(branch: Option<&str>) -> Option<&str> {
+    branch
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && b.len() <= 255)
 }
 
 /// The name a session of `harness` registering from `repo` and `branch`
@@ -611,7 +626,8 @@ impl Store {
                                           ELSE COALESCE(parent_pid, ?3) END,
                         harness_session_id = COALESCE(harness_session_id, ?4), last_seen_at = ?5,
                         cwd = CASE WHEN cwd = '' THEN ?6 ELSE cwd END,
-                        transcript_path = COALESCE(?7, transcript_path)
+                        transcript_path = COALESCE(?7, transcript_path),
+                        branch = COALESCE(?8, branch)
                      WHERE id = ?1",
                     params![
                         id,
@@ -620,7 +636,8 @@ impl Store {
                         r.harness_session_id,
                         now,
                         r.cwd,
-                        r.transcript_path
+                        r.transcript_path,
+                        kept_branch(r.branch.as_deref())
                     ],
                 )?;
                 if facts(tx, &id)? != facts_before {
@@ -671,8 +688,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO sessions (id, harness, harness_session_id, cwd, pid, parent_pid,
                     started_at, last_seen_at, agent_handle, transcript_path,
-                    grant_id, person, name, name_source, secret_sha256)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 'derived', ?13)",
+                    grant_id, person, name, name_source, secret_sha256, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 'derived', ?13, ?14)",
                 params![
                     id,
                     r.harness,
@@ -686,7 +703,8 @@ impl Store {
                     grant,
                     person,
                     name,
-                    secret.as_ref().map(Secret::sha256_hex)
+                    secret.as_ref().map(Secret::sha256_hex),
+                    kept_branch(r.branch.as_deref())
                 ],
             )?;
             self.record_session(tx, ctx, AuditKind::SessionStart, &id, &r.harness)?;
@@ -816,9 +834,18 @@ impl Store {
                         "UPDATE sessions SET harness_session_id = COALESCE(harness_session_id, ?2),
                             parent_pid = COALESCE(parent_pid, ?3), last_seen_at = ?4,
                             cwd = CASE WHEN cwd = '' THEN COALESCE(?5, cwd) ELSE cwd END,
-                            transcript_path = COALESCE(?6, transcript_path)
+                            transcript_path = COALESCE(?6, transcript_path),
+                            branch = COALESCE(?7, branch)
                          WHERE id = ?1",
-                        params![id, harness_session_id, parent_pid, now, cwd, transcript_path],
+                        params![
+                            id,
+                            harness_session_id,
+                            parent_pid,
+                            now,
+                            cwd,
+                            transcript_path,
+                            kept_branch(branch)
+                        ],
                     )?;
                     let after = facts(tx, &id)?;
                     if after != before {
@@ -857,8 +884,8 @@ impl Store {
                     tx.execute(
                         "INSERT INTO sessions (id, harness, harness_session_id, cwd, pid, parent_pid,
                             started_at, last_seen_at, agent_handle, transcript_path, grant_id, person,
-                            name, name_source, secret_sha256)
-                         VALUES (?1, ?2, ?3, ?6, NULL, ?4, ?5, ?5, ?7, ?8, ?9, ?10, ?11, 'derived', ?12)",
+                            name, name_source, secret_sha256, branch)
+                         VALUES (?1, ?2, ?3, ?6, NULL, ?4, ?5, ?5, ?7, ?8, ?9, ?10, ?11, 'derived', ?12, ?13)",
                         params![
                             id,
                             harness,
@@ -871,7 +898,8 @@ impl Store {
                             grant_id,
                             person,
                             name,
-                            secret.as_ref().map(Secret::sha256_hex)
+                            secret.as_ref().map(Secret::sha256_hex),
+                            kept_branch(branch)
                         ],
                     )?;
                     self.record_session(tx, ctx, AuditKind::SessionStart, &id, harness)?;
@@ -1014,7 +1042,9 @@ impl Store {
     pub fn live_session_by_handle(&self, handle: &str) -> Result<Option<Session>> {
         self.with_read(|c| {
             Ok(c.query_row(
-                &format!("{SELECT} WHERE agent_handle = ?1 AND ended_at IS NULL"),
+                &format!(
+                    "{SELECT} WHERE agent_handle = ?1 AND ended_at IS NULL AND {HARNESS_AGENT}"
+                ),
                 params![handle],
                 row_to_session,
             )
@@ -1025,10 +1055,11 @@ impl Store {
     /// Every live session's ID and name, for `@name` (spec §11).
     pub fn live_agent_names(&self) -> Result<Vec<(String, String)>> {
         self.with_read(|c| {
-            let mut stmt = c.prepare_cached(
+            let mut stmt = c.prepare_cached(&format!(
                 "SELECT id, name FROM sessions WHERE ended_at IS NULL AND name IS NOT NULL
-                 ORDER BY started_at, id",
-            )?;
+                   AND {HARNESS_AGENT}
+                 ORDER BY started_at, id"
+            ))?;
             Ok(stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1174,7 +1205,8 @@ impl Store {
                 ""
             };
             let mut stmt = c.prepare(&format!(
-                "{SELECT} WHERE grant_id IS ?1 {live} ORDER BY started_at DESC, id DESC"
+                "{SELECT} WHERE grant_id IS ?1 AND {HARNESS_AGENT} {live}
+                 ORDER BY started_at DESC, id DESC"
             ))?;
             Ok(stmt
                 .query_map(params![grant_id], row_to_session)?
@@ -1201,12 +1233,12 @@ impl Store {
     pub fn list_sessions(&self, live_only: bool) -> Result<Vec<Session>> {
         self.with_read(|c| {
             let filter = if live_only {
-                "WHERE ended_at IS NULL"
+                "AND ended_at IS NULL"
             } else {
                 ""
             };
             let mut stmt = c.prepare(&format!(
-                "{SELECT} {filter} ORDER BY started_at DESC, id DESC"
+                "{SELECT} WHERE {HARNESS_AGENT} {filter} ORDER BY started_at DESC, id DESC"
             ))?;
             Ok(stmt
                 .query_map([], row_to_session)?
@@ -1255,7 +1287,7 @@ impl Store {
                 "SELECT id, pid, grant_id IS NOT NULL FROM sessions WHERE ended_at IS NULL
                        AND ((grant_id IS NULL AND last_seen_at < ?1)
                          OR (grant_id IS NOT NULL AND max(last_seen_at, ?3) < ?2))
-                       AND id NOT IN ({OPEN_JOB_SESSIONS})"
+                       AND id NOT IN ({OPEN_JOB_SESSIONS}) AND {HARNESS_AGENT}"
             ))?;
             Ok(stmt
                 .query_map(params![local, remote, resumed], |r| {
@@ -1311,7 +1343,8 @@ impl Store {
                 &format!(
                     "SELECT MIN(unixepoch(last_seen_at)
                             + CASE WHEN grant_id IS NULL THEN ?1 ELSE ?2 END + 1)
-                   FROM sessions WHERE ended_at IS NULL AND id NOT IN ({OPEN_JOB_SESSIONS})"
+                   FROM sessions WHERE ended_at IS NULL AND id NOT IN ({OPEN_JOB_SESSIONS})
+                    AND {HARNESS_AGENT}"
                 ),
                 params![idle.as_secs() as i64, Self::REMOTE_SESSION_IDLE_SECS as i64],
                 |r| r.get(0),
@@ -1548,7 +1581,7 @@ impl Store {
         self.with_read(|c| {
             let sessions: Vec<Session> = {
                 let mut stmt = c.prepare_cached(&format!(
-                    "{SELECT} WHERE ended_at IS NULL OR ended_at >= ?1
+                    "{SELECT} WHERE (ended_at IS NULL OR ended_at >= ?1) AND {HARNESS_AGENT}
                      ORDER BY ended_at IS NOT NULL, started_at DESC, id DESC"
                 ))?;
                 stmt.query_map(params![since], row_to_session)?
@@ -1665,7 +1698,8 @@ impl Store {
     /// generation); ends its watches and releases its undelivered feedback;
     /// withdraws its open questions; and, when it owned open threads or had
     /// open questions or `ask` requests, makes one `ended` inbox item for its
-    /// person (M25). With `unseen_before`, ends it only when it was last
+    /// person (M25), unless it is ClaxBot's ([`crate::bot_sessions`]),
+    /// whose run tells its end. With `unseen_before`, ends it only when it was last
     /// seen before then and no open job names it ([`OPEN_JOB_SESSIONS`]).
     /// `None` when it was not ended here. Everything is
     /// recorded under `ctx`, `session.end` ([`EndReason::audit_reason`])
@@ -1730,8 +1764,11 @@ impl Store {
             params![id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let name = name.unwrap_or(harness);
-        super::inbox::note_ended(tx, id, &name, reason.as_str(), &note, now)?;
+        // ClaxBot's run tells its own end (`crate::bot_sessions`).
+        if harness != super::bot_sessions::BOT_HARNESS {
+            let name = name.unwrap_or(harness);
+            super::inbox::note_ended(tx, id, &name, reason.as_str(), &note, now)?;
+        }
         Ok(Some(Cleanup {
             touched,
             withdrawn_questions,
@@ -2471,6 +2508,44 @@ mod tests {
 
         fn assert_invalid(r: Result<Session>, want: &str) {
             assert_eq!(code(r), want);
+        }
+
+        /// `sessions.branch` of session `id`.
+        fn branch_of(st: &Store, id: &str) -> Option<String> {
+            st.with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT branch FROM sessions WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+        }
+
+        #[test]
+        fn a_session_keeps_the_branch_it_last_reported_and_none_that_is_blank_or_overlong() {
+            let (_d, _c, st) = store();
+            let mut r = reg_repo("claude", "web", " fix/axis ");
+            r.parent_pid = Some(4242);
+            let a = st.register_session(DAEMON, r.clone()).unwrap();
+            assert_eq!(branch_of(&st, &a.id).as_deref(), Some("fix/axis"));
+            // A refresh that reports none keeps it; one that reports another takes it.
+            r.branch = None;
+            let again = st.register_session(DAEMON, r.clone()).unwrap();
+            assert_eq!(again.id, a.id);
+            assert_eq!(branch_of(&st, &a.id).as_deref(), Some("fix/axis"));
+            r.branch = Some("feature/legend".into());
+            st.register_session(DAEMON, r.clone()).unwrap();
+            assert_eq!(branch_of(&st, &a.id).as_deref(), Some("feature/legend"));
+            // Blank or overlong is no branch at all, never a cut-down one.
+            let blank = st
+                .register_session(DAEMON, reg_repo("codex", "web", "  "))
+                .unwrap();
+            assert_eq!(branch_of(&st, &blank.id), None);
+            let long = st
+                .register_session(DAEMON, reg_repo("pi", "web", &"b".repeat(256)))
+                .unwrap();
+            assert_eq!(branch_of(&st, &long.id), None);
         }
 
         #[test]

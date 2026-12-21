@@ -1127,6 +1127,7 @@ fn version(
         addresses,
         agent: None,
         agent_harness: None,
+        agent_name: None,
         content_sha256: content,
         authors: Default::default(),
     };

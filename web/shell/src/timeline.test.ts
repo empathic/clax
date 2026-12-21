@@ -55,7 +55,7 @@ const loaded = (root: HTMLElement) => vi.waitFor(() => expect(root.querySelector
 const texts = (root: HTMLElement) => Array.from(root.querySelectorAll(".tl-line .tl-text"), e => e.textContent);
 
 describe("Reply drafts across the views", () => {
-  const reply = (root: HTMLElement, t: Thread) => root.querySelector<HTMLInputElement>(`.thread-card[data-thread="${t.id}"] input[aria-label="Reply"]`);
+  const reply = (root: HTMLElement, t: Thread) => root.querySelector<HTMLInputElement>(`.thread-card[data-thread="${t.id}"] textarea[aria-label="Reply"]`);
   const type = (input: HTMLInputElement, text: string) => flush(() => { input.value = text; input.dispatchEvent(new Event("input", { bubbles: true })); });
   const show = (s: ReturnType<typeof setup>, now: "timeline" | "threads", more: Record<string, unknown> = {}) => s.view.update({ ...s.props, ...more, view: { now, onChange: s.calls.change } });
 
@@ -178,7 +178,8 @@ describe("Sidebar views", () => {
     const { view, root, a, b } = setup({ view: { now: "threads", onChange: vi.fn() }, onSendUnsent: vi.fn() });
     await loaded(root);
     const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-    expect(tabs.map(t => [t.textContent, t.getAttribute("aria-selected")])).toEqual([["Timeline", "false"], ["Threads", "true"]]);
+    // The Threads tab's badge counts the threads that wait on a person.
+    expect(tabs.map(t => [t.firstChild!.textContent, t.getAttribute("aria-selected")])).toEqual([["Timeline", "false"], ["Threads", "true"]]);
     expect(root.querySelector(".timeline")).toBeNull();
     expect(Array.from(root.querySelectorAll(".section-open .thread-card"), c => c.getAttribute("data-thread"))).toEqual([b.id, a.id]);
     // The tabs sit below what stays in both views, directly above the list.
@@ -196,14 +197,14 @@ describe("Sidebar views", () => {
     expect(root.querySelector(".section-open")).toBeNull();
     expect(root.querySelector(".section-resolved")).toBeNull();
     expect(root.querySelector(".tl-day")!.textContent).toBe("Today");
-    expect(texts(root)).toEqual(["v2 · published by claude", "You sent a comment", "Mia commented, sent to no one", "v1 · published by claude"]);
+    expect(texts(root)).toEqual(["v2 · published by @claude", "You sent a comment", "Mia commented, sent to no one", "v1 · published by @claude"]);
     const lines = Array.from(root.querySelectorAll(".tl-line"));
     // A line's rows follow its head, up to the next line or day.
     const rowsAfter = (l: Element) => { const out: (string | null)[] = []; for (let e = l.nextElementSibling; e?.classList.contains("tl-thread"); e = e.nextElementSibling) out.push(e.querySelector("button.tl-row")!.getAttribute("data-row")); return out; };
     expect(lines.map(rowsAfter)).toEqual([[b.id], [], [a.id], []]);
     expect(row(b)!.querySelector(".tl-q")!.textContent).toBe("Starter should be $9");
     expect(row(b)!.querySelector(".tl-st")!.textContent).toBe("✓ v2");
-    expect(row(a)!.querySelector(".tl-st")!.textContent).toBe("Send");
+    expect(row(a)!.querySelector(".tl-st")!.textContent).toBe("not sent");
     expect(row(a)!.querySelector(".tl-st")!.classList.contains("act")).toBe(true);
     // A line whose rows wait on a person carries the mark; the band is drawn beside the list.
     expect(lines.map(l => l.classList.contains("wants"))).toEqual([false, false, true, false]);
@@ -220,16 +221,24 @@ describe("Sidebar views", () => {
     expect(row(gone)!.querySelector(".tl-n")!.textContent).toBe("");
     expect(row(gone)!.querySelector(".tl-q > .tl-det")!.textContent).toBe("detached");
     expect(row(gone)!.querySelector(".tl-q")!.textContent).toBe("detached · Shorter headline");
-    expect(row(gone)!.querySelector(".tl-st")!.textContent).toBe("Send");
+    expect(row(gone)!.querySelector(".tl-st")!.textContent).toBe("not sent");
     expect(row(b)!.querySelector(".tl-det")).toBeNull();
     view.unmount();
   });
 
-  it("sets a row's state word at 13 px and its number at 12 px", async () => {
-    const { view, root, row, a } = setup();
+  it("draws a row as a control: a chevron, the number as a neutral chip, the state as a pill toned by whose move it is", async () => {
+    const { view, root, row, a, b } = setup();
     await loaded(root);
-    expect(getComputedStyle(row(a)!.querySelector(".tl-st")!).fontSize).toBe("13px");
+    expect(row(a)!.querySelector("svg.tl-chev")!.getAttribute("aria-hidden")).toBe("true");
+    expect(row(a)!.getAttribute("aria-expanded")).toBe("false");
+    expect(row(a)!.querySelector(".tl-n > .tl-num")!.textContent).toMatch(/^\d+$/);
+    expect(row(a)!.querySelector(".tl-st")!.className).toBe("tl-st act");
+    // b's "✓ v2" keeps its place in the row; its link is laid over it (the next describe).
+    expect(row(b)!.querySelector(".tl-st")!.className).toBe("tl-st quiet tl-st-held");
     expect(getComputedStyle(row(a)!.querySelector(".tl-n")!).fontSize).toBe("12px");
+    flush(() => row(a)!.click());
+    expect(row(a)!.getAttribute("aria-expanded")).toBe("true");
+    expect(row(a)!.closest(".tl-thread")!.classList.contains("open")).toBe(true);
     view.unmount();
   });
 
@@ -249,7 +258,7 @@ describe("Sidebar views", () => {
     flush(() => row(b)!.click());
     expect(row(b)!.getAttribute("aria-expanded")).toBe("true");
     expect(card(b)!.textContent).toContain("Done");
-    expect(row(b)!.parentElement!.contains(card(b))).toBe(true);
+    expect(row(b)!.closest(".tl-thread")!.contains(card(b))).toBe(true);
     flush(() => row(b)!.click());
     expect(card(b)).toBeNull();
     view.unmount();
@@ -260,7 +269,7 @@ describe("Sidebar views", () => {
     await loaded(root);
     flush(() => row(a)!.click());
     const before = card(a)!;
-    const input = before.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = before.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     input.focus();
     flush(() => { input.value = "half a thought"; input.dispatchEvent(new Event("input", { bubbles: true })); });
     // Someone else replies: the thread's newest line is now a newer one.
@@ -274,10 +283,10 @@ describe("Sidebar views", () => {
       Element.prototype.scrollIntoView = own;
     }
     expect(texts(root)[0]).toBe("Mia replied");
-    // It moved to another line: its row and card are scrolled into view.
-    expect(scrolled).toEqual([before.closest(".tl-thread")]);
+    // It moved to another line: the list does not follow it.
+    expect(scrolled).toEqual([]);
     expect(card(a)).toBe(before);
-    expect(card(a)!.querySelector('input[aria-label="Reply"]')).toBe(input);
+    expect(card(a)!.querySelector('textarea[aria-label="Reply"]')).toBe(input);
     expect(input.value).toBe("half a thought");
     expect(document.activeElement).toBe(input);
     view.unmount();
@@ -306,9 +315,7 @@ describe("Sidebar views", () => {
     view.unmount();
   });
 
-  it("scrolls a moved open row into view when it was in view, and leaves one that was not", async () => {
-    const watched = new Map<Element, (e: { isIntersecting: boolean; intersectionRatio: number }[]) => void>();
-    vi.stubGlobal("IntersectionObserver", class { constructor(private cb: (e: { isIntersecting: boolean; intersectionRatio: number }[]) => void) {} observe(el: Element) { watched.set(el, this.cb); } disconnect() {} });
+  it("never scrolls a moved open row into view", async () => {
     const scrolled: Element[] = [];
     const own = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
@@ -317,16 +324,13 @@ describe("Sidebar views", () => {
       await loaded(root);
       flush(() => row(a)!.click());
       flush(() => row(b)!.click());
-      const box = (t: Thread) => row(t)!.parentElement!;
-      // a is on screen, read with the mouse; b is not. Nothing holds focus.
-      watched.get(box(a))!([{ isIntersecting: true, intersectionRatio: 1 }]);
-      watched.get(box(b))!([{ isIntersecting: false, intersectionRatio: 0 }]);
+      // Both are open, read with the mouse. Nothing holds focus.
       (document.activeElement as HTMLElement | null)?.blur();
       scrolled.length = 0;
       const a2 = { ...a, comments: [...a.comments, comment(`${a.id}.2`, "viewer", at(13, 11), "Agreed")] };
       view.update({ ...props, threads: [a2, b] });
       expect(texts(root)[0]).toBe("Mia replied");
-      expect(scrolled).toEqual([box(a)]);
+      expect(scrolled).toEqual([]);
       scrolled.length = 0;
       view.update({ ...props, threads: [a2, { ...b, comments: [...b.comments, comment(`${b.id}.3`, "viewer", at(13, 11, 30), "Thanks", "Alex")] }] });
       expect(texts(root)[0]).toBe("You replied");
@@ -334,7 +338,6 @@ describe("Sidebar views", () => {
       view.unmount();
     } finally {
       Element.prototype.scrollIntoView = own;
-      vi.unstubAllGlobals();
     }
   });
 
@@ -344,7 +347,7 @@ describe("Sidebar views", () => {
     await loaded(root);
     flush(() => row(b)!.click());
     const before = card(b)!;
-    const input = before.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = before.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     input.focus();
     flush(() => { input.value = "Not quite"; input.dispatchEvent(new Event("input", { bubbles: true })); });
     flush(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
@@ -354,7 +357,7 @@ describe("Sidebar views", () => {
     expect(texts(root)[0]).toBe("You replied");
     expect(row(b)!.getAttribute("aria-expanded")).toBe("true");
     expect(card(b)).toBe(before);
-    expect(card(b)!.querySelector('input[aria-label="Reply"]')).toBe(input);
+    expect(card(b)!.querySelector('textarea[aria-label="Reply"]')).toBe(input);
     expect(document.activeElement).toBe(input);
     view.unmount();
   });
@@ -416,10 +419,10 @@ describe("Sidebar views", () => {
     view.update(all);
     await loaded(root);
     view.update({ ...all, selected: a.id });
-    card(a)!.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!.focus();
+    card(a)!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!.focus();
     view.update({ ...all, selected: b.id });
     expect(row(a)!.getAttribute("aria-expanded")).toBe("true");
-    const input = card(b)!.querySelector<HTMLInputElement>('input[aria-label="Reply"]')!;
+    const input = card(b)!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
     flush(() => { input.value = "half a thought"; input.dispatchEvent(new Event("input", { bubbles: true })); });
     view.update({ ...all, selected: c.id });
     expect(row(b)!.getAttribute("aria-expanded")).toBe("true");
@@ -432,7 +435,7 @@ describe("Sidebar views", () => {
     flush(() => row(a)!.click());
     const head = card(a)!.querySelector<HTMLButtonElement>(".card-head")!;
     expect(head.getAttribute("aria-expanded")).toBe("true");
-    expect(card(a)!.querySelector('input[aria-label="Reply"]')).not.toBeNull();
+    expect(card(a)!.querySelector('textarea[aria-label="Reply"]')).not.toBeNull();
     flush(() => head.click());
     expect(card(a)).toBeNull();
     expect(row(a)!.getAttribute("aria-expanded")).toBe("false");
@@ -448,11 +451,11 @@ describe("Sidebar views", () => {
     const fold = root.querySelector<HTMLButtonElement>("button.tl-fold")!;
     expect(fold.textContent).toBe("Yesterday · 1 version · 2 comments · 1 resolved");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(texts(root)).toEqual(["v2 · published by claude"]);
+    expect(texts(root)).toEqual(["v2 · published by @claude"]);
     expect(row(c)).not.toBeNull();
     expect(row(d)).toBeNull();
     flush(() => fold.click());
-    expect(texts(root)).toEqual(["v2 · published by claude", "You resolved a comment", "Mia made 2 comments, 1 not sent", "v1 · published by claude"]);
+    expect(texts(root)).toEqual(["v2 · published by @claude", "You resolved a comment", "Mia made 2 comments, 1 not sent", "v1 · published by @claude"]);
     expect(row(d)).not.toBeNull();
     // Its heading folds it again.
     flush(() => root.querySelector<HTMLButtonElement>('button.tl-fold[aria-expanded="true"]')!.click());
@@ -564,7 +567,7 @@ describe("Sidebar views", () => {
     await loaded(root);
     flush(() => row(a)!.click());
     expect(card(a)).not.toBeNull();
-    expect(root.querySelector('input[aria-label="Reply"]')).toBeNull();
+    expect(root.querySelector('textarea[aria-label="Reply"]')).toBeNull();
     view.unmount();
   });
 
@@ -575,7 +578,7 @@ describe("Sidebar views", () => {
     expect(note?.textContent).toBe("Comments are off here.");
     expect(note!.nextElementSibling!.classList.contains("timeline")).toBe(true);
     flush(() => row(a)!.click());
-    expect(root.querySelector('input[aria-label="Reply"]')).toBeNull();
+    expect(root.querySelector('textarea[aria-label="Reply"]')).toBeNull();
     view.unmount();
   });
 
@@ -606,7 +609,7 @@ describe("Sidebar views", () => {
   it("switches views from the tabs, by click and by arrow key", async () => {
     const { view, root, calls } = setup();
     await loaded(root);
-    const tab = (name: string) => Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(t => t.textContent === name)!;
+    const tab = (name: string) => Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(t => t.firstChild!.textContent === name)!;
     expect(tab("Timeline").getAttribute("aria-selected")).toBe("true");
     expect([tab("Timeline").tabIndex, tab("Threads").tabIndex]).toEqual([0, -1]);
     flush(() => tab("Threads").click());
@@ -618,33 +621,78 @@ describe("Sidebar views", () => {
     view.unmount();
   });
 
-  it("selects the newest thread that waits on a person from \"N need you\"", async () => {
+  it("ends the tab row with the Pins switch where it is given: pressed while the pins show, saying how many it hides while off", async () => {
+    const plain = setup();
+    await loaded(plain.root);
+    expect(plain.root.querySelector(".sb-pins")).toBeNull();
+    plain.view.unmount();
+    const toggle = vi.fn();
+    const s = setup({ view: { now: "timeline", onChange: vi.fn(), pins: { on: true, count: 3, toggle } } });
+    await loaded(s.root);
+    const sw = () => s.root.querySelector<HTMLButtonElement>(".sb-tabs > button.sb-pins")!;
+    expect(sw().getAttribute("aria-pressed")).toBe("true");
+    expect(sw().textContent).toBe("Pins");
+    expect(sw().title).toBe("Hide comment pins on the page");
+    flush(() => sw().click());
+    expect(toggle).toHaveBeenCalledTimes(1);
+    s.view.update({ ...s.props, view: { now: "timeline" as const, onChange: vi.fn(), pins: { on: false, count: 3, toggle } } } as typeof s.props);
+    flush();
+    expect(sw().getAttribute("aria-pressed")).toBe("false");
+    expect(sw().textContent).toBe("Pins off · 3");
+    expect(sw().title).toBe("Show comment pins on the page");
+    s.view.unmount();
+  });
+
+  it("badges the Threads tab with how many threads wait on a person, and says so in its name", async () => {
     const c = thread("c", at(13, 11), "Say how many seats");
+    const tab = (root: HTMLElement) => root.querySelector<HTMLButtonElement>("#sb-tab-threads")!;
     const first = setup();
     first.view.update({ ...first.props, threads: [first.a, first.b, c] });
     await loaded(first.root);
-    const needs = first.root.querySelector<HTMLButtonElement>("button.tl-needs")!;
-    expect(needs.textContent).toBe("2 need you");
-    flush(() => needs.click());
-    expect(first.calls.select).toHaveBeenCalledWith(c);
+    expect(tab(first.root).querySelector(".sb-badge")!.textContent).toBe("2");
+    expect(tab(first.root).getAttribute("aria-label")).toBe("Threads, 2 need you");
+    expect(tab(first.root).title).toBe("2 need you");
+    expect(first.root.querySelector(".tl-needs")).toBeNull();
     first.view.unmount();
     const one = setup();
     one.view.update({ ...one.props, threads: [one.a] });
     await loaded(one.root);
-    expect(one.root.querySelector("button.tl-needs")!.textContent).toBe("1 needs you");
+    expect(tab(one.root).getAttribute("aria-label")).toBe("Threads, 1 needs you");
     one.view.unmount();
     const none = setup();
     none.view.update({ ...none.props, threads: [none.b] });
     await loaded(none.root);
-    expect(none.root.querySelector("button.tl-needs")).toBeNull();
+    expect(tab(none.root).querySelector(".sb-badge")).toBeNull();
+    expect(tab(none.root).hasAttribute("aria-label")).toBe(false);
     none.view.unmount();
   });
 
   it("with no threads, follows the v1 line with the Open section's hint", async () => {
     const { view, root } = setup({ threads: [], versions: [version(1, at(13, 9))] });
     await loaded(root);
-    expect(texts(root)).toEqual(["v1 · published by claude"]);
+    expect(texts(root)).toEqual(["v1 · published by @claude"]);
     expect(root.querySelector(".timeline .empty-open")!.textContent).toMatch(/^Nothing open\. Press C/);
+    view.unmount();
+  });
+});
+
+describe("A thread's ✓ vN pill", () => {
+  it("shows version N's line in the timeline, marked, while it is listed; plain once it is not", async () => {
+    const { view, root, props, row, b } = setup();
+    await loaded(root);
+    const link = root.querySelector<HTMLButtonElement>(`.tl-thread:has(button.tl-row[data-row="${b.id}"]) button.tl-vlink`)!;
+    expect(link.textContent).toBe("✓ v2");
+    expect(link.title).toBe("Show v2 in the timeline");
+    // The row's own pill keeps its place, out of sight, and the row is still one control.
+    expect(row(b)!.querySelector(".tl-st")!.classList.contains("tl-st-held")).toBe(true);
+    expect(link.closest("button.tl-row")).toBeNull();
+    const line = () => root.querySelector<HTMLElement>('.tl-line[data-key="line:version:2"]')!;
+    expect(line().classList.contains("marked")).toBe(false);
+    flush(() => link.click());
+    expect(line().classList.contains("marked")).toBe(true);
+    // v2 no longer listed: the pill is words again.
+    flush(() => view.update({ ...props, versions: props.versions.slice(0, 1) }));
+    expect(root.querySelector("button.tl-vlink")).toBeNull();
     view.unmount();
   });
 });

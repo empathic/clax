@@ -185,6 +185,160 @@ async fn the_pages_beside_the_gallery_get_the_headers_fields_and_the_tags_page_i
     }
 }
 
+/// Each of the Inspect page's fields `names` in `b` equals what its route
+/// (`paths`, in order) answers `cookie`'s fetch, and the page carries no
+/// other Inspect field.
+async fn assert_inspect_fields(
+    ts: &TestServer,
+    b: &Value,
+    cookie: &str,
+    fields: &[(&str, String)],
+) {
+    for (name, path) in fields {
+        let (status, body) = fetched(ts, path, cookie).await;
+        assert_eq!(b["status"][*name], json!(status), "{name}: {b}");
+        let want = if status == 200 { body } else { Value::Null };
+        assert_eq!(b[*name], want, "{name}");
+    }
+    for name in [
+        "artifact",
+        "permissions",
+        "collections",
+        "docs",
+        "runs",
+        "run",
+    ] {
+        if !fields.iter().any(|(n, _)| *n == name) {
+            assert!(b.get(name).is_none(), "{name}: {b}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_inspect_page_carries_what_its_views_routes_answer_this_browser() {
+    let dist = dist();
+    let ts = TestServer::spawn_with_web(dist.path()).await;
+    let id = ts.publish("Totals", &[("index.html", "<p>x</p>")]).await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let put = ts
+        .authed(
+            ts.client
+                .put(format!("{}/api/artifacts/{id}/docs/notes/a", ts.base))
+                .json(&json!({"data": {"n": 1}, "lww": true})),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(put.status().is_success(), "{}", put.status());
+    let a = |p: &str| p.replace("{id}", &id);
+    let views: [(&str, Vec<(&str, String)>); 5] = [
+        ("", vec![("artifact", a("/api/artifacts/{id}"))]),
+        (
+            "?tab=declares",
+            vec![
+                ("artifact", a("/api/artifacts/{id}")),
+                ("permissions", a("/api/artifacts/{id}/permissions")),
+            ],
+        ),
+        (
+            "?tab=data&c=notes",
+            vec![
+                ("artifact", a("/api/artifacts/{id}")),
+                ("collections", a("/api/artifacts/{id}/docs:collections")),
+                (
+                    "docs",
+                    a("/api/artifacts/{id}/docs?collection=notes&limit=25"),
+                ),
+            ],
+        ),
+        (
+            "?tab=runs",
+            vec![
+                ("artifact", a("/api/artifacts/{id}")),
+                ("runs", a("/api/bot/runs?artifact={id}")),
+            ],
+        ),
+        (
+            "?file=index.html",
+            vec![("artifact", a("/api/artifacts/{id}"))],
+        ),
+    ];
+    // The owner's proven load reads every part; another viewer's, what
+    // its own routes give it (the owner's parts refused).
+    let bea = ts.viewer(Some("Bea")).await;
+    for cookie in [ts.owner_cookie(), format!("clax_viewer={}", bea.cookie)] {
+        for (q, fields) in &views {
+            let path = format!("/inspect/{id}{q}");
+            let res = local(&ts, &path, &cookie).await;
+            assert_eq!(res.status(), 200, "{path}");
+            assert_eq!(res.headers()["cache-control"], "private, no-cache");
+            let b = block(&res.text().await.unwrap()).expect(&path);
+            assert_page_fields(&ts, &b, &cookie, false, false).await;
+            assert_inspect_fields(&ts, &b, &cookie, fields).await;
+        }
+    }
+    // The owner's browser session reads the clax itself; a part whose route
+    // wants the shell's token (the documents) is refused to the load, and
+    // the page asks it again with its token (`Seeds` in
+    // web/shell/src/inspect/api.ts takes only answers that read).
+    let owner = block(
+        &local(
+            &ts,
+            &format!("/inspect/{id}?tab=data&c=notes"),
+            &ts.owner_cookie(),
+        )
+        .await
+        .text()
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(owner["artifact"]["artifact"]["title"], "Totals", "{owner}");
+    let viewer = block(
+        &local(
+            &ts,
+            &format!("/inspect/{id}?tab=data"),
+            &format!("clax_viewer={}", bea.cookie),
+        )
+        .await
+        .text()
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            viewer["status"]["collections"].as_u64(),
+            Some(401 | 403 | 404)
+        ),
+        "refused to a viewer: {viewer}"
+    );
+    // A clax that is not there: its refusal, and nothing more of it.
+    let gone = "0000000000zz";
+    let b = block(
+        &local(&ts, &format!("/inspect/{gone}"), &ts.owner_cookie())
+            .await
+            .text()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(b["status"]["artifact"], 404, "{b}");
+    assert_eq!(b["artifact"], Value::Null);
+    // An address that names no clax asks nothing of one.
+    let b = block(
+        &local(&ts, "/inspect/nope", &ts.owner_cookie())
+            .await
+            .text()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_inspect_fields(&ts, &b, &ts.owner_cookie(), &[]).await;
+}
+
 #[tokio::test]
 async fn another_viewer_gets_its_own_answers_and_none_of_the_firsts() {
     let dist = dist();

@@ -10,7 +10,7 @@
 import type { AnchorResult } from "../../../bridge/src/protocol";
 import type { Version } from "../api";
 import type { Comment, Thread } from "../threads";
-import { harnessName } from "./working-model";
+import { agentShown, harnessName } from "./working-model";
 
 export type HistoryEvent = { v: number | null; who: string; agent: boolean; verb: string };
 
@@ -18,7 +18,7 @@ export type HistoryEvent = { v: number | null; who: string; agent: boolean; verb
 export const agentName = (h: string | null | undefined): string => (h ? harnessName(h) : "agent");
 
 /** What a version tag needs of a version (all the side panel has of another page's). */
-export type VersionTag = Pick<Version, "n" | "created_at" | "agent_harness">;
+export type VersionTag = Pick<Version, "n" | "created_at" | "agent_harness"> & Pick<Partial<Version>, "agent" | "agent_name">;
 
 export function versionAt(versions: VersionTag[], iso: string): number {
   let n = 1;
@@ -27,8 +27,11 @@ export function versionAt(versions: VersionTag[], iso: string): number {
 }
 
 /** `names` turns a `resolved_by` value (`viewer:<public_id>`, `agent:<harness>`) into a name.
- * `more.working` names the agent working on the open thread now: the line ends with it. */
-export function historyOf(t: Thread, versions: VersionTag[], names: (by: string) => string, more: { working?: string | null } = {}): HistoryEvent[] {
+ * `more.working` names the agent working on the open thread now: the line ends with it.
+ * `more.agents` names agents by participant handle: a version's publisher reads as its
+ * name (@name, as the timeline writes it), else as its session's name, else as the
+ * reply's agent's, else as its harness. */
+export function historyOf(t: Thread, versions: VersionTag[], names: (by: string) => string, more: { working?: string | null; agents?: ReadonlyMap<string, string> } = {}): HistoryEvent[] {
   const out: { at: string; e: HistoryEvent }[] = [];
   // A person's event is tagged with the version current then; with no
   // versions known (another page's, not loaded yet), with none.
@@ -42,14 +45,18 @@ export function historyOf(t: Thread, versions: VersionTag[], names: (by: string)
   // A version no agent published (a live page's snapshot) is named by the
   // agent whose reply addressed the thread: the last one before it, else the first.
   const agentReplies = t.comments.filter(c => c.author_kind === "agent" && c.via_harness);
-  const replier = (at: string) => (agentReplies.filter(c => c.created_at <= at).at(-1) ?? agentReplies[0])?.via_harness;
+  const replier = (at: string) => agentReplies.filter(c => c.created_at <= at).at(-1) ?? agentReplies[0];
+  const shown = (name: string, harness?: string | null) => (name === "agent" ? name : agentShown(name, harness ?? undefined));
   for (const n of t.addressed_in ?? []) {
     const v = versions.find(x => x.n === n);
-    out.push({ at: v?.created_at ?? "", e: { v: n, who: agentName(v?.agent_harness ?? replier(v?.created_at ?? "~")), agent: true, verb: "addressed it" } });
+    const c = replier(v?.created_at ?? "~");
+    const harness = v?.agent_harness ?? c?.via_harness;
+    const named = (v?.agent && more.agents?.get(v.agent)) || v?.agent_name || (c?.agent?.name && (!v?.agent_harness || v.agent_harness === c.via_harness) ? c.agent.name : null);
+    out.push({ at: v?.created_at ?? "", e: { v: n, who: named ? shown(named, harness) : shown(agentName(harness), harness), agent: true, verb: "addressed it" } });
   }
   // A live page's address waits for the page's next snapshot to name a version.
   if (t.addressed_pending && t.status === "open") {
-    out.push({ at: t.addressed_pending.at, e: { v: null, who: agentName(t.addressed_pending.harness), agent: true, verb: "addressed it · waiting for a snapshot" } });
+    out.push({ at: t.addressed_pending.at, e: { v: null, who: shown(agentName(t.addressed_pending.harness), t.addressed_pending.harness), agent: true, verb: "addressed it · waiting for a snapshot" } });
   }
   if (t.status === "resolved" && t.resolved_by && t.resolved_at) {
     const agent = t.resolved_by.startsWith("agent:");
@@ -59,6 +66,49 @@ export function historyOf(t: Thread, versions: VersionTag[], names: (by: string)
   if (more.working && t.status === "open") out.push({ at: "~", e: { v: null, who: more.working, agent: true, verb: "working on it" } });
   // A stable sort: events at the same time keep their order.
   return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map(x => x.e);
+}
+
+/** A row of a thread card's conversation: a comment, the fold of `earlier`
+ * replies, or a history event placed among the comments. */
+export type ConversationRow<C> = { c: C } | { earlier: number } | { e: HistoryEvent };
+
+/** A thread card's conversation and what is left for the history line at
+ * its foot. Each "vN … addressed it" event sits where that version was
+ * published: after the comments made at or before the version's
+ * `created_at`, before the first one made after it. An event no comment
+ * follows (the latest address, as a rule), one whose version is not in
+ * `versions`, and every other event (sends, the resolve, "working on it",
+ * an address waiting for a snapshot) stay in `foot`, in `history`'s order.
+ * With `fold` (`foldReplies`), the hidden replies become one `earlier` row
+ * whose count is of replies only; an event placed before a hidden reply
+ * folds with it, and one placed before the first reply after the fold
+ * shows just after the fold. */
+export function conversationOf<C extends { created_at: string }>(
+  comments: readonly C[],
+  history: readonly HistoryEvent[],
+  versions: readonly Pick<VersionTag, "n" | "created_at">[],
+  fold: { head: number; hidden: number } | null = null,
+): { rows: ConversationRow<C>[]; foot: HistoryEvent[] } {
+  const before = new Map<number, HistoryEvent[]>();
+  const foot: HistoryEvent[] = [];
+  for (const e of history) {
+    const at = e.agent && e.v !== null && e.verb === "addressed it" ? versions.find(x => x.n === e.v)?.created_at : undefined;
+    const i = at === undefined ? -1 : comments.findIndex(c => c.created_at > at);
+    // The first comment opened the thread: no version addressed it before that.
+    const k = i < 0 ? -1 : Math.max(1, i);
+    if (k < 1 || k >= comments.length) { foot.push(e); continue; }
+    before.set(k, [...(before.get(k) ?? []), e]);
+  }
+  const rows: ConversationRow<C>[] = [];
+  comments.forEach((c, k) => {
+    if (fold && k >= fold.head && k < fold.head + fold.hidden) {
+      if (k === fold.head) rows.push({ earlier: fold.hidden });
+      return;
+    }
+    for (const e of before.get(k) ?? []) rows.push({ e });
+    rows.push({ c });
+  });
+  return { rows, foot };
 }
 
 /** The version a comment is tagged with beside its time: the thread's

@@ -4,6 +4,7 @@
 use super::Store;
 use super::approvals::Route;
 use super::artifacts::{SELECT_VERSION, live_artifact_in, row_to_version};
+use super::bot_sessions::{deliver_to_bot_in, is_live_bot_in};
 use super::threads::{AUTHOR_AGENT, AUTHOR_VIEWER, take_in, thread_in, thread_record};
 use crate::visibility::Visibility;
 use clax_core::anchor::Anchor;
@@ -212,8 +213,9 @@ pub enum SendTarget<'a> {
     Agent(&'a str),
     /// Every live owner and watcher, or untargeted when none is live; clears the thread's target.
     Everyone,
-    /// A later comment, or `@agent`: the thread's target while it is live, else as `Everyone`
-    /// (the stored target is kept, and simply no longer matches a live session).
+    /// A later comment, or `@agent`: the thread's target while it is live (a live owner or
+    /// watcher, or ClaxBot's live session, which reads what it is sent at once), else as
+    /// `Everyone` (the stored target is kept, and simply no longer matches a live session).
     Thread,
 }
 
@@ -256,7 +258,11 @@ fn targets_for(
                 |r| r.get(0),
             )?;
             Ok(match stored {
-                Some(sid) if live.contains(&sid) => (vec![sid.clone()], Some(sid)),
+                // ClaxBot's live session holds the thread: it gets every
+                // comment, and no one else (`crate::bot_sessions`).
+                Some(sid) if live.contains(&sid) || is_live_bot_in(tx, &sid)? => {
+                    (vec![sid.clone()], Some(sid))
+                }
                 _ => (live, None),
             })
         }
@@ -437,6 +443,14 @@ pub(crate) fn send_in(
             }
             touched.targets.extend(targets.iter().cloned());
         }
+    }
+    // ClaxBot reads its threads whole: what it is sent, it has read.
+    if let Some(sid) = to
+        .as_deref()
+        .filter(|_| matches!(target, SendTarget::Thread))
+        && is_live_bot_in(tx, sid)?
+    {
+        deliver_to_bot_in(tx, thread_id, sid, now)?;
     }
     touched
         .threads

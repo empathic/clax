@@ -93,6 +93,25 @@ pub(crate) fn publish_thread(ctx: &clax_realtime::feedback::FeedbackCtx, st: &St
     }
 }
 
+/// [`publish_thread`] of each of `tids` that is still a thread: after a
+/// ClaxBot run took them or its end released them
+/// (`clax_store::bot_sessions`).
+pub(crate) fn publish_threads(
+    ctx: &clax_realtime::feedback::FeedbackCtx,
+    st: &Store,
+    tids: &[String],
+) {
+    for tid in tids {
+        match st.get_thread(tid) {
+            Ok(Some(t)) => publish_thread(ctx, st, &t),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(thread = tid.as_str(), error = %e, "a thread's change was not announced");
+            }
+        }
+    }
+}
+
 /// The live session an agent reply or resolve comes from: the caller's
 /// session (`X-Clax-Session`, or the path's) is required, and must exist,
 /// not have ended, and be the caller's credential's (`grant`).
@@ -1085,7 +1104,6 @@ pub async fn comment(
     let app = s.clone();
     // A person's comment (never an agent's) on a thread ClaxBot answered
     // starts a follow-up run, or queues them for one once the active run ends.
-    let follow = !agent;
     let follow_caller = a.caller.clone();
     let bot = s.bot.clone();
     let o = s
@@ -1095,6 +1113,7 @@ pub async fn comment(
             let was_resolved = t.status == "resolved";
             let mut touched = Touched::default();
             let mut unresolved = Vec::new();
+            let mut followed = None;
             // The key is checked, and recorded, in the comment's own
             // transaction. A resend finds the comment the first write made
             // and does again what follows it, which that write may not have
@@ -1190,6 +1209,11 @@ pub async fn comment(
                         (c, unsent)
                     }
                 };
+                // Before the comment is sent: a follow-up run takes the
+                // thread, so the send goes to ClaxBot alone, as to any
+                // agent that holds a thread.
+                let ctx = clax_http::bot::caller_ctx(st, &follow_caller)?;
+                followed = super::bot::follow_up(st, &bot, &ctx, &follow_caller, &id, &tid)?;
                 if follow {
                     let (named, u) = if c.via_page {
                         (Vec::new(), Vec::new())
@@ -1238,18 +1262,15 @@ pub async fn comment(
             if !unresolved.is_empty() {
                 out["unresolved_mentions"] = json!(unresolved);
             }
-            if follow {
-                let ctx = clax_http::bot::caller_ctx(st, &follow_caller)?;
-                match super::bot::follow_up(st, &bot, &ctx, &follow_caller, &id, &tid)? {
-                    Some(super::bot::FollowUp::Started(rid)) => {
-                        out["run"] = json!({"id": rid});
-                        bot.runs.started(&rid);
-                    }
-                    Some(super::bot::FollowUp::Queued(rid)) => {
-                        out["run"] = json!({"id": rid, "queued": true});
-                    }
-                    None => {}
+            match followed {
+                Some(super::bot::FollowUp::Started(rid)) => {
+                    out["run"] = json!({"id": rid});
+                    bot.runs.started(&rid);
                 }
+                Some(super::bot::FollowUp::Queued(rid)) => {
+                    out["run"] = json!({"id": rid, "queued": true});
+                }
+                None => {}
             }
             Ok(Outcome::Done(out))
         })
@@ -1398,9 +1419,10 @@ pub async fn send(
 /// sender (the owner for the owner and the owner's agents, a connected
 /// person for them and their agents), refused before any model call with
 /// 403 `no_flag`, `credits_exhausted`, `not_configured` or
-/// `model_not_priced` (recorded as `bot.refused`). The threads are not
-/// routed to any agent. Answers the threads' views, filtered for the
-/// caller, and the run.
+/// `model_not_priced` (recorded as `bot.refused`). The run takes the
+/// threads as an agent takes one (`clax_store::bot_sessions`): each is
+/// sent, with ClaxBot as its owner, and announced. Answers the threads'
+/// views, filtered for the caller, and the run.
 async fn send_to_bot(
     s: &AppState,
     caller: &Caller,
@@ -1436,6 +1458,10 @@ async fn send_to_bot(
                 .iter()
                 .map(|t| thread_of(st, &id, t))
                 .collect::<clax_core::Result<Vec<_>>>()?;
+            // The run took them: each has ClaxBot as its owner now.
+            for t in &threads {
+                publish_thread(&ctx, st, t);
+            }
             let views = vis.filter_threads(st, &threads, ctx.codex_push(), with_path)?;
             Ok((views, super::bot::run_view(st, &run)?))
         })

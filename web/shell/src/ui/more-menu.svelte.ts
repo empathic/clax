@@ -8,6 +8,7 @@
 // at once where this browser holds the owner's proof (as the inline script
 // preloads it), else once the token says it is that shell; then it comes
 // late, in its slot.
+import type { PinsSwitch } from "../view/pins-model";
 import type { Component } from "svelte";
 import type WhoT from "./Who.svelte";
 import { getToken } from "../api";
@@ -27,10 +28,10 @@ export type UsageItem = { href: string; text: string; label: string; title: stri
 export type ThreadsItem = { open: boolean; count: number; toggle(): void };
 /** A hosted Clax's Terms of Service and Privacy Policy, which the more menu links. */
 export type LegalLinks = { terms_url: string; privacy_url: string };
-type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?(): void; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null; inspectHref?: string | null; threads?: ThreadsItem | null }>;
+type More = Component<{ rawHref: string | null; canCopy: boolean; onCopy(): void; onVersions?(): void; pageHref?: string | null; getHref?: string | null; onFork?: (() => void) | null; onClone?: (() => void) | null; onShare?: (() => void) | null; onPublish?: PublishOpener | null; onPermissions?: (() => void) | null; onAnalytics?: (() => void) | null; onPeople?: (() => void) | null; onBot?: PublishOpener | null; usage?: UsageItem | null; legal?: LegalLinks | null; inspectHref?: string | null; threads?: ThreadsItem | null; pins?: PinsSwitch | null }>;
 type CloneT = Component<{ id: string }>;
 type GetT = Component<{ id: string; ghost?: boolean }>;
-type ForkT = Component<{ shown: number; disabled: boolean; onFork(): void }>;
+type ForkT = Component<{ id: string; shown: number; title: string }>;
 type ShareT = Component<{ id: string; title: string; onComments?(on: boolean): void }>;
 type PermissionsT = Component<{ ctl: ArtifactController }>;
 type PublishT = Component<{ id: string; title: string; latest: number }>;
@@ -62,6 +63,12 @@ export const who = { get current(): typeof WhoT | null { return whoLoaded; } };
 export const forkButton = { get current(): ForkT | null { return forkLoaded; } };
 /** Get in Clax's link (an app's) once `loadMoreMenu` has loaded it, else null. */
 export const getInClax = { get current(): GetT | null { return getLoaded; } };
+let forkOpener: (() => void) | null = $state(null);
+/** What opens the Fork dialog while the Fork button is mounted (the more
+ * menu's Fork… at phone width), else null. */
+export const forkOpen = { get current(): (() => void) | null { return forkOpener; } };
+/** Sets what opens the Fork dialog (the Fork button sets it; null clears it). */
+export function setForkOpener(f: (() => void) | null): void { forkOpener = f; }
 /** The Clone dialog's host (no button of its own) once `loadMoreMenu` has loaded it, else null. */
 export const clone = { get current(): CloneT | null { return cloneLoaded; } };
 /** What opens the Clone dialog while the viewer may clone (the more menu's

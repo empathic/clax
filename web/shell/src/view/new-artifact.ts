@@ -4,7 +4,7 @@
 // live agent to build it, which the brief is sent to (the send gives the
 // agent its watch). With no live agent, a prompt to paste into one. Loaded
 // with the dialog, on the first press of New.
-import { getToken } from "../api";
+import { type ListedAgent, getToken } from "../api";
 import { readError, reasonText } from "../trouble";
 
 /** The longest title the daemon takes, in characters. */
@@ -17,10 +17,7 @@ export const MAX_BRIEF = 10_000;
  * started (spec 2026-10-21-claxbot §6.4). */
 export type Started = { artifact: { id: string; title: string }; url: string; thread: { id: string }; run?: { id: string } | null };
 
-/** One agent as `GET /api/agents` lists it: another person's agent has no
- * handle there, only its name. `person` is its person's public ID; null for
- * the owner's agents. */
-export type ListedAgent = { handle: string | null; name: string | null; person: string | null; live: boolean; harness?: string | null; builtin?: boolean };
+export type { ListedAgent };
 
 /** An agent the dialog offers: `to` is what the send names (its handle, else
  * its name); `who` is "Sam's agent" for another person's, else null. */
@@ -30,11 +27,11 @@ export type PickGroup = { label: string; mine: boolean; agents: Pick[] };
 /** Who is asking: this browser's viewer as `GET /api/viewers/me` gives it. */
 export type Me = { public_id?: string; owner?: boolean } | null | undefined;
 
-/** Why the form cannot be sent yet, or null: a title and a brief, within
- * the daemon's limits (it checks them again). */
+/** Why the form cannot be sent yet, or null: a brief, and a title if one
+ * is given, within the daemon's limits (it checks them again). */
 export function formProblem(title: string, brief: string): string | null {
+  // No title is fine: the artifact is untitled until its page names it.
   const t = title.trim();
-  if (!t) return "Give it a title.";
   if ([...t].length > MAX_TITLE) return `A title is at most ${MAX_TITLE} characters.`;
   // As any artifact title (clax_core::text::is_hidden_char): the joiners
   // (Persian and Indic words, emoji) and the direction marks (right-to-left
@@ -100,11 +97,11 @@ export function newKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-/** Starts an artifact titled `title` from `brief`, under idempotency key
+/** Starts an artifact titled `title` (blank: untitled) from `brief`, under idempotency key
  * `key`; with `build`, ClaxBot builds it at once (spec 2026-10-21-claxbot
  * §6.4). Throws a [`Refused`] when the daemon refuses. */
 export async function start(title: string, brief: string, key: string, build?: "claxbot"): Promise<Started> {
-  const res = await fetch("/api/artifacts:new", { method: "POST", headers: { ...await headers(), "idempotency-key": key }, body: JSON.stringify({ title: title.trim(), brief: brief.trim(), ...build && { build } }) });
+  const res = await fetch("/api/artifacts:new", { method: "POST", headers: { ...await headers(), "idempotency-key": key }, body: JSON.stringify({ ...title.trim() && { title: title.trim() }, brief: brief.trim(), ...build && { build } }) });
   if (!res.ok) throw await refused(res);
   return res.json() as Promise<Started>;
 }

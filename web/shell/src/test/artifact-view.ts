@@ -87,8 +87,9 @@ export function stubWidth(width: number) {
 
 /** Whether Post posts when pressed: enabled, and not waiting for the screenshot. */
 export function postReady(root: Element): boolean {
-  const b = buttonNamed(root, "Post comment");
-  return !b.disabled && b.getAttribute("aria-disabled") !== "true";
+  // The composer's post button, whatever it says ("Post comment", "Post & send to @agent").
+  const b = root.querySelector<HTMLButtonElement>('.composer button[type="submit"]');
+  return !!b && !b.disabled && b.getAttribute("aria-disabled") !== "true";
 }
 
 /** A button's text without its `aria-hidden` parts (a keycap), as its accessible name reads. */

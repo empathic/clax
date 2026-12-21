@@ -109,6 +109,13 @@ function part(name) {
 const lazyKey = () => Object.keys(manifest).find(m => m.endsWith("src/ui/gallery-working.ts"))
   ?? Object.keys(manifest).find(m => manifest[m].name === "gallery-working" && manifest[m].isDynamicEntry);
 
+// The more menu's and the roster's keys in the manifest, which the artifact
+// entry loads after its first paint: each one's source, or its chunk when
+// another chunk imports from it too (Who's chunk holds the agent card's
+// state, `ui/agent-card.svelte.ts`, which the sidebar's chunk imports).
+const paintedKeys = () => [["src/ui/MoreMenu.svelte", "MoreMenu"], ["src/ui/Who.svelte", "Who"]]
+  .map(([src, name]) => Object.keys(manifest).find(m => m.endsWith(src)) ?? Object.keys(manifest).find(m => manifest[m].name === name && !manifest[m].isEntry));
+
 // The app's transport (`transport`), a classic script of its own that only
 // the shell documents an embedded core serves load, before their entry.
 const sizes = { gallery: entry("index.html"), artifact: entry("artifact.html"), bridge: gz("_clax/bridge.js"), transport: gz("_clax/transport.js") };
@@ -126,7 +133,7 @@ const sizes = { gallery: entry("index.html"), artifact: entry("artifact.html"), 
   const stream = key("src/view/artifact-stream.ts");
   // The artifact entry loads these as it starts, before its stream opens;
   // its question surfaces' module asks for the question module.
-  const painted = ["src/ui/MoreMenu.svelte", "src/ui/Who.svelte"].map(key);
+  const painted = paintedKeys();
   const surfaces = key("src/view/artifact-questions.ts");
   const q = lazy && (manifest[lazy].dynamicImports ?? []).find(k => manifest[k].name === "index");
   if (!q || !stream || !surfaces || painted.some(k => !k)) throw new Error("dist has no question module, gallery-working, artifact-stream or artifact-questions chunk");
@@ -157,7 +164,7 @@ const sizes = { gallery: entry("index.html"), artifact: entry("artifact.html"), 
 {
   const key = k => Object.keys(manifest).find(m => m.endsWith(k));
   const panel = key("src/ui/AnalyticsPanel.svelte") ?? Object.keys(manifest).find(m => manifest[m].isDynamicEntry && manifest[m].name === "AnalyticsPanel");
-  const painted = ["artifact.html", "src/ui/MoreMenu.svelte", "src/ui/Who.svelte"].map(k => k.endsWith(".html") ? k : key(k));
+  const painted = ["artifact.html", ...paintedKeys()];
   if (!panel || painted.some(k => !k)) throw new Error("dist has no AnalyticsPanel, MoreMenu or Who chunk");
   const loaded = new Set(painted.flatMap(h => [...closure(h)].map(k => manifest[k].file)));
   sizes.analytics = [...closure(panel)].map(k => manifest[k].file).filter(f => !loaded.has(f)).reduce((n, f) => n + gz(f), 0);

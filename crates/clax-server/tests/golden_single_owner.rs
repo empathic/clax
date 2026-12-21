@@ -451,7 +451,7 @@ fn thread_by_text(ts: &TestServer, body: &str) -> String {
 /// `addressed` (refused on an artifact); `comments_resolve` on
 /// the lede thread; `watch` of Launch Plan off, then on; `publish` of
 /// Quarterly Review v3 (`if_version` 2, `addresses`), a stale `if_version`
-/// 1 publish (the conflict), a create without a title (refused), the
+/// 1 publish (the conflict), the
 /// create of Release Notes and its update to v2; `asset_upload`; `pin`, `unpin` and `open`; the `db_*` tools (`db_get`,
 /// `db_query`, `db_set`, `db_update`, a stale `db_update`, `db_str_replace`,
 /// `db_batch`, `db_delete`); `ask` on the answered and the declined
@@ -526,7 +526,6 @@ async fn write_script(
         publish,
         json!({"id": review, "if_version": 1, "html": REVIEW_V3, "note": "Stale"})
     );
-    call!(publish, json!({"html": "<p>No title</p>"}));
     let created = call!(
         publish,
         json!({"contract": "clax@1.0", "html": NOTES_V1, "description": "What changed in v2", "icon": "notes",
@@ -915,8 +914,11 @@ async fn golden_now() -> Value {
 /// `pending_capabilities`, say what of its declaration its owner approved,
 /// on every install. An artifact's `content_security_policy` says what
 /// `Content-Security-Policy` Clax sends on its own content, on every
-/// install.
-pub const ADDITIVE_KEYS: [&str; 28] = [
+/// install. An agent's `started_at` (its session's start) and `branch`
+/// (its session's, for its own person: on a single-owner install the
+/// owner, whose every agent is) are in every listing the owner reads, on
+/// every install.
+pub const ADDITIVE_KEYS: [&str; 30] = [
     "owner",
     "taken_by",
     "name",
@@ -945,6 +947,8 @@ pub const ADDITIVE_KEYS: [&str; 28] = [
     "may_approve",
     "pending_capabilities",
     "content_security_policy",
+    "started_at",
+    "branch",
 ];
 
 /// Whether `v`, the value of item 6's key `key` that the golden lacks, is
@@ -963,7 +967,8 @@ pub const ADDITIVE_KEYS: [&str; 28] = [
 /// artifact's `capabilities_in_force` a declaration, `may_approve` true and
 /// `pending_capabilities` null (the golden's artifacts declare nothing
 /// that needs approval); an artifact's `content_security_policy` `self`
-/// (every artifact made before the setting is).
+/// (every artifact made before the setting is); an agent's `started_at` a
+/// time and `branch` a branch name.
 pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
     let owners_agent = |a: &Value| {
         a.is_null()
@@ -997,6 +1002,7 @@ pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
         "may_approve" => *v == json!(true),
         "pending_capabilities" => v.is_null(),
         "content_security_policy" => *v == json!("self"),
+        "started_at" | "branch" => v.as_str().is_some_and(|t| !t.is_empty()),
         _ => false,
     }
 }
@@ -1231,15 +1237,39 @@ fn the_section_19_comparison_allows_an_ask_url_moved_to_its_place_only() {
     assert_eq!(got.other.len(), 4, "{:?}", got.other);
 }
 
+/// The golden's refused create without a title (`publish` of
+/// `<p>No title</p>`), taken out of each tier's writes. The contract no
+/// longer refuses one (docs/contract.md "Title on create": it makes an
+/// untitled artifact), so the script no longer makes it: the golden,
+/// written before, still holds it until it is next regenerated.
+fn drop_untitled_refusal(golden: &mut Value) {
+    let refused = json!({"html": "<p>No title</p>"});
+    match golden {
+        Value::Object(m) => {
+            for (k, v) in m.iter_mut() {
+                if k == "writes"
+                    && let Value::Array(w) = v
+                {
+                    w.retain(|e| !(e["tool"] == "publish" && e["args"] == refused));
+                }
+                drop_untitled_refusal(v);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(drop_untitled_refusal),
+        _ => {}
+    }
+}
+
 /// The golden check (module docs): the outputs now differ from the
 /// committed golden only as §19 lists, item 6's keys with their
 /// single-owner values, exactly [`EXPECTED_MARKS`]'s marks and none on the
 /// owner's attributed comments.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_golden_differs_only_as_section_19_lists() {
-    let committed: Value =
+    let mut committed: Value =
         serde_json::from_str(&std::fs::read_to_string(fixtures_dir().join(GOLDEN)).unwrap())
             .unwrap();
+    drop_untitled_refusal(&mut committed);
     let owner = {
         let ts = TestServer::from_fixture_with_clock(FIXTURE, FIXED_T).await;
         ts.store

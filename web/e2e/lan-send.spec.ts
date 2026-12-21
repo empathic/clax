@@ -27,12 +27,12 @@ test("a LAN viewer of a single-owner install sends to the owner's agent in one p
     const tid = await threadFrom(page, lan, aid, "The goals need a Q4 column.");
     await page.goto(`${lan}/a/${aid}?thread=${tid}`);
     const card = page.locator(`.thread-card[data-thread="${tid}"]`);
-    const send = card.locator(".send > button.primary:not(.caret)");
-    await expect(send).toHaveText(`Send to ${agent.name}`);
+    const send = card.locator(".split .go");
+    await expect(send).toHaveText(`Send to @${agent.name}`);
     await expect(send).not.toHaveAttribute("aria-haspopup", "menu");
-    await expect(card.getByRole("button", { name: "Choose the agent" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Choose who it goes to" })).toBeVisible();
     await send.click();
-    await expect(card.locator(".waiting")).toHaveText(new RegExp(`^(sent to ${agent.name}|sent, waiting for the agent.*)$`));
+    await expect(card.locator(".waiting")).toHaveText(new RegExp(`^(sent to @${agent.name}|Sent to @${agent.name}, waiting for it to pick this up.*)$`));
     const t = await (await fetch(`${d.base}/api/artifacts/${aid}/threads/${tid}`, { headers: { authorization: `Bearer ${d.token}` } })).json();
     expect(t.thread.sent_to_agent).toBe(true);
   } finally {

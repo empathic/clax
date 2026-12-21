@@ -45,9 +45,10 @@ describe("Panel", () => {
       created_at: "2026-10-05T10:00:30.000Z", agent: { name, person, person_name },
     });
     const t = { ...thread, comments: [...thread.comments, reply("c2", null, "Alex", "clax-web"), reply("c3", "u_sam", "Sam", "sam-notes")] };
-    render(Panel, { props: { link: link(state({ threads: [t as never] })) as never, now: new Date("2026-10-05T10:01:00.000Z") } });
-    expect(screen.getByText("clax-web (agent, via claude)")).toBeTruthy();
-    expect(screen.getByText("sam-notes (Sam's agent, via claude)")).toBeTruthy();
+    const { container } = render(Panel, { props: { link: link(state({ threads: [t as never] })) as never, now: new Date("2026-10-05T10:01:00.000Z") } });
+    // Each agent as its handle, a button that opens it, another person's with that person; whose and harness in its title.
+    const authors = Array.from(container.querySelectorAll(".msg.agent .author"), a => [a.querySelector("button.agent-name")?.textContent, a.textContent, a.querySelector("button.agent-name")?.getAttribute("title")]);
+    expect(authors).toEqual([["@clax-web", "@clax-web", "@clax-web (agent, via claude)"], ["@sam-notes", "@sam-notes · Sam", "@sam-notes (Sam's agent, via claude)"]]);
   });
 
   it("asks for the owner's name while the owner has none", async () => {
@@ -235,26 +236,26 @@ describe("Panel: the Send menu", () => {
   it("send menu names agents: Send goes to the owner's own agent, and the menu groups the agents by person, saying who approves first as the worker answers", async () => {
     const { l, asked } = sendLink(both);
     render(Panel, { props: { link: l as never, now: NOW } });
-    await fireEvent.click(screen.getByRole("button", { name: "Send to clax-main" }), { detail: 1 });
+    await fireEvent.click(screen.getByRole("button", { name: "Send to @clax-main" }), { detail: 1 });
     expect(l.sent).toContainEqual({ t: "send", threadId: thread.id, to: MINE });
-    await fireEvent.click(screen.getByRole("button", { name: "Choose the agent" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Choose who it goes to" }));
     // The menu loads on first open (loaded first here, so a busy run does not outwait the query).
-    await import("../../../shell/src/ui/SendMenu.svelte");
+    await import("../../../shell/src/ui/DestMenu.svelte");
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("group").map(g => g.getAttribute("aria-label"))).toEqual(["Your agents", "Sam's agents"]);
-    expect(within(menu).getByRole("menuitemradio", { name: "clax-main" }).getAttribute("aria-checked")).toBe("true");
-    await vi.waitFor(() => expect(within(menu).getByRole("menuitemradio", { name: /^clax-sam/ }).textContent).toBe("clax-sam Sam's agent Sam approves first"));
+    expect(within(menu).getAllByRole("group").map(g => g.getAttribute("aria-label"))).toEqual(["Your agents", "Sam's agents", "No one"]);
+    expect(within(menu).getByRole("menuitemradio", { name: "@clax-main" }).getAttribute("aria-checked")).toBe("true");
+    await vi.waitFor(() => expect(within(menu).getByRole("menuitemradio", { name: /^@clax-sam/ }).textContent).toBe("@clax-sam Sam's agent Sam approves first"));
     expect(asked).toEqual([[thread.id]]);
-    // Chosen, Sam's agent is named with its person.
-    await fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^clax-sam/ }));
-    await fireEvent.click(screen.getByRole("button", { name: "Send to clax-sam (Sam's)" }), { detail: 1 });
+    // Chosen for this thread, Sam's agent is named as its handle.
+    await fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^@clax-sam/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Send to @clax-sam" }), { detail: 1 });
     expect(l.sent.at(-1)).toEqual({ t: "send", threadId: thread.id, to: SAMS });
   });
 
   it("sends to the owner's own agent while the daemon has not named the panel's viewer", async () => {
     const { l } = sendLink([both[1]]);
     render(Panel, { props: { link: { ...l, state: { ...l.state, viewer: null } } as never, now: NOW } });
-    await fireEvent.click(screen.getByRole("button", { name: "Send to clax-main" }), { detail: 1 });
+    await fireEvent.click(screen.getByRole("button", { name: "Send to @clax-main" }), { detail: 1 });
     expect(l.sent).toContainEqual({ t: "send", threadId: thread.id, to: MINE });
   });
 
@@ -262,12 +263,12 @@ describe("Panel: the Send menu", () => {
     const codex = { handle: SAMS, harness: "codex", live: true, name: "clax-docs", person: alex };
     const { l } = sendLink([both[1], codex]);
     const { rerender } = render(Panel, { props: { link: l as never, now: NOW } });
-    await fireEvent.click(screen.getByRole("button", { name: "Choose the agent" }));
-    await import("../../../shell/src/ui/SendMenu.svelte");
-    await fireEvent.click(await screen.findByRole("menuitemradio", { name: "clax-docs" }));
-    expect(screen.getByRole("button", { name: "Send to clax-docs" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Choose who it goes to" }));
+    await import("../../../shell/src/ui/DestMenu.svelte");
+    await fireEvent.click(await screen.findByRole("menuitemradio", { name: "@clax-docs" }));
+    expect(screen.getByRole("button", { name: "Send to @clax-docs" })).toBeTruthy();
     await rerender({ link: { ...l, state: state({ participants: { people: [], agents: [both[1], { ...codex, live: false }] } as never }) } as never, now: NOW });
-    await fireEvent.click(screen.getByRole("button", { name: "Send to clax-main" }), { detail: 1 });
+    await fireEvent.click(screen.getByRole("button", { name: "Send to @clax-main" }), { detail: 1 });
     expect(l.sent.at(-1)).toEqual({ t: "send", threadId: thread.id, to: MINE });
   });
 
@@ -277,9 +278,9 @@ describe("Panel: the Send menu", () => {
     const send = screen.getByRole("button", { name: "Send to …" });
     expect(send.getAttribute("aria-haspopup")).toBe("menu");
     await fireEvent.click(send, { detail: 1 });
-    await import("../../../shell/src/ui/SendMenu.svelte");
+    await import("../../../shell/src/ui/DestMenu.svelte");
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("group").map(g => g.getAttribute("aria-label"))).toEqual(["Sam's agents"]);
+    expect(within(menu).getAllByRole("group").map(g => g.getAttribute("aria-label"))).toEqual(["Sam's agents", "No one"]);
     expect(l.sent.filter(m => m.t === "send")).toEqual([]);
   });
 });
@@ -370,7 +371,7 @@ describe("Panel: the site's other pages", () => {
     await import("../../../shell/src/ui/SendMenu.svelte");
     await fireEvent.click(await within(card).findByRole("menuitemradio", { name: "codex" }));
     await fireEvent.click(within(card).getByRole("button", { name: "Send to codex" }), { detail: 1 });
-    await fireEvent.click(within(card).getByRole("button", { name: "Resolve" }), { detail: 1 });
+    await fireEvent.click(within(card).getByRole("button", { name: "Resolve thread" }), { detail: 1 });
     expect(l.sent.filter(m => m.t !== "suggest")).toEqual([
       { t: "reply", threadId: T3, body: "@agent the avatar still blurs" },
       { t: "send", threadId: T3, to: A1 },

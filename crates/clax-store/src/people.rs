@@ -2485,9 +2485,11 @@ impl Store {
     pub fn live_agents(&self) -> Result<Vec<AgentRights>> {
         self.with_read(|c| {
             let ids: Vec<String> = {
-                let mut stmt = c.prepare(
-                    "SELECT id FROM sessions WHERE ended_at IS NULL ORDER BY started_at, id",
-                )?;
+                let mut stmt = c.prepare(&format!(
+                    "SELECT id FROM sessions WHERE ended_at IS NULL AND {}
+                     ORDER BY started_at, id",
+                    super::bot_sessions::HARNESS_AGENT
+                ))?;
                 stmt.query_map([], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?
             };

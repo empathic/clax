@@ -7,7 +7,7 @@ import { banner } from "../bot/model";
 import { groups } from "./attention-model";
 import type { GalleryBoot } from "./gallery-boot";
 import { SKELETON_CARDS } from "./gallery-frame";
-import { SHAPE_KEY, type Shape, cleanShape, forgetShapes, keepShape, keptShape, measureShape, shapeKeyOf } from "./gallery-shape";
+import { MAX_INSPECT, SHAPE_KEY, type Shape, cleanShape, forgetShapes, keepShape, keptShape, measureShape, shapeKeyOf } from "./gallery-shape";
 
 /** A Storage over a map, or one that throws on every call. */
 function storage(init: Record<string, string> = {}, throws = false): Storage {
@@ -87,13 +87,41 @@ describe("the kept shapes", () => {
   });
 
   it("keeps each Settings screen's shape apart, and one for every queue's view and every report's", () => {
-    expect(["/", "/tags", "/settings", "/settings/people", "/queues", "/queues/q1", "/queues/q1/t9"].map(shapeKeyOf)).toEqual(["/", "/tags", "/settings", "/settings/people", "/queues", "/queues/*", "/queues/*/*"]);
+    expect(["/", "/tags", "/settings", "/settings/people", "/queues", "/queues/q1", "/queues/q1/t9"].map(p => shapeKeyOf(p))).toEqual(["/", "/tags", "/settings", "/settings/people", "/queues", "/queues/*", "/queues/*/*"]);
     const s = storage();
     for (const k of ["/settings/people", "/queues/*", "/queues/*/*"]) keepShape(k, { w: 1280, links: 0, ban: 0, sum: 0, tb: 0, ph: 40 }, s);
     expect(keptShape("/queues/*/*", s)).toMatchObject({ ph: 40 });
     expect(keptShape("/settings/people", s)).toMatchObject({ ph: 40 });
     keepShape("/queues/q1", SHAPE, s);
     expect(keptShape("/queues/q1", s)).toBeNull();
+  });
+});
+
+describe("an Inspect page's kept shape", () => {
+  it("is kept by its whole address, so one clax's or one view's never applies to another's", () => {
+    expect(shapeKeyOf("/inspect/7q3k9mzx2b4t", "?tab=runs")).toBe("/inspect/7q3k9mzx2b4t?tab=runs");
+    expect(shapeKeyOf("/inspect/7q3k9mzx2b4t")).toBe("/inspect/7q3k9mzx2b4t");
+    expect(shapeKeyOf("/queues/q1", "?x=1")).toBe("/queues/*");
+    const s = storage();
+    keepShape("/inspect/aaaaaaaaaaaa", { ...SHAPE, ph: 400 }, s);
+    keepShape("/inspect/aaaaaaaaaaaa?tab=runs", { ...SHAPE, ph: 120 }, s);
+    expect(keptShape("/inspect/aaaaaaaaaaaa", s)).toMatchObject({ ph: 400 });
+    expect(keptShape("/inspect/aaaaaaaaaaaa?tab=runs", s)).toMatchObject({ ph: 120 });
+    expect(keptShape("/inspect/bbbbbbbbbbbb", s)).toBeNull();
+    // An address too long to keep is not kept.
+    keepShape(`/inspect/aaaaaaaaaaaa?file=${"x".repeat(500)}`, SHAPE, s);
+    expect(Object.keys(JSON.parse(s.getItem(SHAPE_KEY)!))).toHaveLength(2);
+  });
+
+  it("keeps the newest MAX_INSPECT of them, and every other page's beside them", () => {
+    const s = storage();
+    keepShape("/tags", SHAPE, s);
+    for (let i = 0; i < MAX_INSPECT + 5; i++) keepShape(`/inspect/${String(i).padStart(12, "0")}`, { ...SHAPE, ph: i }, s);
+    const keys = Object.keys(JSON.parse(s.getItem(SHAPE_KEY)!));
+    expect(keys.filter(k => k.startsWith("/inspect/"))).toHaveLength(MAX_INSPECT);
+    expect(keys).toContain("/tags");
+    expect(keptShape(`/inspect/${String(4).padStart(12, "0")}`, s)).toBeNull();
+    expect(keptShape(`/inspect/${String(MAX_INSPECT + 4).padStart(12, "0")}`, s)).toMatchObject({ ph: MAX_INSPECT + 4 });
   });
 });
 
@@ -209,6 +237,11 @@ describe("the inline clax-shape script", () => {
     expect(run({ kept, path: "/queues/q7", kind: "page" })).toMatchObject({ sk: ["ph"], vars: { "--sk-ph": "300px" } });
     expect(run({ kept, path: "/queues/q7", kind: "page", width: 390 })).toMatchObject({ sk: [], vars: {} });
     expect(run({ kept: { "/": { ...SHAPE, empty: true, tile: 1, need: 0, rest: 1 } } }).sk).toEqual(["sum", "tb", "known", "empty", "tile"]);
+    // An Inspect page: the shape kept for its own address, query and all, and none for another clax's or view's.
+    const inspect = { "/inspect/aaaaaaaaaaaa?tab=runs": { w: 1280, links: 120, ban: 0, sum: 0, tb: 0, ph: 222 } };
+    expect(run({ kept: inspect, path: "/inspect/aaaaaaaaaaaa", search: "?tab=runs", kind: "page" })).toMatchObject({ sk: ["ph"], vars: { "--sk-ph": "222px" } });
+    expect(run({ kept: inspect, path: "/inspect/aaaaaaaaaaaa", kind: "page" })).toMatchObject({ sk: [], vars: {} });
+    expect(run({ kept: inspect, path: "/inspect/bbbbbbbbbbbb", search: "?tab=runs", kind: "page" })).toMatchObject({ sk: [], vars: {} });
   });
 
   it("reads nothing of the block on a load through history, using the kept shape instead", () => {

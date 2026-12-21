@@ -3,9 +3,11 @@
 <script lang="ts" module>
   /** The threads of other pages open in place, by ID (IDs are unique across artifacts). */
   let unfolded: string[] = $state([]);
+  import { replyDrafts } from "./reply-drafts";
   /** With the views, the reply drafts left unsent in cards that went, by
-   * thread ID, for the page's life; given back to the thread's next card. */
-  const drafts = new Map<string, string>();
+   * thread ID, for the page's life; given back to the thread's next card
+   * (a pin card's too: `replyDrafts`). */
+  const drafts = replyDrafts;
 </script>
 
 <script lang="ts">
@@ -15,8 +17,9 @@
   // a page the version does not hold (Detached); then resolved threads.
   import type { Snippet } from "svelte";
   import type { AnchorResult } from "../../../bridge/src/protocol";
-  import type { Participants, Version } from "../api";
+  import type { ListedAgent, Participants, Version } from "../api";
   import type { Decided } from "../view/changelog-model";
+  import type { PinsSwitch } from "../view/pins-model";
   import type { SidebarView } from "./sidebar-view.svelte";
   import type { WholeHost } from "../view/whole-comment";
   import { relativeTime } from "../format";
@@ -25,8 +28,9 @@
   import { guardedAction, keyboardTrail } from "../view/trail";
   import { agentName, historyOf, isOutdated } from "../view/history-model";
   import { needsTicking, pageLabel, sidebarSections } from "../view/sidebar-model";
-  import { type Working, agentNames, newestFirst, stripText, threadAgent, threadMarker } from "../view/working-model";
+  import { type Working, agentNames, agentShown, newestFirst, stripText, threadAgent, threadMarker } from "../view/working-model";
   import { sendsFor } from "../view/send-menu";
+  import { mentionables } from "../view/mention-model";
   import { tick } from "svelte";
   import SendButton from "./SendButton.svelte";
   import ThreadCard from "./ThreadCard.svelte";
@@ -43,9 +47,14 @@
     /** Fixed clock for tests; without it the sidebar ticks each second while a label shows elapsed time, else every 30 s. */
     now?: Date;
     selected: string | null;
+    /** The thread this viewer just posted with the drawer open: its row and card say New; `onFresh` hears the viewer act on its row. */
+    fresh?: string | null; onFresh?(): void;
     onSelect(t: Thread): void;
-    onSend(t: Thread): void;
+    /** Sends `t`: to the agent `to` names, to any agent with `to` null, or, without `to`, to the sidebar's target. */
+    onSend(t: Thread, to?: string | null): void;
     onResolve(t: Thread): void;
+    /** Puts a thread a card resolved back as it was, `before` (the resolve's Undo); without it, the card reopens it with `onResolve`. */
+    onUndo?(before: Thread): void;
     /** Posts a reply; a promise it answers rejects when the post failed, and the box keeps the text. */
     onReply(t: Thread, body: string): void | Promise<unknown>;
     /** Hears the thread whose card the pointer is over, and null when it leaves. */
@@ -67,6 +76,13 @@
     working?: Working[];
     /** The artifact's agents, which name the working ones. */
     agents?: Participants["agents"];
+    /** The artifact's people, whom a reply can @mention. */
+    people?: Participants["people"];
+    /** The live agents an `@name` reaches, those not on the artifact
+     * included (`ViewState.reach`); null until `onWant` asked for them. */
+    reach?: ListedAgent[] | null;
+    /** A reply box took the focus or an `@` was typed in it. */
+    onWant?(): void;
     /** Comment mode is on: the working strip leaves its haiku out. */
     commenting?: boolean;
     /** The open threads the viewer is in. */
@@ -88,8 +104,6 @@
     onNote?(v: string): void;
     onSendSelection?(): void;
     onSendUnsent?(): void;
-    /** The IDs of threads ClaxBot took, which are not unsent. */
-    claimed?: readonly string[];
     /** The agent picker chose `handle`. */
     onChoose?(handle: string): void;
     /** The pins' numbers, when `threads` is a filtered part of the threads they were counted over. */
@@ -127,9 +141,10 @@
     /** The view shown, its switch, and the side the timeline's band is on
      * (the sidebar's outer edge; right by default): with it, the sidebar
      * leads its list with the Timeline | Threads tabs, which load apart
-     * (SidebarViews.svelte). Without it (the extension's side panel), the
-     * thread list alone. */
-    view?: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right" };
+     * (SidebarViews.svelte), and is named Activity, as the drawer is.
+     * Without it (the extension's side panel), the thread list alone, named
+     * Comment threads. */
+    view?: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right"; pins?: PinsSwitch | null };
     /** The New comment box, the working strips, the Addressed group, the
      * views (with `view`) and the selection bar, already loaded (the
      * artifact view's sidebar chunk carries them), so the sidebar renders
@@ -148,7 +163,7 @@
   const detached = $derived(rest(s.detached));
   const resolvedRest = $derived(rest(s.resolved));
   const agentsByHandle = $derived(agentNames(p.working ?? [], p.agents ?? []));
-  const names = (t: Thread) => (by: string) => by.startsWith("agent:") ? agentName(by.slice(6)) : resolvedByLabel(by, p.me, t.resolved_by_name);
+  const names = (t: Thread) => (by: string) => by.startsWith("agent:") ? agentShown(agentName(by.slice(6)), by.slice(6)) : resolvedByLabel(by, p.me, t.resolved_by_name);
   // A collapsed group opens when the selected card newly enters it (a new
   // selection, or the selected card moving there), or when the card the
   // viewer just resolved arrives there within RESOLVE_OPEN_MS. A group the
@@ -183,12 +198,17 @@
   const pick = $derived(!chosen && !!p.agents?.some(a => a.live));
   // Another Clax's agent's name already says whose Clax it relays from.
   const theirs = $derived(!!chosen?.person && !chosen.via && (own === undefined ? !chosen.person.owner : chosen.person.public_id !== own));
-  const target = $derived(chosen ? `${agentsByHandle.get(chosen.handle)}${theirs ? ` (${chosen.person!.name}'s)` : ""}` : pick ? "…" : p.agent);
+  // Agents read as @name here as everywhere (agentShown).
+  const agentAt = $derived(agentShown(p.agent));
+  const target = $derived(chosen ? `${agentShown(agentsByHandle.get(chosen.handle) ?? chosen.handle)}${theirs ? ` (${chosen.person!.name}'s)` : ""}` : pick ? "…" : agentAt);
   const ticked = $derived(new Set(p.selection?.ids ?? []));
+  // Who a reply's `@` can name, and where a card's Send can go.
+  const who = $derived(mentionables(p.agents ?? [], p.people, { me: p.me?.public_id, owner: !!p.me?.owner, reach: p.reach, working: new Set((p.working ?? []).map(w => w.agent)) }));
+  const dests = $derived({ agents: p.agents ?? [], target: p.sendTo ?? null, names: agentsByHandle, me, own, aid: asks, onChoose: p.onChoose });
   // The cards in the order shown, for a Shift range: the Addressed group,
   // Open, then Detached (the timeline gives its own).
   const order = $derived([...group, ...open, ...detached].filter(t => selectable(t, false)).map(t => t.id));
-  const unsentCount = $derived(unsent(p.threads, p.claimed).length);
+  const unsentCount = $derived(unsent(p.threads).length);
   let unsentHint: string | null = $state(null);
   $effect(() => keyboardTrail.onClear(() => { unsentHint = null; }));
   // A card resolved or reopened from inside it moves to another group, where
@@ -228,7 +248,7 @@
   // box already out of the document: a draft is dropped on "" only while
   // the thread's box is here and empty, as the viewer emptied it. Who else
   // sees it typed is the live layers' alone.
-  const replyBox = (id: string) => [...(aside?.querySelectorAll<HTMLElement>(".thread-card") ?? [])].find(c => c.dataset.thread === id)?.querySelector<HTMLInputElement>('input[aria-label="Reply"]');
+  const replyBox = (id: string) => [...(aside?.querySelectorAll<HTMLElement>(".thread-card") ?? [])].find(c => c.dataset.thread === id)?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]');
   const replyText = (t: Thread, text: string) => {
     if (p.view) {
       if (text.trim()) drafts.set(t.id, text);
@@ -256,18 +276,13 @@
      there, and the row's close) a thread of another page is unfolded, the
      row being its fold: folding the card closes the row. -->
 {#snippet card(t: Thread, row?: { order: string[]; close(): void })}
-    <ThreadCard {t} n={(p.numbers ?? s.numbers).get(t.id)} now={clock.now} me={p.me} selected={p.selected} file={s.file}
-      history={historyOf(t, p.versions, names(t), { working: t.status === "open" ? threadAgent(p.working ?? [], t.id, agentsByHandle) : null })}
-      marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} when={relativeTime(t.created_at, clock.now)}
+    <ThreadCard {t} n={(p.numbers ?? s.numbers).get(t.id)} now={clock.now} me={p.me} selected={p.selected} file={s.file} fresh={!row && p.fresh === t.id}
+      history={historyOf(t, p.versions, names(t), { working: t.status === "open" ? threadAgent(p.working ?? [], t.id, agentsByHandle) : null, agents: agentsByHandle })}
+      marker={t.status === "open" ? threadMarker(p.working ?? [], t.id, agentsByHandle) : null} outdated={isOutdated(t, p.resolved[t.id], p.shown)} agent={p.agent} {who} onWant={p.onWant} dests={p.readOnly ? undefined : dests} when={relativeTime(t.created_at, clock.now)}
       versions={p.versions} onSeen={p.onSeen} fold={row ? far(t) ? { open: true, onToggle: o => { if (!o) row.close(); } } : undefined : foldOf(t)} clip={p.clip} tools={far(t) ? go : undefined}
       checked={ticked.has(t.id)} onToggle={p.onToggle && !p.readOnly && !p.noSend && selectable(t, false) ? (x, shift) => p.onToggle?.(x, shift, row?.order ?? order) : undefined} readOnly={p.readOnly} noReply={!!p.noReply} noSend={p.noSend}
       writers={p.live?.writers} onReplyText={p.live || p.view ? replyText : undefined} draft={p.view ? drafts.get(t.id) : undefined}
-      onSelect={p.onSelect} onSend={p.onSend} onResolve={resolve} onReply={p.view ? replied : p.onReply} onHover={p.onHover}>
-      {#snippet send(guard: (e: Event, act: () => void) => void)}
-        <SendButton label={`Send to ${target}`} agents={p.agents ?? []} names={agentsByHandle} target={p.sendTo ?? null} {me} {own} aid={asks} threads={[t.id]}
-          onSend={e => guard(e, () => p.onSend(t))} onChoose={h => p.onChoose?.(h)} />
-      {/snippet}
-    </ThreadCard>
+      onSelect={p.onSelect} onSend={p.onSend} onResolve={resolve} onUndo={p.onUndo} onReply={p.view ? replied : p.onReply} onHover={p.onHover} />
 {/snippet}
 
 {#snippet cards(list: Thread[])}
@@ -281,10 +296,10 @@
 
 {#snippet sections()}
   {#if group.length && p.parts}
-    <p.parts.AddressedGroup n={p.decided!.n} agent={p.agent} count={group.length}>{@render cards(group)}</p.parts.AddressedGroup>
+    <p.parts.AddressedGroup n={p.decided!.n} agent={agentAt} count={group.length}>{@render cards(group)}</p.parts.AddressedGroup>
   {:else if group.length}
     {#await import("./AddressedGroup.svelte") then { default: AddressedGroup }}
-      <AddressedGroup n={p.decided!.n} agent={p.agent} count={group.length}>{@render cards(group)}</AddressedGroup>
+      <AddressedGroup n={p.decided!.n} agent={agentAt} count={group.length}>{@render cards(group)}</AddressedGroup>
     {/await}
   {/if}
   <section class="section-open">
@@ -316,12 +331,22 @@
 {/snippet}
 
 {#snippet views(SidebarViews: typeof SidebarViewsT)}
-  <SidebarViews view={p.view!} threads={p.threads} versions={p.versions} working={p.working} claimed={p.claimed} me={p.me} now={clock.now} selected={p.selected}
-    numbers={p.numbers ?? s.numbers} detached={s.detached} above={p.above} onSeen={p.onSeen} onSelect={p.onSelect} {card} {sections} {empty} note={p.noReply && p.threads.length ? p.noReply : ""} />
+  <SidebarViews view={p.view!} names={agentsByHandle} threads={p.threads} versions={p.versions} working={p.working} me={p.me} now={clock.now} selected={p.selected}
+    numbers={p.numbers ?? s.numbers} detached={s.detached} fresh={p.fresh ?? null} onFresh={p.onFresh} above={p.above} onSeen={p.onSeen} onSelect={p.onSelect} {card} {sections} {empty} note={p.noReply && p.threads.length ? p.noReply : ""} />
 {/snippet}
 
-<aside class="sidebar" aria-label="Comment threads" bind:this={aside}>
+<aside class="sidebar" aria-label={p.view ? "Activity" : "Comment threads"} bind:this={aside}>
   {#if p.questions}{@render p.questions()}{:else}<div class="questions-slot"></div>{/if}
+  <!-- Who works on what, first under the questions for the viewer: the top of Activity says it whole. -->
+  {#each newestFirst(p.working ?? []) as w (w.key)}
+    {#if p.parts}
+      <p.parts.WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} who={agentShown(agentsByHandle.get(w.agent) ?? w.harness, w.harness)} />
+    {:else}
+      {#await import("./WorkingStrip.svelte") then { default: WorkingStrip }}
+        <WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} who={agentShown(agentsByHandle.get(w.agent) ?? w.harness, w.harness)} />
+      {/await}
+    {/if}
+  {/each}
   <!-- Below the questions for the viewer, above every thread. -->
   {#if p.compose}
     {@const c = p.compose}
@@ -335,15 +360,6 @@
   {/if}
   <!-- New comments others are writing, on a spot or the whole artifact. -->
   {#if p.live}<div class="new-writers">{@render p.live.writers(null)}</div>{/if}
-  {#each newestFirst(p.working ?? []) as w (w.key)}
-    {#if p.parts}
-      <p.parts.WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} />
-    {:else}
-      {#await import("./WorkingStrip.svelte") then { default: WorkingStrip }}
-        <WorkingStrip {w} text={stripText(w, agentsByHandle, s.numbers, new Set(p.mine ?? []))} commenting={p.commenting ?? false} />
-      {/await}
-    {/if}
-  {/each}
   {#if unsentCount && p.onSendUnsent && !p.readOnly && !p.noSend && pick}
     <!-- No target yet: the bar opens the Send menu to choose one. -->
     <div class="send-unsent pick"><SendButton label={unsentLabel(unsentCount, target)} agents={p.agents ?? []} names={agentsByHandle} target={null} {me} {own} aid={asks}
