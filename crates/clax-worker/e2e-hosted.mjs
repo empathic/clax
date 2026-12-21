@@ -40,7 +40,9 @@
 //   `frame-ancestors`, and the other's approved `frame.sites` is its
 //   content's `frame-src` until the approval is withdrawn, a `304`
 //   carrying it, all as the daemon sends them; the visitor cookie set for
-//   a frame is partitioned; an
+//   a frame is partitioned; a private clax framed by one it shares to
+//   gets the framed sign-in page, whose tab's code reaches the site's
+//   hand-back page and redeems in the frame beside its own state; an
 //   old keyed asset URL serves no bytes, at most a redirect to its
 //   artifact's site;
 // - a guest with the link of a page shared for comments names themselves
@@ -749,6 +751,60 @@ async function main() {
     check(framedCookie.endsWith("; HttpOnly; Secure; SameSite=None; Partitioned"), "the visitor cookie set for a frame is partitioned", framedCookie);
     const topCookie = await visitorCookie("document");
     check(topCookie.endsWith("; HttpOnly; SameSite=Lax"), "the visitor cookie set top-level is SameSite=Lax", topCookie);
+
+    // A private clax framed by a clax it shares to: its frame gets the
+    // sign-in page (the live root's framing, its state in a partitioned
+    // cookie); the owner's top-level tab gets a code handed to the site's
+    // hand-back page; the frame redeems it beside its own state, and a code
+    // that does not redeem lands back on the sign-in page.
+    const hidden = await made("Tide private", { frame: { share: [embedder.id] } });
+    const nav = (url, headers = {}) => new Promise((resolve, reject) => {
+      const u = new URL(url);
+      const req = request({ host: u.hostname, port: u.port, path: u.pathname + u.search, headers: { host: u.host, "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe", ...headers } }, (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => { text += c; });
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, cookies: [res.headers["set-cookie"] ?? []].flat(), text }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    const NONCE_PAGE = /^default-src 'none'; script-src 'nonce-([^']+)'; style-src 'nonce-\1'; base-uri 'none'; form-action 'none'; /;
+    const signinPage = await nav(`${siteOf(hidden.id)}/`);
+    const signinCsp = signinPage.headers["content-security-policy"] ?? "";
+    check(
+      signinPage.status === 200 && NONCE_PAGE.test(signinCsp) && signinCsp.endsWith(`; ${SHELL} ${siteOf(hidden.id).replace(hidden.id, embedder.id)}`),
+      "a private clax's framed root without a session is the sign-in page, framed as its live root",
+      { status: signinPage.status, csp: signinCsp },
+    );
+    const stateCookie = signinPage.cookies.find((c) => c.startsWith("clax_site_state=")) ?? "";
+    check(stateCookie.endsWith("; Secure; SameSite=None; Partitioned"), "the sign-in page's state cookie is partitioned", signinPage.cookies);
+    const frameState = stateCookie.slice("clax_site_state=".length).split(";")[0];
+    const button = /const U="([^"]+)"/.exec(signinPage.text)?.[1] ?? "";
+    check(
+      signinPage.text.includes(">Sign in to view</button>") && signinPage.text.includes("rel=\"noopener\">Open in a tab</a>") && !signinPage.text.includes("Tide private")
+        && button.startsWith(`${origin}/site-signin?`) && button.endsWith(`&state=${frameState}&frame=1`),
+      "the sign-in page offers the tab and the link, and says nothing of the clax",
+      { button, frameState },
+    );
+    const tabbed = await ada.request.get(button, { maxRedirects: 0 });
+    const handBack = tabbed.headers().location ?? "";
+    check(tabbed.status() === 302 && handBack.startsWith(`${siteOf(hidden.id)}/_clax/session/hand-back?code=`), "the owner's tab gets a code for the site's hand-back page", { status: tabbed.status(), handBack });
+    const frameCode = new URL(handBack).searchParams.get("code");
+    const handed = await nav(handBack, { "sec-fetch-dest": "document" });
+    check(
+      handed.status === 200 && (handed.headers["content-security-policy"] ?? "").endsWith("; frame-ancestors 'none'") && handed.headers["cache-control"] === "no-store"
+        && handed.headers["referrer-policy"] === "no-referrer" && handed.text.includes(`opener.postMessage({"code":"${frameCode}","next":"/","type":"clax:site-code"},location.origin)`),
+      "the hand-back page posts the code to its opener at its own origin alone",
+      { status: handed.status, headers: handed.headers },
+    );
+    const redeemed = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F`, { cookie: `clax_site_state=${frameState}` });
+    const frameSession = redeemed.cookies.find((c) => c.startsWith("clax_site=")) ?? "";
+    check(redeemed.status === 302 && frameSession.includes("; Partitioned"), "the frame redeems the code beside its own state", { status: redeemed.status, cookies: redeemed.cookies });
+    const signedIn = await nav(`${siteOf(hidden.id)}/`, { cookie: frameSession.split(";")[0] });
+    check(signedIn.status === 200 && signedIn.text.includes("<h1>Tide private</h1>"), "the framed clax renders signed in", signedIn.status);
+    const reused = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F`, { cookie: `clax_site_state=${frameState}` });
+    check(reused.status === 200 && reused.text.includes(">Sign in to view</button>") && !reused.cookies.some((c) => c.startsWith("clax_site=")), "a code that does not redeem lands back on the sign-in page", reused.status);
 
     // Deleting the artifact erases its object.
     await api(origin, `/api/artifacts/${notes.id}`, { method: "DELETE" });
