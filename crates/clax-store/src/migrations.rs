@@ -6392,7 +6392,10 @@ mod tests {
             super::BOT_SESSIONS_MIGRATION + 1
         );
         assert!(MIGRATIONS[first + 38].contains("CREATE TABLE spaces ("));
-        assert_eq!(MIGRATIONS.len() as u32, super::SPACES_AND_ADMIN_SHARE_MIGRATION);
+        assert_eq!(
+            MIGRATIONS.len() as u32,
+            super::SPACES_AND_ADMIN_SHARE_MIGRATION
+        );
     }
 
     #[test]
@@ -8350,7 +8353,10 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::SPACES_AND_ADMIN_SHARE_MIGRATION);
+        assert_eq!(
+            user_version(&copied),
+            super::SPACES_AND_ADMIN_SHARE_MIGRATION
+        );
         assert_eq!(
             every_row(&copied),
             before,
