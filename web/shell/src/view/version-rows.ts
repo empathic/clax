@@ -1,4 +1,5 @@
 // The version menu's rows (spec §8): who published each version (on a live page, "snapshot") and when, the threads it addressed, what this viewer did about them, and its note. Loaded with the menu's panel.
+import type { ArtifactController } from "./artifact-controller";
 import type { Version } from "../api";
 import { relativeTime } from "../format";
 import type { Thread } from "../threads";
@@ -8,11 +9,15 @@ import { plainText } from "./md-load.svelte";
 /** A thread a version addressed: its pin number (null when it has none on
  * this page), and whether this viewer answered it and it is still open. */
 export type Chip = { id: string; n: number | null; open: boolean };
-export type Row = { n: number; current: boolean; latest: boolean; who: string; when: string; chips: Chip[]; did: string | null; note: string | null; label: string | null };
+export type Row = { n: number; current: boolean; latest: boolean; who: string; when: string; chips: Chip[]; did: string | null; note: string | null; label: string | null; tags: string[] };
 /** `numbers`: the pin numbering the sidebar uses; `me`: this viewer's public ID. */
 /** `live`: the artifact is a live page, whose versions are snapshots: each
  * row names its version "snapshot", and only v1 has a note ("First snapshot"). */
-export type RowInput = { versions: Version[]; latest: number; shown: number; now: Date; threads: Thread[]; numbers: Map<string, number>; me: string | null; live?: boolean };
+export type RowInput = {
+  versions: Version[]; latest: number; shown: number; now: Date; threads: Thread[]; numbers: Map<string, number>; me: string | null;
+  live?: boolean; versionTags?: Record<number, string[]> | null;
+  ctl?: ArtifactController; artifactId?: string; mayEdit?: boolean; onVersionTags?: (n: number, tags: string[]) => void;
+};
 
 /** The versions newest first. */
 export function versionRows(i: RowInput): Row[] {
@@ -33,6 +38,7 @@ export function versionRows(i: RowInput): Row[] {
       n: v.n, current: v.n === i.shown, latest: v.n === i.latest, who: i.live ? "snapshot" : v.agent_harness ? agentName(v.agent_harness) : "command line",
       when: relativeTime(v.created_at, i.now), chips, did: did.length ? did.join("; ") : null,
       note: i.live ? (v.n === 1 ? "First snapshot" : null) : v.note ?? (v.n === 1 ? "First publish" : null), label: v.label,
+      tags: i.versionTags?.[v.n] ?? v.tags ?? [],
     };
   });
 }

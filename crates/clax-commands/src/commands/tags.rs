@@ -11,12 +11,24 @@ use serde_json::{Value, json};
 pub struct TagArgs {
     /// The artifact: its ID or URL.
     pub target: String,
-    /// A tag to add, by name or ID. Repeatable.
+    /// Tag this version of the artifact instead of the artifact itself
+    /// (freeform per-artifact labels, 1–64 chars, max 20 per version).
+    #[arg(long)]
+    pub version: Option<u32>,
+    /// A tag to add (by name or ID for an artifact, or any freeform label with
+    /// --version). Repeatable.
     #[arg(long)]
     pub add: Vec<String>,
-    /// A tag to remove, by name or ID. Repeatable.
+    /// A tag to remove. Repeatable.
     #[arg(long)]
     pub remove: Vec<String>,
+    /// Replace all tags with these values (cannot combine with --add, --remove,
+    /// or --clear). Repeatable.
+    #[arg(long = "set")]
+    pub set: Vec<String>,
+    /// Clear all tags (cannot combine with --add, --remove, or --set).
+    #[arg(long)]
+    pub clear: bool,
 }
 
 #[derive(clap::Args)]
@@ -105,16 +117,79 @@ pub(crate) fn names(tags: &Value) -> String {
         .join(", ")
 }
 
+/// Shared implementation for `clax tag <ID> --version <N> ...` and
+/// `clax versions tag <ID> <N> ...`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_version_tag_op(
+    cli: &crate::Cli,
+    home: &Home,
+    target: &str,
+    version: u32,
+    add: &[String],
+    remove: &[String],
+    set: &[String],
+    clear: bool,
+) -> anyhow::Result<()> {
+    if version == 0 {
+        anyhow::bail!("version must be at least 1");
+    }
+    let has_patch = !add.is_empty() || !remove.is_empty();
+    let has_set = !set.is_empty();
+    if (clear as u8) + (has_set as u8) + (has_patch as u8) > 1 {
+        anyhow::bail!("pass only one of --clear, --set, or --add/--remove");
+    }
+    if !clear && !has_set && !has_patch {
+        anyhow::bail!("pass --add, --remove, --set, or --clear");
+    }
+    let id = super::open::id_from(target)?;
+    let c = Client::connect(home, cli.port_for(home)?)?;
+    let path = format!("/api/artifacts/{id}/versions/{version}/tags");
+    let res = if clear {
+        c.send(reqwest::Method::PUT, &path, Some(&json!({"tags": []})))?
+    } else if has_set {
+        c.send(reqwest::Method::PUT, &path, Some(&json!({"tags": set})))?
+    } else {
+        c.patch(&path, &json!({"add": add, "remove": remove}))?
+    };
+    super::print(cli, res, |j| {
+        let tags: Vec<&str> = j["tags"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        if tags.is_empty() {
+            format!("{id} v{version} carries no tags")
+        } else {
+            format!("{id} v{version} carries {}", tags.join(", "))
+        }
+    });
+    Ok(())
+}
+
 pub fn run_tag(cli: &crate::Cli, home: &Home, a: &TagArgs) -> anyhow::Result<()> {
-    if a.add.is_empty() && a.remove.is_empty() {
+    if let Some(n) = a.version {
+        return run_version_tag_op(cli, home, &a.target, n, &a.add, &a.remove, &a.set, a.clear);
+    }
+    let has_patch = !a.add.is_empty() || !a.remove.is_empty();
+    let has_set = !a.set.is_empty();
+    if (a.clear as u8) + (has_set as u8) + (has_patch as u8) > 1 {
+        anyhow::bail!("pass only one of --clear, --set, or --add/--remove");
+    }
+    if !a.clear && !has_set && !has_patch {
         anyhow::bail!("pass --add or --remove (tag names)");
     }
     let id = super::open::id_from(&a.target)?;
     let c = Client::connect(home, cli.port_for(home)?)?;
-    let res = c.patch(
-        &format!("/api/artifacts/{id}/tags"),
-        &json!({"add": a.add, "remove": a.remove}),
-    )?;
+    let path = format!("/api/artifacts/{id}/tags");
+    let res = if a.clear {
+        c.send(reqwest::Method::PUT, &path, Some(&json!({"tags": []})))?
+    } else if has_set {
+        c.send(reqwest::Method::PUT, &path, Some(&json!({"tags": a.set})))?
+    } else {
+        c.patch(&path, &json!({"add": a.add, "remove": a.remove}))?
+    };
     super::print(cli, res, |j| {
         let tags = names(&j["tags"]);
         if tags.is_empty() {
