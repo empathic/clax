@@ -849,6 +849,34 @@ mod tests {
     }
 
     #[test]
+    fn the_site_policy_reads_the_setting_and_the_active_declaration_together() {
+        use crate::site_sessions::{ContentSecurityPolicy, SitePolicyRow};
+        let (_d, st) = store();
+        let b = "8r4m0nay3c5v";
+        let caps = json!({"frame": {"sites": [b], "share": "*"}});
+        let a = artifact_declaring(&st, caps.clone());
+        // The site waits: the active declaration has the share alone.
+        assert_eq!(
+            st.site_policy(&a).unwrap(),
+            SitePolicyRow {
+                content_security_policy: ContentSecurityPolicy::SelfOnly,
+                capabilities: json!({"frame": {"share": "*"}}),
+            }
+        );
+        approve(&st, &a);
+        assert_eq!(st.site_policy(&a).unwrap().capabilities, caps);
+        // An artifact with nothing to read frames nothing.
+        let missing = ArtifactId::parse("9z9z9z9z9z9z").unwrap();
+        assert_eq!(
+            st.site_policy(&missing).unwrap(),
+            SitePolicyRow {
+                content_security_policy: ContentSecurityPolicy::SelfOnly,
+                capabilities: json!({}),
+            }
+        );
+    }
+
+    #[test]
     fn a_frame_list_naming_its_own_artifact_is_refused() {
         let (_d, st) = store();
         let a = artifact_declaring(&st, json!({}));
