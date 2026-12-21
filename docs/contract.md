@@ -8887,9 +8887,13 @@ served with are described under "Security model"):
   `<scheme>://<ID>.<site domain>[:port]`, as B's own is
   (`http://<ID>.localhost:<port>` on a local daemon,
   `https://<ID>.<site domain>` on a hosted Clax, `clax://<ID>.c` in the
-  Clax app). Everything else of B (`/_clax/v/<n>/…`, a draft, the rest
-  of `/_clax/`) and a live page's snapshot keep the shell-only framing,
-  so a pinned version or a draft never renders in another site's frame.
+  Clax app). Everything else of B (`/_clax/v/<n>/…`, a draft revision
+  under `/_clax/draft/`, the rest of `/_clax/`) and a live page's snapshot
+  keep the shell-only framing, and so does every response of a draft
+  artifact (one made by `POST /api/drafts`), whatever its `frame.share`
+  says: a pinned version, a draft revision or a draft artifact never
+  renders in another site's frame. A draft artifact's own approved
+  `frame.sites` still applies to what its content frames.
 - A's own content, while A is at `self` (its pages and files at the root,
   under `/_clax/v/<n>/` and a draft's, but a file served immutable), carries
   the lockdown followed by `; frame-src 'self' data: blob: <site origin of

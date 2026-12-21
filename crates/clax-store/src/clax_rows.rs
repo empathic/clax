@@ -70,7 +70,7 @@ pub const CLAX_TABLES: &[ClaxTable] = &[
         take: Take::Update(&["id"]),
         why: "the artifact itself, deleted or not (get_artifact, site_open_to_world, \
               link_access, reach, analytics_on, content_security_policy, and with its \
-              declaration site_policy); for a hidden \
+              declaration and hidden flag site_policy); for a hidden \
               draft also its live app, whose content_security_policy it follows \
               (site_sessions.rs content_security_policy)",
     },

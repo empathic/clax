@@ -1158,3 +1158,35 @@ async fn the_visitor_cookie_set_for_a_frame_is_partitioned() {
         cookie(&top)
     );
 }
+
+#[tokio::test]
+async fn a_draft_artifact_is_framed_by_the_shell_alone_whatever_it_shares() {
+    let ts = TestServer::spawn().await;
+    let port = ts.addr.port();
+    let shells = format!("frame-ancestors 'self' http://localhost:{port} http://127.0.0.1:{port}");
+    for share in [json!([OTHER]), json!("*")] {
+        let res = ts
+            .authed(ts.client.post(format!("{}/api/drafts", ts.base)))
+            .json(
+                &json!({"of": null, "contract": "clax@1.0", "title": "Draft",
+                "capabilities": {"frame": {"share": share}},
+                "files": {"index.html": "<p>draft</p>"}}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 201);
+        let d = res.json::<Value>().await.unwrap()["draft"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // Its root and a path it lacks: the shell's framing alone.
+        for path in ["/", "/missing.html"] {
+            let p = policy(&ts.site_get(&d, path).await);
+            assert!(
+                p.starts_with(&format!("{shells}; default-src")),
+                "{share} {path}: {p}"
+            );
+        }
+    }
+}
