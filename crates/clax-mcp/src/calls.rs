@@ -44,6 +44,7 @@ pub const GIT_TOOLS: [&str; 28] = [
     "queue_resolve",
     "queue_fix",
     "queue_watch",
+    "queue_file",
     "queue_request",
 ];
 

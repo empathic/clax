@@ -349,7 +349,7 @@ const REOPEN_PARTS: &[&str] = &["body", "clip", "diagnostics", "context"];
 /// What this server says about itself on a report it receives: its
 /// version, and the commit and build `/healthz` reports
 /// ([`super::health::stamped`]), at the store's now.
-fn server_stamp(s: &AppState) -> ServerStamp {
+pub(super) fn server_stamp(s: &AppState) -> ServerStamp {
     let (commit, build) = super::health::stamped(s);
     ServerStamp {
         version: env!("CARGO_PKG_VERSION").to_string(),

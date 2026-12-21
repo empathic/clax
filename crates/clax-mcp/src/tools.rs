@@ -617,6 +617,30 @@ pub struct QueueWatchArgs {
     pub stop: Option<bool>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueueFileArgs {
+    /// The queue's ID.
+    #[serde(skip_serializing)]
+    pub queue: String,
+    /// What the report is about, on one line.
+    pub title: String,
+    /// The report, as Markdown.
+    pub body: String,
+    /// The page the report is about (http or https); the queue's own page
+    /// when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The app's own ID for what the report is about: reports that share
+    /// one are grouped, under the title of the first. Each report stands
+    /// alone when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
+    /// Data to keep with the report, as a JSON object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Map<String, Value>>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueueReplyArgs {
@@ -3754,6 +3778,25 @@ impl ClaxTools {
         }
     }
 
+    /// `queue_file`: a report filed into queue `queue` as the session's
+    /// person; the route answers `no_session` without a session and
+    /// `not_a_member` for a person who neither belongs to the queue nor has
+    /// filed into it.
+    async fn do_queue_file(&self, a: QueueFileArgs) -> Outcome {
+        check_queue_id(&a.queue)?;
+        if a.title.trim().is_empty() {
+            return Err(invalid("title must not be empty"));
+        }
+        if a.body.trim().is_empty() {
+            return Err(invalid("body must not be empty"));
+        }
+        let body = serde_json::to_value(&a).expect("report arguments serialise");
+        self.client
+            .queue_file(&a.queue, &body)
+            .await
+            .map_err(|e| self.fail(e))
+    }
+
     /// `action` (`claim`, `renew`, `release`, `resolve`, `comments`) on
     /// report `report_id` of `queue`, with `body`: the route's answer.
     async fn queue_action(
@@ -4640,6 +4683,7 @@ direct_tools!(
     queue_get,
     queue_fix,
     queue_watch,
+    queue_file,
     queue_request,
 );
 
@@ -5292,6 +5336,22 @@ impl ClaxTools {
     }
 
     #[tool(
+        description = "File a report into a queue as your person: a `title` on one line and a `body` in Markdown, with optional `url` (the page it is about, http or https; the queue's own page when left out), `external_id` (the app's own ID for what it is about, which groups the reports that share one under the first one's title) and `metadata` (a JSON object). The report is recorded as your person's, filed by this agent session, and waits `open` for whoever works the queue. Your person must belong to the queue or have filed into it before: `not_a_member` otherwise. Each call files a new report. Returns `{report, url}`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    pub async fn queue_file(
+        &self,
+        Parameters(args): Parameters<QueueFileArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_queue_file(args).await).await
+    }
+
+    #[tool(
         description = "Ask your person for a report queue (the Clax SDK's reports from an app land in one); you cannot make one yourself. Pass `name`, `origins` (the app's origins, with a pattern such as `https://app-pr-*.example.com` for previews), optionally `reporters_see` (`own`, the default, or `all`) and a `note` saying why. Your person approves or denies it in Clax, where the request opens; this call waits for the answer (`timeout_s`), and with `call_again: true` call again with `request_id` alone. Once approved the queue is your person's, and its service grant (the token and Ed25519 private key the app's backend mints reporter tokens with) is handed to you once: pass `write_env` (an absolute path, such as the app's `.env`) to have it appended there as CLAX_QUEUE, CLAX_QUEUE_TOKEN and CLAX_QUEUE_KEY, and the result says only that it wrote them. Never put the token or key in a reply, a commit or a page.",
         annotations(
             read_only_hint = false,
@@ -5819,6 +5879,7 @@ mod tests {
             "queue_get",
             "queue_fix",
             "queue_watch",
+            "queue_file",
             "queue_request",
         ] {
             assert!(ClaxTools::tools().iter().any(|t| t.name == name), "{name}");

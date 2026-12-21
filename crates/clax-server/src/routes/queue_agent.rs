@@ -3,6 +3,9 @@
 //!
 //! - `GET /api/queues/<qid>/reports?state=&cursor=` → `{reports, next}`;
 //!   `GET /api/queues/<qid>/reports/<tid>` → `{report}`.
+//! - `POST …/reports {title, body, url?, external_id?, metadata?}` → 201
+//!   `{report, url}`: an agent files a report as its own person, who is a
+//!   member of the queue or has filed into it before ([`file`]).
 //! - `POST …/reports/<tid>/claim`, `…/renew` → a lease (`{lease_id,
 //!   expires_at, fence, report}`); `…/release {note?}` → `{report}`: an
 //!   agent lets its own claim go, a person ends whoever's claim holds it.
@@ -51,25 +54,28 @@ use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use clax_core::anchor::Anchor;
 use clax_core::audit::AuditCtx;
 use clax_core::model::Session;
 use clax_core::queue::{ReportOrder, StateFilter};
-use clax_core::report::{NewFix, ResolveReason};
+use clax_core::report::{NewFix, ReporterProfile, ResolveReason};
+use clax_core::visibility::OWNER;
 use clax_core::working::StopReason;
 use clax_core::{CoreError, Event};
 use clax_http::agent::{
     Agent, DeniedToGrants, Need, QueueArtifactPatch, QueueClaim, QueueClip, QueueCommentClip,
-    QueueDiagnostics, QueueFix, QueueRelease, QueueRenew, QueueReply, QueueReportGet,
+    QueueDiagnostics, QueueFile, QueueFix, QueueRelease, QueueRenew, QueueReply, QueueReportGet,
     QueueReportPatch, QueueReportsList, QueueResolve, QueueUnwatch, QueueWatch,
 };
 use clax_http::auth::Caller;
 use clax_http::error::ApiError;
 use clax_http::identity::Identity;
+use clax_http::site_access::public_origin;
 use clax_http::state::AppState;
 use clax_http::viewer::{SameOrigin, author};
 use clax_realtime::feedback::apply;
 use clax_store::Store;
-use clax_store::queues::{ReportWriter, Verdict, Visibility};
+use clax_store::queues::{ExternalScope, NewReport, ReportWriter, Verdict, Visibility};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -249,6 +255,112 @@ pub async fn get(
         })
         .await?;
     Ok(Json(json!({"report": report})))
+}
+
+/// `POST /api/queues/<qid>/reports` body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileBody {
+    title: String,
+    body: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    external_id: Option<String>,
+    #[serde(default)]
+    metadata: Value,
+}
+
+/// `POST /api/queues/<qid>/reports {title, body, url?, external_id?,
+/// metadata?}` → 201 `{report, url}`: an agent files a report as its own
+/// person. The report's reporter is the person's public ID (never an
+/// email), with their profile, as a report they file themself through
+/// Clax is; its first comment is the agent's session's, named by its
+/// harness, and the audit log names the agent. The authority is the
+/// person's place in the queue, with no service grant or reporter token:
+/// the person must be a member of the queue, or have filed into it before
+/// ([`Store::may_file`]).
+///
+/// `url` is the page the report is about (the queue's own page in Clax
+/// when absent), and `external_id` the app's record it is about, whose
+/// title and URL its first report set; without one the report is a record
+/// of its own, so its title is always its own. The answer's `report` is as
+/// its reporter reads it, and `url` its page in Clax.
+///
+/// # Errors
+/// 400 `no_session` without an agent's session (a person files with the
+/// overlay); 404 `not_a_member` for no such queue, or one the person
+/// neither belongs to nor has filed into; 400 `invalid_args` for a bad
+/// body, and the store's refusals of bad input.
+pub async fn file(
+    State(s): State<AppState>,
+    a: Agent<QueueFile>,
+    _o: SameOrigin,
+    ctx: AuditCtx,
+    p: Result<Path<String>, PathRejection>,
+    req: Result<Json<FileBody>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let qid = path(p)?;
+    let b = body(req)?;
+    if b.title.trim().is_empty() || b.body.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "invalid_args",
+            "a report needs a title and a body",
+        ));
+    }
+    let caller = a.caller.clone();
+    let person = queue_person(&caller).ok_or(CoreError::NotAMember)?;
+    let queue_page = format!("{}/queues/{qid}", public_origin(&s));
+    let new = NewReport {
+        external_id: Some(
+            b.external_id
+                .unwrap_or_else(|| format!("clax-report:{}", clax_core::new_ulid())),
+        ),
+        url: b.url.unwrap_or_else(|| queue_page.clone()),
+        title: b.title,
+        anchor: serde_json::from_value::<Anchor>(json!({"kind": "artifact"}))
+            .expect("a whole-page anchor parses"),
+        body: b.body,
+        author_name: String::new(),
+        metadata: b.metadata,
+        revision: None,
+        clip: None,
+        context: None,
+        server: Some(super::queue_reporter::server_stamp(&s)),
+        diagnostics: None,
+    };
+    let scope = match s.hosted {
+        Some(_) => ExternalScope::Maker,
+        None => ExternalScope::Instance,
+    };
+    let (report, woken) = s
+        .store_call_async(move |st| async move {
+            let sess = agent_session(&st, &caller)?;
+            let key = person.as_deref().unwrap_or(OWNER);
+            let (rid, profile) = crate::integrations::feedback::reporter(&st, key)?;
+            if !st.may_file(&qid, person.as_deref(), &rid)? {
+                return Err(CoreError::NotAMember);
+            }
+            let profile = profile.map(|p| ReporterProfile {
+                name: p.name,
+                github: p.github,
+                ..ReporterProfile::default()
+            });
+            let (r, woken) = st
+                .file_agent_report_async(&ctx, &qid, &rid, profile.as_ref(), &sess, scope, new)
+                .await?;
+            Ok((st.as_reporter(&qid, &rid, r)?, woken))
+        })
+        .await?;
+    let tid = report.report.id.clone();
+    super::queue_reporter::announce(&s, tid.clone()).await;
+    super::queue_reporter::wake_watchers(&s, woken).await;
+    let url = format!("{queue_page}/{tid}");
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"report": report, "url": url})),
+    )
+        .into_response())
 }
 
 /// `POST /api/queues/<qid>/reports/<tid>/claim` → the lease: an agent's

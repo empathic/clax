@@ -337,6 +337,7 @@ mod l10 {
         ("queue_requests::approve", NoArtifact),
         ("queue_requests::deny", NoArtifact),
         ("queue_agent::list", NoArtifact),
+        ("queue_agent::file", NoArtifact),
         ("queue_agent::watch", NoArtifact),
         ("queue_agent::unwatch", NoArtifact),
         ("queue_agent::get", NoArtifact),

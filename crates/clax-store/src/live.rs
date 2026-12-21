@@ -880,7 +880,7 @@ impl Store {
     ) -> Result<Option<Thread>> {
         let taken = std::sync::atomic::AtomicBool::new(false);
         let made = self
-            .create_thread_then_async(ctx, id, t, |tx, tid| {
+            .create_thread_then_async(ctx, id, t, None, |tx, tid| {
                 let mut after = Vec::new();
                 if let Some(path) = live_path {
                     tx.execute(

@@ -1226,6 +1226,20 @@ impl DaemonClient {
         .await
     }
 
+    /// `POST /api/queues/<qid>/reports {title, body, url?, external_id?,
+    /// metadata?}`: the session files a report as its person; `{report,
+    /// url}`.
+    pub async fn queue_file(&self, qid: &str, body: &Value) -> Result<Value> {
+        self.json(|c| {
+            c.request(
+                reqwest::Method::POST,
+                &format!("/api/queues/{}/reports", encode_segment(qid)),
+            )
+            .json(body)
+        })
+        .await
+    }
+
     /// `POST /api/queues/<qid>/watch` (`on`) or `DELETE` (not `on`): the
     /// session watches the queue, or no longer does.
     pub async fn queue_watch(&self, qid: &str, on: bool) -> Result<()> {

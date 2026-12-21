@@ -8,7 +8,7 @@ use super::feedback::{Delivery, deliveries_in, id_array};
 use super::linked::{CommentKey, Keyed};
 use clax_core::anchor::Anchor;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
-use clax_core::model::{Comment, Thread};
+use clax_core::model::{Comment, Session, Thread};
 use clax_core::{ArtifactId, CoreError, Result, new_ulid};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashMap;
@@ -881,7 +881,7 @@ impl Store {
         id: &ArtifactId,
         t: NewThread,
     ) -> Result<Thread> {
-        self.create_thread_inner(ctx, id, t, &[], None, |_, _| Ok((None, Vec::new())))
+        self.create_thread_inner(ctx, id, t, None, &[], None, |_, _| Ok((None, Vec::new())))
             .await
             .map(Keyed::made)
     }
@@ -912,7 +912,7 @@ impl Store {
         t: NewThread,
         hidden: &[String],
     ) -> Result<Thread> {
-        self.create_thread_inner(ctx, id, t, hidden, None, |_, _| Ok((None, Vec::new())))
+        self.create_thread_inner(ctx, id, t, None, hidden, None, |_, _| Ok((None, Vec::new())))
             .await
             .map(Keyed::made)
     }
@@ -934,7 +934,7 @@ impl Store {
         hidden: &[String],
         key: Option<CommentKey<'_>>,
     ) -> Result<Keyed<Thread>> {
-        self.create_thread_inner(ctx, id, t, hidden, key, |_, _| Ok((None, Vec::new())))
+        self.create_thread_inner(ctx, id, t, None, hidden, key, |_, _| Ok((None, Vec::new())))
             .await
     }
 
@@ -942,18 +942,20 @@ impl Store {
     /// ID in the transaction that writes it: an error from `then` rolls the
     /// thread back. `then` answers the `live_path` it set, which
     /// `thread.open` records, and the events of what else it changed,
-    /// recorded under `ctx` after the thread's own.
+    /// recorded under `ctx` after the thread's own. The first comment is
+    /// agent session `via`'s when given, else a viewer's.
     pub(crate) async fn create_thread_then_async(
         &self,
         ctx: &AuditCtx,
         id: &ArtifactId,
         t: NewThread,
+        via: Option<&Session>,
         then: impl FnOnce(
             &rusqlite::Transaction<'_>,
             &str,
         ) -> Result<(Option<String>, Vec<clax_core::audit::AuditRecord>)>,
     ) -> Result<Thread> {
-        self.create_thread_inner(ctx, id, t, &[], None, then)
+        self.create_thread_inner(ctx, id, t, via, &[], None, then)
             .await
             .map(Keyed::made)
     }
@@ -962,11 +964,13 @@ impl Store {
     /// refused as one on a file the version lacks
     /// ([`Store::create_thread_hiding`]), keyed `key`
     /// ([`Store::create_thread_keyed_async`]).
+    #[allow(clippy::too_many_arguments)]
     async fn create_thread_inner(
         &self,
         ctx: &AuditCtx,
         id: &ArtifactId,
         t: NewThread,
+        via: Option<&Session>,
         hidden: &[String],
         key: Option<CommentKey<'_>>,
         then: impl FnOnce(
@@ -1010,6 +1014,11 @@ impl Store {
             }
             None => None,
         };
+        let author_kind = if via.is_some() {
+            AUTHOR_AGENT
+        } else {
+            AUTHOR_VIEWER
+        };
         let mut before = None;
         let made = self.with_tx(|tx| {
             if let Some(k) = key
@@ -1034,8 +1043,18 @@ impl Store {
             let cid = new_ulid();
             tx.execute(
                 "INSERT INTO comments (id, thread_id, author_kind, author_name, author_public_id, via_session_id, via_page, body, created_at)
-                 VALUES (?1, ?2, 'viewer', ?3, ?4, NULL, ?5, ?6, ?7)",
-                params![cid, tid, t.author_name, t.author_public_id, t.via_page, t.body, now],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    cid,
+                    tid,
+                    author_kind,
+                    t.author_name,
+                    t.author_public_id,
+                    via.map(|s| s.id.as_str()),
+                    t.via_page,
+                    t.body,
+                    now
+                ],
             )?;
             // A page's comment also carries every author of the page, fixed now (M11).
             let page_authors = if t.via_page {
@@ -1064,10 +1083,10 @@ impl Store {
             let first = Comment {
                 id: cid.clone(),
                 thread_id: tid.clone(),
-                author_kind: AUTHOR_VIEWER.to_string(),
+                author_kind: author_kind.to_string(),
                 author_name: t.author_name.clone(),
                 author_public_id: t.author_public_id.clone(),
-                via_harness: None,
+                via_harness: via.map(|s| s.harness.clone()),
                 via_page: t.via_page,
                 body: t.body.clone(),
                 created_at: now.clone(),

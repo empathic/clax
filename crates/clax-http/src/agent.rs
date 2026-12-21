@@ -294,6 +294,7 @@ need!(QueueRequestAsk, None, Own, DEFAULT_LIMIT);
 need!(QueueRequestGet, None, Own, DEFAULT_LIMIT);
 need!(QueueRequestTake, None, Own, DEFAULT_LIMIT);
 need!(QueueReportsList, Comments, "read", Own, DEFAULT_LIMIT);
+need!(QueueFile, Comments, "reply", Own, DEFAULT_LIMIT);
 need!(QueueWatch, Comments, "watch", Own, DEFAULT_LIMIT);
 need!(QueueUnwatch, Comments, "watch", Own, DEFAULT_LIMIT);
 need!(QueueReportGet, Comments, "read", Own, DEFAULT_LIMIT);
@@ -542,6 +543,7 @@ pub const ROUTES: &[(&str, &str, NeedInfo)] = &[
         QueueRequestTake::INFO,
     ),
     ("GET", "/api/queues/{qid}/reports", QueueReportsList::INFO),
+    ("POST", "/api/queues/{qid}/reports", QueueFile::INFO),
     ("POST", "/api/queues/{qid}/watch", QueueWatch::INFO),
     ("DELETE", "/api/queues/{qid}/watch", QueueUnwatch::INFO),
     (
@@ -702,6 +704,7 @@ pub const ROUTE_NEEDS: &[RouteNeed] = &[
     route_need!("queue_requests::get", QueueRequestGet),
     route_need!("queue_requests::take", QueueRequestTake),
     route_need!("queue_agent::list", QueueReportsList),
+    route_need!("queue_agent::file", QueueFile),
     route_need!("queue_agent::watch", QueueWatch),
     route_need!("queue_agent::unwatch", QueueUnwatch),
     route_need!("queue_agent::get", QueueReportGet),

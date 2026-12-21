@@ -2323,6 +2323,57 @@ impl Store {
             .map(|(report, _)| report)
     }
 
+    /// Whether agents of `person` (`None`: the owner), who files as
+    /// `reporter_id`, may file reports into queue `qid`: `person` is a
+    /// member of it, or has a report in it already.
+    ///
+    /// # Errors
+    /// [`CoreError::NotAMember`] for no such queue.
+    pub fn may_file(&self, qid: &str, person: Option<&str>, reporter_id: &str) -> Result<bool> {
+        self.with_read(|c| {
+            let q = queue_in(c, qid)?.ok_or(CoreError::NotAMember)?;
+            if role_in(c, &q, person)?.is_some() {
+                return Ok(true);
+            }
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM threads WHERE queue_id = ?1 AND reporter_id = ?2)",
+                params![qid, reporter_id],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Files report `r` to queue `qid` from agent session `sess`, as its
+    /// person: reporter `reporter_id`, with `profile`. As
+    /// [`Store::file_report_touched_async`] does, but with no reporter
+    /// token, and the first comment is the session's, named by its harness
+    /// (`r.author_name` is not read). Whether the person may file is the
+    /// caller's to check ([`Store::may_file`]). Answers the report as its
+    /// reporter reads it, and the sessions woken.
+    ///
+    /// # Errors
+    /// [`Store::file_report_touched_async`]'s.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn file_agent_report_async(
+        &self,
+        ctx: &AuditCtx,
+        qid: &str,
+        reporter_id: &str,
+        profile: Option<&ReporterProfile>,
+        sess: &Session,
+        scope: ExternalScope,
+        r: NewReport,
+    ) -> Result<(Report, Touched)> {
+        check_reporter_id(reporter_id)?;
+        let r = NewReport {
+            author_name: sess.harness.clone(),
+            ..r
+        };
+        let by = Some((reporter_id, profile));
+        self.file_report_inner(ctx, qid, by, Some(sess), scope, r)
+            .await
+    }
+
     /// Files report `r` to queue `qid` by `reporter` (the reporter token
     /// it came with; `None` otherwise). Finds or makes the external
     /// artifact `r.external_id` names, or the page URL without its route
@@ -2356,13 +2407,28 @@ impl Store {
         scope: ExternalScope,
         r: NewReport,
     ) -> Result<(Report, Touched)> {
-        let q = self.queue(qid)?.ok_or(CoreError::NotAMember)?;
         if let Some(tok) = reporter {
             check_reporter_id(&tok.reporter_id)?;
             if tok.queue_id != qid {
                 return Err(CoreError::NotAMember);
             }
         }
+        let by = reporter.map(|t| (t.reporter_id.as_str(), t.profile.as_ref()));
+        self.file_report_inner(ctx, qid, by, None, scope, r).await
+    }
+
+    /// [`Store::file_report_touched_async`] as `reporter` (their ID and
+    /// profile), the first comment agent session `via`'s when given.
+    async fn file_report_inner(
+        &self,
+        ctx: &AuditCtx,
+        qid: &str,
+        reporter: Option<(&str, Option<&ReporterProfile>)>,
+        via: Option<&Session>,
+        scope: ExternalScope,
+        r: NewReport,
+    ) -> Result<(Report, Touched)> {
+        let q = self.queue(qid)?.ok_or(CoreError::NotAMember)?;
         if let Some(problem) = r.clip.as_deref().and_then(clip_problem) {
             return Err(CoreError::invalid("invalid_clip", problem));
         }
@@ -2376,7 +2442,7 @@ impl Store {
             None => None,
         };
         let profile = reporter
-            .and_then(|t| t.profile.as_ref())
+            .and_then(|(_, profile)| profile)
             .filter(|p| !p.is_empty())
             .map(|p| serde_json::to_string(p).expect("profiles serialise"));
         let meta = match &r.metadata {
@@ -2424,14 +2490,14 @@ impl Store {
             via_page: false,
         };
         let qid_owned = qid.to_string();
-        let reporter_owned = reporter.map(|t| t.reporter_id.clone());
+        let reporter_owned = reporter.map(|(rid, _)| rid.to_string());
         let metadata = r.metadata;
         let now = self.now();
         let artifact_id = x.artifact_id.clone();
         let mut woken = Touched::default();
         let woken_in = &mut woken;
         let thread = self
-            .create_thread_then_async(ctx, &aid, t, move |tx, tid| {
+            .create_thread_then_async(ctx, &aid, t, via, move |tx, tid| {
                 tx.execute(
                     "UPDATE threads SET queue_id = ?2, reporter_id = ?3, metadata_json = ?4,
                         metadata_version = 1, report_context_json = ?5, report_server_json = ?6,
@@ -2492,7 +2558,7 @@ impl Store {
             })
             .await?;
         let vis = match reporter {
-            Some(t) => Visibility::Reporter(&t.reporter_id),
+            Some((rid, _)) => Visibility::Reporter(rid),
             None => Visibility::All,
         };
         let report = self

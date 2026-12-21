@@ -637,6 +637,185 @@ async fn the_queue_tools_list_claim_reply_and_resolve_against_a_daemon() {
     assert_eq!(v["report"]["state"], "resolved", "{v}");
 }
 
+#[tokio::test]
+async fn an_agent_files_a_report_as_its_person() {
+    let q = setup().await;
+    let sid = q.session("a").await;
+    let path = format!("/api/queues/{}/reports", q.qid);
+    let (s, v) = q
+        .agent(
+            Some(&sid),
+            "POST",
+            &path,
+            json!({"title": "Settings page split", "body": "553db32, not pushed",
+                "metadata": {"commit": "553db32"}}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let r = &v["report"];
+    let tid = r["id"].as_str().unwrap().to_string();
+    assert_eq!(r["state"], "open", "{v}");
+    let page = v["url"].as_str().unwrap();
+    assert!(
+        page.ends_with(&format!("/queues/{}/{tid}", q.qid)),
+        "{page}"
+    );
+
+    // The reporter is the owner's account ID, never an email, and the
+    // report reads whole to whoever works the queue.
+    let owner = q.ts.store.owner_public_id().unwrap();
+    let (s, v) = q
+        .agent(Some(&sid), "GET", &format!("{path}/{tid}"), json!(null))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let r = &v["report"];
+    assert_eq!(r["reporter_id"], json!(owner), "{v}");
+    assert!(!r["reporter_id"].as_str().unwrap().contains('@'), "{v}");
+    assert_eq!(r["artifact"]["title"], "Settings page split", "{v}");
+    assert_eq!(r["metadata"]["commit"], "553db32", "{v}");
+    assert_eq!(r["comments"][0]["body"], "553db32, not pushed", "{v}");
+
+    // The comment is the session's: an agent wrote it, not the person.
+    let t = q.ts.store.thread(&tid).unwrap().unwrap();
+    let c = serde_json::to_value(&t.comments[0]).unwrap();
+    assert_eq!(c["author_kind"], "agent", "{c}");
+    assert_eq!(c["via_session_id"], json!(sid), "{c}");
+
+    // A second report keeps its own title.
+    let (s, v) = q
+        .agent(
+            Some(&sid),
+            "POST",
+            &path,
+            json!({"title": "Another", "body": "b"}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["report"]["artifact"]["title"], "Another", "{v}");
+
+    // No one was given a grant for it.
+    assert!(q.ts.store.service_grants(&q.qid).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn filing_needs_an_agent_session_a_title_and_a_body() {
+    let q = setup().await;
+    let path = format!("/api/queues/{}/reports", q.qid);
+    let good = json!({"title": "t", "body": "b"});
+    let (s, v) = q.agent(None, "POST", &path, good.clone()).await;
+    assert_eq!((s, code(&v)), (400, "no_session"), "{v}");
+    let sid = q.session("a").await;
+    for bad in [
+        json!({"title": " ", "body": "b"}),
+        json!({"title": "t", "body": ""}),
+        json!({"title": "t"}),
+        json!({"title": "t", "body": "b", "reporter_id": "someone-else"}),
+    ] {
+        let (s, v) = q.agent(Some(&sid), "POST", &path, bad.clone()).await;
+        assert_eq!((s, code(&v)), (400, "invalid_args"), "{bad}: {v}");
+    }
+    let (s, v) = q
+        .agent(
+            Some(&sid),
+            "POST",
+            "/api/queues/01J0000000000000000000000A/reports",
+            good,
+        )
+        .await;
+    assert_eq!((s, code(&v)), (404, "not_a_member"), "{v}");
+    let (_, v) = q.agent(Some(&sid), "GET", &path, json!(null)).await;
+    assert_eq!(v["reports"].as_array().map(Vec::len), Some(1), "{v}");
+}
+
+#[tokio::test]
+async fn a_persons_agent_files_only_as_a_member_or_an_earlier_reporter() {
+    let q = setup_on("0.0.0.0".parse().unwrap()).await;
+    let sam = q.ts.connect_person("Sam", "clax:collaborator").await;
+    let public_id =
+        q.ts.store
+            .viewer_of_grant(&sam.grant_id())
+            .unwrap()
+            .public_id;
+    let sid = sam.register("claude", "sam-h1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/api/queues/{}/reports", q.qid);
+    let file = |title: &'static str| {
+        let (sam, sid, path) = (&sam, sid.clone(), path.clone());
+        async move {
+            let r = sam
+                .agent(
+                    "POST",
+                    &path,
+                    Some(&sid),
+                    Some(json!({"title": title, "body": "b"})),
+                )
+                .await;
+            let s = r.status().as_u16();
+            (s, r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (s, v) = file("outsider").await;
+    assert_eq!((s, code(&v)), (404, "not_a_member"), "{v}");
+
+    q.ts.store
+        .set_member(&AuditCtx::DAEMON, &q.qid, &public_id, Some(Role::Triage))
+        .unwrap();
+    let (s, v) = file("member").await;
+    assert_eq!(s, 201, "{v}");
+    let tid = v["report"]["id"].as_str().unwrap();
+    let r =
+        q.ts.store
+            .report(&q.qid, tid, clax_store::queues::Visibility::All)
+            .unwrap()
+            .unwrap();
+    let r = serde_json::to_value(&r).unwrap();
+    assert_eq!(r["reporter_id"], json!(public_id), "{r}");
+
+    // No longer a member, but a reporter here.
+    q.ts.store
+        .set_member(&AuditCtx::DAEMON, &q.qid, &public_id, None)
+        .unwrap();
+    let (s, v) = file("reporter").await;
+    assert_eq!(s, 201, "{v}");
+}
+
+#[tokio::test]
+async fn the_queue_file_tool_files_against_a_daemon() {
+    let q = setup().await;
+    let sid = q.session("mcp-1").await;
+    let log = tempfile::tempdir().unwrap();
+    let tools = clax_mcp::tools::ClaxTools::new(
+        clax_mcp::client::DaemonClient::new(q.ts.base.clone(), q.ts.token.clone(), Some(sid)),
+        q.ts.base.clone(),
+        None,
+        log.path().join("mcp.log"),
+    );
+    let call = |args: Value| {
+        let tools = tools.clone();
+        async move {
+            let r = tools
+                .call_direct(
+                    rmcp::model::CallToolRequestParams::new("queue_file")
+                        .with_arguments(args.as_object().unwrap().clone()),
+                )
+                .await
+                .unwrap();
+            let rmcp::model::CallToolResponse::Complete(r) = r else {
+                panic!("queue_file completes")
+            };
+            serde_json::to_value(r).unwrap()
+        }
+    };
+    let r = call(json!({"queue": q.qid, "title": "T", "body": "B"})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    let v: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(v["report"]["artifact"]["title"], "T", "{v}");
+    let r = call(json!({"queue": q.qid, "title": " ", "body": "B"})).await;
+    assert_eq!(r["isError"], true, "{r}");
+}
+
 /// Files another report on queue `qid` as reporter `emp-1`, with
 /// `diagnostics`.
 async fn file_into(

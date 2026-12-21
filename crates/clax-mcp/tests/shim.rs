@@ -363,6 +363,7 @@ async fn serves_the_tools_and_registers_the_harness_session() {
             "publish",
             "publish_public",
             "queue_claim",
+            "queue_file",
             "queue_fix",
             "queue_get",
             "queue_list",

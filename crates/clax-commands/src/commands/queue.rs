@@ -55,6 +55,12 @@ pub enum Cmd {
     /// --json gives the `queue_get` tool's result (`{report, diagnostics,
     /// clip, note}`).
     Show(ReportArgs),
+    /// File a report into the queue, as the agent session's person.
+    ///
+    /// The person must belong to the queue or have filed into it before.
+    /// The report is theirs, recorded as filed by the session. Prints
+    /// `filed <REPORT ID>: <URL>`; --json gives `{report, url}`.
+    File(FileArgs),
     /// Save a capture's clip PNG: the latest by default, or --capture N
     /// (0 the filing's, N the Nth reopen's).
     Clip(ClipArgs),
@@ -243,6 +249,28 @@ pub struct ReplyArgs {
 }
 
 #[derive(clap::Args)]
+pub struct FileArgs {
+    #[command(flatten)]
+    pub queue: QueueArg,
+    #[command(flatten)]
+    pub who: SessionArgs,
+    /// What the report is about, on one line.
+    pub title: String,
+    /// The report, as Markdown; `-` reads it from stdin.
+    pub body: String,
+    /// The page the report is about (default: the queue's own page).
+    #[arg(long)]
+    pub url: Option<String>,
+    /// The app's own ID for what the report is about: reports that share
+    /// one are grouped, under the title of the first.
+    #[arg(long, value_name = "ID")]
+    pub external_id: Option<String>,
+    /// Data to keep with the report, as a JSON object.
+    #[arg(long, value_name = "JSON")]
+    pub metadata: Option<String>,
+}
+
+#[derive(clap::Args)]
 pub struct FixArgs {
     #[command(flatten)]
     pub act: ActArgs,
@@ -392,6 +420,7 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
         Cmd::Create(a) => create(cli, home, &c, a),
         Cmd::Ls(a) => ls(cli, home, &c, a),
         Cmd::Show(a) => show(cli, home, &c, a),
+        Cmd::File(a) => file(cli, &c, a),
         Cmd::Clip(a) => clip(cli, &c, a),
         Cmd::Diagnostics(a) => diagnostics(cli, &c, a),
         Cmd::Claim(a) => act(cli, &c, a, "claim", json!({})),
@@ -1155,7 +1184,7 @@ fn diagnostics(cli: &crate::Cli, c: &Client, a: &CaptureArgs) -> anyhow::Result<
 
 /// What a queue write's `no_session` error adds: what a session is, where
 /// one comes from, and how to name it.
-pub const NO_SESSION_HELP: &str = "Claiming, renewing, releasing, replying, fixing and resolving act as a live Clax agent session: \
+pub const NO_SESSION_HELP: &str = "Filing, claiming, renewing, releasing, replying, fixing and resolving act as a live Clax agent session: \
      it holds the claim's 10-minute lease and is named as the author of what it writes. \
      A harness with the Clax plugin registers one when its session starts (`clax init` installs the plugins; a session started before that has none), \
      and a command run in that harness's shell finds it. \
@@ -1197,6 +1226,52 @@ fn session(c: &Client, who: &SessionArgs) -> anyhow::Result<Option<InSession>> {
     Ok(Some(InSession::new(id, cred.as_ref())))
 }
 
+/// A queue write's error, a `no_session` one with [`NO_SESSION_HELP`].
+fn write_error(e: ClientError) -> anyhow::Error {
+    let no_session = matches!(&e, ClientError::Api { error, .. } if error["code"] == "no_session");
+    let e = tools::client_error(e);
+    if no_session {
+        e.context(NO_SESSION_HELP)
+    } else {
+        e
+    }
+}
+
+/// Files the report `a` gives into its queue, in the session it names;
+/// prints the route's answer (`--json`) or the report's ID and address.
+fn file(cli: &crate::Cli, c: &Client, a: &FileArgs) -> anyhow::Result<()> {
+    let qid = queue_id(&a.queue)?;
+    if a.title.trim().is_empty() {
+        bail!("invalid_args: the title must not be empty");
+    }
+    let text = text_or_stdin(&a.body)?;
+    if text.trim().is_empty() {
+        bail!("invalid_args: the report must not be empty");
+    }
+    let mut body = json!({"title": a.title, "body": text});
+    if let Some(u) = &a.url {
+        body["url"] = json!(u);
+    }
+    if let Some(x) = &a.external_id {
+        body["external_id"] = json!(x);
+    }
+    if let Some(m) = &a.metadata {
+        let m: serde_json::Map<String, Value> = serde_json::from_str(m)
+            .map_err(|e| anyhow!("invalid_args: --metadata must be a JSON object: {e}"))?;
+        body["metadata"] = Value::Object(m);
+    }
+    let s = session(c, &a.who)?;
+    let v = tools::daemon(c, s.as_ref(), |d| async move {
+        d.queue_file(&qid, &body).await
+    })?
+    .map_err(write_error)?;
+    if cli.json {
+        return print_json(&v);
+    }
+    println!("filed {}: {}", cell(&v["report"]["id"]), cell(&v["url"]));
+    Ok(())
+}
+
 /// `action` (`claim`, `renew`, `release`, `comments`, `fix`, `resolve`)
 /// with `body` on the report `a` names, in the session it names; prints
 /// the route's answer (`--json`) or a line saying what changed.
@@ -1208,16 +1283,7 @@ fn act(cli: &crate::Cli, c: &Client, a: &ActArgs, action: &str, body: Value) -> 
     let v = tools::daemon(c, s.as_ref(), |d| async move {
         d.queue_report_action(&q, &t, &act, &body).await
     })?
-    .map_err(|e| {
-        let no_session =
-            matches!(&e, ClientError::Api { error, .. } if error["code"] == "no_session");
-        let e = tools::client_error(e);
-        if no_session {
-            e.context(NO_SESSION_HELP)
-        } else {
-            e
-        }
-    })?;
+    .map_err(write_error)?;
     if cli.json {
         return print_json(&v);
     }
