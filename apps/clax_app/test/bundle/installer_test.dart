@@ -206,6 +206,26 @@ void main() {
     expect(me.api.approved, isEmpty);
   });
 
+  test('a waiting frame site is never approved here', () async {
+    final logs = <String>[];
+    await approveCapabilities(
+      me.api,
+      'a1',
+      const PendingCapabilities(
+        version: 1,
+        capabilities: [],
+        hosts: [],
+        frames: ['8r4m0nay3c5v'],
+        declarationSha256: 'x',
+      ),
+      shownCapabilities: const [],
+      shownHosts: const [],
+      log: logs.add,
+    );
+    expect(me.api.callNames, isNot(contains('approveCapabilities')));
+    expect(logs.single, contains('8r4m0nay3c5v'));
+  });
+
   test('an install with nothing pending approves nothing', () async {
     me.api.pendsApproval = false;
     final w = await makeBundle(lineage: lineageA);
