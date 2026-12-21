@@ -165,7 +165,7 @@ test("at its limit, the gallery says ClaxBot is paused and the Send menu lists i
   await expect(page.locator(".bot-banner-at").getByRole("alert")).toContainText("This week's credits are used up.");
   await showThreads(page);
   const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
-  await card.getByRole("button", { name: "Choose the agent" }).click();
+  await card.getByRole("button", { name: "Choose who it goes to" }).click();
   const bot = card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ });
   await expect(bot).toHaveAttribute("aria-disabled", "true");
   await expect(bot).toContainText("Weekly credits used · resets Mon Oct 26");

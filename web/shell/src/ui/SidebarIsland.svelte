@@ -10,7 +10,8 @@
   // page's head script put on the root; its controls, and the floating
   // window's box, come with the thread list's chunk. Closed while docked
   // left or right wider than a phone, the sidebar leaves a strip on that
-  // edge (`railShows`), whose code (ShellRail) comes in the same chunk;
+  // edge (`railShows`, with or without a thread), whose code (ShellRail)
+  // comes in the same chunk;
   // until then an empty box of its size holds its place. Where the threads
   // open, the list and the page's pins show together, once the list is
   // drawn with its questions above it (`view/deciders.svelte.ts`) and, for
@@ -47,6 +48,8 @@
   });
   const inspecting = inspectQuery(location.search);
   const rail = $derived(viewReady(s) && railShows(s, document.documentElement.dataset.drawer, wide, inspecting));
+  // A comment posted while the strip shows leaves the drawer collapsed (ArtifactController.submitDraft).
+  $effect(() => ctl.setStrip(rail));
   let Sidebar: typeof SidebarT | null = $state(null);
   let Rail: typeof RailT | null = $state(null);
   let wait: Pick<typeof import("./ShellSidebar.svelte"), "keepShape" | "listReady"> | null = $state(null);
@@ -95,13 +98,13 @@
   <!-- Until its controls load, the drawer is this empty sidebar; a floating
        drawer, which takes no room from the page, is not drawn. -->
   {#if s.panel && !Sidebar && document.documentElement.dataset.drawer !== "float"}
-    <aside class="sidebar drawer" aria-label="Comment threads" aria-busy="true"></aside>
+    <aside class="sidebar drawer" aria-label="Activity" aria-busy="true"></aside>
   {:else if s.panel && Sidebar}
     <Sidebar {ctl} {s} />
   {:else if rail && Rail}
     <Rail {ctl} {s} />
   {:else if rail}
-    <aside class="rail" aria-label="Comment threads" aria-busy="true"></aside>
+    <aside class="rail" aria-label="Activity" aria-busy="true"></aside>
   {/if}
   <PhoneTabs panel={s.panel} open={ctl.openCount(s)} onPage={() => { if (s.panel) ctl.togglePanel(); }} onThreads={() => { if (!s.panel) ctl.togglePanel(); }} />
 {/if}
@@ -129,20 +132,19 @@
     @media (min-width: 900px) { :root:not([data-drawer="float"], .app) .viewer > .drawer.held { display: block; } }
     /* The closed drawer's strip in the static frame (56 px, bordered toward the
        page, as SidebarIsland.svelte draws it) where it shows: 701 to 899 px
-       wide, where the threads open closed, docked left or right; not where the
-       bootstrap block, else the artifact's kept shape (view/drawer-shape.ts),
-       says it has no thread (`data-rail="0"`, the inline clax-dsk script), nor
-       in the Clax app's view. The sidebar island's own takes its place. */
+       wide, where the threads open closed, docked left or right, with or
+       without a thread (the strip then draws the versions alone); not in the
+       Clax app's view. The sidebar island's own takes its place. */
     .viewer > .rail-held { display: none; flex: none; width: 56px; border: 0 solid var(--border); border-left-width: 1px; }
     [data-drawer="left"] .viewer > .rail-held { order: -1; border-width: 0 1px 0 0; }
-    @media (min-width: 701px) and (max-width: 899px) { :root:not([data-drawer="bottom"], [data-drawer="float"], [data-rail="0"], .app) .viewer > .rail-held { display: block; } }
+    @media (min-width: 701px) and (max-width: 899px) { :root:not([data-drawer="bottom"], [data-drawer="float"], .app) .viewer > .rail-held { display: block; } }
     /* The Clax app's view (`?app=1`, `html.app`, marked by the inline
        clax-theme script before the body is parsed): no chrome from the first
        paint, the stage filling the window (nor do the threads' drawer and
-       strip show: each is the viewer's "Comment threads" aside, named so here
+       strip show: each is the viewer's "Activity" aside, named so here
        rather than by the strip's own class, which ShellRail.svelte scopes). The rest of its rules come with the app's host module
        (app/app.css). */
-    html.app .topbar, html.app .sidebar, html.app .phone-tabs, html.app .viewer aside[aria-label="Comment threads"] { display: none; }
+    html.app .topbar, html.app .sidebar, html.app .phone-tabs, html.app .viewer aside[aria-label="Activity"] { display: none; }
     html.app .viewer { margin-bottom: 0; }
     /* The threads' skeleton over the drawer's box (view/drawer-shape.ts, drawn
        by the inline clax-dsk script): shown while the drawer has no list yet

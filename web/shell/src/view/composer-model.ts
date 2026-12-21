@@ -60,3 +60,38 @@ export function isSubmitKey(e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey"
 export function submitKeysLabel(platform = typeof navigator === "undefined" ? "" : navigator.platform): string {
   return /Mac|iPhone|iPad|iPod/.test(platform) ? "⌘↵" : "Ctrl+Enter";
 }
+
+/** The room the composer keeps from the stage's edges and from its pick. */
+export const COMPOSER_GAP = 16;
+/** The composer's height assumed until it is measured. */
+export const COMPOSER_MIN_H = 220;
+/** A region of the stage, in its pixels: from `left` to `right`, `height` tall. */
+export type StageRoom = { left: number; right: number; height: number };
+/** A rectangle in the stage's pixels (the frame's viewport). */
+export type PickBox = { x: number; y: number; w: number; h: number };
+
+/** Where a composer `w` wide and `h` tall (0 while unmeasured:
+ * `COMPOSER_MIN_H`) goes for a pick at `pick`, inside `room`, so it covers
+ * none of the pick where it can: under it, else over it, else to its right,
+ * else to its left, its edge `COMPOSER_GAP` from the pick's and lined up with
+ * the pick's left (or top) where the room allows; where none fits, the
+ * room's bottom right corner (where a composer with no pick goes). Then
+ * `moved` (the viewer's drag, in pixels) is added, and the whole composer
+ * kept inside the room. */
+export function composerPlace(pick: PickBox, room: StageRoom, w: number, h = 0, moved = { x: 0, y: 0 }): { left: number; top: number } {
+  const g = COMPOSER_GAP;
+  const ht = h > 0 ? h : COMPOSER_MIN_H;
+  const minL = room.left + g, maxL = room.right - g - w, maxT = room.height - g - ht;
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const along = clamp(pick.x, minL, Math.max(minL, maxL));
+  const down = clamp(pick.y, g, Math.max(g, maxT));
+  const tries: [number, number][] = [
+    [along, pick.y + pick.h + g],
+    [along, pick.y - g - ht],
+    [pick.x + pick.w + g, down],
+    [pick.x - g - w, down],
+  ];
+  const fits = ([l, t]: [number, number]) => l >= minL && l <= maxL && t >= g && t <= maxT;
+  const [l, t] = tries.find(fits) ?? [maxL, maxT];
+  return { left: clamp(l + moved.x, minL, Math.max(minL, maxL)), top: clamp(t + moved.y, g, Math.max(g, maxT)) };
+}

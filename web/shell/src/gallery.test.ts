@@ -223,7 +223,7 @@ describe("Gallery", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const root = await mountGallery();
     const cards = root.querySelectorAll("a.card");
     // The chips and rosters are there at the cards' first render, from the list.
-    expect(Array.from(cards[0].querySelectorAll(".chip.ag")).map(c => c.textContent)).toEqual(["claude working"]);
+    expect(Array.from(cards[0].querySelectorAll(".chip.ag")).map(c => c.textContent)).toEqual(["@claude working"]);
     expect(cards[1].querySelector(".chip.ag")).toBeNull();
     expect(cards[1].querySelector(".mks")).toBeNull();
     expect(cards[0].querySelector(".ft .agt .tok.work")?.textContent).toBe("cl");

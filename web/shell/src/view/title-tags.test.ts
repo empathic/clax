@@ -85,6 +85,17 @@ describe("the artifact's tags beside its title", () => {
     expect(box.querySelector(".tmore")!.hasAttribute("data-over")).toBe(false);
   });
 
+  it("with no tags, holds the box as wide as Add tags, so the title's grid gives its column no less", () => {
+    const el = ttl();
+    setTitleTags(el, [], true, true, noop, noop);
+    const box = el.querySelector<HTMLElement>(".ttags")!;
+    const add = box.querySelector<HTMLElement>(".tedit")!;
+    add.getClientRects = () => [{}] as unknown as DOMRectList;
+    add.getBoundingClientRect = () => ({ width: 57.4 }) as DOMRect;
+    fitTitleTags(box);
+    expect(box.style.minWidth).toBe("58px");
+  });
+
   it("leaves the DOM alone when nothing changed", () => {
     const el = ttl();
     setTitleTags(el, [q4], true, true, noop, noop);

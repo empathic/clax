@@ -162,14 +162,36 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     await vi.waitFor(() => expect(ctl.state.get().selected).toBe("t1"));
     expect(ctl.state.get().panel).toBe(true);
     expect(posted.some(m => m.type === "clax:scroll-to")).toBe(true);
-    // The card renders later (the thread list loads after the first paint): it is scrolled to then.
-    const card = document.createElement("article");
-    card.className = "thread-card";
-    card.dataset.thread = "t1";
+    // The card renders later (the thread list loads after the first paint):
+    // the drawer's list is scrolled then, to bring its top near the list's.
+    // A pin's card of the same thread, over the frame, is not it.
+    const cardOf = (cls = "thread-card") => { const c = document.createElement("article"); c.className = cls; c.dataset.thread = "t1"; return c; };
+    const pinCard = document.createElement("div");
+    pinCard.className = "pin-card";
+    pinCard.append(cardOf());
+    document.body.append(pinCard);
+    const list = document.createElement("aside");
+    list.className = "sidebar";
+    list.style.overflowY = "auto";
     const scrolled = vi.fn();
-    card.scrollIntoView = scrolled;
-    document.body.append(card);
+    let top = 40;
+    Object.defineProperty(list, "scrollTop", { get: () => top, set: (v: number) => { top = v; scrolled(v); } });
+    list.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+    document.body.append(list);
+    await Promise.resolve();
+    expect(scrolled).not.toHaveBeenCalled();
+    const card = cardOf();
+    card.getBoundingClientRect = () => ({ top: 500 }) as DOMRect;
+    const head = document.createElement("button");
+    head.className = "card-head";
+    card.append(head);
+    list.append(card);
     await vi.waitFor(() => expect(scrolled).toHaveBeenCalledOnce());
+    // Its top 8 px below the list's; focus stays where it was (only Activity → moves it).
+    expect(top).toBe(40 + 500 - 100 - 8);
+    expect(document.activeElement).not.toBe(head);
+    pinCard.remove();
+    list.remove();
     // Once only: selecting another thread later is the viewer's.
     ctl.selectThread(ctl.state.get().threads[0]);
     await vi.waitFor(() => expect(ctl.state.get().selected).toBe("t0"));
@@ -216,6 +238,30 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(focus()).toBe(t2);
     ctl.focusThread(null);
     expect(focus()).toBeNull();
+    ctl.dispose();
+  });
+
+  it("the Pins switch takes away the open threads' highlights and the outline, for the tab's session, and a pin's press leaves the drawer as it is", async () => {
+    sessionStorage.clear();
+    const { ctl, frame } = await started({ threads: [thread("t1")] });
+    const posted: { type: string; id?: string | null; anchors?: { highlight?: boolean }[] }[] = [];
+    frame.contentWindow!.postMessage = ((m: { type: string }) => { posted.push(m); }) as Window["postMessage"];
+    hello(frame.contentWindow!);
+    const lastOf = (type: string) => posted.filter(m => m.type === type).at(-1);
+    await vi.waitFor(() => expect(lastOf("clax:resolve-anchors")?.anchors?.[0]?.highlight).toBe(true));
+    ctl.set({ selected: "t1" });
+    await vi.waitFor(() => expect(lastOf("clax:focus")?.id).not.toBeNull());
+    ctl.togglePins();
+    expect(ctl.state.get().pins).toBe(false);
+    await vi.waitFor(() => expect(lastOf("clax:resolve-anchors")?.anchors?.[0]?.highlight).toBe(false));
+    await vi.waitFor(() => expect(lastOf("clax:focus")?.id).toBeNull());
+    expect(sessionStorage.getItem(`clax.pins.${ID}`)).toBe("off");
+    const panel = ctl.state.get().panel;
+    ctl.pressPin(ctl.state.get().threads[0]);
+    expect(ctl.state.get().panel).toBe(panel);
+    ctl.togglePins();
+    await vi.waitFor(() => expect(lastOf("clax:resolve-anchors")?.anchors?.[0]?.highlight).toBe(true));
+    expect(sessionStorage.getItem(`clax.pins.${ID}`)).toBeNull();
     ctl.dispose();
   });
 
@@ -1256,6 +1302,35 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     ctl.dispose();
   });
 
+  it("Undo of a resolve waits for the resolve in flight, and sends again only where the thread was going", async () => {
+    const waiting = { state: "sent", since: "2026-09-30T11:00:00.000Z" } as Thread["feedback_state"];
+    const open = thread("t9", { sent_to_agent: true, feedback_state: waiting, owner: { name: "web", person: null, live: true } });
+    const { ctl } = await started({ threads: [open] });
+    await vi.waitFor(() => expect(ctl.state.get().threads).toHaveLength(1));
+    const base = fetch as unknown as ReturnType<typeof vi.fn>;
+    const calls: string[] = [];
+    let answer = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/threads/t9/resolve")) { calls.push("resolve"); await new Promise<void>(r => { answer = r; }); calls.push("resolved"); return new Response(JSON.stringify({ thread: { ...open, status: "resolved" } })); }
+      if (url.endsWith("/threads/t9/reopen")) { calls.push("reopen"); return new Response(JSON.stringify({ thread: { ...open, feedback_state: null } })); }
+      if (url.endsWith("/threads/t9/send")) { calls.push(`send ${init?.body}`); return new Response(JSON.stringify({ thread: open })); }
+      return base(url, init);
+    }));
+    ctl.resolveThread(open);
+    await vi.waitFor(() => expect(calls).toEqual(["resolve"]));
+    const undone = ctl.undoResolve(open);
+    await Promise.resolve();
+    expect(calls).toEqual(["resolve"]);
+    answer();
+    await undone;
+    // The reopen came after the resolve's answer, and the thread ends open.
+    expect(calls).toEqual(["resolve", "resolved", "reopen"]);
+    expect(ctl.state.get().threads[0].status).toBe("open");
+    // Its owner had no handle in this view: no send with no target (it would reach every agent).
+    expect(calls.some(c => c.startsWith("send"))).toBe(false);
+    ctl.dispose();
+  });
+
   it("answers a reply's post with a promise that rejects on failure, for the reply box to say why, and shows no stage banner for it", async () => {
     const open = thread("t9");
     const { ctl } = await started({ threads: [open] });
@@ -1592,6 +1667,10 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     // A browser's view: the posted thread is selected, and its area outlined.
     expect(await focusAfter(() => ctl.submitDraft("first", draft("p1")))).not.toBeNull();
     expect(ctl.state.get().selected).toBe("t9");
+    // With the drawer open, the new thread is marked New until the viewer acts on a thread.
+    expect(ctl.state.get().fresh).toBe("t9");
+    ctl.selectThread(t9);
+    expect(ctl.state.get().fresh).toBeNull();
     expect(await focusAfter(() => ctl.set({ selected: null }))).toBeNull();
     // App mode: the posted thread is selected, but no panel shows it, so nothing stays outlined.
     ctl.app = { welcome: () => ({ app: true as const }), posted: vi.fn(), dropped: () => {}, anchors: () => [] };
@@ -1825,6 +1904,34 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(ctl.here(1)).toBe(`/a/${ID}/v/1`);
     history.replaceState(null, "", `/a/${ID}?thread=t1&app=1`);
     expect(ctl.here(null)).toBe(`/a/${ID}?app=1`);
+    ctl.dispose();
+  });
+
+  it("names the thread selected in the drawer in its own address, never one a pin's press selected, and no other URL it makes carries it", async () => {
+    history.replaceState(null, "", `/a/${ID}?app=1`);
+    const t1 = thread("t1"), t2 = thread("t2");
+    const { ctl } = await started({ threads: [t1, t2] });
+    await vi.waitFor(() => expect(ctl.state.get().threads).toHaveLength(2));
+    ctl.openPin(t1);
+    expect(location.search).toBe("?app=1&thread=t1");
+    // It does not ride along: other pages, versions and copied links carry app=1 alone.
+    expect(ctl.here(null)).toBe(`/a/${ID}?app=1`);
+    expect(ctl.here(1)).toBe(`/a/${ID}/v/1?app=1`);
+    // A pin's press selects its thread with its card over the page: the address names none.
+    ctl.pressPin(t2);
+    await vi.waitFor(() => expect(location.search).toBe("?app=1"));
+    ctl.showInDrawer(t2);
+    expect(location.search).toBe("?app=1&thread=t2");
+    ctl.dispose();
+    history.replaceState(null, "", `/a/${ID}`);
+  });
+
+  it("drops a thread the address names that the loaded threads do not hold, quietly", async () => {
+    history.replaceState(null, "", `/a/${ID}?thread=gone`);
+    const { ctl } = await started({ threads: [thread("t1")] });
+    await vi.waitFor(() => expect(location.search).toBe(""));
+    expect(ctl.state.get().selected).toBeNull();
+    expect(ctl.state.get().notice ?? null).toBeNull();
     ctl.dispose();
   });
 });

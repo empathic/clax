@@ -914,8 +914,11 @@ async fn golden_now() -> Value {
 /// `pending_capabilities`, say what of its declaration its owner approved,
 /// on every install. An artifact's `content_security_policy` says what
 /// `Content-Security-Policy` Clax sends on its own content, on every
-/// install.
-pub const ADDITIVE_KEYS: [&str; 28] = [
+/// install. An agent's `started_at` (its session's start) and `branch`
+/// (its session's, for its own person: on a single-owner install the
+/// owner, whose every agent is) are in every listing the owner reads, on
+/// every install.
+pub const ADDITIVE_KEYS: [&str; 30] = [
     "owner",
     "taken_by",
     "name",
@@ -944,6 +947,8 @@ pub const ADDITIVE_KEYS: [&str; 28] = [
     "may_approve",
     "pending_capabilities",
     "content_security_policy",
+    "started_at",
+    "branch",
 ];
 
 /// Whether `v`, the value of item 6's key `key` that the golden lacks, is
@@ -962,7 +967,8 @@ pub const ADDITIVE_KEYS: [&str; 28] = [
 /// artifact's `capabilities_in_force` a declaration, `may_approve` true and
 /// `pending_capabilities` null (the golden's artifacts declare nothing
 /// that needs approval); an artifact's `content_security_policy` `self`
-/// (every artifact made before the setting is).
+/// (every artifact made before the setting is); an agent's `started_at` a
+/// time and `branch` a branch name.
 pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
     let owners_agent = |a: &Value| {
         a.is_null()
@@ -996,6 +1002,7 @@ pub fn solo_value(key: &str, v: &Value, owner: &str) -> bool {
         "may_approve" => *v == json!(true),
         "pending_capabilities" => v.is_null(),
         "content_security_policy" => *v == json!("self"),
+        "started_at" | "branch" => v.as_str().is_some_and(|t| !t.is_empty()),
         _ => false,
     }
 }

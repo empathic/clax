@@ -3,8 +3,8 @@
 // gives it.
 import { type Anchor, type AnchorResult, INDEX_FILE, type ShellToBridge } from "../../../bridge/src/protocol";
 import { approveCapabilities } from "../caps/approval";
-import { ApiError, type Artifact, type Attention, type ContentSecurityPolicy, type PendingCapabilities, type SampleStatus, type TagRef, type Version, getArtifact, getToken } from "../api";
-import { getDrafts, getSampleStatus, putLooked, putSeen } from "./view-api";
+import { ApiError, type Artifact, type Attention, type ContentSecurityPolicy, type PendingCapabilities, type SampleStatus, type ListedAgent, type TagRef, type Version, getArtifact, getToken } from "../api";
+import { getDrafts, getSampleStatus, putLooked, putSeen, reachableAgents } from "./view-api";
 import { acceptByeFromFrame, acceptFromFrame, acceptSiteState, helloMatches, sendToFrame } from "../bridge-link";
 import type { Declared } from "../caps/availability";
 import { pageAnchor } from "../caps/comments";
@@ -17,10 +17,11 @@ import { loadWait, onBack } from "../reach";
 import { APPROVE_FAILED, ARTIFACT_FAILED, COPY_FAILED, LOAD_FAILED, OPEN_FAILED, PART_FAILED, POST_FAILED, REOPEN_FAILED, RESOLVE_FAILED, SEND_FAILED, SHEET_FAILED, failureText, report, scopedNotice } from "../failure";
 import { nav } from "../nav";
 import { type SiteHosts, artifactOrigin, pageSrc, startSrc } from "../origin";
-import { appQuery, inspectQuery, parseShellPath, shellPath } from "../route";
+import { appQuery, inspectQuery, parseShellPath, shellPath, threadQuery } from "../route";
 import { type Thread, type Viewer, addComment, createThread, currentViewer, fetchThread, getViewer, listThreads, onViewer, reopenThread, resolveThread, seedViewer, sendBatch, sendToAgent, upsert } from "../threads";
 import { after } from "../clock";
 import { afterPaint, nextFrame } from "./after-paint";
+import { keepPins, pinsShown } from "./pins-model";
 import { EMPTY_SELECTION, type Selection, prune, toggle, unsent } from "./batch-model";
 import { AnchorHandles } from "./anchor-handles";
 import { BlockedSites } from "./blocked";
@@ -44,6 +45,7 @@ import { setUrl, validHash } from "./url";
 import type { SetNotice } from "./viewer-name-model";
 import type { LiveUi, LiveView } from "./live-view";
 import type { AgentView, Working } from "./working-model";
+import { waitingSend } from "./route-model";
 import type { DraftChanged, DraftView } from "./draft-model";
 import type { Drafts } from "./drafts";
 import { decideInbox, decided as known, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
@@ -82,6 +84,19 @@ export type ViewState = {
   deleted: boolean;
   commenting: boolean;
   panel: boolean;
+  /** The comment pins and the open threads' highlights show in the page:
+   * on by default for every clax, switched for this tab's session only
+   * (`pinsShown`), and on again once the viewer posts a comment. */
+  pins: boolean;
+  /** The thread this view's composer last posted while the drawer was
+   * collapsed to its strip, which says so beside it (ShellRail.svelte); null
+   * until then. */
+  posted?: string | null;
+  /** The thread this view's composer last posted while the drawer was open:
+   * its timeline row and its card say New until the viewer acts on it (opens
+   * or closes its row, selects or replies on a thread) or collapses the
+   * drawer; null until then. */
+  fresh?: string | null;
   narrow: boolean;
   threads: Thread[];
   resolved: Record<string, AnchorResult>;
@@ -129,6 +144,10 @@ export type ViewState = {
   /** The artifact's agents, live first and most recently active first, as
    * the daemon lists them: from the load, then from each refetch. */
   agents: AgentView[];
+  /** The live agents an `@name` written here reaches (`GET
+   * /api/agents?artifact=`), those not on the artifact included: null until
+   * a composer first asks (`wantReach`), then refetched with the agents. */
+  reach: ListedAgent[] | null;
   /** The threads ticked for a batch send (spec §8), in the order ticked. */
   selection: Selection;
   /** The note the selection bar sends with the batch. */
@@ -257,6 +276,20 @@ const threadIds = (ts: Thread[]) => ts.map(t => t.id).join(",");
 /** How long a thread the address names waits for its card to render. */
 const REVEAL_MS = 5000;
 
+/** The room kept above an element brought to the top of its scroll area. */
+const TOP_ROOM = 8;
+/** Scrolls `el`'s nearest scrolling ancestor, and only it, so that `el`'s
+ * top sits `TOP_ROOM` below that area's top (as near as its scroll range
+ * allows). */
+function toTop(el: HTMLElement): void {
+  for (let sc = el.parentElement; sc; sc = sc.parentElement) {
+    const o = getComputedStyle(sc).overflowY;
+    if (o !== "auto" && o !== "scroll") continue;
+    sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - TOP_ROOM;
+    return;
+  }
+}
+
 export class ArtifactController {
   readonly state: Store<ViewState>;
   readonly id: string;
@@ -336,6 +369,8 @@ export class ArtifactController {
   // it: comment mode, off while that composer is open, comes back on when it
   // closes.
   private resumeAfter: string | null = null;
+  /** The resolves in flight, by thread ID, until their answer is saved (`undoResolve` waits for one). */
+  private resolving = new Map<string, Promise<void>>();
   // What the open composer holds, so a page's open never replaces typed text.
   /** @internal (read by app mode's host) */
   composerText = "";
@@ -361,10 +396,15 @@ export class ArtifactController {
   // `pageWait.ms` with a notice.
   private pendingScroll: { thread: Thread; cancel: () => void } | null = null;
   /** The thread the address the view opened at names (`?thread=<id>`, the
-   * inbox's and an `ask` result's links): opened, as a pin's click opens
-   * one, once its page has greeted and the thread is loaded; its card is
-   * then brought into view (`reveal`). */
+   * inbox's and an `ask` result's links, and the view's own address for the
+   * thread selected, `writeThread`): opened, as a pin's click opens one,
+   * once its page has greeted and the thread is loaded, and its card brought
+   * to the top of the drawer's list (`reveal`), focus left where it is; an
+   * ID the loaded threads do not hold is dropped from the address. */
   private wantThread: string | null = new URLSearchParams(location.search).get("thread");
+  /** The thread a pin's press selected (its card open over the page), which
+   * the address does not name. */
+  private pinPressed: string | null = null;
   // The frame's latest known fragment.
   /** @internal (read by app mode's host) */
   frameHash: string;
@@ -451,10 +491,11 @@ export class ArtifactController {
       data: null, error: null, approvalHidden: null, approving: false, declarationStale: false, origin: undefined, openInTab: null, elsewhere: false, newer: null, deleted: false, commenting: false,
       // The threads open docked 900 px wide and wider; the Clax app's view (`?app=1`) shows none.
       panel: media("(min-width: 900px)") && !appQuery(location.search), narrow: media("(max-width: 480px)"),
+      pins: pinsShown(id),
       threads: [], resolved: {}, draft: null, selected: null, hovered: null, busy: 0,
       notice: null, hint: null, me: null, ask: null, file: startFile, sheet: null, working: [], attention: null,
       decided: null, rally: false, menu: null, askName: null, looked: {}, presence: [], shareWhere: readShareWhere(),
-      agents: [], selection: EMPTY_SELECTION, batchNote: "", batchBusy: false, sendTo: null, sampleCalls: null,
+      agents: [], reach: null, selection: EMPTY_SELECTION, batchNote: "", batchBusy: false, sendTo: null, sampleCalls: null,
       spectator: null, viewing: null,
       drafts: [], showDraft: null, draftChanged: null, tags: null, blocked: [], blockedDismissed: false, policy: null,
     });
@@ -557,7 +598,8 @@ export class ArtifactController {
   }
 
   /** The shell URL of the current page in `version` (null: the latest), with
-   * app mode's `?app=1` (`appQuery`). */
+   * app mode's `?app=1` (`appQuery`) and no other query: the thread the
+   * view's own address names (`writeThread`) does not ride along. */
   here(version: number | null, s: ViewState = this.s): string {
     return shellPath(this.id, version, this.pageNow(s), this.shown(s)) + appQuery(location.search);
   }
@@ -660,12 +702,13 @@ export class ArtifactController {
       const t = next.threads.find(x => x.id === this.wantThread);
       if (t) { this.wantThread = null; this.openPin(t); this.reveal(t.id); }
     }
-    if (threadIds(prev.threads) !== threadIds(next.threads) || this.shown(prev) !== this.shown(next) || prev.origin !== next.origin) this.resolveAll();
+    if (prev.selected !== next.selected) this.writeThread(next.selected === this.pinPressed ? null : next.selected);
+    if (threadIds(prev.threads) !== threadIds(next.threads) || this.shown(prev) !== this.shown(next) || prev.origin !== next.origin || prev.pins !== next.pins) this.resolveAll();
     if (prev.commenting !== next.commenting) this.send({ type: "clax:comment-mode", on: next.commenting });
     // The app's thread view does not outlast comment mode's end.
     if (prev.commenting && !next.commenting && this.appFocus !== null) { this.appFocus = null; this.sendFocus(); }
     if (prev.draft !== next.draft) this.draftChanged(next.draft, next.deleted);
-    if (prev.hovered !== next.hovered || prev.selected !== next.selected || prev.threads !== next.threads) this.sendFocus();
+    if (prev.hovered !== next.hovered || prev.selected !== next.selected || prev.threads !== next.threads || prev.pins !== next.pins) this.sendFocus();
     this.liveView?.react(prev, next);
     if (prev.draft?.clipToken !== next.draft?.clipToken || prev.draft?.capturing !== next.draft?.capturing) this.armCapture(next.draft);
     if (prev.data !== next.data || prev.origin !== next.origin) this.decideChangelog();
@@ -933,7 +976,7 @@ export class ArtifactController {
   resolveAll(): void {
     if (this.customLive) return;
     const file = this.s.file;
-    this.send({ type: "clax:resolve-anchors", requestId: `r${Date.now()}`, anchors: [...this.s.threads.filter(t => t.anchor.file === file).map(t => ({ id: t.id, anchor: t.anchor, sameVersion: t.version_n === this.shown(), highlight: t.status === "open" })), ...this.app?.anchors() ?? []].map(a => ({ ...a, id: this.anchorIds.handle(a.id) })) });
+    this.send({ type: "clax:resolve-anchors", requestId: `r${Date.now()}`, anchors: [...this.s.threads.filter(t => t.anchor.file === file).map(t => ({ id: t.id, anchor: t.anchor, sameVersion: t.version_n === this.shown(), highlight: t.status === "open" && this.s.pins })), ...this.app?.anchors() ?? []].map(a => ({ ...a, id: this.anchorIds.handle(a.id) })) });
   }
 
   /** Tells the frame which thread's drawn area to outline dashed: the
@@ -941,9 +984,10 @@ export class ArtifactController {
    * (none when it was not sent to this page). In the Clax app (`app`) no
    * shell panel shows or clears the selection: the hovered thread is
    * outlined, else the one the app's thread view shows (`focusThread`); a
-   * thread brought into view flashes its outline (`clax:scroll-to`). */
+   * thread brought into view flashes its outline (`clax:scroll-to`). While
+   * the Pins switch is off (`pins`), none is outlined. */
   private sendFocus(): void {
-    const tid = this.s.hovered ?? (this.app ? this.appFocus : this.s.selected);
+    const tid = !this.s.pins ? null : this.s.hovered ?? (this.app ? this.appFocus : this.s.selected);
     this.send({ type: "clax:focus", id: tid === null ? null : this.anchorIds.known(tid) });
   }
 
@@ -1624,7 +1668,15 @@ export class ArtifactController {
    * @internal */
   loadThreads(): Promise<void> {
     const done = this.threadLoad.begin();
-    return report(listThreads(this.id), LOAD_FAILED, this.noticeFor(LOAD_FAILED)).then(done);
+    return report(listThreads(this.id), LOAD_FAILED, this.noticeFor(LOAD_FAILED)).then(r => {
+      done(r);
+      // A thread the address names that is not here (deleted, or never was) is dropped from it, quietly.
+      const want = this.wantThread;
+      if (r !== undefined && want !== null && !this.s.threads.some(t => t.id === want)) {
+        this.wantThread = null;
+        if (new URLSearchParams(location.search).get("thread") === want) this.writeThread(null);
+      }
+    });
   }
 
   private streamAsked = false;
@@ -1721,6 +1773,8 @@ export class ArtifactController {
   /** The agents a refetch with ticket `t` answered, unless a later refetch's answer is in. */
   /** @internal */
   agentsFetched(t: number, agents: AgentView[]): void {
+    // Who an `@name` reaches follows the agents, once a composer asked.
+    if (this.reachWanted) this.refreshReach();
     if (t < this.agentsAt) return;
     this.agentsAt = t;
     this.agentsChanged(agents);
@@ -1740,6 +1794,27 @@ export class ArtifactController {
     getArtifact(this.id).then(d => this.agentsFetched(t, d.artifact.participants?.agents ?? []), () => {}).finally(() => {
       this.agentsFetch = false;
       if (this.agentsAgain) { this.agentsAgain = false; this.refreshAgents(); }
+    });
+  }
+
+  private reachWanted = false;
+  private reachFetch = false;
+  private reachAgain = false;
+  /** A composer opened or an `@` was typed: the agents an `@name` reaches
+   * are fetched the first time, and from then on with each refetch of the
+   * artifact's agents, one request at a time. Not on first paint. */
+  wantReach(): void {
+    if (this.reachWanted || this.disposed) return;
+    this.reachWanted = true;
+    this.refreshReach();
+  }
+  private refreshReach(): void {
+    if (this.disposed) return;
+    if (this.reachFetch) { this.reachAgain = true; return; }
+    this.reachFetch = true;
+    reachableAgents(this.id).then(reach => { if (!this.disposed) this.set({ reach }); }, () => {}).finally(() => {
+      this.reachFetch = false;
+      if (this.reachAgain) { this.reachAgain = false; this.refreshReach(); }
     });
   }
 
@@ -1781,8 +1856,10 @@ export class ArtifactController {
     throw e;
   }
 
-  private saveThread(p: Promise<Thread>, prefix: string): void {
-    void report(this.whileBusy(p.catch(e => this.refused(e))), prefix, this.noticeFor(prefix)).then(t => { if (t) this.saved(t); });
+  private saveThread(p: Promise<Thread>, prefix: string): void { void this.saving(p, prefix); }
+  /** Saves `p`'s thread into the view once it answers; settles once it has (or failed, said in the notice). */
+  private saving(p: Promise<Thread>, prefix: string): Promise<void> {
+    return report(this.whileBusy(p.catch(e => this.refused(e))), prefix, this.noticeFor(prefix)).then(t => { if (t) this.saved(t); });
   }
 
   /** A write's answer, `t`, joins the view. */
@@ -1856,7 +1933,13 @@ export class ArtifactController {
     const t = ++this.clock;
     getDrafts(this.id).then(list => { if (!this.disposed && this.draftsAt < t) this.draftsChanged(list); }, () => {});
   }
-  togglePanel(): void { this.set(s => ({ panel: !s.panel })); }
+  togglePanel(): void { this.set(s => ({ panel: !s.panel, fresh: null })); }
+  /** The viewer acted on the thread marked New (`fresh`): the mark goes. */
+  freshSeen(): void { if (this.s.fresh) this.set({ fresh: null }); }
+  /** Whether the collapsed drawer's strip shows now (the sidebar island's
+   * `railShows`): a comment posted while it does leaves the drawer collapsed. */
+  private strip = false;
+  setStrip(on: boolean): void { this.strip = on; }
 
   closeSheet(): void { this.set({ sheet: null }); }
 
@@ -2022,15 +2105,31 @@ export class ArtifactController {
     if (t?.status === "resolved" && Date.now() <= r.until) this.resolveThread(t);
   }
   hover(t: Thread | null): void { this.set({ hovered: t?.id ?? null }); }
-  /** Scrolls thread `tid`'s card into view once it renders (the thread
-   * list loads after the first paint), within `REVEAL_MS`; dropped when the
-   * selection moves on. */
-  private reveal(tid: string): void {
+  /** Brings thread `tid`'s card in the drawer to the top of the drawer's
+   * scroll area once it renders (the thread list loads after the first
+   * paint; in the timeline its row opens on the selection), within
+   * `REVEAL_MS`; dropped when the selection moves on. In the timeline its
+   * row's head goes there, above the open card. Only the drawer's card
+   * counts: a pin's card shows the same thread over the frame, before the
+   * drawer in the document, and may not have gone yet. With `focus`, its
+   * head takes focus, and takes it again (brought to the top again) should
+   * the drawer, still settling within `REVEAL_MS`, render the card anew and
+   * focus fall to the page's body; once focus is elsewhere, it is left. */
+  private reveal(tid: string, focus = false): void {
+    let placed = false;
     const shown = (): boolean => {
       if (this.s.selected !== tid) return true;
-      const card = [...document.querySelectorAll<HTMLElement>(".thread-card")].find(c => c.dataset.thread === tid);
-      card?.scrollIntoView({ block: "nearest" });
-      return !!card;
+      const card = [...document.querySelectorAll<HTMLElement>("aside.sidebar .thread-card")].find(c => c.dataset.thread === tid);
+      if (!card) return false;
+      const head = card.querySelector<HTMLElement>("button.card-head");
+      const active = document.activeElement;
+      if (placed && (!focus || (active && active !== document.body && active !== head))) return true;
+      if (!placed || active !== head) {
+        toTop(card.closest<HTMLElement>(".tl-thread") ?? card);
+        if (focus) head?.focus({ preventScroll: true });
+      }
+      placed = true;
+      return !focus;
     };
     if (shown()) return;
     const watch = new MutationObserver(() => { if (shown()) done(); });
@@ -2047,12 +2146,47 @@ export class ArtifactController {
     this.sendFocus();
   }
   /** A pin's click: the sidebar opens on its thread. */
-  openPin(t: Thread): void { this.set({ panel: true }); this.selectThread(t); }
+  openPin(t: Thread): void {
+    this.pinPressed = null;
+    this.set({ panel: true });
+    this.selectThread(t);
+    this.writeThread(t.id);
+  }
+  /** A pin's click, tap or Enter: its thread is selected (outlined in the
+   * page) and its card opens over the frame (Pins.svelte); the drawer stays
+   * as it is, and so does the address. */
+  pressPin(t: Thread): void { this.pinPressed = t.id; this.selectThread(t); }
+  /** A pin's card let go (a pointer's click on its pin): no thread is selected. */
+  unselect(): void { this.pinPressed = null; this.set({ selected: null }); }
+  /** Names thread `tid` (none: null) in this view's address, replacing its
+   * history entry: a reload opens on it. Only the view's own address: no
+   * other URL it makes carries it (`here`, `appQuery`). */
+  private writeThread(tid: string | null): void {
+    if (parseShellPath(location.pathname).kind !== "artifact") return;
+    if (new URLSearchParams(location.search).get("thread") === tid) return;
+    setUrl(location.pathname + threadQuery(location.search, tid) + location.hash);
+  }
+  /** "Activity →" on a pin's card: the drawer opens on the thread, brought into view, and focus goes to the thread's head there. */
+  showInDrawer(t: Thread): void { this.openPin(t); this.reveal(t.id, true); }
+  /** The Pins switch (the Activity drawer's tab row, the more menu): hides or shows every pin and highlight in the page, for this tab's session. */
+  togglePins(): void { this.setPins(!this.s.pins); }
+  private setPins(on: boolean): void {
+    if (on === this.s.pins) return;
+    keepPins(this.id, on);
+    this.set({ pins: on });
+  }
 
+  /** A thread's anchor label pressed (a pin card's): its part of the page is
+   * scrolled into view and flashes; on another page, that page opens on it
+   * (`selectThread`). The selection and the drawer stay as they are. */
+  showAnchor(t: Thread): void {
+    if (t.anchor.file !== this.s.file) { this.selectThread(t); return; }
+    if (!this.host?.reveal(t.id)) this.send({ type: "clax:scroll-to", anchor: t.anchor, sameVersion: t.version_n === this.shown() });
+  }
   /** Selects `t` and brings it into view: in this page, or on the page it is on
    * (given up with a notice when that page does not greet in `pageWait.ms`). */
   selectThread(t: Thread): void {
-    this.set({ selected: t.id });
+    this.set({ selected: t.id, fresh: null });
     this.look(t);
     this.clearPending();
     if (t.anchor.file === this.s.file) {
@@ -2072,7 +2206,8 @@ export class ArtifactController {
     this.openPage(t.anchor.file);
   }
 
-  sendThread(t: Thread): void { const to = this.s.sendTo; this.saveThread(this.sendTracked(sendToAgent(this.id, t.id, to), to), SEND_FAILED); }
+  /** Sends `t` to the agent `to` names (the chosen target by default; null: any agent, no target). */
+  sendThread(t: Thread, to: string | null = this.s.sendTo): void { this.saveThread(this.sendTracked(sendToAgent(this.id, t.id, to), to), SEND_FAILED); }
   /** Ticks or unticks `t`; with `shift`, every card between the last one
    * ticked and `t` in `order`, the sidebar's order of its cards (the
    * threads' order without it). */
@@ -2090,17 +2225,41 @@ export class ArtifactController {
    * asked for its name (the people menu, `askName`), and the thread reopens
    * once it has one. */
   resolveThread(t: Thread): void {
-    if (t.status === "open") { this.saveThread(resolveThread(this.id, t.id), RESOLVE_FAILED); return; }
+    if (t.status === "open") {
+      // An Undo pressed while this is in flight waits for it (`undoResolve`), so its late answer cannot resolve the thread again.
+      const done = this.saving(resolveThread(this.id, t.id), RESOLVE_FAILED).finally(() => { if (this.resolving.get(t.id) === done) this.resolving.delete(t.id); });
+      this.resolving.set(t.id, done);
+      return;
+    }
     void getToken().then(k => {
       if (k || this.s.me?.display_name) { this.saveThread(reopenThread(this.id, t.id, k), REOPEN_FAILED); return; }
       this.reopenAfterName = { id: t.id, until: Date.now() + REOPEN_NAME_MS };
       this.set({ menu: "people", askName: t.id });
     });
   }
+  /** Undoes this viewer's resolve of a thread, `before` as it was then:
+   * reopens it and, when the resolve dropped a send still waiting to be
+   * taken (the daemon deletes a resolved thread's undelivered rows), sends
+   * it again to the agent it was for, so it reads as it did. Reopening is
+   * the daemon's reopen, which lets the owner shell (its token) or a named
+   * viewer; a viewer with neither is told why it failed. Pressed while the
+   * resolve is still in flight, it waits for that first. */
+  async undoResolve(before: Thread): Promise<void> {
+    await this.resolving.get(before.id);
+    const k = await getToken();
+    const t = await report(this.whileBusy(reopenThread(this.id, before.id, k).catch(e => this.refused(e))), REOPEN_FAILED, this.noticeFor(REOPEN_FAILED));
+    if (!t) return;
+    this.saved(t);
+    // Sent again where it was going: to no agent in particular when it had
+    // no owner, else to its owner by handle; an owner this view cannot name
+    // is not guessed at (a send with no target would reach every agent).
+    if (waitingSend(before) && (!before.owner || before.owner.handle)) this.sendThread(t, before.owner?.handle ?? null);
+  }
   /** Posts `body` as a reply on `t`. A failure rejects, for the reply box
    * to say why beside it and keep the text; the stage says nothing, but
    * for a `comments_off` refusal, which takes the reply box away. */
   async reply(t: Thread, body: string): Promise<void> {
+    this.freshSeen();
     this.saved(await this.whileBusy(addComment(this.id, t.id, body).catch(e => {
       if (e instanceof ApiError && e.code === "comments_off") this.noticeFor(POST_FAILED)(failureText(POST_FAILED, e));
       return this.refused(e);
@@ -2123,7 +2282,12 @@ export class ArtifactController {
       this.noticeFor(POST_FAILED)(null);
       this.noticeFor(CLIP_DROPPED)(clipError ? `${CLIP_DROPPED}: ${clipError}` : null);
       this.changeThreads(ts => upsert(ts, thread));
-      this.set({ selected: thread.id, draft: null, panel: true });
+      // The viewer sees what they just made: the pins come back on.
+      this.setPins(true);
+      // Collapsed to its strip, the drawer stays so, and the strip says what
+      // was posted (`posted`); else the drawer opens on the new thread, its
+      // row and card marked New (`fresh`).
+      this.set(this.strip && !this.s.panel ? { selected: thread.id, draft: null, posted: thread.id, fresh: null } : { selected: thread.id, draft: null, panel: true, fresh: thread.id });
       this.app?.posted(thread);
     } catch (e) {
       void report(Promise.reject(e), POST_FAILED, this.noticeFor(POST_FAILED));

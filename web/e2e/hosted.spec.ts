@@ -410,14 +410,14 @@ test("a member's token agent is named in the owner's Send menu, and the member a
     }, budget.id);
     await owner.goto(`${origin}/a/${budget.id}?thread=${tid}`);
     const card = owner.locator(`.thread-card[data-thread="${tid}"]`);
-    await card.getByRole("button", { name: "Choose the agent" }).click();
+    await card.getByRole("button", { name: "Choose who it goes to" }).click();
     const menu = card.getByRole("menu");
     const samItem = menu.getByRole("group", { name: "Sam's agents" }).getByRole("menuitemradio");
-    await expect(samItem.locator(".send-name")).toHaveText("summary-writer");
+    await expect(samItem.locator(".send-name")).toHaveText("@summary-writer");
     await expect(samItem.locator(".send-first")).toHaveText("Sam approves first");
     await shots(owner, "send-menu-owner");
     await samItem.click();
-    await card.getByRole("button", { name: "Send to summary-writer (Sam's)" }).click();
+    await card.getByRole("button", { name: "Send to @summary-writer" }).click();
     await expect(card.locator(".waiting")).toHaveText("waiting for Sam's approval");
     expect((await agent.call("comments_read", { url_or_id: budget.id, thread_id: tid })).text).not.toContain("Total the rows");
 

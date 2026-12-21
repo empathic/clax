@@ -190,6 +190,75 @@ async fn participants_name_agents_by_handle_only() {
 }
 
 #[tokio::test]
+async fn an_agent_carries_its_session_start_and_its_branch_only_for_its_own_person() {
+    let ts = TestServer::spawn().await;
+    let res = ts
+        .post_json(
+            "/api/sessions",
+            json!({"harness": "claude", "harness_session_id": "att-br", "cwd": "/w/clax",
+                   "repo": "clax", "branch": "ux/agent-card"}),
+        )
+        .await;
+    assert_eq!(res.status(), 201);
+    let s: Value = res.json().await.unwrap();
+    let sid = s["session"]["id"].as_str().unwrap().to_string();
+    let started = s["session"]["started_at"].as_str().unwrap().to_string();
+    let aid = ts.publish_as(&sid, "T", "<main><h2>Plan</h2></main>").await["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The owner: the owner's agent, with its branch.
+    let v: Value = ts
+        .get_authed(&format!("/api/artifacts/{aid}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let agent = &v["artifact"]["participants"]["agents"][0];
+    assert_eq!(agent["started_at"], started.as_str());
+    assert_eq!(agent["branch"], "ux/agent-card");
+    let list: Value = ts
+        .get_authed(&format!("/api/artifacts?artifact={aid}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        list["artifacts"][0]["participants"]["agents"][0]["branch"],
+        "ux/agent-card"
+    );
+    // A viewer who is neither the owner nor a connected person reads
+    // neither; nor does an agent.
+    let alex = ts.viewer(Some("Alex")).await;
+    let other: Value = ts
+        .client
+        .get(format!("{}/api/artifacts/{aid}", ts.base))
+        .header("cookie", format!("clax_viewer={}", alex.cookie))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let agent = &other["artifact"]["participants"]["agents"][0];
+    assert!(agent.get("started_at").is_none(), "{agent}");
+    assert!(agent.get("branch").is_none(), "{agent}");
+    assert!(!other.to_string().contains("ux/agent-card"));
+    let as_agent: Value = ts
+        .authed(ts.client.get(format!("{}/api/artifacts/{aid}", ts.base)))
+        .header("x-clax-session", &sid)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let agent = &as_agent["artifact"]["participants"]["agents"][0];
+    assert!(agent.get("started_at").is_none(), "{agent}");
+    assert!(agent.get("branch").is_none(), "{agent}");
+}
+
+#[tokio::test]
 async fn the_last_version_a_person_viewed_is_public_and_their_looks_are_not() {
     let ts = TestServer::spawn().await;
     let (_sid, aid) = artifact(&ts).await;
@@ -454,4 +523,104 @@ async fn one_artifacts_attention_and_list_entry_match_the_whole_answers() {
         .await
         .unwrap();
     assert_eq!(gone, json!({"artifacts": []}));
+}
+
+/// `path` (`resolve` or `reopen`) on thread `tid`: as the agent of session
+/// `sid` when given, else from the browser whose cookie is `cookie`.
+async fn set_status(
+    ts: &TestServer,
+    aid: &str,
+    tid: &str,
+    path: &str,
+    sid: Option<&str>,
+    cookie: &str,
+) {
+    let url = format!("{}/api/artifacts/{aid}/threads/{tid}/{path}", ts.base);
+    let req = match sid {
+        Some(sid) => ts
+            .authed(ts.client.post(url))
+            .header("x-clax-session", sid)
+            .json(&json!({"as": "agent"})),
+        None => ts
+            .client
+            .post(url)
+            .header("cookie", format!("clax_viewer={cookie}"))
+            .json(&json!({})),
+    };
+    let res = req.send().await.unwrap();
+    assert!(
+        res.status().is_success(),
+        "{path}: {}",
+        res.text().await.unwrap()
+    );
+}
+
+/// The viewer's whole-gallery attention on `aid`.
+async fn gallery_att(ts: &TestServer, aid: &str, cookie: &str) -> Value {
+    let v: Value = get_with(ts, "/api/viewers/me/attention", cookie)
+        .await
+        .json()
+        .await
+        .unwrap();
+    v["artifacts"][aid].clone()
+}
+
+#[tokio::test]
+async fn a_resolved_thread_needs_no_one_and_reopening_it_brings_it_back() {
+    let ts = TestServer::spawn().await;
+    let (sid, aid) = artifact(&ts).await;
+    let alex = ts.viewer(Some("Alex")).await;
+    let mia = ts.viewer(Some("Mia")).await;
+    let tid = ts.thread_as(&aid, &alex.cookie, "Two columns").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ts.send_thread(&aid, &tid).await;
+    look(&ts, &aid, &alex.cookie, &[&tid]).await;
+
+    // An agent answers and resolves (`comments_resolve`): its reply is not a
+    // new reply on a thread that no longer needs anyone.
+    ts.reply_as_agent(&sid, &aid, &tid, "Done: two columns.")
+        .await;
+    assert_eq!(
+        att(&ts, &aid, &alex.cookie).await["new_replies"],
+        json!([tid])
+    );
+    set_status(&ts, &aid, &tid, "resolve", Some(&sid), "").await;
+    for a in [
+        att(&ts, &aid, &alex.cookie).await,
+        gallery_att(&ts, &aid, &alex.cookie).await,
+    ] {
+        assert_eq!(a["new_replies"], json!([]), "{a}");
+        assert_eq!(a["addressed"], json!([]), "{a}");
+        assert_eq!(a["open_in"], json!([]), "{a}");
+    }
+    set_status(&ts, &aid, &tid, "reopen", Some(&sid), "").await;
+    for a in [
+        att(&ts, &aid, &alex.cookie).await,
+        gallery_att(&ts, &aid, &alex.cookie).await,
+    ] {
+        assert_eq!(
+            a["new_replies"],
+            json!([tid]),
+            "reopened, the unread reply is back: {a}"
+        );
+        assert_eq!(a["open_in"], json!([tid]), "{a}");
+    }
+
+    // A person resolves a thread with someone else's unread reply on it.
+    look(&ts, &aid, &alex.cookie, &[&tid]).await;
+    ts.reply_as(&aid, &tid, &mia.cookie, "Or three?").await;
+    assert_eq!(
+        att(&ts, &aid, &alex.cookie).await["new_replies"],
+        json!([tid])
+    );
+    set_status(&ts, &aid, &tid, "resolve", None, &ts.local_browser()).await;
+    for a in [
+        att(&ts, &aid, &alex.cookie).await,
+        gallery_att(&ts, &aid, &alex.cookie).await,
+    ] {
+        assert_eq!(a["new_replies"], json!([]), "{a}");
+        assert_eq!(a["open_in"], json!([]), "{a}");
+    }
 }

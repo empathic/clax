@@ -1,6 +1,6 @@
 // The artifact view's own requests, apart from api.ts so that the gallery,
 // which shares api.ts with the artifact entry, carries none of them.
-import type { SampleStatus } from "../api";
+import { type ListedAgent, type SampleStatus, getToken } from "../api";
 import type { DraftView } from "./draft-model";
 
 /** The artifact's live drafts (hosted spec §16.4), each with its revision's token; none on failure. */
@@ -35,4 +35,16 @@ export async function getSampleStatus(id: string, token: string): Promise<Sample
   } catch {
     return null;
   }
+}
+
+/** The live agents a send of a thread of artifact `aid` from this browser
+ * may name (`GET /api/agents?artifact=`: those the daemon says it would
+ * reach, whether or not they are on the artifact yet); none when it may
+ * name none or may not list them. */
+export async function reachableAgents(aid: string): Promise<ListedAgent[]> {
+  const t = await getToken();
+  const res = await fetch(`/api/agents?artifact=${encodeURIComponent(aid)}`, { headers: t ? { authorization: `Bearer ${t}` } : {}, cache: "no-store" }).catch(() => null);
+  if (!res?.ok) return [];
+  const b = await res.json().catch(() => null) as { agents?: ListedAgent[] } | null;
+  return (b?.agents ?? []).filter(a => a.live);
 }

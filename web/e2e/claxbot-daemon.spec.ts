@@ -30,7 +30,7 @@ test("a Send to ClaxBot runs on the daemon and the run panel follows it to its e
     await openArtifact(page, d.base, artifact.id, 1);
     await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
-    await card.getByRole("button", { name: "Choose the agent" }).click();
+    await card.getByRole("button", { name: "Choose who it goes to" }).click();
     const bot = card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ });
     await expect(bot).toContainText("Runs in Clax · instance key");
     await bot.click();
@@ -54,6 +54,39 @@ test("a Send to ClaxBot runs on the daemon and the run panel follows it to its e
     // The audit view lists the run's events, ClaxBot acting for the owner.
     await page.goto(`${d.base}/settings/audit?group=bot`);
     await expect(page.getByRole("button", { name: /ClaxBot for / }).first()).toBeVisible();
+  } finally {
+    await d.stop();
+    await fake.stop();
+  }
+});
+
+test("while ClaxBot works on a thread, its card, the drawer's working strip and the top bar agree", async ({ page }) => {
+  // No turn yet: the run's first request waits, so ClaxBot stays working until the test pushes one.
+  const fake = await fakeMessages([], { hold: true });
+  const d = await botDaemon(fake);
+  try {
+    const { artifact } = await publish(d.base, d.token, "ClaxBot working", { "index.html": "<main><h2>Totals</h2></main>" });
+    const t = await postThread(d.base, artifact.id, "The totals row should round to cents.");
+    await openArtifact(page, d.base, artifact.id, 1);
+    await showThreads(page);
+    const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
+    await card.getByRole("button", { name: "Choose who it goes to" }).click();
+    await card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ }).click();
+    await card.getByRole("button", { name: "Send to ClaxBot" }).click();
+    await expect.poll(() => fake.parked()).toBe(1);
+    // The top bar's working token, the drawer's working strip and the card all name ClaxBot at work.
+    await expect(page.locator(".topbar button.who-work")).toHaveAccessibleName(/ClaxBot/);
+    await expect(page.locator(".sidebar .strip.ag")).toContainText("ClaxBot is working on");
+    await expect(card.locator(".st.ag")).toContainText("ClaxBot is working on it");
+    // The card offers no Send to the agent that has it, says no "no agent", and a reply goes to ClaxBot.
+    await expect(card.getByRole("button", { name: /^Send/ })).toHaveCount(0);
+    await expect(card).not.toContainText("no agent");
+    await card.getByLabel("Reply").fill("Cents, please");
+    await expect(card.locator(".route")).toHaveText("To ClaxBot");
+    await card.getByLabel("Reply").fill("");
+    fake.push(finishTurn("The totals row now rounds to cents."));
+    await expect(page.getByRole("complementary", { name: "ClaxBot" }).locator(".st")).toHaveText("Finished");
+    await expect(card).toContainText("The totals row now rounds to cents.");
   } finally {
     await d.stop();
     await fake.stop();
@@ -126,7 +159,7 @@ test("an admin turns web on and a run searches, fetches a fixture page and lists
     await openArtifact(page, d.base, artifact.id, 1);
     await showThreads(page);
     const card = page.locator(`.thread-card[data-thread="${t.id}"]`);
-    await card.getByRole("button", { name: "Choose the agent" }).click();
+    await card.getByRole("button", { name: "Choose who it goes to" }).click();
     await card.getByRole("group", { name: "Clax" }).getByRole("menuitemradio", { name: /ClaxBot/ }).click();
     await card.getByRole("button", { name: "Send to ClaxBot" }).click();
     const panel = page.getByRole("complementary", { name: "ClaxBot" });

@@ -7,7 +7,7 @@
 import type { Version } from "../api";
 import { type Comment, type Thread, type Viewer, resolvedByLabel } from "../threads";
 import { agentName } from "./history-model";
-import type { Working } from "./working-model";
+import { type Working, agentShown } from "./working-model";
 
 /** A thread's state. Pending: unsent, with-agent, answered, stalled; of
  * those, unsent, answered and stalled wait on a person. Addressed is not
@@ -34,7 +34,8 @@ export type Line = {
 /** `lines` oldest first; `pending` and `waiting` (thread IDs, now) newest first. */
 export type Timeline = { lines: Line[]; pending: string[]; waiting: string[]; stateOf: Map<string, ThreadState> };
 /** `claimed`: the threads ClaxBot took; `me`: the viewer, for "You". */
-export type TimelineInput = { threads: Thread[]; versions: Version[]; working: Working[]; claimed: readonly string[]; me?: Viewer | null };
+/** `names`: agents by participant handle, so a version reads as its publisher's name. */
+export type TimelineInput = { threads: Thread[]; versions: Version[]; working: Working[]; claimed: readonly string[]; me?: Viewer | null; names?: ReadonlyMap<string, string> };
 
 export const isPending = (s: ThreadState): boolean => s.kind === "unsent" || s.kind === "with-agent" || s.kind === "answered" || s.kind === "stalled";
 export const isWaiting = (s: ThreadState): boolean => s.kind === "unsent" || s.kind === "answered" || s.kind === "stalled";
@@ -97,7 +98,7 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
         seg++; answered = false; sent = implicit;
         s = implicit ? { kind: "with-agent", working: false } : { kind: "unsent" };
         // A thread with no comment has no one who made it: no line.
-        if (f.c) lines.push({ key: `made:${t.id}`, at: f.at, kind: "made", who: f.c.author_name, agent: f.c.author_kind === "agent", mine: mine(f.c), ids: [t.id] });
+        if (f.c) lines.push({ key: `made:${t.id}`, at: f.at, kind: "made", who: f.c.author_kind === "agent" ? agentShown(f.c.agent?.name ?? f.c.author_name, f.c.via_harness ?? undefined) : f.c.author_name, agent: f.c.author_kind === "agent", mine: mine(f.c), ids: [t.id] });
         break;
       case "sent":
         sent = true; s = { kind: "with-agent", working: false };
@@ -110,7 +111,7 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
       case "agent":
         if (stretchAddressed[seg] || answered) break;
         answered = true;
-        s = { kind: "answered", agent: agentName(f.c.via_harness) };
+        s = { kind: "answered", agent: agentShown(f.c.agent?.name ?? agentName(f.c.via_harness), f.c.via_harness ?? undefined) };
         lines.push({ key: `answered:${f.c.id}`, at: f.at, kind: "answered", who: s.agent, agent: true, mine: false, ids: [t.id] });
         break;
       case "addressed":
@@ -119,7 +120,7 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
       case "resolved":
         s = { kind: "resolved" };
         resolved = true;
-        if (f.line) lines.push({ key: `resolved:${t.id}`, at: f.at, kind: "resolved", who: resolvedByLabel(f.by, me, t.resolved_by_name), agent: f.by.startsWith("agent:"), mine: !!me && f.by === `viewer:${me.public_id}`, ids: [t.id] });
+        if (f.line) lines.push({ key: `resolved:${t.id}`, at: f.at, kind: "resolved", who: f.by.startsWith("agent:") ? agentShown(resolvedByLabel(f.by, me, t.resolved_by_name), f.by.slice(6)) : resolvedByLabel(f.by, me, t.resolved_by_name), agent: f.by.startsWith("agent:"), mine: !!me && f.by === `viewer:${me.public_id}`, ids: [t.id] });
         break;
     }
     // A thread still resolved stays so: a later fact writes its line but
@@ -133,13 +134,15 @@ function walk(t: Thread, facts: Fact[], implicit: boolean, me: Viewer | null | u
 /** The thread's state now: the walk's last state (a claimed thread is with
  * the agent from the walk's start), refined only while it is with the
  * agent: `working` while a working record lists it, stalled while its
- * delivery waits on a person. Every thread this calls unsent is one
+ * delivery waits on a person, or while the agent it went to has ended and
+ * neither ClaxBot took it (`claimed`) nor a working record lists it. Every thread this calls unsent is one
  * `unsent()` (`batch-model.ts`) lists: it is open, never sent and not
  * claimed. A never-sent thread a version addressed is addressed. */
-function present(t: Thread, last: ThreadState, working: Set<string>): ThreadState {
+function present(t: Thread, last: ThreadState, working: Set<string>, claimed: boolean): ThreadState {
   if (last.kind !== "with-agent") return last;
   const fs = t.feedback_state?.state;
-  if (fs && STALLED.has(fs)) return { kind: "stalled", why: fs as "withheld" | "declined" | "no_access" | "agent_ended" };
+  const taken = fs === "agent_ended" && (claimed || working.has(t.id));
+  if (fs && STALLED.has(fs) && !taken) return { kind: "stalled", why: fs as "withheld" | "declined" | "no_access" | "agent_ended" };
   return { kind: "with-agent", working: working.has(t.id) };
 }
 
@@ -159,7 +162,7 @@ export function timeline(i: TimelineInput): Timeline {
   const raw: Raw[] = [];
   const versionLine = new Map<number, Raw>();
   for (const v of [...i.versions].sort((a, b) => a.n - b.n)) {
-    const line: Raw = { key: `version:${v.n}`, at: v.created_at, kind: "version", who: agentName(v.agent_harness), agent: true, mine: false, v: v.n, note: v.note ?? null, ids: (v.addresses ?? []).filter(id => known.has(id)) };
+    const line: Raw = { key: `version:${v.n}`, at: v.created_at, kind: "version", who: agentShown((v.agent && i.names?.get(v.agent)) || agentName(v.agent_harness), v.agent_harness ?? undefined), agent: true, mine: false, v: v.n, note: v.note ?? null, ids: (v.addresses ?? []).filter(id => known.has(id)) };
     versionLine.set(v.n, line);
     raw.push(line);
   }
@@ -192,7 +195,7 @@ export function timeline(i: TimelineInput): Timeline {
         if (f.first) firstSends.set(line.key, (firstSends.get(line.key) ?? new Set()).add(t.id));
       }
     }
-    stateOf.set(t.id, present(t, w.steps.at(-1)?.s ?? { kind: "unsent" }, working));
+    stateOf.set(t.id, present(t, w.steps.at(-1)?.s ?? { kind: "unsent" }, working, i.claimed.includes(t.id)));
   }
 
   // A made line directly before its thread's first send (with only other
@@ -278,17 +281,31 @@ export function lineText(l: Line, stateOf: Map<string, ThreadState>): { text: st
   }
 }
 
-const STALLED_WORDS = { withheld: "approve", declined: "declined", no_access: "no access", agent_ended: "no agent" } as const;
+const STALLED_WORDS = { withheld: "needs approval", declined: "declined", no_access: "no access", agent_ended: "no agent" } as const;
+const STALLED_HINTS = {
+  withheld: "Held until it is approved for the agent",
+  declined: "Its approval was declined: the agent cannot see it",
+  no_access: "The agent no longer has access to it",
+  agent_ended: "The agent it went to has ended",
+} as const;
 
-/** The row's state at the right: its words and whether it asks the viewer to act. */
-export function rowStatus(s: ThreadState): { text: string; act: boolean } {
+/** The tone of a row's state pill: `act`, the viewer's move (the only one
+ * in the notification colour); `agent`, with an agent; `quiet`, done. */
+export type RowTone = "act" | "agent" | "quiet";
+
+/** The thread's state as a pill shows it, never a control: its words (a
+ * state, not a verb, so it does not read as a button), whether it asks the
+ * viewer to act, its tone, and `hint`, what it means, for its title. */
+export function rowStatus(s: ThreadState): { text: string; act: boolean; tone: RowTone; hint: string } {
   switch (s.kind) {
-    case "addressed": return { text: `✓ v${s.v}`, act: false };
-    case "unsent": return { text: "Send", act: true };
-    case "answered": return { text: "Reply", act: true };
-    case "with-agent": return { text: s.working ? "working" : "sent", act: false };
-    case "stalled": return { text: STALLED_WORDS[s.why], act: true };
-    case "resolved": return { text: "resolved", act: false };
+    case "addressed": return { text: `✓ v${s.v}`, act: false, tone: "quiet", hint: `Addressed in version ${s.v}` };
+    case "unsent": return { text: "not sent", act: true, tone: "act", hint: "No agent has this thread yet. Send it below, or mention one with @" };
+    case "answered": return { text: "needs reply", act: true, tone: "act", hint: `${s.agent} answered. It waits on your reply` };
+    case "with-agent": return s.working
+      ? { text: "working", act: false, tone: "agent", hint: "An agent is working on it" }
+      : { text: "sent", act: false, tone: "agent", hint: "Sent to an agent, which has not answered yet" };
+    case "stalled": return { text: STALLED_WORDS[s.why], act: true, tone: "act", hint: STALLED_HINTS[s.why] };
+    case "resolved": return { text: "resolved", act: false, tone: "quiet", hint: "Resolved" };
   }
 }
 

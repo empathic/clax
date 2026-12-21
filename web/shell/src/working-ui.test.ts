@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 /** The `gallery` topic as the feed hears it, driven by the test. */
@@ -20,6 +22,17 @@ describe("working UI", () => {
     expect(m.root.querySelector(".ppl .tok.me")!.textContent).toBe("AL");
     expect(Array.from(m.root.querySelectorAll(".agt .tok")).map(e => [e.textContent, e.classList.contains("work")])).toEqual([["cl", true], ["cx", false]]);
     m.unmount();
+  });
+
+  it("the roster says here or away on the token and in its title, with no corner dot, and parts people from agents with a hairline", () => {
+    const presence = new Map<string, "here" | "away" | "gone">([["u_me", "here"], ["u_mia", "away"]]);
+    const m = mount(Roster, { people, agents, working: [], me: "u_me", max: 5, presence });
+    expect(Array.from(m.root.querySelectorAll(".ppl .tok"), e => [e.getAttribute("title"), e.classList.contains("here"), e.classList.contains("away")])).toEqual([["alex · here now", true, false], ["Mia Kovač · away", false, true]]);
+    m.unmount();
+    const css = readFileSync(join(__dirname, "ui/Roster.svelte"), "utf8");
+    expect(css, "no dot on a person's token").not.toMatch(/\.here::before/);
+    expect(/\.ros \.hub \{[^}]*\}/.exec(css)![0], "a hairline, not a dot").toMatch(/width: 1px;.*background: var\(--border-strong\)/);
+    expect(css, "nothing in the roster takes the notification colour").not.toMatch(/var\(--you\)/);
   });
 
   it("the roster titles an agent with no name, or an empty one, by its harness", () => {
@@ -59,13 +72,11 @@ describe("working UI", () => {
     m.unmount();
   });
 
-  it("the summary is a polite live region whose elapsed time sits outside it", () => {
+  it("the summary draws its two lines and the elapsed time beside them, and is no live region (Who.svelte's is)", () => {
     const m = mount(WorkingSummary, { s: { line1: "claude working on 2", agent: true, line2: "all yours", elapsed: "0:42" } });
-    const live = m.root.querySelector("[role=status]")!;
-    expect(live.getAttribute("aria-live")).toBe("polite");
-    expect(live.textContent).toBe("claude working on 2all yours");
+    expect(m.root.querySelector(".lines")!.textContent).toBe("claude working on 2all yours");
     expect(m.root.querySelector(".el")!.textContent).toBe("0:42");
-    expect(live.contains(m.root.querySelector(".el"))).toBe(false);
+    expect(m.root.querySelector("[role=status], [aria-live]")).toBeNull();
     m.unmount();
   });
 

@@ -232,17 +232,17 @@ test("comment on a dev server page, reach the agent, and follow a hot reload", a
   // The side panel lists it and sends it to the agent.
   await expect.poll(() => panel.text()).toContain("The save button needs more room");
   // The page's agents come with its details, which may follow its threads.
-  await expect.poll(() => panel.click(/Send to claude/).then(() => true, () => false)).toBe(true);
+  await expect.poll(() => panel.click(/Send to @?claude/).then(() => true, () => false)).toBe(true);
   const fb = await api(live, `/api/sessions/${sid}/feedback?tier=wait&wait=10`);
   expect(fb.text).toContain(`live page ${siteUrl}`);
   expect(fb.text).toContain("Snapshot: ");
   // The agent's reply reads as the owner's own agent's (spec 2026-10-08 §11
-  // "Display"): its name, then its harness.
+  // "Display"): its @name, whose and harness in its title.
   const agentName: string = session.session?.name ?? session.name;
   expect(agentName, JSON.stringify(session)).toBeTruthy();
   const reply = await api(live, `/api/artifacts/${aid}/threads/${tid}/comments`, { method: "POST", body: JSON.stringify({ body: "Wider now", author_kind: "agent" }) }, sid);
   expect(reply.comment?.body, JSON.stringify(reply)).toBe("Wider now");
-  await expect.poll(() => panel.text()).toContain(`${agentName} (agent, via claude)`);
+  await expect.poll(() => panel.text()).toContain(`@${agentName}`);
   await panel.shot("panel-agent-reply");
 
   // A hot update keeps the pin; removing the button detaches it.
@@ -473,14 +473,14 @@ test("the panel lists the site's other pages, answers and resolves their threads
   await inCard(b, `(card.scrollIntoView({ block: "start" }), true)`);
   await expect.poll(() => inCard(b, `card.querySelector(".clip-thumb img")?.src.slice(0, 22) ?? null`)).toBe("data:image/png;base64,");
   await panel.shot("elsewhere-open");
-  await inCard(b, `(() => { const i = card.querySelector('input[aria-label="Reply"]'); i.value = "Answered from home"; i.dispatchEvent(new Event("input", { bubbles: true })); i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); return true; })()`);
+  await inCard(b, `(() => { const i = card.querySelector('textarea[aria-label="Reply"]'); i.value = "Answered from home"; i.dispatchEvent(new Event("input", { bubbles: true })); i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); return true; })()`);
   const threadB = async () => (await site()).pages.flatMap(p => p.threads as unknown as { id: string; status: string; comments: { body: string }[] }[]).find(t => t.id === b)!;
   await expect.poll(async () => (await threadB()).comments.map(m => m.body)).toEqual(["User one heading note", "Answered from home"]);
   const aidB = (await site()).pages.find(p => p.threads.some(t => t.id === b))!.page as unknown as { artifact_id: string };
   await api(live, `/api/artifacts/${aidB.artifact_id}/threads/${b}/comments`, { method: "POST", body: JSON.stringify({ body: "Seen on the other tab" }) });
   await expect.poll(() => inCard(b, `card.textContent.includes("Seen on the other tab")`)).toBe(true);
   const press = (id: string, label: string) => inCard(id, `(() => { const x = [...card.querySelectorAll("button")].find(x => x.textContent.trim() === ${JSON.stringify(label)}); x?.click(); return !!x; })()`);
-  await expect.poll(() => press(b, "Resolve")).toBe(true);
+  await expect.poll(() => press(b, "✓ Resolve thread")).toBe(true);
   await expect.poll(async () => (await threadB()).status).toBe("resolved");
   // Reopening asks for a name, as on the thread's own page: the panel asks for it.
   await expect.poll(() => press(b, "Reopen")).toBe(true);
@@ -494,6 +494,7 @@ test("the panel lists the site's other pages, answers and resolves their threads
   await expect.poll(async () => (await threadB()).status).toBe("open");
   // Send names that page's agent, and its picker sends to another.
   // The first live agent of that page, as there; the picker names the other.
+  // A card of another page sends through the panel's own Send button (Elsewhere.svelte's `send`).
   const first = await until("the card's Send button", () => inCard(b, `[...card.querySelectorAll(".send button.primary")][0]?.textContent.match(/^Send to (claude|codex)$/)?.[1] ?? null`)) as string;
   const other = first === "claude" ? "codex" : "claude";
   await inCard(b, `(card.querySelector("button[aria-label='Choose the agent']").click(), true)`);
@@ -1191,10 +1192,10 @@ test.describe("with a person connected on the LAN", () => {
       await expect.poll(() => panel.text()).toContain("Home button note");
 
       // Send names the owner's own most recently active agent; the menu, every live agent by name.
-      const sendLabel = `Send to ${names.get("claude")}`;
-      await expect.poll(() => panel.eval<string[]>(`[...document.querySelectorAll(".send button.primary:not(.caret)")].map(b => b.textContent.trim())`)).toContain(sendLabel);
-      await panel.click(/^Choose the agent/);
-      await expect.poll(() => panel.eval<string[]>(`[...document.querySelectorAll(".send-menu [role=menuitemradio] .send-name")].map(e => e.textContent)`)).toEqual([names.get("claude"), names.get("codex")]);
+      const sendLabel = `Send to @${names.get("claude")}`;
+      await expect.poll(() => panel.eval<string[]>(`[...document.querySelectorAll(".split .go")].map(b => b.textContent.trim())`)).toContain(sendLabel);
+      await panel.click(/^Choose who it goes to/);
+      await expect.poll(() => panel.eval<string[]>(`[...document.querySelectorAll(".send-menu [role=menuitemradio] .send-name")].map(e => e.textContent)`)).toEqual(["@agent", `@${names.get("claude")}`, `@${names.get("codex")}`, "No one"]);
       await shots("send-menu");
       // Who approves first, as the worker asks it with the extension's own credential, from its own origin.
       const firsts = await live.sw.evaluate(async ([a, t]) => {
@@ -1204,7 +1205,7 @@ test.describe("with a person connected on the LAN", () => {
       }, [aid, tid] as const);
       expect(firsts).toEqual({ status: 200, body: { approves_first: [] } });
       await panel.eval("document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
-      await panel.eval<void>(`(() => { const b = [...document.querySelectorAll(".send button.primary:not(.caret)")].find(b => b.textContent.trim() === ${JSON.stringify(sendLabel)}); setTimeout(() => b.click()); })()`);
+      await panel.eval<void>(`(() => { const b = [...document.querySelectorAll(".split .go")].find(b => b.textContent.trim() === ${JSON.stringify(sendLabel)}); setTimeout(() => b.click()); })()`);
       await expect.poll(async () => (await api(live, `/api/artifacts/${aid}/threads/${tid}`)).thread.sent_to_agent).toBe(true);
       const owner = (await api(live, `/api/artifacts/${aid}/threads/${tid}`)).thread.owner;
       expect(owner.name).toBe(names.get("claude"));

@@ -45,19 +45,19 @@ afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 describe("a thread's owner and delivery state", () => {
   it("shows its owner agent's name only, with its person on hover, when the agent is yours", () => {
     const m = render([thread({ owner: { name: "clax-claude", person: null, person_name: "Alex", live: true } })], { me: OWNER });
-    expect(chip(m.root)!.textContent).toBe("clax-claude");
-    expect(chip(m.root)!.title).toBe("clax-claude, your agent");
+    expect(chip(m.root)!.textContent).toBe("@clax-claude");
+    expect(chip(m.root)!.title).toBe("@clax-claude, your agent");
   });
 
   it("shows another person's agent with its person", () => {
     const m = render([thread({ owner: { name: "sam-web", person: "u_sam", person_name: "Sam", live: true } })], { me: OWNER });
-    expect(chip(m.root)!.textContent).toBe("sam-web · Sam");
+    expect(chip(m.root)!.textContent).toBe("@sam-web · Sam");
     // The hover names the agent whole too: at phone width the chip clips it.
-    expect(chip(m.root)!.title).toBe("sam-web, Sam's agent");
+    expect(chip(m.root)!.title).toBe("@sam-web, Sam's agent");
     // Sam's own browser: his agent, by name only.
     m.unmount();
     const s = render([thread({ owner: { name: "sam-web", person: "u_sam", person_name: "Sam", live: true } })], { me: SAM });
-    expect(chip(s.root)!.textContent).toBe("sam-web");
+    expect(chip(s.root)!.textContent).toBe("@sam-web");
   });
 
   it("shows no chip for a thread nobody owns, or an ended owner, and keeps names as text", () => {
@@ -73,7 +73,7 @@ describe("a thread's owner and delivery state", () => {
     // A visitor, or a person it holds nothing of theirs for (spec 2026-10-08 §10).
     const m = render([thread({ owner: { name: "sam-web", person: "u_sam", person_name: "Sam", live: true } }), thread({ id: "t2" })], { me: LAN });
     const waiting = [...m.root.querySelectorAll(".thread-card .waiting")].map(e => e.textContent);
-    expect(waiting).toEqual(["sent to sam-web", "sent to an agent"]);
+    expect(waiting).toEqual(["sent to @sam-web", "sent to an agent"]);
   });
 
   it("reads withheld as waiting for the approver's approval", () => {
@@ -144,7 +144,7 @@ describe("a thread's owner and delivery state", () => {
 
   it("lets the person on another person's agent's chip stay whole, the agent's name giving way", () => {
     const m = render([thread({ owner: { name: "clax-multi-person-agent-strip-ab", person: "u_sam", person_name: "Sam", live: true } })], { me: OWNER });
-    expect(chip(m.root)!.querySelector(".on")!.textContent).toBe("clax-multi-person-agent-strip-ab");
+    expect(chip(m.root)!.querySelector(".on")!.textContent).toBe("@clax-multi-person-agent-strip-ab");
     expect(chip(m.root)!.querySelector(".op")!.textContent).toBe(" · Sam");
   });
 
@@ -156,7 +156,7 @@ describe("a thread's owner and delivery state", () => {
     const card = m.root.querySelector<HTMLElement>(`.thread-card[data-thread="${TID}"]`)!;
     expect(card.querySelector(".waiting")!.textContent).toBe("no agent is running to take it: send it to one");
     // Nobody has it, so it can be sent on.
-    expect([...card.querySelectorAll(".actions button")].some(b => b.textContent?.trim().startsWith("Send to "))).toBe(true);
+    expect([...card.querySelectorAll(".split button")].some(b => b.textContent?.trim().startsWith("Send to "))).toBe(true);
     // Handed off to another person's agent: it waits for theirs, not this viewer's.
     expect(m.root.querySelector('.thread-card[data-thread="t2"] .waiting')!.textContent).toBe("waiting for Sam's approval");
   });
@@ -194,15 +194,15 @@ describe("the Send target (spec 2026-10-08 §10, §11)", () => {
   const sams = { handle: "a_sam", harness: "claude", live: true, name: "sam-notes", person: SAM_P };
   const mine = { handle: "a_cx", harness: "codex", live: true, name: "codex", person: ALEX_P };
   const unsent = thread({ sent_to_agent: false });
-  const button = (root: Element) => root.querySelector<HTMLButtonElement>(".thread-card .send > button.primary")!;
+  const button = (root: Element) => root.querySelector<HTMLButtonElement>(".thread-card .split .go")!;
 
-  it("names another person's agent with its person on the button and the unsent bar", () => {
+  it("names another person's agent as its handle on the card's button, and with its person on the unsent bar", () => {
     const m = render([unsent], { me: OWNER, agents: [sams, mine], sendTo: "a_sam", onSendUnsent: vi.fn() });
-    expect(button(m.root).textContent).toBe("Send to sam-notes (Sam's)");
-    expect(m.root.querySelector(".send-unsent")!.textContent).toBe("Send 1 unsent to sam-notes (Sam's)");
+    expect(button(m.root).textContent).toBe("Send to @sam-notes");
+    expect(m.root.querySelector(".send-unsent")!.textContent).toBe("Send 1 unsent to @sam-notes (Sam's)");
     m.unmount();
     const own = render([unsent], { me: OWNER, agents: [sams, mine], sendTo: "a_cx", onSendUnsent: vi.fn() });
-    expect(button(own.root).textContent).toBe("Send to codex");
+    expect(button(own.root).textContent).toBe("Send to @codex");
   });
 
   it("with only other people's agents live and no target, Send opens the menu and nothing sends in one press", async () => {
@@ -218,8 +218,8 @@ describe("the Send target (spec 2026-10-08 §10, §11)", () => {
     flush(() => button(m.root).click());
     await settle();
     expect(onSend).not.toHaveBeenCalled();
-    const entry = m.root.querySelector('[role="menu"] [role="menuitemradio"]')!;
-    expect(entry.textContent).toBe("sam-notes Sam's agent Sam approves first");
+    const entry = m.root.querySelector('[role="menu"] [role="group"] [role="menuitemradio"]')!;
+    expect(entry.textContent).toBe("@sam-notes Sam's agent Sam approves first");
   });
 
   it("in the artifact view, a Send with none chosen goes to this viewer's own agent, chosen as it sends", async () => {
@@ -227,28 +227,27 @@ describe("the Send target (spec 2026-10-08 §10, §11)", () => {
     const ctl = { chooseTarget: (h: string) => calls.push(`choose ${h}`), sendThread: (t: Thread) => calls.push(`send ${t.id}`) };
     const m = shell([unsent], OWNER, { agents: [sams, mine] }, ctl);
     await listed(m);
-    expect(button(m.root).textContent).toBe("Send to codex");
+    expect(button(m.root).textContent).toBe("Send to @codex");
     flush(() => button(m.root).click());
     expect(calls).toEqual(["choose a_cx", `send ${TID}`]);
   });
 
-  it("for a LAN viewer, one press sends to the owner's newest live agent, named on the button, with no caret for one agent", async () => {
+  it("for a LAN viewer, one press sends to the owner's newest live agent, named on the button", async () => {
     // A single-owner install: the owner's one live agent.
     const calls: string[] = [];
     const ctl = { chooseTarget: (h: string) => calls.push(`choose ${h}`), sendThread: (t: Thread) => calls.push(`send ${t.id}`), sendUnsent: () => calls.push("unsent") };
     const m = shell([unsent], LAN, { agents: [{ ...mine, name: "claude" }] }, ctl);
     await listed(m);
-    expect(button(m.root).textContent).toBe("Send to claude");
+    expect(button(m.root).textContent).toBe("Send to @claude");
     expect(button(m.root).getAttribute("aria-haspopup")).toBeNull();
-    expect(m.root.querySelector('[aria-label="Choose the agent"]')).toBeNull();
     flush(() => button(m.root).click());
     expect(calls).toEqual(["choose a_cx", `send ${TID}`]);
     m.unmount();
     // With people: still the owner's, never Sam's listed first; the caret offers Sam's.
     const p = shell([unsent], LAN, { agents: [sams, mine] }, ctl);
     await listed(p);
-    expect(button(p.root).textContent).toBe("Send to codex");
-    expect(p.root.querySelector('[aria-label="Choose the agent"]')).not.toBeNull();
+    expect(button(p.root).textContent).toBe("Send to @codex");
+    expect(p.root.querySelector('[aria-label="Choose who it goes to"]')).not.toBeNull();
   });
 
   it("for a LAN viewer with only other people's agents live, Send opens the menu", async () => {
@@ -260,7 +259,7 @@ describe("the Send target (spec 2026-10-08 §10, §11)", () => {
     flush(() => button(m.root).click());
     await settle();
     expect(ctl.sendThread).not.toHaveBeenCalled();
-    expect(m.root.querySelector('[role="menu"] [role="menuitemradio"] .send-name')!.textContent).toBe("sam-notes");
+    expect(m.root.querySelector('[role="menu"] [role="group"] [role="menuitemradio"] .send-name')!.textContent).toBe("@sam-notes");
   });
 
   it("lists a LAN viewer's menu of the owner's agents alone unheaded and untagged, as on a single-owner install", async () => {
@@ -268,18 +267,18 @@ describe("the Send target (spec 2026-10-08 §10, §11)", () => {
     const other = { ...mine, handle: "a_cl", harness: "claude", name: "claude" };
     const m = shell([unsent], LAN, { agents: [mine, other] }, { chooseTarget: vi.fn(), sendThread: vi.fn() });
     await listed(m);
-    flush(() => m.root.querySelector<HTMLButtonElement>('.thread-card [aria-label="Choose the agent"]')!.click());
+    flush(() => m.root.querySelector<HTMLButtonElement>('.thread-card [aria-label="Choose who it goes to"]')!.click());
     await settle();
     const menu = m.root.querySelector('[role="menu"]')!;
     expect(menu.querySelectorAll(".send-group-h")).toHaveLength(0);
     expect(menu.querySelectorAll(".send-person")).toHaveLength(0);
-    expect([...menu.querySelectorAll(".send-name")].map(n => n.textContent)).toEqual(["codex", "claude"]);
+    expect([...menu.querySelectorAll(".send-name")].map(n => n.textContent)).toEqual(["@agent", "@codex", "@claude", "No one"]);
   });
 
   it("heads a LAN viewer's menu with the owner's agents, then each person's, none of them yours", async () => {
     await import("./ui/SendMenu.svelte");
     const m = render([unsent], { me: LAN, agents: [sams, mine], sendTo: "a_cx" });
-    flush(() => m.root.querySelector<HTMLButtonElement>('.thread-card [aria-label="Choose the agent"]')!.click());
+    flush(() => m.root.querySelector<HTMLButtonElement>('.thread-card [aria-label="Choose who it goes to"]')!.click());
     await settle();
     expect([...m.root.querySelectorAll('[role="menu"] .send-group-h')].map(h => h.textContent)).toEqual(["Alex's agents", "Sam's agents"]);
   });

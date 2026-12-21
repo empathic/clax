@@ -184,8 +184,8 @@ describe("Echo top bar parts", () => {
       return { m, b, items: Array.from(m.root.querySelectorAll<HTMLElement>("[role=menuitem]")) };
     };
     const closed = await items(false);
-    expect(closed.items.map(i => i.textContent!.replace(/\s+/g, " "))).toEqual(["Show threads 3", "Open raw", "Copy link"]);
-    expect(closed.items[0].getAttribute("aria-label")).toBe("Show threads, 3 open");
+    expect(closed.items.map(i => i.textContent!.replace(/\s+/g, " "))).toEqual(["Show activity 3", "Open raw", "Copy link"]);
+    expect(closed.items[0].getAttribute("aria-label")).toBe("Show activity, 3 open");
     expect(closed.items[0].getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(closed.items[0]);
     // Down and Up move from it as from any item.
@@ -198,14 +198,36 @@ describe("Echo top bar parts", () => {
     expect(document.activeElement).toBe(closed.b);
     closed.m.unmount();
     const open = await items(true);
-    expect(open.items[0].textContent!.replace(/\s+/g, " ")).toBe("Hide threads 3");
-    expect(open.items[0].getAttribute("aria-label")).toBe("Hide threads, 3 open");
+    expect(open.items[0].textContent!.replace(/\s+/g, " ")).toBe("Hide activity 3");
+    expect(open.items[0].getAttribute("aria-label")).toBe("Hide activity, 3 open");
     open.m.unmount();
     // At phone width the Threads tab stands in: no item.
     stubWidth(700);
     const phone = await items(false);
     expect(phone.items.map(i => i.textContent)).toEqual(["Versions", "Open raw", "Copy link"]);
     phone.m.unmount();
+    vi.unstubAllGlobals();
+  });
+
+  it("the more menu lists Hide pins or Show pins at every width, with the page's pins, which toggles them and closes the menu with focus back", async () => {
+    const toggle = vi.fn();
+    for (const width of [901, 700]) {
+      stubWidth(width);
+      for (const on of [true, false]) {
+        const m = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: { open: false, count: 3, toggle: vi.fn() }, pins: { on, count: 4, toggle } });
+        const b = m.root.querySelector<HTMLButtonElement>("button.icon")!;
+        flush(() => b.click());
+        await new Promise(r => setTimeout(r));
+        const item = m.root.querySelector<HTMLElement>("[role=menuitem].pins-item")!;
+        expect(item.textContent!.replace(/\s+/g, " ")).toBe(`${on ? "Hide" : "Show"} pins 4`);
+        expect(item.getAttribute("aria-label")).toBe(`${on ? "Hide" : "Show"} pins, 4 on the page`);
+        flush(() => item.click());
+        expect(m.root.querySelector("[role=menu]")).toBeNull();
+        expect(document.activeElement).toBe(b);
+        m.unmount();
+      }
+    }
+    expect(toggle).toHaveBeenCalledTimes(4);
     vi.unstubAllGlobals();
   });
 
@@ -225,7 +247,7 @@ describe("Echo top bar parts", () => {
       expect(qb.getAttribute("aria-label")).toBe("More, a question for you");
       flush(() => qb.click());
       await new Promise(r => setTimeout(r));
-      expect(quiet.root.querySelector("[role=menuitem]")!.getAttribute("aria-label")).toBe("Show threads, 2 open, a question for you");
+      expect(quiet.root.querySelector("[role=menuitem]")!.getAttribute("aria-label")).toBe("Show activity, 2 open, a question for you");
       quiet.unmount();
       // With the threads shown, no dot.
       const shown = mount(MoreMenu, { rawHref: "/c/x/v/1/", canCopy: true, onCopy: vi.fn(), onVersions: vi.fn(), threads: threads(true) });
@@ -405,7 +427,7 @@ describe("Echo top bar parts", () => {
     const props = { panel: false, open: 3, onPage, onThreads };
     const m = mount(PhoneTabs, props);
     const group = m.root.querySelector("[role=group]")!;
-    expect(group.getAttribute("aria-label")).toBe("Page or threads");
+    expect(group.getAttribute("aria-label")).toBe("Page or activity");
     expect(m.root.querySelector("nav")).toBeNull();
     const [page, threads] = Array.from(group.querySelectorAll("button"));
     expect(page.getAttribute("aria-pressed")).toBe("true");
@@ -565,9 +587,9 @@ describe("the top bar and the sidebar with the Comments switch, and an app's hea
     const view = await mountView(answer({ comments: false }), threadRoutes(writes));
     const card = await waitFor(() => view.root.querySelector<HTMLElement>('[data-thread="tA"]'), "the thread's card");
     flush(() => card.click());
-    const resolve = await waitFor(() => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "Resolve"), "Resolve");
+    const resolve = await waitFor(() => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "✓ Resolve thread"), "Resolve");
     expect(Array.from(card.querySelectorAll("button")).some(b => b.textContent?.startsWith("Send to"))).toBe(true);
-    expect(card.querySelector("form.reply")).toBeNull();
+    expect(card.querySelector("textarea")).toBeNull();
     expect(view.root.querySelector(".new-comment-open")).toBeNull();
     // The sidebar says why, above the open threads.
     expect(view.root.querySelector("aside.sidebar .section-open .no-reply")!.textContent).toBe("Comments are off for this page.");
@@ -582,7 +604,7 @@ describe("the top bar and the sidebar with the Comments switch, and an app's hea
     const view = await mountView(answer({ comments: false, may_resolve: false }), threadRoutes([]));
     const card = await waitFor(() => view.root.querySelector<HTMLElement>('[data-thread="tA"]'), "the thread's card");
     flush(() => card.click());
-    await waitFor(() => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "Resolve"), "Resolve");
+    await waitFor(() => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "✓ Resolve thread"), "Resolve");
     expect(Array.from(card.querySelectorAll("button")).some(b => b.textContent?.startsWith("Send to"))).toBe(false);
     expect(card.querySelector('input[type="checkbox"]')).toBeNull();
     expect(view.root.querySelector(".send-unsent")).toBeNull();
