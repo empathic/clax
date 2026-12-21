@@ -10,8 +10,8 @@ use crate::routes::{
     feedback, git_token, grants, health, inbox, jobs, live, live_layers, login, mcp_http, passkeys,
     people, perf, permissions, questions, queue_agent, queue_reporter, queue_requests, queues,
     remote_apps, remote_artifacts, remote_requests, remotes, resolve, room, sample, sessions,
-    settings, setup, site_signin, sites, snapshot, stream, surface, tags, threads, token, toolpath,
-    viewers, watches, working,
+    settings, setup, site_signin, sites, snapshot, spaces, stream, surface, tags, threads, token,
+    toolpath, viewers, watches, working,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::routes::{bot_content, bot_joins, bot_messages, bot_surfaces, events, mcp, net};
@@ -66,6 +66,8 @@ fn shell_pages() -> Router<AppState> {
         .route("/queues/{qid}", get(shell::gallery_page))
         .route("/queues/{qid}/{tid}", get(shell::gallery_page))
         .route("/tags", get(shell::gallery_page))
+        .route("/spaces", get(shell::gallery_page))
+        .route("/spaces/{sid}", get(shell::gallery_page))
         .route("/settings", get(shell::gallery_page))
         .route("/settings/{screen}", get(shell::gallery_page))
         // The pages that moved into Settings: sent to their screens there.
@@ -180,6 +182,24 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route(
             "/api/artifacts/{aid}/tags",
             put(tags::put_artifact).patch(tags::patch_artifact),
+        )
+        // Shared Spaces (`routes::spaces`): automatic sharing for users & agents.
+        .route("/api/spaces", get(spaces::list).post(spaces::create))
+        .route(
+            "/api/spaces/{sid}",
+            get(spaces::get)
+                .patch(spaces::update)
+                .delete(spaces::delete),
+        )
+        .route("/api/spaces/{sid}/members", post(spaces::set_member))
+        .route(
+            "/api/spaces/{sid}/members/{pid}",
+            delete(spaces::remove_member),
+        )
+        .route("/api/spaces/{sid}/artifacts", post(spaces::add_artifact))
+        .route(
+            "/api/spaces/{sid}/artifacts/{aid}",
+            delete(spaces::remove_artifact),
         )
         // Report queues: their admins' routes, then their triage routes
         // (spec 2026-10-27-clax-sdk-design §7). The reporter routes carry
