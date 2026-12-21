@@ -212,6 +212,7 @@ export async function trustContext(context: BrowserContext, threadsFirst = true)
   liveContexts.add(context);
   context.once("close", () => liveContexts.delete(context));
   watchContext(context);
+  await declareNetwork(context);
   // The artifact view's sidebar opens on the thread list, where the specs
   // find their cards: only where no choice is stored, so a spec that picks
   // the timeline keeps it through a reload.
@@ -219,6 +220,43 @@ export async function trustContext(context: BrowserContext, threadsFirst = true)
     try { if (localStorage.getItem("clax.sidebar") === null) localStorage.setItem("clax.sidebar", '{"view":"threads"}'); } catch { /* storage refused */ }
   }).catch((e: unknown) => { if (!String(e).includes("closed")) throw e; });
   for (const d of liveDaemons) await signIn(context, d);
+}
+
+/** Gives `context`'s pages a declared network state rather than the
+ * machine's: online, until the test calls `context.setOffline(true)`.
+ * Chromium on Linux takes a machine whose only interface is loopback (a
+ * remote build worker's action) for offline, so `navigator.onLine` would be
+ * false there and true on a networked machine, though every daemon a test
+ * reaches is on loopback. In every frame, `navigator.onLine` reads the
+ * declared state and only the declared state's changes fire `online` and
+ * `offline` (the browser's own are stopped before any page listener).
+ * `context.setOffline` still emulates the network as Playwright does, and
+ * sets the declared state with it, in open documents and in later ones.
+ * Workers (the stream hub's shared worker) keep the browser's own value. */
+const networkDeclared = new WeakSet<BrowserContext>();
+async function declareNetwork(context: BrowserContext): Promise<void> {
+  if (networkDeclared.has(context)) return;
+  networkDeclared.add(context);
+  const set = (online: boolean) => (globalThis as unknown as { claxDeclareNetwork?: (on: boolean) => void }).claxDeclareNetwork?.(online);
+  await context.addInitScript(() => {
+    const g = globalThis as unknown as { claxDeclareNetwork?: (on: boolean) => void };
+    if (g.claxDeclareNetwork) return;
+    let online = true, ours = false;
+    Object.defineProperty(Navigator.prototype, "onLine", { configurable: true, get: () => online });
+    for (const type of ["online", "offline"]) addEventListener(type, e => { if (!ours) e.stopImmediatePropagation(); }, true);
+    g.claxDeclareNetwork = on => {
+      if (on === online) return;
+      online = on;
+      ours = true;
+      try { dispatchEvent(new Event(on ? "online" : "offline")); } finally { ours = false; }
+    };
+  }).catch((e: unknown) => { if (!String(e).includes("closed")) throw e; });
+  const setOffline = context.setOffline.bind(context);
+  context.setOffline = async (offline: boolean) => {
+    await context.addInitScript(set, !offline);
+    for (const p of context.pages()) for (const f of p.frames()) await f.evaluate(set, !offline).catch(() => { /* gone, or navigating: its next document runs the script */ });
+    await setOffline(offline);
+  };
 }
 
 /** The running test's `threadsFirst`, for the contexts its browser opens. */

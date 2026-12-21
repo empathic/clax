@@ -11,7 +11,7 @@
 // returns that answer while the local card says where it was answered,
 // tagged with the remote's name. With CLAX_E2E_SHOTS set it writes
 // screenshots at 1280 and 390 wide, light and dark, to target/linked-shots/.
-import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -24,13 +24,19 @@ import { ask, waitAnswer } from "./questions-helpers";
 // push, an outage and many reloads; each wait is on its condition, bounded
 // only by the suite's hang guards.
 
-/** Runs `sql` on a running daemon's database. The daemon writes to it as
- * the test runs (its linked sync retries an unreachable remote, say), so
- * sqlite3 waits for the daemon's lock rather than failing on it at once,
+/** Runs `sql` on a running daemon's database, with Node's own SQLite
+ * (no sqlite3 program from the machine). The daemon writes to it as the
+ * test runs (its linked sync retries an unreachable remote, say), so the
+ * statement waits for the daemon's lock rather than failing on it at once,
  * up to the 60 s an expectation waits. */
 function onDatabase(db: string, sql: string): void {
-  const r = spawnSync("sqlite3", ["-cmd", ".timeout 60000", db, sql]);
-  expect(r.status, String(r.stderr)).toBe(0);
+  const d = new DatabaseSync(db);
+  try {
+    d.exec("PRAGMA busy_timeout = 60000");
+    d.exec(sql);
+  } finally {
+    d.close();
+  }
 }
 
 const SECRET = "e2e setup secret";

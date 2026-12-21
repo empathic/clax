@@ -311,11 +311,21 @@ and `/bin/sh`. To move to newer packages, set `SNAPSHOT` in
 commit both; a library Chrome comes to link goes in its `ROOTS`. Linux
 arm64 has no such set and uses the machine's libraries.
 
-From a Mac, any browser lane runs on the workers as it is:
+From a Mac, the browser lanes run on barnburner's workers with no other
+flag: `//web:e2e_rest`, `//web:e2e_smooth`, `//web:e2e_smooth_pages`,
+`//web:e2e_gesture`, `//web:e2e_chrome_overlay` and `//web:e2e_queues`:
 
 ```
-bazelisk test --config=remote-linux //web:e2e_queues
+bazelisk test --config=remote-linux //web:e2e_rest //web:e2e_smooth
 ```
+
+A worker's action has no network interface but loopback, which Chromium
+takes for offline. The tests do not read the machine's network state:
+`declareNetwork` (`web/e2e/fixtures.ts`) gives every page a declared one,
+online until a test calls `context.setOffline(true)`. Nor do they run
+programs of the machine's beyond the browser's glibc: `web/e2e/linked.spec.ts`
+edits a daemon's database with Node's `node:sqlite`, not `sqlite3`. On a
+worker `e2e_rest` took 268 s of its 300 (CI's runner: 94 s).
 
 Cases written for every engine (`web/e2e/lockdown.spec.ts`,
 `web/e2e/content-security-policy.spec.ts`) skip WebKit and Firefox there, having no
