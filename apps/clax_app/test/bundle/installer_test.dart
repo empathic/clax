@@ -206,24 +206,39 @@ void main() {
     expect(me.api.approved, isEmpty);
   });
 
-  test('a waiting frame site is never approved here', () async {
+  test('a waiting frame site does not hold back what the sheet listed',
+      () async {
+    final aid = (await me.api.createArtifact(
+      PublishRequest(
+        contract: appContract,
+        title: 'Framer',
+        entries: {
+          'index.html': FileEntry.text(
+            '<p>v1</p>',
+            type: 'text/html; charset=utf-8',
+          ),
+        },
+      ),
+    )).artifact.id;
     final logs = <String>[];
     await approveCapabilities(
       me.api,
-      'a1',
+      aid,
       const PendingCapabilities(
         version: 1,
-        capabilities: [],
-        hosts: [],
+        capabilities: ['net'],
+        hosts: ['api.example.com'],
         frames: ['8r4m0nay3c5v'],
         declarationSha256: 'x',
       ),
-      shownCapabilities: const [],
-      shownHosts: const [],
+      shownCapabilities: const ['net'],
+      shownHosts: const ['api.example.com'],
       log: logs.add,
     );
-    expect(me.api.callNames, isNot(contains('approveCapabilities')));
-    expect(logs.single, contains('8r4m0nay3c5v'));
+    // The call names version and declaration alone, no frame site, so
+    // the site keeps waiting for the shell's bar.
+    expect(me.api.approved, [(aid, 1, 'x')]);
+    expect(logs, isEmpty);
   });
 
   test('an install with nothing pending approves nothing', () async {
