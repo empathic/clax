@@ -110,8 +110,8 @@ export type Attention = AttentionSummary & { looked: Record<string, string> };
 export type FileMeta = { content_type: string; size: number; sha256?: string };
 export type Version = {
   artifact_id: string; n: number; label: string | null; created_at: string; files: Record<string, FileMeta>;
-  /** The publishing session's agent handle and harness. */
-  agent?: string | null; agent_harness?: string | null;
+  /** The publishing session's agent handle and harness, and its name where it has one. */
+  agent?: string | null; agent_harness?: string | null; agent_name?: string | null;
   /** `sha256:` and the hex SHA-256 of the file manifest; `null` on versions written before content hashes. */
   content_sha256?: string | null;
   /** The agent's note on what changed; the IDs of the threads this version addresses. */

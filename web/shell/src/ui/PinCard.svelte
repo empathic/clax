@@ -165,7 +165,7 @@
 {#if hint}<p class="act-hint" role="status">{hint}</p>{/if}
 <ThreadCard {t} {n} now={clock.now} me={s.me} selected={null} file={s.file}
   history={historyOf(t, s.data.versions, names, { working: threadAgent(s.working, t.id, agentsByHandle), agents: agentsByHandle })}
-  marker={threadMarker(s.working, t.id, agentsByHandle)} bot={botView.claimed.includes(t.id)} outdated={isOutdated(t, s.resolved[t.id], ctl.shown(s))} {agent}
+  marker={threadMarker(s.working, t.id, agentsByHandle)} outdated={isOutdated(t, s.resolved[t.id], ctl.shown(s))} {agent}
   {who} onWant={() => ctl.wantReach()} dests={s.spectator ? undefined : dests} when={relativeTime(t.created_at, clock.now)} versions={s.data.versions} onSeen={x => ctl.look(x)}
   readOnly={!!s.spectator} noReply={off} noSend={off && s.data.artifact.may_resolve === false}
   draft={replyDrafts.get(t.id)}

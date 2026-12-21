@@ -31,7 +31,7 @@
   type Props = {
     /** The view shown, its switch, the sidebar's outer edge (right by default), and the Pins switch, where the page has pins to hide. */
     view: { now: SidebarView; onChange(v: SidebarView): void; side?: "left" | "right"; pins?: PinsSwitch | null };
-    threads: Thread[]; versions: Version[]; working?: Working[]; claimed?: readonly string[]; me?: Viewer | null;
+    threads: Thread[]; versions: Version[]; working?: Working[]; me?: Viewer | null;
     /** Agents by participant handle (`timeline`'s `names`). */
     names?: ReadonlyMap<string, string>;
     /** The sidebar's clock. */
@@ -58,11 +58,10 @@
   const threads = $derived(p.threads);
   const versions = $derived(p.versions);
   const working = $derived(p.working ?? NONE);
-  const claimed = $derived(p.claimed ?? NONE);
   const me = $derived(p.me);
   let lastNames: ReadonlyMap<string, string> | undefined;
   const names = $derived((lastNames = sameNames(lastNames, p.names)));
-  const tl = $derived(timeline({ threads, versions, working, claimed, me, names }));
+  const tl = $derived(timeline({ threads, versions, working, me, names }));
   const detached = $derived(new Set(p.detached.map(t => t.id)));
   const VIEWS = ["timeline", "threads"] as const;
   const LABELS = { timeline: "Timeline", threads: "Threads" };
