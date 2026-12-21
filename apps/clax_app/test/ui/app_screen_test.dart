@@ -4213,7 +4213,12 @@ void main() {
         await frames(tester);
         expect(key('thread-view-plan'), findsOneWidget);
         expect(key('thread-plan-banner'), findsOneWidget);
-        await tester.pageBack();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(ThreadDetail),
+            matching: find.byTooltip('Back'),
+          ),
+        );
         await frames(tester);
 
         // ChangeSheet offers View plan -> opens build side sheet.

@@ -897,6 +897,8 @@ void main() {
   ) async {
     await pumpShell(tester, size: const Size(1200, 800));
     final first = model.host.state.apps.first.id;
+    await tester.tap(find.text('Home'));
+    await tester.pump();
     model.select(AppSelected(first));
     await tester.pump();
     expect(model.selection, AppSelected(first));

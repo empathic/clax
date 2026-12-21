@@ -401,7 +401,6 @@ void main() {
 
   test('startBuild while an active build finishes its last feature re-checks '
       'and builds newly added features', () async {
-    await plans.set(aid, const [PlanFeature(id: 'f2', title: 'Chart')]);
     final afterMark = Completer<void>();
     final releaseFinish = Completer<void>();
     final custom = _CustomRunner([
@@ -440,6 +439,7 @@ void main() {
     worker.builds.listen(states.add);
     worker.start();
     await idle();
+    await plans.set(aid, const [PlanFeature(id: 'f2', title: 'Chart')]);
 
     worker.startBuild(aid);
     await afterMark.future;

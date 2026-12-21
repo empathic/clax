@@ -618,7 +618,7 @@ class SplitShellState extends State<SplitShell> {
       ),
       child: Actions(
         actions: {ClaxCommandIntent: _ShellCommand(this)},
-        child: body,
+        child: apple ? body : Focus(autofocus: true, child: body),
       ),
     );
     return CallbackShortcuts(
@@ -633,11 +633,14 @@ class SplitShellState extends State<SplitShell> {
           meta: apple,
           control: !apple,
         ): () => unawaited(_find()),
+        SingleActivator(
+          LogicalKeyboardKey.keyH,
+          shift: true,
+          meta: apple,
+          control: !apple,
+        ): () => _run(ClaxCommand.home),
       },
-      // The Material family's list pane takes no focus of its own (the
-      // Apple family's sidebar does), so the shell starts with the
-      // keyboard for these keys to be heard.
-      child: apple ? body : Focus(autofocus: true, child: body),
+      child: body,
     );
   }
 
