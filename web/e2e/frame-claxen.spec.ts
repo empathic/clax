@@ -5,6 +5,7 @@
 import type { Frame, Page } from "@playwright/test";
 import { test, expect, type Daemon, CONTRACT, api, approve, frameAt, openArtifact, publish, publishAs, registerSession } from "./fixtures";
 import { ownerCookie } from "./questions-helpers";
+import { walkthroughShot } from "./walkthrough";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -18,7 +19,8 @@ const manifest = (capabilities: Record<string, unknown>) => JSON.stringify({ con
 /** The framed page: it reads and writes its own documents as a world
  * visitor, says whether a shell capability is there, and then tells its
  * parent it is done (after anything its bridge could have posted first). */
-const FRAMED = `<!doctype html><html><head><title>Framed</title></head><body>
+const FRAMED = `<!doctype html><html><head><title>Framed</title></head><body style="font-family:system-ui,sans-serif">
+<h2>Framed page</h2>
 <p id="ok">waiting</p>
 <script>
 const ok = document.getElementById("ok");
@@ -40,12 +42,13 @@ const FRAMED_DB = { db: { rules: [{ path: "data/f", read: "public", write: "publ
 /** The framing page: it frames `src` in a frame named `b`, and keeps what
  * that frame posts it (the shell's messages to its own bridge aside) and
  * what its policy refuses. */
-const framing = (src: string) => `<!doctype html><html><head><title>Framing</title></head><body>
+const framing = (src: string) => `<!doctype html><html><head><title>Framing</title></head><body style="font-family:system-ui,sans-serif">
+<h1>Embedder</h1>
 <script>
 window.heard = []; addEventListener("message", e => { if (e.source === document.querySelector("iframe").contentWindow) heard.push(e.data && e.data.type); });
 window.refused = []; document.addEventListener("securitypolicyviolation", e => { refused.push(e.effectiveDirective + " " + e.blockedURI); });
 </script>
-<iframe name="b" src="${src}" style="width:600px;height:300px"></iframe>
+<iframe name="b" src="${src}" style="width:600px;height:300px;border:2px solid #8a8a8a;border-radius:6px"></iframe>
 </body></html>`;
 
 /** A world-open clax declaring `capabilities`, its page `html`. */
@@ -60,9 +63,9 @@ async function worldClax(title: string, html: string, capabilities: Record<strin
   return artifact.id;
 }
 
-/** Version `n + 1` of `id`: page `html`, declaring `capabilities`. */
-async function nextVersion(id: string, n: number, html: string, capabilities: Record<string, unknown>) {
-  await publish(d.base, d.token, "Next", { "index.html": html, "clax.json": manifest(capabilities) }, n, id);
+/** Version `n + 1` of `id`, titled `title`: page `html`, declaring `capabilities`. */
+async function nextVersion(title: string, id: string, n: number, html: string, capabilities: Record<string, unknown>) {
+  await publish(d.base, d.token, title, { "index.html": html, "clax.json": manifest(capabilities) }, n, id);
 }
 
 /** A clax with one version and nothing declared: its ID, for others to name. */
@@ -89,7 +92,7 @@ test("an approved clax frames a world-open clax that shares to it, and the frame
   const b = await worldClax("Shared to A", FRAMED, { ...FRAMED_DB, frame: { share: [a] } });
   // Its `net` approved: in the shell it would have it.
   await approve(d.base, d.token, b);
-  await nextVersion(a, 1, framing(`${siteOf(b)}/`), { frame: { sites: [b] } });
+  await nextVersion("Embedder", a, 1, framing(`${siteOf(b)}/`), { frame: { sites: [b] } });
   await approve(d.base, d.token, a);
   const { outer } = await framedIn(page, a, 2);
   const inner = await frameAt(page, new RegExp(`^${siteOf(b)}/$`));
@@ -99,6 +102,7 @@ test("an approved clax frames a world-open clax that shares to it, and the frame
   await expect.poll(() => outer.evaluate(() => (window as unknown as { heard: string[] }).heard)).toContain("e2e-done");
   expect(await outer.evaluate(() => (window as unknown as { heard: string[] }).heard)).toEqual(["e2e-done"]);
   expect(await outer.evaluate(() => (window as unknown as { refused: string[] }).refused)).toEqual([]);
+  await walkthroughShot(page, "framed-clax");
   // A page it lacks shows the 404 in the frame, and `/index.html` goes on to its root.
   await navigate(outer, `${siteOf(b)}/missing.html`);
   const missing = await frameAt(page, new RegExp(`^${siteOf(b)}/missing\\.html$`));
@@ -113,7 +117,7 @@ test("a share to any site frames; without a share, and outside the live root, a 
   const anyone = await worldClax("Shared to anyone", FRAMED, { ...FRAMED_DB, frame: { share: "*" } }, s.id);
   const none = await worldClax("Shared to no one", FRAMED, FRAMED_DB);
   const a = await placeholder("Embedder");
-  await nextVersion(a, 1, framing(`${siteOf(anyone)}/`), { frame: { sites: [anyone, none] } });
+  await nextVersion("Embedder", a, 1, framing(`${siteOf(anyone)}/`), { frame: { sites: [anyone, none] } });
   await approve(d.base, d.token, a);
   // A draft of the shared clax, as its agent writes one.
   await api(d.base, d.token, `/api/sessions/${s.id}/drafts/${anyone}`, { method: "PUT", body: JSON.stringify({ files: { "index.html": { content: FRAMED, encoding: "utf8" } } }) });
@@ -139,7 +143,7 @@ test("a share to any site frames; without a share, and outside the live root, a 
 test("without the approval, after it is withdrawn, and once the share is dropped, the next navigation is refused", async ({ page }) => {
   const a = await placeholder("Embedder");
   const b = await worldClax("Shared to A", FRAMED, { ...FRAMED_DB, frame: { share: [a] } });
-  await nextVersion(a, 1, framing(`${siteOf(b)}/`), { frame: { sites: [b] } });
+  await nextVersion("Embedder", a, 1, framing(`${siteOf(b)}/`), { frame: { sites: [b] } });
   const refusedBySrc = async (outer: Frame) => {
     const site = siteOf(b);
     await expect.poll(() => outer.evaluate(o => (window as unknown as { refused: string[] }).refused.some(r => r.startsWith(`frame-src ${o}`)), site)).toBe(true);
@@ -159,13 +163,14 @@ test("without the approval, after it is withdrawn, and once the share is dropped
   await approve(d.base, d.token, a);
   at = await framedIn(page, a, 2);
   await expect((await frameAt(page, new RegExp(`^${siteOf(b)}/$`))).locator("#ok")).toHaveText(/"db":true/);
-  await nextVersion(b, 1, FRAMED, FRAMED_DB);
+  await nextVersion("Shared to A", b, 1, FRAMED, FRAMED_DB);
   await navigate(at.outer, `${siteOf(b)}/`);
   await expect.poll(() => at.inner()?.url()).toBe(REFUSED);
 });
 
 /** A private clax's page: it says who its runtime knows the viewer as. */
-const PRIVATE = `<!doctype html><html><head><title>Private</title></head><body>
+const PRIVATE = `<!doctype html><html><head><title>Private</title></head><body style="font-family:system-ui,sans-serif">
+<h2>Private page</h2>
 <p id="me">waiting</p>
 <script>
 (async () => {
@@ -177,7 +182,7 @@ const PRIVATE = `<!doctype html><html><head><title>Private</title></head><body>
 test("a private clax framed by an approved clax it shares to signs in through a tab, and is refused once the share is dropped", async ({ page }) => {
   const a = await placeholder("Embedder");
   const b = (await publish(d.base, d.token, "Private shared to A", { "index.html": PRIVATE, "clax.json": manifest({ frame: { share: [a] } }) })).artifact.id;
-  await nextVersion(a, 1, framing(`${siteOf(b)}/`), { frame: { sites: [b] } });
+  await nextVersion("Embedder", a, 1, framing(`${siteOf(b)}/`), { frame: { sites: [b] } });
   await approve(d.base, d.token, a);
   const { outer, inner } = await framedIn(page, a, 2);
   // No session in the frame: the sign-in page, which says nothing of B.
@@ -186,6 +191,7 @@ test("a private clax framed by an approved clax it shares to signs in through a 
   await expect(button).toBeVisible();
   await expect(signin.getByRole("link", { name: "Open in a tab" })).toHaveAttribute("target", "_blank");
   await expect(signin.locator("body")).not.toContainText("Private shared to A");
+  await walkthroughShot(page, "frame-sign-in");
   // The click opens the public host's sign-in in a tab, which hands the
   // code back to the frame and closes once the frame acknowledges it.
   const popup = page.waitForEvent("popup");
@@ -198,6 +204,7 @@ test("a private clax framed by an approved clax it shares to signs in through a 
   // viewer (the local owner, who has no viewer ID).
   await expect.poll(() => inner()?.locator("#me").textContent().catch(() => null)).toBe(JSON.stringify({ id: null, owner: true }));
   expect(inner()?.url()).toBe(`${siteOf(b)}/`);
+  await walkthroughShot(page, "frame-signed-in");
   // The same address opened from a page of another origin (A's) ends on
   // the hand-back page, which posts that page nothing and, unacknowledged,
   // stays open on its text: whether it closes says nothing to A.
@@ -211,7 +218,7 @@ test("a private clax framed by an approved clax it shares to signs in through a 
   await stray.close();
   // B's next version drops the share: its next navigation is refused,
   // whatever cookie the frame holds.
-  await nextVersion(b, 1, PRIVATE, {});
+  await nextVersion("Private shared to A", b, 1, PRIVATE, {});
   await navigate(outer, `${siteOf(b)}/`);
   await expect.poll(() => inner()?.url()).toBe(REFUSED);
 });

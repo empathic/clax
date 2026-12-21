@@ -5,6 +5,7 @@
 import type { Frame, Page } from "@playwright/test";
 import { expect, CONTRACT, api, contentFrame, openArtifact, publishWith, startDaemon, streamLive, test, type Daemon } from "./fixtures";
 import { type Person, connect, invite, leave } from "./people-helpers";
+import { walkthroughShot } from "./walkthrough";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -169,6 +170,7 @@ test("a clax waiting to be framed is named by its title in the bar and the panel
   const { artifact } = await publishWith(d.base, d.token, "Forecast frames", PAGE, { frame: { sites: [B] } }, CONTRACT);
   await openArtifact(page, d.base, artifact.id, 1);
   await expect(barText(page)).toHaveText(`v1 asks for: other claxen (“Budget” (${B}))`);
+  await walkthroughShot(page, "approval-bar", { clip: page.locator("[data-approval-bar]") });
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("menuitem", { name: "Permissions…" }).click();
   const panel = page.getByRole("dialog", { name: /Permissions for/ });
@@ -183,6 +185,7 @@ test("a clax waiting to be framed is named by its title in the bar and the panel
   await page.getByRole("menuitem", { name: "Permissions…" }).click();
   await expect(page.getByRole("dialog", { name: /Permissions for/ }).locator("[data-testid=frame-share]"))
     .toHaveText("This clax's declaration lets any website show it inside its pages, even while you are signed in to it.");
+  await walkthroughShot(page, "permissions-share", { clip: page.getByRole("dialog", { name: /Permissions for/ }) });
 });
 
 test("a clax waiting to be framed is approved in the Permissions panel and listed there as approved, by its title and ID", async ({ page }) => {
@@ -195,6 +198,7 @@ test("a clax waiting to be framed is approved in the Permissions panel and liste
   await panel.locator("[data-permission='pending:frame']").getByRole("button", { name: "Review" }).click();
   const dialog = page.getByRole("dialog", { name: "Let “Forecast frames it” use these?" });
   await expect(dialog).toContainText(`“Ledger” (${B})`);
+  await walkthroughShot(page, "approval-dialog", { clip: dialog, pad: 2 });
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   // The server holds it: nothing waits. A frame site approved reloads the
   // page, which closes the panel; opened again, it lists the clax approved.
@@ -207,4 +211,5 @@ test("a clax waiting to be framed is approved in the Permissions panel and liste
   await expect(approved).toContainText(`Other claxen (“Ledger” (${B}))`);
   await expect(approved).toContainText("Approved for v1");
   await expect(page.getByRole("dialog", { name: /Permissions for/ }).locator("[data-permission='pending:frame']")).toHaveCount(0);
+  await walkthroughShot(page, "permissions-approved", { clip: page.getByRole("dialog", { name: /Permissions for/ }) });
 });
