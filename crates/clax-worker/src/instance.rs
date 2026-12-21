@@ -133,6 +133,10 @@
 //! from its call to the shell object to the write of the answer, though
 //! the object awaits between the two, so its changes are written in the
 //! order the shell object answered them.
+//! The notices owed to the shell objects (`clax_http::access_notices`) are
+//! sent from the alarm, which every request sets for the next one due;
+//! `POST /_internal/clax-shell/first-pass` records a session's first pass
+//! at a clax (rule 6).
 //!
 //! # Pushes
 //!
@@ -1839,10 +1843,17 @@ impl Host {
         };
         // The pass moving each clax's access record, while it owes any.
         let access = (!inst.access_passed.get()).then_some(now);
-        [sweep, grants, leases, optimize, unseen, pass, access]
-            .into_iter()
-            .flatten()
-            .reduce(f64::min)
+        // The next notice owed to a clax's shell object.
+        let notices = match inst.app.store.call(|st| st.access_notice_next_try()).await {
+            Ok(t) => t.map(|t| t.timestamp_millis() as f64),
+            Err(_) => Some(now),
+        };
+        [
+            sweep, grants, leases, optimize, unseen, pass, access, notices,
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min)
     }
 
     /// What every event ends with: the seats and presence kept, and the
@@ -2298,6 +2309,25 @@ impl Host {
         }
     }
 
+    /// `POST /_internal/clax-shell/first-pass` (`crate::shell`): a shell
+    /// object's request to record a session's first pass at its clax
+    /// (`clax_http::access_notices::FirstPass`), answered with
+    /// `clax_http::access_notices::WireRecorded`; 400 for a body that is
+    /// no request, 404 for a missing or deleted clax or no such person,
+    /// 503 for another failure.
+    async fn record_first_pass(&self, inst: &Rc<Instance>, mut req: Request) -> Result<Response> {
+        let call: clax_http::access_notices::FirstPass = match req.json().await {
+            Ok(c) => c,
+            Err(e) => return Response::error(format!("{e}"), 400),
+        };
+        match clax_http::access_notices::record_first_pass(&inst.app, call).await {
+            Ok(answer) => Response::from_json(&answer),
+            Err(clax_core::CoreError::Invalid { message, .. }) => Response::error(message, 400),
+            Err(clax_core::CoreError::NotFound) => Response::error("not found", 404),
+            Err(e) => Response::error(format!("{e}"), 503),
+        }
+    }
+
     /// `GET /_worker/access?artifact=<ID>` (see [`InstanceDo::test_route`]).
     async fn access_probe(&self, inst: &Rc<Instance>, query: &str) -> Result<Response> {
         use clax_http::access_host::{AccessHost, AccessOp};
@@ -2529,6 +2559,9 @@ impl Host {
                     Err(e) => Response::error(format!("{e}"), 503),
                 };
             }
+            if url.path() == crate::shell::FIRST_PASS_PATH {
+                return self.record_first_pass(&inst, req).await;
+            }
             if url.path() == crate::shell::RECORD_PATH {
                 let out = self.take_record(&inst, req).await;
                 self.flush(&inst).await;
@@ -2713,6 +2746,9 @@ impl Host {
         {
             inst.access_passed.set(true);
         }
+        // The notices owed to the claxen's shell objects, a batch an alarm
+        // (`clax_http::access_notices`).
+        clax_http::access_notices::send_due(&inst.app, clax_http::access_notices::BATCH).await;
         if let Some(bot) = inst.bot.as_ref().filter(|b| b.is_due(now_ms())) {
             let budget = bot.budget();
             bot.begin();

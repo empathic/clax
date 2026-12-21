@@ -38,6 +38,7 @@ mod tests;
 use crate::access::{Asker, ClaxAccess, Refusal, Share, read_level};
 use crate::hosted::LinkAccess;
 use crate::shares::ShareAccess;
+use clax_core::access::messages;
 use clax_core::access::{
     HARD_LIMIT_S, Holder, PassClaims, PersonRights, Refused, RenewRefused, SignedPass, SigningKey,
     TicketClaims, Verified, VerifyingKey, verify_pass, verify_ticket,
@@ -915,6 +916,15 @@ impl ShellAccess {
         self.change(|_, st| Ok(st.issued(link_issue(st, now)?)))
     }
 
+    /// What the store holds of `person` (rule 8), read alone; `None`
+    /// before any ticket, notice or rule 6 answer named them.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn person(&self, person: &str) -> Result<Option<PersonRights>> {
+        person_rights(&self.conn, person)
+    }
+
     /// The record as the instance's replica takes it, as it stands, read
     /// alone: it changes nothing and does not fence the import.
     ///
@@ -1011,6 +1021,99 @@ impl ShellAccess {
             st.instance_confirmed = st.instance_confirmed.max(version.min(st.version));
             Ok(())
         })
+    }
+
+    /// Takes `msg`, a message from the clax's app object
+    /// (`clax_core::access::messages`), at `now`: what to send it back.
+    /// Its acknowledgements are confirmations
+    /// ([`ShellAccess::app_confirms`]); its question for the generation is
+    /// answered with the generation and the sessions that ended within the
+    /// hard limit ([`ShellAccess::app_asks`]), echoing its nonce; its ask
+    /// to renew a pass is answered by [`ShellAccess::renew`] without a
+    /// ticket, followed by a generation the renewal raised.
+    ///
+    /// # Errors
+    /// [`CoreError::NotFound`] before the import; the database's.
+    pub fn app_message(&self, msg: &messages::ToShell, now: i64) -> Result<Vec<messages::ToApp>> {
+        Ok(match msg {
+            messages::ToShell::GenerationKept { generation } => {
+                self.app_confirms(Some(*generation), &[])?;
+                Vec::new()
+            }
+            messages::ToShell::SessionEndedKept { session } => {
+                self.app_confirms(None, std::slice::from_ref(session))?;
+                Vec::new()
+            }
+            messages::ToShell::AskGeneration { nonce } => {
+                vec![messages::ToApp::GenerationAnswer(
+                    self.app_asks(now)?.message(*nonce),
+                )]
+            }
+            messages::ToShell::Renew { pass, generation } => {
+                let issued = self.renew(pass, None, now)?;
+                let mut out = vec![messages::ToApp::Renewed(issued.renewed(pass, *generation))];
+                out.extend(issued.sends.to_app());
+                out
+            }
+        })
+    }
+}
+
+impl ToApp {
+    /// The generation as the app object takes it.
+    pub fn message(&self) -> messages::Generation {
+        messages::Generation {
+            generation: self.generation,
+            open: self.open,
+            shell_key: self.key.into(),
+        }
+    }
+}
+
+impl EndedSession {
+    /// The ended session as the app object takes it.
+    pub fn message(&self) -> messages::EndedSession {
+        messages::EndedSession {
+            session: self.session.clone(),
+            learned_at: self.learned,
+        }
+    }
+}
+
+impl AppAnswer {
+    /// The answer to the app object's question with `nonce`.
+    pub fn message(&self, nonce: u64) -> messages::GenerationAnswer {
+        messages::GenerationAnswer {
+            nonce,
+            current: self.app.message(),
+            ended: self.ended.iter().map(EndedSession::message).collect(),
+        }
+    }
+}
+
+impl Sends {
+    /// What these sends owe the app object, as it takes them: the
+    /// generation, then each ended session.
+    pub fn to_app(&self) -> Vec<messages::ToApp> {
+        (self.app.iter())
+            .map(|g| messages::ToApp::Generation(g.message()))
+            .chain((self.app_ended.iter()).map(|e| messages::ToApp::SessionEnded(e.message())))
+            .collect()
+    }
+}
+
+impl Issued {
+    /// A renewal's answer to the app object's ask for `pass` at
+    /// `generation`: the renewed pass, or `None` when it was refused.
+    pub fn renewed(&self, pass: &str, generation: u64) -> messages::Renewed {
+        messages::Renewed {
+            pass: pass.to_owned(),
+            generation,
+            renewed: match &self.answer {
+                Issue::Pass(p) => Some(p.expose().to_owned()),
+                Issue::AskInstance { .. } | Issue::Refused(_) => None,
+            },
+        }
     }
 }
 

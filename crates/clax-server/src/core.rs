@@ -283,6 +283,9 @@ impl Core {
                 }
             }));
         }
+        // The notices owed to the claxen's shells (`clax_http::access_notices`),
+        // sent as they are owed and again after a failure.
+        tasks.push(tokio::spawn(clax_http::access_notices::run(state.clone())));
         // A local home is not seeded with the quickstart (only a hosted
         // site's galleries are, at sign-in and invite accept); a quickstart
         // a local home already holds still follows each release until
