@@ -160,21 +160,21 @@ test("unsent drafts survive Reopen and reload across whole comments, anchored pi
     await resolvedDetails.locator("summary").click();
   }
   const resolvedCard = resolvedDetails.locator(`[data-thread="${tid}"]`);
-  const resolvedReply = resolvedCard.locator('input[aria-label="Reply"]');
+  const resolvedReply = resolvedCard.locator('textarea[aria-label="Reply"]');
   await resolvedReply.fill("Still needs more contrast");
   await resolvedCard.getByRole("button", { name: "Reopen" }).click();
   const reopenedCard = page.locator(`.section-open [data-thread="${tid}"]`);
   await expect(reopenedCard).toBeVisible();
-  await expect(reopenedCard.locator('input[aria-label="Reply"]')).toHaveValue("Still needs more contrast");
+  await expect(reopenedCard.locator('textarea[aria-label="Reply"]')).toHaveValue("Still needs more contrast");
   await page.reload();
   await contentFrame(page, artifact.id, 1);
   await threads(page);
-  await expect(page.locator(`.section-open [data-thread="${tid}"] input[aria-label="Reply"]`)).toHaveValue("Still needs more contrast");
+  await expect(page.locator(`.section-open [data-thread="${tid}"] textarea[aria-label="Reply"]`)).toHaveValue("Still needs more contrast");
   await page.locator(`.section-open [data-thread="${tid}"]`).getByRole("button", { name: "Reply", exact: true }).click();
   await expect(page.locator(`.section-open [data-thread="${tid}"]`)).toContainText("Still needs more contrast");
-  await expect(page.locator(`.section-open [data-thread="${tid}"] input[aria-label="Reply"]`)).toHaveValue("");
+  await expect(page.locator(`.section-open [data-thread="${tid}"] textarea[aria-label="Reply"]`)).toHaveValue("");
   await page.reload();
   await contentFrame(page, artifact.id, 1);
   await threads(page);
-  await expect(page.locator(`.section-open [data-thread="${tid}"] input[aria-label="Reply"]`)).toHaveValue("");
+  await expect(page.locator(`.section-open [data-thread="${tid}"] textarea[aria-label="Reply"]`)).toHaveValue("");
 });

@@ -120,7 +120,6 @@ html[data-page="gallery"] #app, html[data-page="page"] #app { display: flex; fle
 html[data-page="gallery"] #app > .gbar, html[data-page="page"] #app > .gbar,
 html[data-page="gallery"] #app > .glegal, html[data-page="page"] #app > .glegal { flex: none; }
 html[data-page="gallery"] .gal, html[data-page="page"] .gal { flex: 1 0 auto; width: 100%; }
-main.gal[aria-busy="true"] + .glegal { visibility: hidden; }
 /* Coming back to the gallery, `main` is held tall enough (the inline
    clax-page script's --gback, the place kept in the history entry) to be
    scrolled there at once, until the content is in (ui/Gallery.svelte). */

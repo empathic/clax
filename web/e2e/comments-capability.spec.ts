@@ -226,7 +226,7 @@ test("openComposer anchors beside its target, flips on collision, respects place
     <div class="box" id="top-box"><button id="open-top">Top</button></div>
     <p id="ready">waiting</p>
     <script>(async () => {
-      const c = await clax.use("comments");
+      const c = clax.comments;
       const left = document.getElementById("left-box");
       const right = document.getElementById("right-box");
       const top = document.getElementById("top-box");
@@ -238,7 +238,7 @@ test("openComposer anchors beside its target, flips on collision, respects place
       document.getElementById("ready").textContent = "ready";
     })();</script>
   </body></html>`;
-  const { artifact } = await publishWith(d.base, d.token, "Placement", html, { comments: { composer_only: true } });
+  const { artifact } = await publishWith(d.base, d.token, "Placement", html, { comments: { composer_only: true } }, CONTRACT);
   await page.setViewportSize({ width: 1280, height: 800 });
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await expect(f.locator("#ready")).toHaveText("ready");
@@ -319,12 +319,12 @@ test("openComposer on a narrow viewport opens directly as a bottom sheet", async
     <div id="box" style="margin:24px"><button id="open">Comment</button></div>
     <p id="ready">waiting</p>
     <script>(async () => {
-      const c = await clax.use("comments");
+      const c = clax.comments;
       document.getElementById("open").onclick = () => c.openComposer({ element: document.getElementById("box") });
       document.getElementById("ready").textContent = "ready";
     })();</script>
   </body></html>`;
-  const { artifact } = await publishWith(d.base, d.token, "Narrow", html, { comments: { composer_only: true } });
+  const { artifact } = await publishWith(d.base, d.token, "Narrow", html, { comments: { composer_only: true } }, CONTRACT);
   await page.setViewportSize({ width: 390, height: 844 });
   const f = await openArtifact(page, d.base, artifact.id, 1);
   await expect(f.locator("#ready")).toHaveText("ready");
