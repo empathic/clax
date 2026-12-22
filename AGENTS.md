@@ -77,6 +77,12 @@ run it through the command the plugin's session context gives.
 - Doc comments and commit messages describe the contract or the change,
   never the conversation that produced it or a rating of its quality.
 - Write "ID" in prose, never "id" (except as a literal symbol in code).
+- Write American English everywhere: code (identifiers, comments, doc
+  comments), UI text, docs, tests, commit messages, pull requests and
+  `.qual` records. "color", "behavior", "serialize", "canceled", never
+  "colour", "behaviour", "serialise", "cancelled". The exceptions are
+  names this repository does not choose (a dependency's API, a
+  specification's term) and text quoted from elsewhere.
 
 ## Builds, tests and gates on macOS
 
