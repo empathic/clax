@@ -1,6 +1,11 @@
-## Workers in Pi
+## In Pi
 
-The tool is `clax_queue_consume`.
+The tool is `clax_queue_consume`. Each claim is given to this session as
+one line, while you are idle too:
+
+    [clax] Consumer "triage" claimed report 01J… in queue 01J…: "Total is wrong" (http://…). Its files are in <dir>: give a worker <instructions>, …
+
+## Workers
 
 Pi has no subagents of its own. What you do depends on whether a
 `subagent` tool is offered to you (the pi-subagents package; when only

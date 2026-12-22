@@ -1,13 +1,19 @@
-## Workers in Antigravity
+## In Antigravity
 
 The tool is called through `call_mcp_tool` with `ServerName:
 "clax-antigravity_clax"` and `ToolName: "queue_consume"`. Do not run `clax
 queue consume` in the shell: the sandbox keeps a shell command from the
 Clax server.
 
-A claim wakes an idle conversation only through an open
-`wait_for_feedback`, as `wake.do` says: keep exactly one open, with no
-`timeout_s`, and open it again after each claim you handle.
+A claim reaches you through an open `queue_consume` call with `queue` and
+`wait: true`. Antigravity runs it in the background, so your turn can end
+while it is open; it returns, and starts a new turn, when a report is
+claimed or one ends, and its `held` has each claimed report's `dir` and
+`instructions`. After you handle what it brought, call it again and end
+your turn. Keep exactly one open, and call it from the main conversation
+only.
+
+## Workers
 
 Start the workers with `invoke_subagent`, one entry in `Subagents` per
 report: `TypeName: "self"`, the brief as its `Prompt`. Each runs in the

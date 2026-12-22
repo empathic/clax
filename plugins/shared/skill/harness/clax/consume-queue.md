@@ -1,7 +1,18 @@
-## Workers in Codex
+## In Codex
 
 The tool is `mcp__clax__queue_consume`. Do not run `clax queue consume` in
-the shell: Codex's sandbox keeps a shell command from the Clax server.
+the shell: Codex's sandbox keeps a shell command from the network.
+
+Each claim is pushed into this session as one line, while you are idle
+too:
+
+    [clax] Consumer "triage" claimed report 01J… in queue 01J…: "Total is wrong" (http://…). Its files are in <dir>: give a worker <instructions>, …
+
+When `wake.when_idle` is false, nothing pushes it, and `wake.reason` says
+why: tell the person, and call `queue_consume` for what is held whenever
+you act.
+
+## Workers
 
 Start each worker with `spawn_agent`, with the brief as its message and,
 where the tool lets you choose, none of this conversation's turns.

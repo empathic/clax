@@ -1036,14 +1036,6 @@ until it stops changing. Without `--limit`, a report whose
 `outcome.json` never comes stays claimed while the command runs.
 `--allow-edits` and arguments after `--` are refused here.
 
-`--session <ID>` names the agent session each claim is made for. The
-instance tells that session of each claim, while it is a live session of
-a member of the queue, as it tells it of a comment sent to it, whether or
-not it watches anything: `clax queue follow` prints `{"event":"claimed",
-…,"claimed_by":"<consumer>"}`, and its other tiers deliver `This report
-was claimed for you by consumer "<consumer>" of queue <qid>: …`. A
-session that may not be told is not, and `consume` says so on stderr.
-
 #### With a harness or a program
 
 `--agent` or `--exec` runs the worker in the current directory, renews
@@ -1092,35 +1084,38 @@ worktree, and a `--prompt` of your own must keep them apart as well.
 
 A coding agent's session can consume a queue itself, with its own
 subagents as the workers. The person asks for it ("consume the queue
-`<qid>`, two at a time"), and the plugin's `consume-queue` skill says
-what follows:
+`<qid>`, two at a time", or the queue's address on another Clax), and the
+plugin's `consume-queue` skill says what follows:
 
-1. The agent calls the `queue_consume` tool. Clax's tool server starts
-   `clax queue consume` for that session (`--session`, `--stop-on-eof`,
-   `--limit 60`) and keeps it running, so nothing depends on the
-   harness's shell: Codex's and Antigravity's sandboxes keep a shell
-   command from the Clax server.
-2. Each claim reaches the session as a comment sent to it does, by
-   whatever wakes that harness: `[clax] Consumer "ci" claimed a report
-   for you in queue …`.
-3. The agent calls `queue_consume` again for what is held, and gives each
-   report's directory to a worker: a subagent, started the way that
-   harness starts one. The worker reads `instructions.md` and writes
-   `outcome.json`; Clax posts it.
-4. When a worker ends without an outcome, the agent releases the report
-   with `queue_consume` and `release`. A report held for 60 minutes with
-   no outcome is released without it.
-5. `queue_consume` with `stop: true`, or the session's end, ends
-   consuming and releases every report still held.
+1. The agent calls the `queue_consume` tool (`queue`, and `remote` for a
+   queue on a Clax this machine signed in to with `clax remote add`).
+   `clax queue consume` then runs for that session, started by whichever
+   can run it: the session's own shell, or Clax's tool server where the
+   harness keeps shell commands from the network.
+2. The command prints a line for each claim, and whatever started it gives
+   that line to the session, the way that harness is woken for comments.
+   No server takes part: the queue's Clax knows nothing of the session.
+3. The agent gives each claimed report's directory to a worker: a
+   subagent, started the way that harness starts one. The worker reads
+   `instructions.md` and writes `outcome.json`; the command posts it.
+4. When a worker ends without an outcome, the agent releases the report.
+   A report held for 60 minutes with no outcome is released without it.
+5. Stopping the command, or the session's end, ends consuming and
+   releases every report still held.
 
-| Harness | The worker | What the person should know |
-|---|---|---|
-| Claude Code | A background agent (the Agent tool) | A background agent cannot ask for a permission it lacks: allow git, tests and edits first. |
-| Codex | `spawn_agent` | The default sandbox keeps `.git` read-only, so each worker asks approval for `git worktree add` and `git commit`. A finished worker does not wake the session. |
-| Grok Build | `spawn_subagent`, in the background | Workers follow the session's permission mode. |
-| Antigravity | `invoke_subagent` | A claim wakes the conversation through an open `wait_for_feedback`. Workers put their worktree under the temp directory and may ask approval for git. |
-| Pi | The `subagent` tool of pi-subagents; without it, the session itself, one report at a time | Nothing is asked. |
-| opencode | The `subagent` tool, with the `general` agent | opencode unloads an idle project after 60 minutes, which ends consuming. |
+| Harness | What runs the command | How a claim reaches the session | The worker |
+|---|---|---|---|
+| Claude Code | The session, as a background shell task writing to a file | A monitor that follows the file (started again every 30 minutes) | A background agent (the Agent tool). It cannot ask for a permission it lacks: allow git, tests and edits first. |
+| Grok Build | The session, under its `monitor` tool | Each line the monitor prints | `spawn_subagent`, in the background. Workers follow the session's permission mode. |
+| Codex | Clax's tool server | `codex queue`, run by the tool server | `spawn_agent`. The default sandbox keeps `.git` read-only, so each worker asks approval for `git worktree add` and `git commit`. A finished worker does not wake the session. |
+| Antigravity | Clax's tool server | An open `queue_consume` call with `wait: true`, which returns | `invoke_subagent`. Workers put their worktree under the temp directory and may ask approval for git. |
+| Pi | The extension | The extension gives the session the line | The `subagent` tool of pi-subagents; without it, the session itself, one report at a time. |
+| opencode | Clax's tool server | The plugin gives the session the line | The `subagent` tool, with the `general` agent. opencode unloads an idle project after 60 minutes, which ends consuming. |
+
+Where the tool server or the extension runs the command, `queue_consume`
+also lists what is held, releases a report and stops; where the session
+runs it, the agent reads the command's lines, releases by writing
+`outcome.json`, and stops the task.
 
 ### Your own consumer
 

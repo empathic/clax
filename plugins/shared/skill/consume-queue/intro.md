@@ -11,5 +11,5 @@ You route, and nothing else. Clax claims each report and keeps the claim,
 a worker does the work, and Clax posts what the worker decided. This
 thread stays free for your person.
 
-The `clax` skill's rules hold here too: how a comment or a claim reaches
-you, and "Working beside other agents and people".
+The `clax` skill's "Working beside other agents and people" holds here
+too.

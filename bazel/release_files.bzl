@@ -73,6 +73,8 @@ RELEASE_FILES = [
     "//plugins:shared/skill/consume-queue/frontmatter.md",
     "//plugins:shared/skill/consume-queue/intro.md",
     "//plugins:shared/skill/consume-queue/steps.md",
+    "//plugins:shared/skill/consume-queue/with-the-command.md",
+    "//plugins:shared/skill/consume-queue/with-the-tool.md",
     "//plugins:shared/skill/data.md",
     "//plugins:shared/skill/frontmatter.md",
     "//plugins:shared/skill/harness/claude-code/asking.md",

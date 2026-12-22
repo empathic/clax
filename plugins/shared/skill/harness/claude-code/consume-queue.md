@@ -1,6 +1,20 @@
-## Workers in Claude Code
+## In Claude Code
 
-The tool is `mcp__plugin_clax_clax__queue_consume`.
+The tool is `mcp__plugin_clax_clax__queue_consume`. Its `wake` has two
+commands:
+
+- `consume_command` runs the consumer and writes its events to a file.
+  Start it with the Bash tool and `run_in_background: true`. Stop it with
+  TaskStop.
+- `follow_command` prints that file. Start it with the Monitor tool
+  (`timeout_ms` 1800000): each line it prints wakes you. A monitor ends
+  after 30 minutes; start `follow_command` again then. It prints the
+  file from its start, so ignore the events you have already handled.
+
+Without Monitor, read the events file when a worker ends and when your
+person writes, and tell the person that a new report waits until then.
+
+## Workers
 
 Start each worker with the Agent tool, in the background, as a
 general-purpose agent, with the brief as its whole prompt. Claude Code

@@ -108,6 +108,8 @@ plugins/shared/skill/working-beside-others.md
 plugins/shared/skill/consume-queue/frontmatter.md
 plugins/shared/skill/consume-queue/intro.md
 plugins/shared/skill/consume-queue/steps.md
+plugins/shared/skill/consume-queue/with-the-command.md
+plugins/shared/skill/consume-queue/with-the-tool.md
 plugins/shared/skill/harness/claude-code/consume-queue.md
 plugins/shared/skill/harness/clax-antigravity/consume-queue.md
 plugins/shared/skill/harness/clax-grok/consume-queue.md

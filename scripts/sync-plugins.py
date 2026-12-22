@@ -88,12 +88,15 @@ SKILLS = {
         "working-beside-others.md", "runtime-capabilities.md", "not-yet-available.md"],
 }
 
-# The consume-queue skill: the same parts for every plugin, then what that
-# harness alone says about its workers.
+# The consume-queue skill: the same parts for every plugin, then how that
+# harness consumes (it runs the command itself, or Clax's tool server runs
+# it) and what the harness adds.
+_RUNS_THE_COMMAND = {"claude-code", "clax-grok"}
 for _plugin in PLUGINS:
+    _how = "with-the-command" if _plugin in _RUNS_THE_COMMAND else "with-the-tool"
     SKILLS[f"plugins/{_plugin}/skills/consume-queue/SKILL.md"] = [
         "consume-queue/frontmatter.md", "consume-queue/intro.md", "consume-queue/steps.md",
-        f"harness/{_plugin}/consume-queue.md"]
+        f"consume-queue/{_how}.md", f"harness/{_plugin}/consume-queue.md"]
 
 # script: the plugins that carry a copy of it, in their scripts/
 COPIES = {

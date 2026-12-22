@@ -1,6 +1,15 @@
-## Workers in opencode
+## In opencode
 
-The tool is `clax_queue_consume`.
+The tool is `clax_queue_consume`. Each claim is given to this session as
+one line, while you are idle too:
+
+    [clax] Consumer "triage" claimed report 01J… in queue 01J…: "Total is wrong" (http://…). Its files are in <dir>: give a worker <instructions>, …
+
+When `wake.when_idle` is false, nothing gives it to you, and `wake.reason`
+says why: tell the person, and call `queue_consume` for what is held
+whenever you act.
+
+## Workers
 
 Start each worker with the `subagent` tool: the `general` agent, with the
 brief as its `prompt`. It always runs in the background, and a

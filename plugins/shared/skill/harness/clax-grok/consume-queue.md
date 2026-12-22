@@ -1,6 +1,11 @@
-## Workers in Grok Build
+## In Grok Build
 
-The tool is called through `use_tool` as `clax_grok__queue_consume`.
+The tool is called through `use_tool` as `clax_grok__queue_consume`. Its
+`wake` has one command, `consume_command`: start it with Grok's `monitor`
+tool and `persistent: true`. Each line it prints wakes you. Stop that
+monitor to stop consuming; it also stops when the session ends.
+
+## Workers
 
 Start each worker with `spawn_subagent`: `subagent_type`
 `general-purpose`, in the background (its default), with the brief as its
