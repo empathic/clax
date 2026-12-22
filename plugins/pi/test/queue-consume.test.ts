@@ -167,6 +167,23 @@ describe("clax_queue_consume", () => {
     expect(json(await call({ stop: true }))).toEqual({ queue: QUEUE, running: false, held: [], ended: [], feedback: [] });
   });
 
+  it("starts the consumer on the Clax named by remote, and notes another remote while it runs", async () => {
+    const { pi, ctx, dir, say } = load();
+    const call = async (args: object) => pi.callTool("clax_queue_consume", { queue: QUEUE, ...args }, ctx);
+    const starting = call({ remote: "acme", consumer: "ci" });
+    say(consuming);
+    expect(json(await starting).running).toBe(true);
+    expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual([
+      "--json", "queue", "consume", QUEUE, "--parallel", "1", "--stop-on-eof", "--limit", "60", "--remote", "acme", "--as=ci",
+    ]);
+    expect(json(await call({ remote: "acme" })).note).toBeUndefined();
+    expect(json(await call({ remote: "https://other.example" })).note).toMatch(/^already consuming as ci, 1 at once on acme: /);
+    const blank = await call({ remote: " " });
+    expect(blank.isError).toBe(true);
+    expect(JSON.parse(blank.content[0]!.text!).error.code).toBe("invalid_args");
+    await call({ stop: true });
+  });
+
   it("ends the consumer when the session shuts down", async () => {
     const { pi, ctx, dir, say } = load();
     const starting = pi.callTool("clax_queue_consume", { queue: QUEUE }, ctx);

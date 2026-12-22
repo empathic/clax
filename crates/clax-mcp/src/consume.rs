@@ -193,6 +193,8 @@ pub fn write_release(dir: &Path, note: Option<&str>) -> std::io::Result<bool> {
 /// What a `queue_consume` call asks of the queue's process.
 #[derive(Clone, Debug, Default)]
 pub struct Ask {
+    /// The Clax the queue is on (`--remote`), for a start; none: this one.
+    pub remote: Option<String>,
     /// The consumer, by name or ID, for a start.
     pub consumer: Option<String>,
     /// Reports held at once, for a start (default 1).
@@ -228,6 +230,8 @@ struct Run {
     stdin: Option<tokio::process::ChildStdin>,
     /// Kills the process.
     kill: Option<oneshot::Sender<()>>,
+    /// The `remote` it was started with.
+    remote: Option<String>,
 }
 
 impl Run {
@@ -388,7 +392,7 @@ impl Consumers {
         }
         if let Some(run) = current.as_ref() {
             let mut out = run.status(queue);
-            if let Some(n) = differs(&run.seen(), &ask) {
+            if let Some(n) = differs(&run.seen(), run.remote.as_ref(), &ask) {
                 out["note"] = json!(n);
             }
             return Ok(out);
@@ -439,6 +443,9 @@ impl Consumers {
             .args(["--parallel", &ask.parallel.unwrap_or(1).to_string()])
             .arg("--stop-on-eof")
             .args(["--limit", &LIMIT_MINUTES.to_string()]);
+        if let Some(r) = &ask.remote {
+            cmd.args(["--remote", r]);
+        }
         if let Some(k) = &ask.consumer {
             cmd.arg(format!("--as={k}"));
         }
@@ -510,6 +517,7 @@ impl Consumers {
             changed,
             stdin,
             kill: Some(kill),
+            remote: ask.remote.clone(),
         })
     }
 
@@ -559,9 +567,10 @@ fn died(seen: &Seen, status: &Value) -> Value {
     out
 }
 
-/// What a call to a process already running asks that it cannot change
-/// (another consumer, or another `parallel`), said as the status's `note`.
-fn differs(seen: &Seen, ask: &Ask) -> Option<String> {
+/// What a call to a process already running (started with `remote`) asks
+/// that it cannot change (another consumer, `parallel` or `remote`), said
+/// as the status's `note`.
+fn differs(seen: &Seen, remote: Option<&String>, ask: &Ask) -> Option<String> {
     let consumer = seen.consumer.as_ref();
     let other_consumer = ask
         .consumer
@@ -570,15 +579,17 @@ fn differs(seen: &Seen, ask: &Ask) -> Option<String> {
     let other_parallel = ask
         .parallel
         .is_some_and(|n| seen.parallel.is_some_and(|p| p != u64::from(n)));
-    if !other_consumer && !other_parallel {
+    let other_remote = ask.remote.is_some() && ask.remote.as_ref() != remote;
+    if !other_consumer && !other_parallel && !other_remote {
         return None;
     }
     let name = consumer
         .and_then(|c| c["name"].as_str().or(c["id"].as_str()))
         .unwrap_or("its consumer");
     Some(format!(
-        "already consuming as {name}, {} at once: consumer and parallel change nothing while it runs; call with stop: true first to change them",
-        seen.parallel.unwrap_or(1)
+        "already consuming as {name}, {} at once{}: consumer, parallel and remote change nothing while it runs; call with stop: true first to change them",
+        seen.parallel.unwrap_or(1),
+        remote.map(|r| format!(" on {r}")).unwrap_or_default()
     ))
 }
 
@@ -674,15 +685,89 @@ mod tests {
             parallel,
             ..Ask::default()
         };
-        assert_eq!(differs(&seen, &ask(None, None)), None);
-        assert_eq!(differs(&seen, &ask(Some("ci"), Some(1))), None);
-        assert_eq!(differs(&seen, &ask(Some("K"), None)), None);
-        let note = differs(&seen, &ask(Some("triage"), None)).unwrap();
+        assert_eq!(differs(&seen, None, &ask(None, None)), None);
+        assert_eq!(differs(&seen, None, &ask(Some("ci"), Some(1))), None);
+        assert_eq!(differs(&seen, None, &ask(Some("K"), None)), None);
+        let note = differs(&seen, None, &ask(Some("triage"), None)).unwrap();
         assert!(
-            note.starts_with("already consuming as ci, 1 at once"),
+            note.starts_with("already consuming as ci, 1 at once:"),
             "{note}"
         );
-        assert!(differs(&seen, &ask(None, Some(3))).is_some());
+        assert!(differs(&seen, None, &ask(None, Some(3))).is_some());
+        let acme = "acme".to_string();
+        let on = |remote: &str| Ask {
+            remote: Some(remote.into()),
+            ..Ask::default()
+        };
+        assert_eq!(differs(&seen, Some(&acme), &on("acme")), None);
+        assert_eq!(differs(&seen, Some(&acme), &ask(None, None)), None);
+        let note = differs(&seen, Some(&acme), &on("other")).unwrap();
+        assert!(
+            note.starts_with("already consuming as ci, 1 at once on acme:"),
+            "{note}"
+        );
+        assert!(differs(&seen, None, &on("acme")).is_some());
+    }
+
+    /// A stand-in `clax` in `dir`: it writes its arguments to `dir/args`,
+    /// prints the `consuming` line, and exits 130 once its stdin closes.
+    fn fake_clax(dir: &Path) -> PathBuf {
+        clax_fake_exe::install(
+            &dir.join("clax"),
+            r#"#!/bin/sh
+d="$(dirname "$0")"
+printf '%s\n' "$@" > "$d/args"
+echo '{"event":"consuming","queue":"Q","consumer":{"id":"K","name":"ci"},"parallel":1}'
+cat > /dev/null
+exit 130
+"#,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_start_names_the_remote_and_the_consumer() {
+        let d = tempfile::tempdir().unwrap();
+        let consumers = Consumers::new(fake_clax(d.path()), d.path().join("home"), 7480);
+        let ask = Ask {
+            remote: Some("acme".into()),
+            consumer: Some("ci".into()),
+            parallel: Some(2),
+            ..Ask::default()
+        };
+        let v = consumers.call("S", "Q", ask).await.unwrap();
+        assert_eq!(v["running"], true, "{v}");
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        assert_eq!(
+            args.lines().collect::<Vec<_>>(),
+            [
+                "--json",
+                "--port",
+                "7480",
+                "queue",
+                "consume",
+                "Q",
+                "--parallel",
+                "2",
+                "--stop-on-eof",
+                "--limit",
+                "60",
+                "--remote",
+                "acme",
+                "--as=ci"
+            ]
+        );
+        let stopped = consumers
+            .call(
+                "S",
+                "Q",
+                Ask {
+                    stop: true,
+                    ..Ask::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(stopped["running"], false, "{stopped}");
     }
 
     #[test]

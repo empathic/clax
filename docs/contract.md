@@ -4868,7 +4868,7 @@ the copy's remote, the link holds the copy's address alone.
 | `queue_resolve` | `queue`, `report_id`, optional `reason` (`fixed`, `duplicate`, `wontfix`, `cannot_reproduce` or `other`, the default) | `{report}`, resolved with `resolve_reason`; `claim_required`, `lease_lost` or `thread_taken` |
 | `queue_fix` | `queue`, `report_id`, `summary`; optional `url`, `commit`, `release`, `verify_url`, `verify_after`, `preview` | `{report}`, and with `preview: true` the fix's `ticket` ("Fix tickets"), `fix_proposed` (`POST …/fix`, with no `fence`: the session's live lease is checked); `claim_required`, `lease_lost`, `thread_taken`, `invalid_fix`, `not_claimable` or `no_preview_origins` |
 | `queue_watch` | `queue`, optional `stop` | `{queue, watching: true, wake}` (`POST /api/queues/<queue>/watch`; `wake` as `watch` gives it), or with `stop: true` `{queue, watching: false}` (`DELETE`) |
-| `queue_consume` | `queue`; optional `consumer` (name or ID), `parallel` (1 to 8, default 1), `release` (a held report's ID) with optional `note`, `stop` | `{queue, running, consumer: {id, name}, parallel, held: [{report, title, url, dir, instructions, held_s}], ended: [{report, url, outcome, failed?, ended_s}], wake, note?}` (below); `running: false` with `exit` and `error` once the process ended by itself, and after `stop: true`; `consume_failed`, `not_consuming`, `not_held`, `outcome_written`, and `not_here` where no process can run |
+| `queue_consume` | `queue`; optional `remote` (the Clax the queue is on: a `clax remote add` sign-in's name, origin or ID), `consumer` (name or ID), `parallel` (1 to 8, default 1), `release` (a held report's ID) with optional `note`, `stop` | `{queue, running, consumer: {id, name}, parallel, held: [{report, title, url, dir, instructions, held_s}], ended: [{report, url, outcome, failed?, ended_s}], wake, note?}` (below); `running: false` with `exit` and `error` once the process ended by itself, and after `stop: true`; `consume_failed`, `not_consuming`, `not_held`, `outcome_written`, and `not_here` where no process can run |
 | `queue_request` | `name` and `origins` (optional `reporters_see`, `note`) to ask, or `request_id` alone to keep waiting; optional `timeout_s`, `write_env` (an absolute path on the tools' machine; refused on the remote MCP endpoint) | `{request_id, status, request, call_again}` (`POST /api/queue-requests`, then `GET /api/queue-requests/<id>?wait=` until answered or the wait ends, then `POST …/take`; the card opens in the person's browser), and once approved `grant` with either `wrote` and `variables` (`CLAX_QUEUE`, `CLAX_QUEUE_TOKEN`, `CLAX_QUEUE_KEY` appended to `write_env`, made 0600 if missing) or `token`, `private_key` and `secret`; `grant_taken` when an earlier take took it ("Queue requests") |
 
 #### Report queue tools
@@ -4918,7 +4918,7 @@ and reopening a report on the reporter's behalf are a person's alone (403
 `queue_consume` runs `clax queue consume` for the calling session
 (docs/feedback.md, "Consumers"): this same `clax`, on the tool server's
 home and port, as `clax --json queue consume <queue> --parallel <N>
---stop-on-eof --limit 60`, with `--as=<consumer>`
+--stop-on-eof --limit 60`, with `--remote <remote>` and `--as=<consumer>`
 when given and `CLAX_CHANNEL=agent`, with the owner's credentials (never a
 `CLAX_CONSUMER_TOKEN` or `CLAX_URL` of the tool server's environment), and
 a pipe on its standard input that only the tool server holds. One process
@@ -4929,8 +4929,8 @@ the Worker answer `not_here`. A call with no process running starts one and
 waits up to 15 s for its `consuming` line; a process that exits first is
 `consume_failed` with the last lines of its stderr as the message (such as
 the consumers to choose from with `consumer`) and its `exit`. A call while
-one runs returns its status, and a `consumer` or `parallel` other than the
-running one's changes nothing and adds a `note`. The status is made from
+one runs returns its status, and a `consumer`, `parallel` or `remote` other
+than the running one's changes nothing and adds a `note`. The status is made from
 the process's stdout lines: `held` is every report claimed and not ended,
 oldest first, each its `claimed` line with `held_s`; `ended` is the run's
 last 20 outcome lines, oldest first, each with `ended_s` (seconds since it

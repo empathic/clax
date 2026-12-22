@@ -128,6 +128,8 @@ export function writeRelease(dir: string, note?: string): boolean {
 
 /** What a `clax_queue_consume` call asks of the queue's process. */
 export interface Ask {
+  /** The Clax the queue is on (`--remote`), for a start; none: this one. */
+  remote?: string;
   consumer?: string;
   parallel?: number;
   release?: { report: string; note?: string };
@@ -156,7 +158,8 @@ class Run {
   readonly started: number;
   private readonly waiters = new Set<() => void>();
 
-  constructor(readonly child: ChildProcess, private readonly now: () => number) {
+  /** `remote`: the one it was started with. */
+  constructor(readonly child: ChildProcess, readonly remote: string | undefined, private readonly now: () => number) {
     this.started = now();
   }
 
@@ -248,7 +251,7 @@ export class Consumers {
     }
     if (run) {
       const out = run.status(queue);
-      const note = differs(run.seen, ask);
+      const note = differs(run.seen, run.remote, ask);
       if (note) out.note = note;
       return out;
     }
@@ -281,13 +284,14 @@ export class Consumers {
       "--parallel", String(ask.parallel ?? 1),
       "--stop-on-eof",
       "--limit", String(LIMIT_MINUTES),
+      ...(ask.remote === undefined ? [] : ["--remote", ask.remote]),
       ...(ask.consumer === undefined ? [] : [`--as=${ask.consumer}`]),
     ];
     // The owner's credentials, never a consumer token or an instance named
     // in Pi's environment.
     const { CLAX_CONSUMER_TOKEN: _t, CLAX_URL: _u, CLAX_QUEUE: _q, ...rest } = env;
     const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...rest, CLAX_HOME: home, CLAX_CHANNEL: "agent" } });
-    const run = new Run(child, this.now);
+    const run = new Run(child, ask.remote, this.now);
     let reading = 2;
     let exit: number | string | undefined;
     const settle = () => {
@@ -337,13 +341,15 @@ function died(seen: Seen, status: Json): Json {
   return { ...status, exit: seen.exit ?? null, error: seen.stderrTail() || "clax queue consume ended by itself" };
 }
 
-/** What a call to a process already running asks that it cannot change
- * (another consumer, or another `parallel`), said as the status's `note`. */
-export function differs(seen: Seen, ask: Ask): string | undefined {
+/** What a call to a process already running (started with `remote`) asks
+ * that it cannot change (another consumer, `parallel` or `remote`), said as
+ * the status's `note`. */
+export function differs(seen: Seen, remote: string | undefined, ask: Ask): string | undefined {
   const c = seen.consumer;
   const otherConsumer = ask.consumer !== undefined && c !== null && c.id !== ask.consumer && c.name !== ask.consumer;
   const otherParallel = ask.parallel !== undefined && seen.parallel !== null && seen.parallel !== ask.parallel;
-  if (!otherConsumer && !otherParallel) return undefined;
+  const otherRemote = ask.remote !== undefined && ask.remote !== remote;
+  if (!otherConsumer && !otherParallel && !otherRemote) return undefined;
   const name = (c?.name ?? c?.id ?? "its consumer") as string;
-  return `already consuming as ${name}, ${seen.parallel ?? 1} at once: consumer and parallel change nothing while it runs; call with stop: true first to change them`;
+  return `already consuming as ${name}, ${seen.parallel ?? 1} at once${remote === undefined ? "" : ` on ${remote}`}: consumer, parallel and remote change nothing while it runs; call with stop: true first to change them`;
 }
