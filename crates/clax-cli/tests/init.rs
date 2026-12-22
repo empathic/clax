@@ -1080,14 +1080,22 @@ exit 0
 "#;
 
 /// The tools Clax annotates as destructive, which Codex asks about by default.
-const DESTRUCTIVE: [&str; 6] = [
+const DESTRUCTIVE: [&str; 9] = [
+    "comments_delete",
     "db_batch",
     "db_delete",
     "db_set",
     "db_str_replace",
     "db_update",
     "delete",
+    "grant_access",
+    "tag_delete",
 ];
+
+/// [`DESTRUCTIVE`] without `delete`, which these tests' person set to ask.
+fn all_but_delete() -> Vec<&'static str> {
+    DESTRUCTIVE.into_iter().filter(|t| *t != "delete").collect()
+}
 
 fn codex_env() -> Env {
     let e = Env::new(&[]);
@@ -1116,7 +1124,7 @@ fn init_keeps_the_persons_codex_settings_and_adds_approvals_with_yes() {
     let a = codex_approvals(&v);
     assert_eq!(a["status"], "added", "{v}");
     assert_eq!(a["restored"], true, "{v}");
-    assert_eq!(a["tools"], serde_json::json!(&DESTRUCTIVE[..5]), "{v}");
+    assert_eq!(a["tools"], serde_json::json!(all_but_delete()), "{v}");
     assert!(
         a["detail"].as_str().unwrap().contains("delete"),
         "the person's own `prompt` on delete is named: {v}"
@@ -1135,7 +1143,7 @@ fn init_keeps_the_persons_codex_settings_and_adds_approvals_with_yes() {
         ),
         "{cfg}"
     );
-    for t in &DESTRUCTIVE[..5] {
+    for t in all_but_delete() {
         assert!(
             cfg.contains(&format!(
                 "[plugins.\"clax@clax\".mcp_servers.clax.tools.{t}]\napproval_mode = \"approve\"\n"
@@ -1172,7 +1180,7 @@ fn init_without_yes_or_a_terminal_shows_the_approvals_and_adds_nothing() {
     let lines = a["lines"].as_str().unwrap();
     assert!(
         lines.starts_with(
-            "[plugins.\"clax@clax\".mcp_servers.clax.tools.db_batch]\napproval_mode = \"approve\"\n"
+            "[plugins.\"clax@clax\".mcp_servers.clax.tools.comments_delete]\napproval_mode = \"approve\"\n"
         ),
         "{lines}"
     );

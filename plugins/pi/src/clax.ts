@@ -88,6 +88,20 @@ const ListArgs = Type.Object({
 
 const TargetArgs = Type.Object({ url_or_id: urlOrId }, strict);
 
+const deletionConfirmed = opt(str("The person's confirmation of this deletion (after `call_again`)."));
+
+const DeleteArgs = Type.Object({ url_or_id: urlOrId, confirmation_id: deletionConfirmed }, strict);
+
+const TagDeleteArgs = Type.Object({ tag: str("The tag's name, or its ID."), confirmation_id: deletionConfirmed }, strict);
+
+const GrantAccessArgs = Type.Object({
+  url_or_id: str("The artifact given the access: its URL or ID."),
+  kind: Type.Union([Type.Literal("network"), Type.Literal("sample"), Type.Literal("read")], { description: "What `grant_access` lets an artifact do." }),
+  hosts: opt(Type.Array(Type.String(), { description: "For `network`: the hosts, each one the artifact declares." })),
+  source: opt(str("For `read`: the artifact whose documents it may read, by URL or ID.")),
+  confirmation_id: opt(str("The person's confirmation of this grant (after `call_again`).")),
+}, strict);
+
 const TagArgs = Type.Object({
   url_or_id: urlOrId,
   add: opt(Type.Array(Type.String(), { description: "Existing tags (names, from `tags`) to add." })),
@@ -181,6 +195,22 @@ const CommentsReplyArgs = Type.Object({
 }, strict);
 
 const CommentsResolveArgs = Type.Object({ url_or_id: pageOrId, thread_id: threadId("The thread to resolve.") }, strict);
+
+const CommentsReopenArgs = Type.Object({ url_or_id: pageOrId, thread_id: threadId("The thread to reopen.") }, strict);
+
+const CommentsCreateArgs = Type.Object({
+  url_or_id: str("Artifact URL or ID; a version's URL comments on that version, else the current one."),
+  text: str("The comment, in Markdown, shown to the person as the agent's."),
+  selector: opt(str("The CSS selector of the element it is about; without it, the comment is about the whole artifact.")),
+  quote: opt(str("The element's text it is about, as the page has it. Needs `selector`.")),
+  file: opt(str("The page's path in the artifact (default `index.html`). Needs `selector`.")),
+}, strict);
+
+const CommentsDeleteArgs = Type.Object({
+  url_or_id: urlOrId,
+  thread_id: threadId("The thread to delete, with its comments."),
+  confirmation_id: deletionConfirmed,
+}, strict);
 
 const CommentsHandoffArgs = Type.Object({
   url_or_id: pageOrId,
@@ -823,6 +853,28 @@ const ULID_RE = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
 function checkThreadId(tid: string): void {
   if (!ULID_RE.test(tid)) throw invalid(`'${tid}' is not a thread ID`);
+}
+
+/** `id`, the `confirmation_id` a tool was passed, checked as
+ * `clax_core::confirm::is_id` checks it. */
+function confirmationArg(id: string | undefined): string | undefined {
+  if (id !== undefined && !/^cf_[A-Za-z0-9_-]{1,64}$/.test(id)) throw invalid(`'${id}' is not a confirmation ID`);
+  return id;
+}
+
+/** `res` as a tool's result: `ok` of it; for a call the daemon holds until
+ * the person confirms it, the pending confirmation, which changed nothing. */
+function orPending(res: Json, ok: (res: Json) => Json): Json {
+  if (res.status !== "confirmation_pending") return ok(res);
+  return {
+    status: "confirmation_pending",
+    confirmation_id: res.confirmation_id ?? null,
+    url: res.confirm_url ?? null,
+    decision: res.decision ?? null,
+    expires_at: res.expires_at ?? null,
+    call_again: true,
+    note: "Nothing has changed yet: the person has to confirm this in Clax. Give them the url, and once they have confirmed, make the same call again with this confirmation_id. You cannot confirm it for them.",
+  };
 }
 
 function checkQueueId(qid: string): void {
@@ -1678,11 +1730,39 @@ class Tools {
     return { tags };
   }
 
-  async delete(ctx: ExtensionContext, a: Static<typeof TargetArgs>): Promise<Json> {
+  async delete(ctx: ExtensionContext, a: Static<typeof DeleteArgs>): Promise<Json> {
+    const confirmation = confirmationArg(a.confirmation_id);
     const c = this.clientFor(ctx);
     const { id } = await this.resolveRef(c, a.url_or_id);
-    await this.call(() => c.delete(id));
-    return { artifact_id: id, deleted: true };
+    return orPending(await this.call(() => c.delete(id, confirmation)), () => ({ artifact_id: id, deleted: true }));
+  }
+
+  async tagDelete(ctx: ExtensionContext, a: Static<typeof TagDeleteArgs>): Promise<Json> {
+    const confirmation = confirmationArg(a.confirmation_id);
+    const c = this.clientFor(ctx);
+    const all: Json[] = (await this.call(() => c.tags())).tags ?? [];
+    const tag = all.find(t => t.id === a.tag.trim() || (typeof t.name === "string" && foldTag(t.name) === foldTag(a.tag)));
+    if (typeof tag?.id !== "string") throw invalid(`no tag is '${a.tag}': see tags`);
+    return orPending(await this.call(() => c.deleteTag(tag.id, confirmation)), r => ({ tag: tag.name, deleted: true, artifacts: r.artifacts ?? null }));
+  }
+
+  /** `grant_access`: asks the person to allow what the artifact declares. */
+  async grantAccess(ctx: ExtensionContext, a: Static<typeof GrantAccessArgs>): Promise<Json> {
+    const confirmation = confirmationArg(a.confirmation_id);
+    if ((a.hosts !== undefined) !== (a.kind === "network")) throw invalid("`hosts` goes with kind `network`, which needs it");
+    if ((a.source !== undefined) !== (a.kind === "read")) throw invalid("`source` goes with kind `read`, which needs it");
+    const c = this.clientFor(ctx);
+    const { id } = await this.resolveRef(c, a.url_or_id);
+    if (a.kind === "network") {
+      return orPending(await this.call(() => c.grantNet(id, a.hosts ?? [], confirmation)), r => ({
+        artifact_id: id, kind: "network", declared: r.declared ?? null, grants: r.grants ?? null, granted: r.granted ?? null,
+      }));
+    }
+    if (a.kind === "sample") {
+      return orPending(await this.call(() => c.grantSample(id, confirmation)), r => ({ artifact_id: id, kind: "sample", granted: r.granted ?? null }));
+    }
+    const { id: source } = await this.resolveRef(c, a.source ?? "");
+    return orPending(await this.call(() => c.grantRead(id, source, confirmation)), () => ({ artifact_id: id, kind: "read", source_id: source, granted: true }));
   }
 
   async setPinned(ctx: ExtensionContext, a: Static<typeof TargetArgs>, pinned: boolean): Promise<Json> {
@@ -2006,6 +2086,57 @@ class Tools {
     return typeof r.guidance === "string"
       ? { thread_id: a.thread_id, resolved: false, guidance: r.guidance }
       : { thread_id: a.thread_id, resolved: true, status: r.thread?.status ?? null };
+  }
+
+  async commentsReopen(ctx: ExtensionContext, a: Static<typeof CommentsReopenArgs>): Promise<Json> {
+    const c = this.clientFor(ctx);
+    const t = await this.resolveAny(c, a.url_or_id);
+    checkThreadId(a.thread_id);
+    const r = await this.call(() => c.reopen(t.api, a.thread_id, t.remote === undefined ? undefined : randomUUID()));
+    return typeof r.guidance === "string"
+      ? { thread_id: a.thread_id, reopened: false, guidance: r.guidance }
+      : { thread_id: a.thread_id, reopened: true, status: r.thread?.status ?? null };
+  }
+
+  async commentsCreate(ctx: ExtensionContext, a: Static<typeof CommentsCreateArgs>): Promise<Json> {
+    if (!a.text.trim()) throw invalid("text must not be empty");
+    if (a.selector === undefined && (a.quote !== undefined || a.file !== undefined)) {
+      throw invalid("quote and file need a selector; without one the comment is about the whole artifact");
+    }
+    const anchor = a.selector === undefined
+      ? { kind: "artifact" }
+      : { kind: "element", selector: a.selector, quote: a.quote ?? null, file: a.file ?? "index.html" };
+    const c = this.clientFor(ctx);
+    const t = await this.targetOf(c, a.url_or_id);
+    if (t.kind === "page") {
+      throw invalid("comments_create opens threads on published artifacts, not on a web page: a thread there is pinned to what the person's browser shows");
+    }
+    // Only this Clax's artifacts: an older instance would not know the
+    // comment is an agent's and would sign it with the person's name.
+    if (t.kind === "remote") throw onRemote(t);
+    const { id, version } = await this.localRef(c, t);
+    const n: number = version ?? (await this.call(() => c.get(artifactPath(id)))).artifact?.current_version ?? 0;
+    const r = await this.call(() => c.createThread(artifactPath(id), n, anchor, a.text));
+    const first = r.thread?.comments?.[0];
+    return {
+      thread_id: r.thread?.id ?? null,
+      comment_id: first?.id ?? null,
+      version: n,
+      author_kind: first?.author_kind ?? null,
+      status: r.thread?.status ?? null,
+      url: this.artifactUrl(c, id),
+    };
+  }
+
+  async commentsDelete(ctx: ExtensionContext, a: Static<typeof CommentsDeleteArgs>): Promise<Json> {
+    const confirmation = confirmationArg(a.confirmation_id);
+    checkThreadId(a.thread_id);
+    const c = this.clientFor(ctx);
+    const { id } = await this.resolveRef(c, a.url_or_id);
+    return orPending(await this.call(() => c.deleteThread(id, a.thread_id, confirmation)), r =>
+      typeof r.guidance === "string"
+        ? { thread_id: a.thread_id, deleted: false, guidance: r.guidance }
+        : { thread_id: a.thread_id, deleted: true });
   }
 
   /** The extension's injection loop, which wakes an idle Pi session with
@@ -2957,9 +3088,10 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "List artifacts, pinned first and then most recently updated, with their URLs, current versions and tags. `scope: mine` lists only those this session created; `tags` only those carrying every tag named.",
       "List Clax artifacts with their URLs and current versions",
       ListArgs, (ctx, a) => tools.list(ctx, a));
-    define("delete", "Clax delete", "Delete an artifact and all its versions.",
-      "Delete a Clax artifact and all its versions",
-      TargetArgs, (ctx, a) => tools.delete(ctx, a));
+    define("delete", "Clax delete",
+      "Delete an artifact and all its versions. The person confirms it in Clax first: the first call deletes nothing and answers `status: confirmation_pending` with a `url` for them and a `confirmation_id`; once they have confirmed, call again with that `confirmation_id`.",
+      "Delete a Clax artifact and all its versions, once the person confirms",
+      DeleteArgs, (ctx, a) => tools.delete(ctx, a));
     define("fork", "Clax fork",
       "Fork an artifact into a new artifact of your person's: its version 1 is the given version of the artifact (by default the version a URL names, else the current one), with its files; comment threads are not copied. Returns the new artifact's ID, its URL for the person, and `forked_from` (the artifact and version it came from). Needs the right to read the artifact and to create artifacts. A version that declares no root contract (published before root contracts) is not forked (`contract_required`): publish a version of it that declares one, then fork that. Publish to the new artifact to change it.",
       "Fork a Clax artifact's version into a new artifact of your person's",
@@ -2985,6 +3117,14 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "List the tags artifacts can carry: each one's name, colour, description and how many artifacts you can see carry it. Only the owner makes and changes tags; apply them with `tag` or `publish`'s `tags`.",
       "List the tags Clax artifacts can carry",
       TagsArgs, ctx => tools.tags(ctx));
+    define("tag_delete", "Clax tag delete",
+      "Delete a tag, which removes it from every artifact that has it. To take a tag off one artifact, use `tag`. The person confirms it in Clax first, as for `delete`.",
+      "Delete a Clax tag, once the person confirms",
+      TagDeleteArgs, (ctx, a) => tools.tagDelete(ctx, a));
+    define("grant_access", "Clax grant access",
+      "Ask the person to let an artifact do something it declares: exchange data with network `hosts` (`kind: network`), ask a model with `sample()` at the person's cost (`sample`), or read another artifact's documents (`read`, with `source`). The person confirms it in Clax first: the first call grants nothing and answers `status: confirmation_pending` with a `url` for them and a `confirmation_id`; once they have confirmed, call again with that `confirmation_id`.",
+      "Ask the person to let a Clax artifact do something it declares",
+      GrantAccessArgs, (ctx, a) => tools.grantAccess(ctx, a));
     define("asset_upload", "Clax asset upload",
       "Upload local files (images, video, fonts, data) as assets of an artifact. Returns each asset's URL for the page to reference.",
       "Upload local files as assets of a Clax artifact and get URLs for the page",
@@ -3005,6 +3145,18 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "Resolve a comment thread that was sent to you. Call comments_resolve only if all three are true: this comment asked you to change something, you made the whole change, and your reply asks the person nothing. If any is false or you are unsure, leave the thread open; that covers a question, a discussion, and a change you declined or only partly made. Threads not sent to the agent are left alone (`resolved: false` with `guidance`). A thread no version lists yet is listed as addressed in the artifact's current version.",
       "Resolve a Clax comment thread you have acted on",
       CommentsResolveArgs, (ctx, a) => tools.commentsResolve(ctx, a));
+    define("comments_reopen", "Clax comments reopen",
+      "Reopen a resolved comment thread that was sent to you, when the change it asked for turned out not to be done. Threads not sent to the agent are left alone (`reopened: false` with `guidance`).",
+      "Reopen a resolved Clax comment thread that was sent to you",
+      CommentsReopenArgs, (ctx, a) => tools.commentsReopen(ctx, a));
+    define("comments_create", "Clax comments create",
+      "Start a comment thread on a published artifact as the agent, for something the person should see at that place, such as an open point in a draft. It is shown as the agent's, never as the person's. Without `selector` it is about the whole artifact. Its `@agent` and `@name` mentions send nothing, and the thread is not sent to you: you can reply to or resolve it only once the person sends it to you. To answer a thread, use comments_reply; to ask the person a question, use ask. Not for a web page or an artifact on a connected instance.",
+      "Start a comment thread on a Clax artifact as the agent",
+      CommentsCreateArgs, (ctx, a) => tools.commentsCreate(ctx, a));
+    define("comments_delete", "Clax comments delete",
+      "Delete a comment thread that was sent to you, with its comments. Only when the person asked for it: to close a thread, use comments_resolve. The person confirms it in Clax first, as for `delete`. Threads not sent to the agent are left alone (`deleted: false` with `guidance`). Not for a web page or an artifact on a connected instance.",
+      "Delete a Clax comment thread, once the person confirms",
+      CommentsDeleteArgs, (ctx, a) => tools.commentsDelete(ctx, a));
     define("comments_handoff", "Clax comments handoff",
       "Hand a comment thread you own to another live agent (`to`: its name), which then owns it and is sent the thread; without `to`, release the thread so any agent may take it. On a thread another live agent owns, the error `thread_taken` names it.",
       "Hand a Clax comment thread to another agent, or release it",

@@ -149,6 +149,9 @@ describe("a connected instance's artifact", () => {
     const { pi, ctx } = load();
     for (const [tool, args] of [
       ["clax_delete", { url_or_id: URL_THERE }],
+      ["clax_comments_create", { url_or_id: URL_THERE, text: "open point" }],
+      ["clax_comments_delete", { url_or_id: URL_THERE, thread_id: TID }],
+      ["clax_grant_access", { url_or_id: URL_THERE, kind: "sample" }],
       ["clax_tag", { url_or_id: URL_THERE, add: ["x"] }],
       ["clax_fork", { url_or_id: URL_THERE }],
     ] as const) {

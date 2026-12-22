@@ -94,6 +94,14 @@ Tools:
   HTML.
 - `comments_resolve` (`url_or_id`, `thread_id`): `resolved: true`, or
   `resolved: false` with `guidance` on a thread that was not sent to you.
+- `comments_reopen` (`url_or_id`, `thread_id`): opens a resolved thread
+  again when its change turned out not to be done.
+- `comments_create` (`url_or_id`, `text`; optional `selector`, `quote`,
+  `file`): starts a thread as you, sent to no one, for something the person
+  should see at that place.
+- `comments_delete` (`url_or_id`, `thread_id`): only when the person asked.
+  They confirm it in Clax first, then you call again with the
+  `confirmation_id`.
 - `comments_handoff` (`url_or_id`, `thread_id`; optional `to`, a live
   agent's name): hands a thread you own to that agent, or without `to`
   releases it.

@@ -14,10 +14,11 @@ The implementation is the authority where the two disagree:
 
 ## Tools
 
-Forty-four tools: `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`,
-`tag` and `tags` (see "Tags"), `fork`,
+Forty-nine tools: `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`,
+`tag`, `tags` and `tag_delete` (see "Tags"), `grant_access`, `fork`,
 `asset_upload`, `status`, the comment tools `comments_read`,
-`comments_reply`, `comments_resolve`, `comments_handoff`, `watch`, `wait_for_feedback`, `working` (see
+`comments_reply`, `comments_resolve`, `comments_reopen`, `comments_create`,
+`comments_delete`, `comments_handoff`, `watch`, `wait_for_feedback`, `working` (see
 "Comments and feedback"), `draft` (an agent's work in progress, shown to
 the people viewing the artifact until it publishes), `git_remote` (a git
 remote and a short-lived token for an artifact's repository, where Clax keeps
@@ -47,7 +48,7 @@ public Clax"), and the data tools `db_get`, `db_list`,
   which attributes publishes to no session.
 
 Pi's extension API cannot register an MCP server, so `plugins/pi` implements
-the same forty-four tools in TypeScript against the daemon's REST API, with the same
+the same forty-nine tools in TypeScript against the daemon's REST API, with the same
 arguments and the same result and error JSON.
 
 Names as the model sees them:
@@ -67,15 +68,18 @@ Every MCP tool carries MCP annotations, all with `openWorldHint: false`
 `wait_for_feedback`, `db_get`, `db_list` and `db_query`; `status` is not
 read-only, since with `name` it names the agent (it is
 `destructiveHint: false`, `idempotentHint: true`); `destructiveHint:
-true` on `delete`, `db_set`, `db_update`, `db_delete`, `db_str_replace` and
-`db_batch`, which replace or remove data no version keeps; `destructiveHint:
+true` on `delete`, `comments_delete`, `tag_delete`, `db_set`, `db_update`,
+`db_delete`, `db_str_replace` and `db_batch`, which replace or remove data no
+version keeps, and on `grant_access`, which widens what a page may do;
+`destructiveHint:
 false` on the rest, which only add (a publish keeps every earlier version) or
 toggle state (`pin`, `unpin`, `watch`, `comments_resolve`,
-`comments_handoff`, `working`, `draft`, `status` with `name`, and the queue
+`comments_reopen`, `comments_handoff`, `working`, `draft`, `status` with `name`, and the queue
 tools' claims, replies and resolves), or open a browser tab
 (`open`).
-`idempotentHint` is true on `delete`, `db_delete`, `pin`, `unpin`, `watch`,
-`comments_resolve`, `queue_renew`, `queue_resolve` and `status`. The read-only tools acknowledge comments they deliver,
+`idempotentHint` is true on `delete`, `comments_delete`, `tag_delete`,
+`grant_access`, `db_delete`, `pin`, `unpin`, `watch`,
+`comments_resolve`, `comments_reopen`, `queue_renew`, `queue_resolve` and `status`. The read-only tools acknowledge comments they deliver,
 as every tool result does; that is delivery bookkeeping, and no annotation
 could exempt a Clax tool from it. `plugins/pi/test/fixtures/contract.json` lists them and
 `crates/clax-mcp` tests them. Codex's default approval mode (`auto`) runs
@@ -181,7 +185,7 @@ These come from the tool layer itself, not the daemon:
   connected remote, which this tool does not change there (`publish` and
   its updates, `publish_public`, the `db_*` tools, `delete`, `tag`, `pin`
   and `unpin`, `asset_upload`, `fork`, `git_remote`, `working`, `draft`,
-  `ask`). Extra fields `origin`, `name` and `url`.
+  `ask`, `grant_access`, `comments_create`, `comments_delete`). Extra fields `origin`, `name` and `url`.
 
 Any error the daemon returns is passed through unchanged as `error`. The
 daemon codes a tool can surface in normal operation:
@@ -712,6 +716,28 @@ Pins the artifact to the top of the gallery, or removes the pin.
 ```
 
 Errors: `invalid_id`, `not_found`.
+
+### grant_access
+
+| Name | Type | Required | Meaning |
+|---|---|---|---|
+| `url_or_id` | string | yes | The artifact given the access. |
+| `kind` | string | yes | `network`, `sample` or `read`. |
+| `hosts` | array of strings | with `network` only | The hosts, each one the artifact declares. |
+| `source` | string | with `read` only | The artifact whose documents it may read. |
+| `confirmation_id` | string | no | The person's confirmation, on the second call. |
+
+The first call grants nothing and answers `confirmation_pending` ("Browser
+confirmations"). Once confirmed, `network` answers `{artifact_id, kind,
+declared, grants, granted}`, `sample` `{artifact_id, kind, granted}` and
+`read` `{artifact_id, kind, source_id, granted: true}`.
+
+### tag_delete
+
+`tag_delete` (`tag`, a name or ID; optional `confirmation_id`) deletes a tag
+(`DELETE /api/tags/<id>`) from every artifact that carries it, once the
+person has confirmed it: `{tag, deleted: true, artifacts}`. A name no tag has
+is `invalid_args`.
 
 ### tag and tags
 
@@ -1443,10 +1469,11 @@ alike (a push and the app's routes answer 502 `remote_signed_out`; the
 sync stops until a sign-in connects the remote again).
 
 On such an artifact, the MCP tools and Pi's `read`, `comments_read`,
-`comments_reply`, `comments_resolve`, `comments_handoff` and `open` answer
+`comments_reply`, `comments_resolve`, `comments_reopen`, `comments_handoff`
+and `open` answer
 as for a local artifact, with `artifact_id` its ID there, `url` its address
-there, and `remote: {origin, name}`; `comments_reply` and
-`comments_resolve` send an `Idempotency-Key` of their own, `comments_reply`
+there, and `remote: {origin, name}`; `comments_reply`, `comments_resolve`
+and `comments_reopen` send an `Idempotency-Key` of their own, `comments_reply`
 refuses `addressed` (a live page's), and
 nothing is acknowledged here. `read` and `comments_read` add
 `withheld_comments: {count, note}` when the remote withholds comments from
@@ -2996,6 +3023,19 @@ media-fragment `FragmentSelector` (`xywh=percent:`) of a drawn `area`; a
 the version's `index.html` is named by `clax:file`. A whole-artifact anchor,
 or one whose selector is withheld, targets the version URL itself.
 
+### Threads an agent opens
+
+`POST /api/artifacts/<aid>/threads` with the multipart field `author_kind:
+"agent"` opens a thread as the agent (`comments_create`). It takes the token
+and an `X-Clax-Session` naming a live session (400 `unknown_session`
+otherwise). The first comment's `author_kind` is `agent` and its author that
+session's agent, never the person. The thread is sent to no one: its
+`@agent` and `@name` mentions send nothing, and the agent can reply to,
+resolve or delete it only once the person sends it. It takes no `via_page`
+(400 `invalid_via_page`) and is refused on a live page (400 `invalid_args`).
+`author_kind` `viewer`, or no field, is a thread the caller's viewer writes;
+any other value is 400 `invalid_author_kind`.
+
 ### Reopening and deleting threads
 
 `POST /api/artifacts/<aid>/threads/<tid>/reopen` sets a thread back to open
@@ -3277,7 +3317,18 @@ answer made in the owner's browser). The decisions:
    credential then acts as the owner's browser;
 6. registering a passkey for confirmations (`POST /api/passkeys`, below),
    which waits for a confirmation from any browser but the in-process
-   app's frame.
+   app's frame;
+7. deleting an artifact, a comment thread or a tag (`DELETE
+   /api/artifacts/<aid>`, `…/threads/<tid>`, `/api/tags/<id>`), and
+   granting a page network hosts, `sample()` or another page's documents.
+
+An agent's own calls of decision 7 always wait: one of the owner's agents
+or a person's, named by its `X-Clax-Session` or by `X-Clax-Channel: agent`,
+whether or not a session is live, and in the Clax app too. The confirmation
+records who asked (`asked_by`), and only that agent can make the call with
+it. Any browser of the owner's makes these at once, passkeys required or
+not. A hosted Clax has no confirmations, so there an agent's rights alone
+decide. The rest of this section's "Who waits" is about decisions 1 to 6.
 
 Who waits: the owner calling with the token and no browser credential
 (decisions 1 to 3 and 5; decision 4 refuses the token alone as before, 403
@@ -3351,7 +3402,13 @@ The CLI waits on every such call the same way: it prints one line,
 /api/confirmations/<id>?wait=50` until the owner answers, and makes its
 call again with the confirmation's ID. The MCP tools hand the 202 to the
 agent as an error, code `confirmation_pending`, message `Confirm in your
-browser: <confirm_url>`, with `confirmation_id` and `confirm_url`. A
+browser: <confirm_url>`, with `confirmation_id` and `confirm_url`; but
+`delete`, `tag_delete`, `comments_delete` and `grant_access` answer it as a
+result, `{status: "confirmation_pending", confirmation_id, url, decision,
+expires_at, call_again: true, note}`, and take `confirmation_id` when the
+agent makes the same call again. An agent's `decision` names pages and
+threads by their IDs, never by a title or a comment it may not have been
+approved to read; the owner's card quotes them. A
 decision the shell makes that waits (a browser session's, while passkeys
 are required) is confirmed where it was made: the page asks for the
 passkey, approves the confirmation with its assertion and makes the call
@@ -4779,6 +4836,9 @@ the copy's remote, the link holds the copy's address alone.
 | `comments_read` | `url_or_id`; optional `thread_id`, `cursor`, `include_resolved` | `{artifact_id, url, threads: [{thread_id, status, sent_to_agent, version, anchor: {kind, selector, quote, custom_name, file, area, summary}, clip_path, clip?, comments: [{id, author_kind, author_name, via_page, body, created_at, withheld?}], feedback_state, addressed_pending, page_url?, snapshot_path?, owner?, taken_by?, withheld?, anchor_withheld?, clip_withheld?}], next_cursor, note}` |
 | `comments_reply` | `url_or_id`, `thread_id`, `text`, `addressed?` (live pages only) | `{thread_id, replied: true, comment_id, addressed?}` or `{thread_id, replied: false, guidance}` |
 | `comments_resolve` | `url_or_id`, `thread_id` | `{thread_id, resolved: true, status}` or `{thread_id, resolved: false, guidance}`; a thread no version lists yet is listed as addressed in the current version |
+| `comments_reopen` | `url_or_id`, `thread_id` | `{thread_id, reopened: true, status}` or `{thread_id, reopened: false, guidance}` for a thread not sent to the agent |
+| `comments_create` | `url_or_id` (a version's URL comments on that version, else the current one), `text`; optional `selector`, and with it `quote` and `file` | `{thread_id, comment_id, version, author_kind: "agent", status, url}`: a new thread the agent wrote, sent to no one (**Threads an agent opens**). Not for a web page (`invalid_args`) or an artifact on a connected remote (`not_on_remote`) |
+| `comments_delete` | `url_or_id`, `thread_id`; optional `confirmation_id` | `{thread_id, deleted: true}`, `{thread_id, deleted: false, guidance}` for a thread not sent to the agent, or `confirmation_pending` ("Browser confirmations") |
 | `comments_handoff` | `url_or_id`, `thread_id`; optional `to` (a live agent's name) | `{artifact_id, url, released, thread, note}`: with `to`, the thread is sent to that agent, which owns it (`thread.owner`); without, the owner releases it. `thread_taken` when another live agent owns it. |
 | `watch` | `url_or_id` (an artifact, or a page URL); optional `on` (default true), `replies` (default true) | `{artifact_id, url, watching, replies_armed}`; for a page URL `{artifact_id, url, page_url, scope, watching: true, replies_armed}`, or `{page_url, watching: false, replies_armed: false}` with `on: false` (`page_url` without its route) |
 | `wait_for_feedback` | optional `url_or_id`; optional `timeout_s` (default 50; under Antigravity, no limit when omitted) | `{feedback: [...], waited_s, call_again}`; under Antigravity, `{already_waiting: true, call_again: false}` for a call with no limit made while one is open |
@@ -11249,7 +11309,7 @@ handle, `*system` as "Clax".
 | `POST /api/me/bot/purchase` | the same, for themselves; writes an order of one pack (`[bot.payments]`), makes a checkout for it at the payment provider and answers `{id, url}`: the browser goes to `url` and comes back to `/settings/buy?purchase=<id>`, or to `/settings/buy?cancelled` when the person leaves without paying (on a local daemon by way of `GET /_clax/buy/return`, a page that holds no data and goes on to `/settings/buy`, since a page load another site makes carries no owner session). 503 `payments_not_configured` while the instance sells none (`purchase.available` in `GET /api/me/bot` is false); 502 `payment_provider_error`. Asked again within ten minutes, before that order is paid or refused, it is the same order and checkout | — |
 | `POST /api/me/bot/purchase/confirm {id}` | the same; reads checkout `id` back from the provider and, once paid, records the purchase against its order (the same person, provider, credits, amount and currency), once however often it is asked; answers the `GET /api/me/bot` view with `recorded` and `granted_milli`, the credits its order grants (added now, or before when `recorded` is false). 402 `not_paid`, 403 `not_yours` (another person's checkout), 400 `unknown_order`, `order_mismatch` (a checkout that is not its order's), 502 `payment_provider_error` | `credits.purchase` |
 | `POST /_clax/stripe/webhook` | the payment provider, by its signature over the raw body (`Stripe-Signature`, at most five minutes old); a paid `checkout.session.completed` or `checkout.session.async_payment_succeeded` records its purchase against its order once, with the event's ID, and answers `{recorded}`, `false` for an event delivered again or a second one about the same payment; an event that is refused is not kept, so it is read anew when delivered again; any other event is acknowledged. The event's `api_version` is not checked: an event is read by its fields, and one without them grants nothing. 400 `bad_signature`, `bad_event` (an event that cannot be read, or has no ID), `unknown_order`, `order_mismatch`, `event_mismatch` (an event recorded about another checkout or as another kind), 503 `payments_not_configured` without a signing secret | `credits.purchase` |
-| `GET /api/me/usage?week=` | the same; on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay) | `view.usage` |
+| `GET /api/me/usage?week=` | the same; `credits` is the week's limit and spend (`weekly_milli`, `spent_milli` and the rest of `week` in `GET /api/me/bot`); on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay) | `view.usage` |
 | `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |
 | `POST /api/bot/runs {thread_ids, artifact_id}`; a send or batch with `to: "claxbot"`; `POST /api/artifacts:new` with `build: "claxbot"`; a person's comment on a thread whose last run ended | the sender (a person, or their agent: the run acts for that person); SameOrigin | `bot.run_start`, or `bot.refused` and 403 `no_flag`, `credits_exhausted`, `not_configured` or `model_not_priced` before any model call |

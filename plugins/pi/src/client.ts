@@ -2,6 +2,7 @@
 //
 // Requests go through node:http rather than fetch because fetch cannot bound
 // connection setup separately from the whole request.
+import { randomUUID } from "node:crypto";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { currentCall, type ToolCallReport } from "./calls.ts";
 import { encodeHeader, type GitField } from "./git.ts";
@@ -690,9 +691,43 @@ export class DaemonClient {
     return this.json(`/api/artifacts/${id}/push`, this.jsonBody("POST", body, PUBLISH_TIMEOUT_MS));
   }
 
-  /** `DELETE /api/artifacts/<id>`. */
-  async delete(id: string): Promise<void> {
-    await this.request(`/api/artifacts/${id}`, { method: "DELETE" });
+  /** `DELETE /api/artifacts/<id>`: `{}` once deleted. A call the person has
+   * to confirm first changes nothing and answers `{status:
+   * "confirmation_pending", confirmation_id, confirm_url, decision,
+   * expires_at}`; `confirmation` names their confirmation of it. */
+  delete(id: string, confirmation?: string): Promise<any> {
+    return this.json(`/api/artifacts/${id}`, confirmed({ method: "DELETE" }, confirmation));
+  }
+
+  /** Deletes a thread as the agent (`DELETE /api/artifacts/<id>/threads/<tid>`):
+   * `{guidance}` on a thread not sent to the agent; pending and
+   * `confirmation` as in `delete`. */
+  deleteThread(id: string, tid: string, confirmation?: string): Promise<any> {
+    return this.json(`/api/artifacts/${id}/threads/${encodeURIComponent(tid)}?as=agent`, confirmed({ method: "DELETE" }, confirmation));
+  }
+
+  /** `DELETE /api/tags/<tagId>`: `{deleted, artifacts}`; pending and
+   * `confirmation` as in `delete`. */
+  deleteTag(tagId: string, confirmation?: string): Promise<any> {
+    return this.json(`/api/tags/${encodeURIComponent(tagId)}`, confirmed({ method: "DELETE" }, confirmation));
+  }
+
+  /** `PUT /api/artifacts/<id>/net-grants` `{hosts}`: `{declared, grants,
+   * granted}`; pending and `confirmation` as in `delete`. */
+  grantNet(id: string, hosts: string[], confirmation?: string): Promise<any> {
+    return this.json(`/api/artifacts/${id}/net-grants`, confirmed(this.jsonBody("PUT", { hosts }), confirmation));
+  }
+
+  /** `PUT /api/artifacts/<id>/sample-grant`: `{granted, …}`; pending and
+   * `confirmation` as in `delete`. */
+  grantSample(id: string, confirmation?: string): Promise<any> {
+    return this.json(`/api/artifacts/${id}/sample-grant`, confirmed({ method: "PUT" }, confirmation));
+  }
+
+  /** `PUT /api/artifacts/<id>/db-grants/<source>`: `{grant}`; pending and
+   * `confirmation` as in `delete`. */
+  grantRead(id: string, source: string, confirmation?: string): Promise<any> {
+    return this.json(`/api/artifacts/${id}/db-grants/${encodeURIComponent(source)}`, confirmed({ method: "PUT" }, confirmation));
   }
 
   /** The stored bytes of `path` in version `n`, unwrapped
@@ -794,6 +829,25 @@ export class DaemonClient {
    * idempotency key `key`, as `reply`. */
   resolve(api: string, tid: string, key?: string): Promise<any> {
     return this.json(`${api}/threads/${encodeURIComponent(tid)}/resolve`, idempotent(this.jsonBody("POST", { as: "agent" }), key));
+  }
+
+  /** Reopens a thread as the agent: `{thread}`, or `{guidance}` on a thread not sent to the agent; under
+   * idempotency key `key`, as `reply`. */
+  reopen(api: string, tid: string, key?: string): Promise<any> {
+    return this.json(`${api}/threads/${encodeURIComponent(tid)}/reopen`, idempotent(this.jsonBody("POST", { as: "agent" }), key));
+  }
+
+  /** `POST <api>/threads` (multipart): opens a thread on version `version` at
+   * `anchor`, its first comment `text` the agent's: `{thread}`. */
+  createThread(api: string, version: number, anchor: unknown, text: string): Promise<any> {
+    const boundary = `clax-${randomUUID()}`;
+    const fields: [string, string][] = [["author_kind", "agent"], ["version", String(version)], ["anchor", JSON.stringify(anchor)], ["body", text]];
+    const parts = fields.map(([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`);
+    return this.json(`${api}/threads`, {
+      method: "POST",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      body: `${parts.join("")}--${boundary}--\r\n`,
+    });
   }
 
   /** `PUT /api/sessions/<sid>/watches/<id>`: `{watch}`. */
@@ -1089,6 +1143,13 @@ export function artifactPath(id: string): string {
 /** The daemon's route of artifact `raid` on connected remote `rid`. */
 export function remoteArtifactPath(rid: string, raid: string): string {
   return `/api/remotes/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(raid)}`;
+}
+
+/** `opts` naming the person's confirmation `id` of what it does, when there
+ * is one. */
+function confirmed(opts: RequestOptions, id: string | undefined): RequestOptions {
+  if (id !== undefined) opts.headers = { ...opts.headers, "x-clax-confirmation": id };
+  return opts;
 }
 
 /** `opts` with an `Idempotency-Key` of `key`, when there is one. */

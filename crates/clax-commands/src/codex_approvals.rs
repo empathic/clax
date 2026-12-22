@@ -525,13 +525,16 @@ mod tests {
         a.asking.iter().map(|x| x.tool.as_str()).collect()
     }
 
-    const DESTRUCTIVE: [&str; 6] = [
+    const DESTRUCTIVE: [&str; 9] = [
+        "comments_delete",
         "db_batch",
         "db_delete",
         "db_set",
         "db_str_replace",
         "db_update",
         "delete",
+        "grant_access",
+        "tag_delete",
     ];
 
     #[test]

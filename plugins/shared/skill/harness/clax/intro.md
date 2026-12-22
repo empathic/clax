@@ -6,5 +6,6 @@ the shell. Codex's sandbox blocks a shell command's connection to the Clax
 server on 127.0.0.1 and its writes to `~/.clax`, so a `clax` command stops to
 ask the person for permission, often while they are away. The tools run
 outside the sandbox. Codex runs the read-only and additive tools without
-asking; it asks before `delete` and the `db_*` writes unless the person
-approved them (`clax init --agent codex` offers that once).
+asking; it asks before `delete`, `tag_delete`, `comments_delete`,
+`grant_access` and the `db_*` writes unless the person approved them
+(`clax init --agent codex` offers that once).

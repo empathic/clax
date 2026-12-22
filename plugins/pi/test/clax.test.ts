@@ -655,7 +655,13 @@ describe("clax Pi extension", () => {
       ],
       clax_read: [{ url_or_id: id }, { url_or_id: id, path: "a.css", version: 1, max_bytes: 10 }],
       clax_list: [{}, { limit: 5, scope: "mine" }, { scope: "all" }, { tags: ["draft", "final"] }],
-      clax_delete: [{ url_or_id: id }],
+      clax_delete: [{ url_or_id: id }, { url_or_id: id, confirmation_id: "cf_1" }],
+      clax_tag_delete: [{ tag: "draft" }, { tag: "draft", confirmation_id: "cf_1" }],
+      clax_grant_access: [
+        { url_or_id: id, kind: "network", hosts: ["a.example.com"] },
+        { url_or_id: id, kind: "sample", confirmation_id: "cf_1" },
+        { url_or_id: id, kind: "read", source: id },
+      ],
       clax_fork: [{ url_or_id: id }, { url_or_id: id, version: 2 }],
       clax_publish_public: [{ url_or_id: id }, { url_or_id: id, remote: "pub", mode: "fork", question_id: "01J0000000000000000000000A", timeout_s: 5 }],
       clax_open: [{ url_or_id: id }],
@@ -668,6 +674,9 @@ describe("clax Pi extension", () => {
       clax_comments_read: [{ url_or_id: id }, { url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W", cursor: "01K6AB3Q9X7N2M4P5R6S8T0V1W", include_resolved: true }],
       clax_comments_reply: [{ url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W", text: "done" }, { url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W", text: "done", addressed: true }],
       clax_comments_resolve: [{ url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W" }],
+      clax_comments_reopen: [{ url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W" }],
+      clax_comments_create: [{ url_or_id: id, text: "open point" }, { url_or_id: id, text: "open point", selector: "body > h2", quote: "Goals", file: "index.html" }],
+      clax_comments_delete: [{ url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W" }, { url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W", confirmation_id: "cf_1" }],
       clax_comments_handoff: [{ url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W" }, { url_or_id: id, thread_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W", to: "web-b" }],
       clax_watch: [{ url_or_id: id }, { url_or_id: id, on: false, replies: false }],
       clax_wait_for_feedback: [{}, { url_or_id: id, timeout_s: 50 }],
@@ -723,6 +732,8 @@ describe("clax Pi extension", () => {
       clax_read: [{ url_or_id: id, bogus: 1 }, {}],
       clax_list: [{ scope: "theirs" }, { bogus: 1 }],
       clax_delete: [{ url_or_id: id, bogus: 1 }],
+      clax_tag_delete: [{}, { tag: "draft", bogus: 1 }],
+      clax_grant_access: [{ url_or_id: id }, { url_or_id: id, kind: "public" }, { url_or_id: id, kind: "sample", bogus: 1 }],
       clax_fork: [{ url_or_id: id, bogus: 1 }, { url_or_id: id, version: -1 }, {}],
       clax_publish_public: [{ url_or_id: id, bogus: 1 }, { url_or_id: id, timeout_s: -1 }, {}],
       clax_open: [{ url_or_id: id, bogus: 1 }],
@@ -736,6 +747,9 @@ describe("clax Pi extension", () => {
       clax_comments_read: [{}, { url_or_id: id, bogus: 1 }],
       clax_comments_reply: [{ url_or_id: id, thread_id: "x" }, { url_or_id: id, thread_id: "x", text: "t", bogus: 1 }],
       clax_comments_resolve: [{ url_or_id: id }],
+      clax_comments_reopen: [{ url_or_id: id }],
+      clax_comments_create: [{ url_or_id: id }, { url_or_id: id, text: "t", author_kind: "viewer" }],
+      clax_comments_delete: [{ url_or_id: id }, { url_or_id: id, thread_id: "x", bogus: 1 }],
       clax_watch: [{ url_or_id: id, on: "yes" }],
       clax_wait_for_feedback: [{ timeout_s: -1 }, { bogus: 1 }],
       clax_ask: [{ bogus: 1 }, { questions: [] }, { questions: [{ question: "Q" }] }, { questions: [{ question: "Q", header: "H", nope: 1 }] }, { questions: [{ question: "Q", header: "H", options: [{ label: "A", nope: 1 }] }] }, { approval: { thread_id: "x", nope: 1 } }],
@@ -894,6 +908,49 @@ describe("comments", () => {
     const again = await pi.callToolAsPi("clax_list", {}, ctx);
     expect(again.content).toHaveLength(1);
     expect(parts(again).json.feedback).toEqual([]);
+  });
+
+  it("opens a thread as the agent, and reopens one sent to it", async () => {
+    const { pi, ctx } = load(daemon.home, "pi-create");
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Drafted" }, ctx)).json.artifact_id;
+    const made = parts(await pi.callToolAsPi("clax_comments_create", { url_or_id: aid, text: "Two or three? @agent", selector: "body > h2", quote: "Goals" }, ctx)).json;
+    expect(made).toMatchObject({ version: 1, author_kind: "agent", status: "open", feedback: [] });
+    const { thread } = await api(daemon, `/api/artifacts/${aid}/threads/${made.thread_id}`);
+    expect(thread.anchor).toMatchObject({ kind: "element", selector: "body > h2", quote: "Goals" });
+    expect(thread.comments[0]).toMatchObject({ id: made.comment_id, author_kind: "agent", body: "Two or three? @agent" });
+    expect(parts(await pi.callToolAsPi("clax_comments_reopen", { url_or_id: aid, thread_id: made.thread_id }, ctx)).json).toMatchObject({ reopened: false });
+    const quoted = await pi.callTool("clax_comments_create", { url_or_id: aid, text: "t", quote: "Goals" }, ctx);
+    expect(json(quoted).error).toMatchObject({ code: "invalid_args" });
+
+    const sent = await browserThread(aid, "@agent add a legend");
+    expect(parts(await pi.callToolAsPi("clax_comments_resolve", { url_or_id: aid, thread_id: sent }, ctx)).json).toMatchObject({ resolved: true });
+    expect(parts(await pi.callToolAsPi("clax_comments_reopen", { url_or_id: aid, thread_id: sent }, ctx)).json).toMatchObject({ reopened: true, status: "open" });
+  });
+
+  it("deletes only once the person has confirmed that call", async () => {
+    const { pi, ctx } = load(daemon.home, "pi-held-delete");
+    const aid = parts(await pi.callToolAsPi("clax_publish", { contract: "clax@1.0", html: "<h2>Goals</h2>", title: "Held" }, ctx)).json.artifact_id;
+    const sent = await browserThread(aid, "@agent drop this thread");
+    const confirm = async (id: string) => {
+      const res = await fetch(`${daemon.base}/api/confirmations/${id}`, {
+        method: "POST", headers: { ...owner, "content-type": "application/json" }, body: JSON.stringify({ approve: true }),
+      });
+      expect(res.status).toBe(200);
+    };
+    for (const [tool, args, path, done] of [
+      ["clax_comments_delete", { url_or_id: aid, thread_id: sent }, `/api/artifacts/${aid}/threads/${sent}`, { thread_id: sent, deleted: true }],
+      ["clax_delete", { url_or_id: aid }, `/api/artifacts/${aid}`, { artifact_id: aid, deleted: true }],
+    ] as const) {
+      const held = parts(await pi.callToolAsPi(tool, args, ctx)).json;
+      expect(held, tool).toMatchObject({ status: "confirmation_pending", call_again: true });
+      expect(held.url, tool).toContain(held.confirmation_id);
+      await api(daemon, path);
+      await confirm(held.confirmation_id);
+      expect(parts(await pi.callToolAsPi(tool, { ...args, confirmation_id: held.confirmation_id }, ctx)).json, tool).toMatchObject(done);
+      await expect(api(daemon, path), tool).rejects.toThrow("HTTP 404");
+    }
+    const bad = await pi.callTool("clax_delete", { url_or_id: aid, confirmation_id: "../x" }, ctx);
+    expect(json(bad).error).toMatchObject({ code: "invalid_args" });
   });
 
   it("acknowledges more IDs than one request may carry in chunks", async () => {
