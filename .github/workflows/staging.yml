@@ -11,10 +11,12 @@ name: Staging
 #
 # The candidate is built once, in jobs with no environment and no secrets:
 # the release binaries with SHA256SUMS (release.yml, called with
-# `candidate: true`) and the Worker, each file attested as made by this
-# repository's workflows at the pushed commit. Staging deploys that Worker,
-# and merging the pull request ships these same files (Deploy prod verifies
-# their attestations and builds nothing).
+# `candidate: true`), the Worker and the landing page's reel, each file
+# attested as made by this repository's workflows at the pushed commit.
+# Staging deploys that Worker and shows that reel, and merging the pull
+# request ships these same files (Deploy prod verifies their attestations
+# and builds nothing). A reel that does not build fails the run, naming the
+# vignette, so no candidate whose reel is broken reaches prod.
 #
 # It runs on push, not pull_request: the `staging` environment's branch rule
 # admits `release/*`, and GitHub matches it against the run's GITHUB_REF,
@@ -121,8 +123,58 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with: { subject-path: "${{ runner.temp }}/worker.tar" }
 
+  # The landing page's reel (//web/reel:reel), built from the pushed commit
+  # with no secret and no environment, on a runner of CI's kind with a
+  # Bazel state of its own, so a push re-records only the vignettes a
+  # change touched. One file, reel.mp4, attested: the deploy below puts it
+  # on Cloudflare Stream for this instance, and Deploy prod uploads the
+  # same file for clax.dev. A vignette that fails to record fails the job,
+  # named in an error annotation.
+  reel:
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-bazel
+        with:
+          name: reel
+          commit: true
+      # Chromium's system libraries, as CI's bazel job installs them.
+      - name: Install Chromium's system libraries
+        run: bazelisk run //web:playwright -- install-deps chromium
+      # A recording that fails names its target, web/reel/<vignette>_frames
+      # (or _fast), and the vignette's error line follows ("error:
+      # recording <vignette>: ..."): each becomes an annotation.
+      - name: Build the reel (bazelisk build //web/reel:reel)
+        run: |
+          set -euo pipefail
+          if ! bazelisk build //web/reel:reel 2>&1 | tee "$RUNNER_TEMP/reel.log"; then
+            failed="$(sed -nE 's#.*NpmScript web/reel/([a-z0-9]+)_(frames|fast) failed.*#\1#p' "$RUNNER_TEMP/reel.log" | sort -u)"
+            for v in $failed; do
+              why="$(sed -nE "/error: recording $v: /{s#.*error: recording $v: (.*)#\1#p;q;}" "$RUNNER_TEMP/reel.log")"
+              echo "::error file=web/reel/vignettes/$v.ts::the reel's vignette $v did not record: ${why:-see the build log}"
+            done
+            [ -n "$failed" ] || echo "::error::the reel (//web/reel:reel) did not build: see the build log"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/reel"
+          cp bazel-bin/web/reel/reel.mp4 "$RUNNER_TEMP/reel/"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: reel, path: "${{ runner.temp }}/reel/reel.mp4", if-no-files-found: error }
+      - name: Attest the reel
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "${{ runner.temp }}/reel/reel.mp4" }
+      - name: Stop Bazel
+        if: ${{ always() }}
+        run: bazelisk shutdown || true
+
   deploy:
-    needs: [pull-request, binaries, worker]
+    needs: [pull-request, binaries, worker, reel]
     # GitHub's runner: the environment's secrets go to no third-party runner.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -181,15 +233,22 @@ jobs:
       - name: Unpack the Worker
         run: tar -xf "$RUNNER_TEMP/worker.tar"
 
-      # The newest reel on Cloudflare Stream, the one clax.dev shows
-      # (scripts/reel-stream.mjs; the token has Stream: Read). When it
-      # fails, the deploy goes on and the landing page shows no player.
-      - name: Find the reel on Cloudflare Stream
+      # The reel job's video.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { name: reel, path: "${{ runner.temp }}/reel" }
+
+      # The reel on Cloudflare Stream, as staging's
+      # (scripts/reel-stream.mjs --staging: named clax-staging-reel-<hash>,
+      # uploaded unless Stream has it, staging's three newest kept and its
+      # older ones deleted; clax.dev's reels are never touched). The token
+      # needs Stream: Edit. When this step fails, the deploy goes on with no
+      # player, and the last step fails the run, naming the reel.
+      - name: Put the reel on Cloudflare Stream (scripts/reel-stream.mjs --staging)
         id: reel
         continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/reel-stream.mjs --latest >> "$GITHUB_OUTPUT"
+        run: node scripts/reel-stream.mjs --staging "$RUNNER_TEMP/reel/reel.mp4" >> "$GITHUB_OUTPUT"
 
       # A release pull request closed while this run waited is not deployed
       # again: the reaper (preview-reaper.yml) tears its instance down.
@@ -226,7 +285,7 @@ jobs:
           if [ -n "$REEL_URL" ]; then
             args+=(--reel-url "$REEL_URL" --reel-poster-url "$REEL_POSTER_URL")
           else
-            echo "::warning::no reel on Cloudflare Stream: staging's landing page shows no player (see the reel step)"
+            echo "::warning::the reel is not on Cloudflare Stream: staging's landing page shows no player (see the Stream step)"
           fi
           scripts/cloudflare-setup.sh "${args[@]}" --ci --no-build --smoke --i-know-what-i-am-doing
 
@@ -243,3 +302,13 @@ jobs:
             const mine = comments.find((c) => c.user?.type === "Bot" && c.body.startsWith("**Staging:**"));
             if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
             else await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+
+      # Staging shows the reel prod will ship, or the run fails: a candidate
+      # whose reel staging never showed is not one Deploy prod takes
+      # (scripts/find-candidate.sh wants a successful run). Re-running the
+      # failed job uploads it again.
+      - name: Check staging shows the reel
+        if: ${{ steps.reel.outcome != 'success' }}
+        run: |
+          echo "::error::the reel built but could not be put on Cloudflare Stream, so staging shows no player: see the Stream step (the staging token needs Stream: Edit, docs/prod.md, \"Staging\")"
+          exit 1

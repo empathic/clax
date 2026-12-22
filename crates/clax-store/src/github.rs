@@ -469,8 +469,10 @@ mod tests {
                 "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}
             }))
             .unwrap();
-        let mut p = validate(req).unwrap();
-        p.person = Some(person.to_string());
+        let mut p = validate(req)
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner);
+        p.author = Some(clax_core::attribution::Attribution::of_token(person));
         p
     }
 
@@ -545,7 +547,13 @@ mod tests {
             st.create_artifact(DAEMON, other, None).unwrap();
         });
         assert_eq!(
-            quota_code(st.fork_artifact(DAEMON, &source, None, Some(&sam), None)),
+            quota_code(st.fork_artifact(
+                DAEMON,
+                &source,
+                None,
+                &clax_core::attribution::Attribution::of_token(&sam),
+                None
+            )),
             "quota_exceeded"
         );
         assert_eq!(live_made_by(&st, &sam), 1);

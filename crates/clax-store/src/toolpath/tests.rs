@@ -1907,9 +1907,24 @@ fn every_recorded_kind_is_classified_and_renders_conformant() {
             "files": {"index.html": {"content": "<main>v2</main>", "encoding": "utf8"}}
         }))
         .unwrap();
-        st.publish_version(dctx, &a, clax_core::publish::validate(req).unwrap(), None)
-            .unwrap();
-        st.restore_version(dctx, &a, 1, 2, None).unwrap();
+        st.publish_version(
+            dctx,
+            &a,
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
+            None,
+        )
+        .unwrap();
+        st.restore_version(
+            dctx,
+            &a,
+            1,
+            2,
+            None,
+            clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
         let b = artifact(&st, None);
         st.grant_read(dctx, &a, &b).unwrap();
         assert!(st.revoke_read(dctx, &a, &b).unwrap());

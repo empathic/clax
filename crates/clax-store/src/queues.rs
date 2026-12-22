@@ -2748,6 +2748,7 @@ impl Store {
                 author_name: name.to_string(),
                 author_public_id: public_id.map(str::to_string),
                 via_session_id: None,
+                agent_for: None,
                 body,
                 via_page: false,
             },
@@ -3024,6 +3025,7 @@ impl Store {
                     author_name: sess.harness.clone(),
                     author_public_id: None,
                     via_session_id: Some(sess.id.clone()),
+                    agent_for: None,
                     body: body.to_string(),
                     via_page: false,
                 }
@@ -3036,13 +3038,15 @@ impl Store {
                     author_name: name.clone(),
                     author_public_id: public_id.clone(),
                     via_session_id: None,
+                    agent_for: None,
                     body: body.to_string(),
                     via_page: false,
                 }
             }
             ReportWriter::Consumer(k, _) => {
                 self.check_lease(qid, tid, &k.id)?;
-                consumers::comment_of(k, body.to_string())
+                let acts_for = self.with_read(|c| consumers::acts_for_in(c, ctx, k))?;
+                consumers::comment_of(k, acts_for, body.to_string())
             }
         };
         let agent = by.session();
@@ -3201,6 +3205,7 @@ impl Store {
                 author_name: reporter_id.to_string(),
                 author_public_id: None,
                 via_session_id: None,
+                agent_for: None,
                 body: body.to_string(),
                 via_page: false,
             },
@@ -3331,6 +3336,7 @@ impl Store {
                     author_name: sess.harness.clone(),
                     author_public_id: None,
                     via_session_id: Some(sess.id.clone()),
+                    agent_for: None,
                     body: fix.summary.clone(),
                     via_page: false,
                 }
@@ -3340,12 +3346,14 @@ impl Store {
                 author_name: name.clone(),
                 author_public_id: public_id.clone(),
                 via_session_id: None,
+                agent_for: None,
                 body: fix.summary.clone(),
                 via_page: false,
             },
             ReportWriter::Consumer(k, _) => {
                 self.check_lease(qid, tid, &k.id)?;
-                consumers::comment_of(k, fix.summary.clone())
+                let acts_for = self.with_read(|c| consumers::acts_for_in(c, ctx, k))?;
+                consumers::comment_of(k, acts_for, fix.summary.clone())
             }
         };
         let fence = fence.or(by.fence());
@@ -3648,6 +3656,7 @@ impl Store {
                 author_name: r.to_string(),
                 author_public_id: None,
                 via_session_id: None,
+                agent_for: None,
                 body: body.clone(),
                 via_page: false,
             },
@@ -3656,6 +3665,7 @@ impl Store {
                 author_name: name.clone(),
                 author_public_id: public_id.clone(),
                 via_session_id: None,
+                agent_for: None,
                 body: body.clone(),
                 via_page: false,
             },

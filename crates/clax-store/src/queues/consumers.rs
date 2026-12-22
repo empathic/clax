@@ -19,7 +19,8 @@ use super::{
     queue_record, report_artifact_in, report_in, report_row, reports_of,
 };
 use crate::Store;
-use clax_core::audit::{AuditCtx, AuditKind};
+use clax_core::attribution::Attribution;
+use clax_core::audit::{Actor, AuditCtx, AuditKind};
 use clax_core::feedback::Touched;
 use clax_core::queue::{
     CONSUMER_TOKEN_PREFIX, Consumer, ConsumerMode, Lease, Report, check_consumer_name,
@@ -90,13 +91,29 @@ pub(super) fn offered_in(c: &Connection, k: &Consumer, tid: &str, now: &str) -> 
     )?)
 }
 
-/// Consumer `k`'s comment `body`, as an agent's with its name.
-pub(super) fn comment_of(k: &Consumer, body: String) -> NewComment {
+/// Who consumer `k`'s comments act for (docs/contract.md "Attribution"):
+/// the member whose credentials the call came with, whom `ctx`'s actor
+/// names, or, through the consumer's token, the queue's maker.
+pub(super) fn acts_for_in(c: &Connection, ctx: &AuditCtx, k: &Consumer) -> Result<Attribution> {
+    if let Actor::Consumer {
+        person: Some(p), ..
+    } = &ctx.actor
+    {
+        return Ok(Attribution::of_token(p));
+    }
+    let q = queue_in(c, &k.queue_id)?.ok_or(CoreError::NotAMember)?;
+    Ok(Attribution::of_person(q.person.as_deref()))
+}
+
+/// Consumer `k`'s comment `body`, as an agent's with its name, acting for
+/// `acts_for` ([`acts_for_in`]).
+pub(super) fn comment_of(k: &Consumer, acts_for: Attribution, body: String) -> NewComment {
     NewComment {
         author_kind: AUTHOR_AGENT,
         author_name: k.name.clone(),
         author_public_id: None,
         via_session_id: None,
+        agent_for: Some(acts_for),
         body,
         via_page: false,
     }
@@ -462,7 +479,8 @@ impl Store {
                 params![tid, k.id, (!retry).then_some(now.as_str())],
             )?;
             if let Some(n) = note {
-                let (c, _) = self.add_comment_in(tx, ctx, tid, comment_of(k, n))?;
+                let acts_for = acts_for_in(tx, ctx, k)?;
+                let (c, _) = self.add_comment_in(tx, ctx, tid, comment_of(k, acts_for, n))?;
                 tx.execute(
                     "UPDATE comments SET triage_only = 1 WHERE id = ?1",
                     params![c.id],

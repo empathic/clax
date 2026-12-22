@@ -13,6 +13,13 @@ describe("the approval bar's copy", () => {
     expect(barText({ version: 1, capabilities: ["shell", "account"], hosts: [], declaration_sha256: SHA })).toBe("v1 asks for: Clax's controls, sign-in");
   });
 
+  it("a \"*\" host is named any site, and approving it is said to reach any site", () => {
+    const p = { version: 3, capabilities: ["net"], hosts: ["*"], declaration_sha256: SHA };
+    expect(barText(p)).toBe("v3 asks for: the internet (any site)");
+    expect(pendingItems(p)[0].detail).toBe("Fetch from any site on the internet, through Clax.");
+    expect(pendingItems(p, false)[0].detail).toBe("Fetch from any site on the internet, through Clax. The owner is asked at the page's first request.");
+  });
+
   it("each item says what approving lets the page do", () => {
     expect(pendingItems({ version: 1, capabilities: ["sample"], hosts: [], declaration_sha256: SHA })[0].detail)
       .toBe("Ask Claude, paid for by this machine's Anthropic API key, within a daily spending cap.");

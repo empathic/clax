@@ -218,7 +218,7 @@ mod tests {
             "files": {"index.html": {"content": "<main><h2>Quarterly goals</h2></main>", "encoding": "utf8"}}
         }))
         .unwrap();
-        let mut p = validate(req)?;
+        let mut p = validate(req)?.by(clax_core::attribution::Attribution::Owner);
         p.working_threads = working.to_vec();
         st.publish_version(DAEMON, id, p, None).map(|(_, v)| v)
     }
@@ -270,7 +270,9 @@ mod tests {
             "note": "n".repeat(400), "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
         }))
         .unwrap();
-        let p = validate(req).unwrap();
+        let p = validate(req)
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner);
         assert!(p.note_truncated);
         assert_eq!(p.note.unwrap().chars().count(), 280);
         let many: Vec<String> = (0..51).map(|_| clax_core::new_ulid()).collect();

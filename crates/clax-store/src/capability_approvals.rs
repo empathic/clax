@@ -400,8 +400,15 @@ mod tests {
             "files": {"index.html": {"content": format!("<p>{if_version}</p>"), "encoding": "utf8"}}
         }))
         .unwrap();
-        st.publish_version(DAEMON, id, clax_core::publish::validate(req).unwrap(), None)
-            .unwrap();
+        st.publish_version(
+            DAEMON,
+            id,
+            clax_core::publish::validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
+            None,
+        )
+        .unwrap();
     }
 
     /// Approves what `id`'s current version has pending, as shown.
@@ -441,6 +448,7 @@ mod tests {
             id,
             crate::MetaPatch {
                 capabilities: Some(caps),
+                by: Some(clax_core::visibility::Author::Owner),
                 ..crate::MetaPatch::default()
             },
         )
@@ -599,7 +607,15 @@ mod tests {
         approve(&st, &a);
         publish(&st, &a, 1, json!({"net": {"hosts": ["b.example.com"]}}));
         approve(&st, &a);
-        st.restore_version(DAEMON, &a, 1, 2, None).unwrap();
+        st.restore_version(
+            DAEMON,
+            &a,
+            1,
+            2,
+            None,
+            clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
         let p = st.pending_capabilities(&a).unwrap().unwrap();
         assert_eq!((p.version, p.added.hosts), (3, strings(&["a.example.com"])));
         assert_eq!(
@@ -672,7 +688,15 @@ mod tests {
             st.capability_approval(&a).unwrap().unwrap().capabilities,
             json!({})
         );
-        st.restore_version(DAEMON, &a, 1, 2, None).unwrap();
+        st.restore_version(
+            DAEMON,
+            &a,
+            1,
+            2,
+            None,
+            clax_core::attribution::Attribution::Owner,
+        )
+        .unwrap();
         asks_again_for_a(&st, &a);
 
         let fields: Vec<Value> = {
@@ -786,7 +810,13 @@ mod tests {
         }))
         .unwrap();
         let d = st
-            .create_draft(DAEMON, Some(of), clax_core::publish::validate(req).unwrap())
+            .create_draft(
+                DAEMON,
+                Some(of),
+                clax_core::publish::validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
+            )
             .unwrap();
         (
             ArtifactId::parse(&d.artifact.id).unwrap(),

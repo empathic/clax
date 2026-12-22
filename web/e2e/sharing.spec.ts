@@ -13,15 +13,20 @@
 // in the Share dialog and shares it by link for comments, and a named
 // guest finds Comment off, no New comment box, and a comment refused
 // `comments_off` until the owner turns Comments on again.
+// Third: an app whose rows hold no author (written before authors were
+// required, docs/contract.md "Attribution") reads "Unknown author" in its
+// byline and "Unknown" on its Get in Clax page, never the owner.
 // With CLAX_E2E_SHOTS set it writes screenshots to target/share-shots/, or
 // to CLAX_E2E_SHOTS itself when that is an absolute directory (as under
 // Bazel, which runs the tests in a copy of the project).
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:net";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join as joinPath } from "node:path";
 import { type Browser, type Page } from "@playwright/test";
 import { NO_KEY_CONFIG, expect, publish, setName, startDaemon, test } from "./fixtures";
 import { showThreads } from "./threads-helpers";
+import { hostedDaemon, ownerOf } from "./hosted-helpers";
+import { walkthroughShot } from "./walkthrough";
 
 const SECRET = "e2e setup secret";
 
@@ -274,6 +279,40 @@ test("comments switch refuses a guest comment", async ({ browser }) => {
     await expect(guest.locator("aside.sidebar .section-open [data-thread]").first()).toBeVisible();
     await expect(guest.locator("aside.sidebar .section-open .no-reply")).toHaveText("Comments are off for this page.");
     await shots(guest, "guest-comments-off-thread");
+  } finally {
+    await d.stop();
+  }
+});
+
+test("an app whose rows name no author reads Unknown author, never the owner", async ({ browser }) => {
+  const { d, origin } = await hostedDaemon();
+  try {
+    const owner = await ownerOf(browser, origin, "Ada");
+    const made = await publish(d.base, d.token, "Habit tracker", { "index.html": "<title>Habit tracker</title><h1>Habit tracker</h1><p>Water the plants</p>" }) as unknown as { artifact: { id: string }; version: { content_sha256: string } };
+    const aid = made.artifact.id;
+    const put = await fetch(`${d.base}/api/artifacts/${aid}/versions/1/bundle`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${d.token}`, "content-type": "application/vnd.empathic.clax+zip", "clax-bundle-lineage": "l_abcdefghijklmnopqrstuvwxyz", "clax-bundle-version": "1", "clax-bundle-content-sha256": made.version.content_sha256 },
+      body: "PK\u0003\u0004 a bundle the remote never reads",
+    });
+    expect(put.status, await put.text()).toBe(201);
+    // The rows as a build from before authors were required left them: no person.
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(joinPath(d.home, "clax.db"));
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.prepare("UPDATE app_bundles SET person = NULL WHERE artifact_id = ?").run(aid);
+      db.prepare("UPDATE versions SET person = NULL WHERE artifact_id = ?").run(aid);
+      db.prepare("UPDATE artifacts SET person = NULL WHERE id = ?").run(aid);
+    } finally { db.close(); }
+
+    await owner.goto(`${origin}/a/${aid}`);
+    await expect(owner.frameLocator("iframe.frame").locator("h1")).toHaveText("Habit tracker");
+    await expect(owner.locator(".topbar .by")).toHaveText("v1 · by Unknown author");
+    await walkthroughShot(owner, "unknown-author-byline", { clip: owner.locator(".topbar .by").locator("..") });
+    await owner.goto(`${origin}/a/${aid}/get`);
+    await expect(owner.locator("p.by")).toHaveText("v1 · by Unknown");
+    await walkthroughShot(owner, "unknown-author-get", { clip: owner.locator("section").first() });
   } finally {
     await d.stop();
   }

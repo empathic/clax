@@ -145,7 +145,7 @@ export default {
       await frame.getByRole("checkbox", { name: VENUE }).waitFor({ state: "visible" });
       await page.waitForFunction(() => ((window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0) > 0);
     }
-    for (const name of ["Mia", "Sam"]) await alex.locator(`.who .tok.p.here[title="${name}"]`).waitFor({ state: "visible" });
+    for (const name of ["Mia", "Sam"]) await alex.locator(`.who .tok.p.here[title="${name} · here now"]`).waitFor({ state: "visible" });
     await quietIn(alex, af, HEARING);
     return { alex, af, mia, mf, sam, sf };
   },

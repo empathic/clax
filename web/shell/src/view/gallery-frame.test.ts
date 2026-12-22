@@ -68,12 +68,12 @@ describe("the sign-in pages' frame", () => {
     }
   });
 
-  it("starts the landing page's quickstart in its stage, under a Sign in link, or Your gallery once signed in", () => {
+  it("starts the landing page's quickstart in its stage, under a Sign in link back to it, or Your gallery for a member", () => {
     let f = framed("landing");
     expect(f.querySelector("iframe.lframe")!.getAttribute("src")).toBe("/start/index.html");
     expect(f.lastElementChild).toBe(f.querySelector("iframe.lframe"));
     expect(f.querySelector<HTMLAnchorElement>(".gbar a.lgo")!.textContent).toBe("Sign in");
-    expect(f.querySelector<HTMLAnchorElement>(".gbar a.lgo")!.getAttribute("href")).toBe("/signin");
+    expect(f.querySelector<HTMLAnchorElement>(".gbar a.lgo")!.getAttribute("href")).toBe("/signin?next=%2Fstart%2F");
     f = framed("landing", true);
     expect(f.querySelector<HTMLAnchorElement>(".gbar a.lgo")!.textContent).toBe("Your gallery");
     expect(f.querySelector<HTMLAnchorElement>(".gbar a.lgo")!.getAttribute("href")).toBe("/");

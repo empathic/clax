@@ -523,6 +523,7 @@ impl FakeBotHost {
                     author_name: "ClaxBot".into(),
                     author_public_id: None,
                     via_session_id: None,
+                    agent_for: Some(clax_core::attribution::Attribution::of_token(&person)),
                     body: body.clone(),
                     via_page: false,
                 };
@@ -709,7 +710,8 @@ impl BotHost for FakeBotHost {
                                     "content": "<!doctype html><title>New artifact</title><p>Being built.</p>"}}
                             }))
                             .map_err(|e| CoreError::invalid("invalid", e.to_string()))?;
-                        let p = clax_core::publish::validate(req)?;
+                        let mut p = clax_core::publish::validate(req)?;
+                        p.author = Some(clax_core::attribution::Attribution::of_token(&person));
                         self.store
                             .create_artifact_journaled(&ctx, p, None, &entry, &guard)
                             .await?
@@ -761,7 +763,10 @@ impl BotHost for FakeBotHost {
             "if_version": draft.if_version,
         }))
         .map_err(|e| HostError::new("invalid", e.to_string()))?;
-        let p = clax_core::publish::validate(req).map_err(|e| host_error(&e))?;
+        let mut p = clax_core::publish::validate(req).map_err(|e| host_error(&e))?;
+        p.author = Some(clax_core::attribution::Attribution::of_token(
+            &cx.run.person,
+        ));
         let (ctx, key, person) = (cx.audit.clone(), cx.key.clone(), cx.run.person.clone());
         Ok(Box::new(move |entry: CallEntry| {
             Box::pin(async move {

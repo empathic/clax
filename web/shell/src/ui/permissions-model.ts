@@ -1,6 +1,6 @@
 // The Permissions panel's rows: what a page may use, one row each, with how
 // to take it back. Built from `GET /api/artifacts/<id>/permissions`.
-import { capabilityTitle, pendingItems } from "../caps/approval";
+import { capabilityTitle, hostWords, pendingItems } from "../caps/approval";
 import type { PermissionState } from "../caps/grants";
 import type { PendingCapabilities } from "../api";
 
@@ -34,7 +34,7 @@ export function permissionRows(p: PermissionsView, comments: PermissionState | n
   const hosts = p.net.declared;
   if (hosts.length) {
     const granted = p.net.grants.filter(g => hosts.includes(g.host));
-    const label = `${capabilityTitle("net")} (${hosts.join(", ")})`;
+    const label = `${capabilityTitle("net")} (${hostWords(hosts)})`;
     if (p.net.granted) rows.push({ key: "net", label, state: since(granted[0]?.granted_at ?? null), revoke: { method: "DELETE", path: `${base}/net-grants` } });
     else if (granted.length) rows.push({ key: "net", label, state: `Allowed for ${granted.length} of ${hosts.length} hosts`, revoke: { method: "DELETE", path: `${base}/net-grants` } });
     else rows.push({ key: "net", label, state: "Asks on first use", revoke: null });

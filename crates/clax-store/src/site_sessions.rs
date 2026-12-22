@@ -548,7 +548,8 @@ mod tests {
             }))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         let (a, _) = st.create_artifact(DAEMON, p, None).unwrap();
         ArtifactId::parse(&a.id).unwrap()
     }

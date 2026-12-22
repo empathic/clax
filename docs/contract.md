@@ -1939,7 +1939,9 @@ app's versions with the bundle each carries.
   bundle its uploader. `published_by` names them by display name, else
   GitHub login, else "Someone", with the GitHub login when linked and
   their public ID (the owner's own for the owner; null for an owner with
-  none), which alone tells two people apart. `GET
+  none), which alone tells two people apart, and `known`: false, with the
+  name `Unknown`, for a version, bundle or artifact whose author was
+  never recorded (see "Attribution"), which is never shown as the owner. `GET
   /api/artifacts/<id>` adds `forks` (its live forks' count) and `app`:
   null when no version carries a bundle, else `{version, bundle_version,
   installs, published_by, owner}` of the newest bundle. The web shell's
@@ -3217,6 +3219,34 @@ moves under `data/users/<owner ID>/` with a new version, unless the owner
 already has one at that path, in which case the owner's stays and the old
 one is left where it was. The folded viewer's old public ID names no one
 from then on; it leaves every `presence` list and room at once.
+
+### Attribution
+
+Every write that records an author names it explicitly, and nothing becomes
+the owner's because a field was left empty. An author is stored as `*owner`
+for the owner's own writes and their agents', or as a person's public ID:
+
+- **Artifacts, versions, uploads, app bundles, drafts and forks** name their
+  maker or publisher: a person's agent's person (the owner for a grant of
+  the owner's row), a person in their browser, the owner and the owner's
+  agents (the daemon token, by hand or through a session), and ClaxBot's
+  run's person for what a run makes or publishes ("ClaxBot for that
+  person"). A write that names none is refused 400 `author_required`; so
+  is a change of an artifact's title, description, icon or capabilities.
+- **Agent comments** name their session (its person is the author) or,
+  for a reply no session writes (ClaxBot's), the person the run acts for
+  (`comments.agent_person`); one with neither is refused 400
+  `author_required`. ClaxBot's reply is posted as `ClaxBot (for <person>)`
+  and the shell shows it so, never as the owner's agent.
+  A queue consumer's comment (a reply, a fix's summary, a release's
+  note) acts for the member whose credentials the call came with or,
+  through the consumer's token, for the queue's maker.
+- **Reading.** A row written before authors were required may hold none.
+  Viewers see such an author as unknown, never as the owner: an app's
+  `published_by` and `owner` cards carry `known: false` and the name
+  `Unknown` (the shell's byline says "Unknown author"), and cards of a
+  recorded author carry `known: true`. Rights and reach still treat such
+  a row as the owner's, as they did when it was written.
 
 ### Browser login
 
@@ -8530,9 +8560,11 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
 - `net` (Clax's own): `fetch(url, {method, headers, body})` resolves
   `{status, ok, url, headers, text(), json()}`, made by the daemon (the
   page itself cannot connect). Declare every host,
-  `{"net": {"hosts": ["api.example.com"]}}`; only `https` URLs on those
-  hosts are fetched, at most 5 MB each way and 20 s. The person is asked
-  once per app for its host list. Only the person's own views get it:
+  `{"net": {"hosts": ["api.example.com"]}}`, or `["*"]` for any site
+  (a feed reader, say); `https` and `http` URLs on those hosts are
+  fetched, an `http` one over `https` when the host answers there, at
+  most 5 MB each way and 20 s. The person is asked once per app for its
+  host list. Only the person's own views get it:
   elsewhere `clax.net.available` is `false`. Types:
   `net/1.0/net.d.ts`.
 - `shell` (Clax's own): `highlight(control)` rings one of Clax's controls,
@@ -9046,9 +9078,15 @@ it declares and the owner allows; at `unrestricted` too, `net` keeps its
 declaration, approval and grants.
 
 **Declaring.** `{"net": {"hosts": ["api.example.com", "cdn.example.com"]}}`:
-1 to 32 lowercase host names (at least two labels, the last not numeric;
-no scheme, port, path, wildcard, trailing dot or IP address). A repeated
-host is kept once. Anything else is 400 `invalid_capabilities` on publish
+1 to 32 entries, each a lowercase host name (at least two labels, the last
+not numeric; no scheme, port, path, trailing dot or IP address) or `"*"`,
+which stands for every host: `{"net": {"hosts": ["*"]}}` asks for any site
+(a feed reader, whose hosts its person names). No other wildcard is taken
+(`*.example.com` is refused). `"*"` is an entry like any other: it waits
+for approval when a version adds it, it is granted and revoked as `"*"`,
+and Clax names it "any site" wherever it shows hosts. While it is in force
+and granted, a fetch may name any host; the address rule below still
+holds. A repeated host is kept once. Anything else is 400 `invalid_capabilities` on publish
 and `PATCH`. Declaring grants nothing alone.
 
 **Consent.** The owner's grants are kept per artifact and host (migration
@@ -9096,8 +9134,17 @@ lifetime or validator and no `Set-Cookie`, `Vary: *`, `no-store` or
 revalidates it when stale (at most 100 MiB under `CLAX_HOME/net-cache`).
 The daemon, for the first request and each redirect:
 
-- takes only `https` URLs without a user name or password;
-- takes only a host the live version declares, the approval covers (403 `not_approved` for one that waits for approval, see "Approving capabilities") and the owner granted;
+- takes only `https` and `http` URLs without a user name or password
+  (400 `invalid_argument` for another scheme);
+- asks an `http` URL on its default port over `https` first, and over
+  `http` only when that attempt gets no answer within 5 s (resolution,
+  connection or TLS fails, or it times out): any HTTP answer over `https`,
+  an error status included, is the hop's answer, and the answer's `url`
+  says which scheme answered. An `http` URL that names a port is asked as
+  written. An `https` URL is never asked over `http`. Nothing is
+  remembered between fetches, and an `http` URL is never answered from
+  the cache;
+- takes only a host the live version declares (by name, or with `"*"`), the approval covers (403 `not_approved` for one that waits for approval, see "Approving capabilities") and the owner granted;
 - resolves the host and refuses it if any address is not public unicast
   (loopback, private, shared, link-local, multicast, unspecified,
   documentation, benchmarking or reserved, IPv4 inside IPv6 judged as
@@ -9105,7 +9152,8 @@ The daemon, for the first request and each redirect:
   cannot move the request;
 - follows at most 3 redirects (`301`, `302`, `303`, `307`, `308`), `303`
   and a `301`/`302` after a `POST` continuing as `GET` without a body; a
-  redirect to another origin (host or port) keeps only the page's
+  redirect to another origin (host or port, so `http` and `https` of one
+  host too) keeps only the page's
   `Accept`, `Accept-Language`, `Content-Type` and `User-Agent` headers;
 - drops the page's `Cookie`, `Host`, `Content-Length`, `Expect`,
   `Proxy-*`, `Sec-*` and hop-by-hop headers, and the response's
@@ -9116,7 +9164,8 @@ Bodies are capped at 5 MB each way, and the whole fetch at 20 s. Errors:
 404 for an unknown artifact; 403 `not_declared` (the URL's host is not
 declared, or nothing is), `not_granted` (not allowed by the owner),
 `redirect_refused`, `blocked_address`; 400 `invalid_argument` (a malformed
-URL, method, header or body) or `https_only`; 413 `too_large`; 504
+URL, method, header or body, or a URL that is neither `https` nor
+`http`); 413 `too_large`; 504
 `timeout`; 502 `too_many_redirects` or `upstream_error` (resolution,
 connection, TLS).
 
@@ -9127,9 +9176,11 @@ elsewhere. `clax.net.fetch(url, init)` resolves
 `blob()` of an image is shown with `URL.createObjectURL`, which the policy
 allows as `blob:`); the types are in
 `net/1.0/net.d.ts`. The shell refuses, before
-any request, a URL that is not `https` (`https_only`) or whose host is not
-declared (`not_declared`). The daemon's `not_granted` asks the owner once
-per view ("Let “A” use the internet?", naming every declared host, the
+any request, a URL that is neither `https` nor `http`
+(`invalid_argument`) or whose host is not declared by name or with `"*"`
+(`not_declared`). The daemon's `not_granted` asks the owner once
+per view ("Let “A” use the internet?", naming every declared host, or
+"any site on the internet" when `"*"` is declared, the
 text scrolling when long; Allow or Don't allow); Allow grants exactly the
 hosts shown and the fetch is tried again, and
 the grant stands in later views. The app's inspect view never asks: there
@@ -12801,10 +12852,10 @@ was made; and a run's end, sent until it is acknowledged.
   sign-in pages, and `/auth/github?next=`, which keeps it through GitHub's
   flow, return to a `next` that is a path on the public origin, ASCII,
   starting with one `/` and holding no backslash or control character,
-  and else to the gallery, and `/signin?next=` in a browser already signed
-  in goes on there; `/auth/github?next=/start/`, the landing page's, returns
-  to the person's own quickstart, `/a/<ID>`, while it is a live artifact of
-  theirs, and else to the gallery), sends one without
+  and else to the gallery, and `/signin?next=` in a browser signed in as a
+  member goes on there; `/auth/github?next=/start/`, the landing page's,
+  returns a new person's first sign-in to the quickstart it made,
+  `/a/<ID>`, and every other sign-in to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
   sent there gets a partitioned session, a hosted Clax's fallback only (a
   local daemon's owner cookie is not sent there). The cookie is

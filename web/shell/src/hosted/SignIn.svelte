@@ -31,8 +31,8 @@
   // origin (`./next`): `/site-signin` sends a signed-out visitor of a
   // private site to `/signin?next=<its address>`, so a sign-in returns to
   // the site. The GitHub button carries it through the OAuth flow, and
-  // `/signin?next=` in a browser already signed in (by a link opened in
-  // another tab, say) goes on there at once (the daemon redirects it,
+  // `/signin?next=` in a browser already signed in as a member (by a link
+  // opened in another tab, say; a guest's stays) goes on there at once (the daemon redirects it,
   // crates/clax-server/src/hosted.rs `signin_page`; the page goes on
   // itself where it was served anyway). Signed out, `/signin`
   // also lists the public gallery ("Public on Clax"), each artifact opening
@@ -187,7 +187,7 @@
   const needsDevice = () => page.kind === "device" && !!deviceCode.trim() && !!me?.person && !me.person.guest && device === null;
   const codeOf = () => page.kind === "device" ? new URLSearchParams(location.search).get("code") ?? "" : "";
   let ready = $state(meIn !== undefined
-    && !(page.kind === "status" && meIn.person && next !== null)
+    && !(page.kind === "status" && meIn.member && next !== null)
     && (page.kind !== "status" || !!meIn.person || publicIn !== undefined)
     && (page.kind !== "join" || inviteIn !== undefined)
     && (page.kind !== "signin" || linkIn !== undefined)
@@ -198,7 +198,7 @@
     if (page.kind === "setup" && new URLSearchParams(location.search).has("secret")) history.replaceState(null, "", "/setup");
     if (page.kind === "device" && new URLSearchParams(location.search).has("code")) history.replaceState(null, "", "/device");
     if (meIn === undefined) { try { me = await api.me(); } catch (x) { err = msg(x); } }
-    if (page.kind === "status" && me?.person && next !== null) { location.replace(next); return; }
+    if (page.kind === "status" && me?.member && next !== null) { location.replace(next); return; }
     if (page.kind === "status" && !me?.person && publicIn === undefined) {
       try { publicList = (await api.publicArtifacts()).artifacts; } catch { publicList = []; }
     }

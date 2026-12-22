@@ -93,7 +93,8 @@
 // served assets on before site hosts; else the record's), --reel-url
 // <https URL> and --reel-poster-url <https URL> (where the landing page's
 // reel and its poster are served from, REEL_URL and REEL_POSTER_URL: the
-// production deploy's upload to Cloudflare Stream, scripts/reel-stream.mjs;
+// staging and production deploys' upload to Cloudflare Stream,
+// scripts/reel-stream.mjs;
 // without them the page shows no player). --content is gone: artifacts are
 // served on the site domain's hosts.
 //

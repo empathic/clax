@@ -2818,7 +2818,14 @@ pub const MIGRATIONS: &[&str] = &[
     "DROP INDEX IF EXISTS sessions_live_name;
     CREATE UNIQUE INDEX sessions_live_agent_name ON sessions(name COLLATE NOCASE)
         WHERE ended_at IS NULL AND name IS NOT NULL AND harness <> 'claxbot';",
-    // 80 (`QUEUE_CONSUMERS_MIGRATION`): a queue's consumers
+    // 80: the person an agent comment no session wrote acts for
+    // (`comments.agent_person`: ClaxBot's replies, `*owner` or a public
+    // ID; docs/contract.md "Attribution"). Older rows keep NULL, an
+    // unknown author.
+    //
+    // `comments.agent_person` is the migration's mark (`MARKS_AFTER_APP`).
+    "ALTER TABLE comments ADD COLUMN agent_person TEXT;",
+    // 81 (`QUEUE_CONSUMERS_MIGRATION`): a queue's consumers
     // (`crate::queues::consumers`), each with a name unique in its queue,
     // its mode and its token's SHA-256; the consumer a report is sent to
     // and when (`threads.consumer_id`, `threads.consumer_sent_at`); when a
@@ -2976,10 +2983,13 @@ pub const SESSION_BRANCH_MIGRATION: u32 = UNTITLED_MIGRATION + 1;
 /// version.
 pub const BOT_SESSIONS_MIGRATION: u32 = SESSION_BRANCH_MIGRATION + 1;
 
+/// The migration that adds `comments.agent_person`, as a schema version.
+pub const COMMENT_AGENT_PERSON_MIGRATION: u32 = BOT_SESSIONS_MIGRATION + 1;
+
 /// The migration that adds a queue's consumers (`queue_consumers`) and
 /// the report columns they need, as a schema version, and this build's
 /// last.
-pub const QUEUE_CONSUMERS_MIGRATION: u32 = BOT_SESSIONS_MIGRATION + 1;
+pub const QUEUE_CONSUMERS_MIGRATION: u32 = COMMENT_AGENT_PERSON_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3146,7 +3156,7 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 31] = [
+const MARKS_AFTER_APP: [Mark<'static>; 32] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3177,6 +3187,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 31] = [
     Mark::Column("artifacts", "untitled"),
     Mark::Column("sessions", "branch"),
     Mark::Index("sessions_live_agent_name"),
+    Mark::Column("comments", "agent_person"),
     Mark::Table("queue_consumers"),
 ];
 
@@ -6317,10 +6328,15 @@ mod tests {
         );
         assert!(MIGRATIONS[first + 37].contains("sessions_live_agent_name"));
         assert_eq!(
-            super::QUEUE_CONSUMERS_MIGRATION,
+            super::COMMENT_AGENT_PERSON_MIGRATION,
             super::BOT_SESSIONS_MIGRATION + 1
         );
-        assert!(MIGRATIONS[first + 38].contains("CREATE TABLE queue_consumers ("));
+        assert!(MIGRATIONS[first + 38].contains("ADD COLUMN agent_person"));
+        assert_eq!(
+            super::QUEUE_CONSUMERS_MIGRATION,
+            super::COMMENT_AGENT_PERSON_MIGRATION + 1
+        );
+        assert!(MIGRATIONS[first + 39].contains("CREATE TABLE queue_consumers ("));
         assert_eq!(MIGRATIONS.len() as u32, super::QUEUE_CONSUMERS_MIGRATION);
     }
 
@@ -6489,13 +6505,14 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 67 (without 68's analytics and the
-            // migrations 69 to 73 after it), with an artifact.
+            // migrations 69 to 81 after it), with an artifact.
             c.execute_batch(
                 "DROP TABLE queue_consumers;
                  ALTER TABLE threads DROP COLUMN consumer_id;
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE comments DROP COLUMN agent_person;
                  ALTER TABLE remote_links DROP COLUMN pulled;
                  DROP TRIGGER clax_erase_owed_on_purge;
                  DROP TABLE clax_admissions;
@@ -6583,6 +6600,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE comments DROP COLUMN agent_person;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6649,6 +6667,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE comments DROP COLUMN agent_person;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6804,6 +6823,7 @@ mod tests {
                  ALTER TABLE threads DROP COLUMN consumer_sent_at;
                  ALTER TABLE queue_claims DROP COLUMN released_at;
                  ALTER TABLE report_fixes DROP COLUMN proposer_consumer_id;
+                 ALTER TABLE comments DROP COLUMN agent_person;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6895,7 +6915,8 @@ mod tests {
         assert_eq!(super::UNTITLED_MIGRATION, 77);
         assert_eq!(super::SESSION_BRANCH_MIGRATION, 78);
         assert_eq!(super::BOT_SESSIONS_MIGRATION, 79);
-        assert_eq!(super::QUEUE_CONSUMERS_MIGRATION, 80);
+        assert_eq!(super::COMMENT_AGENT_PERSON_MIGRATION, 80);
+        assert_eq!(super::QUEUE_CONSUMERS_MIGRATION, 81);
         assert_eq!(user_version(&c), super::QUEUE_CONSUMERS_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
@@ -8178,7 +8199,8 @@ mod tests {
         // the queue access's to 72, the grant graph's to 73, the clax
         // admissions' to 74, the clax erases' to 75, the pulled links' to 76,
         // the untitled flag's to 77, the session branch's to 78, ClaxBot's
-        // sessions' to 79 and the queue consumers' to 80.
+        // sessions' to 79, the agent comments' person to 80 and the queue
+        // consumers' to 81.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
@@ -8194,7 +8216,7 @@ mod tests {
         assert_eq!(
             user_version(&c),
             super::QUEUE_CONSUMERS_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 80 after it are one later now"
+            "ClaxBot's 50 and the migrations 51 to 81 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");

@@ -133,6 +133,14 @@ void main() {
         ['use the internet: c.example'],
       );
       expect(
+        capabilityWords({
+          'net': {
+            'hosts': ['*'],
+          },
+        }),
+        ['use the internet: any site'],
+      );
+      expect(
         addedCapabilityWords(
           const CapabilityDelta(capabilities: [], hosts: []),
         ),

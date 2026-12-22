@@ -18,6 +18,14 @@ const WORDS: Record<string, Words> = {
   location: { label: "your location", detail: "Read your device's location through the Clax app." },
 };
 
+/** The `net.hosts` entry that stands for every host (`ANY_HOST` in `crates/clax-core/src/capabilities.rs`). */
+export const ANY_HOST = "*";
+
+/** `hosts` as a person reads them: each by name, and `any site` for the entry that stands for every host. */
+export function hostWords(hosts: string[]): string {
+  return hosts.map(h => (h === ANY_HOST ? "any site" : h)).join(", ");
+}
+
 /** What a hosted member's approval leaves to the owner's answer on the page's first use (the owner's approval writes these grants). */
 const ASKS_OWNER = new Set(["net", "sample"]);
 
@@ -38,8 +46,9 @@ export function pendingItems(p: PendingCapabilities, owner = true): PendingItem[
   const names = p.capabilities.includes("net") || p.hosts.length === 0 ? p.capabilities : ["net", ...p.capabilities];
   return names.map(name => {
     const w = WORDS[name] ?? { label: name, detail: `Use ${name}.` };
-    const hosts = name === "net" && p.hosts.length ? ` (${p.hosts.join(", ")})` : "";
-    return { name, label: w.label + hosts, detail: owner || !ASKS_OWNER.has(name) ? w.detail : `${w.detail} The owner is asked at the page's first request.` };
+    const hosts = name === "net" && p.hosts.length ? ` (${hostWords(p.hosts)})` : "";
+    const detail = name === "net" && p.hosts.includes(ANY_HOST) ? "Fetch from any site on the internet, through Clax." : w.detail;
+    return { name, label: w.label + hosts, detail: owner || !ASKS_OWNER.has(name) ? detail : `${detail} The owner is asked at the page's first request.` };
   });
 }
 

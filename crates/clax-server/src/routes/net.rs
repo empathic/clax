@@ -3,7 +3,8 @@
 //! owner's consent before the first grant.
 //!
 //! - `POST /api/artifacts/<id>/net:fetch`: one fetch under [`clax_http::net`]'s
-//!   rules, to a host the live version declares in `capabilities.net.hosts`,
+//!   rules, to a host the live version declares in `capabilities.net.hosts`
+//!   (by name, or with `"*"` for any host),
 //!   whose declaration the owner approved, and the owner granted. A draft uses its live app's grants
 //!   ([`clax_store::Store::net_access`]) and is never granted itself.
 //! - `GET /api/artifacts/<id>/net-grants`: the declared hosts and grants.
@@ -20,7 +21,7 @@ use clax_core::audit::AuditCtx;
 use clax_http::auth::RequireToken;
 use clax_http::error::ApiError;
 use clax_http::headers::parse_id;
-use clax_http::net::{FetchRequest, MAX_BODY, NetError, https_url};
+use clax_http::net::{FetchRequest, MAX_BODY, NetError, fetch_url};
 use clax_http::state::AppState;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,7 +48,7 @@ fn path(p: Result<Path<String>, PathRejection>) -> Result<String, ApiError> {
 
 fn net_error(e: &NetError) -> ApiError {
     let status = match e {
-        NetError::Invalid(_) | NetError::NotHttps(_) => StatusCode::BAD_REQUEST,
+        NetError::Invalid(_) => StatusCode::BAD_REQUEST,
         NetError::HostRefused { .. } | NetError::Blocked { .. } => StatusCode::FORBIDDEN,
         NetError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         NetError::Timeout => StatusCode::GATEWAY_TIMEOUT,
@@ -65,7 +66,7 @@ fn net_error(e: &NetError) -> ApiError {
 /// (for a draft: its live app's approval), `not_granted` when the
 /// owner has not allowed it (for a draft: has not allowed its live app),
 /// `redirect_refused` or `blocked_address`; 400
-/// `invalid_argument` or `https_only`; 413 `too_large`; 504 `timeout`; 502
+/// `invalid_argument` (a URL that is not `https` or `http` among them); 413 `too_large`; 504 `timeout`; 502
 /// `too_many_redirects` or `upstream_error`.
 pub async fn fetch(
     State(s): State<AppState>,
@@ -85,19 +86,17 @@ pub async fn fetch(
             "this artifact declares no network hosts (capabilities.net.hosts)",
         ));
     }
-    let url = https_url(&b.url).map_err(|e| net_error(&e))?;
+    let url = fetch_url(&b.url).map_err(|e| net_error(&e))?;
     let host = url.host_str().unwrap_or_default();
-    if access.waiting.iter().any(|h| h == host) {
-        return Err(ApiError::forbidden(
-            "not_approved",
-            format!("{host} waits for approval in Clax"),
-        ));
-    }
-    if !access.declared.iter().any(|h| h == host) {
-        return Err(ApiError::forbidden(
-            "not_declared",
-            format!("{host} is not in this artifact's capabilities.net.hosts"),
-        ));
+    if !access.declares(host) {
+        return Err(if access.awaits(host) {
+            ApiError::forbidden("not_approved", format!("{host} waits for approval in Clax"))
+        } else {
+            ApiError::forbidden(
+                "not_declared",
+                format!("{host} is not in this artifact's capabilities.net.hosts"),
+            )
+        });
     }
     let req = FetchRequest {
         url: b.url,

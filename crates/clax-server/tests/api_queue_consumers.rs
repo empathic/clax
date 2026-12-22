@@ -145,6 +145,19 @@ impl Q {
         self.at(kid, &format!("/reports/{}{tail}", self.tid))
     }
 
+    /// The person the comment whose body is `body` acts for
+    /// (`comments.agent_person`).
+    fn acts_for(&self, body: &str) -> Option<String> {
+        let db = rusqlite::Connection::open(self.ts.home.db_path()).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        db.query_row(
+            "SELECT agent_person FROM comments WHERE body = ?1",
+            [body],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
     /// The actor of the first audit event of `kind`.
     fn actor_of(&self, kind: &str) -> Value {
         let db = rusqlite::Connection::open(self.ts.home.db_path()).unwrap();
@@ -297,6 +310,10 @@ async fn a_consumer_works_a_report_through_its_token_alone() {
         q.actor_of("queue.claim"),
         json!({"type": "consumer", "queue_id": q.qid, "consumer_id": kid})
     );
+    // Through its token, a consumer's comments act for the queue's maker.
+    for body in ["Looking", "Rounds the total"] {
+        assert_eq!(q.acts_for(body).as_deref(), Some("*owner"), "{body}");
+    }
 }
 
 #[tokio::test]
@@ -439,6 +456,11 @@ async fn a_member_runs_a_consumer_under_their_own_credentials() {
     assert_eq!(
         q.actor_of("queue.release"),
         json!({"type": "consumer", "queue_id": q.qid, "consumer_id": kid, "person": public_id})
+    );
+    assert_eq!(
+        q.acts_for("Cannot reproduce on main").as_deref(),
+        Some(public_id.as_str()),
+        "under a member's credentials, the comment acts for that member"
     );
     // The owner's own credentials run it too.
     let (s, v) = q.owner("GET", &q.report(&kid, ""), json!(null)).await;

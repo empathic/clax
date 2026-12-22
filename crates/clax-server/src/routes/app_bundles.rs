@@ -47,35 +47,40 @@ fn absolute(s: &AppState, path: &str) -> String {
     }
 }
 
-/// The person a version or bundle names as its publisher, as a store
-/// person: `None` (the owner) for none or a marker such as `*owner`.
-pub(crate) fn person_of(p: Option<&str>) -> Option<&str> {
-    p.filter(|p| !p.starts_with('*'))
-}
-
 /// A publisher's `{name, login, public_id}`: `public_id` is the person's
 /// public ID (the owner's own for the owner), which a signed-in device's
 /// remote names as its own (`person_public_id`); null for an owner with no
 /// viewer. Names and logins are the person's to choose; only the public
 /// ID tells two people apart.
-fn card(st: &Store, person: Option<&str>) -> clax_core::Result<Value> {
+///
+/// `known` is false for an author never recorded (a version, bundle or
+/// artifact from before authors were required): named "Unknown", never
+/// the owner (docs/contract.md "Attribution").
+fn card(st: &Store, column: Option<&str>) -> clax_core::Result<Value> {
     let PersonCard {
         name,
         login,
         public_id,
-    } = st.person_card(person_of(person))?;
-    Ok(json!({"name": name, "login": login, "public_id": public_id}))
+        known,
+    } = st.author_card(column)?;
+    Ok(json!({"name": name, "login": login, "public_id": public_id, "known": known}))
 }
 
 /// Who publishes a bundle for `caller`, as [`AppBundle::person`] names
 /// them: a person's agent's person, a hosted member's own public ID, and
-/// `None` for the owner and the owner's agents; `Err` for anyone else (a
-/// guest, a viewer of a local daemon's), who publishes nothing.
-fn bundle_publisher<N: clax_http::agent::Need>(a: &Agent<N>) -> Result<Option<String>, ApiError> {
+/// the owner for the owner and the owner's agents, always explicitly;
+/// `Err` for anyone else (a guest, a viewer of a local daemon's), who
+/// publishes nothing.
+fn bundle_publisher<N: clax_http::agent::Need>(
+    a: &Agent<N>,
+) -> Result<clax_core::attribution::Attribution, ApiError> {
+    use clax_core::attribution::Attribution;
     match &a.caller {
-        Caller::Owner { .. } | Caller::OwnerAgent { .. } => Ok(None),
-        Caller::PersonAgent { person, .. } => Ok(person.clone()),
-        Caller::Person { viewer } if a.member().is_some() => Ok(Some(viewer.public_id.clone())),
+        Caller::Owner { .. } | Caller::OwnerAgent { .. } => Ok(Attribution::Owner),
+        Caller::PersonAgent { person, .. } => Ok(Attribution::of_person(person.as_deref())),
+        Caller::Person { viewer } if a.member().is_some() => {
+            Ok(Attribution::Person(viewer.public_id.clone()))
+        }
         Caller::Anonymous => Err(ApiError::unauthorized()),
         _ => Err(ApiError::forbidden(
             "not_permitted",
@@ -202,7 +207,7 @@ pub async fn put_bundle(
                     bundle_version,
                     &content,
                     &bytes,
-                    person.as_deref(),
+                    &person,
                 )
                 .await?;
             // The site's artifact read carries its app's fields.

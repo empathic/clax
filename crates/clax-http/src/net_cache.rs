@@ -45,7 +45,10 @@ pub fn key_of(app: &str, req: &FetchRequest) -> Option<String> {
     if !req.method.eq_ignore_ascii_case("GET") || req.body.is_some() {
         return None;
     }
-    let url = crate::net::https_url(&req.url).ok()?;
+    // An `http` URL is not kept: each fetch of one asks over `https` again.
+    let url = crate::net::fetch_url(&req.url)
+        .ok()
+        .filter(|u| u.scheme() == "https")?;
     let mut hs: Vec<(String, &str)> = Vec::new();
     for (k, v) in &req.headers {
         let k = k.to_ascii_lowercase();
