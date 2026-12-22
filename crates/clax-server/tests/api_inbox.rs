@@ -416,10 +416,12 @@ async fn a_deleted_source_leaves_a_gone_item() {
     assert_eq!(p["items"][0]["thread"]["id"], tid.as_str());
     assert_eq!(p["items"][0]["artifact"]["title"], "Board");
     let res = ts
-        .authed(ts.client.delete(format!("{}/api/artifacts/{aid}", ts.base)))
-        .send()
-        .await
-        .unwrap();
+        .confirmed(
+            reqwest::Method::DELETE,
+            &format!("/api/artifacts/{aid}"),
+            Value::Null,
+        )
+        .await;
     assert!(res.status().is_success());
     let p = get(&ts, "/api/inbox?kind=published").await;
     assert_eq!(p["items"][0]["gone"], true);

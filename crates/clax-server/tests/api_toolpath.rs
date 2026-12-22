@@ -1108,7 +1108,7 @@ async fn every_mutation_records_one_event() {
     table.push((
         "delete",
         events_since(&ts, seq),
-        vec!["artifact.delete", "working.stop"],
+        vec!["confirmation.answer", "artifact.delete", "working.stop"],
         "owner",
         false,
     ));
@@ -1124,9 +1124,11 @@ async fn every_mutation_records_one_event() {
             assert_eq!(r.actor["type"], *actor, "{name}: {r:?}");
             assert_eq!(r.call_id.is_some(), *with_call, "{name}: {r:?}");
             assert_eq!(r.body["call"].is_object(), *with_call, "{name}: {r:?}");
-            // Sessions, rules and scope watches belong to no artifact.
+            // Sessions, rules, scope watches and answered confirmations
+            // belong to no artifact.
             let install = r.kind.starts_with("session.")
                 || r.kind == "live.rule"
+                || r.kind == "confirmation.answer"
                 || r.body["target"] == "scope";
             assert_eq!(r.artifact_id.is_none(), install, "{name}: {r:?}");
         }
@@ -1160,13 +1162,13 @@ async fn every_mutation_records_one_event() {
     let snap = &table.iter().find(|t| t.0 == "live snapshot").unwrap().1[0];
     assert_eq!(snap.body["addresses"], json!([tid]));
     assert_eq!(snap.body["path"], "/settings");
-    let deleted = &table.last().unwrap().1[0];
+    let deleted = &table.last().unwrap().1[1];
     assert_eq!(
         (&deleted.body["title"], &deleted.body["current_version"]),
         (&json!("Tracker"), &json!(2))
     );
     let row = |name: &str| &table.iter().find(|t| t.0 == name).unwrap().1;
-    let gone = &row("delete")[1];
+    let gone = &row("delete")[2];
     assert_eq!(
         (&gone.body["reason"], gone.session_id.as_deref()),
         (&json!("deleted"), Some(sid.as_str()))

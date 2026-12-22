@@ -2180,14 +2180,10 @@ impl TestServer {
     /// Deletes thread `tid` of `aid` as the owner (the token); asserts a
     /// success.
     pub async fn delete_thread_as_owner(&self, aid: &str, tid: &str) {
+        let path = format!("/api/artifacts/{aid}/threads/{tid}");
         let res = self
-            .authed(
-                self.client
-                    .delete(format!("{}/api/artifacts/{aid}/threads/{tid}", self.base)),
-            )
-            .send()
-            .await
-            .unwrap();
+            .confirmed(reqwest::Method::DELETE, &path, serde_json::Value::Null)
+            .await;
         assert!(res.status().is_success(), "{}", res.status());
     }
 }

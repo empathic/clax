@@ -345,7 +345,12 @@ pub async fn require_confirmation(
                 None => db.open_confirmation(&decision)?,
             };
             let v = view(&st, db, &c)?;
-            Ok((Err(pending(&base, &c, &v)), Some(v)))
+            let said = if by_agent {
+                words_for_agent(db, &c.decision)?
+            } else {
+                words(db, &c.decision)?
+            };
+            Ok((Err(pending(&base, &c, &said)), Some(v)))
         })
         .await?;
     if let Some(v) = announce {
@@ -355,12 +360,12 @@ pub async fn require_confirmation(
     outcome.map(|()| Confirmed(()))
 }
 
-/// The 202 for confirmation `c`, whose view is `v`.
-fn pending(base: &str, c: &Confirmation, v: &Value) -> ApiError {
+/// The 202 for confirmation `c`, whose decision `said` words for the caller.
+fn pending(base: &str, c: &Confirmation, said: &str) -> ApiError {
     let mut f = serde_json::Map::new();
     f.insert("confirmation_id".into(), json!(c.id));
     f.insert("confirm_url".into(), json!(confirm_url(base, &c.id)));
-    f.insert("decision".into(), v["words"].clone());
+    f.insert("decision".into(), json!(said));
     f.insert("expires_at".into(), json!(c.expires_at));
     ApiError::accepted(PENDING, f)
 }
@@ -487,8 +492,28 @@ pub fn binding(id: &str, decision: &Value) -> String {
 /// # Errors
 /// The store's.
 pub fn words(st: &Store, d: &Value) -> clax_core::Result<String> {
+    say(st, d, true)
+}
+
+/// [`words`] for the agent that asked: pages and threads by their IDs
+/// alone. It may ask about a page or a thread whose title or text its person
+/// has not approved it to read, so its answer quotes neither. A tag's name is
+/// the owner's, which every agent may read.
+///
+/// # Errors
+/// The store's.
+fn words_for_agent(st: &Store, d: &Value) -> clax_core::Result<String> {
+    say(st, d, false)
+}
+
+/// Decision `d` in words, quoting titles and comments when `quote`, and
+/// naming pages and threads by ID otherwise.
+fn say(st: &Store, d: &Value, quote: bool) -> clax_core::Result<String> {
     let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
     let title = |aid: &str| -> clax_core::Result<String> {
+        if !quote {
+            return Ok(aid.to_string());
+        }
         Ok(match clax_core::ArtifactId::parse(aid) {
             Ok(id) => st
                 .get_artifact(&id)?
@@ -562,6 +587,12 @@ pub fn words(st: &Store, d: &Value) -> clax_core::Result<String> {
         "delete_artifact" => format!(
             "delete {} and all its versions{}",
             title(&s("artifact_id"))?,
+            as_asked(st, d)?
+        ),
+        "delete_thread" if !quote => format!(
+            "delete the comment thread {} on {}{}",
+            s("thread_id"),
+            s("artifact_id"),
             as_asked(st, d)?
         ),
         "delete_thread" => {

@@ -1052,13 +1052,13 @@ async fn an_agents_deletes_and_grants_wait_for_the_owner() {
             Method::DELETE,
             format!("/api/artifacts/{doomed}"),
             json!(null),
-            "delete “Doomed” and all its versions".to_string(),
+            format!("delete {doomed} and all its versions"),
         ),
         (
             Method::DELETE,
             format!("{app_path}/threads/{tid}?as=agent"),
             json!(null),
-            "delete the comment thread “Please drop this” on “Weather”".to_string(),
+            format!("delete the comment thread {tid} on {app}"),
         ),
         (
             Method::DELETE,
@@ -1070,19 +1070,19 @@ async fn an_agents_deletes_and_grants_wait_for_the_owner() {
             Method::PUT,
             format!("{app_path}/net-grants"),
             json!({"hosts": ["b.example.com", "a.example.com", "unseen.example.com"]}),
-            "let “Weather” exchange data with a.example.com, b.example.com".to_string(),
+            format!("let {app} exchange data with a.example.com, b.example.com"),
         ),
         (
             Method::PUT,
             format!("{app_path}/sample-grant"),
             json!(null),
-            "let “Weather” ask a model, at your cost".to_string(),
+            format!("let {app} ask a model, at your cost"),
         ),
         (
             Method::PUT,
             format!("{app_path}/db-grants/{source}"),
             json!(null),
-            "let “Weather” read the documents of “Source”".to_string(),
+            format!("let {app} read the documents of {source}"),
         ),
     ];
     let state = async || {
@@ -1163,16 +1163,17 @@ async fn an_agents_delete_waits_with_no_session_live() {
         .token_call(Method::DELETE, &path(&a), json!(null), None)
         .await;
     pending(&ts, &held);
-    let (s, v) = ts
-        .as_browser_confirming(
-            &ts.owner_cookie(),
-            Method::DELETE,
-            &path(&c),
-            json!(null),
-            None,
-        )
-        .await;
-    assert_eq!(s, 204, "{v}");
+    // As the shell deletes: the browser session beside the token.
+    let cookie = ts.owner_cookie();
+    let res = reqwest::Client::new()
+        .delete(format!("{}{}", ts.base, path(&c)))
+        .header("cookie", &cookie)
+        .header(clax_http::local_trust::PROOF_HEADER, ts.proof_for(&cookie))
+        .bearer_auth(&ts.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 204);
     assert_eq!(ts.get_authed(&path(&a)).await.status(), 200);
 }
 
@@ -1230,7 +1231,8 @@ async fn an_agents_refused_delete_asks_nothing() {
         .to_string();
     let me = [("x-clax-session", sid.as_str())];
     let aid = page(&ts, "Plain").await;
-    let tid = ts.thread_as_owner(&aid, "Mine alone").await["id"]
+    // Never sent, so no agent's to delete.
+    let tid = ts.thread(&aid, 1, "Mine alone").await["id"]
         .as_str()
         .unwrap()
         .to_string();
