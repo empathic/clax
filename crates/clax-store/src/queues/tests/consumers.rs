@@ -24,7 +24,9 @@ fn queue(st: &Store) -> String {
 }
 
 fn consumer(st: &Store, qid: &str, name: &str, mode: ConsumerMode) -> Consumer {
-    st.create_consumer(DAEMON, qid, &Attribution::Owner, name, mode).unwrap().0
+    st.create_consumer(DAEMON, qid, &Attribution::Owner, name, mode)
+        .unwrap()
+        .0
 }
 
 /// The ID of the report `k` is offered next, if any.
@@ -53,14 +55,26 @@ fn a_consumers_token_names_its_queue_and_is_kept_hashed() {
     );
     assert_eq!(st.consumer_by_token("00").unwrap(), None);
     assert!(matches!(
-        st.create_consumer(DAEMON, &qid, &Attribution::Owner, "ci", ConsumerMode::Manual),
+        st.create_consumer(
+            DAEMON,
+            &qid,
+            &Attribution::Owner,
+            "ci",
+            ConsumerMode::Manual
+        ),
         Err(CoreError::Invalid {
             code: "name_taken",
             ..
         })
     ));
     assert!(matches!(
-        st.create_consumer(DAEMON, &qid, &Attribution::Owner, "two words", ConsumerMode::Manual),
+        st.create_consumer(
+            DAEMON,
+            &qid,
+            &Attribution::Owner,
+            "two words",
+            ConsumerMode::Manual
+        ),
         Err(CoreError::Invalid {
             code: "invalid_name",
             ..
@@ -429,7 +443,13 @@ fn a_consumer_is_deleted_whatever_its_leases_artifact() {
     let (_d, st, _c) = clocked();
     let qid = queue(&st);
     let (k, token) = st
-        .create_consumer(DAEMON, &qid, &Attribution::Owner, "fixer", ConsumerMode::Auto)
+        .create_consumer(
+            DAEMON,
+            &qid,
+            &Attribution::Owner,
+            "fixer",
+            ConsumerMode::Auto,
+        )
         .unwrap();
     let tid = file(&st, &qid, Some("emp-1"), Some("a"));
     let aid = st
