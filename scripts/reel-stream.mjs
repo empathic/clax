@@ -1,8 +1,13 @@
-// The landing page's reel on Cloudflare Stream, for a production deploy
-// (.github/workflows/deploy-prod.yml):
+// The landing page's reel on Cloudflare Stream, for a deploy
+// (.github/workflows/staging.yml and deploy-prod.yml):
 //
-//   node scripts/reel-stream.mjs <reel.mp4>   upload it, unless Stream has it
-//   node scripts/reel-stream.mjs --latest     the newest reel Stream has
+//   node scripts/reel-stream.mjs <reel.mp4>            upload it for
+//                                                     clax.dev, unless
+//                                                     Stream has it
+//   node scripts/reel-stream.mjs --staging <reel.mp4>  the same, for a
+//                                                     staging instance
+//   node scripts/reel-stream.mjs --latest              the newest reel
+//                                                     uploaded for clax.dev
 //
 // Prints `reel_url=<address>` and `reel_poster_url=<address>` (lines for
 // $GITHUB_OUTPUT), which deploy.mjs takes as --reel-url and
@@ -11,9 +16,12 @@
 // in Safari) and its thumbnail, the first frame, which is the poster frame
 // (web/reel/compose/landing.sh opens the teaser on it).
 //
-// A reel is named clax-reel-<first 16 hex of its SHA-256>, so an unchanged
-// reel is never uploaded again; the three newest are kept and older ones
-// deleted. Needs CLOUDFLARE_API_TOKEN (Stream: Edit) and
+// A reel for clax.dev is named clax-reel-<first 16 hex of its SHA-256>, one
+// for staging clax-staging-reel-<the same>, so an unchanged reel is never
+// uploaded again. An upload keeps the three newest reels of its own kind
+// and deletes that kind's older ones: staging's uploads never delete, and
+// --latest never names, a reel of clax.dev's. Needs CLOUDFLARE_API_TOKEN
+// (Stream: Edit to upload, Stream: Read for --latest) and
 // CLOUDFLARE_ACCOUNT_ID. Waits at most 15 minutes for Stream to encode.
 
 import { createHash } from "node:crypto";
@@ -21,9 +29,23 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 const KEEP = 3;
-const PREFIX = "clax-reel-";
+const PROD = "clax-reel-";
+const STAGING = "clax-staging-reel-";
 const WAIT_MS = 15 * 60 * 1000;
 const POLL_MS = 5000;
+
+const USAGE = "usage: node scripts/reel-stream.mjs <reel.mp4> | --staging <reel.mp4> | --latest";
+const args = process.argv.slice(2);
+let prefix = PROD;
+if (args[0] === "--staging") {
+  prefix = STAGING;
+  args.shift();
+}
+const arg = args[0];
+if (!arg || args.length > 1 || (prefix === STAGING && arg === "--latest")) {
+  console.error(USAGE);
+  process.exit(2);
+}
 
 const token = process.env.CLOUDFLARE_API_TOKEN;
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -46,11 +68,11 @@ async function call(path, init = {}) {
 const json = (body) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const pause = () => new Promise((ok) => setTimeout(ok, POLL_MS));
 
-/** Every reel Stream has, newest first. */
+/** Every reel of this kind Stream has, newest first. */
 async function reels() {
-  const all = await call(`?search=${PREFIX}`);
+  const all = await call(`?search=${prefix}`);
   return all
-    .filter((v) => v.meta?.name?.startsWith(PREFIX) && v.status?.state !== "error")
+    .filter((v) => v.meta?.name?.startsWith(prefix) && v.status?.state !== "error")
     .sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
 }
 
@@ -79,7 +101,7 @@ async function download(uid, deadline) {
 
 async function upload(file) {
   const data = readFileSync(file);
-  const name = PREFIX + createHash("sha256").update(data).digest("hex").slice(0, 16);
+  const name = prefix + createHash("sha256").update(data).digest("hex").slice(0, 16);
   const have = (await reels()).find((v) => v.meta.name === name);
   if (have) {
     console.error(`reel-stream: Stream has ${name} (${have.uid})`);
@@ -94,11 +116,6 @@ async function upload(file) {
 }
 
 async function main() {
-  const arg = process.argv[2];
-  if (!arg) {
-    console.error("usage: node scripts/reel-stream.mjs <reel.mp4> | --latest");
-    process.exit(2);
-  }
   const deadline = Date.now() + WAIT_MS;
   let uid;
   if (arg === "--latest") {
