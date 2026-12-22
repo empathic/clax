@@ -527,7 +527,11 @@ will be sent and files it, with the version seen, when the person presses
 Send. It trusts nothing from the page that opened it: the title, and the
 queue (from the tag in the stored version), are read from Clax. A tag that
 the page's own script adds is not found, and there is no element to pick and
-no screenshot. Do not add `null` to a queue's origins for this.
+no screenshot. The page can't read the queue's published settings either
+(only a listed origin may), so a report key, a hidden launcher or
+`enabled: false` set there does not apply; taking Clax's origin off the
+queue is what stops these reports. Do not add `null` to a queue's origins
+for this.
 
 ### A script tag
 
