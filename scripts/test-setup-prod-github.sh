@@ -200,9 +200,9 @@ if run --i-know-what-i-am-doing; then pass "acting succeeds"; else fail "acting 
 if [ "$(q 'g["refs"].get("prod")')" = "$FULL" ]; then pass "prod starts at the instance's commit, in full"; else fail "prod starts at the instance's commit ($(q 'g["refs"]'))"; fi
 rules="$(q 'sorted(r["type"] for r in next(r for r in g["rulesets"] if r["name"] == "prod")["rules"])')"
 if [ "$(q 'len([r for r in g["rulesets"] if r["name"] == "prod"])')" = 1 ] && [ "$(q 'next(r for r in g["rulesets"] if r["name"] == "prod")["conditions"]["ref_name"]["include"]')" = "['refs/heads/prod']" ] \
-    && [ "$rules" = "['deletion', 'non_fast_forward', 'pull_request', 'required_signatures', 'required_status_checks', 'update']" ] \
+    && [ "$rules" = "['deletion', 'non_fast_forward', 'pull_request', 'required_signatures', 'update']" ] \
     && [ "$(q 'next(r for r in g["rulesets"] if r["name"] == "prod")["enforcement"]')" = active ]; then
-    pass "the ruleset on refs/heads/prod: pull request, checks, signatures, updates restricted, no deletion, no force push"
+    pass "the ruleset on refs/heads/prod: pull request, signatures, updates restricted, no deletion, no force push"
 else fail "the ruleset on refs/heads/prod ($rules)"; fi
 # Only the bypass actors update prod: they alone merge its pull requests.
 # No approval is required: the owner cannot approve the pull request
@@ -211,11 +211,15 @@ if [ "$(q '[r.get("parameters") for r in next(r for r in g["rulesets"] if r["nam
     && [ "$(q '[r["parameters"]["required_approving_review_count"] for r in next(r for r in g["rulesets"] if r["name"] == "prod")["rules"] if r["type"] == "pull_request"]')" = "[0]" ]; then
     pass "only the bypass actors update prod, and no approval is required"
 else fail "the ruleset's update restriction and approvals ($(q 'next(r for r in g["rulesets"] if r["name"] == "prod")["rules"]'))"; fi
-if [ "$(q '[c["context"] for r in next(r for r in g["rulesets"] if r["name"] == "prod")["rules"] if r["type"] == "required_status_checks" for c in r["parameters"]["required_status_checks"]]')" = "['bazel', 'worker', 'version']" ] \
-    && [ "$(q '[r["parameters"]["allowed_merge_methods"] for r in next(r for r in g["rulesets"] if r["name"] == "prod")["rules"] if r["type"] == "pull_request"]')" = "[['merge']]" ] \
+if [ "$(q '[r["parameters"]["allowed_merge_methods"] for r in next(r for r in g["rulesets"] if r["name"] == "prod")["rules"] if r["type"] == "pull_request"]')" = "[['merge']]" ] \
     && [ "$(q 'next(r for r in g["rulesets"] if r["name"] == "prod")["bypass_actors"]')" = "[{'actor_id': 5, 'actor_type': 'RepositoryRole', 'bypass_mode': 'always'}]" ]; then
-    pass "the ruleset requires bazel, worker and version, merges with a merge commit, and admins bypass it"
+    pass "the ruleset merges with a merge commit, and admins bypass it"
 else fail "the ruleset's checks, merge method and bypass ($(q 'next(r for r in g["rulesets"] if r["name"] == "prod")'))"; fi
+# The required checks bind everyone: a ruleset of their own, no bypass.
+if [ "$(q '[(r["conditions"]["ref_name"]["include"], r["enforcement"], r["bypass_actors"], [c["context"] for x in r["rules"] if x["type"] == "required_status_checks" for c in x["parameters"]["required_status_checks"]], len(r["rules"])) for r in g["rulesets"] if r["name"] == "prod-checks"]')" \
+    = "[(['refs/heads/prod'], 'active', [], ['bazel', 'worker', 'version'], 1)]" ]; then
+    pass "the ruleset prod-checks requires bazel, worker and version on prod, and no one bypasses it"
+else fail "the ruleset prod-checks ($(q 'g["rulesets"]'))"; fi
 if [ "$(q 'g["envs"]["production"]["policy"]["custom_branch_policies"]')" = True ] \
     && [ "$(q '[b["name"] for b in g["envs"]["production"]["branches"]]')" = "['prod']" ]; then
     pass "production deploys from prod only"; else fail "production deploys from prod only ($(q 'g["envs"]["production"]'))"; fi
@@ -247,9 +251,9 @@ else fail "the release environment ($(q 'g["envs"].get("release")'))"; fi
 
 # Again: only the rulesets are written.
 : > "$C/calls"
-if run --i-know-what-i-am-doing && [ "$(writes)" = "$(writes | grep -E "^PUT repos/$R/rulesets/4[01] ")" ] && [ "$(writes | wc -l | tr -d ' ')" = 2 ] \
+if run --i-know-what-i-am-doing && [ "$(writes)" = "$(writes | grep -E "^PUT repos/$R/rulesets/4[012] ")" ] && [ "$(writes | wc -l | tr -d ' ')" = 3 ] \
     && ! grep -q '^curl ' "$C/calls"; then
-    pass "a second run changes nothing but writing the two rulesets again"
+    pass "a second run changes nothing but writing the three rulesets again"
 else fail "a second run changes nothing ($(writes))"; fi
 
 # Settings from flags: a variable changed, the retired origin added, an

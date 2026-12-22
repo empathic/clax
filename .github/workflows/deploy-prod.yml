@@ -7,9 +7,16 @@ name: Deploy prod
 #
 #   candidate  the merge commit's second parent is the tested head
 #              (scripts/find-candidate.sh: the merge brings in nothing else,
-#              and staging.yml passed on that head); downloads that run's
-#              release-dist and worker artifacts and checks every file's
-#              attestation (scripts/verify-candidate.sh)
+#              and staging.yml passed on that head); no release pull
+#              request open into prod holds the merge (one cut on top of
+#              this release after a failed run: tagging this one would
+#              make its checks stale); the merge holds the
+#              newest release before it, its pin and its carry to main
+#              (scripts/check-release-current.sh); CI's bazel job passed on
+#              the push of the merge commit (scripts/wait-ci.sh, which
+#              waits for it); downloads that run's release-dist and worker
+#              artifacts and checks every file's attestation
+#              (scripts/verify-candidate.sh)
 #   reel       after the candidate: the landing page's reel staging built and
 #              showed, that run's reel artifact, its attestation checked
 #              (scripts/verify-candidate.sh --reel)
@@ -26,6 +33,10 @@ name: Deploy prod
 #              from the candidate's files, the ones staging's testers had,
 #              as a draft: the repository's releases are immutable once
 #              published, so every asset is on it first
+#   recheck    once the tag exists: runs CI's version job again on every
+#              open release pull request into prod, so one cut before this
+#              release's tag or carry fails its required check before it
+#              is merged (scripts/check-release-current.sh)
 #   fleet      the clax-fleet image of the tag: fleet-image.yml, run on it
 #              (a tag made with a workflow's token starts no workflow),
 #              which adds clax-fleet.yaml to the draft
@@ -84,7 +95,9 @@ jobs:
   candidate:
     if: ${{ github.event_name != 'schedule' && github.ref == 'refs/heads/prod' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Most of it is the wait for CI's bazel job (scripts/wait-ci.sh: an
+    # hour at most).
+    timeout-minutes: 75
     permissions: { contents: read, actions: read, attestations: read, pull-requests: read }
     outputs:
       head: ${{ steps.find.outputs.head }}
@@ -92,9 +105,12 @@ jobs:
       pr: ${{ steps.find.outputs.pr }}
       version: ${{ steps.find.outputs.version }}
     steps:
-      # The merge commit and both its parents.
+      # The merge commit with its history; then main and the release tags,
+      # which scripts/check-release-current.sh reads.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ github.sha }}", fetch-depth: 2, persist-credentials: false }
+        with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
+      - name: Fetch main and the tags
+        run: git fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/v*:refs/tags/v*'
       - name: Find the candidate (scripts/find-candidate.sh)
         id: find
         env:
@@ -104,6 +120,45 @@ jobs:
           set -euo pipefail
           scripts/find-candidate.sh "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
           echo "version=$(scripts/check-version.sh --print)" | tee -a "$GITHUB_OUTPUT"
+      # No tag while a release cut on top of this commit waits: a release
+      # pull request open into prod whose head holds this merge (cut on top
+      # of it after an earlier run of this release failed, so that release
+      # carries this one) passed its version check against the tags of its
+      # run; tagging this release under it would make that result stale.
+      # Merging that pull request releases this one's changes too; to
+      # finish this one instead, close it first.
+      - name: Refuse while a release cut on top of this one is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          open="$(gh pr list --base prod --state open --json number,headRefName,headRefOid \
+            --jq '.[] | select(.headRefName | startswith("release/")) | "\(.number) \(.headRefName) \(.headRefOid)"')"
+          while read -r n ref head; do
+            [ -n "$n" ] || continue
+            status="$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...$head" --jq .status)"
+            case "$status" in
+              ahead|identical)
+                echo "::error::#$n ($ref) is open into prod and holds $GITHUB_SHA: it was cut on top of this release, which must not be tagged under it. Merge #$n (it releases this one's changes too), or close it to finish this release"
+                exit 1 ;;
+            esac
+          done <<< "$open"
+      # What the release pull request's version job checks, again now: a
+      # release tagged after that job ran makes its result stale.
+      - name: Check the merge holds the newest release, its pin and its carry (scripts/check-release-current.sh)
+        run: scripts/check-release-current.sh origin/main
+      # Nothing ships unless CI passed on what prod now holds: the ruleset
+      # judged the pull request's head, by its checks when they last ran.
+      - name: Wait for CI's bazel job on the merge commit (scripts/wait-ci.sh)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          scripts/wait-ci.sh "$GITHUB_SHA" push || {
+            echo "::error::CI (ci.yml) did not pass on $GITHUB_SHA, prod's merge commit: its bazel check failed or has not finished, and nothing ships until it passes (see the step's log for the run)"
+            exit 1
+          }
       - name: Download the candidate from staging's run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -378,6 +433,59 @@ jobs:
           [ -z "$have" ] || { echo "::error::v$VERSION is released already, from tree $have, not this one ($tree)"; exit 1; }
           gh release create "v$VERSION" "$RUNNER_TEMP"/dist/* \
             --draft --verify-tag --title "Clax $VERSION" --generate-notes
+
+  # A release pull request cut before this release was tagged, or before
+  # its carry reached main, passed CI's version job when that job ran; the
+  # tag makes the result stale. This runs that job again on each open
+  # release pull request into prod (its pull_request run of ci.yml on the
+  # head), so the required check fails there, before a merge, and stays
+  # failed until the release is cut again. A run that cannot be re-run
+  # (still in progress, or none) fails this job, naming the pull request;
+  # nothing waits on it.
+  recheck:
+    needs: [candidate, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { actions: write, pull-requests: read }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.candidate.outputs.version }}
+    steps:
+      - name: Run CI's version job again on the open release pull requests
+        run: |
+          set -euo pipefail
+          prs="$(gh pr list --base prod --state open --json number,headRefName,headRefOid \
+            --jq '.[] | select(.headRefName | startswith("release/")) | "\(.number) \(.headRefOid)"')"
+          if [ -z "$prs" ]; then
+            echo "no release pull request is open into prod"
+            exit 0
+          fi
+          bad=0
+          while read -r n head; do
+            run="$(gh run list --workflow ci.yml --event pull_request --commit "$head" --limit 1 \
+              --json databaseId,status --jq '.[0] // empty | "\(.databaseId) \(.status)"')"
+            if [ -z "$run" ]; then
+              echo "::error::#$n has no ci.yml run on its head $head to run again: push to it, or close it and cut the release again"
+              bad=1
+              continue
+            fi
+            if [ "${run#* }" != completed ]; then
+              echo "::error::#$n's ci.yml run ${run% *} is still running, so its version job cannot be run again now: once it finishes, run it again (gh run rerun ${run% *} --failed or Re-run all jobs)"
+              bad=1
+              continue
+            fi
+            job="$(gh run view "${run% *}" --json jobs --jq '.jobs[] | select(.name == "version") | .databaseId')"
+            if [ -z "$job" ]; then
+              echo "::error::#$n's ci.yml run ${run% *} has no version job"
+              bad=1
+              continue
+            fi
+            gh run rerun "${run% *}" --job "$job"
+            echo "#$n: its version job (run ${run% *}) runs again, now that $TAG is tagged"
+          done <<< "$prs"
+          exit "$bad"
 
   # The clax-fleet image of the release's tag (fleet-image.yml, which also
   # adds clax-fleet.yaml to the draft release). The tag is made with this
