@@ -23,7 +23,7 @@ use super::docs::caps_in;
 use super::drafts::is_hidden_in;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
 use clax_core::capabilities::{
-    Added, approvable, declaration_sha256, in_force, narrow, pending, withdrawable,
+    Added, approvable, declaration_sha256, in_force, narrow, pending, withdrawable, withdrawn,
 };
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -350,9 +350,12 @@ impl Store {
     }
 
     /// Takes `name` out of `id`'s approved declaration, so the current
-    /// version's declaration of it (for `frame`, each of its sites) waits
-    /// for approval again; whether it was
-    /// approved. A withdrawal is recorded as `artifact.update` under
+    /// version's declaration of it waits for approval again; for `frame`
+    /// only its approved `frame.sites` are taken out, so each site waits
+    /// again and `frame.share` stays ([`withdrawn`]). Returns whether
+    /// anything was approved (for `frame`, whether a site was): when
+    /// nothing was, nothing changes, is recorded or stops. A withdrawal is
+    /// recorded as `artifact.update` under
     /// `audit` and stops Clax's updates to a seeded quickstart for good
     /// (`crate::quickstart`), so a release never approves the name again.
     /// Grants made on approval stay: revoke them on their own.
@@ -381,13 +384,10 @@ impl Store {
             let Some(mut approval) = approval_in(tx, id)? else {
                 return Ok(false);
             };
-            let removed = approval
-                .capabilities
-                .as_object_mut()
-                .is_some_and(|m| m.remove(name).is_some());
-            if !removed {
+            let Some(left) = withdrawn(&approval.capabilities, name) else {
                 return Ok(false);
-            }
+            };
+            approval.capabilities = left;
             tx.execute(
                 "UPDATE capability_approvals SET capabilities_json = ?2 WHERE artifact_id = ?1",
                 params![id.as_str(), approval.capabilities.to_string()],
@@ -873,6 +873,32 @@ mod tests {
             st.capabilities_in_force(&a).unwrap(),
             json!({"frame": {"share": "*"}})
         );
+        // Withdrawing took out the sites alone: the share stays approved,
+        // and with no site left approved a second withdrawal changes
+        // nothing.
+        assert_eq!(
+            st.capability_approval(&a).unwrap().unwrap().capabilities,
+            json!({"frame": {"share": "*"}})
+        );
+        assert!(!st.withdraw_capability(DAEMON, &a, "frame").unwrap());
+
+        // A declaration whose frame has a share alone: its approval (here
+        // of `shell`) holds the share, but no site, so there is no frame
+        // approval to withdraw.
+        let share_only = json!({"shell": {}, "frame": {"share": [b]}});
+        let s = artifact_declaring(&st, share_only.clone());
+        approve(&st, &s);
+        assert_eq!(
+            st.capability_approval(&s).unwrap().unwrap().capabilities,
+            share_only
+        );
+        assert!(!st.withdraw_capability(DAEMON, &s, "frame").unwrap());
+        assert_eq!(
+            st.capability_approval(&s).unwrap().unwrap().capabilities,
+            share_only,
+            "the approval is untouched"
+        );
+        assert_eq!(st.capabilities_in_force(&s).unwrap(), share_only);
     }
 
     #[test]

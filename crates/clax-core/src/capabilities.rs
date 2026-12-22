@@ -506,6 +506,26 @@ pub fn withdrawable(name: &str) -> bool {
     GATED.contains(&name) || name == FRAME_SITES.capability
 }
 
+/// `approved` with `name`'s approval taken out, or `None` when it approves
+/// nothing of `name`, so withdrawing would change nothing. A [`GATED`] name
+/// is removed whole. For `frame` only `frame.sites` is removed (and `frame`
+/// when nothing but its `version` is then left), and only when it approves
+/// a site: `frame.share` never waits, so an approval holding only it
+/// approves nothing to withdraw. Any other name approves nothing (`None`).
+#[must_use]
+pub fn withdrawn(approved: &Value, name: &str) -> Option<Value> {
+    let mut out = approved.clone();
+    let map = out.as_object_mut()?;
+    if name == FRAME_SITES.capability {
+        if FRAME_SITES.of(approved).is_empty() {
+            return None;
+        }
+        FRAME_SITES.cut(map, approved, &[]);
+        return Some(out);
+    }
+    (GATED.contains(&name) && map.remove(name).is_some()).then_some(out)
+}
+
 /// The lowercase hex SHA-256 of `caps` in its JCS canonical form
 /// ([`crate::audit::args::canonical`]): what an approval names to say
 /// which declaration was shown.
@@ -519,7 +539,7 @@ pub fn declaration_sha256(caps: &Value) -> String {
 mod tests {
     use super::{
         Added, added, approvable, check_for, declaration_sha256, describe, in_force, narrow,
-        net_hosts, pending, validate, version_of, withdrawable,
+        net_hosts, pending, validate, version_of, withdrawable, withdrawn,
     };
     use crate::contract::Version;
     use serde_json::json;
@@ -1009,6 +1029,38 @@ mod tests {
     fn frame_is_withdrawable_and_db_is_not() {
         assert!(withdrawable("frame") && withdrawable("net") && withdrawable("shell"));
         assert!(!withdrawable("db") && !withdrawable("comments"));
+    }
+
+    #[test]
+    fn withdrawing_frame_takes_out_only_its_approved_sites() {
+        let both = json!({"db": {}, "frame": {"version": "1.0", "sites": [B], "share": [C]}});
+        assert_eq!(
+            withdrawn(&both, "frame"),
+            Some(json!({"db": {}, "frame": {"version": "1.0", "share": [C]}})),
+            "share stays as approved"
+        );
+        assert_eq!(
+            withdrawn(&json!({"frame": {"version": "1.0", "sites": [B]}}), "frame"),
+            Some(json!({})),
+            "frame goes when nothing but its version is left"
+        );
+        for nothing_approved in [
+            json!({"frame": {"share": "*"}}),
+            json!({"frame": {"share": [C]}}),
+            json!({"frame": {}}),
+            json!({"net": {"hosts": ["api.example.com"]}}),
+            json!({}),
+        ] {
+            assert_eq!(
+                withdrawn(&nothing_approved, "frame"),
+                None,
+                "{nothing_approved}"
+            );
+        }
+        let net = json!({"net": {"hosts": ["api.example.com"]}, "db": {}});
+        assert_eq!(withdrawn(&net, "net"), Some(json!({"db": {}})));
+        assert_eq!(withdrawn(&net, "shell"), None);
+        assert_eq!(withdrawn(&net, "db"), None, "db is not withdrawable");
     }
 
     fn strings(s: &[&str]) -> Vec<String> {

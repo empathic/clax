@@ -771,6 +771,37 @@ async fn withdrawing_frame_makes_its_sites_wait_again() {
         waits(&ts, &aid).await,
         json!({"capabilities": [], "hosts": [], "frames": [SITE_B]})
     );
+    // The approval keeps the share, which approves no site: withdrawing
+    // again withdraws nothing.
+    let (status, body) = send(authed(
+        &ts,
+        Method::DELETE,
+        &format!("/api/artifacts/{aid}/capability-approval/frame"),
+    ))
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        json!({"withdrawn": false, "in_force": {"frame": {"share": "*"}}})
+    );
+}
+
+#[tokio::test]
+async fn withdrawing_frame_with_no_site_approved_withdraws_nothing() {
+    let ts = TestServer::spawn().await;
+    // Approved for `shell`, the approval also records the share.
+    let declared = json!({"shell": {}, "frame": {"share": [SITE_B]}});
+    let aid = app(&ts, declared.clone()).await;
+    ts.approve(&aid).await.expect("shell waited");
+    let (status, body) = send(authed(
+        &ts,
+        Method::DELETE,
+        &format!("/api/artifacts/{aid}/capability-approval/frame"),
+    ))
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"withdrawn": false, "in_force": declared}));
+    assert_eq!(waits(&ts, &aid).await, Value::Null);
 }
 
 #[tokio::test]

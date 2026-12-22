@@ -8986,11 +8986,13 @@ force as its `capabilities`. The artifact's event topic carries
   the declaration in force and leaves those grants to the owner's answer on
   the page's first use.
 - `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes one gated
-  name, or `frame`, out of the approval, so the current declaration of it
-  (for `frame`, each entry of `frame.sites`) waits again;
-  `{withdrawn, in_force}`, `withdrawn` false when it was not approved.
-  Grants stay until revoked on their own routes. 400 `invalid_args` for a
-  name that needs no approval; 403 `draft`; same origin only.
+  name out of the approval, so the current declaration of it waits again.
+  For `frame` it takes out only the approved `frame.sites`, so each entry
+  waits again, and `frame.share`, which never waits, stays.
+  `{withdrawn, in_force}`, `withdrawn` false when nothing of the name was
+  approved (for `frame`, no site), and then nothing changes. Grants stay
+  until revoked on their own routes. 400 `invalid_args` for any other name;
+  403 `draft`; same origin only.
 - `GET /api/artifacts/<id>/permissions`: `{version, declared, in_force,
   approved, pending, net: {declared, waiting, grants, granted}, sample:
   {granted, granted_at}, db_read: [{source_id, title, granted_at}]}`: what
