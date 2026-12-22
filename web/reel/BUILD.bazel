@@ -195,9 +195,10 @@ py_binary(
 # deterministic recordings composed by compose/landing.sh with the pinned
 # ffmpeg, Chromium (for the cards) and Python. On demand (manual): the
 # local dev server (`just clax-dev-local`) builds it in the background, and
-# the production deploy builds it and uploads it to Cloudflare Stream
-# (.github/workflows/deploy-prod.yml). Outside the sandbox, as the
-# recordings are, for Chromium.
+# staging builds it for each release candidate and shows it
+# (.github/workflows/staging.yml), and Deploy prod uploads that same file to
+# Cloudflare Stream (.github/workflows/deploy-prod.yml). Outside the
+# sandbox, as the recordings are, for Chromium.
 genrule(
     name = "reel",
     srcs = [":%s_frames" % v for v in LANDING_CUT] + glob(
