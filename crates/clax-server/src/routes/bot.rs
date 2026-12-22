@@ -10,7 +10,9 @@
 //!   the caller's own flags, each person's defaults filled in (spec
 //!   2026-10-29-feedback-loop-design §10.3).
 //! - `GET /api/me/usage?week=<time>` → their runs and line totals of the
-//!   week the time falls in (this week without it); on a hosted daemon a
+//!   week the time falls in (this week without it), and `credits`, that
+//!   week's limit and spend as `week` of `GET /api/me/bot`; on a hosted
+//!   daemon a
 //!   run's `artifact_title` only while its artifact is in their reach.
 //! - `POST /api/bot/runs {thread_ids, artifact_id}` → `{run}`: a run of
 //!   threads of an artifact, acting for the caller. Refused before any

@@ -1,7 +1,11 @@
 //! The guards on every route the router mounts (`crate::router`, read
 //! from its source): live pages stay hidden from callers that may not see
-//! them ([`l10`]), and each handler declares its class for agents
-//! ([`agents`]).
+//! them ([`l10`]), each handler declares its class for agents
+//! ([`agents`]), and each `/api/` route names its operation and the MCP tool
+//! that reaches it ([`operations`]).
+
+#[cfg(test)]
+mod operations;
 
 /// Every route keeps live pages from callers that may not see them (spec
 /// 2026-10-05-chrome-overlay-design L10). The routes are read from the
