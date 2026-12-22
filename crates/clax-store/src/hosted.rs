@@ -911,20 +911,9 @@ impl Store {
 
     /// What anyone with artifact `aid`'s link may do there; `None` when it
     /// is not shared by link, does not exist, or was made by a revoked
-    /// person.
+    /// person ([`super::access::ClaxAccess::link`]).
     pub fn link_access(&self, aid: &str) -> Result<Option<LinkAccess>> {
-        self.with_read(|c| {
-            let v: Option<Option<String>> = c
-                .query_row(
-                    "SELECT a.link_access FROM artifacts a
-                       LEFT JOIN viewers m ON m.public_id = a.person
-                      WHERE a.id = ?1 AND a.deleted_at IS NULL AND m.person_revoked_at IS NULL",
-                    params![aid],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok(v.flatten().as_deref().and_then(LinkAccess::parse))
-        })
+        self.with_read(|c| Ok(super::access::record_in(c, aid)?.and_then(|r| r.link())))
     }
 
     /// Shares artifact `aid` by link with `access`, or stops (`None`, which
