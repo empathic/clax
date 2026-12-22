@@ -211,8 +211,7 @@ pub fn event_params(notice: &Value, line: &str) -> Value {
     if let Some(q) = notice["queue_id"].as_str() {
         v["meta"]["queue_id"] = json!(q);
     }
-    // A queue wake's notice says what woke it: `filed`, `reopened`,
-    // `released` or `claimed`.
+    // A queue wake's notice says what woke it: `filed` or `reopened`.
     if let Some(e) = notice["event"].as_str() {
         v["meta"]["queue_event"] = json!(e);
     }
@@ -366,8 +365,6 @@ mod tests {
         let mut wake = report.clone();
         wake["event"] = json!("reopened");
         assert_eq!(event_params(&wake, "x")["meta"]["queue_event"], "reopened");
-        wake["event"] = json!("claimed");
-        assert_eq!(event_params(&wake, "x")["meta"]["queue_event"], "claimed");
     }
 
     #[test]

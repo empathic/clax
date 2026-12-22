@@ -1279,21 +1279,19 @@ fn file_report(shim: &Shim, qid: &str, title: &str) -> String {
         .id
 }
 
-/// A `queue_consume` result's JSON, and the text of the feedback handed
-/// over with it (empty when none was).
-async fn consume(shim: &Shim, args: Value) -> (Value, String) {
+/// A `queue_consume` result's JSON.
+async fn consume(shim: &Shim, args: Value) -> Value {
     let r = shim.call("queue_consume", args).await;
-    let text = |i: usize| r.content[i].as_text().expect("text content").text.clone();
-    let v: Value = serde_json::from_str(&text(0)).expect("result text is JSON");
+    let text = &r.content[0].as_text().expect("text content").text;
+    let v: Value = serde_json::from_str(text).expect("result text is JSON");
     assert_ne!(r.is_error, Some(true), "{v}");
-    let handed = (1..r.content.len()).map(text).collect();
-    (v, handed)
+    v
 }
 
 /// `queue_consume` hosts `clax queue consume` for the shim's session: it
-/// starts it, the session is told of each claim, a report's files and
-/// instructions are in its `dir`, an outcome written there moves it to
-/// `ended`, `release` gives one back, and `stop` ends the process.
+/// starts it, a report's files and instructions are in its `dir`, an
+/// outcome written there moves it to `ended`, `release` gives one back, and
+/// `stop` ends the process.
 #[tokio::test]
 async fn queue_consume_runs_a_consumer_for_the_session() {
     let shim = Shim::start(None).await;
@@ -1323,19 +1321,13 @@ async fn queue_consume_runs_a_consumer_for_the_session() {
         .unwrap();
     assert!(added.status.success(), "{added:?}");
 
-    let (started, handed) = consume(&shim, json!({"queue": qid})).await;
+    let started = consume(&shim, json!({"queue": qid})).await;
     assert_eq!(started["running"], true, "{started}");
     assert_eq!(started["consumer"]["name"], "ci", "{started}");
     assert_eq!(started["parallel"], 1, "{started}");
     assert!(started["wake"]["do"].is_string(), "{started}");
 
-    // Each claim is told to the session, and handed over with a call.
-    let told = std::cell::RefCell::new(handed);
-    let status = || async {
-        let (v, handed) = consume(&shim, json!({"queue": qid})).await;
-        told.borrow_mut().push_str(&handed);
-        v
-    };
+    let status = || consume(&shim, json!({"queue": qid}));
     let held = until("the first report held", || async {
         let v = status().await;
         (v["held"][0]["report"] == fixed.as_str()).then_some(v)
@@ -1367,17 +1359,8 @@ async fn queue_consume_runs_a_consumer_for_the_session() {
         shim.get(&format!("/api/queues/{qid}/reports/{tid}")).await["report"].clone()
     };
     assert_eq!(report(&fixed).await["state"], "fix_proposed");
-    let told = told.take();
-    let claim = format!("This report was claimed for you by consumer \"ci\" of queue {qid}");
-    assert_eq!(told.matches(&claim).count(), 2, "{told}");
-    for tid in [&fixed, &released] {
-        assert!(
-            told.contains(&format!("thread {tid}\n")),
-            "the claim of {tid} was not handed over: {told}"
-        );
-    }
 
-    let (after, _) = consume(
+    let after = consume(
         &shim,
         json!({"queue": qid, "release": released, "note": "Needs the customer's data"}),
     )
@@ -1386,7 +1369,7 @@ async fn queue_consume_runs_a_consumer_for_the_session() {
         after
     } else {
         until("the release posted", || async {
-            let (v, _) = consume(&shim, json!({"queue": qid})).await;
+            let v = consume(&shim, json!({"queue": qid})).await;
             (v["held"] == json!([])).then_some(v)
         })
         .await
@@ -1397,7 +1380,7 @@ async fn queue_consume_runs_a_consumer_for_the_session() {
     assert_eq!(r["state"], "open", "{r}");
     assert!(r["claim"].is_null(), "{r}");
 
-    let (stopped, _) = consume(&shim, json!({"queue": qid, "stop": true})).await;
+    let stopped = consume(&shim, json!({"queue": qid, "stop": true})).await;
     assert_eq!(stopped["running"], false, "{stopped}");
     assert!(stopped.get("error").is_none(), "{stopped}");
     assert_eq!(stopped["ended"].as_array().unwrap().len(), 2, "{stopped}");

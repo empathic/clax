@@ -103,11 +103,6 @@ pub struct ConsumeArgs {
     /// Seconds between renewals of the claim while a report is worked.
     #[arg(long, hide = true, default_value_t = 120)]
     pub renew_secs: u64,
-    /// The agent session each claim is made for: the instance tells it of
-    /// each one, as a comment sent to it reaches it, while it is a live
-    /// session of a member of the queue.
-    #[arg(long, value_name = "ID")]
-    pub session: Option<String>,
     /// Stop as Ctrl-C does once standard input closes: for a process that
     /// starts this one with a pipe, so it cannot outlive it holding claims.
     #[arg(long)]
@@ -1013,8 +1008,6 @@ struct Run {
     renew_every: Duration,
     /// How long a report is held with no outcome before it is released.
     limit: Option<Duration>,
-    /// The agent session each claim is made for (`--session`).
-    session: Option<String>,
     /// The one report to work (`--report`): a refused claim is an error.
     report: Option<String>,
     once: bool,
@@ -1033,24 +1026,13 @@ struct Run {
 /// A refused call, a file that cannot be written, a worker that does not
 /// start (the claim released to retry), or [`Interrupted`].
 fn work(r: &Run, tid: &str) -> anyhow::Result<Option<Worked>> {
-    let body = match &r.session {
-        Some(sid) => json!({"session": sid}),
-        None => json!({}),
-    };
-    let lease = match r.c.post(&r.k.report(tid, "/claim"), &body) {
+    let lease = match r.c.post(&r.k.report(tid, "/claim"), &json!({})) {
         Ok(l) => l,
         Err(e) if r.report.is_none() && gone(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     let fence = lease["fence"].as_u64().unwrap_or_default();
     let tag = tag(tid, r.parallel);
-    if let Some(sid) = &r.session
-        && lease["told"] != true
-    {
-        eprintln!(
-            "{tag}clax queue consume: session {sid} was not told of the claim: it is not a live session of a member of the queue"
-        );
-    }
     let title = lease["report"]["artifact"]["title"]
         .as_str()
         .filter(|t| !t.trim().is_empty())
@@ -1362,9 +1344,6 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
     if let Some(r) = &a.report {
         check_id(r, "report")?;
     }
-    if let Some(s) = &a.session {
-        check_id(s, "session")?;
-    }
     let worker = match (&a.exec, a.agent) {
         (Some(p), _) => Some(Worker::Exec(p.clone())),
         (None, Some(agent)) => Some(Worker::Agent(agent)),
@@ -1443,7 +1422,6 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &ConsumeArgs) -> anyhow::Result<()>
             (Some(m), _) => Some(Duration::from_secs(m.saturating_mul(60))),
             (None, s) => s.map(Duration::from_secs),
         },
-        session: a.session.clone(),
         report: a.report.clone(),
         once: a.once,
         parallel: n > 1,

@@ -123,7 +123,7 @@ describe("clax_queue_consume", () => {
     expect(started).toMatchObject({ queue: QUEUE, running: true, consumer: consuming.consumer, parallel: 1, held: [], ended: [] });
     expect(started.wake).toMatchObject({ when_idle: expect.any(Boolean) });
     expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual([
-      "--json", "queue", "consume", QUEUE, "--parallel", "1", "--session", SESSION, "--stop-on-eof", "--limit", "60",
+      "--json", "queue", "consume", QUEUE, "--parallel", "1", "--stop-on-eof", "--limit", "60",
     ]);
     expect(readFileSync(join(dir, "channel"), "utf8").trim()).toBe("agent");
     expect(readFileSync(join(dir, "token"), "utf8").trim()).toBe("none");

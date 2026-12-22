@@ -1,9 +1,9 @@
 // The `clax queue consume` process `clax_queue_consume` runs for this Pi
 // session, one per queue, as the stdio shim runs one per session and queue
 // for the other harnesses (crates/clax-mcp/src/consume.rs, whose behaviour
-// this follows): the `clax` binary with `--json`, `--session`,
-// `--stop-on-eof` and `--limit`, and a pipe on its standard input that only
-// the extension holds. Its stdout lines (`consuming`, `claimed`, and each
+// this follows): the `clax` binary with `--json`, `--stop-on-eof` and
+// `--limit`, and a pipe on its standard input that only the extension
+// holds. Its stdout lines (`consuming`, `claimed`, and each
 // report's outcome line) are kept as a `Seen`, which the tool's status is
 // made from; the last lines of its stderr say why it ended.
 //
@@ -254,7 +254,7 @@ export class Consumers {
     }
     let started: Run;
     try {
-      started = await this.start(session, queue, ask);
+      started = await this.start(queue, ask);
     } catch (e) {
       throw new ConsumeError({ code: "consume_failed", message: `cannot run clax queue consume: ${e instanceof Error ? e.message : String(e)}` });
     }
@@ -270,9 +270,8 @@ export class Consumers {
     return out;
   }
 
-  /** Starts the process for `ask` on queue `queue`, made for session
-   * `session`, and reads its output. */
-  private async start(session: string, queue: string, ask: Ask): Promise<Run> {
+  /** Starts the process for `ask` on queue `queue`, and reads its output. */
+  private async start(queue: string, ask: Ask): Promise<Run> {
     const { home, env, port } = this.launch;
     const bin = await this.launch.bin();
     const args = [
@@ -280,7 +279,7 @@ export class Consumers {
       ...(port === undefined ? [] : ["--port", String(port)]),
       "queue", "consume", queue,
       "--parallel", String(ask.parallel ?? 1),
-      "--session", session, "--stop-on-eof",
+      "--stop-on-eof",
       "--limit", String(LIMIT_MINUTES),
       ...(ask.consumer === undefined ? [] : [`--as=${ask.consumer}`]),
     ];

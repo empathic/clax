@@ -1431,65 +1431,6 @@ impl Drop for Stop {
     }
 }
 
-#[test]
-fn consume_tells_the_session_named_of_each_claim() {
-    let d = Daemon::start();
-    let tid = d.file("Invoice 4821", "The total is wrong");
-    d.queue(&["consumer", "add", "ci", "--auto"]);
-    let sid = d.session("fixer");
-    let mut f = Follower::spawn(
-        &d,
-        &[&d.queue, "--session", &sid, "--once", "--poll-secs", "1"],
-    );
-    f.watching();
-    let (child, lines) = d.consume_piped(&["--once", "--json", "--session", &sid]);
-    let _stop = Stop(child.id());
-    json_line("the consuming line", &lines);
-    let claimed = json_line("the claimed line", &lines);
-    assert_eq!(claimed["report"], tid.as_str());
-
-    // The session hears of the claim, though it watched only the queue.
-    let told = clax_testkit::recv_within("the follower's line", &f.lines);
-    let v: Value = serde_json::from_str(&told).unwrap();
-    assert_eq!(v["event"], "claimed", "{v}");
-    assert_eq!(v["claimed_by"], "ci", "{v}");
-    assert_eq!(v["report_id"], tid.as_str(), "{v}");
-    assert_eq!(v["title"], "Invoice 4821", "{v}");
-
-    let dir = PathBuf::from(claimed["dir"].as_str().unwrap());
-    std::fs::write(dir.join("outcome.json"), r#"{"outcome":"release"}"#).unwrap();
-    json_line("the outcome line", &lines);
-    let out = exited(child);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert!(!stderr.contains("was not told"), "{stderr}");
-}
-
-#[test]
-fn consume_says_when_the_session_named_was_not_told() {
-    let d = Daemon::start();
-    d.file("Invoice 4821", "The total is wrong");
-    d.queue(&["consumer", "add", "ci", "--auto"]);
-    let (child, lines) = d.consume_piped(&["--once", "--session", "01J0000000000000000000000Z"]);
-    let _stop = Stop(child.id());
-    let l = clax_testkit::recv_within("the claimed line", &lines);
-    let dir = l.rsplit(" in ").next().unwrap().to_string();
-    std::fs::write(
-        Path::new(&dir).join("outcome.json"),
-        r#"{"outcome":"release"}"#,
-    )
-    .unwrap();
-    let out = exited(child);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert!(
-        stderr.contains(
-            "session 01J0000000000000000000000Z was not told of the claim: it is not a live session of a member of the queue"
-        ),
-        "{stderr}"
-    );
-}
-
 /// Starts `consume` without a worker with `args`, waits for its claim of
 /// the one report filed, stops it with `stop`, and checks it exited 130
 /// having released the report.

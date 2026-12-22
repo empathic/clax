@@ -84,11 +84,9 @@ pub enum Cmd {
     ///
     /// Each line is `{event, queue, report_id, title, url}` (`event`
     /// `filed`, `reopened`, `released` when a triage person ended the
-    /// session's claim, `claimed` when a consumer claimed a report for the
-    /// session, or `comment` for a comment on a report sent to the
-    /// session), with `reopened_by` for a reopen by a triage person,
-    /// `released_by` for a release and `claimed_by` (the consumer's name)
-    /// for a claim.
+    /// session's claim, or `comment` for a comment on a report sent to the
+    /// session), with `reopened_by` for a reopen by a triage person and
+    /// `released_by` for a release.
     /// The watch lasts until the session ends or `queue_watch` stops it.
     /// Once the queue is watched (and a report filed from then on reaches
     /// it), it says so once on stderr: `clax queue follow: watching queue
@@ -121,8 +119,7 @@ pub enum Cmd {
     /// `{"event":"consuming",…}`). Prints one line per report when it is
     /// done: its outcome and its address. --parallel N holds up to N
     /// reports at once. --limit M releases a report held M minutes with no
-    /// outcome. --session names the agent session each claim is made for,
-    /// which the instance tells of it.
+    /// outcome.
     ///
     /// Runs with your own credentials (the local daemon, a `clax connect`
     /// connection, or with --remote a `clax remote` sign-in), as any
@@ -1054,9 +1051,8 @@ fn act(cli: &crate::Cli, c: &Client, a: &ActArgs, action: &str, body: Value) -> 
 }
 
 /// The JSON line `queue follow` prints for notice `n` when it is of queue
-/// `qid`: `{event, queue, report_id, title, url}` and `reopened_by`,
-/// `released_by` and `claimed_by` when present; `None` for a notice of
-/// anything else.
+/// `qid`: `{event, queue, report_id, title, url}` and `reopened_by` and
+/// `released_by` when present; `None` for a notice of anything else.
 fn event_line(n: &Value, qid: &str) -> Option<Value> {
     if n["queue_id"].as_str() != Some(qid) {
         return None;
@@ -1068,10 +1064,11 @@ fn event_line(n: &Value, qid: &str) -> Option<Value> {
         "title": n["title"],
         "url": n["url"],
     });
-    for by in ["reopened_by", "released_by", "claimed_by"] {
-        if let Some(name) = n[by].as_str() {
-            e[by] = json!(name);
-        }
+    if let Some(by) = n["reopened_by"].as_str() {
+        e["reopened_by"] = json!(by);
+    }
+    if let Some(by) = n["released_by"].as_str() {
+        e["released_by"] = json!(by);
     }
     Some(e)
 }
@@ -1187,13 +1184,6 @@ mod tests {
             event_line(&wake, q).unwrap(),
             json!({"event": "reopened", "queue": q, "report_id": "t1", "title": "Invoice",
                 "url": "https://x/a", "reopened_by": "Ada for its reporter"})
-        );
-        let claimed = json!({"queue_id": q, "event": "claimed", "thread_id": "t1",
-            "title": "Invoice", "url": "https://x/a", "claimed_by": "ci"});
-        assert_eq!(
-            event_line(&claimed, q).unwrap(),
-            json!({"event": "claimed", "queue": q, "report_id": "t1", "title": "Invoice",
-                "url": "https://x/a", "claimed_by": "ci"})
         );
         let comment = json!({"queue_id": q, "thread_id": "t1", "title": "I", "url": "u"});
         assert_eq!(event_line(&comment, q).unwrap()["event"], "comment");

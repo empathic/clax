@@ -1,7 +1,7 @@
 //! The `clax queue consume` processes the stdio shim runs for
 //! `queue_consume`: one per (Clax session, queue), started as this same
-//! `clax` binary on the shim's home and port, with `--json`, `--session`,
-//! `--stop-on-eof` and `--limit`, and a pipe on its standard input that only
+//! `clax` binary on the shim's home and port, with `--json`, `--stop-on-eof`
+//! and `--limit`, and a pipe on its standard input that only
 //! the shim holds. Its stdout lines (`consuming`, `claimed`, and each
 //! report's outcome line) are kept as [`Seen`], which the tool's status is
 //! made from; the last lines of its stderr say why it ended.
@@ -393,7 +393,7 @@ impl Consumers {
             }
             return Ok(out);
         }
-        let run = self.start(session, queue, &ask).map_err(|e| {
+        let run = self.start(queue, &ask).map_err(|e| {
             error(
                 "consume_failed",
                 format!("cannot run clax queue consume: {e}"),
@@ -429,15 +429,15 @@ impl Consumers {
         Ok(out)
     }
 
-    /// Starts the process for `ask` on queue `queue`, made for session
-    /// `session`, and the tasks that read its output and reap it.
-    fn start(&self, session: &str, queue: &str, ask: &Ask) -> std::io::Result<Run> {
+    /// Starts the process for `ask` on queue `queue`, and the tasks that
+    /// read its output and reap it.
+    fn start(&self, queue: &str, ask: &Ask) -> std::io::Result<Run> {
         let i = &self.inner;
         let mut cmd = tokio::process::Command::new(&i.exe);
         cmd.args(["--json", "--port", &i.port.to_string(), "queue", "consume"])
             .arg(queue)
             .args(["--parallel", &ask.parallel.unwrap_or(1).to_string()])
-            .args(["--session", session, "--stop-on-eof"])
+            .arg("--stop-on-eof")
             .args(["--limit", &LIMIT_MINUTES.to_string()]);
         if let Some(k) = &ask.consumer {
             cmd.arg(format!("--as={k}"));
