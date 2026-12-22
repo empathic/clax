@@ -130,9 +130,11 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
 - `net` (Clax's own): `fetch(url, {method, headers, body})` resolves
   `{status, ok, url, headers, text(), json()}`, made by the daemon (the
   page itself cannot connect). Declare every host,
-  `{"net": {"hosts": ["api.example.com"]}}`; only `https` URLs on those
-  hosts are fetched, at most 5 MB each way and 20 s. The person is asked
-  once per app for its host list. Only the person's own views get it:
+  `{"net": {"hosts": ["api.example.com"]}}`, or `["*"]` for any site
+  (a feed reader, say); `https` and `http` URLs on those hosts are
+  fetched, an `http` one over `https` when the host answers there, at
+  most 5 MB each way and 20 s. The person is asked once per app for its
+  host list. Only the person's own views get it:
   elsewhere `clax.net.available` is `false`. Types:
   `net/1.0/net.d.ts`.
 - `shell` (Clax's own): `highlight(control)` rings one of Clax's controls,

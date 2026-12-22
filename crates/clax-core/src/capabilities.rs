@@ -82,6 +82,17 @@ pub fn validate(caps: &Value) -> Result<()> {
 /// Most hosts one `net` declaration may list.
 pub const MAX_NET_HOSTS: usize = 32;
 
+/// The `net.hosts` entry that stands for every host: a declaration that
+/// lists it asks for any site, and its approval and grant cover any host.
+pub const ANY_HOST: &str = "*";
+
+/// How a `net.hosts` entry is named to a person: itself, or `any site`
+/// for [`ANY_HOST`].
+#[must_use]
+pub fn host_words(host: &str) -> &str {
+    if host == ANY_HOST { "any site" } else { host }
+}
+
 /// Whether `h` is a lowercase DNS name with at least two labels whose last
 /// label is not numeric (so never an IP address), without a port, a
 /// wildcard or a trailing dot.
@@ -102,8 +113,9 @@ fn is_host_name(h: &str) -> bool {
 
 /// The hosts `capabilities.net.hosts` declares, in declaration order: `None`
 /// when `net` is not declared. A declared `net` lists 1 to
-/// [`MAX_NET_HOSTS`] distinct lowercase host names (`api.example.com`; no
-/// scheme, port, path, wildcard or IP address).
+/// [`MAX_NET_HOSTS`] distinct entries, each a lowercase host name
+/// (`api.example.com`; no scheme, port, path, partial wildcard or IP
+/// address) or [`ANY_HOST`].
 ///
 /// # Errors
 /// `invalid_capabilities` naming the problem.
@@ -124,10 +136,10 @@ pub fn net_hosts(caps: &Value) -> Result<Option<Vec<String>>> {
     for h in hosts {
         let h = h
             .as_str()
-            .filter(|h| is_host_name(h))
+            .filter(|h| *h == ANY_HOST || is_host_name(h))
             .ok_or_else(|| {
                 bad(format!(
-                    "capabilities.net.hosts: {h} is not a lowercase host name such as \"api.example.com\""
+                    "capabilities.net.hosts: {h} is not a lowercase host name such as \"api.example.com\", nor \"*\" for any site"
                 ))
             })?;
         if !out.iter().any(|o| o == h) {
@@ -183,7 +195,8 @@ fn label(name: &str) -> &str {
 }
 
 /// What `p` asks for, in words for a person: `the internet
-/// (api.example.com), Claude`. The names come in the order the
+/// (api.example.com), Claude`, or `the internet (any site)` for
+/// [`ANY_HOST`]. The names come in the order the
 /// declaration lists them, with `net` first when only new hosts are
 /// pending; `net` carries its new hosts. The Clax shell's approval bar
 /// (`web/shell/src/caps/approval.ts`) uses the same labels.
@@ -197,7 +210,8 @@ pub fn describe(p: &Added) -> String {
         .into_iter()
         .map(|n| {
             if n == "net" && !p.hosts.is_empty() {
-                format!("{} ({})", label(n), p.hosts.join(", "))
+                let hosts: Vec<&str> = p.hosts.iter().map(|h| host_words(h)).collect();
+                format!("{} ({})", label(n), hosts.join(", "))
             } else {
                 label(n).to_string()
             }
@@ -373,6 +387,8 @@ mod tests {
             json!({"self": {}, "downloads": {}, "assets": {}, "room": {"topics": {"chat": "interact"}}}),
             json!({"db": {"read": ["7q3k9mzx2b4t"], "share": {"read": ["8r4m0nay3c5v"]}}}),
             json!({"net": {"hosts": ["api.example.com", "x-1.example.co.uk"]}}),
+            json!({"net": {"hosts": ["*"]}}),
+            json!({"net": {"hosts": ["api.example.com", "*"]}}),
             json!({"shell": {}}),
         ] {
             validate(&ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
@@ -490,6 +506,8 @@ mod tests {
             json!({"net": {"hosts": ["https://api.example.com"]}}),
             json!({"net": {"hosts": ["api.example.com:8443"]}}),
             json!({"net": {"hosts": ["*.example.com"]}}),
+            json!({"net": {"hosts": ["**"]}}),
+            json!({"net": {"hosts": ["*.com"]}}),
             json!({"net": {"hosts": ["API.example.com"]}}),
             json!({"net": {"hosts": ["localhost"]}}),
             json!({"net": {"hosts": ["10.0.0.1"]}}),
