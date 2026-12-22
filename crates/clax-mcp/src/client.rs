@@ -1163,6 +1163,59 @@ impl DaemonClient {
             .await
     }
 
+    /// `GET /api/inbox?…`: `{items, next_cursor, unread, total?}`,
+    /// the person's inbox items matching `query`.
+    pub async fn inbox(&self, query: &[(&str, String)]) -> Result<Value> {
+        self.json(|c| c.request(reqwest::Method::GET, "/api/inbox").query(query))
+            .await
+    }
+
+    /// `GET /api/inbox/summary`: `{unread, waiting, questions, latest}`.
+    pub async fn inbox_summary(&self) -> Result<Value> {
+        self.json(|c| c.request(reqwest::Method::GET, "/api/inbox/summary"))
+            .await
+    }
+
+    /// `GET /api/inbox/<id>`: `{item}`.
+    pub async fn inbox_item(&self, id: &str) -> Result<Value> {
+        let path = format!("/api/inbox/{}", encode_segment(id));
+        self.json(|c| c.request(reqwest::Method::GET, &path)).await
+    }
+
+    /// `POST /api/inbox/read` with `body` (`{ids}`, or `{all, filter, upto}`):
+    /// `{marked, unread, undecided}`.
+    pub async fn inbox_mark_read(&self, body: &Value) -> Result<Value> {
+        self.json(|c| {
+            c.request(reqwest::Method::POST, "/api/inbox/read")
+                .json(body)
+        })
+        .await
+    }
+
+    /// `POST /api/inbox/<id>/unread`: `{item, unread, undecided}`.
+    pub async fn inbox_mark_unread(&self, id: &str) -> Result<Value> {
+        let path = format!("/api/inbox/{}/unread", encode_segment(id));
+        self.json(|c| c.request(reqwest::Method::POST, &path)).await
+    }
+
+    /// `GET /api/artifacts/<id>/permissions`: what the artifact's page
+    /// declares and what it may do.
+    pub async fn permissions(&self, id: &str) -> Result<Value> {
+        let path = format!("/api/artifacts/{id}/permissions");
+        self.json(|c| c.request(reqwest::Method::GET, &path)).await
+    }
+
+    /// `GET /api/me/usage?week=`: the person's Clax agent runs and their
+    /// cost in `week` (this week by default).
+    pub async fn usage(&self, week: Option<&str>) -> Result<Value> {
+        let query: Vec<(&str, &str)> = week.map(|w| ("week", w)).into_iter().collect();
+        self.json(|c| {
+            c.request(reqwest::Method::GET, "/api/me/usage")
+                .query(&query)
+        })
+        .await
+    }
+
     /// `GET /api/queues`: `{queues}`, the queues the caller's person is a
     /// member of.
     pub async fn queues(&self) -> Result<Value> {

@@ -25,6 +25,9 @@ import { binaryVersion, claxHome, discover, endpointOf, ensure, installedBinary,
 /** Default cap on the bytes `read` returns. */
 export const DEFAULT_READ_MAX_BYTES = 200_000;
 
+/** Most items one `inbox_mark` marks unread: each is a request of its own. */
+const MAX_UNREAD_IDS = 50;
+
 /** The published path of an artifact's page. */
 const INDEX = "index.html";
 
@@ -76,8 +79,41 @@ const PublishArgs = Type.Object({
 const ReadArgs = Type.Object({
   url_or_id: str("Artifact URL or ID. A URL naming a version (`/a/<id>/v/<n>`) selects that version unless `version` is given."),
   path: opt(str("Published path to read; defaults to index.html.")),
-  version: opt(version("Version to read; defaults to the URL's version, else the current version.")),
+  version: opt(Type.Union([
+    version("A version's number."),
+    Type.Literal("latest"),
+  ], { description: "Version to read: a number, or `latest` for the current version whatever version the URL names. Defaults to the URL's version, else the current version." })),
   max_bytes: opt(Type.Integer({ minimum: 0, description: "Most bytes of content to return (default 200000); longer files are cut and flagged `truncated`." })),
+}, strict);
+
+const VersionsArgs = Type.Object({
+  url_or_id: urlOrId,
+  limit: opt(Type.Integer({ minimum: 0, description: "Most versions to return, newest first; every one by default." })),
+}, strict);
+
+const inboxKinds = "reply, version, published, question, finished, approval, connection, ended, push, remote_request, queue_request, access";
+
+const InboxArgs = Type.Object({
+  item_id: opt(str("One item's ID: that item alone, with no other argument.")),
+  state: opt(Type.Unsafe<"unread" | "read" | "all">({ type: "string", enum: ["unread", "read", "all"], description: "`unread` (default), `read` or `all`; with `waiting`, `all` by default." })),
+  waiting: opt(Type.Boolean({ description: "Only what waits on the person, oldest first: open questions, undecided approval requests, and replies nobody has answered." })),
+  kinds: opt(Type.Array(Type.String(), { description: `Only these kinds: ${inboxKinds}.` })),
+  artifact_id: opt(str("Only items about this artifact: its ID, or `none` for those about none.")),
+  limit: opt(Type.Integer({ minimum: 0, description: "Most items to return." })),
+  before: opt(str("The `next_cursor` of the page before this one.")),
+}, strict);
+
+const InboxMarkArgs = Type.Object({
+  item_ids: opt(Type.Array(Type.String(), { description: "The items to mark, by ID. Exactly one of `item_ids` and `all`." })),
+  all: opt(Type.Boolean({ description: "Mark every unread item read, up to `upto`." })),
+  upto: opt(Type.Integer({ description: "With `all`, required: the highest `seq` `inbox` gave, so an item made since stays unread." })),
+  kinds: opt(Type.Array(Type.String(), { description: "With `all`: only these kinds, as in `inbox`." })),
+  artifact_id: opt(str("With `all`: only items about this artifact (its ID, or `none`).")),
+  read: opt(Type.Boolean({ description: "`true` (default) marks read; `false` marks `item_ids` unread (at most 50)." })),
+}, strict);
+
+const UsageArgs = Type.Object({
+  week: opt(str("A date (YYYY-MM-DD) or RFC 3339 time in the week asked for; this week by default.")),
 }, strict);
 
 const ListArgs = Type.Object({
@@ -1668,7 +1704,8 @@ class Tools {
   /** `read`'s result for artifact `id`, whose `{artifact, versions}` are
    * `got`, its files read by `bytes`. */
   private async readFile(a: Static<typeof ReadArgs>, id: string, urlVersion: number | undefined, got: Json, bytesOf: (n: number, path: string) => Promise<Buffer>): Promise<Json> {
-    const n = a.version ?? urlVersion ?? Number(got.artifact?.current_version ?? 0);
+    const current = Number(got.artifact?.current_version ?? 0);
+    const n = a.version === "latest" ? current : a.version ?? urlVersion ?? current;
     const version = (got.versions ?? []).find((v: Json) => v.n === n);
     if (!version) throw notFound(`artifact ${id} has no version ${n}`);
     const path = a.path ?? INDEX;
@@ -1687,6 +1724,93 @@ class Tools {
     if (isText(contentType)) out.content = textPrefix(bytes, max);
     else if (bytes.length <= max) out.content_base64 = bytes.toString("base64");
     return out;
+  }
+
+  async versions(ctx: ExtensionContext, a: Static<typeof VersionsArgs>): Promise<Json> {
+    const c = this.clientFor(ctx);
+    const t = await this.resolveAny(c, a.url_or_id);
+    const got = await this.call(() => c.get(t.api));
+    const latest = got.artifact?.current_version ?? null;
+    const all: Json[] = [...(got.versions ?? [])].sort((x: Json, y: Json) => y.n - x.n);
+    const versions = all.slice(0, a.limit ?? Infinity).map(v => {
+      const publisher = { session_id: v.session_id ?? null, agent: v.agent ?? null, harness: v.agent_harness ?? null };
+      return {
+        version: v.n,
+        latest: v.n === latest,
+        created_at: v.created_at ?? null,
+        label: v.label ?? null,
+        note: v.note ?? null,
+        publisher: Object.values(publisher).every(x => x === null) ? null : publisher,
+      };
+    });
+    const out: Json = { artifact_id: t.id, latest, total: all.length, versions };
+    if (t.remote !== undefined) {
+      out.url = t.remote.url;
+      out.remote = { origin: t.remote.origin, name: t.remote.name };
+    }
+    return out;
+  }
+
+  async inbox(ctx: ExtensionContext, a: Static<typeof InboxArgs>): Promise<Json> {
+    const c = this.clientFor(ctx);
+    const query = new URLSearchParams();
+    if (a.waiting) query.set("waiting", "1");
+    if (a.kinds) query.set("kind", a.kinds.join(","));
+    if (a.artifact_id !== undefined) query.set("artifact", a.artifact_id);
+    if (a.limit !== undefined) query.set("limit", String(a.limit));
+    if (a.before !== undefined) query.set("before", a.before);
+    if (a.item_id !== undefined) {
+      const id = a.item_id;
+      if (query.size > 0 || a.state !== undefined) throw invalid("`item_id` goes with no other argument");
+      return this.call(() => c.inboxItem(id));
+    }
+    query.set("read", a.state ?? (a.waiting ? "all" : "unread"));
+    const out = await this.call(() => c.inbox(query));
+    out.waiting = (await this.call(() => c.inboxSummary())).waiting ?? null;
+    return out;
+  }
+
+  async inboxMark(ctx: ExtensionContext, a: Static<typeof InboxMarkArgs>): Promise<Json> {
+    const read = a.read ?? true;
+    const all = a.all ?? false;
+    if ((a.item_ids !== undefined) === all) throw invalid("pass exactly one of `item_ids` and `all: true`");
+    const c = this.clientFor(ctx);
+    if (a.item_ids !== undefined) {
+      if (a.upto !== undefined || a.kinds !== undefined || a.artifact_id !== undefined) {
+        throw invalid("`upto`, `kinds` and `artifact_id` go with `all`");
+      }
+      const ids = a.item_ids;
+      return read ? this.call(() => c.inboxMarkRead({ ids })) : this.inboxUnread(c, ids);
+    }
+    if (!read) throw invalid("`read: false` takes `item_ids`");
+    if (a.upto === undefined) throw invalid("`all` needs `upto`: the highest `seq` `inbox` gave");
+    const filter: Json = {};
+    if (a.kinds) filter.kind = a.kinds;
+    if (a.artifact_id !== undefined) filter.artifact = a.artifact_id;
+    const upto = a.upto;
+    return this.call(() => c.inboxMarkRead({ all: true, filter, upto }));
+  }
+
+  /** Marks each of `given` unread, stopping at the first that fails. */
+  private async inboxUnread(c: DaemonClient, given: string[]): Promise<Json> {
+    const ids = [...new Set(given)].sort();
+    if (ids.length === 0 || ids.length > MAX_UNREAD_IDS) {
+      throw invalid(`\`read: false\` takes 1 to ${MAX_UNREAD_IDS} \`item_ids\``);
+    }
+    let unread: number | null = null;
+    for (const id of ids) unread = (await this.call(() => c.inboxMarkUnread(id))).unread ?? null;
+    return { marked: ids.length, unread, undecided: 0 };
+  }
+
+  async permissions(ctx: ExtensionContext, a: Static<typeof TargetArgs>): Promise<Json> {
+    const c = this.clientFor(ctx);
+    const { id } = await this.resolveRef(c, a.url_or_id);
+    return { ...(await this.call(() => c.permissions(id))), artifact_id: id };
+  }
+
+  async usage(ctx: ExtensionContext, a: Static<typeof UsageArgs>): Promise<Json> {
+    const c = this.clientFor(ctx);
+    return this.call(() => c.usage(a.week));
   }
 
   async list(ctx: ExtensionContext, a: Static<typeof ListArgs>): Promise<Json> {
@@ -3081,9 +3205,29 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       "Publish an HTML page (artifact) to the local Clax server, or a new version of one",
       PublishArgs, (ctx, a) => tools.publish(ctx, a));
     define("read", "Clax read",
-      "Read a published file (index.html by default) of an artifact's current or given version, as stored, before serve-time wrapping. Text is cut at `max_bytes` (default 200000) with `truncated: true`; binary files come back as `content_base64` when under the cap.",
+      "Read a published file (index.html by default) of an artifact's current or given version, as stored, before serve-time wrapping. `version` is a number or `latest`, which is the current version even when the URL names another; the result's `version` is the number read. Text is cut at `max_bytes` (default 200000) with `truncated: true`; binary files come back as `content_base64` when under the cap.",
       "Read a published file of a Clax artifact version",
       ReadArgs, (ctx, a) => tools.read(ctx, a));
+    define("versions", "Clax versions",
+      "List an artifact's versions, newest first: each one's number, date, label, change note and publisher (its agent, harness and session; null for the person's own), with `latest: true` on the current one. Read one with `read`.",
+      "List a Clax artifact's versions, newest first",
+      VersionsArgs, (ctx, a) => tools.versions(ctx, a));
+    define("permissions", "Clax permissions",
+      "Show what an artifact's page asks for and what it is allowed: its declared capabilities, the grants in force, and what waits on the person. Reads only; ask for more with `grant_access`.",
+      "Show what a Clax artifact asks for and is allowed",
+      TargetArgs, (ctx, a) => tools.permissions(ctx, a));
+    define("inbox", "Clax inbox",
+      "Read your person's Clax inbox, unread items newest first: replies, new versions, questions, approval requests and finished agents, with `unread` and `waiting` counts. `waiting: true` lists only what waits on them, `item_id` gives one item. Text by people whose words you may not read yet is withheld.",
+      "Read the person's Clax inbox",
+      InboxArgs, (ctx, a) => tools.inbox(ctx, a));
+    define("inbox_mark", "Clax inbox mark",
+      "Mark items of your person's inbox read, for them: `item_ids`, or `all: true` with `upto`; `read: false` marks `item_ids` unread. An item that still asks the person to decide stays unread, counted in `undecided`: only they answer it. Recorded as done by you on their behalf.",
+      "Mark items of the person's Clax inbox read or unread",
+      InboxMarkArgs, (ctx, a) => tools.inboxMark(ctx, a));
+    define("usage", "Clax usage",
+      "Show your person's Clax agent runs and what they cost in one week (this week by default), as their usage page does.",
+      "Show the person's Clax agent runs and cost in a week",
+      UsageArgs, (ctx, a) => tools.usage(ctx, a));
     define("list", "Clax list",
       "List artifacts, pinned first and then most recently updated, with their URLs, current versions and tags. `scope: mine` lists only those this session created; `tags` only those carrying every tag named.",
       "List Clax artifacts with their URLs and current versions",

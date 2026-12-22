@@ -1,6 +1,7 @@
 use clax_mcp::tools::{
-    AssetUploadArgs, DeleteArgs, FileArg, FileEncoding, ForkArgs, ListArgs, ListScope, PublishArgs,
-    ReadArgs, StatusArgs, TagArgs, TagsArgs, TargetArgs,
+    AssetUploadArgs, DeleteArgs, FileArg, FileEncoding, ForkArgs, InboxArgs, InboxMarkArgs,
+    ListArgs, ListScope, PublishArgs, ReadArgs, StatusArgs, TagArgs, TagsArgs, TargetArgs,
+    UsageArgs, VersionRef, VersionsArgs,
 };
 use clax_mcp::{ClaxTools, DaemonClient};
 use clax_testkit::TestServer;
@@ -115,7 +116,7 @@ async fn publish_then_read_round_trips_the_page_and_files() {
     let old = ok(t
         .read(Parameters(ReadArgs {
             url_or_id: id,
-            version: Some(1),
+            version: Some(VersionRef::Number(1)),
             ..Default::default()
         }))
         .await);
@@ -945,7 +946,7 @@ async fn read_accepts_every_url_form_and_takes_the_version_from_it() {
     let r = ok(t
         .read(Parameters(ReadArgs {
             url_or_id: format!("http://localhost:{port}/a/{id}/v/1"),
-            version: Some(2),
+            version: Some(VersionRef::Number(2)),
             ..Default::default()
         }))
         .await);
@@ -1696,4 +1697,260 @@ async fn a_publish_whose_tags_are_refused_lands_and_reports_tags_error() {
     assert_eq!(r["version"], 2, "{r}");
     assert_eq!(r["tags_error"]["code"], "too_many_tags", "{r}");
     assert_eq!(r["tags"].as_array().unwrap().len(), max, "{r}");
+}
+
+/// `args` as a harness sends them, decoded.
+fn args<T: serde::de::DeserializeOwned>(v: Value) -> Parameters<T> {
+    Parameters(serde_json::from_value(v).expect("valid arguments"))
+}
+
+#[tokio::test]
+async fn versions_lists_newest_first_and_latest_reads_past_a_pinned_url() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let port = ts.addr.port();
+    let p = ok(t.publish(Parameters(html("Board", "<h1>one</h1>"))).await);
+    let id = p["artifact_id"].as_str().unwrap().to_string();
+
+    // One version: it is the latest.
+    let v = ok(t
+        .versions(args::<VersionsArgs>(serde_json::json!({"url_or_id": &id})))
+        .await);
+    assert_eq!(
+        (&v["artifact_id"], &v["latest"], &v["total"]),
+        (
+            &serde_json::json!(id),
+            &serde_json::json!(1),
+            &serde_json::json!(1)
+        )
+    );
+    assert_eq!(v["versions"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["versions"][0]["latest"], true);
+    let r = ok(t
+        .read(args::<ReadArgs>(
+            serde_json::json!({"url_or_id": &id, "version": "latest"}),
+        ))
+        .await);
+    assert_eq!(r["version"], 1);
+
+    ok(t.publish(Parameters(PublishArgs {
+        id: Some(id.clone()),
+        if_version: Some(1),
+        label: Some("teal".into()),
+        note: Some("Made it teal".into()),
+        ..html("Board", "<h1>two</h1>")
+    }))
+    .await);
+    let pinned = format!("http://localhost:{port}/a/{id}/v/1");
+    let v = ok(t
+        .versions(args::<VersionsArgs>(
+            serde_json::json!({"url_or_id": &pinned}),
+        ))
+        .await);
+    assert_eq!(
+        (v["latest"].as_u64(), v["total"].as_u64()),
+        (Some(2), Some(2))
+    );
+    let (new, old) = (&v["versions"][0], &v["versions"][1]);
+    assert_eq!((&new["version"], &new["latest"]), (&2.into(), &true.into()));
+    assert_eq!(
+        (&old["version"], &old["latest"]),
+        (&1.into(), &false.into())
+    );
+    assert_eq!(
+        (&new["label"], &new["note"]),
+        (&"teal".into(), &"Made it teal".into())
+    );
+    assert!(new["created_at"].is_string(), "{v}");
+    assert!(new.get("publisher").is_some(), "{v}");
+    let v = ok(t
+        .versions(args::<VersionsArgs>(
+            serde_json::json!({"url_or_id": &id, "limit": 1}),
+        ))
+        .await);
+    assert_eq!(
+        (v["versions"].as_array().unwrap().len(), v["total"].as_u64()),
+        (1, Some(2))
+    );
+
+    // The URL's version, unless `latest` is asked for by name.
+    for (version, n, page) in [
+        (Value::Null, 1, "<h1>one</h1>"),
+        ("latest".into(), 2, "<h1>two</h1>"),
+        (2.into(), 2, "<h1>two</h1>"),
+    ] {
+        let r = ok(t
+            .read(args::<ReadArgs>(
+                serde_json::json!({"url_or_id": &pinned, "version": version}),
+            ))
+            .await);
+        assert_eq!(
+            (r["version"].as_u64(), r["content"].as_str()),
+            (Some(n), Some(page))
+        );
+    }
+    let e = serde_json::from_value::<ReadArgs>(
+        serde_json::json!({"url_or_id": &id, "version": "newest"}),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("\"latest\""), "{e}");
+    let e = err(t
+        .versions(args::<VersionsArgs>(
+            serde_json::json!({"url_or_id": "aaaaaaaaaaaa"}),
+        ))
+        .await);
+    assert_eq!(e["error"]["code"], "not_found", "{e}");
+}
+
+#[tokio::test]
+async fn a_versions_publisher_is_the_agent_that_published_it() {
+    let ts = TestServer::spawn().await;
+    let sid = ts.register_session("claude", "h1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let a = ts.publish_as(&sid, "Board", "<h1>Board</h1>").await;
+    let id = a["artifact"]["id"].as_str().unwrap();
+    let v = ok(tools_for(&ts)
+        .versions(args::<VersionsArgs>(serde_json::json!({"url_or_id": id})))
+        .await);
+    let by = &v["versions"][0]["publisher"];
+    assert_eq!(
+        (&by["session_id"], &by["harness"]),
+        (&sid.into(), &"claude".into()),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn inbox_reads_and_marks_the_persons_items_and_leaves_their_decisions() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let sid = ts.register_session("claude", "h1").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let a = ts.publish_as(&sid, "Board", "<h1>Board</h1>").await;
+    let aid = a["artifact"]["id"].as_str().unwrap().to_string();
+    let th = ts.thread_as_owner(&aid, "make it blue").await;
+    ts.reply_as_agent(&sid, &aid, th["id"].as_str().unwrap(), "Done: blue")
+        .await;
+    ts.ask(
+        &sid,
+        serde_json::json!({"source": "ask", "questions": [{"question": "Teal?", "header": "Colour",
+            "options": [{"label": "Teal"}, {"label": "Amber"}]}]}),
+    )
+    .await;
+
+    let all = ok(t.inbox(args::<InboxArgs>(serde_json::json!({}))).await);
+    let unread = all["unread"].as_u64().unwrap();
+    assert_eq!(
+        all["items"].as_array().unwrap().len() as u64,
+        unread,
+        "{all}"
+    );
+    assert_eq!(all["waiting"], 2, "the question and the reply: {all}");
+    let replies = ok(t
+        .inbox(args::<InboxArgs>(
+            serde_json::json!({"kinds": ["reply"], "artifact_id": &aid}),
+        ))
+        .await);
+    assert_eq!(replies["items"].as_array().unwrap().len(), 1, "{replies}");
+    let item = replies["items"][0]["id"].as_str().unwrap().to_string();
+    let one = ok(t
+        .inbox(args::<InboxArgs>(serde_json::json!({"item_id": &item})))
+        .await);
+    assert_eq!(one["item"]["reply"]["body"], "Done: blue", "{one}");
+    let waiting = ok(t
+        .inbox(args::<InboxArgs>(serde_json::json!({"waiting": true})))
+        .await);
+    assert_eq!(waiting["items"].as_array().unwrap().len(), 2, "{waiting}");
+
+    // One read, then unread again.
+    let m = ok(t
+        .inbox_mark(args::<InboxMarkArgs>(
+            serde_json::json!({"item_ids": [&item]}),
+        ))
+        .await);
+    assert_eq!(
+        (m["marked"].as_u64(), m["unread"].as_u64()),
+        (Some(1), Some(unread - 1))
+    );
+    let read = ok(t
+        .inbox(args::<InboxArgs>(serde_json::json!({"state": "read"})))
+        .await);
+    assert_eq!(read["items"][0]["id"], item.as_str(), "{read}");
+    let m = ok(t
+        .inbox_mark(args::<InboxMarkArgs>(
+            serde_json::json!({"item_ids": [&item], "read": false}),
+        ))
+        .await);
+    assert_eq!(
+        (m["marked"].as_u64(), m["unread"].as_u64()),
+        (Some(1), Some(unread))
+    );
+
+    // All: the question stays the person's.
+    let m = ok(t
+        .inbox_mark(args::<InboxMarkArgs>(
+            serde_json::json!({"all": true, "upto": all["items"][0]["seq"]}),
+        ))
+        .await);
+    assert_eq!(
+        (
+            m["marked"].as_u64(),
+            m["unread"].as_u64(),
+            m["undecided"].as_u64()
+        ),
+        (Some(unread - 1), Some(1), Some(1)),
+        "{m}"
+    );
+
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"item_ids": [&item], "all": true}),
+        serde_json::json!({"item_ids": [&item], "upto": 3}),
+        serde_json::json!({"all": true}),
+        serde_json::json!({"all": true, "upto": 3, "read": false}),
+        serde_json::json!({"item_ids": [], "read": false}),
+    ] {
+        let e = err(t.inbox_mark(args::<InboxMarkArgs>(bad.clone())).await);
+        assert_eq!(e["error"]["code"], "invalid_args", "{bad}: {e}");
+    }
+    let e = err(t
+        .inbox(args::<InboxArgs>(
+            serde_json::json!({"item_id": &item, "waiting": true}),
+        ))
+        .await);
+    assert_eq!(e["error"]["code"], "invalid_args", "{e}");
+}
+
+#[tokio::test]
+async fn permissions_and_usage_read_what_the_person_sees() {
+    let ts = TestServer::spawn().await;
+    let t = tools_for(&ts);
+    let p = ok(t.publish(Parameters(html("Board", "<h1>hi</h1>"))).await);
+    let id = p["artifact_id"].as_str().unwrap();
+    let v = ok(t
+        .permissions(Parameters(TargetArgs {
+            url_or_id: id.into(),
+        }))
+        .await);
+    assert_eq!(
+        (&v["artifact_id"], &v["version"]),
+        (&id.into(), &1.into()),
+        "{v}"
+    );
+    assert_eq!(v["sample"]["granted"], false, "{v}");
+    for week in [
+        serde_json::json!({}),
+        serde_json::json!({"week": "2026-12-21"}),
+    ] {
+        let v = ok(t.usage(args::<UsageArgs>(week)).await);
+        assert!(v.as_object().unwrap().len() > 1, "{v}");
+    }
+    let e = err(t
+        .usage(args::<UsageArgs>(serde_json::json!({"week": "soon"})))
+        .await);
+    assert!(e["error"]["code"].is_string(), "{e}");
 }

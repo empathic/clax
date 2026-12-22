@@ -542,7 +542,15 @@
     },
     {
       "name": "read",
-      "description": "Read a published file (index.html by default) of an artifact's current or given version, as stored, before serve-time wrapping. Text is cut at `max_bytes` (default 200000) with `truncated: true`; binary files come back as `content_base64` when under the cap.",
+      "description": "Read a published file (index.html by default) of an artifact's current or given version, as stored, before serve-time wrapping. `version` is a number or `latest`, which is the current version even when the URL names another; the result's `version` is the number read. Text is cut at `max_bytes` (default 200000) with `truncated: true`; binary files come back as `content_base64` when under the cap.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "versions",
+      "description": "List an artifact's versions, newest first: each one's number, date, label, change note and publisher (its agent, harness and session; null for the person's own), with `latest: true` on the current one. Read one with `read`.",
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": false
@@ -631,6 +639,40 @@
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "permissions",
+      "description": "Show what an artifact's page asks for and what it is allowed: its declared capabilities, the grants in force, and what waits on the person. Reads only; ask for more with `grant_access`.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "inbox",
+      "description": "Read your person's Clax inbox, unread items newest first: replies, new versions, questions, approval requests and finished agents, with `unread` and `waiting` counts. `waiting: true` lists only what waits on them, `item_id` gives one item. Text by people whose words you may not read yet is withheld.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "inbox_mark",
+      "description": "Mark items of your person's inbox read, for them: `item_ids`, or `all: true` with `upto`; `read: false` marks `item_ids` unread. An item that still asks the person to decide stays unread, counted in `undecided`: only they answer it. Recorded as done by you on their behalf.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "usage",
+      "description": "Show your person's Clax agent runs and what they cost in one week (this week by default), as their usage page does.",
+      "annotations": {
+        "readOnlyHint": true,
         "openWorldHint": false
       }
     },

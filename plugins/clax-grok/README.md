@@ -66,8 +66,8 @@ https://clax.dev`, then Publish to clax.dev or the `publish_public` tool).
 
 ## What it adds
 
-- The `clax_grok` MCP server (`clax mcp --agent grok`): forty-nine tools,
-  `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`, `tag`, `tags`, `tag_delete`, `grant_access`, `fork`,
+- The `clax_grok` MCP server (`clax mcp --agent grok`): fifty-four tools,
+  `publish`, `read`, `versions`, `list`, `delete`, `open`, `pin`, `unpin`, `tag`, `tags`, `tag_delete`, `grant_access`, `permissions`, `inbox`, `inbox_mark`, `usage`, `fork`,
   `asset_upload`, `status`, `comments_read`, `comments_reply`,
   `comments_resolve`, `comments_reopen`, `comments_create`, `comments_delete`, `comments_handoff`, `watch`, `wait_for_feedback`, `working`, `draft`, `git_remote`, `ask`, `where_to_ask`, `connect_instance`, `publish_public`,
   and the data tools

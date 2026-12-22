@@ -14,8 +14,9 @@ The implementation is the authority where the two disagree:
 
 ## Tools
 
-Forty-nine tools: `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`,
-`tag`, `tags` and `tag_delete` (see "Tags"), `grant_access`, `fork`,
+Fifty-four tools: `publish`, `read`, `versions`, `list`, `delete`, `open`, `pin`, `unpin`,
+`tag`, `tags` and `tag_delete` (see "Tags"), `grant_access`, `permissions`,
+`inbox` and `inbox_mark`, `usage`, `fork`,
 `asset_upload`, `status`, the comment tools `comments_read`,
 `comments_reply`, `comments_resolve`, `comments_reopen`, `comments_create`,
 `comments_delete`, `comments_handoff`, `watch`, `wait_for_feedback`, `working` (see
@@ -48,7 +49,7 @@ public Clax"), and the data tools `db_get`, `db_list`,
   which attributes publishes to no session.
 
 Pi's extension API cannot register an MCP server, so `plugins/pi` implements
-the same forty-nine tools in TypeScript against the daemon's REST API, with the same
+the same fifty-four tools in TypeScript against the daemon's REST API, with the same
 arguments and the same result and error JSON.
 
 Names as the model sees them:
@@ -605,7 +606,7 @@ wrapping.
 |---|---|---|---|
 | `url_or_id` | string | yes | Artifact ID or URL. A URL naming a version (`/a/<id>/v/<n>`, `/c/<id>/v/<n>/...`, `http://<id>.localhost:<port>/_clax/v/<n>/...`) selects it. |
 | `path` | string | no | Published path; default `index.html`. |
-| `version` | integer ≥ 0 | no | Version to read; default the URL's version, else the current version. |
+| `version` | integer ≥ 0 or `"latest"` | no | Version to read. `"latest"` is the current version, whatever version the URL names; default the URL's version, else the current version. |
 | `max_bytes` | integer ≥ 0 | no | Cap on returned bytes; default 200000. |
 
 Result:
@@ -627,10 +628,45 @@ Text content types (`text/*`, `application/json`, `application/javascript`,
 `image/svg+xml`) come back as `content`, cut at `max_bytes` without splitting
 a character. Other types come back as `content_base64` when `size` is at most
 `max_bytes`, and with neither field otherwise. `size` is the full file size;
-`truncated` is `size > max_bytes`.
+`truncated` is `size > max_bytes`. `version` is the number of the version
+read, for `"latest"` too.
 
 Errors: `invalid_id`; `not_found` (no such artifact, no such version, or no
 such file in that version).
+
+### versions
+
+Lists an artifact's versions, newest first (`GET /api/artifacts/<id>`).
+
+| Name | Type | Required | Meaning |
+|---|---|---|---|
+| `url_or_id` | string | yes | Artifact ID or URL; a version the URL names is ignored. |
+| `limit` | integer ≥ 0 | no | Most versions to return; every one by default. |
+
+```json
+{
+  "artifact_id": "7q3k9mzx2b4t",
+  "latest": 2,
+  "total": 2,
+  "versions": [
+    {
+      "version": 2,
+      "latest": true,
+      "created_at": "2026-12-21T18:04:11.512Z",
+      "label": "teal",
+      "note": "Made the header teal",
+      "publisher": { "session_id": "01K6…", "agent": "Bob", "harness": "claude" }
+    }
+  ],
+  "feedback": []
+}
+```
+
+`latest` is the current version's number, `total` how many there are before
+`limit`. `publisher` is null for a version no agent published. For another
+Clax's artifact the result also has `url` and `remote`.
+
+Errors: `invalid_id`, `not_found`.
 
 ### list
 
@@ -730,6 +766,49 @@ The first call grants nothing and answers `confirmation_pending` ("Browser
 confirmations"). Once confirmed, `network` answers `{artifact_id, kind,
 declared, grants, granted}`, `sample` `{artifact_id, kind, granted}` and
 `read` `{artifact_id, kind, source_id, granted: true}`.
+
+### permissions
+
+`permissions` (`url_or_id`) answers `GET /api/artifacts/<id>/permissions`
+with `artifact_id`: what the page declares, what it is allowed and what waits
+on the person. It grants nothing.
+
+### inbox and inbox_mark
+
+The person's inbox ("Inbox"), for their own agents. `inbox` reads it.
+
+| Name | Type | Required | Meaning |
+|---|---|---|---|
+| `item_id` | string | no | One item, answered as `{item}`; no other argument with it. |
+| `state` | `"unread"`, `"read"` or `"all"` | no | Default `unread`; with `waiting`, `all`. |
+| `waiting` | boolean | no | Only what waits on the person, oldest first. |
+| `kinds` | array of strings | no | Only these item kinds. |
+| `artifact_id` | string | no | Only items about this artifact, or `none`. |
+| `limit` | integer ≥ 0 | no | Most items to return. |
+| `before` | string | no | The last page's `next_cursor`. |
+
+The result is `GET /api/inbox`'s, `{items, next_cursor, unread, total?}`,
+with `waiting`, how many items wait on the person.
+
+`inbox_mark` marks items for the person.
+
+| Name | Type | Required | Meaning |
+|---|---|---|---|
+| `item_ids` | array of strings | one of these two | The items to mark. |
+| `all` | boolean | one of these two | Every unread item up to `upto`. |
+| `upto` | integer | with `all` | The highest `seq` `inbox` gave. |
+| `kinds` | array of strings | no | With `all`: only these kinds. |
+| `artifact_id` | string | no | With `all`: only items about this artifact, or `none`. |
+| `read` | boolean | no | `false` marks `item_ids` (1 to 50) unread; default `true`. |
+
+It answers `{marked, unread, undecided}`. An item that still asks the person
+to decide is left unread and counted in `undecided`. Each change is recorded
+as the agent's, on the person's behalf (`inbox.mark`).
+
+### usage
+
+`usage` (optional `week`, a date or RFC 3339 time in the week) answers
+`GET /api/me/usage`: the person's agent runs on this Clax and their cost.
 
 ### tag_delete
 
@@ -6671,9 +6750,9 @@ cursor or body) and 404 `not_found`.
   Inbox shows in the header and the tab shows in its title; `unread` is
   shown on the inbox page.
 - **`GET /api/inbox/<id>`** → `{item}`.
-- **`POST /api/inbox/<id>/read`** → `{item, unread}`.
-- **`POST /api/inbox/<id>/unread`** → `{item, unread}`.
-- **`POST /api/inbox/read`** → `{marked, unread}`. The body is one of:
+- **`POST /api/inbox/<id>/read`** → `{item, unread, undecided?}`.
+- **`POST /api/inbox/<id>/unread`** → `{item, unread, undecided?}`.
+- **`POST /api/inbox/read`** → `{marked, unread, undecided?}`. The body is one of:
   - `{ids: [...]}`: at most 500 item IDs.
   - `{all: true, filter?: {q, kind, artifact, agent, tag, since, until}, upto?,
     except?}`: every unread item matching the filter (`artifact: "none"`:

@@ -1,4 +1,4 @@
-//! The Clax MCP tool set: forty-nine tools that call the daemon's REST API.
+//! The Clax MCP tool set: fifty-four tools that call the daemon's REST API.
 
 use crate::client::{ClientError, DaemonClient};
 use crate::render;
@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 
 /// Default cap on the bytes `read` returns.
 pub const DEFAULT_READ_MAX_BYTES: u64 = 200_000;
+
+/// Most items one `inbox_mark` marks unread: each is a request of its own.
+pub const MAX_UNREAD_IDS: usize = 50;
 
 const INSTRUCTIONS: &str = "Clax publishes HTML pages (artifacts) to a local server so the person \
 can open them in a browser, and keeps every version. Publish a page with `publish` (an HTML string \
@@ -134,11 +137,96 @@ pub struct ReadArgs {
     pub url_or_id: String,
     /// Published path to read; defaults to index.html.
     pub path: Option<String>,
-    /// Version to read; defaults to the URL's version, else the current version.
-    pub version: Option<u32>,
+    /// Version to read: a number, or `latest` for the current version whatever
+    /// version the URL names. Defaults to the URL's version, else the current
+    /// version.
+    pub version: Option<VersionRef>,
     /// Most bytes of content to return (default 200000); longer files are cut
     /// and flagged `truncated`.
     pub max_bytes: Option<u64>,
+}
+
+/// A version of an artifact: its number, or `latest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "expected a version number or \"latest\"")]
+pub enum VersionRef {
+    Number(u32),
+    Latest(LatestVersion),
+}
+
+/// The word that names an artifact's current version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LatestVersion {
+    Latest,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VersionsArgs {
+    /// Artifact URL or ID.
+    pub url_or_id: String,
+    /// Most versions to return, newest first; every one by default.
+    pub limit: Option<u32>,
+}
+
+/// Which inbox items `inbox` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InboxState {
+    /// Items the person has not read.
+    Unread,
+    /// Items the person has read.
+    Read,
+    /// Both.
+    All,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxArgs {
+    /// One item's ID: that item alone, with no other argument.
+    pub item_id: Option<String>,
+    /// `unread` (default), `read` or `all`; with `waiting`, `all` by default.
+    pub state: Option<InboxState>,
+    /// Only what waits on the person, oldest first: open questions, undecided
+    /// approval requests, and replies nobody has answered.
+    pub waiting: Option<bool>,
+    /// Only these kinds: reply, version, published, question, finished,
+    /// approval, connection, ended, push, remote_request, queue_request, access.
+    pub kinds: Option<Vec<String>>,
+    /// Only items about this artifact: its ID, or `none` for those about none.
+    pub artifact_id: Option<String>,
+    /// Most items to return.
+    pub limit: Option<u32>,
+    /// The `next_cursor` of the page before this one.
+    pub before: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxMarkArgs {
+    /// The items to mark, by ID. Exactly one of `item_ids` and `all`.
+    pub item_ids: Option<Vec<String>>,
+    /// Mark every unread item read, up to `upto`.
+    pub all: Option<bool>,
+    /// With `all`, required: the highest `seq` `inbox` gave, so an item made
+    /// since stays unread.
+    pub upto: Option<i64>,
+    /// With `all`: only these kinds, as in `inbox`.
+    pub kinds: Option<Vec<String>>,
+    /// With `all`: only items about this artifact (its ID, or `none`).
+    pub artifact_id: Option<String>,
+    /// `true` (default) marks read; `false` marks `item_ids` unread (at most 50).
+    pub read: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UsageArgs {
+    /// A date (YYYY-MM-DD) or RFC 3339 time in the week asked for; this week
+    /// by default.
+    pub week: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -2448,13 +2536,15 @@ impl ClaxTools {
     }
 
     /// `read`'s result for `art`, whose `{artifact, versions}` are `got`:
-    /// the version `a` (else the reference's, else the current one) names,
+    /// the version `a` names (`latest` is the current one, whatever the
+    /// reference says), else the reference's, else the current one,
     /// and its file `a.path`.
     async fn read_file(&self, a: &ReadArgs, art: &Art, got: &Value) -> Outcome {
         let id = &art.id;
-        let n = match a.version.or(art.version) {
-            Some(n) => n,
-            None => got["artifact"]["current_version"].as_u64().unwrap_or(0) as u32,
+        let current = || got["artifact"]["current_version"].as_u64().unwrap_or(0) as u32;
+        let n = match (a.version, art.version) {
+            (Some(VersionRef::Number(n)), _) | (None, Some(n)) => n,
+            (Some(VersionRef::Latest(_)), _) | (None, None) => current(),
         };
         let version = got["versions"]
             .as_array()
@@ -2494,6 +2584,157 @@ impl ClaxTools {
             out["content_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&bytes));
         }
         Ok(out)
+    }
+
+    async fn do_versions(&self, a: VersionsArgs) -> Outcome {
+        let art = self.resolve_any(&a.url_or_id).await?;
+        let got = self.client.get(&art.api).await.map_err(|e| self.fail(e))?;
+        let latest = &got["artifact"]["current_version"];
+        let mut all: Vec<&Value> = got["versions"].as_array().into_iter().flatten().collect();
+        all.sort_by_key(|v| std::cmp::Reverse(v["n"].as_u64()));
+        let versions: Vec<Value> = all
+            .iter()
+            .take(a.limit.map_or(usize::MAX, |l| l as usize))
+            .map(|v| {
+                let by = ["session_id", "agent", "agent_harness"].map(|k| &v[k]);
+                let publisher = match by.iter().all(|x| x.is_null()) {
+                    true => Value::Null,
+                    false => json!({"session_id": by[0], "agent": by[1], "harness": by[2]}),
+                };
+                json!({
+                    "version": v["n"],
+                    "latest": v["n"] == *latest,
+                    "created_at": v["created_at"],
+                    "label": v["label"],
+                    "note": v["note"],
+                    "publisher": publisher,
+                })
+            })
+            .collect();
+        let mut out = json!({
+            "artifact_id": art.id,
+            "latest": latest,
+            "total": all.len(),
+            "versions": versions,
+        });
+        if let Some(r) = &art.remote {
+            out["url"] = json!(r.url);
+            out["remote"] = r.instance();
+        }
+        Ok(out)
+    }
+
+    async fn do_inbox(&self, a: InboxArgs) -> Outcome {
+        let mut query: Vec<(&str, String)> = Vec::new();
+        let waiting = a.waiting.unwrap_or(false);
+        if waiting {
+            query.push(("waiting", "1".into()));
+        }
+        if let Some(k) = &a.kinds {
+            query.push(("kind", k.join(",")));
+        }
+        if let Some(x) = a.artifact_id {
+            query.push(("artifact", x));
+        }
+        if let Some(l) = a.limit {
+            query.push(("limit", l.to_string()));
+        }
+        if let Some(b) = a.before {
+            query.push(("before", b));
+        }
+        if let Some(id) = a.item_id {
+            if !query.is_empty() || a.state.is_some() {
+                return Err(invalid("`item_id` goes with no other argument"));
+            }
+            return self.client.inbox_item(&id).await.map_err(|e| self.fail(e));
+        }
+        let state = a.state.unwrap_or(match waiting {
+            true => InboxState::All,
+            false => InboxState::Unread,
+        });
+        let state = match state {
+            InboxState::Unread => "unread",
+            InboxState::Read => "read",
+            InboxState::All => "all",
+        };
+        query.push(("read", state.into()));
+        let mut out = self.client.inbox(&query).await.map_err(|e| self.fail(e))?;
+        let summary = self.client.inbox_summary().await;
+        out["waiting"] = summary.map_err(|e| self.fail(e))?["waiting"].clone();
+        Ok(out)
+    }
+
+    async fn do_inbox_mark(&self, a: InboxMarkArgs) -> Outcome {
+        let read = a.read.unwrap_or(true);
+        let body = match (a.item_ids, a.all.unwrap_or(false)) {
+            (Some(ids), false) => {
+                if a.upto.is_some() || a.kinds.is_some() || a.artifact_id.is_some() {
+                    return Err(invalid("`upto`, `kinds` and `artifact_id` go with `all`"));
+                }
+                if !read {
+                    return self.inbox_unread(ids).await;
+                }
+                json!({"ids": ids})
+            }
+            (None, true) => {
+                if !read {
+                    return Err(invalid("`read: false` takes `item_ids`"));
+                }
+                let Some(upto) = a.upto else {
+                    return Err(invalid(
+                        "`all` needs `upto`: the highest `seq` `inbox` gave",
+                    ));
+                };
+                let mut filter = json!({});
+                if let Some(k) = a.kinds {
+                    filter["kind"] = json!(k);
+                }
+                if let Some(x) = a.artifact_id {
+                    filter["artifact"] = json!(x);
+                }
+                json!({"all": true, "filter": filter, "upto": upto})
+            }
+            _ => return Err(invalid("pass exactly one of `item_ids` and `all: true`")),
+        };
+        self.client
+            .inbox_mark_read(&body)
+            .await
+            .map_err(|e| self.fail(e))
+    }
+
+    /// Marks each of `ids` unread, stopping at the first that fails.
+    async fn inbox_unread(&self, mut ids: Vec<String>) -> Outcome {
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() || ids.len() > MAX_UNREAD_IDS {
+            return Err(invalid(format!(
+                "`read: false` takes 1 to {MAX_UNREAD_IDS} `item_ids`"
+            )));
+        }
+        let mut unread = Value::Null;
+        for id in &ids {
+            let one = self.client.inbox_mark_unread(id).await;
+            unread = one.map_err(|e| self.fail(e))?["unread"].take();
+        }
+        Ok(json!({"marked": ids.len(), "unread": unread, "undecided": 0}))
+    }
+
+    async fn do_permissions(&self, a: TargetArgs) -> Outcome {
+        let id = self.resolve_id(&a.url_or_id).await?;
+        let mut out = self
+            .client
+            .permissions(&id)
+            .await
+            .map_err(|e| self.fail(e))?;
+        out["artifact_id"] = json!(id);
+        Ok(out)
+    }
+
+    async fn do_usage(&self, a: UsageArgs) -> Outcome {
+        self.client
+            .usage(a.week.as_deref())
+            .await
+            .map_err(|e| self.fail(e))
     }
 
     async fn do_list(&self, a: ListArgs) -> Outcome {
@@ -2623,11 +2864,7 @@ impl ClaxTools {
     /// holds until the person confirms it, `{status:
     /// "confirmation_pending", confirmation_id, url, decision, expires_at,
     /// call_again, note}`, which changed nothing.
-    fn or_pending<T>(
-        &self,
-        done: Result<T, ClientError>,
-        ok: impl FnOnce(T) -> Value,
-    ) -> Outcome {
+    fn or_pending<T>(&self, done: Result<T, ClientError>, ok: impl FnOnce(T) -> Value) -> Outcome {
         let e = match done {
             Ok(v) => return Ok(ok(v)),
             Err(e) => e,
@@ -4911,6 +5148,7 @@ macro_rules! direct_tools {
 direct_tools!(
     publish,
     read,
+    versions,
     list,
     delete,
     fork,
@@ -4931,6 +5169,10 @@ direct_tools!(
     comments_handoff,
     tag_delete,
     grant_access,
+    permissions,
+    inbox,
+    inbox_mark,
+    usage,
     watch,
     wait_for_feedback,
     working,
@@ -4979,7 +5221,7 @@ impl ClaxTools {
     }
 
     #[tool(
-        description = "Read a published file (index.html by default) of an artifact's current or given version, as stored, before serve-time wrapping. Text is cut at `max_bytes` (default 200000) with `truncated: true`; binary files come back as `content_base64` when under the cap.",
+        description = "Read a published file (index.html by default) of an artifact's current or given version, as stored, before serve-time wrapping. `version` is a number or `latest`, which is the current version even when the URL names another; the result's `version` is the number read. Text is cut at `max_bytes` (default 200000) with `truncated: true`; binary files come back as `content_base64` when under the cap.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn read(
@@ -4987,6 +5229,66 @@ impl ClaxTools {
         Parameters(args): Parameters<ReadArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.finish(self.do_read(args).await).await
+    }
+
+    #[tool(
+        description = "List an artifact's versions, newest first: each one's number, date, label, change note and publisher (its agent, harness and session; null for the person's own), with `latest: true` on the current one. Read one with `read`.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn versions(
+        &self,
+        Parameters(args): Parameters<VersionsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_versions(args).await).await
+    }
+
+    #[tool(
+        description = "Show what an artifact's page asks for and what it is allowed: its declared capabilities, the grants in force, and what waits on the person. Reads only; ask for more with `grant_access`.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn permissions(
+        &self,
+        Parameters(args): Parameters<TargetArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_permissions(args).await).await
+    }
+
+    #[tool(
+        description = "Read your person's Clax inbox, unread items newest first: replies, new versions, questions, approval requests and finished agents, with `unread` and `waiting` counts. `waiting: true` lists only what waits on them, `item_id` gives one item. Text by people whose words you may not read yet is withheld.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn inbox(
+        &self,
+        Parameters(args): Parameters<InboxArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_inbox(args).await).await
+    }
+
+    #[tool(
+        description = "Mark items of your person's inbox read, for them: `item_ids`, or `all: true` with `upto`; `read: false` marks `item_ids` unread. An item that still asks the person to decide stays unread, counted in `undecided`: only they answer it. Recorded as done by you on their behalf.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn inbox_mark(
+        &self,
+        Parameters(args): Parameters<InboxMarkArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_inbox_mark(args).await).await
+    }
+
+    #[tool(
+        description = "Show your person's Clax agent runs and what they cost in one week (this week by default), as their usage page does.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn usage(
+        &self,
+        Parameters(args): Parameters<UsageArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.finish(self.do_usage(args).await).await
     }
 
     #[tool(
@@ -6210,20 +6512,25 @@ mod tests {
         assert!(OpenWait::take(&tools.waiting).is_some());
     }
 
-    /// Forty-nine tools, `connect_instance` (spec 2026-10-29 §3),
+    /// Fifty-four tools, `connect_instance` (spec 2026-10-29 §3),
     /// `comments_handoff` (spec 2026-10-08 §16), `where_to_ask` (spec
     /// 2026-10-16 §1), `tag`, `tags`, the ten queue tools (spec
     /// 2026-10-27 §7, spec 2026-10-29 §7.1), `queue_request` and those the
     /// person confirms among them.
     #[test]
-    fn tool_count_is_49() {
-        assert_eq!(ClaxTools::tool_count(), 49);
+    fn tool_count_is_54() {
+        assert_eq!(ClaxTools::tool_count(), 54);
         for name in [
             "comments_create",
             "comments_reopen",
             "comments_delete",
             "tag_delete",
             "grant_access",
+            "versions",
+            "permissions",
+            "inbox",
+            "inbox_mark",
+            "usage",
             "connect_instance",
             "comments_handoff",
             "where_to_ask",

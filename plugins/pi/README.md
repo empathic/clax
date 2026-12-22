@@ -38,9 +38,10 @@ package, its skill, and the daemon's Pi sessions.
 
 ## What it adds
 
-- Forty-nine tools: `clax_publish`, `clax_read`, `clax_list`,
+- Fifty-four tools: `clax_publish`, `clax_read`, `clax_versions`, `clax_list`,
   `clax_delete`, `clax_open`, `clax_pin`, `clax_unpin`, `clax_tag`,
-  `clax_tags`, `clax_tag_delete`, `clax_grant_access`, `clax_fork`,
+  `clax_tags`, `clax_tag_delete`, `clax_grant_access`,
+  `clax_permissions`, `clax_inbox`, `clax_inbox_mark`, `clax_usage`, `clax_fork`,
   `clax_asset_upload`, `clax_status`, `clax_comments_read`,
   `clax_comments_reply`, `clax_comments_resolve`, `clax_comments_reopen`,
   `clax_comments_create`, `clax_comments_delete`, `clax_comments_handoff`,

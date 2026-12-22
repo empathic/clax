@@ -11,7 +11,7 @@ use super::l10::{function, method_handlers, module_source_opt, routes};
 
 /// The rows of [`CATALOG`] marked `gap`. It may only go down: lower it with
 /// the row a new tool closes.
-const GAPS: usize = 173;
+const GAPS: usize = 164;
 
 /// One route a line: method, path, operation and reach. The operation's ID is
 /// `https://idem.is/operation/clax/<operation>`; two routes that do the same
@@ -40,7 +40,7 @@ GET /api/artifacts/{aid} artifact.read read,status
 POST /api/artifacts/{aid}/fork artifact.fork fork
 PATCH /api/artifacts/{aid} artifact.update pin,unpin,publish_public
 DELETE /api/artifacts/{aid} artifact.delete held:delete
-GET /api/artifacts/{aid}/versions version.list gap
+GET /api/artifacts/{aid}/versions version.list versions
 GET /api/artifacts/{aid}/versions/{n} version.read read
 POST /api/artifacts/{aid}/versions version.create publish
 GET /api/artifacts/{aid}/files file.list read
@@ -185,7 +185,7 @@ DELETE /api/artifacts/{aid}/net-grants net_grant.revoke gap
 GET /api/artifacts/{aid}/net-grants net_grant.list gap
 PUT /api/artifacts/{aid}/net-grants net_grant.create held:grant_access
 POST /api/artifacts/{aid}/net:fetch net.fetch exempt:wire
-GET /api/artifacts/{aid}/permissions permission.read gap
+GET /api/artifacts/{aid}/permissions permission.read permissions
 POST /api/artifacts/{aid}/push copy.publish publish_public
 GET /api/artifacts/{aid}/remotes copy.list gap
 DELETE /api/artifacts/{aid}/remotes/{rid} copy.unlink gap
@@ -247,12 +247,12 @@ DELETE /api/grants/{gid}/continue grant.stop_continuing gap
 POST /api/grants/{gid}/continue grant.continue exempt:answer
 POST /api/grants/{gid}/deny grant.deny exempt:answer
 DELETE /api/grants/{gid}/token grant.revoke_token gap
-GET /api/inbox inbox.list gap
-POST /api/inbox/read inbox.mark_all_read gap
-GET /api/inbox/summary inbox.summary gap
-GET /api/inbox/{id} inbox.read gap
-POST /api/inbox/{id}/read inbox.mark_read gap
-POST /api/inbox/{id}/unread inbox.mark_unread gap
+GET /api/inbox inbox.list inbox
+POST /api/inbox/read inbox.mark_all_read inbox_mark
+GET /api/inbox/summary inbox.summary inbox
+GET /api/inbox/{id} inbox.read inbox
+POST /api/inbox/{id}/read inbox.mark_read inbox_mark
+POST /api/inbox/{id}/unread inbox.mark_unread inbox_mark
 GET /api/jobs job.list exempt:wire
 POST /api/jobs job.create exempt:wire
 DELETE /api/jobs/owner job.release_owner exempt:wire
@@ -283,7 +283,7 @@ PUT /api/me/bot/key bot_key.put exempt:secret
 POST /api/me/bot/purchase credit.purchase exempt:answer
 POST /api/me/bot/purchase/confirm credit.confirm_purchase exempt:answer
 GET /api/me/flags flag.read exempt:state
-GET /api/me/usage usage.read gap
+GET /api/me/usage usage.read usage
 GET /api/passkeys passkey.list gap
 POST /api/passkeys passkey.create exempt:answer
 POST /api/passkeys/challenge passkey.challenge exempt:answer

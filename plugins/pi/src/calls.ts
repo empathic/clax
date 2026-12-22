@@ -34,6 +34,7 @@ export const GIT_TOOLS: ReadonlySet<string> = new Set([
   "tag",
   "tag_delete",
   "grant_access",
+  "inbox_mark",
   "working",
   "ask",
   "publish_public",

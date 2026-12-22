@@ -25,7 +25,7 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
     let args = ReadArgs {
         url_or_id: a.target.clone(),
         path: Some(a.path.clone()),
-        version: a.version,
+        version: a.version.map(clax_mcp::tools::VersionRef::Number),
         max_bytes: Some(a.max_bytes),
     };
     let result = tools::call(cli, home, |t| async move { t.read(Parameters(args)).await })?;

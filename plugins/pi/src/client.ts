@@ -604,6 +604,43 @@ export class DaemonClient {
     return this.json("/api/tags", { method: "GET" });
   }
 
+  /** `GET /api/inbox?…`: `{items, next_cursor, unread, total?}`. */
+  inbox(query: URLSearchParams): Promise<any> {
+    return this.json(`/api/inbox?${query}`, { method: "GET" });
+  }
+
+  /** `GET /api/inbox/summary`: `{unread, waiting, questions, latest}`. */
+  inboxSummary(): Promise<any> {
+    return this.json("/api/inbox/summary", { method: "GET" });
+  }
+
+  /** `GET /api/inbox/<id>`: `{item}`. */
+  inboxItem(id: string): Promise<any> {
+    return this.json(`/api/inbox/${encodeURIComponent(id)}`, { method: "GET" });
+  }
+
+  /** `POST /api/inbox/read` with `{ids}` or `{all, filter, upto}`:
+   * `{marked, unread, undecided}`. */
+  inboxMarkRead(body: Record<string, unknown>): Promise<any> {
+    return this.json("/api/inbox/read", this.jsonBody("POST", body));
+  }
+
+  /** `POST /api/inbox/<id>/unread`: `{item, unread, undecided}`. */
+  inboxMarkUnread(id: string): Promise<any> {
+    return this.json(`/api/inbox/${encodeURIComponent(id)}/unread`, { method: "POST" });
+  }
+
+  /** `GET /api/artifacts/<id>/permissions`. */
+  permissions(id: string): Promise<any> {
+    return this.json(`/api/artifacts/${id}/permissions`, { method: "GET" });
+  }
+
+  /** `GET /api/me/usage?week=`, this week by default. */
+  usage(week?: string): Promise<any> {
+    const q = week === undefined ? "" : `?${new URLSearchParams({ week })}`;
+    return this.json(`/api/me/usage${q}`, { method: "GET" });
+  }
+
   /** `GET /api/queues`: `{queues}`, the queues the caller's person is a member of. */
   queues(): Promise<any> {
     return this.json("/api/queues", { method: "GET" });
