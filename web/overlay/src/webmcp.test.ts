@@ -73,10 +73,15 @@ describe("registerPageTools", () => {
     expect(nav.size).toBe(1);
   });
 
-  it("leaves a name already taken alone, and unregisters by name where there is no signal", () => {
+  it.each([
+    ["throwing", (t: Given) => { if (t.name === "taken") throw new Error("taken"); }],
+    ["rejecting", async (t: Given) => { if (t.name === "taken") throw new Error("taken"); }],
+  ])("leaves a name already taken, refused by %s, alone, and unregisters by name where there is no signal", async (_how, registerTool) => {
     const unregisterTool = vi.fn();
-    put("navigator", { registerTool: (t: Given) => { if (t.name === "taken") throw new Error("taken"); }, unregisterTool });
-    registerPageTools(window, [tool("taken"), tool("mine")])();
+    put("navigator", { registerTool, unregisterTool });
+    const remove = registerPageTools(window, [tool("taken"), tool("mine")]);
+    await settled();
+    remove();
     expect(unregisterTool.mock.calls).toEqual([["mine"]]);
   });
 });

@@ -30,16 +30,17 @@ export function registerPageTools(win: Window, tools: readonly PageTool[]): () =
   const host = [manager, at(win.document, "modelContext"), at(win.navigator, "modelContext")].find(h => typeof h?.registerTool === "function");
   if (!host) return () => {};
   const ac = new AbortController();
-  const names: string[] = [];
+  const names = new Set<string>();
   for (const t of tools) {
     const { name, execute, description, inputSchema, annotations = {} } = t;
     const tool = host === manager
       ? { name, execute, naturalLanguageProperties: { description, inputSchema, outputSchema: { type: "object" }, annotations } }
       : t;
     try {
-      // The promise also rejects when the tool is removed.
-      Promise.resolve(host.registerTool(tool, { signal: ac.signal })).catch(() => {});
-      names.push(name);
+      const given = Promise.resolve(host.registerTool(tool, { signal: ac.signal }));
+      names.add(name);
+      // It rejects for a name already registered, which is not ours to remove, and when the tool is removed.
+      given.catch(() => names.delete(name));
     } catch {
       // Refused, as a name already registered is: that one answers.
     }
