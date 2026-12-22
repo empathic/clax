@@ -8921,7 +8921,8 @@ never a page (403 `not_for_pages`, for a request carrying
 approve, whoever does it. Declarations in force before approvals existed
 count as approved (by `migration`), and versions Clax itself seeds or
 updates for its quickstart are approved by `clax`; neither approves a
-`frame.sites` entry.
+`frame.sites` entry, and no approval recorded before `frame` was a
+capability keeps one (migration 81 takes them out), so those sites wait.
 
 **What waits.** The artifact view (`GET /api/artifacts/<id>`) always
 carries `capabilities_in_force`; for a caller who may approve it also
