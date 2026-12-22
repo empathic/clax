@@ -6,9 +6,7 @@
 use clax_core::model::Session;
 use clax_mcp::ClaxTools;
 use clax_mcp::client::{ClientError, DaemonClient};
-use clax_mcp::tools::{
-    AccessKind, CommentsDeleteArgs, DeleteArgs, GrantAccessArgs, TagDeleteArgs,
-};
+use clax_mcp::tools::{AccessKind, CommentsDeleteArgs, DeleteArgs, GrantAccessArgs, TagDeleteArgs};
 use clax_testkit::TestServer;
 use reqwest::Method;
 use rmcp::handler::server::wrapper::Parameters;

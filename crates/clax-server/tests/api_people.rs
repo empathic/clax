@@ -1924,7 +1924,11 @@ async fn deleting_the_artifact_or_revoking_the_creator_drops_the_raise() {
     // until the owner confirms, and neither the agent nor Sam may.
     let path = format!("/api/artifacts/{notes}");
     let (status, v) = p.sam_agent(&p.sam_session, "DELETE", &path, None).await;
-    assert_eq!((status, &v["status"]), (202, &json!("confirmation_pending")), "{v}");
+    assert_eq!(
+        (status, &v["status"]),
+        (202, &json!("confirmation_pending")),
+        "{v}"
+    );
     let held = v["confirmation_id"].as_str().unwrap().to_string();
     let approve = json!({"approve": true});
     let answer = format!("/api/confirmations/{held}");
@@ -1935,7 +1939,11 @@ async fn deleting_the_artifact_or_revoking_the_creator_drops_the_raise() {
     let (status, v) = p.sams_browser("POST", &answer, Some(approve)).await;
     assert_eq!(status, 403, "{v}");
     let (status, v) = p.sam_agent_confirmed("DELETE", &path, &held).await;
-    assert_eq!((status, &v["status"]), (202, &json!("confirmation_pending")), "{v}");
+    assert_eq!(
+        (status, &v["status"]),
+        (202, &json!("confirmation_pending")),
+        "{v}"
+    );
     let (status, _) = p.sam_agent(&p.sam_session, "GET", &path, None).await;
     assert_eq!(status, 200);
     // Confirmed and asked again, it is deleted: the raise keeps the second

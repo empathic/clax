@@ -278,10 +278,7 @@ async fn no_agent_and_no_page_approves() {
     let read = format!("/api/artifacts/{aid}/permissions");
 
     // The owner's agent: the token with its session.
-    for (m, path) in [
-        (Method::PUT, &approve),
-        (Method::DELETE, &withdraw),
-    ] {
+    for (m, path) in [(Method::PUT, &approve), (Method::DELETE, &withdraw)] {
         let (status, body) = send(
             authed(&ts, m.clone(), path)
                 .header("x-clax-session", &session)
@@ -332,10 +329,7 @@ async fn no_agent_and_no_page_approves() {
     .await;
     assert_eq!((status, code(&body)), (403, "admin_only"), "{body}");
     // The agent channel's marker on the token.
-    for (m, path) in [
-        (Method::PUT, &approve),
-        (Method::DELETE, &withdraw),
-    ] {
+    for (m, path) in [(Method::PUT, &approve), (Method::DELETE, &withdraw)] {
         let (status, body) = send(
             authed(&ts, m.clone(), path)
                 .header("x-clax-channel", "agent")

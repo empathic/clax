@@ -1955,8 +1955,14 @@ mod agents {
     /// `views_for` in the inbox, the visibility filter elsewhere.
     const SERVES_OWNER_AGENTS: &[(&str, &[&str])] = &[
         ("inbox::list", &["reader_of(", ".visibility(", "views_for("]),
-        ("inbox::summary", &["reader_of(", ".visibility(", "views_for("]),
-        ("inbox::get_one", &["reader_of(", ".visibility(", "views_for("]),
+        (
+            "inbox::summary",
+            &["reader_of(", ".visibility(", "views_for("],
+        ),
+        (
+            "inbox::get_one",
+            &["reader_of(", ".visibility(", "views_for("],
+        ),
         // Both hand their reader to `mark_one`, which answers its view.
         ("inbox::read_one", &["reader_of(", "mark_one("]),
         ("inbox::unread_one", &["reader_of(", "mark_one("]),

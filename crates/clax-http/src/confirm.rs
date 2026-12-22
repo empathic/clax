@@ -326,7 +326,9 @@ pub async fn require_confirmation(
                     Browser::Session
                     | Browser::Extension
                     | Browser::HostedOwner
-                    | Browser::TailnetOwner => always || (!holds_agents && db.passkeys_required()?),
+                    | Browser::TailnetOwner => {
+                        always || (!holds_agents && db.passkeys_required()?)
+                    }
                     Browser::InProcess => false,
                 };
             if !needs || (!by_agent && !db.agent_session_live()?) {
@@ -655,7 +657,10 @@ fn snippet(body: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .replace(|c: char| c.is_control() || clax_core::text::is_format_char(c), "");
+        .replace(
+            |c: char| c.is_control() || clax_core::text::is_format_char(c),
+            "",
+        );
     if line.chars().count() <= SNIPPET_CHARS {
         return line;
     }

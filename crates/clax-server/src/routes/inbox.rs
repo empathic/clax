@@ -16,21 +16,19 @@ use super::artifacts::{body, path};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
+use clax_core::audit::AuditCtx;
 use clax_core::visibility::authors_of_working;
 use clax_core::{ArtifactId, CoreError};
-use clax_core::audit::AuditCtx;
 use clax_http::agent::DeniedToGrants;
 use clax_http::error::ApiError;
 use clax_http::identity::Identity;
 use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use clax_http::views::approval::fill_card_docs;
-use clax_http::views::inbox::{
-    out_of_reach, question_for, reader_of, views_for, InboxReader,
-};
+use clax_http::views::inbox::{InboxReader, out_of_reach, question_for, reader_of, views_for};
 use clax_store::inbox::{
-    Agent, AgentMark, InboxQuery, Kind, MAX_GROUP_ROWS, MAX_GROUPS, MAX_PAGE, ReadFilter, is_item_id,
-    stored_time,
+    Agent, AgentMark, InboxQuery, Kind, MAX_GROUP_ROWS, MAX_GROUPS, MAX_PAGE, ReadFilter,
+    is_item_id, stored_time,
 };
 use clax_store::questions::ListStatus;
 use clax_store::visibility::Visibility;

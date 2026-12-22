@@ -336,13 +336,12 @@ async fn the_owners_agent_reads_the_owners_reads_without_a_canary() {
         let res = w.ts.get_authed(&path).await;
         assert_eq!(res.status(), 200, "{path} by hand");
         by_hand.push_str(&res.text().await.unwrap());
-        let res = w
-            .ts
-            .authed(w.ts.client.get(format!("{}{path}", w.ts.base)))
-            .header("x-clax-channel", "agent")
-            .send()
-            .await
-            .unwrap();
+        let res =
+            w.ts.authed(w.ts.client.get(format!("{}{path}", w.ts.base)))
+                .header("x-clax-channel", "agent")
+                .send()
+                .await
+                .unwrap();
         let status = res.status().as_u16();
         let body = res.text().await.unwrap();
         assert_eq!(status, 200, "{path}: {body}");

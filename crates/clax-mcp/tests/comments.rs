@@ -44,7 +44,10 @@ async fn reopening_changes_only_threads_sent_to_the_agent() {
     let (v, _) = blocks(&t.comments_resolve(Parameters(resolve)).await.unwrap());
     assert_eq!(v["status"], "resolved", "{v}");
     let v = reopen(sent).await;
-    assert_eq!((&v["reopened"], &v["status"]), (&json!(true), &json!("open")));
+    assert_eq!(
+        (&v["reopened"], &v["status"]),
+        (&json!(true), &json!("open"))
+    );
 }
 
 /// `comments_create` writes the thread as the agent and never as the
@@ -54,9 +57,8 @@ async fn a_created_thread_is_the_agents_and_wakes_no_one() {
     let ts = TestServer::spawn().await;
     let (t, _) = session_tools(&ts).await;
     let aid = publish(&t).await;
-    let create = async |a: CommentsCreateArgs| {
-        blocks(&t.comments_create(Parameters(a)).await.unwrap()).0
-    };
+    let create =
+        async |a: CommentsCreateArgs| blocks(&t.comments_create(Parameters(a)).await.unwrap()).0;
     let whole = create(CommentsCreateArgs {
         url_or_id: aid.clone(),
         text: "@agent is this figure still right?".into(),

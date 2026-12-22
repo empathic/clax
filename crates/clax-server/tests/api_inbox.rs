@@ -1454,8 +1454,7 @@ async fn the_owners_agent_reads_and_marks_the_owners_inbox() {
             as_agent(&ts, who, reqwest::Method::GET, "/api/inbox/summary", None).await;
         assert_eq!((status, v["unread"].as_u64()), (200, Some(2)), "{v}");
         // With one person alone every word is theirs or their agents'.
-        let (status, v) =
-            as_agent(&ts, who, reqwest::Method::GET, "/api/inbox?q=blue", None).await;
+        let (status, v) = as_agent(&ts, who, reqwest::Method::GET, "/api/inbox?q=blue", None).await;
         assert_eq!((status, item_ids(&v).len()), (200, 1), "{v}");
     }
     let id = item_ids(&get(&ts, "/api/inbox?kind=reply").await)[0].clone();
@@ -1485,7 +1484,11 @@ async fn the_owners_agent_reads_and_marks_the_owners_inbox() {
     let seen = marks(&ts);
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(
-        (&seen[0].1["read"], &seen[0].1["marked"], &seen[0].1["item_id"]),
+        (
+            &seen[0].1["read"],
+            &seen[0].1["marked"],
+            &seen[0].1["item_id"]
+        ),
         (&json!(true), &json!(1), &json!(id))
     );
     assert_eq!(seen[1].1["read"], false);
@@ -1643,8 +1646,7 @@ async fn another_persons_agent_reaches_no_inbox() {
     let keys: Vec<&String> = c["connection"].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["id", "status"], "{c}");
     // With Sam's words withheld, no search tells of them.
-    let (status, v) =
-        as_agent(&w.ts, None, reqwest::Method::GET, "/api/inbox?q=sam", None).await;
+    let (status, v) = as_agent(&w.ts, None, reqwest::Method::GET, "/api/inbox?q=sam", None).await;
     assert_eq!(
         (status, v["error"]["code"].as_str()),
         (400, Some("invalid_query")),

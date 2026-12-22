@@ -1236,9 +1236,8 @@ async fn an_agents_refused_delete_asks_nothing() {
         .as_str()
         .unwrap()
         .to_string();
-    let del = async |path: String| {
-        by_agent(&ts, &me, &Method::DELETE, &path, &json!(null), None).await
-    };
+    let del =
+        async |path: String| by_agent(&ts, &me, &Method::DELETE, &path, &json!(null), None).await;
     let (s, v) = del(format!("/api/artifacts/{aid}/threads/{tid}?as=agent")).await;
     assert_eq!(s, 200, "{v}");
     assert!(v["guidance"].is_string(), "{v}");

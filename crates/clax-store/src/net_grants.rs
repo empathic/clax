@@ -139,11 +139,8 @@ fn grantable(acc: &NetAccess, hosts: &[String]) -> Result<Vec<String>> {
             "this artifact has no network hosts in force (capabilities.net.hosts, approved)",
         ));
     }
-    let of: std::collections::BTreeSet<&String> = acc
-        .declared
-        .iter()
-        .filter(|h| hosts.contains(h))
-        .collect();
+    let of: std::collections::BTreeSet<&String> =
+        acc.declared.iter().filter(|h| hosts.contains(h)).collect();
     Ok(of.into_iter().cloned().collect())
 }
 
