@@ -5268,7 +5268,10 @@ A frame on a path (`[serve] trusted_host_frames`) is sandboxed without
 framing it relays its two kinds of call through its `reporter` capability
 (`web/shell/src/caps/reporter.ts`): the mint, with the shell's session,
 and `/api/queues/<qid>/reporter/…`, with no credentials and the token and
-signature byte-exact (the signature covers no `Origin`). Every page framed
+signature byte-exact (the signature covers no `Origin`). The relay, like the
+site API's (`caps/site.ts`), sends only an address the browser would send
+exactly as written and that names one of its listed routes
+(`caps/relay-path.ts`), and follows no redirect. Every page framed
 on that host shares the origin: listing it lets any of them file into the
 queue as the person viewing it, and removing it stops them. A page on its
 own site host (`<id>.<site domain>`) is not served yet.

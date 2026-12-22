@@ -67,7 +67,7 @@ describe("site on a path (a trusted host's sandboxed frame)", () => {
     vi.stubGlobal("fetch", f);
     const r = (await handler().call("fetch", [req({ method: "GET", path: "/_clax/api/docs?collection=fold", body: null })])) as { status: number; body: ArrayBuffer };
     const [url, init] = f.mock.calls[0];
-    expect(url).toBe(`/_clax/frame/${AID}/_clax/api/docs?collection=fold`);
+    expect(url).toBe(`${location.origin}/_clax/frame/${AID}/_clax/api/docs?collection=fold`);
     expect(init.method).toBe("GET");
     expect(init.body).toBeNull();
     expect(r.status).toBe(200);

@@ -17,28 +17,31 @@
 import { onPathFrames } from "../origin";
 import { CapError } from "./errors";
 import type { HandlerFactory } from "./host";
+import { relayUrl } from "./relay-path";
 
 /** The report call a page asks for. */
 export type ReporterFetch = { method: string; path: string; headers: [string, string][]; body: ArrayBuffer | null };
 /** Its answer. */
 export type ReporterAnswer = { status: number; headers: [string, string][]; body: ArrayBuffer };
 
-const QID = "[0-9A-Za-z_-]+";
-const MINT = new RegExp(`^/api/queues/${QID}/page-reporter-token$`);
-const REPORTER = new RegExp(`^/api/queues/${QID}/reporter/[^?#]*(\\?[^#]*)?$`);
+const ID = "[0-9A-Za-z_-]+";
+const MINT = new RegExp(`^/api/queues/${ID}/page-reporter-token$`);
+/** The reporter's own routes (crates/clax-server/src/routes/queue_reporter.rs),
+ * one by one: a new one is relayed once it is listed here. */
+const REPORTER = new RegExp(`^/api/queues/${ID}/reporter/(badge|previews|view-link|reports(/${ID}(/(clip|comments|comments/${ID}/clip|diagnostics|reopen|seen|verify))?)?)$`);
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 const KEPT = new Set(["content-type", "accept", "authorization", "clax-signature", "traceparent"]);
 
 /** `v` as a report call this view may relay, else `invalid_argument`. */
-export function reporterFetch(v: unknown): ReporterFetch & { mint: boolean } {
+export function reporterFetch(v: unknown): Omit<ReporterFetch, "path"> & { url: string; mint: boolean } {
   const r = (v ?? {}) as Partial<ReporterFetch>;
   const method = typeof r.method === "string" ? r.method.toUpperCase() : "";
   const path = typeof r.path === "string" ? r.path : "";
-  const segs = path.split(/[?#]/)[0].split("/");
   if (!METHODS.has(method)) throw new CapError("invalid_argument", `${String(r.method)} is not a method of a queue's reporter API`);
-  if (segs.some(s => s === "." || s === "..")) throw new CapError("invalid_argument", `'${path}' is not a path of a queue's reporter API`);
-  const mint = MINT.test(path);
-  if (mint ? method !== "POST" : !REPORTER.test(path)) throw new CapError("invalid_argument", `'${path}' is not a path of a queue's reporter API`);
+  const minting = method === "POST" ? relayUrl(location.origin, path, MINT) : null;
+  const mint = minting !== null;
+  const url = minting ?? relayUrl(location.origin, path, REPORTER);
+  if (url === null) throw new CapError("invalid_argument", `'${path}' is not a path of a queue's reporter API`);
   const headers = (Array.isArray(r.headers) ? r.headers : [])
     .filter((h): h is [string, string] => Array.isArray(h) && typeof h[0] === "string" && typeof h[1] === "string" && KEPT.has(h[0].toLowerCase()))
     // Only the reporter scheme: the shell never forwards a bearer the page made up.
@@ -46,7 +49,7 @@ export function reporterFetch(v: unknown): ReporterFetch & { mint: boolean } {
   // By tag, not `instanceof`: a structured clone's buffer may come from another realm.
   const isBuffer = Object.prototype.toString.call(r.body) === "[object ArrayBuffer]";
   const body = isBuffer && (r.body as ArrayBuffer).byteLength > 0 ? (r.body as ArrayBuffer) : null;
-  return { method, path, headers, body, mint };
+  return { method, url, headers, body, mint };
 }
 
 export const reporterHandler: HandlerFactory = () => ({
@@ -56,8 +59,10 @@ export const reporterHandler: HandlerFactory = () => ({
     const r = reporterFetch(args[0]);
     let res: Response;
     try {
-      res = await fetch(r.path, {
+      res = await fetch(r.url, {
         method: r.method,
+        // The address checked is the only one asked.
+        redirect: "error",
         headers: r.headers,
         body: r.method === "GET" ? null : r.body,
         credentials: r.mint ? "same-origin" : "omit",

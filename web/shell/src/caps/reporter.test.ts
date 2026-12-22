@@ -36,7 +36,7 @@ describe("reporter", () => {
       body: body('{"public_key":"k"}'),
     })])) as { status: number; body: ArrayBuffer };
     const [url, init] = f.mock.calls[0];
-    expect(url).toBe(`/api/queues/${QID}/page-reporter-token`);
+    expect(url).toBe(`${location.origin}/api/queues/${QID}/page-reporter-token`);
     expect(init.method).toBe("POST");
     expect(init.credentials).toBe("same-origin");
     expect(init.headers).toEqual([["content-type", "application/json"]]);
@@ -52,7 +52,7 @@ describe("reporter", () => {
     const headers = [["content-type", "application/json"], ["authorization", "Clax-Reporter abc"], ["clax-signature", "sig"], ["traceparent", "00-a-b-01"], ["x-other", "1"]];
     await handler().call("fetch", [req({ headers })]);
     const [url, init] = f.mock.calls[0];
-    expect(url).toBe(`/api/queues/${QID}/reporter/reports`);
+    expect(url).toBe(`${location.origin}/api/queues/${QID}/reporter/reports`);
     expect(init.credentials).toBe("omit");
     expect(init.headers).toEqual(headers.slice(0, 4));
   });
