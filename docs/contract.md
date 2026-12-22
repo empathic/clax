@@ -9001,8 +9001,9 @@ In the Clax shell, the approval bar and its dialog name what waits in
 `frame.sites` last, as "other claxen", each clax by its ID, after its
 title where the viewer lists it (`GET /api/artifacts?artifact=<ID>`):
 `“Budget” (8r4m0nay3c5v)`. The title is cut to 40 characters, its double
-quotes shown as `'` and its control characters and direction marks as
-spaces, so it never stands in for the ID; the share line below names
+quotes shown as `'`, its brackets, commas, control characters and
+direction marks as spaces and each run shaped as an ID as `…`, so it
+never stands in for the ID nor reads as another entry; the share line below names
 claxen the same way. The
 Permissions panel lists them as one row waiting for approval, with
 **Review**; the approved ones (the active `frame.sites`) as one row,

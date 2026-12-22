@@ -34,14 +34,25 @@ describe("the approval bar's copy", () => {
     expect(pendingItems(p, true, titles)[0].detail).toBe("Show these claxen inside this page, each as its own site.");
   });
 
-  it("a title never stands alone: its ID is beside it, its quotes cannot close the entry, and a long one is cut", () => {
+  it("a title never stands alone: its ID is beside it, it cannot imitate the list, and a long one is cut", () => {
     const [B, C] = ["8r4m0nay3c5v", "7q3k9mzx2b4t"];
-    // A title written to read as two entries, the second with a borrowed ID.
+    // A title written to read as two entries, the first with a borrowed ID:
+    // its quotes, brackets, comma and the ID it spells are gone.
     const forged = new Map([[B, "Budget” (2b4t7q3k9mzx), “Calendar"]]);
     const name = claxName(B, forged);
-    expect(name).toBe(`“Budget' (2b4t7q3k9mzx), 'Calendar” (${B})`);
-    expect(name.match(/[“”]/g)).toEqual(["“", "”"]);
+    expect(name).toBe(`“Budget' … 'Calendar” (${B})`);
+    expect(name.match(/[“”(),]/g)).toEqual(["“", "”", "(", ")"]);
     expect(name.endsWith(`” (${B})`)).toBe(true);
+    // Other brackets and commas, full-width ones too, and an ID-shaped run between them.
+    expect(claxName(B, new Map([[B, "A［2b4t7q3k9mzx］，B〔x〕<y>{z}"]]))).toBe(`“A … B x y z” (${B})`);
+    // A word as long as an ID, or a run of the alphabet inside a longer word, stays.
+    expect(claxName(B, new Map([[B, "Strengthened plans 2026-q4"]]))).toBe(`“Strengthened plans 2026-q4” (${B})`);
+    expect(claxName(B, new Map([[B, "abcdefghjkmnp"]]))).toBe(`“abcdefghjkmnp” (${B})`);
+    // A title that is only an ID is named by the clax's own ID, after an elision.
+    expect(claxName(B, new Map([[B, C]]))).toBe(`“…” (${B})`);
+    const listed = pendingItems({ version: 1, capabilities: [], hosts: [], frames: [B], declaration_sha256: SHA }, true, forged)[0].label;
+    expect(listed).toBe(`other claxen (“Budget' … 'Calendar” (${B}))`);
+    expect(listed.match(/[0-9a-hjkmnp-tv-z]{12}/g)).toEqual([B]);
     // Every titled clax carries its ID, whole, in each list it is named in.
     const titles = new Map([[B, "Budget"], [C, "x".repeat(200)]]);
     const label = pendingItems({ version: 1, capabilities: [], hosts: [], frames: [B, C], declaration_sha256: SHA }, true, titles)[0].label;

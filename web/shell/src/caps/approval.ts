@@ -46,15 +46,27 @@ export type ClaxTitles = ReadonlyMap<string, string>;
  * Permissions panel show; a longer one ends in "…". */
 export const TITLE_SHOWN_MAX = 40;
 
+/** A run in a title shaped as a clax's ID (crates/clax-core/src/ids.rs:
+ * 12 characters of its alphabet), standing on its own. */
+const ID_SHAPED = /(?<![0-9a-z])[0-9a-hjkmnp-tv-z]{12}(?![0-9a-z])/g;
+
 /** How the bar, the dialog and the Permissions panel name clax `id`: its
  * ID, always whole, after its title in quotes where `titles` has it:
  * `“Budget” (8r4m0nay3c5v)`. The title is its author's text, so it is
- * never shown alone: its double quotes become `'` (so it cannot close
- * the quotes and read as two entries), its runs of white space, control
+ * never shown alone and cannot imitate the list it sits in: its double
+ * quotes become `'` (so it cannot close the quotes), its brackets and
+ * commas a space and each run shaped as an ID `…` (so it cannot spell
+ * another entry with a borrowed ID), its runs of white space, control
  * characters and direction marks one space (so it cannot reorder the ID), and it is cut to `TITLE_SHOWN_MAX` characters. */
 export function claxName(id: string, titles: ClaxTitles = new Map()): string {
-  // oxlint-disable-next-line no-control-regex -- a title's control characters are what is taken out
-  const t = [...(titles.get(id) ?? "").replace(/[“”„‟"″〝〞＂]/g, "'").replace(/[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").trim()];
+  const t = [...(titles.get(id) ?? "")
+    .replace(/[“”„‟"″〝〞＂]/g, "'")
+    // oxlint-disable-next-line no-control-regex -- a title's control characters are what is taken out
+    .replace(/[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, " ")
+    .replace(/[\p{Ps}\p{Pe}<>＜＞,，、﹐﹑､‚٫،]/gu, " ")
+    .replace(ID_SHAPED, "…")
+    .replace(/ +/g, " ")
+    .trim()];
   if (!t.length) return id;
   const shown = t.length > TITLE_SHOWN_MAX ? `${t.slice(0, TITLE_SHOWN_MAX - 1).join("").trimEnd()}…` : t.join("");
   return `“${shown}” (${id})`;
