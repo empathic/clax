@@ -208,6 +208,23 @@ describe("clax_queue_consume", () => {
     expect(json(await answered.other)).toMatchObject({ running: false, held: [] });
   });
 
+  it("gives the session each claim's notice as a follow-up message", async () => {
+    const { pi, ctx, say } = load();
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+    const starting = pi.callTool("clax_queue_consume", { queue: QUEUE }, ctx);
+    say(consuming);
+    const started = json(await starting);
+    expect(started.wake).toEqual({ when_idle: true, via: "inject", sure: true, do: expect.stringContaining("through the Clax Pi extension") });
+    const da = reportDir(A);
+    say({ ...claimed(A, da), title: 'Invoice "4821"\n  total' });
+    await expect.poll(() => pi.sent.length).toBe(1);
+    expect(pi.sent[0]).toEqual({
+      content: `[clax] Consumer "ci" claimed report ${A} in queue ${QUEUE}: "Invoice '4821' total" (http://x/${A}). Its files are in ${da}: give a worker ${join(da, "instructions.md")}, which says how to work it and to end by writing outcome.json there. Call queue_consume with queue "${QUEUE}" for every report held.`,
+      options: { deliverAs: "followUp" },
+    });
+    await pi.emit("session_shutdown", { type: "session_shutdown" }, ctx);
+  });
+
   it("ends the consumer when the session shuts down", async () => {
     const { pi, ctx, dir, say } = load();
     const starting = pi.callTool("clax_queue_consume", { queue: QUEUE }, ctx);

@@ -4990,9 +4990,11 @@ the process's `claimed` line: under Codex the tool server runs `codex queue
 --thread <harness session ID> --message <notice>` (the `codex` the daemon
 would run, found the same way, with the session's `CODEX_HOME` when the
 daemon knows it; killed after 10 s), and `wake` is `{when_idle: true, via:
-"queue", …}`; under Antigravity `wake` is `{when_idle: true, via: "wait",
-…}` and its `do` says to call `queue_consume` with `wait: true` and end the
-turn. Under any other harness, or once a notice did not reach the session
+"queue", …}`; under Pi the extension gives the session the notice as a
+follow-up message (`sendUserMessage` with `deliverAs: "followUp"`), and
+`wake` is `{when_idle: true, via: "inject", …}`; under Antigravity `wake`
+is `{when_idle: true, via: "wait", …}` and its `do` says to call
+`queue_consume` with `wait: true` and end the turn. Under any other harness, or once a notice did not reach the session
 (no `codex`, no thread ID, a failed `codex queue`), `wake` is `{when_idle:
 false, via: null, reason, do}`, its `do` saying to call `queue_consume` for
 what is held when a worker ends. The notice is one line:

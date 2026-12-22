@@ -37,6 +37,26 @@ const STDERR_KEPT = 20;
 /** The longest a `wait` waits. */
 const WAIT_MS = 50_000;
 
+/** The `wake` of a running process's status: the extension gives the
+ * session each claim's notice. */
+export const WAKE = { when_idle: true, via: "inject", sure: true, do: "Start nothing: each report claimed wakes this session through the Clax Pi extension, with its directory and instructions. End your turn when you are done." };
+
+/** Title `raw` as a notice quotes it (as `clax_core::feedback::notice_title`
+ * does): on one line, its whitespace collapsed, `"` as `'`, at most 80
+ * characters. */
+function noticeTitle(raw: string): string {
+  return [...raw.split(/\s+/).filter(Boolean).join(" ").replace(/"/g, "'")].slice(0, 80).join("");
+}
+
+/** The notice a session is given of a claim (as
+ * `clax_mcp::consume::claim_notice` words it): `line` is the process's
+ * `claimed` line, `consumer` the name it runs as. The report's title is the
+ * only text in it an app's user wrote. */
+export function claimNotice(queue: string, consumer: string, line: Json): string {
+  const s = (k: string) => (typeof line[k] === "string" ? line[k] : "");
+  return `[clax] Consumer "${consumer}" claimed report ${s("report")} in queue ${queue}: "${noticeTitle(s("title"))}" (${s("url")}). Its files are in ${s("dir")}: give a worker ${s("instructions")}, which says how to work it and to end by writing outcome.json there. Call queue_consume with queue "${queue}" for every report held.`;
+}
+
 /** What one run of the process has said, its times in milliseconds. */
 export class Seen {
   /** The `consuming` line's `consumer` (`{id, name}`) once it came. */
@@ -54,9 +74,10 @@ export class Seen {
   /** Counts each change to what a status shows. */
   changes = 0;
 
-  /** Takes stdout line `text`, which came at `at`. A line that is not a JSON
-   * object of the three kinds is passed over. */
-  line(text: string, at: number): void {
+  /** Takes stdout line `text`, which came at `at`; the `claimed` line
+   * (without `event`) when it is one. A line that is not a JSON object of
+   * the three kinds is passed over. */
+  line(text: string, at: number): Json | undefined {
     let v: unknown;
     try {
       v = JSON.parse(text);
@@ -72,14 +93,22 @@ export class Seen {
       const { event: _event, ...line } = o;
       this.held = this.held.filter(h => h.line.report !== line.report);
       this.held.push({ line, at });
+      this.changes++;
+      return line;
     } else if (o.event === undefined && "outcome" in o) {
       this.held = this.held.filter(h => h.line.report !== o.report);
       this.ended.push({ line: o, at });
       if (this.ended.length > ENDED_KEPT) this.ended.splice(0, this.ended.length - ENDED_KEPT);
     } else {
-      return;
+      return undefined;
     }
     this.changes++;
+    return undefined;
+  }
+
+  /** The name of the consumer it runs as (its ID without one). */
+  consumerName(): string {
+    return (this.consumer?.name ?? this.consumer?.id ?? "its consumer") as string;
   }
 
   /** Keeps stderr line `text`. */
@@ -220,6 +249,9 @@ export class Consumers {
   private readonly runs = new Map<string, Run>();
   /** Each queue's calls, one at a time. */
   private readonly turns = new Map<string, Promise<unknown>>();
+  /** Gives the session a claim's notice. Set by the extension; absent,
+   * nothing does. */
+  notify?: (text: string) => void;
 
   constructor(private readonly launch: Launch, private readonly now: () => number = () => Date.now()) {}
 
@@ -357,7 +389,10 @@ export class Consumers {
       lines.on("line", l => { take(l); run.changed(); });
       lines.on("close", () => { reading--; settle(); });
     };
-    read(child.stdout, l => run.seen.line(l, this.now()));
+    read(child.stdout, l => {
+      const claimed = run.seen.line(l, this.now());
+      if (claimed) this.notify?.(claimNotice(queue, run.seen.consumerName(), claimed));
+    });
     read(child.stderr, l => run.seen.stderrLine(l));
     child.on("error", e => {
       run.seen.stderrLine(e.message);

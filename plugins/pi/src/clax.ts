@@ -20,7 +20,7 @@ import { checkClip, CLIP_MAX_BYTES, loadRemote, rewriteClipItems, rewriteClipTex
  * over (spec §16); a clip not fetched by then reads `Clip: unavailable
  * (timed out)`. */
 export const CLIP_FETCH_MS = 5_000;
-import { ConsumeError, Consumers } from "./consume.ts";
+import { ConsumeError, Consumers, WAKE as CONSUME_WAKE } from "./consume.ts";
 import { binaryVersion, claxHome, discover, endpointOf, ensure, findBinary, installedBinary, logPath, upgradeHeld } from "./daemon.ts";
 
 /** Default cap on the bytes `read` returns. */
@@ -2426,9 +2426,10 @@ class Tools {
     return { queue: a.queue, watching: true, wake: this.wake(c, true) };
   }
 
-  /** `queue_consume`: starts, reads, releases from or stops this session's
-   * `clax queue consume` for the queue (./consume.ts); a running one's
-   * status carries `wake` as `watch` gives it. */
+  /** `queue_consume`: starts, reads, releases from, waits on or stops this
+   * session's `clax queue consume` for the queue (./consume.ts); a running
+   * one's status carries `wake`: the extension gives the session each
+   * claim's notice. */
   async queueConsume(ctx: ExtensionContext, a: Static<typeof QueueConsumeArgs>): Promise<Json> {
     checkQueueId(a.queue);
     if (a.note !== undefined && a.release === undefined) throw invalid("note goes with release");
@@ -2455,7 +2456,7 @@ class Tools {
       if (e instanceof ConsumeError) throw new ToolError(e.error);
       throw e;
     }
-    if (out.running === true) out.wake = this.wake(c, true);
+    if (out.running === true) out.wake = { ...CONSUME_WAKE };
     return out;
   }
 
@@ -2860,6 +2861,18 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
     });
 
     tools.inject = { start: startInject, running: () => live && !!stopInject };
+
+    // Each claim of a queue this session consumes: its notice, as a
+    // follow-up message, which wakes an idle session.
+    tools.consumers.notify = text => {
+      if (!live) return;
+      try {
+        pi.sendUserMessage(text, { deliverAs: "followUp" });
+      } catch {
+        // A session whose runtime is stale (/new, /resume, /fork, quit)
+        // takes no message.
+      }
+    };
 
     pi.on("session_shutdown", async () => {
       live = false;
