@@ -1912,15 +1912,36 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(declarationMoved({ frame: { share: ["b"] } }, {})).toBe("removed");
   });
 
-  it("an_approved_or_withdrawn_frame_site_reloads_the_page_at_once", async () => {
+  it("a_frame_site_approved_here_or_withdrawn_reloads_the_page_at_once_and_one_gained_elsewhere_offers_reload", async () => {
+    // Approved in another view: this view's page keeps its state, and the top bar offers Reload.
     const { ctl, frame, answer, assign, changes } = await servedWith({ shell: {} });
     const es = await streamOf(frame);
     assign.mockClear();
     answer.v = { shell: {}, frame: { sites: ["8r4m0nay3c5v"] } };
     es.emit("permissions", { type: "permissions", artifact_id: ID });
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(ctl.state.get().declarationStale).toBe(true));
+    await settled();
+    expect(assign).not.toHaveBeenCalled();
     expect(changes()).toEqual([]);
     ctl.dispose();
+    // Approved in this view: the page is reloaded at once, to frame the site.
+    const pending = { version: 2, capabilities: [], hosts: [], frames: ["8r4m0nay3c5v"], declaration_sha256: "d".repeat(64) };
+    const h = await servedWith({ shell: {} }, pending);
+    await streamOf(h.frame);
+    h.assign.mockClear();
+    h.answer.v = { shell: {}, frame: { sites: ["8r4m0nay3c5v"] } };
+    h.answer.pending = null;
+    await h.ctl.approve(pending);
+    expect(h.assign).toHaveBeenCalledTimes(1);
+    expect(h.ctl.state.get().declarationStale).toBe(false);
+    // The answer after it, an event's included, is no longer this view's approval.
+    h.assign.mockClear();
+    h.answer.v = { shell: {}, frame: { sites: ["8r4m0nay3c5v", "2b4t7q3k9mzx"] } };
+    h.ctl.permissionsChanged();
+    await vi.waitFor(() => expect(h.ctl.state.get().declarationStale).toBe(true));
+    expect(h.assign).not.toHaveBeenCalled();
+    h.ctl.dispose();
+    // Withdrawn anywhere: the page could otherwise go on framing it, so it is reloaded at once.
     const w = await servedWith({ frame: { sites: ["8r4m0nay3c5v"], share: "*" } });
     const es2 = await streamOf(w.frame);
     w.assign.mockClear();

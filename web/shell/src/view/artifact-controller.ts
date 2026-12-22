@@ -350,6 +350,9 @@ export class ArtifactController {
   /** The last ticket taken for the artifact's tags, and the one whose answer is shown. */
   private tagsAsked = 0;
   private approvalAsked = 0;
+  /** This view's approve landed and no answer read since has been taken
+   * (`takeApproval`): that answer carries the approval made here. */
+  private approvedHere = false;
   private servedFor: string | null = null;
   /** The declaration in force the capability host of the shown frame judges by. */
   private served: Declared = {};
@@ -2068,6 +2071,7 @@ export class ArtifactController {
       return;
     }
     if (this.disposed) return;
+    this.approvedHere = true;
     await this.refetchArtifact();
     this.set({ approving: false });
   }
@@ -2088,8 +2092,12 @@ export class ArtifactController {
    * moved (an approval landed, or one was withdrawn), it goes to the
    * capability host (`CapabilityHost.redeclare`), which tells the page what
    * it gained or lost (`clax:available`, the page's `onAvailable`), with no
-   * reload; but when the approved `frame.sites` moved, the page is reloaded
-   * at once, since what it may frame is its response's `frame-src`. Any
+   * reload; but what the page may frame is its response's `frame-src`, so
+   * when they moved and anything approved is gone (an approved
+   * `frame.sites` entry among it), or this view's own approve moved them
+   * (the first answer taken since it landed, whichever read asked for
+   * it), the page is reloaded at once, and when another view's approval
+   * only added to them, the top bar shows Reload. Any
    * other change (a name that needs no approval, or a frame on an older
    * version, which the current version's declaration does not describe)
    * reloads at once when something is gone, and shows Reload in the top
@@ -2098,6 +2106,8 @@ export class ArtifactController {
     const fields = (x: Artifact) => JSON.stringify([x.capabilities, x.capabilities_in_force ?? null, x.may_approve === true, x.pending_capabilities ?? null]);
     const cur = this.s.data?.artifact;
     if (this.disposed || t !== this.approvalAsked || !cur) return;
+    const own = this.approvedHere;
+    this.approvedHere = false;
     if (fields(cur) !== fields(a)) {
       this.set(s => s.data ? { data: { ...s.data, artifact: { ...s.data.artifact, capabilities: a.capabilities, capabilities_in_force: a.capabilities_in_force, may_approve: a.may_approve, pending_capabilities: a.pending_capabilities } } } : {});
     }
@@ -2111,8 +2121,14 @@ export class ArtifactController {
     // version the declaration in force is the current version's.
     if (this.shown() === a.current_version && onlyGatedMoved(this.served, next)) {
       // A framed clax approved or withdrawn is in the page's `frame-src`,
-      // which only a new response carries: the page is reloaded at once.
-      if (framesMoved(this.served, next)) { this.reloadHere(); return; }
+      // which only a new response carries: a withdrawal, or an approval
+      // this view made, reloads the page at once; a site only gained
+      // elsewhere waits for the person's Reload, as any other gain does.
+      if (framesMoved(this.served, next)) {
+        if (own || moved === "removed") this.reloadHere();
+        else if (!this.s.declarationStale) this.set({ declarationStale: true });
+        return;
+      }
       this.served = next;
       void this.host?.redeclare(next);
       return;

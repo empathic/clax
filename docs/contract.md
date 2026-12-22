@@ -9012,9 +9012,11 @@ Permissions panel lists them as one row waiting for approval, with
 rows, one line on who the active `frame.share` lets show this clax inside
 their pages: the claxen it names, or for `"*"` any website, even while the
 viewer is signed in to it. That line states the page's declaration and
-has no control. An approval or a withdrawal of a `frame.sites` entry
-reloads an open view of the current version at once, since what a page
-may frame is in its response's headers; any other change of `frame` is
+has no control. What a page may frame is in its response's headers, so a
+withdrawal of a `frame.sites` entry reloads every open view of the
+current version at once, as does an approval in the view that made it;
+an open view that only gained sites through an approval elsewhere offers
+Reload in its top bar instead. Any other change of `frame` is
 judged as a change of a name that needs no approval.
 
 All three are 404 for an unknown artifact. A change to the declaration
