@@ -87,7 +87,7 @@ close its pull request, delete release/0.5.1 (git push origin --delete release/0
 at 0.5.1 0.5.0
 commit "Pin by hand"
 expect "a branch pinned by hand without main's carry fails on the carry alone" 1 "lacks main's carry of 0.5.0" main
-if (cd "$R" && bash scripts/check-release-current.sh main 2>&1) | grep -qF "the plugins pin"; then
+if (cd "$R" && bash scripts/check-release-current.sh main 2>&1) | grep -F "the plugins pin" >/dev/null; then
     fail "a branch pinned by hand does not fail on the pin"
 else pass "a branch pinned by hand does not fail on the pin"; fi
 # Cut again from main after the carry.
