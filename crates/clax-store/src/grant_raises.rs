@@ -624,11 +624,11 @@ mod tests {
         assert!(st.granted_on(&sam_g).unwrap().is_empty());
     }
 
-    /// Migration 74 makes `grant_elevations` empty: a token that existed
+    /// Migration 80 makes `grant_elevations` empty: a token that existed
     /// before it, its person a member of a queue, holds no queue right
     /// after it until one is granted.
     #[test]
-    fn migration_74_leaves_every_existing_token_with_no_queue_access() {
+    fn migration_80_leaves_every_existing_token_with_no_queue_access() {
         let (dir, _c, st) = store();
         let (sam_g, _, _) = approved(&st, "Sam", KEY_A);
         let sam = st.grant(&sam_g).unwrap().person.unwrap();
@@ -641,7 +641,7 @@ mod tests {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
                 "DROP TABLE grant_elevations; PRAGMA user_version = {};",
-                crate::migrations::PULLED_LINKS_MIGRATION
+                crate::migrations::GRANT_RAISES_MIGRATION - 1
             ))
             .unwrap();
         }
@@ -721,11 +721,11 @@ mod tests {
         );
     }
 
-    /// Migration 74 makes a token of migration 70's `queue.request` scope a
+    /// Migration 80 makes a token of migration 70's `queue.request` scope a
     /// queue-request token: its approver's grant to ask, ending when its
     /// scope did, and the scope columns cleared.
     #[test]
-    fn migration_74_makes_a_scoped_token_a_queue_request_token() {
+    fn migration_80_makes_a_scoped_token_a_queue_request_token() {
         let (dir, _c, st) = store();
         let (sam_g, _, _) = approved(&st, "Sam", KEY_A);
         let sam = st.grant(&sam_g).unwrap().person.unwrap();
@@ -739,7 +739,7 @@ mod tests {
                    scope_expires_at = '2999-01-01T00:00:00.000Z', narrow_json = '[]'
                  WHERE id = '{sam_g}';
                  PRAGMA user_version = {};",
-                crate::migrations::PULLED_LINKS_MIGRATION
+                crate::migrations::GRANT_RAISES_MIGRATION - 1
             ))
             .unwrap();
         }
