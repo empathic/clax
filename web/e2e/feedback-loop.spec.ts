@@ -304,7 +304,7 @@ test("a fix proposed for a preview is checked there: the preview attaches its or
     // The link reads on the banner whichever scheme the page takes: underlined, 4.5 to 1.
     for (const scheme of ["dark", "light"]) {
       await onPreview.evaluate(s => { document.documentElement.style.colorScheme = s; }, scheme);
-      await expect(banner).toHaveCSS("color-scheme", scheme);
+      await expect.poll(() => change.evaluate(a => (a.getRootNode() as ShadowRoot).host.getAttribute("data-scheme"))).toBe(scheme);
       const { ratio, line } = await change.evaluate(a => {
         const light = (c: string) => c.match(/[\d.]+/g)!.slice(0, 3).map(v => Number(v) / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
         const [hi, lo] = [getComputedStyle(a).color, getComputedStyle(a.closest("section")!).backgroundColor].map(light).sort((x, y) => y - x);
