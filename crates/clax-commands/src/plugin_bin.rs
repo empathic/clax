@@ -3,9 +3,9 @@
 //! The plugins' wrapper (`scripts/ensure-clax.sh`, copied into each plugin)
 //! runs, in order: `$CLAX_BIN`; the `bin` setting in the home's
 //! `config.toml`; the managed install of the release the plugin pins,
-//! `<home>/bin/<version>/clax`, downloading it when it is missing. [`resolve`]
-//! answers the same question without downloading, for `clax bin` and
-//! `clax doctor --agent`. [`set`] and [`clear`] edit the setting, writing
+//! `<home>/bin/<version>/clax`, downloading it when it is missing.
+//! [`resolve_for`] answers the same question without downloading, for
+//! `clax bin`, `clax doctor --agent` and `clax extension`. [`set`] and [`clear`] edit the setting, writing
 //! only the one-line form the wrapper reads ([`clax_core::config::bin_line`]).
 
 use clax_core::Home;
@@ -65,6 +65,38 @@ pub fn pinned_version(launcher: &str) -> Option<String> {
         .find_map(|l| l.strip_prefix("PINNED_VERSION=\"")?.strip_suffix('"'))
         .filter(|v| !v.is_empty())
         .map(str::to_string)
+}
+
+/// A wrapper's text with its release checksums (`SHA256_*="<64 hex>"`)
+/// emptied.
+fn without_checksums(wrapper: &str) -> String {
+    wrapper
+        .split_inclusive('\n')
+        .map(|l| match l.trim_end().split_once("=\"") {
+            Some((name, sum))
+                if name.starts_with("SHA256_")
+                    && sum.len() == 65
+                    && sum.ends_with('"')
+                    && sum[..64].bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                format!("{name}=\"\"\n")
+            }
+            _ => l.to_string(),
+        })
+        .collect()
+}
+
+/// True when the wrapper can download the release it pins: it carries the
+/// checksums to check it against. A release binary's own wrapper does not.
+fn can_download(wrapper: &str) -> bool {
+    without_checksums(wrapper) != wrapper
+}
+
+/// True when `installed` is the wrapper this binary carries (`built`). The
+/// plugins published after a release carry its checksums, which that
+/// release's binary cannot, so they do not make a copy differ from it.
+pub fn same_wrapper(installed: &str, built: &str) -> bool {
+    installed == built || without_checksums(installed) == built
 }
 
 /// True when the line assigns the top-level key `bin`, in any TOML spelling.
@@ -190,6 +222,27 @@ impl Resolution {
             ),
             _ => format!("nothing: {}", self.why),
         }
+    }
+}
+
+/// What the wrapper whose text is `wrapper` would run for `home`:
+/// [`resolve`] with the release it pins, which must be installed when the
+/// wrapper has no checksums to download it with.
+pub fn resolve_for(home: &Home, clax_bin: Option<&str>, wrapper: &str) -> Resolution {
+    let pin = pinned_version(wrapper);
+    let r = resolve(home, clax_bin, pin.as_deref());
+    let (true, Some(pin), false) = (r.pending, &pin, can_download(wrapper)) else {
+        return r;
+    };
+    let problem = managed_problem(&managed_dir(home, pin), pin).unwrap_or_default();
+    Resolution {
+        path: None,
+        why: format!(
+            "the managed install of clax {pin}, the release the plugin pins: {problem}; this copy of the plugin has no checksums to download it with; run `clax bin set --this`"
+        ),
+        pending: false,
+        ok: false,
+        ..r
     }
 }
 
@@ -553,6 +606,71 @@ mod tests {
         std::fs::remove_file(&cfg).unwrap();
         let r = resolve(&h, None, Some("3.0.0"));
         assert!(!r.ok && r.why.contains("not a usable clax binary"), "{r:?}");
+    }
+
+    /// A wrapper pinning `version`, with the checksum `sum`.
+    fn wrapper(version: &str, sum: &str) -> String {
+        format!("#!/bin/sh\nPINNED_VERSION=\"{version}\"\nSHA256_A=\"{sum}\"\nexit 0\n")
+    }
+
+    #[test]
+    fn a_published_copy_differs_from_a_release_binarys_only_by_checksums() {
+        let sum = "0123456789abcdef".repeat(4);
+        let built = wrapper("3.0.0", "");
+        assert!(same_wrapper(&built, &built));
+        assert!(same_wrapper(&wrapper("3.0.0", &sum), &built));
+        for other in [
+            wrapper("2.0.0", &sum),
+            wrapper("2.0.0", ""),
+            wrapper("3.0.0", "not a checksum"),
+            wrapper("3.0.0", &sum).replace("exit 0", "exit 1"),
+        ] {
+            assert!(!same_wrapper(&other, &built), "{other}");
+        }
+        // A binary that has the checksums compares them.
+        let with_sums = wrapper("3.0.0", &sum);
+        assert!(same_wrapper(&with_sums, &with_sums));
+        assert!(!same_wrapper(&built, &with_sums));
+        assert!(!same_wrapper(
+            &wrapper("3.0.0", &"0".repeat(64)),
+            &with_sums
+        ));
+    }
+
+    #[test]
+    fn a_wrapper_without_checksums_runs_only_an_installed_release() {
+        let t = tempfile::tempdir().unwrap();
+        let h = home(&t);
+        let install = |version: &str| {
+            let dir = managed_dir(&h, version);
+            let bin = fake_clax(&dir, &format!("clax {version}"));
+            std::fs::write(dir.join("clax.sha256"), sha256_hex(&bin).unwrap()).unwrap();
+            bin
+        };
+        let release = wrapper("3.0.0", "");
+        // An older release on the machine is not the one it pins.
+        install("2.0.0");
+        let r = resolve_for(&h, None, &release);
+        assert!(!r.ok && !r.pending && r.path.is_none(), "{r:?}");
+        assert!(
+            r.why.contains("clax 3.0.0")
+                && r.why.contains("not installed")
+                && r.why.contains("no checksums")
+                && r.why.contains("`clax bin set --this`")
+                && !r.why.contains("downloads and installs"),
+            "{r:?}"
+        );
+        // With checksums it is downloaded.
+        let r = resolve_for(&h, None, &wrapper("3.0.0", &"a".repeat(64)));
+        assert!(r.ok && r.pending, "{r:?}");
+        let new = install("3.0.0");
+        let r = resolve_for(&h, None, &release);
+        assert!(r.ok && r.path.as_deref() == Some(new.as_path()), "{r:?}");
+        let mine = fake_clax(&t.path().join("mine"), "clax 3.0.0");
+        std::fs::remove_file(new).unwrap();
+        set(&h, &mine).unwrap();
+        let r = resolve_for(&h, None, &release);
+        assert!(r.ok && r.source == "config", "{r:?}");
     }
 
     #[test]

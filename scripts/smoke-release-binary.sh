@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Checks a built binary: it reports "clax <version>" and names its build
 # commit, its bundled SQLite was built with the flags in .cargo/config.toml,
-# and it serves the embedded web UI. Uses a scratch home and a port the kernel picks.
+# it serves the embedded web UI, and the launcher it installs for the Chrome
+# extension's native host pins this version. Uses a scratch home, browser
+# directory and port the kernel picks.
 # Usage: smoke-release-binary.sh <binary> <version>
 set -euo pipefail
 [ $# = 2 ] || { echo "usage: smoke-release-binary.sh <binary> <version>" >&2; exit 2; }
@@ -20,8 +22,9 @@ options="$(LC_ALL=C tr -c '[:print:]' '\n' < "$bin" | grep -xE 'ENABLE_MEMORY_MA
     exit 1
 }
 scratch="$(mktemp -d)"
-export HOME="$scratch" CLAX_HOME="$scratch/home" CLAX_CODEX_BIN=""
-unset CLAX_CONFIG_DIR
+export HOME="$scratch" CLAX_HOME="$scratch/home" CLAX_CODEX_BIN="" CLAX_NATIVE_HOST_DIRS="chrome=$scratch/chrome"
+unset CLAX_CONFIG_DIR CLAX_BIN
+mkdir "$scratch/chrome"
 cleanup() { "$bin" stop >/dev/null 2>&1 || true; rm -rf "$scratch"; }
 trap cleanup EXIT
 info="$("$bin" serve --json --port 0)"
@@ -34,4 +37,15 @@ case "$type" in
     text/javascript*) ;;
     *) echo "$bin does not serve the embedded web UI: GET /_clax/bridge.js answered '${type:-an error}' (was web/dist built before cargo build --release?)" >&2; exit 1 ;;
 esac
-echo "ok: $bin is clax $version, bundles SQLite with the store's options, and serves the embedded web UI"
+# A release is built from sources that still pin the release before it; the
+# launchers it installs must pin the binary's own version all the same.
+"$bin" extension install > /dev/null
+pin="$("$CLAX_HOME/extension/host/ensure-clax.sh" pinned-version)"
+[ "$pin" = "$version" ] || { echo "$bin installed a native host launcher that pins '$pin', not '$version'" >&2; exit 1; }
+status="$("$bin" extension status)"
+printf '%s\n' "$status" | grep -x 'native host launcher: current' > /dev/null || { echo "$bin does not call the launcher it installed current: $status" >&2; exit 1; }
+# With this binary named, as `clax init` does, that launcher runs it.
+"$bin" bin set "$(cd "$(dirname "$bin")" && pwd)/${bin##*/}" > /dev/null
+got="$("$CLAX_HOME/extension/host/ensure-clax.sh" exec --version | sed -n 1p)"
+[ "$got" = "clax $version" ] || { echo "$bin's native host launcher runs '$got', not 'clax $version'" >&2; exit 1; }
+echo "ok: $bin is clax $version, bundles SQLite with the store's options, serves the embedded web UI, and installs launchers that pin $version"

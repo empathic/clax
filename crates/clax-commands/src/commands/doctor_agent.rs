@@ -3,7 +3,7 @@
 //!
 //! - `binary`: this `clax`, and the one the plugins run and why: `$CLAX_BIN`,
 //!   else the `bin` setting in config.toml, else the managed install of the
-//!   release the installed plugin pins ([`crate::plugin_bin::resolve`]).
+//!   release the installed plugin pins ([`crate::plugin_bin::resolve_for`]).
 //! - `upgrade`: a failed upgrade that keeps the daemon at an older version.
 //! - `plugin`: the harness's installed copy of the plugin, and whether its
 //!   manifest version and launcher match this binary.
@@ -50,7 +50,7 @@ pub enum DoctorAgent {
 const HOOK_LINES: usize = 5;
 /// The Pi package's name, which identifies it among Pi's installed packages.
 const PI_PACKAGE: &str = "@empathic/clax-pi";
-use crate::plugin_bin::{Resolution, launcher, version_line};
+use crate::plugin_bin::{Resolution, launcher, same_wrapper, version_line};
 
 impl DoctorAgent {
     /// The session `harness` name.
@@ -958,7 +958,7 @@ fn root_check(agent: DoctorAgent, root: &Path, binary_version: &str) -> Value {
             ),
         ),
         Some(v) => match std::fs::read_to_string(root.join("scripts/ensure-clax.sh")) {
-            Ok(installed) if installed != launcher() => check(
+            Ok(installed) if !same_wrapper(&installed, launcher()) => check(
                 "plugin",
                 false,
                 format!(
@@ -1491,7 +1491,7 @@ pub fn checks(agent: DoctorAgent, home: &Home, client: Option<&Client>) -> Vec<V
         .unwrap_or_else(|| launcher().to_string());
     let pin = crate::plugin_bin::pinned_version(&wrapper);
     let clax_bin = std::env::var("CLAX_BIN").ok();
-    let r = crate::plugin_bin::resolve(home, clax_bin.as_deref(), pin.as_deref());
+    let r = crate::plugin_bin::resolve_for(home, clax_bin.as_deref(), &wrapper);
     let mut out = vec![binary_check(&exe, version, &r, pin.as_deref())];
     out.push(upgrade_check(home, client.map(|c| c.info.version.as_str())));
     out.push(plugin);

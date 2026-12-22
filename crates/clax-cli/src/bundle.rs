@@ -23,7 +23,7 @@ impl Bundle for Embedded {
     }
 
     fn launcher(&self) -> &'static str {
-        clax_embedded::LAUNCHER
+        clax_embedded::launcher()
     }
 }
 

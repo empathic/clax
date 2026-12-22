@@ -1223,7 +1223,7 @@ fn update_bin_setting(home: &Home, install: bool) -> Value {
         return match crate::plugin_bin::set(home, &me) {
             Ok(_) => json!({"status": "set", "detail": me}),
             Err(e) => {
-                json!({"status": "failed", "detail": format!("{e:#}; the plugins run the release they pin unless CLAX_BIN names a binary")})
+                json!({"status": "failed", "detail": format!("{e:#}; unless CLAX_BIN names a binary, the plugins run the release they pin, if it is installed or they can download it")})
             }
         };
     }
@@ -1464,7 +1464,7 @@ fn run(cli: &crate::Cli, home: &Home, a: &Args, install: bool) -> anyhow::Result
         let mut b = update_bin_setting(home, install);
         if pi_kept && b["status"] == "set" {
             b["note"] = json!(
-                "note: Pi keeps its own registration of the Clax package, but runs this clax: the bin setting names it for every plugin. `clax bin clear` makes every plugin, Pi's included, run the release it pins"
+                "note: Pi keeps its own registration of the Clax package, but runs this clax: the bin setting names it for every plugin. `clax bin clear` makes every plugin, Pi's included, run the release it pins, if that is installed or the plugin can download it"
             );
         }
         b
@@ -1519,6 +1519,7 @@ fn run(cli: &crate::Cli, home: &Home, a: &Args, install: bool) -> anyhow::Result
         }
         lines.push(l);
         lines.extend(super::extension::host_lines(ext));
+        lines.extend(super::extension::host_problem(ext));
         if let Some(t) = ext["load_unpacked"].as_str() {
             lines.push(t.to_string());
         }

@@ -9695,14 +9695,18 @@ created 0700; the extension's directories are 0755, its files 0644 and the
 two scripts 0755, whatever the umask.
 
 `clax extension status` reports `{dir, extension_id, files: "current" |
-"stale" | "missing", launcher: "current" | "stale" | "missing", hosts: [{browser, status: "installed" | "missing" |
+"stale" | "missing", launcher: "current" | "stale" | "missing", binary, hosts: [{browser, status: "installed" | "missing" |
 "stale", path}]}`: `files` is `current` when every file of the binary's
 build is on disk as built, `launcher` is `current` when `host/launch.sh`
 and `host/ensure-clax.sh` are what this binary writes for this home and
-are executable, and `hosts` lists each installed browser, with
-`stale` for a manifest that names another path or origin. `clax doctor`
-includes it as the `extension` check, which warns until the files and the
-launcher are current and every installed browser is registered.
+are executable, `binary` is what that launcher would run, as `clax bin`
+reports it (`path`, `version`, `source`, `why`, `pending_install`, `ok`)
+but without `CLAX_BIN`, which Chrome does not pass on, and `hosts` lists
+each installed browser, with `stale` for a manifest that names another
+path or origin. `install` answers `binary` too. `clax doctor` includes it
+as the `extension` check, which warns until the files and the launcher are
+current, every installed browser is registered and the launcher has a
+`clax` to run.
 
 The Claude Code plugin's `/clax:extension` runs `clax extension install`
 through the wrapper and relays the result, for people who installed only
@@ -9762,7 +9766,9 @@ and why, without downloading anything; `--json` gives `{"path", "version",
 setting; `clax bin set --this` writes this executable's path. The path must
 be absolute, hold no `"`, `\` or control character, and be a `clax` (its
 `--version` names clax); anything else is refused and nothing is written.
-`clax bin clear` removes the setting.
+`clax bin clear` removes the setting. The wrappers a release binary carries
+pin its own version but have no checksums, so they cannot download it: with
+neither setting nor an install of that version, `ok` is false.
 
 The setting is one line of the home's `config.toml`, `bin = "<path>"`,
 before the file's first table: `clax bin set` puts it first and removes any

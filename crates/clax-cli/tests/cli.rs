@@ -1622,11 +1622,13 @@ fn doctor_agent_checks_each_layer_of_the_integration() {
     }
 
     // Every harness is accepted; the text form names each layer. Without
-    // CLAX_BIN or the bin setting, the plugins run the release they pin, or
-    // nothing while none is pinned; a clax on PATH is never theirs.
+    // CLAX_BIN or the bin setting, the plugins run the release they pin, this
+    // binary's own. While the checkout pins another (a release being built),
+    // the binary has no checksums to download it with, so they run nothing; a
+    // clax on PATH is never theirs.
     let pinned = include_str!("../../../scripts/ensure-clax.sh")
         .lines()
-        .any(|l| l.starts_with("PINNED_VERSION=\"") && l != "PINNED_VERSION=\"\"");
+        .any(|l| l == concat!("PINNED_VERSION=\"", env!("CARGO_PKG_VERSION"), "\""));
     for agent in ["claude", "pi"] {
         let out = e
             .cmd()
@@ -1647,7 +1649,8 @@ fn doctor_agent_checks_each_layer_of_the_integration() {
         } else {
             assert!(
                 text.contains("FAIL binary")
-                    && text.contains("the plugins run: nothing: the plugin pins no Clax release"),
+                    && text.contains("the plugins run: nothing: the managed install of clax")
+                    && text.contains("no checksums to download it with"),
                 "{text}"
             );
         }
@@ -1680,6 +1683,18 @@ fn doctor_agent_checks_an_antigravity_install() {
     let installed = e.dir.path().join(".gemini/config/plugins/clax-antigravity");
     let source = clax_fake_exe::repo().join("plugins/clax-antigravity");
     copy_tree(&source, &installed);
+    // On a release's tree the checked-in wrapper still pins the release
+    // before it; the one this binary hands out pins its own version.
+    let wrapper = installed.join("scripts/ensure-clax.sh");
+    let text: String = std::fs::read_to_string(&wrapper)
+        .unwrap()
+        .lines()
+        .map(|l| match l.starts_with("PINNED_VERSION=") {
+            true => format!("PINNED_VERSION=\"{}\"\n", env!("CARGO_PKG_VERSION")),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    std::fs::write(&wrapper, text).unwrap();
     write(
         e.dir.path(),
         ".gemini/antigravity-cli/settings.json",

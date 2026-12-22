@@ -32,9 +32,10 @@ pub struct SetArgs {
 /// What `clax bin` shows: the resolution, as the plugins' wrapper this
 /// binary carries would make it.
 fn show(cli: &crate::Cli, home: &Home) {
-    let pin = plugin_bin::pinned_version(plugin_bin::launcher());
+    let wrapper = plugin_bin::launcher();
+    let pin = plugin_bin::pinned_version(wrapper);
     let clax_bin = std::env::var("CLAX_BIN").ok();
-    let r = plugin_bin::resolve(home, clax_bin.as_deref(), pin.as_deref());
+    let r = plugin_bin::resolve_for(home, clax_bin.as_deref(), wrapper);
     let mut out = r.to_json();
     out["pinned_version"] = json!(pin);
     out["setting"] = json!(plugin_bin::current(home));
@@ -73,12 +74,21 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: Option<&Cmd>) -> anyhow::Result<(
         }
         Some(Cmd::Clear) => {
             let removed = plugin_bin::clear(home)?;
+            let r = plugin_bin::resolve_for(home, None, plugin_bin::launcher());
             super::print(cli, json!({"cleared": removed}), |_| {
-                if removed {
-                    "removed the bin setting; the plugins run the release they pin from their next start".into()
+                let mut text = if removed {
+                    "removed the bin setting; the plugins run the release they pin from their next start"
                 } else {
-                    "no bin setting to remove".into()
+                    "no bin setting to remove"
                 }
+                .to_string();
+                if !r.ok {
+                    text.push_str(&format!(
+                        "\nthe plugins this clax carries would run nothing: {}",
+                        r.why
+                    ));
+                }
+                text
             });
         }
     }

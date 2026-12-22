@@ -35,6 +35,7 @@
 //! hold when they call them.
 
 use crate::extension_files::{HostDir, files, host_dirs};
+use crate::plugin_bin::{self, Resolution};
 use clax_core::Home;
 use clax_core::extension::{HOST_NAME, extension_id_in_effect, extension_origin};
 use serde_json::{Value, json};
@@ -369,6 +370,7 @@ pub fn install(home: &Home, force: bool) -> anyhow::Result<Value> {
     let registered = written.len();
     let mut out = json!({
         "status": "installed",
+        "binary": host_binary(home).to_json(),
         "dir": dir,
         "extension_id": extension_id_in_effect(home.root()),
         "hosts": hosts,
@@ -411,9 +413,34 @@ pub fn uninstall(home: &Home) -> anyhow::Result<Value> {
     }))
 }
 
+/// What the native host runs, by the wrapper installed for it, or by this
+/// binary's when there is none. Chrome starts the host without the shell's
+/// CLAX_BIN, so that is not consulted.
+fn host_binary(home: &Home) -> Resolution {
+    let installed = std::fs::read_to_string(ext_dir(home).join("host/ensure-clax.sh"));
+    let wrapper = installed.unwrap_or_else(|_| plugin_bin::launcher().to_string());
+    plugin_bin::resolve_for(home, None, &wrapper)
+}
+
+/// Why the native host would run nothing, from `status`'s or `install`'s
+/// `binary`. None when `status` finds the launcher missing or stale: then
+/// `binary` is not what this binary's launcher would run, and installing the
+/// launcher again comes first.
+pub fn host_problem(v: &Value) -> Option<String> {
+    if v["launcher"].as_str().is_some_and(|l| l != "current") {
+        return None;
+    }
+    let b = &v["binary"];
+    (b["ok"] == false).then(|| {
+        let why = b["why"].as_str().unwrap_or_default();
+        format!("the native host would run nothing: {why}")
+    })
+}
+
 /// The extension's state: `files` is `current` when every file of this
 /// binary's build is on disk as built, `stale` when not, `missing` without
-/// a manifest; `hosts` lists each installed browser's registration.
+/// a manifest; `binary` is what the native host runs ([`host_binary`]);
+/// `hosts` lists each installed browser's registration.
 pub fn status(home: &Home) -> Value {
     let dir = ext_dir(home);
     let launch = launcher(home).display().to_string();
@@ -469,6 +496,7 @@ pub fn status(home: &Home) -> Value {
         "extension_id": extension_id_in_effect(home.root()),
         "files": files_state,
         "launcher": launcher_state,
+        "binary": host_binary(home).to_json(),
         "hosts": hosts,
     })
 }
@@ -525,6 +553,7 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
                         .unwrap_or_default()
                 ));
                 lines.extend(host_lines(j));
+                lines.extend(host_problem(j));
                 lines.push(j["load_unpacked"].as_str().unwrap_or_default().to_string());
             }
             Cmd::Uninstall => {
@@ -555,6 +584,7 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
                     lines.push("  no supported browser is installed".into());
                 }
                 lines.extend(host_lines(j));
+                lines.extend(host_problem(j));
             }
         }
         lines.join("\n")

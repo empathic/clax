@@ -64,7 +64,8 @@ fn embedded<E: RustEmbed>() -> impl Iterator<Item = (String, Vec<u8>)> {
 }
 
 /// Every file of the marketplace tree: (path relative to its root,
-/// contents), sorted.
+/// contents), sorted. Each plugin's launcher pins this binary's version
+/// ([`crate::launcher::own_pin`]).
 pub fn plugin_files() -> Vec<(String, Vec<u8>)> {
     let mut out = vec![
         (
@@ -103,6 +104,12 @@ pub fn plugin_files() -> Vec<(String, Vec<u8>)> {
     out.extend(embedded::<PiScripts>());
     out.extend(embedded::<OpencodeSkills>());
     out.extend(embedded::<OpencodeScripts>());
+    for (path, data) in &mut out {
+        if path.ends_with("/scripts/ensure-clax.sh") {
+            let text = std::str::from_utf8(data).expect("the launcher is UTF-8");
+            *data = crate::launcher::own_pin(text).into_bytes();
+        }
+    }
     out.sort();
     out
 }

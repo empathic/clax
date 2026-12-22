@@ -101,13 +101,23 @@ fn install_writes_the_extension_the_launcher_and_a_manifest_per_existing_browser
             .mode();
         assert_eq!(mode & 0o111, 0o111, "{f} is executable");
     }
-    let wrapper = std::fs::read(e.p("ax/extension/host/ensure-clax.sh")).unwrap();
+    // The plugins' wrapper, pinning this binary's version whatever the
+    // checkout pins.
+    let wrapper = std::fs::read_to_string(e.p("ax/extension/host/ensure-clax.sh")).unwrap();
     let repo = clax_fake_exe::repo().join("plugins/claude-code/scripts/ensure-clax.sh");
+    let unpinned = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.starts_with("PINNED_VERSION=") && !l.starts_with("SHA256_"))
+            .map(str::to_string)
+            .collect()
+    };
     assert_eq!(
-        wrapper,
-        std::fs::read(repo).unwrap(),
+        unpinned(&wrapper),
+        unpinned(&std::fs::read_to_string(repo).unwrap()),
         "a copy of the plugins' wrapper"
     );
+    let pin = concat!("PINNED_VERSION=\"", env!("CARGO_PKG_VERSION"), "\"");
+    assert!(wrapper.lines().any(|l| l == pin), "it pins {pin}");
     for b in ["chrome", "brave"] {
         let m = host_manifest(&e.p(b));
         assert_eq!(m["name"], "dev.empathic.clax");
@@ -379,6 +389,40 @@ fn status_checks_the_launcher_and_wrapper_copy() {
     assert_eq!(e.cmd(&["extension", "status"])["launcher"], "stale");
     std::fs::remove_file(&wrapper).unwrap();
     assert_eq!(e.cmd(&["extension", "status"])["launcher"], "missing");
+}
+
+/// A release binary's wrapper has no checksums, so without the bin setting
+/// or an install of that release the native host cannot start. `status`
+/// reports that in `binary`, read from the installed wrapper, whose
+/// checksums this test empties.
+#[test]
+fn a_host_with_no_clax_to_run_is_reported() {
+    let e = Env::new();
+    let out = e.cmd(&["extension", "install"]);
+    assert_eq!(out["binary"]["source"], "managed", "{out}");
+    let wrapper = e.p("ax/extension/host/ensure-clax.sh");
+    let text: String = std::fs::read_to_string(&wrapper)
+        .unwrap()
+        .lines()
+        .map(|l| match l.split_once('=') {
+            Some((name, _)) if name.starts_with("SHA256_") => format!("{name}=\"\"\n"),
+            _ => format!("{l}\n"),
+        })
+        .collect();
+    std::fs::write(&wrapper, text).unwrap();
+    let st = e.cmd(&["extension", "status"]);
+    assert_eq!(st["binary"]["ok"], false, "{st}");
+    assert!(
+        st["binary"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("`clax bin set --this`"),
+        "{st}"
+    );
+    e.cmd(&["bin", "set", "--this"]);
+    let st = e.cmd(&["extension", "status"]);
+    assert_eq!(st["binary"]["ok"], true, "{st}");
+    assert_eq!(st["binary"]["source"], "config", "{st}");
 }
 
 /// Every script that runs `clax init` or `clax uninit` keeps it away from

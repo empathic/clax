@@ -1943,9 +1943,14 @@ checksums exist only once it is built, so `prod` never holds the pin: the
 plugins install from `main`, which gets the pin in the carry.
 `scripts/test-plugins.sh` (and so `just ci` and CI, which fetches the
 tags) fails while the pin is older than the newest `v*` tag or newer than
-every tag; with no tag at all, nothing may be pinned. The binary a release
-builds carries plugins that pin the previous release; `clax init` points
-them at that binary through the `bin` setting.
+every tag; with no tag at all, nothing may be pinned. The sources a release
+is built from still pin the previous release, so the binary corrects the
+wrappers it carries as it hands them out (`clax-embedded`'s
+`launcher.rs`): they pin the binary's own version, with no checksums.
+Such a wrapper runs the binary the `bin` setting names (`clax init` sets
+it; `clax bin set --this` does too) or an install of that version, and
+downloads nothing. `clax bin`, `clax doctor` and `clax extension status`
+say so when it has neither.
 
 The release binaries are built by `.github/workflows/release.yml`, called
 by `staging.yml` with `candidate: true`: it checks every version, builds

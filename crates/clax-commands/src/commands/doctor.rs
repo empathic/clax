@@ -124,7 +124,7 @@ fn codex_push_check(push: Option<&serde_json::Value>, daemon_version: &str) -> s
 
 /// `extension`: ok when the extension's files and its native host launcher
 /// and wrapper copy match this binary, and every installed browser has this
-/// home's host registration; otherwise a warning
+/// home's host registration, which finds a clax to run; otherwise a warning
 /// naming what is off and how to set it up.
 fn extension_check(ext: &serde_json::Value) -> serde_json::Value {
     let hosts = ext["hosts"]
@@ -168,6 +168,11 @@ fn extension_check(ext: &serde_json::Value) -> serde_json::Value {
     }
     if ext["files"] != "current" {
         problems.insert(0, "files differ from this clax's build".into());
+    }
+    if problems.is_empty()
+        && let Some(p) = super::extension::host_problem(ext)
+    {
+        return warn("extension", p);
     }
     if problems.is_empty() {
         check(
@@ -1088,6 +1093,18 @@ mod tests {
                 .unwrap()
                 .contains("launcher stale"),
             "{launcher}"
+        );
+        let nothing = extension_check(&serde_json::json!({
+            "dir": "/h/extension", "files": "current", "launcher": "current",
+            "binary": {"ok": false, "why": "not installed; run `clax bin set --this`"},
+            "hosts": [{"browser": "chrome", "status": "installed"}]
+        }));
+        assert_eq!(nothing["warn"], true);
+        assert!(
+            nothing["detail"].as_str().unwrap().contains(
+                "the native host would run nothing: not installed; run `clax bin set --this`"
+            ),
+            "{nothing}"
         );
         let missing = extension_check(
             &serde_json::json!({"dir": "/h/extension", "files": "missing", "hosts": []}),
