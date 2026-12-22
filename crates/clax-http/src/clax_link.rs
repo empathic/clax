@@ -23,10 +23,17 @@
 //! - **Site requests it cannot answer** ([`InstanceLink`]): an asset
 //!   uploaded or deleted by a page, whose quota and record are the
 //!   instance's, an agent's draft revision, which only the instance
-//!   holds in memory, and the page runtime's read of its artifact
-//!   (`/_clax/api/artifact`), whose answer reads rows a copy does not carry
-//!   (its threads' participants and attention, its versions' agents, a
-//!   fork's source and count, a maker's card, a join's fields) ([`handed`]). The clax's server decides who calls
+//!   holds in memory, and a holder's read of its artifact through the page
+//!   runtime (`/_clax/api/artifact`), whose answer is the public host's
+//!   `GET /api/artifacts/<ID>` for that holder and reads what no copy
+//!   carries: the instance's memory (its agents' working list, whether
+//!   each agent is woken by a comment) and rows of every kind (its threads'
+//!   participants and the reader's attention, its versions' agents, a
+//!   fork's source and count, a maker's card, a join's fields)
+//!   ([`handed`]). A world visitor's read of it is the clax's own: its
+//!   answer, `{artifact: {id, title, current_version, capabilities}}`,
+//!   reads the artifact's row and its approved declaration alone, which
+//!   the copy carries. The clax's server decides who calls
 //!   (its site's access check) and hands the request over with that
 //!   caller ([`WireSiteCaller`]); the instance serves it as its own site
 //!   host would for that caller (`HandedCaller`, checked again there).
@@ -438,19 +445,20 @@ impl WireSiteCaller {
     }
 }
 
-/// Whether a site request of `method` for `path` is one a clax's server
-/// hands the instance (see the module docs): `POST /_clax/api/assets`,
-/// `DELETE /_clax/api/assets/<asset ID>`, `GET` or `HEAD` of
-/// `/_clax/api/artifact`, and `GET` or `HEAD` of a draft's file,
+/// Whether a site request of `method` for `path` by `caller` is one a
+/// clax's server hands the instance (see the module docs): `POST
+/// /_clax/api/assets`, `DELETE /_clax/api/assets/<asset ID>`, a holder's
+/// `GET` or `HEAD` of `/_clax/api/artifact` (a world visitor's is the
+/// clax's own), and `GET` or `HEAD` of a draft's file,
 /// `/_clax/draft/<agent>/<token>/…` (its root without the slash is a
 /// redirect the clax answers).
-pub fn handed(method: &str, path: &str) -> bool {
+pub fn handed(method: &str, path: &str, caller: &SiteCaller) -> bool {
     match method {
         "POST" => path == "/_clax/api/assets",
         "DELETE" => path
             .strip_prefix("/_clax/api/assets/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/')),
-        "GET" | "HEAD" if path == "/_clax/api/artifact" => true,
+        "GET" | "HEAD" if path == "/_clax/api/artifact" => matches!(caller, SiteCaller::Holder(_)),
         "GET" | "HEAD" => path.strip_prefix("/_clax/draft/").is_some_and(|rest| {
             let mut segs = rest.splitn(3, '/');
             matches!(
@@ -460,6 +468,19 @@ pub fn handed(method: &str, path: &str) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Whether the instance serves a site request of `method` for `path` by
+/// `caller` that a clax's server handed over: what [`handed`] names, and a
+/// visitor's `GET` or `HEAD` of `/_clax/api/artifact`, which a clax's
+/// server on the previous release handed over and this one answers itself.
+/// Remove the latter one release after this one, when no object runs the
+/// previous release's code.
+pub fn served_handed(method: &str, path: &str, caller: &SiteCaller) -> bool {
+    handed(method, path, caller)
+        || (matches!(method, "GET" | "HEAD")
+            && path == "/_clax/api/artifact"
+            && matches!(caller, SiteCaller::Visitor(_)))
 }
 
 /// A clax's server's way to the instance: it hands over the site requests
@@ -512,17 +533,25 @@ mod tests {
     use clax_core::db::Level;
 
     #[test]
-    fn only_asset_writes_draft_files_and_the_artifact_are_handed() {
+    fn only_asset_writes_draft_files_and_a_holders_artifact_read_are_handed() {
+        let holder = SiteCaller::Holder(Holder::Link);
+        let visitor = SiteCaller::Visitor("v_0123456789abcdef012345".into());
         for (m, p) in [
             ("GET", "/_clax/api/artifact"),
             ("HEAD", "/_clax/api/artifact"),
+        ] {
+            assert!(handed(m, p, &holder), "{m} {p}");
+            assert!(!handed(m, p, &visitor), "a visitor's {m} {p}");
+        }
+        for (m, p) in [
             ("POST", "/_clax/api/assets"),
             ("DELETE", "/_clax/api/assets/01J0000000000000000000000A"),
             ("GET", "/_clax/draft/a_x/tok/"),
             ("GET", "/_clax/draft/a_x/tok/style.css"),
             ("HEAD", "/_clax/draft/a_x/tok/index.html"),
         ] {
-            assert!(handed(m, p), "{m} {p}");
+            assert!(handed(m, p, &holder), "{m} {p}");
+            assert!(handed(m, p, &visitor), "a visitor's {m} {p}");
         }
         for (m, p) in [
             ("GET", "/_clax/api/assets"),
@@ -539,8 +568,22 @@ mod tests {
             ("POST", "/_clax/draft/a_x/tok/"),
             ("GET", "/"),
         ] {
-            assert!(!handed(m, p), "{m} {p}");
+            assert!(!handed(m, p, &holder), "{m} {p}");
         }
+    }
+
+    /// The instance serves what a clax hands over now, and a visitor's
+    /// read of the artifact, which the previous release's clax handed.
+    #[test]
+    fn the_instance_serves_a_visitor_s_artifact_read_the_previous_release_handed() {
+        let visitor = SiteCaller::Visitor("v_0123456789abcdef012345".into());
+        for m in ["GET", "HEAD"] {
+            assert!(!handed(m, "/_clax/api/artifact", &visitor));
+            assert!(served_handed(m, "/_clax/api/artifact", &visitor), "{m}");
+        }
+        assert!(served_handed("POST", "/_clax/api/assets", &visitor));
+        assert!(!served_handed("POST", "/_clax/api/artifact", &visitor));
+        assert!(!served_handed("GET", "/_clax/api/whoami", &visitor));
     }
 
     #[test]
