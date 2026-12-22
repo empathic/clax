@@ -88,15 +88,51 @@ pub struct CodeBody {
     hand_back: bool,
 }
 
-/// What a code is minted for: where it leads, whether its session is
-/// partitioned, the state it is bound to, and the site path it is handed
-/// to (`/_clax/session`, or for a framed sign-in page
-/// [`clax_http::site_access::HAND_BACK_PATH`]).
+/// Where on the site a code is handed, from which the site path, whether
+/// its session is partitioned and whether the artifact must let another
+/// clax frame it all follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dest {
+    /// `/_clax/session`, which redeems it: for the shell's frame, or a
+    /// top-level visit; `partitioned` for a frame.
+    Session { partitioned: bool },
+    /// The framed sign-in page's hand-back
+    /// ([`clax_http::site_access::HAND_BACK_PATH`]), which posts it to the
+    /// frame that opened the tab: always partitioned, and minted only for
+    /// an artifact whose active `frame.share` is not empty.
+    HandBack,
+}
+
+impl Dest {
+    /// The site path the code is handed to.
+    fn path(self) -> &'static str {
+        match self {
+            Dest::Session { .. } => SESSION_PATH,
+            Dest::HandBack => clax_http::site_access::HAND_BACK_PATH,
+        }
+    }
+
+    /// Whether the session the code makes is partitioned.
+    fn partitioned(self) -> bool {
+        match self {
+            Dest::Session { partitioned } => partitioned,
+            Dest::HandBack => true,
+        }
+    }
+
+    /// Whether a code is minted only for an artifact another clax may
+    /// frame (its active `frame.share` is not empty).
+    fn needs_frame_share(self) -> bool {
+        matches!(self, Dest::HandBack)
+    }
+}
+
+/// What a code is minted for: where it leads, the state it is bound to,
+/// and where on the site it is handed ([`Dest`]).
 struct Ask<'a> {
     next: &'a str,
-    partitioned: bool,
     state: &'a str,
-    to: &'a str,
+    dest: Dest,
 }
 
 /// The state a request names: 400 `invalid_args` without one.
@@ -132,7 +168,7 @@ fn host_of(headers: &HeaderMap) -> &str {
 /// A code for `holder` (bound to `browser`) on `aid`, when they may read
 /// it, and the address that redeems it for `next`; `None` when they may not
 /// (or the artifact is a live page they may not see). A code for the framed
-/// sign-in page (handed to [`clax_http::site_access::HAND_BACK_PATH`]) is
+/// sign-in page ([`Dest::HandBack`]) is
 /// minted only for an artifact a clax other than the shell may frame (its
 /// active `frame.share` is not empty, never a draft artifact's): for any
 /// other it is `None`, as for a caller who may not read it, so a clax that
@@ -145,8 +181,8 @@ async fn mint(
     (holder, browser): (Holder, Option<String>),
     ask: Ask<'_>,
 ) -> Result<Option<String>, ApiError> {
-    let (next, partitioned, state, to) = (ask.next, ask.partitioned, ask.state.to_string(), ask.to);
-    let for_frame = to == clax_http::site_access::HAND_BACK_PATH;
+    let (next, state, dest) = (ask.next, ask.state.to_string(), ask.dest);
+    let (partitioned, for_frame, to) = (dest.partitioned(), dest.needs_frame_share(), dest.path());
     if sees.check(&s.live_ids, aid.as_str()).is_err() {
         return Ok(None);
     }
@@ -223,12 +259,13 @@ pub async fn site_code(
     let state = state_of(body.state.as_deref())?;
     let ask = Ask {
         next: &next,
-        partitioned: body.partitioned || body.hand_back,
         state,
-        to: if body.hand_back {
-            clax_http::site_access::HAND_BACK_PATH
+        dest: if body.hand_back {
+            Dest::HandBack
         } else {
-            SESSION_PATH
+            Dest::Session {
+                partitioned: body.partitioned,
+            }
         },
     };
     match mint(&s, &headers, &sees, aid, holder, ask).await? {
@@ -298,12 +335,13 @@ pub async fn page(
             let for_frame = q.frame.as_deref() == Some("1");
             let ask = Ask {
                 next: &next,
-                partitioned: for_frame || clax_http::site_access::framed(&headers),
                 state: state_of(q.state.as_deref())?,
-                to: if for_frame {
-                    clax_http::site_access::HAND_BACK_PATH
+                dest: if for_frame {
+                    Dest::HandBack
                 } else {
-                    SESSION_PATH
+                    Dest::Session {
+                        partitioned: clax_http::site_access::framed(&headers),
+                    }
                 },
             };
             mint(&s, &headers, &sees, aid.clone(), h, ask).await?
@@ -386,4 +424,29 @@ body:JSON.stringify({{next:q.get(\"next\")||\"/\",partitioned:true,state:q.get(\
         h.insert(header::CONTENT_SECURITY_POLICY, v);
     }
     Some(res)
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::{Dest, SESSION_PATH};
+
+    #[test]
+    fn a_hand_back_code_is_partitioned_and_needs_a_frame_share() {
+        assert_eq!(
+            (
+                Dest::HandBack.path(),
+                Dest::HandBack.partitioned(),
+                Dest::HandBack.needs_frame_share()
+            ),
+            (clax_http::site_access::HAND_BACK_PATH, true, true)
+        );
+        for partitioned in [false, true] {
+            let d = Dest::Session { partitioned };
+            assert_eq!(
+                (d.path(), d.partitioned(), d.needs_frame_share()),
+                (SESSION_PATH, partitioned, false)
+            );
+        }
+    }
 }
