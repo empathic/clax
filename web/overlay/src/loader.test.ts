@@ -109,6 +109,20 @@ describe("install", () => {
     expect(calls).toEqual(["reports", "report:screen", "close"]);
   });
 
+  it("installs in a page whose browser refuses it cookies, as a page Clax frames on a path is", async () => {
+    const refuse = () => { throw new DOMException("The document is sandboxed and lacks the 'allow-same-origin' flag.", "SecurityError"); };
+    Object.defineProperty(document, "cookie", { configurable: true, get: refuse, set: refuse });
+    try {
+      history.replaceState(null, "", "/?clax.presentation=sheet");
+      installed = await install(snippet());
+      expect(mounted).toHaveLength(1);
+      expect(installed.config.presentation).toBe("sheet");
+      expect(() => installed!.override(null)).not.toThrow();
+    } finally {
+      delete (document as unknown as { cookie?: string }).cookie;
+    }
+  });
+
   it("a ?clax.<field>= link overrides on a dev origin and is kept in the viewer's cookie", async () => {
     history.replaceState(null, "", "/?clax.presentation=sheet");
     installed = await install(snippet());

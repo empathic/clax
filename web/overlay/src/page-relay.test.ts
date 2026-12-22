@@ -96,7 +96,7 @@ describe("page relay (data-auth=\"clax:page\")", () => {
     const refused = framed(m => ({ type: "clax:call-result", id: m.id, ok: false, error: { code: "not_granted", message: "reporter is not available to this view" } }));
     await expect(pageRelay(refused.win, INSTANCE, QID).auth("pk")).rejects.toThrow(/not_granted/);
     const denied = framed(ok(403, '{"error":{"code":"wrong_origin"}}'));
-    await expect(pageRelay(denied.win, INSTANCE, QID).auth("pk")).rejects.toThrow(/403/);
+    await expect(pageRelay(denied.win, INSTANCE, QID).auth("pk")).rejects.toMatchObject({ code: "wrong_origin", status: 403 });
   });
 
   it("is refused outside a frame", () => {
