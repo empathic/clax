@@ -82,6 +82,7 @@ describe("the report page", () => {
     await fireEvent.click(sendIt);
     const h = await screen.findByRole("heading", { name: "Report sent to Clax pages" });
     await waitFor(() => expect(document.activeElement).toBe(h));
+    expect(screen.getByRole("link", { name: "Open the report" }).getAttribute("href")).toBe(`/queues/${QID}/r1`);
     const [mint, filed, ...more] = calls.filter(c => c.init?.method === "POST");
     expect([mint.path, filed.path, more.length]).toEqual([MINT, `/api/queues/${QID}/reporter/reports`, 0]);
     const sent = new TextDecoder().decode(filed.init!.body as Uint8Array);
@@ -89,6 +90,14 @@ describe("the report page", () => {
       expect(sent).toContain(`name="${name}"`);
       expect(sent).toContain(`\r\n\r\n${value}\r\n`);
     }
+  });
+  it("links the report only for one of the queue's own people", async () => {
+    serve({ "/api/queues": () => json({ queues: [] }) });
+    open();
+    await type("Words");
+    await fireEvent.click(screen.getByRole("button", { name: "Send report" }));
+    await screen.findByRole("heading", { name: `Report sent to ${QID}` });
+    expect(screen.queryByRole("link")).toBeNull();
   });
   it("keeps the words and says why when the queue refuses Clax's origin", async () => {
     serve({ [MINT]: () => json({ error: { code: "wrong_origin", message: "no" } }, 403) });

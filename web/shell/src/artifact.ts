@@ -116,7 +116,7 @@ export function mountArtifactView(root: HTMLElement, props: ArtifactProps, opts:
     // where the browser has the API (`webmcp.ts`).
     let stopWebMcp: (() => void) | null = null;
     let stopped = false;
-    if ("modelContext" in root.ownerDocument || "modelContext" in navigator) {
+    if ("toolManager" in window || "modelContext" in root.ownerDocument || "modelContext" in navigator) {
       void import("./webmcp").then(m => { if (!stopped) stopWebMcp = m.registerWebMcp(root.ownerDocument.defaultView!, ctl); }, () => {});
     }
     return {

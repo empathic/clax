@@ -1,5 +1,5 @@
 /**
- * The overlay's actions as WebMCP tools (`navigator.modelContext`), so an
+ * The overlay's actions as WebMCP tools (`tool-host.ts`), so an
  * agent in the reporter's browser does what the buttons do without
  * clicking or injecting script: file a report, list "Your reports", add a
  * note, and give the verdict on a fix ("It's fixed" / "Still broken").
@@ -8,8 +8,7 @@
  * through the reporter's own signed client: same effect, same
  * authorization. The tools exist only while the overlay is mounted, that
  * is, while the reporter is signed in on this page; unmounting removes them.
- * A browser without `navigator.modelContext` gets none and nothing else
- * changes.
+ * A browser without WebMCP gets none and nothing else changes.
  */
 import type { NewReport, Reopening, Verification } from "../../sdk/src/reporter";
 import type { Report, ReportContext, ReportPage } from "../../sdk/src/types";
@@ -49,13 +48,6 @@ export interface WebMcpTool {
   inputSchema: Record<string, unknown>;
   annotations?: { readOnlyHint?: boolean };
   execute(input: Record<string, unknown>): Promise<ToolResult>;
-}
-
-/** The part of `navigator.modelContext` used here: `registerTool`, whose
- * answer may carry `unregister`, else `unregisterTool(name)`. */
-export interface ModelContextLike {
-  registerTool(tool: WebMcpTool): { unregister?(): void } | void;
-  unregisterTool?(name: string): void;
 }
 
 const ok = (v: unknown): ToolResult => ({ content: [{ type: "text", text: JSON.stringify(v) }] });
@@ -163,19 +155,4 @@ export function reporterTools(cmd: ReporterCommands, facts: PageFacts): WebMcpTo
       }),
     },
   ];
-}
-
-/** Registers `tools` on `mc` (none when absent); the answer removes them. */
-export function registerTools(mc: ModelContextLike | undefined, tools: WebMcpTool[]): () => void {
-  if (!mc || typeof mc.registerTool !== "function") return () => {};
-  const undo: (() => void)[] = [];
-  for (const t of tools) {
-    try {
-      const h = mc.registerTool(t);
-      undo.push(h && typeof h.unregister === "function" ? () => h.unregister!() : () => mc.unregisterTool?.(t.name));
-    } catch {
-      // A name another overlay on the page already holds: that one answers.
-    }
-  }
-  return () => { for (const u of undo.reverse()) { try { u(); } catch { /* already gone */ } } };
 }

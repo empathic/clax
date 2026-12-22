@@ -54,6 +54,9 @@
 .cx { font: 14px/1.5 var(--font); color: var(--fg); -webkit-font-smoothing: antialiased; text-align: left; letter-spacing: normal; }
 .cx :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .cx p { margin: 0; }
+/* A link reads as text of the overlay, in either scheme; a component's own rule for its links beats these. */
+.cx :where(a) { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+.cx :where(a:visited) { color: var(--muted); }
 .cx button { font: 500 14px/1.15 var(--font); min-height: 32px; padding: 7px 12px; margin: 0; background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; transition: color var(--t), background-color var(--t), border-color var(--t); }
 .cx button:not(:disabled):hover { background-color: var(--hover); border-color: var(--border-hover); }
 .cx button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }

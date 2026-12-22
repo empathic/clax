@@ -9,6 +9,8 @@
   // goes, so a screen reader says both at once.
   import { onMount, tick } from "svelte";
   import { failureText } from "../../../overlay/src/model";
+  import type { Report } from "../../../sdk/src/types";
+  import { reportHref } from "../queues/model";
   import { NoSubject, type Subject, readSubject, reportOf, seenOf, send } from "./model";
 
   const origin = location.origin;
@@ -17,7 +19,7 @@
   let said = $state("");
   let error = $state<string | null>(null);
   let busy = $state(false);
-  let sent = $state(false);
+  let sent = $state<Report | null>(null);
   let box = $state<HTMLTextAreaElement>();
   let done = $state<HTMLHeadingElement>();
 
@@ -44,8 +46,7 @@
     busy = true;
     said = "Sending…";
     try {
-      await send(subject.queue, outgoing, origin);
-      sent = true;
+      sent = await send(subject.queue, outgoing, origin);
       said = "";
       await tick();
       done?.focus();
@@ -60,6 +61,8 @@
 <main class="raw">
   {#if sent}
     <h1 bind:this={done} tabindex="-1">Report sent to {queueName}</h1>
+    <!-- Only the queue's own people may open its reports there; Clax lists the queue to them alone. -->
+    {#if subject?.queueName}<p><a href={reportHref(subject.queue, sent.id)}>Open the report</a></p>{/if}
     <p>You can close this tab and go back to the page.</p>
   {:else}
     <h1>Report a problem</h1>

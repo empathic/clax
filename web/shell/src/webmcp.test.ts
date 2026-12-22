@@ -46,6 +46,16 @@ describe("registerWebMcp", () => {
     expect(registered).toHaveLength(3);
   });
 
+  it("registers with window.toolManager, described as it wants, where there is one", () => {
+    const registerTool = vi.fn();
+    Object.defineProperty(window, "toolManager", { value: { registerTool }, configurable: true });
+    const { registered } = stub("document");
+    registerWebMcp(window, view);
+    delete (window as never as Record<string, unknown>).toolManager;
+    expect(registered).toHaveLength(0);
+    expect(registerTool.mock.calls.map(([t]) => t.naturalLanguageProperties.annotations)).toEqual(Array(3).fill({ readOnlyHint: true, untrustedContentHint: true }));
+  });
+
   it("aborts the tools' signal when stopped", () => {
     const { signals } = stub("document");
     const stop = registerWebMcp(window, view);

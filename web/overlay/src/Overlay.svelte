@@ -62,7 +62,8 @@
   import ModeBar from "./ModeBar.svelte";
   import type { Mode } from "./options";
   import type { Picked, Picker } from "./picker";
-  import { type ModelContextLike, type ReporterCommands, registerTools, reporterTools } from "./webmcp";
+  import { registerPageTools } from "./tool-host";
+  import { type ReporterCommands, reporterTools } from "./webmcp";
   import type { DialogCopy } from "./options";
   import Preview from "./Preview.svelte";
   import Reports from "./Reports.svelte";
@@ -288,7 +289,7 @@
       externalId,
       context: () => session.verdictContext(),
     }).filter(t => canFile || t.name !== "clax_file_report");
-    const unregisterTools = registerTools((win.navigator as Navigator & { modelContext?: ModelContextLike }).modelContext, offered);
+    const unregisterTools = registerPageTools(win, offered);
     return () => { unregisterTools(); made.destroy(); };
   });
   let destroyed = false;

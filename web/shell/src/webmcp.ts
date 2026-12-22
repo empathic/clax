@@ -7,6 +7,7 @@
 // writes is drawn by what is registered, not by a hint.
 import type { Artifact } from "./api";
 import { type Thread, fetchThread } from "./threads";
+import { registerPageTools } from "../../overlay/src/tool-host";
 // The formal source for these tools' `inputSchema`s: a schemars-derived
 // JSON Schema per tool, checked in clax-mcp's webmcp_schema module against
 // the Rust types it comes from, so this file never hand-duplicates them.
@@ -21,15 +22,6 @@ type Tool = {
   execute(input: Record<string, unknown>): Promise<ToolResult>;
   annotations: { readOnlyHint: true; untrustedContentHint: true };
 };
-type ModelContext = { registerTool(tool: Tool, opts?: { signal?: AbortSignal }): unknown };
-
-/** Chrome 149 has only `navigator.modelContext` (deprecated in 150 for `document.modelContext`). */
-export function modelContextOf(win: Window): ModelContext | null {
-  for (const host of [win.document, win.navigator] as unknown as { modelContext?: ModelContext }[]) {
-    if (typeof host?.modelContext?.registerTool === "function") return host.modelContext;
-  }
-  return null;
-}
 
 const EXCERPT = 120;
 const excerpt = (s: string) => (s.length > EXCERPT ? `${s.slice(0, EXCERPT - 1)}…` : s);
@@ -57,9 +49,6 @@ const message = (c: Thread["comments"][number]) => ({ id: c.id, author_kind: c.a
 /** Registers the tools for `view`, when the browser has the API; returns what
  * removes them (there is no unregister call: it aborts their signal). */
 export function registerWebMcp(win: Window, view: WebMcpView): () => void {
-  const mc = modelContextOf(win);
-  if (!mc) return () => {};
-  const ac = new AbortController();
   const annotations = { readOnlyHint: true, untrustedContentHint: true } as const;
   const tools: Tool[] = [
     {
@@ -97,8 +86,5 @@ export function registerWebMcp(win: Window, view: WebMcpView): () => void {
       }),
     },
   ];
-  for (const tool of tools) {
-    try { void Promise.resolve(mc.registerTool(tool, { signal: ac.signal })).catch(() => {}); } catch { /* an API that refuses the tool leaves the page as it was */ }
-  }
-  return () => ac.abort();
+  return registerPageTools(win, tools);
 }
