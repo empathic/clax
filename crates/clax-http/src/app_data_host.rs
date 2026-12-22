@@ -594,7 +594,9 @@ mod tests {
         let (a, _) = st
             .create_artifact(
                 &AuditCtx::DAEMON,
-                clax_core::publish::validate(req).unwrap(),
+                clax_core::publish::validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
                 None,
             )
             .unwrap();
@@ -888,7 +890,9 @@ mod tests {
             .create_draft(
                 &AuditCtx::DAEMON,
                 Some(app),
-                clax_core::publish::validate(req).unwrap(),
+                clax_core::publish::validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
             )
             .unwrap();
         ArtifactId::parse(&d.artifact.id).unwrap()

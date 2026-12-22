@@ -184,12 +184,13 @@ impl Store {
         // A draft's version 1 names its own root, as any artifact's does:
         // of an app or not, it inherits none.
         let contract = super::artifacts::stored_contract(p.contract);
+        let author = clax_core::attribution::required(p.author.as_ref(), "a draft")?;
         self.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO artifacts (id, title, description, icon, created_at, updated_at, current_version,
                     pinned, capabilities_json, contract_version, owner_session_id, draft_of, hidden,
-                    draft_inherit_net)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0, 0, ?6, ?7, NULL, ?8, 1, ?9)",
+                    draft_inherit_net, person)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0, 0, ?6, ?7, NULL, ?8, 1, ?9, ?10)",
                 params![
                     id.as_str(),
                     title,
@@ -199,7 +200,8 @@ impl Store {
                     caps.to_string(),
                     contract,
                     of.map(ArtifactId::as_str),
-                    inherit_net
+                    inherit_net,
+                    author.token()
                 ],
             )?;
             Ok(())
@@ -502,7 +504,9 @@ mod tests {
         if let Some(c) = caps {
             req["capabilities"] = c;
         }
-        validate(serde_json::from_value(req).unwrap()).unwrap()
+        validate(serde_json::from_value(req).unwrap())
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner)
     }
 
     fn count(st: &Store, sql: &str, id: &str) -> i64 {

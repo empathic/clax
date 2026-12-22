@@ -1166,7 +1166,13 @@ pub(crate) mod test_util {
         }))
         .unwrap();
         let (a, _) = store
-            .create_artifact(DAEMON, validate(req).unwrap(), session)
+            .create_artifact(
+                DAEMON,
+                validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
+                session,
+            )
             .unwrap();
         ArtifactId::parse(&a.id).unwrap()
     }
@@ -1195,7 +1201,13 @@ pub(crate) mod test_util {
             }))
             .unwrap();
         let (a, _) = store
-            .create_artifact(DAEMON, validate(req).unwrap(), None)
+            .create_artifact(
+                DAEMON,
+                validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
+                None,
+            )
             .unwrap();
         ArtifactId::parse(&a.id).unwrap()
     }
@@ -1409,6 +1421,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+        .by(clax_core::attribution::Attribution::Owner)
     }
 
     fn would_block<T: std::fmt::Debug>(r: clax_core::Result<T>) {
@@ -1555,6 +1568,7 @@ mod tests {
                 .unwrap(),
             )
             .unwrap()
+            .by(clax_core::attribution::Attribution::Owner)
         };
         let ctx = &AuditCtx::DAEMON;
         would_block(st.create_artifact(ctx, first(), None));

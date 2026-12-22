@@ -242,6 +242,7 @@ mod tests {
             id,
             MetaPatch {
                 capabilities: Some(caps),
+                by: Some(clax_core::visibility::Author::Owner),
                 ..MetaPatch::default()
             },
         )
@@ -319,8 +320,15 @@ mod tests {
                 req["capabilities"] = caps;
             }
             let req: clax_core::publish::PublishRequest = serde_json::from_value(req).unwrap();
-            st.publish_version(DAEMON, &a, clax_core::publish::validate(req).unwrap(), None)
-                .unwrap();
+            st.publish_version(
+                DAEMON,
+                &a,
+                clax_core::publish::validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
+                None,
+            )
+            .unwrap();
         };
         publish(None);
         assert_eq!(

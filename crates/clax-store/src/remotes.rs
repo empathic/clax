@@ -1534,7 +1534,9 @@ mod tests {
                 "files": {"index.html": {"content": key, "encoding": "utf8"}}
             }))
             .unwrap();
-        let mut p = clax_core::publish::validate(req).unwrap();
+        let mut p = clax_core::publish::validate(req)
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner);
         p.publish_key = Some(PublishKey {
             grant_id: "g1".into(),
             key: key.into(),
@@ -1718,7 +1720,9 @@ mod tests {
                 "files": {"index.html": {"content": body, "encoding": "utf8"}}
             }))
             .unwrap();
-        clax_core::publish::validate(req).unwrap()
+        clax_core::publish::validate(req)
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner)
     }
 
     /// A thread there on public version `n` of `b1`, mirrored into `m`.

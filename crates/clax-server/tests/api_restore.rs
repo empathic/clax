@@ -379,7 +379,9 @@ async fn restore_puts_back_a_declaration_with_the_files_unchecked() {
         "files": {"index.html": {"content": "<p>1</p>"}},
     }))
     .unwrap();
-    let mut v1 = validate(req).unwrap();
+    let mut v1 = validate(req)
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
     v1.files.insert(
         "icon.svg".into(),
         FileChange::Put(DecodedFile {

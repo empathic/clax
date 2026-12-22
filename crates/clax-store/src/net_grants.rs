@@ -257,6 +257,7 @@ mod tests {
             id,
             MetaPatch {
                 capabilities: Some(caps),
+                by: Some(clax_core::visibility::Author::Owner),
                 ..MetaPatch::default()
             },
         )
@@ -293,7 +294,13 @@ mod tests {
         }))
         .unwrap();
         let d = st
-            .create_draft(DAEMON, of, clax_core::publish::validate(req).unwrap())
+            .create_draft(
+                DAEMON,
+                of,
+                clax_core::publish::validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
+            )
             .unwrap();
         ArtifactId::parse(&d.artifact.id).unwrap()
     }
@@ -373,7 +380,9 @@ mod tests {
             .create_draft_with(
                 DAEMON,
                 Some(&app),
-                clax_core::publish::validate(req).unwrap(),
+                clax_core::publish::validate(req)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
                 false,
             )
             .unwrap();

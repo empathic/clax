@@ -1022,6 +1022,7 @@ async fn a_live_pages_blob_is_refused_before_its_bytes_are_read() {
             &clax_core::ArtifactId::parse(aid).unwrap(),
             "image/png",
             FAKE_PNG,
+            &clax_core::attribution::Attribution::Owner,
         )
         .unwrap();
     // A directory in the bytes' place makes any read of them fail.
@@ -1072,6 +1073,7 @@ async fn a_live_pages_blobs_and_snapshots_route_are_hidden_from_the_lan() {
             &clax_core::ArtifactId::parse(aid).unwrap(),
             "image/png",
             FAKE_PNG,
+            &clax_core::attribution::Attribution::Owner,
         )
         .unwrap();
     let blob = format!("/_blob/{}", asset.id);
@@ -1116,6 +1118,7 @@ async fn a_live_pages_blobs_and_snapshots_route_are_hidden_from_the_lan() {
             &clax_core::ArtifactId::parse(hid).unwrap(),
             "image/png",
             FAKE_PNG,
+            &clax_core::attribution::Attribution::Owner,
         )
         .unwrap();
     let st = raw

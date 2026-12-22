@@ -1939,7 +1939,9 @@ app's versions with the bundle each carries.
   bundle its uploader. `published_by` names them by display name, else
   GitHub login, else "Someone", with the GitHub login when linked and
   their public ID (the owner's own for the owner; null for an owner with
-  none), which alone tells two people apart. `GET
+  none), which alone tells two people apart, and `known`: false, with the
+  name `Unknown`, for a version, bundle or artifact whose author was
+  never recorded (see "Attribution"), which is never shown as the owner. `GET
   /api/artifacts/<id>` adds `forks` (its live forks' count) and `app`:
   null when no version carries a bundle, else `{version, bundle_version,
   installs, published_by, owner}` of the newest bundle. The web shell's
@@ -3217,6 +3219,31 @@ moves under `data/users/<owner ID>/` with a new version, unless the owner
 already has one at that path, in which case the owner's stays and the old
 one is left where it was. The folded viewer's old public ID names no one
 from then on; it leaves every `presence` list and room at once.
+
+### Attribution
+
+Every write that records an author names it explicitly, and nothing becomes
+the owner's because a field was left empty. An author is stored as `*owner`
+for the owner's own writes and their agents', or as a person's public ID:
+
+- **Artifacts, versions, uploads, app bundles, drafts and forks** name their
+  maker or publisher: a person's agent's person (the owner for a grant of
+  the owner's row), a person in their browser, the owner and the owner's
+  agents (the daemon token, by hand or through a session), and ClaxBot's
+  run's person for what a run makes or publishes ("ClaxBot for that
+  person"). A write that names none is refused 400 `author_required`; so
+  is a change of an artifact's title, description, icon or capabilities.
+- **Agent comments** name their session (its person is the author) or,
+  for a reply no session writes (ClaxBot's), the person the run acts for
+  (`comments.agent_person`); one with neither is refused 400
+  `author_required`. ClaxBot's reply is posted as `ClaxBot (for <person>)`
+  and the shell shows it so, never as the owner's agent.
+- **Reading.** A row written before authors were required may hold none.
+  Viewers see such an author as unknown, never as the owner: an app's
+  `published_by` and `owner` cards carry `known: false` and the name
+  `Unknown` (the shell's byline says "Unknown author"), and cards of a
+  recorded author carry `known: true`. Rights and reach still treat such
+  a row as the owner's, as they did when it was written.
 
 ### Browser login
 

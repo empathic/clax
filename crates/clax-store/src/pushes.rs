@@ -576,7 +576,9 @@ impl Store {
             note_truncated,
             addresses: Vec::new(),
             working_threads: Vec::new(),
-            person,
+            author: Some(clax_core::attribution::Attribution::of_person(
+                person.as_deref(),
+            )),
             by_page: false,
             hidden: Vec::new(),
             step: None,

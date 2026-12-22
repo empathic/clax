@@ -450,7 +450,7 @@ async fn bundle_put_get_roundtrip_and_head() {
     // The owner's card carries her public ID, as her devices' remotes do.
     let ada_id = h["owner"]["public_id"].clone();
     assert!(ada_id.is_string(), "{h}");
-    let ada = json!({"name": "Ada", "login": null, "public_id": ada_id});
+    let ada = json!({"name": "Ada", "login": null, "public_id": ada_id, "known": true});
     assert_eq!(h["owner"], ada);
     assert_eq!(h["published_by"], ada);
     assert_eq!(
@@ -1415,7 +1415,7 @@ async fn artifact_json_carries_app_comments_forks() {
     let (_, v) = site.get(&owner, &get).await;
     let a = &v["artifact"];
     assert_eq!(a["forks"], json!(1), "{v}");
-    let ada = json!({"name": "Ada", "login": null, "public_id": a["app"]["owner"]["public_id"]});
+    let ada = json!({"name": "Ada", "login": null, "public_id": a["app"]["owner"]["public_id"], "known": true});
     assert!(ada["public_id"].is_string(), "{v}");
     let app = json!({
         "version": 1,
