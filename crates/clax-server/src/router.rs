@@ -877,6 +877,8 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/audit", get(shell::gallery_page))
         // A clax's Inspect page.
         .route("/inspect/{aid}", get(shell::gallery_page))
+        // Where a Clax page opened at its own address reports.
+        .route("/report/{aid}", get(shell::gallery_page))
         .route("/a/{aid}", get(shell::artifact_page))
         .route("/a/{aid}/", get(shell::artifact_page))
         .route("/a/{aid}/v/{n}", get(shell::artifact_page))

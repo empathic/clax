@@ -19,6 +19,7 @@ import type { ReporterAuth } from "../../sdk/src/reporter";
 import type { Release } from "../../sdk/src/types";
 import type { Mode } from "./options";
 import { PAGE_AUTH, pageRelay } from "./page-relay";
+import { mountReportLink, rawPageOf, reportPageUrl } from "./raw-page";
 import type { OverlayHandle } from "./mount";
 import type { Given, HostContext } from "./options";
 import type { LogLine } from "./plugins/attachments";
@@ -35,7 +36,9 @@ export interface Snippet {
    * a function, or the URL of the site's token route (a tag manager can
    * carry no function), which the reporter's public key is POSTed to.
    * `"clax:page"` (`PAGE_AUTH`): a page Clax frames on a path, whose token
-   * the shell framing it mints for the person signed in (page-relay.ts). */
+   * the shell framing it mints for the person signed in (page-relay.ts), or
+   * that page opened at its own address, whose Report opens Clax's report
+   * page (raw-page.ts). */
   auth: ReporterAuth | string;
   /** The site's defaults, under the container's config. */
   site?: ConfigLayer;
@@ -210,6 +213,16 @@ export async function install(s: Snippet): Promise<Installed> {
     }
   }
 
+  // A Clax page opened at its own address has no shell to file through: its
+  // Report is a link to Clax's own report page, and no composer is loaded.
+  const raw = config.enabled && !handoff && s.auth === PAGE_AUTH ? rawPageOf(win, s.instance) : null;
+  if (raw) {
+    const reportLink = mountReportLink(doc, reportPageUrl(s.instance, raw), config["entry.launcher"]);
+    handoff = () => { reportLink.open(); return true; };
+    names.splice(0, names.length);
+    teardown.push(reportLink.remove);
+  }
+
   // What the overlay can present, from the plugins it loaded and those it would load (null: it loaded none to ask).
   let built: string[] | null = null;
   if (config.enabled && !handoff) {
@@ -278,7 +291,8 @@ export async function install(s: Snippet): Promise<Installed> {
     if (config["entry.link"]) {
       const params = new URLSearchParams(win.location?.search ?? "");
       const asked = params.get("feedback") ?? params.get("clax");
-      if (asked === "report") report();
+      // A raw page's report opens a tab, which a browser allows only for the person's own press.
+      if (asked === "report" && !raw) report();
       else if (asked === "reports") handle?.showReports();
     }
   }

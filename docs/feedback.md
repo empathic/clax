@@ -516,10 +516,22 @@ Clax frames shares that origin, so listing it lets any of them file into the
 queue as whoever is viewing it; remove the origin to stop it, and revoke
 the `Clax pages` grant to end the tokens already minted. No one signed in,
 or a queue that does not list the origin, gets no token. Only pages Clax
-frames on a path (`[serve] trusted_host_frames`) work today, opened in Clax
-(`/a/<id>`). The frame's own address opened alone shows the page with no
-report button, since no shell is there to relay; a page served on its own
-site host does not file yet either, opened alone or framed.
+frames on a path (`[serve] trusted_host_frames`) work today: opened in Clax
+(`/a/<id>`), or at the frame's own address (below). A page served on its
+own site host does not file yet, opened alone or framed.
+
+At the frame's own address (`/_clax/frame/<id>`) the page is sandboxed and
+has no shell to relay through, so Report there is a link that opens Clax's
+report page, `/report/<id>?v=<version>`, in a new tab. That page shows what
+will be sent and files it, with the version seen, when the person presses
+Send. It trusts nothing from the page that opened it: the title, and the
+queue (from the tag in the stored version), are read from Clax. A tag that
+the page's own script adds is not found, and there is no element to pick and
+no screenshot. The page can't read the queue's published settings either
+(only a listed origin may), so a report key, a hidden launcher or
+`enabled: false` set there does not apply; taking Clax's origin off the
+queue is what stops these reports. Do not add `null` to a queue's origins
+for this.
 
 ### A script tag
 

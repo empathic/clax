@@ -18,6 +18,8 @@ if (SIGN_IN_PATH.test(location.pathname)) { bare(); void import("./hosted/SignIn
 else if (location.pathname === LANDING_PATH) { bare(); void import("./hosted/Landing.svelte").then(m => mount(m.default, { target })); }
 // A reporter's view of its queue (`/reporter/<qid>[/<tid>]`) is its own chunk too: a reporter has no session of the gallery.
 else if (/^\/reporter\//.test(location.pathname)) { bare(); void import("./queues/ReporterRoute.svelte").then(m => mount(m.default, { target })); }
+// The report page of a Clax page opened at its own address (`/report/<id>`), a tab of its own with none of the gallery.
+else if (/^\/report\//.test(location.pathname)) { bare(); void import("./raw-report/RawReport.svelte").then(m => mount(m.default, { target })); }
 else {
   const boot = readGalleryBoot();
   // Reporting a problem with Clax (`feedback/`), asked first so the

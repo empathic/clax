@@ -166,6 +166,7 @@ async fn the_pages_beside_the_gallery_get_the_headers_fields_alone() {
         "/admin",
         "/me",
         "/audit",
+        "/report/7q3k9mzx2b4t",
     ] {
         let res = local(&ts, path, &cookie).await;
         assert_eq!(res.status(), 200, "{path}");
