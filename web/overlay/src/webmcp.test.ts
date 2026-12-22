@@ -27,10 +27,10 @@ function offer(at: Place): Map<string, Given> {
 }
 afterEach(() => { for (const [o, k] of Object.values(PLACES)) delete (o as unknown as Record<string, unknown>)[k]; });
 
-const mount = () => render(Overlay as never, {
+const mount = () => render(Overlay, {
   client: { myReports: async () => ({ reports: [], next: null }), badge: async () => ({ waiting: 0, report_ids: [] }) },
   doc: document, host: document.createElement("div"), externalId: "shop", capture: { supported: false }, plugins: new PluginHost(classic()),
-  session: new Session({}), picker: () => ({ set: () => {}, areasOnly: () => {}, keyboard: () => {}, done: () => {}, destroy: () => {} }),
+  session: new Session({}, window), picker: () => ({ set: () => {}, areasOnly: () => {}, keyboard: () => {}, done: () => {}, destroy: () => {} }),
 } as never);
 
 describe("the overlay's tools", () => {
