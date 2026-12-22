@@ -136,8 +136,8 @@ fn is_clax_listener(command: &str) -> bool {
         _ => false,
     };
     let consume = words.windows(2).any(|w| w == ["queue", "consume"]);
-    let events = words.first() == Some(&"tail")
-        && words.last().is_some_and(|w| w.contains("clax-consume-"));
+    let events =
+        words.first() == Some(&"tail") && words.last().is_some_and(|w| w.contains("clax-consume-"));
     follower || consume || events
 }
 
