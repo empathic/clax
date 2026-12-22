@@ -186,7 +186,11 @@ claude mcp add --transport http --scope project clax {{origin}}/mcp \
   --header "Authorization: Bearer ${CLAX_AGENT_TOKEN}"
 ```
 
-(with `CLAX_AGENT_TOKEN` in their environment, not in `.mcp.json`). A
+(with `CLAX_AGENT_TOKEN` in their environment, not in `.mcp.json`). A new
+token has no queue access, so until it is granted the queue is not there
+for the fixer (`not_a_member`): ask your person to grant it there too,
+with the token's Queues control, this queue and Read, Claim, Reply, Fix
+and Resolve. A
 fixer then calls `queue_watch {queue}` and `wait_for_feedback`, and for
 each report `queue_claim`, `queue_get`, fixes it on a branch, opens a
 pull request and calls `queue_fix` with its `url`.

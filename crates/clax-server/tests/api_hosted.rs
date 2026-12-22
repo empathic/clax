@@ -10738,6 +10738,7 @@ async fn the_queue_tools_answer_over_the_mcp_endpoint_with_an_agent_token() {
         )
         .await;
     assert_eq!(s, 201, "{v}");
+    let gid = v["id"].as_str().unwrap().to_string();
     let mut agent = TokenAgent {
         site: &site,
         token: v["token"].as_str().unwrap().to_string(),
@@ -10788,6 +10789,20 @@ async fn the_queue_tools_answer_over_the_mcp_endpoint_with_an_agent_token() {
         "{v}"
     );
     assert!(v["private_key"].is_string(), "{v}");
+
+    // The queue is Sam's, not yet his token's: it is not there for the
+    // fixer until he grants it.
+    let (s, r) = agent.call("queue_watch", json!({"queue": qid})).await;
+    assert_eq!((s, tool_code(&r).as_str()), (200, "not_a_member"), "{r}");
+    let (s, v) = site
+        .send(
+            &sam,
+            reqwest::Method::PUT,
+            &format!("/api/people/grants/{gid}/elevate"),
+            json!({"access": [{"type": "clax-queues", "actions": ["read", "claim", "fix"], "locations": [qid]}]}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
 
     // The fixer's tools on that queue.
     let (s, r) = agent.call("queue_watch", json!({"queue": qid})).await;
