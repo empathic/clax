@@ -124,15 +124,21 @@ impl HookInput {
     }
 }
 
-/// Whether a background task's `command` is one of Clax's own listeners
-/// (`clax feedback follow`, `clax queue … follow`).
+/// Whether a background task's `command` is one of Clax's own listeners:
+/// `clax feedback follow`, `clax queue … follow`, and the two commands
+/// `queue_consume` gives a session to run itself (`… queue consume …`, and
+/// the `tail` of its events file).
 fn is_clax_listener(command: &str) -> bool {
-    let mut words = command.split_whitespace().skip(1);
-    match words.next() {
-        Some("feedback") => words.next() == Some("follow"),
-        Some("queue") => words.any(|w| w == "follow"),
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let follower = match words.get(1) {
+        Some(&"feedback") => words.get(2) == Some(&"follow"),
+        Some(&"queue") => words[2..].contains(&"follow"),
         _ => false,
-    }
+    };
+    let consume = words.windows(2).any(|w| w == ["queue", "consume"]);
+    let events = words.first() == Some(&"tail")
+        && words.last().is_some_and(|w| w.contains("clax-consume-"));
+    follower || consume || events
 }
 
 #[cfg(test)]
@@ -163,6 +169,8 @@ mod tests {
             "/Users/b/.cargo/bin/clax feedback follow --agent claude --harness-session h",
             "'/tmp/x/clax' feedback follow --once --agent claude --harness-session h",
             "clax queue --queue q1 follow --agent claude --harness-session h",
+            "env -u CLAX_URL CLAX_CHANNEL=agent '/tmp/x/clax' --json queue consume 'q1' --parallel 1 --limit 60 > '/tmp/clax-consume-s-q1.jsonl'",
+            "tail -n +1 -F '/tmp/clax-consume-s-q1.jsonl'",
         ] {
             let j = serde_json::json!({"background_tasks": [
                 {"id": "f", "type": "monitor", "status": "running", "command": listener}]});
