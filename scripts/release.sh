@@ -626,7 +626,7 @@ Clax $V: \`origin/$PROD\` with \`origin/main\` merged in and the version bumped 
 This pull request is staging (docs/prod.md, "Releasing"):
 
 - [ ] CI passes on it.
-- [ ] Staging (\`staging.yml\`) deployed this pull request's own instance, which it comments here, and the release candidate's binaries; it was tried there.
+- [ ] Staging (\`staging.yml\`) deployed this pull request's own instance, which it comments here, the release candidate's binaries and the landing page's reel built from this commit; it was tried there.
 - [ ] Merge with a merge commit (not squash or rebase). Deploy prod then waits for the owner's approval, deploys clax.dev from the candidate staging tested, publishes $TAG, carries the release and the plugins' pin to \`main\` and publishes the Pi package.
 EOF
 }
@@ -709,8 +709,9 @@ overview() {
         fi
     done
     say "  Then Deploy prod runs on the merge, each job once those it follows are done:"
-    say "     candidate, reel     at once: the candidate staging tested, found and verified; the landing page's reel"
-    say "     deploy              after both, and your approval: clax.dev, from the candidate"
+    say "     candidate           the candidate staging tested, found and verified"
+    say "     reel                after candidate: the landing page's reel staging built and showed, verified"
+    say "     deploy              after both, and your approval: clax.dev, from the candidate, with that reel"
     say "     publish, teardown   at once, after deploy: the tag $TAG and its release, as a draft; the pull request's staging instance"
     say "     fleet               after publish: the clax-fleet image of $TAG, and clax-fleet.yaml on the draft"
     say "     release             after fleet: the GitHub release $TAG, published"

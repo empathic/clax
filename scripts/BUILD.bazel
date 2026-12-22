@@ -1,3 +1,4 @@
+load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:release_files.bzl", "RELEASE_FILES")
@@ -180,12 +181,34 @@ sh_test(
     data = [":all"],
 )
 
-# scripts/verify-candidate.sh (Deploy prod's candidate job) with a fake gh
-# attestation verify: each file tied to its workflow at the head commit.
+# scripts/verify-candidate.sh (Deploy prod's candidate and reel jobs) with
+# a fake gh attestation verify: each file tied to its workflow at the head
+# commit, and the reel apart from the rest (--reel).
 sh_test(
     name = "verify_candidate",
     srcs = ["test-verify-candidate.sh"],
     data = [":all"],
+)
+
+# scripts/reel-stream.mjs (staging's and Deploy prod's reel on Cloudflare
+# Stream) against a fake Stream: staging's uploads and clax.dev's each
+# named and pruned apart, and --latest never naming staging's.
+copy_to_bin(
+    name = "reel_stream_mjs",
+    srcs = ["reel-stream.mjs"],
+)
+
+copy_to_bin(
+    name = "reel_stream_test_mjs",
+    srcs = ["reel-stream.test.mjs"],
+)
+
+js_test(
+    name = "reel_stream",
+    data = [":reel_stream_mjs"],
+    entry_point = ":reel_stream_test_mjs",
+    node_options = ["--test"],
+    patch_node_fs = False,
 )
 
 # scripts/carry-release.sh (Deploy prod's carry job), with

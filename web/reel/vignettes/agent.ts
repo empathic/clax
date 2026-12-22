@@ -123,6 +123,10 @@ async function glide(d: Director, alex: Page, af: Frame, mia: Page, from: Point,
 /** Text of the shell's element `selector` in Alex's page, or "" when there is none. */
 const shellText = (alex: Page, selector: string) => quietIn<string>(alex, alex.mainFrame(), `document.querySelector(${JSON.stringify(selector)})?.textContent ?? ""`);
 
+/** What the top bar's working agent button says in full (its name: who, on
+ * what, its message), or "" while no agent works. */
+const barWork = (alex: Page) => quietIn<string>(alex, alex.mainFrame(), `document.querySelector(".topbar button.who-work")?.getAttribute("aria-label") ?? ""`);
+
 export default {
   id: "agent",
 
@@ -179,7 +183,7 @@ export default {
       await page.waitForFunction(() => ((window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0) > 0);
       await showThreads(page);
     }
-    await alex.locator(`.who .tok.p.here[title="Mia"]`).waitFor({ state: "visible" });
+    await alex.locator(`.who .tok.p.here[title="Mia · here now"]`).waitFor({ state: "visible" });
     await mf.locator("html[data-reel-here]").waitFor({ state: "attached" });
     await quietIn(alex, af, HEARING);
     return { alex, af, mia, mf, aid, origin, base: d.base, token: d.token, sid: session.id };
@@ -215,7 +219,7 @@ export default {
     await d.keys(ASK, { cps: ASK_CPS });
     await d.hold(150);
     const card = alex.locator(".thread-card").first();
-    await d.click(alex.locator(".stage .composer").getByRole("button", { name: /^(Post comment|Send)$/ }), {
+    await d.click(alex.locator(".stage .composer").getByRole("button", { name: /^(Post comment$|Post & send to |Send$)/ }), {
       // The composer closes and the new thread shows, selected, with comment
       // mode still on: every change the post makes, before the next frame.
       landed: () => d.until(async () => (await alex.locator(".stage .composer").count()) === 0 && (await alex.locator(".thread-card.selected[data-thread]").count()) === 1 && (await alex.locator('button.comment[aria-pressed="true"]').count()) === 1, "Alex's thread shows, selected, in his threads"),
@@ -227,9 +231,9 @@ export default {
     // says what it is doing.
     d.beat("working");
     await d.offstage(() => api(base, token, `/api/sessions/${sid}/feedback?tier=piggyback`));
-    await d.until(async () => (await shellText(alex, ".who .sum b.l1")).includes("working") && (await alex.locator(".strip.ag").count()) > 0 && (await card.locator(".st.ag").count()) > 0, "Alex's view shows the agent working");
+    await d.until(async () => (await barWork(alex)).includes("working") && (await alex.locator(".strip.ag").count()) > 0 && (await card.locator(".st.ag").count()) > 0, "Alex's view shows the agent working");
     await d.offstage(() => api(base, token, `/api/sessions/${sid}/working/${aid}`, { method: "PUT", body: JSON.stringify({ thread_ids: [tid], message: WORKING }) }));
-    await d.until(async () => (await shellText(alex, ".who .sum b.l1")).includes(WORKING) && (await shellText(alex, ".strip.ag b")).includes(WORKING), "Alex's view shows what the agent is doing");
+    await d.until(async () => (await barWork(alex)).includes(WORKING) && (await shellText(alex, ".strip.ag b")).includes(WORKING), "Alex's view shows what the agent is doing");
     // Alex looks over at the agent's strip in his threads (comment mode
     // stays on, which keeps the strip to its message alone).
     await d.move(alex.locator(".strip.ag"), { offset: { x: 40, y: 0 } });
@@ -331,7 +335,7 @@ export default {
       await api(base, token, `/api/sessions/${sid}/feedback?tier=piggyback`);
       await api(base, token, `/api/sessions/${sid}/working/${aid}`, { method: "DELETE" });
     });
-    await d.until(async () => (await card.locator(".msg").count()) > replies && (await card.locator(".waiting").allTextContents()).join() === "seen by the agent" && (await card.locator(".st.ag").count()) === 0, "Mia's reply reached Alex's thread, seen by the agent");
+    await d.until(async () => (await card.locator(".msg").count()) > replies && (await card.locator(".waiting").allTextContents()).join() === "seen by @claude" && (await card.locator(".st.ag").count()) === 0, "Mia's reply reached Alex's thread, seen by the agent");
     await d.hold(1000);
   },
 } satisfies Vignette<Cast>;

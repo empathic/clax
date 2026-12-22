@@ -320,6 +320,53 @@ async fn a_signed_in_browser_sent_to_sign_in_with_next_is_redirected_there() {
     }
 }
 
+/// The landing page's header offers the gallery only where `/` opens it:
+/// its block's `member` is false with no session and for a guest's, which
+/// `/` sends back to the landing page, and true for a member's; and only a
+/// member is sent on from `/signin?next=`, so a guest's Sign in shows the
+/// sign-in page rather than the landing page again.
+#[tokio::test]
+async fn the_landing_page_offers_the_gallery_only_to_a_member() {
+    let (ts, _dir) = hosted().await;
+    let ada = owner(&ts).await;
+    let mia = signed_in(
+        at(&ts, reqwest::Method::PUT, "/api/viewers/me", None)
+            .json(&json!({"display_name": "Mia"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    for (who, session, signed_in, member) in [
+        ("no session", None, false, false),
+        ("a guest", Some(mia.as_str()), true, false),
+        ("the owner", Some(ada.as_str()), true, true),
+    ] {
+        let b = page(&ts, "/start/", session).await;
+        assert_eq!(
+            (&b["hosted"]["signed_in"], &b["hosted"]["member"]),
+            (&json!(signed_in), &json!(member)),
+            "{who}"
+        );
+        let root = at(&ts, reqwest::Method::GET, "/", session)
+            .send()
+            .await
+            .unwrap();
+        let landing = root.status() == 303 && root.headers()[LOCATION] == "/start/";
+        assert_eq!(landing, !member, "{who}: / {}", root.status());
+        let res = at(
+            &ts,
+            reqwest::Method::GET,
+            "/signin?next=%2Fstart%2F",
+            session,
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(res.status(), if member { 303 } else { 200 }, "{who}");
+    }
+}
+
 #[tokio::test]
 async fn an_invite_page_loaded_again_takes_no_more_sign_in_attempts_and_guessing_codes_is_still_held()
  {
