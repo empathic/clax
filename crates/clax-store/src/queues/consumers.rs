@@ -93,7 +93,7 @@ pub(super) fn offered_in(c: &Connection, k: &Consumer, tid: &str, now: &str) -> 
 
 /// Who consumer `k`'s comments act for (docs/contract.md "Attribution"):
 /// the member whose credentials the call came with, whom `ctx`'s actor
-/// names, or, through the consumer's token, the queue's maker.
+/// names, or, through the consumer's token, the member who added it.
 pub(super) fn acts_for_in(c: &Connection, ctx: &AuditCtx, k: &Consumer) -> Result<Attribution> {
     if let Actor::Consumer {
         person: Some(p), ..
@@ -101,8 +101,12 @@ pub(super) fn acts_for_in(c: &Connection, ctx: &AuditCtx, k: &Consumer) -> Resul
     {
         return Ok(Attribution::of_token(p));
     }
-    let q = queue_in(c, &k.queue_id)?.ok_or(CoreError::NotAMember)?;
-    Ok(Attribution::of_person(q.person.as_deref()))
+    let added_by: String = c
+        .prepare_cached("SELECT added_by FROM queue_consumers WHERE id = ?1")?
+        .query_row(params![k.id], |r| r.get(0))
+        .optional()?
+        .ok_or(CoreError::NotFound)?;
+    Ok(Attribution::of_token(&added_by))
 }
 
 /// Consumer `k`'s comment `body`, as an agent's with its name, acting for
@@ -120,10 +124,11 @@ pub(super) fn comment_of(k: &Consumer, acts_for: Attribution, body: String) -> N
 }
 
 impl Store {
-    /// Makes a consumer of queue `qid` named `name` in `mode`, and its
-    /// token ([`CONSUMER_TOKEN_PREFIX`]), of which only the SHA-256 is
-    /// kept. Recorded as `queue.update {queue_id, op: "consumer",
-    /// consumer_id, consumer_name, mode}`.
+    /// Makes a consumer of queue `qid` named `name` in `mode`, added by
+    /// `by` (for whom its comments through its token act), and its token
+    /// ([`CONSUMER_TOKEN_PREFIX`]), of which only the SHA-256 is kept.
+    /// Recorded as `queue.update {queue_id, op: "consumer", consumer_id,
+    /// consumer_name, mode}`.
     ///
     /// # Errors
     /// [`CoreError::NotAMember`] for no such queue; `invalid_name` for a
@@ -132,6 +137,7 @@ impl Store {
         &self,
         ctx: &AuditCtx,
         qid: &str,
+        by: &Attribution,
         name: &str,
         mode: ConsumerMode,
     ) -> Result<(Consumer, Secret)> {
@@ -153,9 +159,18 @@ impl Store {
                 ));
             }
             tx.execute(
-                "INSERT INTO queue_consumers (id, queue_id, name, mode, token_sha256, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, qid, name, mode.as_str(), token.sha256_hex(), now],
+                "INSERT INTO queue_consumers
+                   (id, queue_id, name, mode, token_sha256, added_by, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    qid,
+                    name,
+                    mode.as_str(),
+                    token.sha256_hex(),
+                    by.token(),
+                    now
+                ],
             )?;
             let rec = queue_record(AuditKind::QueueUpdate, &now, qid)
                 .with("op", "consumer")

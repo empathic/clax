@@ -3240,7 +3240,7 @@ for the owner's own writes and their agents', or as a person's public ID:
   and the shell shows it so, never as the owner's agent.
   A queue consumer's comment (a reply, a fix's summary, a release's
   note) acts for the member whose credentials the call came with or,
-  through the consumer's token, for the queue's maker.
+  through the consumer's token, for the admin who added the consumer.
 - **Reading.** A row written before authors were required may hold none.
   Viewers see such an author as unknown, never as the owner: an app's
   `published_by` and `owner` cards carry `known: false` and the name
@@ -5074,7 +5074,7 @@ its members and its service grants:
 | `DELETE /api/queues/<qid>/members/pending/<id>` | | 204: removes a login still waiting (`pending`'s `id`); one that is none changes nothing |
 | `GET /api/queues/<qid>/people?q=<text>` | | `{people: [{public_id, name, avatar_url, owner}]}`: at most 20 of the people an admin may add, the owner first, then by name: the owner and the connected, unrevoked people (a hosted Clax's members) whose name holds `q` ignoring case, or whose public ID is `q`; `avatar_url` their linked GitHub account's. Nothing else of a person (`GET /api/people` stays the owner's). A blank `q` finds no one; one over 100 characters is 400 `invalid_argument` |
 | `GET /api/queues/<qid>/service-grants`, `POST` the same `{name}`, `DELETE …/<gid>` | | as in "Report queue routes" below |
-| `POST /api/queues/<qid>/consumers` | `{name, mode?}` (`auto` or `manual`, the default) | 201 `{consumer: {id, queue_id, name, mode, created_at}, token}`, the token shown this once; 400 `invalid_name` (1 to 60 letters, digits, `.`, `_` or `-`); 409 `name_taken` |
+| `POST /api/queues/<qid>/consumers` | `{name, mode?}` (`auto` or `manual`, the default) | 201 `{consumer: {id, queue_id, name, mode, created_at}, token}`, the token shown this once; the caller is kept as the admin who added it, for whom its comments through that token act ("Attribution"); 400 `invalid_name` (1 to 60 letters, digits, `.`, `_` or `-`); 409 `name_taken` |
 | `PATCH /api/queues/<qid>/consumers/<kid>`, `DELETE` the same | `{mode}` | `{consumer}`; 204: the consumer's token ends, its live leases end and the reports sent to it are sent to none. 404 `not_found` for no such consumer of the queue |
 
 Someone newly a member of a queue, by either `PUT` (at once, or at the
@@ -5409,8 +5409,10 @@ It never verifies, reopens, sends or administers. `GET
 What a consumer writes is recorded with the actor `{type: "consumer",
 queue_id, consumer_id, person?}` (`person` the member's key when it ran
 under their credentials); its claims and releases name `consumer` in
-place of `session`; its comments are an agent's named for it, and its
-resolve's `resolved_by` is `consumer:<name>`.
+place of `session`; its comments are an agent's named for it, acting
+for the member whose credentials it ran under, else for the admin who
+added it ("Attribution"); and its resolve's `resolved_by` is
+`consumer:<name>`.
 
 **Queue wakes.** A report filed into a queue, and a report reopened (by
 its reporter, or by triage on their behalf), wakes every live session

@@ -47,6 +47,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::http::StatusCode;
 use base64::Engine as _;
 use clax_core::CoreError;
+use clax_core::attribution::Attribution;
 use clax_core::audit::AuditCtx;
 use clax_core::model::Viewer;
 use clax_core::queue::{ConsumerMode, ReportersSee, Role};
@@ -762,8 +763,9 @@ pub struct ConsumerBody {
 
 /// `POST /api/queues/<qid>/consumers {name, mode?}` → 201 `{consumer: {id,
 /// queue_id, name, mode, created_at}, token}`: an admin makes a consumer,
-/// `manual` unless `mode` says `auto`. `token` (`cxk_…`) is in this answer
-/// alone: Clax keeps its SHA-256. 400 `invalid_name` for a name that is
+/// `manual` unless `mode` says `auto`, whose comments through its token act
+/// for that admin. `token` (`cxk_…`) is in this answer alone: Clax keeps
+/// its SHA-256. 400 `invalid_name` for a name that is
 /// not 1 to 60 letters, digits, `.`, `_` or `-`; 409 `name_taken` for one
 /// another of its consumers has.
 pub async fn create_consumer(
@@ -776,12 +778,13 @@ pub async fn create_consumer(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     d.refuse_agents()?;
     let a = admin_person(&s, &d).await?;
+    let by = Attribution::of_person(a.person.as_deref());
     let qid = path(qid)?;
     let b = body(req)?;
     admin_of(&s, &qid, a).await?;
     let mode = b.mode.unwrap_or(ConsumerMode::Manual);
     let (consumer, token) = s
-        .store_call(move |st| st.create_consumer(&ctx, &qid, &b.name, mode))
+        .store_call(move |st| st.create_consumer(&ctx, &qid, &by, &b.name, mode))
         .await?;
     Ok((
         StatusCode::CREATED,

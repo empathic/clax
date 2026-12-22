@@ -3,6 +3,7 @@
 //! artifact's versions there.
 
 use crate::common::Env;
+use clax_core::attribution::Attribution;
 use clax_core::working::ManualClock;
 use clax_testkit::TestServer;
 use serde_json::{Value, json};
@@ -483,7 +484,13 @@ async fn consume_works_a_queue_on_a_public_clax_with_the_stored_sign_in() {
         .id;
     public
         .store
-        .create_consumer(&AuditCtx::DAEMON, &qid, "ci", ConsumerMode::Auto)
+        .create_consumer(
+            &AuditCtx::DAEMON,
+            &qid,
+            &Attribution::Owner,
+            "ci",
+            ConsumerMode::Auto,
+        )
         .unwrap();
     let token = ReporterToken {
         queue_id: qid.clone(),

@@ -310,10 +310,53 @@ async fn a_consumer_works_a_report_through_its_token_alone() {
         q.actor_of("queue.claim"),
         json!({"type": "consumer", "queue_id": q.qid, "consumer_id": kid})
     );
-    // Through its token, a consumer's comments act for the queue's maker.
+    // Through its token, a consumer's comments act for whoever added it,
+    // here the owner.
     for body in ["Looking", "Rounds the total"] {
         assert_eq!(q.acts_for(body).as_deref(), Some("*owner"), "{body}");
     }
+}
+
+#[tokio::test]
+async fn a_consumer_another_admin_added_acts_for_that_admin_through_its_token() {
+    // The owner made the queue; Ana, an admin of it, adds the consumer.
+    let q = setup().await;
+    let ana = q.ts.person("Ana").await;
+    q.ts.store
+        .set_member(&AuditCtx::DAEMON, &q.qid, &ana.public_id, Some(Role::Admin))
+        .unwrap();
+    let r =
+        q.ts.client
+            .post(format!("{}/api/queues/{}/consumers", q.ts.base, q.qid))
+            .header("cookie", format!("clax_viewer={}", ana.cookie))
+            .json(&json!({"name": "ci", "mode": "auto"}))
+            .send()
+            .await
+            .unwrap();
+    let (s, v) = answer(r).await;
+    assert_eq!(s, 201, "{v}");
+    let kid = v["consumer"]["id"].as_str().unwrap().to_string();
+    let token = v["token"].as_str().unwrap().to_string();
+
+    let (s, v) = q
+        .with_token(&token, "POST", &q.report(&kid, "/claim"), json!({}), &[])
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = q
+        .with_token(
+            &token,
+            "POST",
+            &q.report(&kid, "/comments"),
+            json!({"body": "Looking"}),
+            &[],
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(
+        q.acts_for("Looking").as_deref(),
+        Some(ana.public_id.as_str()),
+        "the admin who added it, not the queue's maker"
+    );
 }
 
 #[tokio::test]

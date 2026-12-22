@@ -2827,7 +2827,9 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE comments ADD COLUMN agent_person TEXT;",
     // 81 (`QUEUE_CONSUMERS_MIGRATION`): a queue's consumers
     // (`crate::queues::consumers`), each with a name unique in its queue,
-    // its mode and its token's SHA-256; the consumer a report is sent to
+    // its mode, its token's SHA-256 and the member who added it
+    // (`added_by`, a member key: `*owner` or a public ID), for whom its
+    // comments through that token act; the consumer a report is sent to
     // and when (`threads.consumer_id`, `threads.consumer_sent_at`); when a
     // consumer last let a report go (`queue_claims.released_at`; a
     // consumer's claim is keyed by its ID in `session_id`); and the
@@ -2840,6 +2842,7 @@ pub const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL,
         mode TEXT NOT NULL CHECK (mode IN ('auto', 'manual')),
         token_sha256 TEXT NOT NULL UNIQUE,
+        added_by TEXT NOT NULL,
         created_at TEXT NOT NULL,
         UNIQUE (queue_id, name)
     );
