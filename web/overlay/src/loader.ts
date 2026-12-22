@@ -13,7 +13,7 @@
 // and a tag manager (`Clax.install({...})`, or `window.clax = [["install",
 // {...}]]` before the script).
 import type { ClaxConfig, ConfigLayer, Container, FieldName, Source } from "../../sdk/src/config";
-import { INSTALL_KEY, integrationHook, isDevOrigin, linkOverride, pageHook, parseContainer, readOverride, resolve, writeOverride } from "../../sdk/src/config";
+import { cookiesOf, INSTALL_KEY, integrationHook, isDevOrigin, linkOverride, pageHook, parseContainer, readOverride, resolve, writeOverride } from "../../sdk/src/config";
 import type { ClaxPlugin, HandoffRequest } from "../../sdk/src/plugin";
 import type { ReporterAuth } from "../../sdk/src/reporter";
 import type { Release } from "../../sdk/src/types";
@@ -177,7 +177,7 @@ export async function install(s: Snippet): Promise<Installed> {
 
   const { container, error } = await fetchContainer(s, win);
   const link = linkOverride(win.location?.search ?? "");
-  const kept = readOverride(doc.cookie ?? "", win.location?.port);
+  const kept = readOverride(cookiesOf(doc), win.location?.port);
   const you = link || kept ? { ...kept, ...link } : undefined;
   const r = resolve({ site: s.site, clax: container?.config, you }, origin);
   const config = r.config;

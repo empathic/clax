@@ -324,3 +324,152 @@ async fn the_page_grant_is_kept_made_again_once_revoked_and_its_name_reserved() 
         .unwrap_err();
     assert!(err.to_string().contains("Clax pages"), "{err}");
 }
+
+/// A page with the queue's tag, published by the owner: its artifact ID.
+async fn tagged_page(ts: &TestServer, qid: &str) -> String {
+    let html = format!(
+        "<!doctype html><h1>Tagged</h1><script src=\"/_clax/overlay.js\" data-container=\"{qid}\" data-auth=\"clax:page\"></script>"
+    );
+    let res = ts
+        .post_json(
+            "/api/artifacts",
+            json!({"title": "Tagged", "contract": "clax@1.0", "files": {"index.html": {"content": html, "encoding": "utf8"}}}),
+        )
+        .await;
+    let status = res.status();
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(status, 201, "{v}");
+    v["artifact"]["id"].as_str().unwrap().to_string()
+}
+
+/// The page policies of `res`, joined.
+fn policies(res: &reqwest::Response) -> String {
+    res.headers()
+        .get_all("content-security-policy")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// A framed page's address opened alone, with no shell to relay for it: the
+/// page is served, sandboxed, so its calls carry `Origin: null`, which gets
+/// no token and may not present one, even as the owner on a queue that
+/// lists Clax. The same calls from the shell's origin pass.
+#[tokio::test]
+async fn a_frame_address_opened_alone_does_not_file() {
+    const TRUSTED: &str = "clax.example.ts.net";
+    const OWNER: &str = "owner@example";
+    let ts = TestServer::spawn_with(|s| {
+        s.trusted_hosts = vec![TRUSTED.to_string()].into();
+        s.tailscale_identity = true;
+        s.owner_tailscale_login = Some(std::sync::Arc::from(OWNER));
+        s.trusted_host_frames = true;
+    })
+    .await;
+    let shell = format!("https://{TRUSTED}");
+    let qid = queue(&ts, vec![shell.clone()]);
+    let aid = tagged_page(&ts, &qid).await;
+    let page = client()
+        .get(format!("{}/_clax/frame/{aid}/_clax/v/1/", ts.base))
+        .header("host", TRUSTED)
+        .header("tailscale-user-login", OWNER)
+        .header("sec-fetch-site", "none")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    let csp = policies(&page);
+    assert!(csp.contains("sandbox allow-scripts"), "{csp}");
+    assert!(!csp.contains("allow-same-origin"), "{csp}");
+
+    let key = KeyPair::generate();
+    let ask = |origin: String, site: &'static str| {
+        client()
+            .post(format!("{}{}", ts.base, path(&qid)))
+            .header("host", TRUSTED)
+            .header("tailscale-user-login", OWNER)
+            .header("origin", origin)
+            .header("sec-fetch-site", site)
+            .json(&json!({"public_key": sig::encode_public(&key.public())}))
+            .send()
+    };
+    let res = ask("null".into(), "cross-site").await.unwrap();
+    assert!(matches!(res.status().as_u16(), 401 | 403), "{res:?}");
+    assert!(page_grants(&ts, &qid).is_empty());
+
+    let res = ask(shell.clone(), "same-origin").await.unwrap();
+    let status = res.status();
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(status, 200, "{v}");
+    let token = v["token"].as_str().unwrap();
+    let (status, v) = file(&ts, &qid, token, &key, "null").await;
+    assert_eq!(status, 403, "{v}");
+    let (status, v) = file(&ts, &qid, token, &key, &shell).await;
+    assert_eq!(status, 201, "{v}");
+}
+
+/// A page on its artifact's own site host does not file, even on a queue
+/// that lists the site: its policy keeps its calls to the site, the site
+/// serves no mint and no reporter route, and Clax's own mint refuses the
+/// site's origin.
+#[tokio::test]
+async fn a_page_on_its_own_site_does_not_file() {
+    let ts = TestServer::spawn().await;
+    // The site's origin is the artifact's, so the page comes first.
+    let aid = tagged_page(&ts, "any").await;
+    let site = format!("http://{}", ts.site_host(&aid));
+    let qid = queue(&ts, vec![ts.base.clone(), site.clone()]);
+    let anon = ts.site_get_anon(&aid, "/_clax/v/1/").await;
+    assert_eq!(anon.status(), 401);
+    let page = ts.site_get(&aid, "/_clax/v/1/").await;
+    assert_eq!(page.status(), 200);
+    let csp = policies(&page);
+    assert!(csp.contains("connect-src 'self'"), "{csp}");
+    assert!(csp.contains("script-src 'self'"), "{csp}");
+
+    let cookie = ts.site_cookie(&aid).await;
+    let body = json!({"public_key": sig::encode_public(&KeyPair::generate().public())});
+    for p in [
+        path(&qid),
+        format!("/_clax{}", path(&qid)),
+        format!("/api/queues/{qid}/reporter/reports"),
+        format!("/_clax/api/queues/{qid}/reporter/reports"),
+    ] {
+        let res = client()
+            .post(format!("{}{p}", ts.base))
+            .header("host", ts.site_host(&aid))
+            .header("cookie", &cookie)
+            .header("origin", &site)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(matches!(res.status().as_u16(), 404 | 405), "{p}: {res:?}");
+    }
+    // Clax's own mint, from the site's origin: the owner's session counts
+    // for nothing there, and a connected person's is refused.
+    let (status, v) = mint(
+        &ts,
+        &qid,
+        Some(&ts.owner_cookie()),
+        true,
+        Some(&site),
+        &KeyPair::generate(),
+    )
+    .await;
+    assert_eq!(status, 401, "{v}");
+    let ana = ts.person("Ana").await;
+    let (status, v) = mint(
+        &ts,
+        &qid,
+        Some(&format!("clax_viewer={}", ana.cookie)),
+        false,
+        Some(&site),
+        &KeyPair::generate(),
+    )
+    .await;
+    assert_eq!(status, 403, "{v}");
+    assert_eq!(v["error"]["code"], "forbidden_origin", "{v}");
+    assert!(page_grants(&ts, &qid).is_empty());
+}

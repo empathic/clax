@@ -205,7 +205,7 @@ export function integrationHook(info: () => InstallInfo, doc: Document): Integra
       const i = info();
       if (!i.applies) return { ok: false, reason: i.config["overrides.viewer"] === "never" ? "Viewer overrides are off for this site." : "Viewer overrides apply on local and tailnet origins only." };
       if (!(field in FIELDS) || NOT_OVERRIDABLE.includes(field as FieldName)) return { ok: false, reason: "That setting can't be overridden." };
-      const layer = { ...readOverride(doc.cookie ?? "", doc.location?.port) };
+      const layer = { ...readOverride(cookiesOf(doc), doc.location?.port) };
       if (value === null) delete layer[field];
       else {
         const c = check(field as FieldName, value);
@@ -266,6 +266,12 @@ export const OVERRIDE_COOKIE = "feedback_override";
 /** How long it is kept: a week. */
 const OVERRIDE_MAX_AGE = 7 * 24 * 3600;
 
+/** `doc`'s cookies, or none where the browser refuses them: a page sandboxed
+ * without `allow-same-origin` (one Clax frames on a path) throws on a read. */
+export function cookiesOf(doc: Document): string {
+  try { return doc.cookie ?? ""; } catch { return ""; }
+}
+
 /** The viewer's override in `cookie` (a document's `cookie` string) for a page on `port`, or none. */
 export function readOverride(cookie: string, port = ""): ConfigLayer | undefined {
   const name = overrideCookie(port);
@@ -282,11 +288,13 @@ export function readOverride(cookie: string, port = ""): ConfigLayer | undefined
   return undefined;
 }
 
-/** Writes `layer` as the viewer's override on `doc` (null clears it), in its port's cookie. */
+/** Writes `layer` as the viewer's override on `doc` (null clears it), in its port's cookie; where cookies are refused, nothing is kept. */
 export function writeOverride(doc: Document, layer: ConfigLayer | null): void {
   const value = layer && Object.keys(layer).length ? encodeURIComponent(JSON.stringify(layer)) : "";
   const secure = doc.location?.protocol === "https:" ? "; Secure" : "";
-  doc.cookie = `${overrideCookie(doc.location?.port)}=${value}; Path=/; SameSite=Lax; Max-Age=${value ? OVERRIDE_MAX_AGE : 0}${secure}`;
+  try {
+    doc.cookie = `${overrideCookie(doc.location?.port)}=${value}; Path=/; SameSite=Lax; Max-Age=${value ? OVERRIDE_MAX_AGE : 0}${secure}`;
+  } catch { /* cookies refused */ }
 }
 
 /** The `?clax.<field>=` values in `search`, as a layer (unknown fields are kept, for `resolve` to report). */

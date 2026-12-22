@@ -11,7 +11,7 @@
 // This side speaks the capability protocol's `clax:call` to the parent alone,
 // at the instance's origin, and takes an answer only from that window at that
 // origin, under an id of its own.
-import type { Fetch } from "../../sdk/src/client";
+import { type Fetch, readJson } from "../../sdk/src/client";
 import type { ReporterAuth } from "../../sdk/src/reporter";
 import type { ReporterToken } from "../../sdk/src/types";
 
@@ -57,9 +57,9 @@ export function pageRelay(win: Window, instance: string, queue: string): { auth:
   const auth: ReporterAuth = async (publicKey, trace) => {
     const headers: [string, string][] = [["content-type", "application/json"], ...(trace ? [["traceparent", trace.traceparent] as [string, string]] : [])];
     const body = new TextEncoder().encode(JSON.stringify({ public_key: publicKey })).buffer as ArrayBuffer;
-    const res = answer(await call({ method: "POST", path: `/api/queues/${encodeURIComponent(queue)}/page-reporter-token`, headers, body }));
-    if (!res.ok) throw new Error(`Clax's page token route answered HTTP ${res.status}`);
-    return (await res.json()) as ReporterToken;
+    // A refusal keeps the instance's own code, which the overlay words
+    // (`wrong_origin`) and the reporter acts on (`invalid_key`).
+    return readJson<ReporterToken>(answer(await call({ method: "POST", path: `/api/queues/${encodeURIComponent(queue)}/page-reporter-token`, headers, body })));
   };
 
   return { auth, fetch };
