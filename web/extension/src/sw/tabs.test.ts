@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HubMsg, TabMsg } from "../../../shell/src/stream-hub";
 import { MAX_FAR, type PageView, type SiteView, type WorkerToOverlay, type WorkerToPanel } from "../messages";
 import { FakeEvent } from "../../test/fake-chrome";
+import { RELOAD_DEBOUNCE_MS } from "./autoreload";
 import { type TabState, Tabs, applyEvent, emptyTab, type TabsApi, CLOSED_MS, CONFIRM_PAIRING, HOST_SLOW } from "./tabs";
 import { settled } from "../../../shell/src/test/settled";
 
@@ -966,5 +967,248 @@ describe("Tabs and the site's threads", () => {
     // Another site's origin: nothing changes (the worker turns Clax off).
     expect(h.tabs.moveOn(4, "http://localhost:9999")).toBe(false);
     expect(h.tabs.onOrigin(4)).toBe(O2);
+  });
+});
+
+describe("Tabs auto-reload", () => {
+  const O = "http://localhost:5173";
+  function autoHarness(opts: { local?: ReturnType<typeof memory>; tabBusy?: () => boolean } = {}) {
+    const local = opts.local ?? memory();
+    const docs = documents();
+    const overlay: { tabId: number; m: WorkerToOverlay }[] = [];
+    const reloads: number[] = [];
+    const pages = new Map<string, { page: PageView | null; route: string | null }>([[URL1, { page: page(), route: null }]]);
+    const threads = new Map<string, unknown[]>([[AID, [full(T1, { anchor: { kind: "element", selector: "#save", file: "index.html" } })]]]);
+    let now = 0;
+    let nextTimer = 1;
+    const timers = new Map<number, { at: number; fn: () => void }>();
+    const api: TabsApi = {
+      lookup: async url => pages.get(url)!,
+      threads: async aid => structuredClone(threads.get(aid) ?? []) as never,
+      thread: async (_aid, tid) => ({ thread: full(tid) as never }),
+      working: async () => [],
+      artifact: async aid => ({ artifact: { id: aid, participants: { people: [], agents: [] } }, versions: [] }) as never,
+      me: async () => ({ viewer: { public_id: "u_owner", display_name: "Alex", created_at: "t" } }),
+      presence: async () => ({ people: [] }),
+      presenceOf: async () => ({ people: [] }),
+    };
+    const tabs = new Tabs({
+      api,
+      hub: { receive: () => {}, detach: () => {} },
+      toOverlay: (tabId, m) => overlay.push({ tabId, m }),
+      inject: async tabId => { if (docs.has(tabId)) return false; docs.add(tabId); return true; },
+      present: async tabId => docs.has(tabId),
+      local,
+      reloadTab: async tabId => { reloads.push(tabId); },
+      isTabBusy: opts.tabBusy,
+      now: () => now,
+      after: (ms, fn) => { const id = nextTimer++; timers.set(id, { at: now + ms, fn }); return id; },
+      cancel: h => { timers.delete(h as number); },
+    });
+    const advance = (ms: number) => {
+      const target = now + ms;
+      while (true) {
+        let next: [number, { at: number; fn: () => void }] | null = null;
+        for (const e of timers) if (e[1].at <= target && (!next || e[1].at < next[1].at)) next = e;
+        if (!next) break;
+        timers.delete(next[0]);
+        now = next[1].at;
+        next[1].fn();
+      }
+      now = target;
+    };
+    const lastState = (tabId: number) =>
+      overlay.filter(o => o.tabId === tabId && o.m.t === "state").at(-1)?.m as Extract<WorkerToOverlay, { t: "state" }> | undefined;
+    return { tabs, local, docs, overlay, reloads, pages, threads, advance, lastState };
+  }
+
+  it("reloads on addressed_pending, suppresses quiet snapshots until the new overlay boots, and never loops when cleared", async () => {
+    const h = autoHarness();
+    h.tabs.turnOn(4, URL1, O);
+    await h.tabs.toggle(4, URL1, true);
+    await settle();
+    expect(h.tabs.panelState(4)).toMatchObject({ autoReload: true, reloadState: "idle" });
+
+    // Agent replies with addressed: true -> schedules reload and suppresses pending snapshot on stale DOM.
+    h.tabs.fromHub(["tab:4"], {
+      t: "event", topic: `artifact:${AID}`, name: "thread",
+      data: { thread: { ...thread(T1, "Fixed"), addressed_pending: { harness: "claude", at: "2026-10-05T10:01:00Z" } } },
+    });
+    expect(h.tabs.panelState(4).reloadState).toBe("scheduled");
+    expect(h.lastState(4)?.pending).toBe(false);
+    expect(h.tabs.pendingIds(4)).toEqual([]);
+
+    h.advance(RELOAD_DEBOUNCE_MS);
+    expect(h.reloads).toEqual([4]);
+    expect(h.tabs.panelState(4).reloadState).toBe("reloading");
+    expect(h.tabs.pendingIds(4)).toEqual([]);
+
+    // Document reloads and fresh overlay boots and sends route -> pending restored for post-reload snapshot.
+    h.docs.delete(4);
+    await h.tabs.navigated(4, true);
+    await h.tabs.fromOverlay(4, 1, { t: "route", url: URL1 }, URL1);
+    expect(h.tabs.panelState(4).reloadState).toBe("idle");
+    expect(h.lastState(4)?.pending).toBe(true);
+    expect(h.tabs.pendingIds(4)).toEqual([T1]);
+
+    // Clearing addressed_pending after the snapshot does not trigger another reload.
+    h.tabs.fromHub(["tab:4"], {
+      t: "event", topic: `artifact:${AID}`, name: "thread",
+      data: { thread: { ...thread(T1, "Fixed"), addressed_pending: null } },
+    });
+    h.advance(RELOAD_DEBOUNCE_MS * 2);
+    expect(h.reloads).toEqual([4]);
+  });
+
+  it("reloads on agent resolve and missed refetch updates, ignoring viewer resolves, plain replies, and version events", async () => {
+    const h = autoHarness();
+    h.tabs.turnOn(4, URL1, O);
+    await h.tabs.toggle(4, URL1, true);
+    await settle();
+
+    // Plain agent reply, viewer resolve, and version event do not trigger reload.
+    h.tabs.fromHub(["tab:4"], { t: "event", topic: `artifact:${AID}`, name: "thread", data: { thread: thread(T1, "Question?") } });
+    h.tabs.fromHub(["tab:4"], { t: "event", topic: `artifact:${AID}`, name: "version", data: { artifact_id: AID, n: 2 } });
+    h.tabs.fromHub(["tab:4"], { t: "event", topic: `artifact:${AID}`, name: "thread", data: { thread: { ...thread(T1, "ok"), status: "resolved", resolved_by: "viewer:u_1" } } });
+    h.tabs.fromHub(["tab:4"], { t: "event", topic: `artifact:${AID}`, name: "thread", data: { thread: { ...thread(T1, "reopened"), status: "open", resolved_by: null } } });
+    h.advance(RELOAD_DEBOUNCE_MS * 2);
+    expect(h.reloads).toEqual([]);
+
+    // Agent resolve triggers reload.
+    h.tabs.fromHub(["tab:4"], { t: "event", topic: `artifact:${AID}`, name: "thread", data: { thread: { ...thread(T1, "done"), status: "resolved", resolved_by: "agent:claude" } } });
+    h.advance(RELOAD_DEBOUNCE_MS);
+    expect(h.reloads).toEqual([4]);
+    h.docs.delete(4);
+    await h.tabs.navigated(4, true);
+    await h.tabs.fromOverlay(4, 1, { t: "route", url: URL1 }, URL1);
+
+    // Missed change arriving through resync/refetch triggers reload after cooldown.
+    h.advance(2000);
+    h.threads.set(AID, [full(T1, { status: "open", addressed_pending: { harness: "claude", at: "2026-10-05T10:05:00Z" } })]);
+    h.tabs.fromHub(["tab:4"], { t: "resync", topic: `artifact:${AID}` });
+    await settle();
+    h.advance(RELOAD_DEBOUNCE_MS);
+    expect(h.reloads).toEqual([4, 4]);
+  });
+
+  it("preserves resolved and selected during auto-reload, while clearing them on manual reload", async () => {
+    const h = autoHarness();
+    h.tabs.turnOn(4, URL1, O);
+    await h.tabs.toggle(4, URL1, true);
+    await settle();
+    await h.tabs.fromOverlay(4, 1, { t: "resolved", results: [{ id: T1, found: false, method: null, rect: null }] }, URL1);
+    h.tabs.select(4, T1);
+    expect(h.tabs.state(4)?.resolved[T1]?.found).toBe(false);
+    expect(h.tabs.state(4)?.selected).toBe(T1);
+
+    // Trigger auto-reload -> newDocument keeps resolved and selected intact.
+    h.tabs.fromHub(["tab:4"], {
+      t: "event", topic: `artifact:${AID}`, name: "thread",
+      data: { thread: { ...thread(T1, "Fixed"), addressed_pending: { harness: "claude", at: "t1" } } },
+    });
+    h.advance(RELOAD_DEBOUNCE_MS);
+    h.docs.delete(4);
+    await h.tabs.navigated(4, false);
+    expect(h.tabs.state(4)?.resolved[T1]?.found).toBe(false);
+    expect(h.tabs.state(4)?.selected).toBe(T1);
+
+    // Finish auto-reload, then simulate a manual reload -> clears resolved and selected.
+    await h.tabs.navigated(4, true);
+    await h.tabs.fromOverlay(4, 1, { t: "route", url: URL1 }, URL1);
+    h.docs.delete(4);
+    await h.tabs.navigated(4, false);
+    expect(h.tabs.state(4)?.resolved).toEqual({});
+    expect(h.tabs.state(4)?.selected).toBeNull();
+  });
+
+  it("defers reload while overlay, panel, or pick is busy, resumes when cleared or disconnected, and lets reloadNow override", async () => {
+    let pickBusy = false;
+    const h = autoHarness({ tabBusy: () => pickBusy });
+    h.tabs.turnOn(4, URL1, O);
+    await h.tabs.toggle(4, URL1, true);
+    await settle();
+    const p = port();
+    h.tabs.attachPanel(p as unknown as chrome.runtime.Port, () => {});
+    p.onMessage.fire({ t: "watch-tab", tabId: 4 });
+
+    // 1. Overlay busy defers; clearing overlay busy resumes.
+    await h.tabs.fromOverlay(4, 1, { t: "busy", on: true }, URL1);
+    h.tabs.fromHub(["tab:4"], {
+      t: "event", topic: `artifact:${AID}`, name: "thread",
+      data: { thread: { ...thread(T1, "Fix 1"), addressed_pending: { harness: "claude", at: "t1" } } },
+    });
+    h.advance(RELOAD_DEBOUNCE_MS);
+    expect(h.tabs.panelState(4).reloadState).toBe("deferred");
+    expect(h.reloads).toEqual([]);
+    await h.tabs.fromOverlay(4, 1, { t: "busy", on: false }, URL1);
+    expect(h.reloads).toEqual([4]);
+    h.docs.delete(4);
+    await h.tabs.navigated(4, true);
+    await h.tabs.fromOverlay(4, 1, { t: "route", url: URL1 }, URL1);
+
+    // 2. Panel busy defers; panel disconnect resumes.
+    h.advance(2000);
+    p.onMessage.fire({ t: "busy", on: true });
+    h.tabs.fromHub(["tab:4"], {
+      t: "event", topic: `artifact:${AID}`, name: "thread",
+      data: { thread: { ...thread(T1, "Fix 2"), addressed_pending: { harness: "claude", at: "t2" } } },
+    });
+    h.advance(RELOAD_DEBOUNCE_MS);
+    expect(h.tabs.panelState(4).reloadState).toBe("deferred");
+    p.onDisconnect.fire();
+    expect(h.reloads).toEqual([4, 4]);
+    h.docs.delete(4);
+    await h.tabs.navigated(4, true);
+    await h.tabs.fromOverlay(4, 1, { t: "route", url: URL1 }, URL1);
+
+    // 3. Pick busy defers; reloadNow overrides immediately (and ignored on disabled tab).
+    h.advance(2000);
+    pickBusy = true;
+    h.tabs.fromHub(["tab:4"], {
+      t: "event", topic: `artifact:${AID}`, name: "thread",
+      data: { thread: { ...thread(T1, "Fix 3"), addressed_pending: { harness: "claude", at: "t3" } } },
+    });
+    h.advance(RELOAD_DEBOUNCE_MS);
+    expect(h.tabs.panelState(4).reloadState).toBe("deferred");
+    h.tabs.reloadNow(99);
+    expect(h.reloads).toEqual([4, 4]);
+    h.tabs.reloadNow(4);
+    expect(h.reloads).toEqual([4, 4, 4]);
+  });
+
+  it("persists per-origin toggle, cancels pending reload, restores pending snapshot, and syncs panels on the same origin", async () => {
+    const h = autoHarness();
+    h.tabs.turnOn(4, URL1, O);
+    h.tabs.turnOn(5, URL1, O);
+    await h.tabs.toggle(4, URL1, true);
+    await h.tabs.toggle(5, URL1, true);
+    await settle();
+    const p4 = port("panel:1");
+    const p5 = port("panel:2");
+    h.tabs.attachPanel(p4 as unknown as chrome.runtime.Port, () => {});
+    h.tabs.attachPanel(p5 as unknown as chrome.runtime.Port, () => {});
+    p4.onMessage.fire({ t: "watch-tab", tabId: 4 });
+    p5.onMessage.fire({ t: "watch-tab", tabId: 5 });
+
+    h.tabs.fromHub(["tab:4"], {
+      t: "event", topic: `artifact:${AID}`, name: "thread",
+      data: { thread: { ...thread(T1, "Fixed"), addressed_pending: { harness: "claude", at: "t1" } } },
+    });
+    expect(h.lastState(4)?.pending).toBe(false);
+    h.tabs.setAutoReload(4, false);
+    // Pending reload cancelled, snapshot restored, and both panels synced.
+    expect(h.tabs.panelState(4)).toMatchObject({ autoReload: false, reloadState: "idle" });
+    expect(h.tabs.panelState(5)).toMatchObject({ autoReload: false, reloadState: "idle" });
+    expect(h.lastState(4)?.pending).toBe(true);
+    const lastP5 = p5.sent.filter(m => m.t === "tab").at(-1) as Extract<WorkerToPanel, { t: "tab" }>;
+    expect(lastP5.state.autoReload).toBe(false);
+    h.advance(RELOAD_DEBOUNCE_MS * 2);
+    expect(h.reloads).toEqual([]);
+
+    // Persisted across a fresh Tabs instance over the same local storage.
+    const next = autoHarness({ local: h.local });
+    await next.tabs.ready();
+    next.tabs.turnOn(4, URL1, O);
+    expect(next.tabs.panelState(4).autoReload).toBe(false);
   });
 });

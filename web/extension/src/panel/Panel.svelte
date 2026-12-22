@@ -47,7 +47,7 @@
     farPage?(threadId: string): Promise<FarPage | null>;
     firsts?(threadIds: string[]): Promise<(string | null)[] | null>;
     suggestion?: { origin: string; suggestion: Suggestion | null } | null; sites?: SiteChoice[] | null; sitesFailed?: { code: string; message: string } | null;
-  } & Partial<Pick<PanelLink, "inbox" | "questions" | "ask" | "onItem">>;
+  } & Partial<Pick<PanelLink, "inbox" | "questions" | "ask" | "onItem" | "setBusy">>;
   type Area = Parameters<typeof loadPrefs>[0];
   const local = (): Area => { try { return chrome.storage.local; } catch { return undefined; } };
   /** Asks Chrome for the origins' permission, as the panel's click allows (none to ask for in tests). */
@@ -178,7 +178,13 @@
   /** An open card is about to be used (hovered or focused): its page's agents are read again when older than FAR_FRESH_MS. */
   const freshen = (t: Thread) => { if (Date.now() - (farAt.get(t.artifact_id) ?? 0) > FAR_FRESH_MS) unfold(t); };
   const toggleResolved = (t: Thread) => link.post({ t: t.status === "open" ? "resolve" : "reopen", threadId: t.id });
-  const reply = (t: Thread, body: string) => link.post({ t: "reply", threadId: t.id, body });
+  const DRAFT_FIELDS = 'input[aria-label="Reply"], textarea, .name input, .qcard input[type="text"]';
+  let rootEl = $state<HTMLElement | undefined>(undefined);
+  const syncBusy = () => {
+    const els = rootEl?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(DRAFT_FIELDS);
+    link.setBusy?.(!!els && [...els].some(el => el.value.trim().length > 0));
+  };
+  const reply = (t: Thread, body: string) => { link.post({ t: "reply", threadId: t.id, body }); setTimeout(syncBusy, 0); };
   const suggestion = $derived(link.suggestion && link.suggestion.origin === tabOrigin ? link.suggestion.suggestion : null);
   const people = $derived(roster(s?.participants?.people ?? [], s?.presence ?? []));
   const viewUrl = $derived(s?.page && /^https?:\/\//.test(s.page.url) ? s.page.url : null);
@@ -220,6 +226,7 @@
   function saveName(): void {
     const v = name.trim();
     if (v && v !== saved) { saved = v; link.post({ t: "set-name", name: v }); }
+    setTimeout(syncBusy, 0);
   }
   // A failure after a save lets the same name be sent again.
   $effect(() => { if (s?.error) saved = ""; });
@@ -232,6 +239,13 @@
   $effect(() => { if (!asked && s?.page && link.questions?.byArtifact(s.page.artifact_id).length) asked = true; });
   const TABS = ["page", "inbox", "sites"] as const;
   let tab = $state<(typeof TABS)[number]>("page");
+  $effect(() => () => link.setBusy?.(false));
+  $effect(() => {
+    void s?.threads;
+    void s?.viewer?.display_name;
+    void tab;
+    syncBusy();
+  });
   const inboxTab = $derived(owner && tab === "inbox");
   const sitesTab = $derived(owner && tab === "sites");
   const pageTab = $derived(!inboxTab && !sitesTab);
@@ -248,7 +262,7 @@
   }
 </script>
 
-<main class="panel">
+<main class="panel" bind:this={rootEl} oninput={syncBusy} onchange={syncBusy}>
   {#if !s}
     <p class="hint">Connecting to Clax…</p>
   {:else}
@@ -277,6 +291,14 @@
     {/if}
     {#if link.up === false}
       <p class="notice quiet" role="status">Reconnecting to Clax. What this shows may be out of date.</p>
+    {/if}
+    {#if s.reloadState === "reloading"}
+      <p class="notice quiet" role="status">Reloading page…</p>
+    {:else if s.reloadState === "deferred"}
+      <div class="notice quiet" role="status">
+        <p>Page updated. Waiting until you finish.</p>
+        <button type="button" class="ghost" onclick={() => link.post({ t: "reload-now" })}>Reload now</button>
+      </div>
     {/if}
     {#if s.error && shownHelp && errorKey !== dismissed}
       <div class="notice" role="alert">
@@ -393,6 +415,11 @@
     {/if}
     {#if s.enabled}
       <footer class="foot">
+        <label class="auto-reload">
+          <input type="checkbox" checked={s.autoReload ?? true}
+            onchange={e => link.post({ t: "auto-reload", on: e.currentTarget.checked })} />
+          Auto-reload on changes
+        </label>
         {#if viewUrl}<button type="button" class="open" onclick={openInClax}>Open in Clax</button>{/if}
         {#if s.tabId !== null}
           {@const tabId = s.tabId}
@@ -435,7 +462,9 @@
   .sect { margin: 14px var(--gutter) 0; font: 600 12px/1.2 var(--font); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .picked { margin: 10px var(--gutter) 0; }
   .picked > button { width: 100%; min-height: 28px; font-size: 12.5px; color: var(--muted); border: 1px dashed var(--border-hover); }
-  .foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px var(--gutter); border-top: 1px solid var(--border); font-size: 13px; }
+  .foot { margin-top: auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px var(--gutter); border-top: 1px solid var(--border); font-size: 13px; }
+  .auto-reload { flex: 1 0 100%; display: flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
+  .auto-reload input { margin: 0; }
   .foot button { margin-left: auto; }
   .foot .open { margin-left: 0; padding: 0; color: var(--agent-ink); border: 0; background: none; font: inherit; text-decoration: underline; cursor: pointer; }
   .tabs { display: flex; gap: 2px; padding: 0 var(--gutter); border-bottom: 1px solid var(--border); background: var(--card); }

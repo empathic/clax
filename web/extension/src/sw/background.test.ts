@@ -4,7 +4,7 @@
 // origin, when the icon is clicked again, or when it closes. The side panel
 // is enabled only for the tabs Clax is on.
 import { beforeEach, describe, expect, it } from "vitest";
-import { fakeChrome, type FakeChrome } from "../../test/fake-chrome";
+import { FakeEvent, fakeChrome, type FakeChrome } from "../../test/fake-chrome";
 import { panelPath, startBackground } from "./background";
 import { settled } from "../../../shell/src/test/settled";
 
@@ -396,5 +396,38 @@ describe("Clax on per tab", () => {
     expect([...c.menus]).toEqual(["clax-comment"]);
     expect(c.calls.filter(x => x.api === "contextMenus.create")).toHaveLength(2);
     expect(c.menuErrors).toEqual([]);
+  });
+
+  it("wires chrome.tabs.reload and persists per-origin auto-reload preference in chrome.storage.local", async () => {
+    const bg = start(c);
+    click(tab(1));
+    await settle();
+    expect(bg.tabs.panelState(1).autoReload).toBe(true);
+    const panelSent: unknown[] = [];
+    const onMessage = new FakeEvent<[unknown]>();
+    const onDisconnect = new FakeEvent<[]>();
+    const p = {
+      name: "panel:1",
+      sender: { id: c.runtime.id, url: c.runtime.getURL("sidepanel.html?tab=1") },
+      postMessage: (m: unknown) => panelSent.push(m),
+      disconnect: () => {},
+      onMessage, onDisconnect,
+    };
+    c.runtime.onConnect.fire(p as unknown as chrome.runtime.Port);
+    onMessage.fire({ t: "watch-tab", tabId: 1 });
+    onMessage.fire({ t: "auto-reload", on: false });
+    onMessage.fire({ t: "reload-now" });
+    await settle();
+    expect(bg.tabs.panelState(1).autoReload).toBe(false);
+    expect(c.storage.local.data.autoReload).toEqual({ [ORIGIN]: false });
+    expect(c.calls.filter(x => x.api === "tabs.reload").map(x => x.args)).toEqual([[1]]);
+
+    // A restarted worker reads the persisted preference back from chrome.storage.local.
+    const again = withDocs(fakeChrome());
+    Object.assign(again.storage.session.data, structuredClone(c.storage.session.data));
+    Object.assign(again.storage.local.data, structuredClone(c.storage.local.data));
+    const bg2 = start(again);
+    await settle();
+    expect(bg2.tabs.panelState(1).autoReload).toBe(false);
   });
 });
