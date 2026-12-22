@@ -2,7 +2,7 @@
 // owner allows it, served after, followed while granted, and stopped by a
 // revoke.
 import type { Frame, Page } from "@playwright/test";
-import { test, expect, type Daemon, CONTRACT, api, openArtifact, publishWith } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, openArtifact, ownerApi, publishWith } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -97,7 +97,7 @@ test("Allow grants the read; the view follows the other app's changes until the 
 
 test("a grant made in an earlier view, or a share, is read without asking", async ({ page }) => {
   const granted = await apps("earlier");
-  await api(d.base, d.token, `/api/artifacts/${granted.a}/db-grants/${granted.b}`, { method: "PUT" });
+  await ownerApi(d.base, d.token, `/api/artifacts/${granted.a}/db-grants/${granted.b}`, "PUT");
   const f = await open(page, granted.a);
   expect(await readOnce(f)).toBe("km:5");
 

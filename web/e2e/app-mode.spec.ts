@@ -8,7 +8,7 @@
 import { writeFile } from "node:fs/promises";
 import { type CDPSession, type Frame, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { hostChannel, host, initHost, NONCE, noFrames, ofType, toHost } from "./app-host";
-import { test, expect, type Daemon, CONTRACT, api, approve, commentModeIn, contentFrame, frameAt, publishAs, publishNext, record, registerSession, streamLive } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, approve, commentModeIn, contentFrame, frameAt, ownerApi, publishAs, publishNext, record, registerSession, streamLive } from "./fixtures";
 import { ask } from "./questions-helpers";
 import { advance, quietEval } from "./time";
 
@@ -605,7 +605,7 @@ clax.permissions.request(["comments"]).then(r => { document.getElementById("out"
     await expect.poll(latest).toEqual({ kind: "drafting", by: "Clax", note: "rewording the goals" });
 
     expect(await ofType(page, "gone")).toEqual([]);
-    await api(d.base, d.token, `/api/artifacts/${id}`, { method: "DELETE" });
+    await ownerApi(d.base, d.token, `/api/artifacts/${id}`, "DELETE");
     await expect.poll(() => ofType(page, "gone")).toEqual([{ type: "gone" }]);
     await expect.poll(latest).toBeNull();
     await expect(page.locator("iframe.frame")).toHaveCount(0);

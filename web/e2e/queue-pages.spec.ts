@@ -3,8 +3,8 @@
 // Queues index, sees a report filed by a deployer's reporter (minted and
 // filed with the SDK's own clients, as a site's backend and page do), opens
 // /queues/<qid>/<tid>, replies and resolves there; a second report filed
-// meanwhile appears on the queue's page with no reload, said in its status line.
-// /reports lists them too, and a click on its row opens the report.
+// meanwhile appears on the queue's page with no reload, said in its status
+// line. /reports lists reports too, and a click on a row opens the report.
 import { ReporterClient } from "../sdk/src/reporter";
 import { ServiceClient } from "../sdk/src/service";
 import { expect, startDaemon, test } from "./fixtures";
@@ -64,8 +64,31 @@ test("a queue and each of its reports are pages of their own, live", async ({ br
     expect(mine.reports.find(r => r.id === first.id)?.comments.map(c => c.body)).toContain("Fixed in the next build");
     await owner.getByRole("link", { name: "← Changeling feedback" }).click();
     await owner.waitForURL(`${d.base}/queues/${made.qid}`);
+  } finally {
+    await d.stop();
+  }
+});
 
-    // Every queue's reports: the list takes the place of its loading shapes, and a row opens its report.
+test("/reports lists a report, and a click on its row opens the report", async ({ browser }) => {
+  test.slow();
+  const d = await startDaemon();
+  try {
+    const owner = await browser.newPage();
+    await owner.goto(`${d.base}/queues`);
+    const made = await owner.evaluate(async site => {
+      const post = (p: string, b: unknown) => fetch(p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then(r => r.json());
+      const q = await post("/api/queues", { name: "Changeling feedback", origins: [site], reporters_see: "own" });
+      const g = await post(`/api/queues/${q.queue.id}/service-grants`, { name: "backend" });
+      return { qid: q.queue.id as string, token: g.token as string, key: g.private_key as string };
+    }, SITE);
+    const service = new ServiceClient({ instance: d.base, queue: made.qid, token: made.token, privateKey: made.key });
+    const reporter = new ReporterClient({
+      instance: d.base, queue: made.qid,
+      auth: publicKey => service.mintReporterToken({ reporter_id: "u1", origin: SITE, public_key: publicKey }),
+      fetch: (u, init) => fetch(u, { ...init, headers: { ...(init?.headers as Record<string, string>), origin: SITE } }),
+    });
+    const first = await reporter.fileReport({ url: `${SITE}/invoices/1`, title: "Invoice 1", anchor: { kind: "artifact", selector: null, quote: null, prefix: null, suffix: null, html_hash: null, rect: null, custom_name: null, file: "" }, body: "The total is wrong" });
+
     await owner.goto(`${d.base}/reports`);
     const row = owner.locator(`.rrow[data-id="${first.id}"]`).getByRole("link");
     await expect(row).toBeVisible();

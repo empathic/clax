@@ -1,4 +1,4 @@
-import { test, expect, type Daemon, MANIFEST, contentFrame, publish } from "./fixtures";
+import { test, expect, type Daemon, MANIFEST, contentFrame, ownerApi, publish } from "./fixtures";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -38,8 +38,7 @@ test("viewer shows the deleted state", async ({ page }) => {
   await expect(page.locator("iframe.frame")).toBeVisible();
   // The view's topics are live, so the deletion reaches it as an event.
   await expect.poll(() => page.evaluate(() => (window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0)).toBeGreaterThan(0);
-  const res = await page.request.delete(`${d.base}/api/artifacts/${artifact.id}`, { headers: { authorization: `Bearer ${d.token}` } });
-  expect(res.ok()).toBeTruthy();
+  await ownerApi(d.base, d.token, `/api/artifacts/${artifact.id}`, "DELETE");
   await expect(page.getByText("This artifact was deleted")).toBeVisible();
 });
 

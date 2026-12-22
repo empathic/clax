@@ -4,7 +4,7 @@
 // of) and to a dialog while one is open, and are held while the viewer may
 // still be typing for the page (spec §8, "Keys"; decisions Q2 and Q6).
 import { type Frame, type Locator, type Page } from "@playwright/test";
-import { test, expect, type Daemon, CONTRACT, api, contentFrame, openArtifact, postThread, publishWith } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, contentFrame, openArtifact, ownerApi, postThread, publishWith } from "./fixtures";
 import { fence, pauseTime, quietEval, settle } from "./time";
 
 let d: Daemon;
@@ -547,7 +547,7 @@ addEventListener("keydown", () => { parent.focus(); const t = performance.now();
     const frame = await openArtifact(page, d.base, artifact.id, 1);
     await frame.locator("#a").click();
     await page.keyboard.type("hi");
-    await api(d.base, d.token, `/api/artifacts/${artifact.id}`, { method: "DELETE" });
+    await ownerApi(d.base, d.token, `/api/artifacts/${artifact.id}`, "DELETE");
     await expect(page.locator("iframe.frame")).toHaveCount(0);
     expect(await page.evaluate(() => document.activeElement?.localName)).toBe("body");
     await page.keyboard.press("Tab");

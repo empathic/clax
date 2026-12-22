@@ -557,6 +557,14 @@ export async function api(base: string, token: string, path: string, init: Reque
   return body;
 }
 
+/** Calls `path` as the owner's own signed-in browser, which sends its session beside the token. While an agent session
+ * is live, a delete or a grant made with the token alone waits for the owner (202 `confirmation_pending`). */
+export async function ownerApi(base: string, token: string, path: string, method: string) {
+  const cookie = `clax_owner_${new URL(base).port}=${ownerSessionOf(base)}`;
+  const res = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${token}`, cookie, origin: new URL(base).origin, ...proofHeaders(base) } });
+  if (!res.ok || res.status === 202) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
+}
+
 /** Approves, as the owner by hand (the token, no session), what artifact
  * `id`'s current version declares that waits for approval: the
  * `pending_capabilities` of `GET /api/artifacts/<id>`, by their version and
