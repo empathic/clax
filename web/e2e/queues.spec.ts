@@ -17,6 +17,7 @@ import { startDeployerSite } from "./deployer-site/server";
 import { expect, test } from "./fixtures";
 import { hostedDaemon, memberOf, ownerOf } from "./hosted-helpers";
 import { agentOf, agentTokenOf, cspViolations, openReports, queueWithGrant, refocus, reporterOn, shotPath } from "./queues-helpers";
+import { walkthroughShot } from "./walkthrough";
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -435,6 +436,79 @@ test("the triage views stay current: a filing, an agent's claim and a person's r
     const mine = await openReports(emp1);
     await expect(mine).toContainText("The dates are off by one.");
     await expect(mine).not.toContainText("Stuck since Monday");
+  } finally {
+    await site.stop();
+    await d.stop();
+  }
+});
+
+test("an admin adds a consumer and sends it a report; the consumer's fix, made with its token alone, shows on the report", async ({ browser }) => {
+  const { d, origin } = await hostedDaemon();
+  const site = await startDeployerSite(origin);
+  try {
+    const owner = await ownerOf(browser, origin);
+    const qid = await queueWithGrant(owner, origin, site);
+
+    // Manage is open: a new consumer's token is shown once.
+    const part = owner.getByRole("region", { name: "Consumers of Leave app reports" });
+    await expect(part.locator(".none")).toHaveText("No consumers.");
+    await part.getByLabel("Consumer name").fill("ci-fixer");
+    await part.getByRole("button", { name: "Add consumer" }).click();
+    const secret = part.getByRole("region", { name: "New consumer" });
+    await expect(secret).toContainText('Copy the token of "ci-fixer" now');
+    const token = (await secret.locator("code").textContent())!.trim();
+    expect(token).toMatch(/^cxk_/);
+    const line = part.locator("li.line");
+    await expect(line).toContainText("ci-fixer");
+    await expect(line.getByLabel("Mode of ci-fixer")).toHaveValue("manual");
+    await walkthroughShot(owner, "consumer-added", { clip: part });
+    await secret.getByRole("button", { name: "Done" }).click();
+    await expect(secret).toHaveCount(0);
+    const kid = (await line.getAttribute("data-consumer"))!;
+    const consumer = async (method: string, tail: string, body?: unknown) => {
+      const r = await fetch(`${origin}/api/queues/${qid}/consumers/${kid}${tail}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: r.status, body: (await r.json()) as { report?: Report | null; error?: { code: string } } };
+    };
+
+    // A site user files a report: a manual consumer is offered nothing yet.
+    const emp1 = await reporterOn(browser, site, "emp-1");
+    await emp1.locator(".report-btn").click();
+    await expect(emp1.getByText("Click what your report is about")).toBeVisible();
+    await emp1.locator("#req-1 h2").click();
+    const composer = emp1.getByRole("form", { name: "New report" });
+    await composer.getByRole("textbox", { name: "Report" }).fill("The dates are off by one.");
+    await composer.getByRole("button", { name: "Send" }).click();
+    await expect(emp1.getByRole("status", { name: "Filed" })).toBeVisible();
+    expect((await consumer("GET", "/next?wait=0")).body.report).toBeNull();
+
+    // The owner sends it to the consumer from the report.
+    await owner.goto(`${origin}/queues/${qid}`);
+    const row = owner.locator("li.rrow");
+    await expect(row).toHaveCount(1);
+    const id = (await row.getAttribute("data-id"))!;
+    await row.locator("a").click();
+    const send = owner.locator(".send");
+    await send.getByLabel("Send to").selectOption({ label: "ci-fixer" });
+    await send.getByRole("button", { name: "Send" }).click();
+    await expect(owner.locator(".by .to")).toHaveText("sent to ci-fixer");
+    await walkthroughShot(owner, "report-sent");
+
+    // The consumer is offered it, claims it and proposes a fix.
+    expect((await consumer("GET", "/next?wait=0")).body.report?.id).toBe(id);
+    expect((await consumer("POST", `/reports/${id}/claim`, {})).status).toBe(200);
+    await expect(owner.locator(".by .claim")).toContainText("claimed by ci-fixer");
+    const fix = await consumer("POST", `/reports/${id}/fix`, { summary: "Dates now count from the first day." });
+    expect([fix.status, fix.body.report?.state]).toEqual([200, "fix_proposed"]);
+    await expect(owner.locator(".rh .state")).toHaveText("Fix proposed");
+    const fixes = owner.getByRole("region", { name: "Fixes" });
+    await expect(fixes.locator("li.fix")).toContainText("Dates now count from the first day.");
+    await expect(fixes.locator("li.fix")).toContainText("ci-fixer");
+    await fixes.scrollIntoViewIfNeeded();
+    await walkthroughShot(owner, "consumer-fix", { clip: fixes });
   } finally {
     await site.stop();
     await d.stop();
