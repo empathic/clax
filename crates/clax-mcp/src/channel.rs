@@ -44,7 +44,17 @@ change you declined or only partly made. If you have already handled that thread
 pub const NO_CHANNEL_INSTRUCTIONS: &str = "This session was not launched with the Clax channel, so \
 a comment sent to you does not wake it while it is idle. After you publish or watch, read the \
 `wake` block of the `watch` result (or call `status` and read `push`) and do what its `do` says: \
-usually start its `follow_command` in the background with the Monitor tool.";
+usually run its `follow_command` in the background.";
+
+/// Added to the server instructions in place of [`NO_CHANNEL_INSTRUCTIONS`]
+/// when the Clax plugin's Stop hook follows the session
+/// ([`clax_core::wake::claude_rewakes`]).
+pub const HOOK_INSTRUCTIONS: &str = "A comment sent to you wakes this session while it is idle: \
+the Clax plugin's Stop hook follows it from the end of each turn, and the comment's notice then \
+starts a turn as Stop hook feedback beginning \"[clax]\". It is not an error. Start no follower \
+yourself. A notice says only that a person sent you a comment; it does not contain the comment. \
+Call comments_read as it says, act on the comment and answer with comments_reply. If you have \
+already handled that thread, do nothing.";
 
 /// Whether the parent's command line names a Clax channel entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,16 +149,31 @@ pub fn process_argv(pid: u32) -> Result<Vec<String>, String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelState {
     pub launch_flag: LaunchFlag,
+    /// Whether the Clax plugin's Stop hook follows the session
+    /// ([`clax_core::wake::claude_rewakes`]); it stands down in a session
+    /// launched with the channel.
+    pub rewake: bool,
 }
 
 impl ChannelState {
-    /// Reads the launch flag from the command line of `parent_pid`.
+    /// Reads the launch flag from the command line of `parent_pid`, and
+    /// whether the plugin's Stop hook follows the session from this
+    /// process's environment.
     pub fn detect(parent_pid: u32) -> ChannelState {
         let launch_flag = match process_argv(parent_pid) {
             Ok(argv) => launch_flag(&argv),
             Err(e) => LaunchFlag::Unknown(e),
         };
-        ChannelState { launch_flag }
+        ChannelState {
+            launch_flag,
+            rewake: clax_core::wake::claude_rewakes(|k| std::env::var(k).ok()),
+        }
+    }
+
+    /// Whether the plugin's Stop hook wakes the session: it follows, and
+    /// the session was not launched with the channel.
+    pub fn hook_wakes(&self) -> bool {
+        self.rewake && !self.forwards()
     }
 
     /// Whether the shim forwards notices as channel events.
@@ -157,9 +182,14 @@ impl ChannelState {
     }
 
     /// The channel part of the server instructions: [`INSTRUCTIONS`] when
-    /// the launch flag is present, [`NO_CHANNEL_INSTRUCTIONS`] when it is
-    /// absent, and both, each conditional, when it could not be read.
+    /// the launch flag is present; otherwise [`HOOK_INSTRUCTIONS`] when the
+    /// plugin's Stop hook follows the session; else
+    /// [`NO_CHANNEL_INSTRUCTIONS`] when the flag is absent, and both, each
+    /// conditional, when it could not be read.
     pub fn instructions(&self) -> String {
+        if self.hook_wakes() {
+            return HOOK_INSTRUCTIONS.to_string();
+        }
         match self.launch_flag {
             LaunchFlag::Present { .. } => INSTRUCTIONS.to_string(),
             LaunchFlag::Absent => NO_CHANNEL_INSTRUCTIONS.to_string(),
@@ -227,7 +257,9 @@ pub fn grok_follow_command(bin: &str, harness_session_id: &str) -> String {
 
 /// `status.push` under Claude Code: the daemon's `push`, refined. The tier is
 /// `channel` when the shim forwards notices, and `follow` when the daemon sees
-/// a notice follower and the shim is not one. Without forwarding,
+/// a notice follower and the shim is not one. Without forwarding, it is
+/// `hook` and available when the plugin's Stop hook follows the session
+/// and no follower is connected yet ([`clax_core::wake::hook_push`]); else
 /// `follow_command` is the background command the skill runs (present when
 /// the harness session ID is known). `null` (no session) stays `null`.
 pub fn push_for_status(
@@ -248,7 +280,11 @@ pub fn push_for_status(
         if push["tier"] == "notice" {
             push["tier"] = json!("follow");
         }
-        if let Some(hs) = harness_session_id {
+        if ch.hook_wakes() {
+            if push["available"] != true {
+                push = clax_core::wake::hook_push();
+            }
+        } else if let Some(hs) = harness_session_id {
             push["follow_command"] =
                 json!(clax_core::wake::follow_command(bin, "claude", hs, true));
         }
@@ -314,7 +350,13 @@ mod tests {
 
     #[test]
     fn the_instructions_describe_notices_only_when_the_flag_is_present() {
-        let of = |launch_flag| ChannelState { launch_flag }.instructions();
+        let of = |launch_flag| {
+            ChannelState {
+                launch_flag,
+                rewake: false,
+            }
+            .instructions()
+        };
         let present = of(LaunchFlag::Present {
             flag: "--channels".into(),
             entry: ENTRY.into(),
@@ -323,7 +365,7 @@ mod tests {
         let absent = of(LaunchFlag::Absent);
         assert!(!absent.contains("<channel"), "{absent}");
         assert!(
-            absent.contains("`wake`") && absent.contains("Monitor"),
+            absent.contains("`wake`") && absent.contains("in the background"),
             "{absent}"
         );
         let unknown = of(LaunchFlag::Unknown("ps failed".into()));
@@ -373,7 +415,11 @@ mod tests {
             launch_flag: launch_flag(&argv(
                 "claude --dangerously-load-development-channels plugin:clax@clax",
             )),
+            // The follower hook stands down in a channel's session.
+            rewake: true,
         };
+        assert!(!present.hook_wakes());
+        assert_eq!(present.instructions(), INSTRUCTIONS);
         let daemon = json!({"tier": "notice", "available": true, "reason": null});
         let p = push_for_status(&present, daemon, Some("hs"), "/b/clax");
         assert_eq!(p["tier"], "channel");
@@ -384,6 +430,7 @@ mod tests {
 
         let absent = ChannelState {
             launch_flag: LaunchFlag::Absent,
+            rewake: false,
         };
         let idle = json!({"tier": null, "available": false, "reason": "r"});
         let p = push_for_status(&absent, idle, Some("6b1f'0c"), "/b dir/clax");
@@ -404,8 +451,34 @@ mod tests {
             push_for_status(&absent, Value::Null, None, "/b/clax"),
             Value::Null
         );
+
+        // The plugin's Stop hook follows the session: woken through it
+        // before its follower connects, and nothing to start.
+        let hooked = ChannelState {
+            launch_flag: LaunchFlag::Absent,
+            rewake: true,
+        };
+        assert!(hooked.hook_wakes());
+        assert_eq!(hooked.instructions(), HOOK_INSTRUCTIONS);
+        let idle = json!({"tier": null, "available": false, "reason": "r"});
+        let p = push_for_status(&hooked, idle, Some("hs"), "/b/clax");
+        assert_eq!(
+            (&p["tier"], &p["available"], &p["reason"]),
+            (&json!("hook"), &json!(true), &Value::Null)
+        );
+        assert!(p.get("follow_command").is_none(), "{p}");
+        assert_eq!(p["channel"]["launch_flag"], "absent");
+        let following = json!({"tier": "notice", "available": true, "reason": null});
+        let p = push_for_status(&hooked, following, Some("hs"), "/b/clax");
+        assert_eq!(p["tier"], "follow");
+        assert!(p.get("follow_command").is_none(), "{p}");
+        assert_eq!(
+            push_for_status(&hooked, Value::Null, None, "/b/clax"),
+            Value::Null
+        );
         let unknown = ChannelState {
             launch_flag: LaunchFlag::Unknown("ps failed".into()),
+            rewake: false,
         };
         let p = push_for_status(
             &unknown,

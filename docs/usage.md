@@ -572,13 +572,15 @@ report the binary and its version. `~/.clax/logs/hooks.log` has a line for
 every hook run, every MCP start and every install.
 
 Comments wake an idle Codex, Pi or opencode session on their own. An idle Claude Code
-session wakes in one of two ways. Launched with
+session wakes in one of three ways. Launched with
 `claude --dangerously-load-development-channels plugin:clax@clax` (Claude
 Code channels, a research preview: CLI only, claude.ai or Console login,
 and on Team and Enterprise an Owner must turn channels on), Clax sends it
-a notice through the channel. Otherwise the skill keeps a background
-`clax feedback follow --once` running after a publish, and its exit wakes
-the session. A notice only points at the comment. The comment itself still
+a notice through the channel. Otherwise the plugin's Stop hook follows the
+session in the background from the end of each turn and wakes it with the
+notice (Claude Code 2.1.333 or later). On an older Claude Code the skill
+keeps a background `clax feedback follow --once` running after a publish,
+and its exit wakes the session. A notice only points at the comment. The comment itself still
 arrives once, through the next clax tool call, the end of the turn, or
 `wait_for_feedback`. `status` and `clax doctor --agent claude` show which
 path a session uses. An idle Antigravity conversation wakes while it has a

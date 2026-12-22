@@ -208,7 +208,13 @@ claude = json.load(open(sys.argv[1]))["hooks"]
 codex = json.load(open(sys.argv[2]))["hooks"]
 def cmds(hooks, event):
     return [h for e in hooks.get(event, []) for h in e.get("hooks", [])]
-ok = all(h["command"].endswith("exec hook --agent claude stop") and h["timeout"] == 10 for h in cmds(claude, "Stop")) and cmds(claude, "Stop")
+# Claude Code's Stop also starts the follower, in the background
+# (asyncRewake), for up to a week.
+prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/ensure-clax.sh" exec hook --agent claude '
+ok = cmds(claude, "Stop") == [
+    {"type": "command", "command": prefix + "stop", "timeout": 10},
+    {"type": "command", "command": prefix + "follow", "asyncRewake": True, "timeout": 604800},
+]
 ok = ok and all(h["command"].endswith("exec hook --agent claude prompt") and isinstance(h["timeout"], int) for h in cmds(claude, "UserPromptSubmit")) and cmds(claude, "UserPromptSubmit")
 ok = ok and all('"${PLUGIN_ROOT}/scripts/ensure-clax.sh" exec hook --agent codex stop' in h["command"] and h["timeout"] == 10 for h in cmds(codex, "Stop")) and cmds(codex, "Stop")
 ok = ok and [h["command"] for h in claude["PostToolUse"][0]["hooks"]] == ['"${CLAUDE_PLUGIN_ROOT}/scripts/tool-hook.sh" claude'] and "matcher" not in claude["PostToolUse"][0] and all(h["timeout"] == 5 for h in cmds(claude, "PostToolUse"))

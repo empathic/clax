@@ -1065,7 +1065,9 @@ the daemon could not be asked.
 Under Claude Code, `push.tier` is `"channel"` (`available: true`) when the
 launch flag names the Clax channel and the shim forwards notices,
 `"follow"` (`available: true`) while a `clax feedback follow` polls for the
-session, and otherwise `null`, with `follow_command` (the shell-quoted
+session, `"hook"` (`available: true`) when none polls yet but the plugin's
+Stop hook follows the session (Claude Code 2.1.333 or later, "Notices"
+under "Comments and feedback"), and otherwise `null`, with `follow_command` (the shell-quoted
 command the skill runs in the background; absent when the session has no
 harness session ID). `channel` reports `declared` (always `true` under
 Claude Code), `launch_flag` (`present`, `absent`, or `unknown` when the
@@ -5722,7 +5724,7 @@ run live.
 | 2, Stop hook | end of the turn: `{"decision":"block","reason":...}` continues the turn with the payload | same shape and behaviour, measured with `codex exec` | end of the turn: the same shape continues the turn; the hook acts only on `reason` `end_turn` | end of the turn: `{"decision":"continue","reason":...}` continues the turn with the payload as a system message; the hook acts only on `terminationReason` `NO_TOOL_CALL` | when the session finishes its work (`experimental.idle`): the plugin admits the payload as a synthetic message, which the same execution runs | none |
 | 3, prompt hook | the person's next message (`UserPromptSubmit` `additionalContext`); also at session start (`SessionStart` `additionalContext`) | only at session start: the `SessionStart` hook adds waiting comments to its `additionalContext`; no `UserPromptSubmit` hook is wired | none: an allowing `UserPromptSubmit` hook's output is discarded and `SessionStart` output is ignored | the first model call of each turn, whether the person or a finished background call started it (`PreInvocation` `injectSteps`, as a system message) | none | none |
 | 4, `wait_for_feedback` | immediate while waiting | immediate while waiting; one call stays under Codex's 60 s tool limit | immediate while waiting; Grok's tool timeout defaults to 6000 s | immediate while waiting; the call runs in the background, and the plugin sets no tool time limit | immediate while waiting; opencode's tool time limit defaults to 12 hours | immediate while waiting |
-| 5, native push | channel (opt-in launch flag, research preview) or follow fallback: a notice, never the payload. Launched with `--dangerously-load-development-channels plugin:clax@clax`, the shim sends a `notifications/claude/channel` event per comment, which starts a turn when idle and joins the next turn when busy. Otherwise the skill runs `clax feedback follow --once` in the background, and its exit wakes the session. Either way the comment is then delivered by tier 1, 2 or 4 | `codex queue`: an idle attached TUI starts a turn in about 0.2 s; a busy one runs it as its next turn; with no client attached (an exited TUI, a `codex exec` thread) it is held until `codex resume`, and `codex queue` still exits 0 | once the agent has started the monitor (`clax feedback follow`): a notice line wakes an idle session at once and a busy one after its turn; it points at the comment, which then arrives through tier 1, 2 or 4 (from source; not run live) | the open `wait_for_feedback` call with no `timeout_s`: it finishes with the payload, which starts a turn when idle and arrives at the next model call when busy | the plugin's `clax feedback follow`, from the session's first clax tool call: each notice line is admitted as a synthetic message, which starts an idle session and is queued behind a busy one's work; the comment then arrives through tier 1, 2 or 4 | the extension long-polls and calls `sendUserMessage(..., {deliverAs: "followUp"})`: a turn starts at once when idle, after the current work when busy (from source; not run live) |
+| 5, native push | channel (opt-in launch flag, research preview), else the plugin's follower Stop hook, else the follow fallback: a notice, never the payload. Launched with `--dangerously-load-development-channels plugin:clax@clax`, the shim sends a `notifications/claude/channel` event per comment, which starts a turn when idle and joins the next turn when busy. Otherwise, from Claude Code 2.1.333, the plugin's `follow` hook follows the session in the background from each stop and wakes it with the notice. Before 2.1.333 the skill runs `clax feedback follow --once` in the background, and its exit wakes the session. In each case the comment is then delivered by tier 1, 2 or 4 | `codex queue`: an idle attached TUI starts a turn in about 0.2 s; a busy one runs it as its next turn; with no client attached (an exited TUI, a `codex exec` thread) it is held until `codex resume`, and `codex queue` still exits 0 | once the agent has started the monitor (`clax feedback follow`): a notice line wakes an idle session at once and a busy one after its turn; it points at the comment, which then arrives through tier 1, 2 or 4 (from source; not run live) | the open `wait_for_feedback` call with no `timeout_s`: it finishes with the payload, which starts a turn when idle and arrives at the next model call when busy | the plugin's `clax feedback follow`, from the session's first clax tool call: each notice line is admitted as a synthetic message, which starts an idle session and is queued behind a busy one's work; the comment then arrives through tier 1, 2 or 4 | the extension long-polls and calls `sendUserMessage(..., {deliverAs: "followUp"})`: a turn starts at once when idle, after the current work when busy (from source; not run live) |
 
 Tier 1 applies to every successful tool result of a session-bound shim or Pi
 extension, except `wait_for_feedback`, whose result is tier 4. Tiers 2 and 5
@@ -5864,15 +5866,43 @@ shell word (absent without a harness session ID).
 With `--once`, it exits 0 after the first poll that printed at least one
 line, or when the session ends.
 
-Claude Code receives notices in one of two ways. When the session was
+Claude Code receives notices in one of three ways. When the session was
 launched with `--dangerously-load-development-channels
 plugin:clax@<marketplace>` (or `--channels`, with an organization
 allowlist entry), the shim, which declares `claude/channel`, polls the
 notices route and sends each line as a `notifications/claude/channel`
-event, with `meta` `{artifact_id, thread_id, comment_id}`. Otherwise the
-skill has the agent run `clax feedback follow --once` in the background
-after it publishes, and restart it after each exit. Claude Code wakes an
-idle session when a background command exits.
+event, with `meta` `{artifact_id, thread_id, comment_id}`.
+
+Otherwise the plugin's follower hook wakes it. The plugin's `Stop` hooks
+include `clax hook --agent claude follow` with `asyncRewake: true` and a
+`timeout` of 604800 s (a week): Claude Code starts it in the background at
+every stop, and wakes the session when it exits with code 2, giving the
+model its stderr as Stop hook feedback. The hook follows the harness
+session as `clax feedback follow --once` does, and on the first poll that
+answers notices prints their lines to stderr and exits 2. It exits 0, which
+wakes nothing, when the session ends; when a later run of the hook follows
+the session instead (Claude Code ends none when a turn starts, so each run
+writes its mark to `run/rewake/claude-<harness session ID>` in the Clax
+home, and a run whose mark is gone stops before its next poll); and at
+once when the session was launched with the Clax channel, when another
+harness runs the hook, or when Claude Code would wait for it. The last is
+any Claude Code that does not say it is 2.1.333 or later in the hook's
+`AI_AGENT` (`claude-code_<major>-<minor>-<patch>_…`), or that does not run
+it from a plugin (`CLAUDE_PLUGIN_ROOT`): an older Claude Code ignores
+`asyncRewake` and would block the stop. The plugin's wrapper passes on
+exit code 2 only with stderr that starts `[clax] `; any other end of the
+binary exits 0. The shim reads the same two variables: where the hook
+follows, `status`'s `push` is `{"tier": "hook", "available": true}` before
+a follower is connected, the `watch` result's `wake` has `via: "hook"` and
+says to start nothing, and the Stop hook never blocks to say that nothing
+wakes the session. `UserPromptSubmit` runs for the wake as for every
+background task's notice (a prompt that starts `<task-notification>`); the
+prompt hook does not report such a prompt as typed by the person.
+
+On a Claude Code before 2.1.333, the skill has the agent run `clax
+feedback follow --once` in the background after it publishes, and restart
+it after each exit. Claude Code wakes an idle session when a background
+command exits.
 
 Claude Code tells a channel server nothing about registration, and drops
 events it does not accept. The shim polls only when its parent's command
@@ -13255,12 +13285,20 @@ was made; and a run's end, sent until it is acknowledged.
   flag is given but policy blocks the channel, comments still arrive
   through tiers 1, 2 and 4, but an idle session is not woken. Relaunch
   without the flag to use the background fallback.
-- The background fallback needs the agent to start `clax feedback follow
-  --once` after a publish and to restart it after each wake-up. A session
-  that has not published or watched anything in this run is not woken.
+- The plugin's follower hook wakes a Claude Code session from its first
+  stop on, for a week of idleness: Claude Code ends the hook at its
+  `timeout` without a word, and nothing follows the session again until
+  its next stop. Each idle session with the plugin keeps one follower
+  process and its long poll, whether or not it watches anything. Which
+  Claude Code runs the hook is read from `AI_AGENT`, which Claude Code
+  does not document; when it cannot be read, the session falls back.
+- The background fallback (Claude Code before 2.1.333) needs the agent to
+  start `clax feedback follow --once` after a publish and to restart it
+  after each wake-up. A session that has not published or watched anything
+  in this run is not woken.
 - `just dev claude` loads the checkout's plugin with `--plugin-dir`, which
-  has no `plugin:<name>@<marketplace>` entry, so dev sessions use the
-  background fallback.
+  has no `plugin:<name>@<marketplace>` entry, so dev sessions never use
+  the channel.
 
 - A page decides when the viewer's keys leave its frame: it can push focus
   out with `parent.focus()`, or run out of fields on the viewer's Tab. Two

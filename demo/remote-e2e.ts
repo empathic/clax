@@ -420,7 +420,7 @@ try {
   say(`The agent ${name} watches the page; its follow command is: ${wake!.follow_command}`);
   // The follow command, with --once: one line, then exit (as under Claude
   // Code's Bash run_in_background).
-  expect(wake!.follow_command!.includes(`feedback follow --agent claude --harness-session '${HARNESS_SESSION}'`), "the follow command follows this harness session", wake!.follow_command);
+  expect(wake!.follow_command!.includes(`feedback follow --once --agent claude --harness-session '${HARNESS_SESSION}'`), "the follow command follows this harness session", wake!.follow_command);
   const followArgs = ["feedback", "follow", "--once", "--agent", "claude", "--harness-session", HARNESS_SESSION];
   const follow = cli(bin, followArgs, agentEnv, project, null, 90_000);
   const thread = await owner.form<{ thread: { id: string } }>(`/api/artifacts/${raid}/threads`, {

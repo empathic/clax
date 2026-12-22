@@ -1,4 +1,5 @@
 use crate::client::Client;
+use crate::commands::feedback;
 use clax_core::Home;
 use clax_core::gitctx::{self, GitField};
 use clax_core::remote::{
@@ -119,7 +120,8 @@ fn budget(agent: Agent, event: Event) -> (Duration, Duration) {
         (Agent::Grok, Event::SessionEnd) => (GROK_END_DEADLINE, GROK_END_REQUEST_TIMEOUT),
         (_, Event::SessionStart) => (START_DEADLINE, START_REQUEST_TIMEOUT),
         (_, Event::SessionEnd) => (END_DEADLINE, END_REQUEST_TIMEOUT),
-        (_, Event::Stop) => (STOP_DEADLINE, FEEDBACK_REQUEST_TIMEOUT),
+        // The follower has no deadline ([`run_follow`]).
+        (_, Event::Stop | Event::Follow) => (STOP_DEADLINE, FEEDBACK_REQUEST_TIMEOUT),
         (_, Event::Prompt) => (PROMPT_DEADLINE, FEEDBACK_REQUEST_TIMEOUT),
         (_, Event::Tool) => (TOOL_DEADLINE, TOOL_REQUEST_TIMEOUT),
         (_, Event::CallId) => (CALL_ID_DEADLINE, CALL_ID_REQUEST_TIMEOUT),
@@ -156,6 +158,7 @@ impl Event {
             Event::CallId => "call-id",
             Event::Ask => "ask",
             Event::Asked => "asked",
+            Event::Follow => "follow",
         }
     }
 }
@@ -195,6 +198,15 @@ pub enum Event {
     /// AskUserQuestion was answered in the terminal; record the answer in
     /// Clax (Claude Code only).
     Asked,
+    /// The agent stopped; follow the session in the background and wake it
+    /// with its next comment (Claude Code only, an `asyncRewake` Stop
+    /// hook). Exits 2 with the comment's notice on stderr, which wakes the
+    /// idle session, and otherwise 0: when the session ends, when a later
+    /// run of this hook follows the session instead, and at once when
+    /// Claude Code would wait for it (one from before
+    /// [`clax_core::wake::CLAUDE_REWAKE_MIN`]) or was launched with the
+    /// Clax channel.
+    Follow,
 }
 
 #[derive(clap::Args)]
@@ -744,6 +756,9 @@ pub fn run(_cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
     if matches!(event, Event::Ask) {
         run_ask(home, agent, started);
     }
+    if matches!(event, Event::Follow) {
+        run_follow(home, agent, parent_pid, started);
+    }
     let (deadline, _) = budget(agent, event);
     // The notice is worked out beside the hook's own work, within its deadline.
     let notice_rx = matches!((agent, event), (Agent::Codex, Event::SessionStart)).then(|| {
@@ -984,6 +999,96 @@ fn error_code(error: &str) -> String {
         .to_string()
 }
 
+/// Whether Claude Code runs the plugin's follower Stop hook for this
+/// hook's session ([`clax_core::wake::claude_rewakes`]).
+fn rewakes(agent: Agent) -> bool {
+    matches!(agent, Agent::Claude) && clax_core::wake::claude_rewakes(|k| std::env::var(k).ok())
+}
+
+/// A session ID that is a plain file name.
+fn plain_id(input: &HookInput) -> Option<&str> {
+    input.session_id.as_deref().filter(|s| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    })
+}
+
+/// Where the follower hooks of harness session `sid` name the one that
+/// follows it now (`run/rewake/<harness>-<ID>`): the last to start.
+fn follower_turn(home: &Home, agent: Agent, sid: &str) -> std::path::PathBuf {
+    home.root()
+        .join("run/rewake")
+        .join(format!("{}-{sid}", agent.harness()))
+}
+
+/// The exit code with which an `asyncRewake` hook wakes Claude Code.
+const REWAKE_EXIT: i32 = 2;
+
+/// `follow` ([`Event::Follow`]): never returns. Claude Code starts one at
+/// every stop and ends none when a turn starts, so each run takes the
+/// session over from the last: it writes its own mark to
+/// [`follower_turn`], and a follower whose mark is no longer there stops
+/// before its next poll. A notice an earlier follower's last poll took is
+/// still told. Each run that follows logs its end to hooks.log (`follow
+/// outcome=woke`, `ended` or `failed`).
+fn run_follow(home: &Home, agent: Agent, parent_pid: u32, started: Instant) -> ! {
+    let mut stdin = String::new();
+    let _ = std::io::stdin().read_to_string(&mut stdin);
+    let input = HookInput::parse(&stdin);
+    let follows = rewakes(agent)
+        && standdown_host(&input).is_none()
+        && channel_flag(parent_pid) != Some(true);
+    let Some(sid) = plain_id(&input).filter(|_| follows) else {
+        std::process::exit(0);
+    };
+    let end = |outcome: &str, error: Option<&str>, code: i32| -> ! {
+        log_run(
+            home,
+            agent.harness(),
+            Event::Follow.name(),
+            started,
+            error,
+            Some(&format!("follow outcome={outcome}")),
+        );
+        std::process::exit(code)
+    };
+    let turn = follower_turn(home, agent, sid);
+    let mark = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let marked = turn
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&turn, &mark));
+    if marked.is_err() {
+        // Without a mark nothing would end this follower when the next starts.
+        std::process::exit(0);
+    }
+    let pace = feedback::Pace {
+        poll: Duration::from_secs(50),
+        grace: Duration::from_secs(60),
+    };
+    let target = feedback::Target::Harness(agent.harness(), sid.to_string());
+    let live = || std::fs::read_to_string(&turn).is_ok_and(|m| m == mark);
+    match feedback::first_notices(home, &target, &pace, live) {
+        Ok(lines) if lines.is_empty() => end("ended", None, 0),
+        Ok(lines) => {
+            eprintln!("{}", lines.join("\n"));
+            end("woke", None, REWAKE_EXIT)
+        }
+        Err(e) => {
+            let e = format!("{e:#}");
+            eprintln!("clax hook: follow: {e}");
+            end("failed", Some(&error_code(&e)), 1)
+        }
+    }
+}
+
 /// The clax binary a follower runs: this one.
 fn follow_bin() -> String {
     std::env::current_exe()
@@ -1123,6 +1228,18 @@ fn standdown_host(input: &HookInput) -> Option<&'static str> {
     }
 }
 
+/// Whether a Claude Code prompt is a background task's notice, such as the
+/// follower hook's wake, and not what the person typed: Claude Code runs
+/// `UserPromptSubmit` for both.
+fn claude_task_notification(agent: Agent, input: &HookInput) -> bool {
+    matches!(agent, Agent::Claude)
+        && input
+            .rest
+            .get("prompt")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|p| p.trim_start().starts_with("<task-notification>"))
+}
+
 /// Handles one hook run; `None` means it stood down.
 fn handle(
     agent: Agent,
@@ -1193,6 +1310,7 @@ fn handle(
                 channel: matches!(agent, Agent::Claude)
                     .then(|| channel_flag(parent_pid))
                     .flatten(),
+                rewake: rewakes(agent),
             }),
         ),
         Event::SessionEnd => {
@@ -1215,6 +1333,8 @@ fn handle(
                 if let Some(p) = wake_ledger(home, agent, &input) {
                     let _ = std::fs::remove_file(p);
                 }
+                // Which follower hook followed it.
+                let _ = std::fs::remove_file(follower_turn(home, agent, sid));
             }
             out
         }
@@ -1239,6 +1359,7 @@ fn handle(
                 channel: matches!(agent, Agent::Claude)
                     .then(|| channel_flag(parent_pid))
                     .flatten(),
+                rewake: rewakes(agent),
             });
             let background_work = match agent {
                 Agent::Antigravity => agy_background_work(home, &client, &input, parent_pid),
@@ -1265,7 +1386,7 @@ fn handle(
                 agent.harness(),
                 &input,
                 &client,
-                !matches!(agent, Agent::Antigravity),
+                !matches!(agent, Agent::Antigravity) && !claude_task_notification(agent, &input),
             )
         }
         Event::Tool => events::tool(agent.harness(), &input, &client),
@@ -1275,7 +1396,8 @@ fn handle(
         Event::CallId => Ok(HookOutput::none()),
         Event::Asked if matches!(agent, Agent::Claude) => ask::asked(&input, &client),
         // `ask` runs in `run_ask`; neither is wired for other harnesses.
-        Event::Ask | Event::Asked => Ok(HookOutput::none()),
+        // `follow` never reaches here ([`run_follow`]).
+        Event::Ask | Event::Asked | Event::Follow => Ok(HookOutput::none()),
     };
     out.map(Some)
 }
@@ -1406,6 +1528,29 @@ fn ask_worker(agent: Agent, home: &Home, tx: mpsc::Sender<AskMsg>) -> AskMsg {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    /// Claude Code runs the prompt hook for a background task's notice
+    /// (the follower hook's wake among them) as for a typed prompt.
+    #[test]
+    fn a_claude_task_notification_is_not_what_the_person_typed() {
+        let input = |prompt: &str| {
+            HookInput::parse(&serde_json::json!({"session_id": "s", "prompt": prompt}).to_string())
+        };
+        let wake =
+            "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>";
+        assert!(claude_task_notification(Agent::Claude, &input(wake)));
+        assert!(!claude_task_notification(Agent::Codex, &input(wake)));
+        for typed in ["add a chart", "what is <task-notification>?", ""] {
+            assert!(
+                !claude_task_notification(Agent::Claude, &input(typed)),
+                "{typed}"
+            );
+        }
+        assert!(!claude_task_notification(
+            Agent::Claude,
+            &HookInput::parse(r#"{"session_id": "s"}"#)
+        ));
+    }
 
     /// Command lines as `ps -o args=` showed them for a Codex TUI, `codex
     /// exec` and the app server.

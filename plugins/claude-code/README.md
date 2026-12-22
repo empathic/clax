@@ -195,7 +195,7 @@ these it is waiting on.
 
 Neither of the following is needed for comments to arrive; they only wake
 a session that is idle, so a comment does not wait for your next message.
-An idle session wakes on a new comment in one of two ways:
+An idle session wakes on a new comment in one of three ways:
 
 - **The Clax channel.** Launch Claude Code with
 
@@ -210,10 +210,15 @@ An idle session wakes on a new comment in one of two ways:
   Claude Code research preview: CLI only, with a claude.ai or Console login,
   and on Team and Enterprise an Owner must turn them on. Clax never asks for
   permission relay, so people who comment cannot approve tool use.
-- **The background follower.** Without the channel, the skill has the agent
-  run `clax feedback follow --once` in the background after it publishes,
-  and start it again after each exit. The command exits when a comment
-  arrives, and its exit wakes the session.
+- **The Stop hook.** Without the channel, on Claude Code 2.1.333 or later,
+  the plugin follows the session itself: a Stop hook that Claude Code runs
+  in the background (`asyncRewake`) waits for the next comment and wakes
+  the session with its notice, which arrives as Stop hook feedback. Nothing
+  is launched or started for it, and it needs no flag.
+- **The background follower.** On an older Claude Code, the skill has the
+  agent run `clax feedback follow --once` in the background after it
+  publishes, and start it again after each exit. The command exits when a
+  comment arrives, and its exit wakes the session.
 
 A notice only points at the comment. The comment itself still arrives once,
 through the next clax tool result, the end of the turn, or
