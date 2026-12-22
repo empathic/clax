@@ -8917,7 +8917,8 @@ served with are described under "Security model"):
   own origin that posts the code to the frame (to B's origin alone) and
   closes once the frame acknowledges it; the frame redeems it beside its own partitioned state cookie
   and renders signed in, its holder checked on every request as anywhere
-  on the site. **Open in a tab** opens B top-level instead. The
+  on the site. **Open in a tab** opens B in a tab instead: B top-level
+  on a hosted Clax, B in the shell (`/a/<ID>`) on a local daemon. The
   bridge of a page framed by any page but the shell's behaves as it does
   top-level: it posts nothing to its parent, waits for no welcome, and its
   shell capabilities are unavailable at once (`db`, `assets`, `user` and
@@ -12849,7 +12850,11 @@ was made; and a run's end, sent until it is acknowledged.
   a clax other than the shell may frame it; never a draft artifact or a
   live page), is answered 200 with a page of the site in place of the
   sign-in redirect: a **Sign in to view** button and an **Open in a tab**
-  link (the same address, `target="_blank"`, `rel="noopener"`). It sets
+  link (`target="_blank"`, `rel="noopener"`; on a hosted Clax the same
+  address, on a local daemon the public origin's `/a/<ID>`, the clax in
+  the shell, as a top-level visit of the site there would end on the
+  refused `/site-signin`). When the browser blocks the tab the button
+  opens, the page says so and points to the link. It sets
   the browser's state in the partitioned state cookie, says nothing of the
   artifact, is `no-store`, and its `Content-Security-Policy` is
   `default-src 'none'; script-src 'nonce-<n>'; style-src 'nonce-<n>';
@@ -12894,9 +12899,13 @@ was made; and a run's end, sent until it is acknowledged.
   `/_clax/session?code=<code>&next=<path>&signin=frame`, which redeems it
   beside the frame's partitioned state cookie and sets the partitioned
   site cookie. A code that does not redeem there (another browser's, a
-  used one, or a browser that keeps even partitioned cookies from the
-  frame) lands back on the sign-in page, never on a redirect, so nothing
-  loops without a click and **Open in a tab** stays. A failed redemption
+  used one) lands back on the sign-in page, never on a redirect, so nothing
+  loops without a click and **Open in a tab** stays. When that redemption
+  sent none of the site's cookies, the browser did not keep the state
+  cookie the sign-in page set (it keeps even partitioned cookies from the
+  frame), so a sign-in in the frame cannot land: the page it lands on
+  instead says that this browser does not keep this frame's sign-in, sets
+  no state, has no button and offers only **Open in a tab**. A failed redemption
   without `signin=frame` (the shell's own handshake) is answered as
   before: the redirect to `/site-signin`, or in a frame that sent none of
   the site's cookies the no-cookie page, so a hosted Clax signs the

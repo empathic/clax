@@ -863,6 +863,17 @@ fn script_json(v: &serde_json::Value) -> String {
     v.to_string().replace('<', "\\u003c")
 }
 
+/// What brings a frame to the framed sign-in page ([`framed_signin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FramedSigninAfter {
+    /// A navigation of the live root that found no site session.
+    Navigation,
+    /// The framed sign-in page's own redemption
+    /// (`/_clax/session?…&signin=frame`, [`FRAMED_REDEEM_PARAM`]) of a code
+    /// that did not redeem.
+    Redemption,
+}
+
 /// The framed sign-in page for a navigation of `next` on artifact `aid`'s
 /// site that found no site session, when it is one
 /// ([`framed_signin_page`]): `headers` are a framed navigation's
@@ -871,11 +882,18 @@ fn script_json(v: &serde_json::Value) -> String {
 /// its active `frame.share` is not empty, so a clax other than the shell may
 /// frame it. `None` for any other (and when the store cannot say): the
 /// navigation goes on to [`signin`].
+///
+/// After a failed [`FramedSigninAfter::Redemption`] in a frame that sent
+/// none of the site's cookies ([`cookieless_frame`]), the page the frame
+/// had set its state cookie with, the browser did not keep that cookie: a
+/// sign-in in the frame cannot land, so the page says so and offers only
+/// **Open in a tab** ([`framed_signin_page`], `keeps_cookies` false).
 pub async fn framed_signin(
     s: &AppState,
     headers: &HeaderMap,
     aid: &ArtifactId,
     next: &str,
+    after: FramedSigninAfter,
 ) -> Option<Response> {
     let path = next.split(['?', '#']).next().unwrap_or("/");
     if !framed(headers) || path.starts_with("/_clax/") || s.live_ids.contains(aid.as_str()) {
@@ -904,13 +922,44 @@ pub async fn framed_signin(
         &row.capabilities,
         crate::content_policy::PolicyFor::LiveRoot,
     );
-    Some(framed_signin_page(s, headers, next, &ancestors))
+    let keeps_cookies = !(after == FramedSigninAfter::Redemption && cookieless_frame(s, headers));
+    Some(framed_signin_page(
+        s,
+        headers,
+        aid,
+        next,
+        &ancestors,
+        keeps_cookies,
+    ))
+}
+
+/// Where the framed sign-in page's **Open in a tab** leads for `next` on
+/// artifact `aid`'s site: on a hosted Clax `next` itself, the site
+/// top-level, where the public origin's sign-in decides; on a local daemon
+/// the public origin's `/a/<ID>`, the clax in the shell, which signs its
+/// own frame in with the proof the browser keeps (a top-level navigation
+/// of the site would be sent to `/site-signin`, which the local gate
+/// refuses for want of that proof).
+fn open_in_a_tab(s: &AppState, aid: &ArtifactId, next: &str) -> String {
+    if s.hosted.is_some() {
+        next.to_string()
+    } else {
+        format!("{}/a/{}", public_origin(s), aid.as_str())
+    }
 }
 
 /// The page a frame of a private site's live root gets without a site
 /// session, when a clax other than the shell may frame it
 /// ([`framed_signin`]): a **Sign in to view** button and an **Open in a
-/// tab** link (`next`, top-level, `target="_blank"`, `rel="noopener"`).
+/// tab** link (top-level, `target="_blank"`, `rel="noopener"`: `next` on a
+/// hosted Clax, the public origin's `/a/<ID>` on a local daemon,
+/// [`open_in_a_tab`]). When the tab the button opens is blocked
+/// (`window.open` answers `null`) the page says so and points to the link.
+///
+/// With `keeps_cookies` false (a browser that did not keep this frame's
+/// state cookie, [`framed_signin`]) it has no button and sets no state: it
+/// says this browser does not keep this frame's sign-in, and offers the
+/// link alone.
 ///
 /// It sets the handshake's state ([`state_for`]) in the partitioned state
 /// cookie. The button opens (`window.open`, a click) the public host's
@@ -935,46 +984,68 @@ pub async fn framed_signin(
 pub fn framed_signin_page(
     s: &AppState,
     headers: &HeaderMap,
+    aid: &ArtifactId,
     next: &str,
     ancestors: &str,
+    keeps_cookies: bool,
 ) -> Response {
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
     let secure = secure(s);
-    let state = state_for(headers, secure);
-    let signin = format!(
-        "{}&{FRAME_SIGNIN_PARAM}=1",
-        signin_url(s, host, next, &state)
-    );
     let nonce = new_state();
     let shell = if cookieless_frame(s, headers) {
         no_cookie_script(&shell_origins(s, host))
     } else {
         String::new()
     };
-    let html = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Sign in</title>\
-<style nonce=\"{nonce}\">:root{{color-scheme:light dark}}body{{margin:0;min-height:100vh;display:grid;place-content:center;gap:12px;\
+    let link = format!(
+        "<p><a href=\"{}\" target=\"_blank\" rel=\"noopener\">Open in a tab</a></p>",
+        escape_html(&open_in_a_tab(s, aid, next))
+    );
+    let style = format!(
+        "<style nonce=\"{nonce}\">:root{{color-scheme:light dark}}body{{margin:0;min-height:100vh;display:grid;place-content:center;gap:12px;\
 font:15px/1.4 system-ui,sans-serif;text-align:center;background:Canvas;color:CanvasText}}\
-button{{font:inherit;padding:8px 16px;border-radius:8px;border:1px solid;cursor:pointer}}</style>\
+button{{font:inherit;padding:8px 16px;border-radius:8px;border:1px solid;cursor:pointer}}</style>"
+    );
+    let head = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Sign in</title>";
+    let state = keeps_cookies.then(|| state_for(headers, secure));
+    let html = match &state {
+        None => {
+            let script = if shell.is_empty() {
+                String::new()
+            } else {
+                format!("<script nonce=\"{nonce}\">{shell}</script>")
+            };
+            format!(
+                "{head}{style}<body><p>This browser does not keep this frame's sign-in.</p>{link}{script}"
+            )
+        }
+        Some(state) => {
+            let signin = format!(
+                "{}&{FRAME_SIGNIN_PARAM}=1",
+                signin_url(s, host, next, state)
+            );
+            format!(
+                "{head}{style}\
 <body><p>Sign in to see this page here.</p><p><button type=\"button\" id=\"signin\">Sign in to view</button></p>\
-<p><a href=\"{href}\" target=\"_blank\" rel=\"noopener\">Open in a tab</a></p>\
+<p id=\"blocked\" hidden>This browser blocked the sign-in tab: open the page in a tab instead.</p>{link}\
 <script nonce=\"{nonce}\">{shell}const U={signin_js},N={next_js};let w=null;\
-document.getElementById(\"signin\").addEventListener(\"click\",()=>{{w=open(U,\"_blank\")}});\
+document.getElementById(\"signin\").addEventListener(\"click\",()=>{{w=open(U,\"_blank\");if(!w)document.getElementById(\"blocked\").hidden=!1}});\
 addEventListener(\"message\",e=>{{const m=e.data;\
 if(!w||e.source!==w||e.origin!==location.origin||!m||m.type!==\"clax:site-code\"||typeof m.code!==\"string\")return;\
 e.source.postMessage({{type:{taken}}},location.origin);\
 location.replace(\"/_clax/session?\"+new URLSearchParams({{code:m.code,next:typeof m.next===\"string\"?m.next:N,{marker}:{marker_value}}}))}});</script>",
-        href = escape_html(next),
-        taken = script_json(&serde_json::json!(CODE_TAKEN)),
-        marker = FRAMED_REDEEM_PARAM,
-        marker_value = script_json(&serde_json::json!(FRAMED_REDEEM_VALUE)),
-        signin_js = script_json(&serde_json::json!(signin)),
-        next_js = script_json(&serde_json::json!(next)),
-    );
+                taken = script_json(&serde_json::json!(CODE_TAKEN)),
+                marker = FRAMED_REDEEM_PARAM,
+                marker_value = script_json(&serde_json::json!(FRAMED_REDEEM_VALUE)),
+                signin_js = script_json(&serde_json::json!(signin)),
+                next_js = script_json(&serde_json::json!(next)),
+            )
+        }
+    };
     let mut res = axum::response::Html(html).into_response();
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -984,7 +1055,9 @@ location.replace(\"/_clax/session?\"+new URLSearchParams({{code:m.code,next:type
     )) {
         h.insert(header::CONTENT_SECURITY_POLICY, v);
     }
-    h.insert(header::SET_COOKIE, state_cookie(secure, true, &state));
+    if let Some(state) = &state {
+        h.insert(header::SET_COOKIE, state_cookie(secure, true, state));
+    }
     res.extensions_mut()
         .insert(crate::content_policy::ContentPolicySet);
     res
@@ -1259,7 +1332,9 @@ pub async fn site_access_layer(
                 .map_or("/", |p| p.as_str())
                 .to_string();
             let next = safe_next(&next);
-            let mut res = match framed_signin(&s, req.headers(), &site.artifact, &next).await {
+            let after = FramedSigninAfter::Navigation;
+            let mut res = match framed_signin(&s, req.headers(), &site.artifact, &next, after).await
+            {
                 Some(page) => page,
                 None => signin(&s, req.headers(), &next),
             };

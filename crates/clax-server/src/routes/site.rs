@@ -124,7 +124,10 @@ pub fn site_routes(state: &AppState) -> Router<AppState> {
 /// `signin=frame` ([`clax_http::site_access::FRAMED_REDEEM_PARAM`]), lands
 /// instead back on that page when it is a frame of a private site's live
 /// root that another clax may show
-/// ([`clax_http::site_access::framed_signin`]); the shell's own handshake
+/// ([`clax_http::site_access::framed_signin`]), or, when the frame sent
+/// none of the site's cookies (the state cookie that page set was not
+/// kept), on its variant that says this browser does not keep this
+/// frame's sign-in and offers only **Open in a tab**; the shell's own handshake
 /// names nothing and keeps the redirect, so a hosted Clax signs its frame
 /// in again without a click.
 async fn session(
@@ -149,7 +152,14 @@ async fn session(
         // root's framing: never a page only the shell may frame, nor a
         // redirect off the site.
         if q.signin.as_deref() == Some(sa::FRAMED_REDEEM_VALUE)
-            && let Some(page) = sa::framed_signin(&s, &headers, &site.artifact, &next).await
+            && let Some(page) = sa::framed_signin(
+                &s,
+                &headers,
+                &site.artifact,
+                &next,
+                sa::FramedSigninAfter::Redemption,
+            )
+            .await
         {
             return Ok(page);
         }
