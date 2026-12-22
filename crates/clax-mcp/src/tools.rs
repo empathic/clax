@@ -3855,6 +3855,17 @@ impl ClaxTools {
                         "this session is woken by the monitor that runs or follows consume_command: start it as wake.do says, and end your turn",
                     ));
                 }
+                if session.harness == "claude" {
+                    // The shell's `>` writes a file no other user reads.
+                    let events = crate::consume::events_file(&session.id, &a.queue);
+                    crate::consume::private_file(&events, false).map_err(|e| {
+                        render::error(
+                            "file_unwritable",
+                            format!("cannot write {}: {e}", events.display()),
+                            json!({}),
+                        )
+                    })?;
+                }
                 let wake = crate::consume::shell_wake(
                     &session.harness,
                     &self.follow_bin(),

@@ -9,7 +9,6 @@
 // built-in modules, so the directory needs no install.
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -54,11 +53,20 @@ function run(args: string[], input: string): Promise<string> {
   });
 }
 
-/** The file the Clax tool server writes one notice to per report claimed
- * from queue `queue` for opencode session `sessionID`
- * (`clax_mcp::consume::plugin_file`, which names it the same way). */
-export function claimsFile(sessionID: string, queue: string): string {
-  return join(tmpdir(), `clax-consume-${sessionID}-${queue}.txt`);
+/** The file the Clax tool server writes one notice to per report claimed,
+ * as a `clax_queue_consume` result names it (`wake.file`); undefined when
+ * the result names none (nothing wakes the session, or the call failed). */
+export function claimsFile(result: unknown): string | undefined {
+  let out = (result as { output?: unknown } | undefined)?.output;
+  if (typeof out === "string") {
+    try {
+      out = JSON.parse(out);
+    } catch {
+      return undefined;
+    }
+  }
+  const file = (out as { wake?: { file?: unknown } } | undefined)?.wake?.file;
+  return typeof file === "string" && file !== "" ? file : undefined;
 }
 
 /** A queue's ID, as `clax_queue_consume` takes it. */
@@ -137,10 +145,10 @@ async function setup(ctx: Plugin.Context) {
   // process the Clax tool server runs): each line is a claim's notice. The
   // tool server empties the file when it starts the process, so the lines
   // from its first are this run's.
-  const followClaims = (sessionID: string, queue: string) => {
+  const followClaims = (sessionID: string, queue: string, file: string) => {
     const key = `${sessionID} ${queue}`;
     if (closing || claims.has(key)) return;
-    const child = spawn("tail", ["-n", "+1", "-F", claimsFile(sessionID, queue)], { stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn("tail", ["-n", "+1", "-F", file], { stdio: ["ignore", "pipe", "ignore"] });
     claims.set(key, child);
     wakeWith(child, sessionID, "Clax queue");
     child.on("exit", () => {
@@ -168,8 +176,9 @@ async function setup(ctx: Plugin.Context) {
     follow(event.sessionID);
     const input = event.input as { queue?: unknown; stop?: unknown } | undefined;
     if (event.tool !== "clax_queue_consume" || typeof input?.queue !== "string" || !QUEUE_ID.test(input.queue)) return;
-    if (input.stop === true) stopClaims(event.sessionID, input.queue);
-    else followClaims(event.sessionID, input.queue);
+    if (input.stop === true) return stopClaims(event.sessionID, input.queue);
+    const file = claimsFile((event as { result?: unknown }).result);
+    if (file !== undefined) followClaims(event.sessionID, input.queue, file);
   });
 
   // An experimental hook: without it, comments still arrive on tool results

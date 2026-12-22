@@ -4962,15 +4962,19 @@ commands one single-quoted shell word. `consume_command` is
     env -u CLAX_CONSUMER_TOKEN -u CLAX_URL -u CLAX_QUEUE CLAX_CHANNEL=agent '<clax>' --json queue consume '<queue>' [--remote '<remote>'] ['--as=<consumer>'] --parallel <N> --limit 60
 
 (the tool server's `clax`; no `--stop-on-eof`, since its standard input is
-no pipe anyone holds). Under Grok Build its `monitor` tool runs it with
-`persistent: true`, and each line it prints is an event. Under Claude Code,
+no pipe anyone holds). Under Grok Build it runs as a background shell
+command with output notifications for the lines that start with `{`
+(`notify_on_output` with pattern `^\{`; a Grok that has a `monitor` tool
+runs it there with `persistent: true`), and each such line is an event;
+the command's progress lines on stderr are not. Under Claude Code,
 whose Monitor is killed after at most 30 minutes (which would stop the
 command and release what it holds), `consume_command` ends with
 `> '<events file>'` and runs as a background Bash task, and the Monitor
 runs `follow_command`, `tail -n +1 -F '<events file>'`, started again when
 it expires (the lines are printed from the first again). The events file
 is `clax-consume-<session ID>-<queue>.jsonl` in the system temporary
-directory. `release`, `stop: true` and `wait: true` are `not_here` there,
+directory, made by the tool server readable by its owner alone before it
+answers. `release`, `stop: true` and `wait: true` are `not_here` there,
 with what to do instead: write `{"outcome":"release","note":…}` as the
 report's `outcome.json`; stop the task running the command, which releases
 every report it holds.
@@ -5023,13 +5027,15 @@ daemon knows it; killed after 10 s), and `wake` is `{when_idle: true, via:
 "queue", …}`; under Pi the extension gives the session the notice as a
 follow-up message (`sendUserMessage` with `deliverAs: "followUp"`), and
 `wake` is `{when_idle: true, via: "inject", …}`; under opencode the tool
-server writes the notice as a line of `clax-consume-<opencode session
-ID>-<queue>.txt` in the system temporary directory (emptied when it starts
-the process), which the Clax plugin for opencode follows with `tail -n +1
--F` from the session's first `clax_queue_consume` call on (until `stop:
-true`, the session's deletion or the plugin's unload) and gives the session
-as a queued synthetic message described `Clax queue`, and `wake` is
-`{when_idle: true, via: "plugin", …}`; under Antigravity `wake`
+server writes the notice as a line of a file of its own
+(`clax-consume-<opencode session ID>-<queue>.txt` in its temporary
+directory, readable by its owner alone, emptied when it starts the
+process) and `wake` is `{when_idle: true, via: "plugin", file: "<that
+file>", …}`; the Clax plugin for opencode follows the file `wake.file`
+names with `tail -n +1 -F` from the session's first `clax_queue_consume`
+result that names one (until `stop: true`, the session's deletion or the
+plugin's unload) and gives the session each line as a queued synthetic
+message described `Clax queue`; under Antigravity `wake`
 is `{when_idle: true, via: "wait", …}` and its `do` says to call
 `queue_consume` with `wait: true` and end the turn. Under any other harness, or once a notice did not reach the session
 (no `codex`, no thread ID, a failed `codex queue`), `wake` is `{when_idle:

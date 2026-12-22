@@ -1106,7 +1106,7 @@ plugin's `consume-queue` skill says what follows:
 | Harness | What runs the command | How a claim reaches the session | The worker |
 |---|---|---|---|
 | Claude Code | The session, as a background shell task writing to a file | A monitor that follows the file (started again every 30 minutes) | A background agent (the Agent tool). It cannot ask for a permission it lacks: allow git, tests and edits first. |
-| Grok Build | The session, under its `monitor` tool | Each line the monitor prints | `spawn_subagent`, in the background. Workers follow the session's permission mode. |
+| Grok Build | The session, as a background shell command | Output notifications for each line of JSON it prints | `spawn_subagent`, in the background. Workers follow the session's permission mode. |
 | Codex | Clax's tool server | `codex queue`, run by the tool server | `spawn_agent`. The default sandbox keeps `.git` read-only, so each worker asks approval for `git worktree add` and `git commit`. A finished worker does not wake the session. |
 | Antigravity | Clax's tool server | An open `queue_consume` call with `wait: true`, which returns | `invoke_subagent`. Workers put their worktree under the temp directory and may ask approval for git. |
 | Pi | The extension | The extension gives the session the line | The `subagent` tool of pi-subagents; without it, the session itself, one report at a time. |

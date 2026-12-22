@@ -104,6 +104,19 @@ pub fn events_file(session: &str, queue: &str) -> PathBuf {
     std::env::temp_dir().join(format!("clax-consume-{session}-{queue}.jsonl"))
 }
 
+/// Makes `path` a file only its owner reads and writes (0600), empty when
+/// `empty`; an existing file keeps its contents otherwise.
+pub fn private_file(path: &Path, empty: bool) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(empty);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        o.mode(0o600);
+    }
+    o.open(path).map(drop)
+}
+
 /// What a `queue_consume` start asks of the session.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
@@ -113,9 +126,10 @@ pub struct Start {
 }
 
 /// `queue_consume`'s `wake` under a harness whose session runs the command
-/// itself and is woken by each line its monitor prints: Grok Build's
-/// `monitor` (`persistent: true`, never expires) runs `consume_command`;
-/// Claude Code's Monitor is killed within [`MONITOR_TIMEOUT_MS`], which
+/// itself and is woken by each line it prints: Grok Build runs
+/// `consume_command` as a background shell command that notifies it of each
+/// line of JSON (stderr's progress lines are not events); Claude Code's
+/// Monitor is killed within [`MONITOR_TIMEOUT_MS`], which
 /// would stop the command and release what it holds, so the command runs in
 /// a background Bash task writing to [`events_file`], and the Monitor runs
 /// `follow_command`, which prints that file's lines (from its first again
@@ -133,7 +147,7 @@ pub fn shell_wake(harness: &str, bin: &str, session: &str, queue: &str, s: &Star
         return json!({
             "via": "monitor",
             "consume_command": cmd,
-            "do": format!("Start consume_command now with Grok's monitor tool (persistent: true), exactly as given, and keep exactly one running: {EVENTS}, and stopping that monitor releases every report held."),
+            "do": format!("Start consume_command now as a background shell command, exactly as given, with output notifications for the lines that start with {{ (notify_on_output with pattern ^\\{{; on a Grok with a monitor tool, that tool with persistent: true), and keep exactly one running: {EVENTS}, and stopping that command releases every report held."),
         });
     }
     let events = shell_quote(&events_file(session, queue).to_string_lossy());
@@ -166,8 +180,8 @@ pub enum Tell {
 }
 
 /// The file whose lines the Clax plugin for opencode gives opencode session
-/// `harness_session` as the claims of queue `queue` (the plugin names it
-/// the same way, in `plugins/opencode/server.ts`).
+/// `harness_session` as the claims of queue `queue`. The plugin reads its
+/// path from the result's `wake.file` (`plugins/opencode/server.ts`).
 pub fn plugin_file(harness_session: &str, queue: &str) -> PathBuf {
     std::env::temp_dir().join(format!("clax-consume-{harness_session}-{queue}.txt"))
 }
@@ -393,8 +407,8 @@ pub fn wake(tell: &Tell, told_not: Option<&str>, queue: &str) -> Value {
             "when_idle": true, "via": "queue", "sure": true,
             "do": "Start nothing: each report claimed wakes this session through codex queue, with its directory and instructions. End your turn when you are done.",
         }),
-        (Tell::Plugin(_), None) => json!({
-            "when_idle": true, "via": "plugin", "sure": true,
+        (Tell::Plugin(file), None) => json!({
+            "when_idle": true, "via": "plugin", "sure": true, "file": file,
             "do": "Start nothing: each report claimed wakes this session through the Clax plugin for opencode, with its directory and instructions. End your turn when you are done.",
         }),
         (Tell::Wait, _) => json!({
@@ -763,7 +777,7 @@ impl Consumers {
             .stderr(std::process::Stdio::piped());
         if let Tell::Plugin(file) = &ask.tell {
             // This run's claims alone.
-            std::fs::write(file, "")?;
+            private_file(file, true)?;
         }
         let mut child = cmd.spawn()?;
         let started = Instant::now();
@@ -1111,7 +1125,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_runs_the_command_under_its_persistent_monitor() {
+    fn grok_runs_the_command_in_the_background_notified_of_its_json_lines() {
         let w = shell_wake("grok", "/b/clax", "01JS", "01JQ", &Start::default());
         assert_eq!(
             w,
@@ -1123,7 +1137,7 @@ mod tests {
         );
         assert!(
             w["do"].as_str().unwrap().starts_with(
-                "Start consume_command now with Grok's monitor tool (persistent: true)"
+                "Start consume_command now as a background shell command, exactly as given, with output notifications for the lines that start with { (notify_on_output with pattern ^\\{;"
             ),
             "{w}"
         );
@@ -1145,6 +1159,8 @@ mod tests {
             (&json!("queue"), &json!(true))
         );
         assert_eq!(wake(&plugin, None, "Q")["via"], "plugin");
+        assert_eq!(wake(&plugin, None, "Q")["file"], "/f");
+        assert_eq!(wake(&plugin, Some("no"), "Q")["file"], Value::Null);
         let w = wake(&Tell::Wait, None, "Q");
         assert_eq!(w["via"], "wait");
         assert!(

@@ -1,9 +1,14 @@
 ## In Grok Build
 
 The tool is called through `use_tool` as `clax_grok__queue_consume`. Its
-`wake` has one command, `consume_command`: start it with Grok's `monitor`
-tool and `persistent: true`. Each line it prints wakes you. Stop that
-monitor to stop consuming; it also stops when the session ends.
+`wake` has one command, `consume_command`. Start it as a background shell
+command with output notifications for the lines that start with `{`
+(`notify_on_output` with the pattern `^\{`): each such line is an event
+and wakes you after your turn ends, so end your turn rather than wait on
+the command. Its other output is progress, not events. A Grok that has a
+`monitor` tool runs the command there instead, with `persistent: true`.
+
+Stop that command to stop consuming; it also stops when the session ends.
 
 ## Workers
 

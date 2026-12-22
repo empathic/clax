@@ -102,7 +102,7 @@ function fakeContext(opts: { stored?: string[]; ended?: string[]; noIdleHook?: b
     ...(opts.ended ?? []).map((id): [string, unknown] => [`follow/${id}`, false]),
   ]);
   const removed: string[] = [];
-  let toolHook: (event: { tool: string; sessionID: string; input?: unknown }) => unknown = () => {};
+  let toolHook: (event: { tool: string; sessionID: string; input?: unknown; result?: unknown }) => unknown = () => {};
   let idleHook: ((event: { sessionID: string; background: unknown[] }) => Promise<void>) | undefined;
   const events: { type: string; data: { sessionID: string } }[] = [];
   let wakeEvents = () => {};
@@ -150,7 +150,7 @@ function fakeContext(opts: { stored?: string[]; ended?: string[]; noIdleHook?: b
     synthetic,
     storage,
     removed,
-    toolCall: (tool: string, sessionID: string, input?: unknown) => toolHook({ tool, sessionID, input }),
+    toolCall: (tool: string, sessionID: string, input?: unknown, result?: unknown) => toolHook({ tool, sessionID, input, result }),
     idle: (sessionID: string) => idleHook!({ sessionID, background: [] }),
     hasIdleHook: () => idleHook !== undefined,
     emit: (type: string, sessionID: string) => (events.push({ type, data: { sessionID } }), wakeEvents()),
@@ -361,16 +361,21 @@ test("a session consuming a queue is woken by each claim's notice in its claims 
   home("consume");
   const queue = "01K6AB3Q9X7N2M4P5R6S8T0V1Q";
   const { claimsFile } = await import(pathToFileURL(join(stage, "server.ts")).href);
-  const file: string = claimsFile("ses_c", queue);
-  assert.equal(file, join(tmpdir(), `clax-consume-ses_c-${queue}.txt`));
-  // The Clax tool server makes it when it starts the process.
+  // The Clax tool server makes the file when it starts the process, and
+  // names it in the result's wake.
+  const file = join(scratch, "claims.txt");
   writeFileSync(file, "");
+  const result = { output: { running: true, wake: { via: "plugin", file } } };
+  assert.equal(claimsFile(result), file);
+  assert.equal(claimsFile({ output: JSON.stringify(result.output) }), file);
+  assert.equal(claimsFile({ output: { wake: { via: null } } }), undefined);
+  assert.equal(claimsFile(undefined), undefined);
   const f = fakeContext();
   const cleanup = await plugin.setup(f.ctx);
   const claimed = () => f.synthetic.filter((s) => s.description === "Clax queue");
   try {
-    f.toolCall("clax_queue_consume", "ses_c", { queue: "not a queue" });
-    f.toolCall("clax_queue_consume", "ses_c", { queue });
+    f.toolCall("clax_queue_consume", "ses_c", { queue: "not a queue" }, result);
+    f.toolCall("clax_queue_consume", "ses_c", { queue }, result);
     const notice = `[clax] Consumer "ci" claimed report 01K6AB3Q9X7N2M4P5R6S8T0VAA in queue ${queue}: "Total" (http://x/a). Its files are in /tmp/r: give a worker /tmp/r/instructions.md, which says how to work it and to end by writing outcome.json there. Call queue_consume with queue "${queue}" for every report held.`;
     appendFileSync(file, `${notice}\n`);
     await f.until(() => claimed().length === 1);
