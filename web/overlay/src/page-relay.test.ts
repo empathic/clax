@@ -11,12 +11,16 @@ type Posted = { msg: { type: string; id: string; ns: string; method: string; arg
 function framed(answer: (m: Posted["msg"]) => unknown, from = { origin: INSTANCE, sameParent: true }) {
   const listeners = new Set<(e: MessageEvent) => void>();
   const posted: Posted[] = [];
+  // Resolves once the answer has been handed to every listener.
+  let done = () => {};
+  const answered = new Promise<void>(r => { done = r; });
   const parent = {
     postMessage: (msg: Posted["msg"], origin: string) => {
       posted.push({ msg, origin });
       queueMicrotask(() => {
         const e = { source: from.sameParent ? parent : {}, origin: from.origin, data: answer(msg) } as unknown as MessageEvent;
         for (const l of [...listeners]) l(e);
+        done();
       });
     },
   };
@@ -25,7 +29,7 @@ function framed(answer: (m: Posted["msg"]) => unknown, from = { origin: INSTANCE
     addEventListener: (_t: string, l: (e: MessageEvent) => void) => listeners.add(l),
     removeEventListener: (_t: string, l: (e: MessageEvent) => void) => listeners.delete(l),
   } as unknown as Window;
-  return { win, posted, listeners };
+  return { win, posted, listeners, answered };
 }
 
 const ok = (status: number, body: string) => (m: Posted["msg"]) => ({ type: "clax:call-result", id: m.id, ok: true, value: { status, headers: [["content-type", "application/json"]], body: new TextEncoder().encode(body).buffer } });
@@ -83,15 +87,15 @@ describe("page relay (data-auth=\"clax:page\")", () => {
   it("takes no answer from another window or origin, and fails on the shell's refusal", async () => {
     const stray = framed(ok(200, '{"token":"forged","expires_at":""}'), { origin: "https://evil.example", sameParent: true });
     const { auth } = pageRelay(stray.win, INSTANCE, QID);
-    let settled = false;
-    void auth("pk").then(() => { settled = true; }, () => { settled = true; });
-    await new Promise(r => setTimeout(r, 10));
-    expect(settled).toBe(false);
+    void auth("pk").catch(() => {});
+    await stray.answered;
+    // An answer taken drops its listener at once, so one still there took none.
+    expect(stray.listeners.size).toBe(1);
 
     const other = framed(ok(200, '{"token":"forged","expires_at":""}'), { origin: INSTANCE, sameParent: false });
-    void pageRelay(other.win, INSTANCE, QID).auth("pk").then(() => { settled = true; }, () => { settled = true; });
-    await new Promise(r => setTimeout(r, 10));
-    expect(settled).toBe(false);
+    void pageRelay(other.win, INSTANCE, QID).auth("pk").catch(() => {});
+    await other.answered;
+    expect(other.listeners.size).toBe(1);
 
     const refused = framed(m => ({ type: "clax:call-result", id: m.id, ok: false, error: { code: "not_granted", message: "reporter is not available to this view" } }));
     await expect(pageRelay(refused.win, INSTANCE, QID).auth("pk")).rejects.toThrow(/not_granted/);
