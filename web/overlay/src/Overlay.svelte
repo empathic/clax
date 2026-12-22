@@ -503,7 +503,9 @@
       if (e.type !== "click") return;
       e.preventDefault();
       const button = path.find((n): n is HTMLButtonElement => n instanceof HTMLElement && n.tagName === "BUTTON");
-      button?.click();
+      // Not `click()`: a browser drops that while it is already clicking the
+      // button for Enter, Space or a screen reader's press.
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }));
     };
     for (const k of kinds) win.addEventListener(k, guard, true);
     return () => { for (const k of kinds) win.removeEventListener(k, guard, true); };
