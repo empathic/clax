@@ -73,11 +73,7 @@ pub fn scope<F: Future>(cause: Arc<str>, f: F) -> Scoped<F> {
 
 /// Runs `f` with `cause` as [`current`] and `traceparent` as
 /// [`traceparent`] while it is polled.
-pub fn scope_traced<F: Future>(
-    cause: Arc<str>,
-    traceparent: Option<Arc<str>>,
-    f: F,
-) -> Scoped<F> {
+pub fn scope_traced<F: Future>(cause: Arc<str>, traceparent: Option<Arc<str>>, f: F) -> Scoped<F> {
     Carried { cause, traceparent }.scope(f)
 }
 

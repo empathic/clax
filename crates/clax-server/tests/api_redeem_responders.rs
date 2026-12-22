@@ -88,9 +88,8 @@ fn request(qid: &str) -> String {
 
 /// The owner's agent redeems with `request` for queue `qid`.
 async fn redeem(w: &World, qid: &str, request: &str) -> (u16, Value) {
-    let r = w
-        .ts
-        .authed(
+    let r =
+        w.ts.authed(
             w.ts.client
                 .post(format!("{}/api/queues/{qid}/responders/redeem", w.ts.base)),
         )
@@ -115,14 +114,13 @@ fn runs(dir: &Path) -> usize {
 }
 
 async fn responders_now(w: &World) -> Value {
-    let r = w
-        .ts
-        .client
-        .get(format!("{}/api/queues/{}/responders", w.ts.base, w.qid))
-        .header("cookie", &w.owner)
-        .send()
-        .await
-        .unwrap();
+    let r =
+        w.ts.client
+            .get(format!("{}/api/queues/{}/responders", w.ts.base, w.qid))
+            .header("cookie", &w.owner)
+            .send()
+            .await
+            .unwrap();
     let v: Value = r.json().await.unwrap();
     v["responders"].clone()
 }
@@ -181,7 +179,11 @@ async fn a_verified_intent_sets_the_responders_once_and_is_recorded() {
 
     let recs = redeemed_records(&w.ts);
     assert_eq!(recs.len(), 1, "{recs:?}");
-    assert!(recs[0].contains("\"requester\":\"work-desktop\""), "{}", recs[0]);
+    assert!(
+        recs[0].contains("\"requester\":\"work-desktop\""),
+        "{}",
+        recs[0]
+    );
 
     // The same intent again: refused here, before chitin runs.
     let before = runs(dir.path());
@@ -198,7 +200,10 @@ async fn an_intent_chitin_refuses_changes_nothing() {
     let (s, v) = redeem(&w, &w.qid, &request(&w.qid)).await;
     assert_eq!((s, code(&v)), (403, "intent_refused"), "{v}");
     assert!(
-        v["error"]["message"].as_str().unwrap().contains("already used"),
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already used"),
         "{v}"
     );
     assert_eq!(responders_now(&w).await, json!([]));
@@ -228,7 +233,11 @@ async fn a_request_for_another_queue_or_action_is_refused_before_chitin_runs() {
     .unwrap();
     let (s, v) = redeem(&w, &w.qid, &bad).await;
     assert_eq!((s, code(&v)), (400, "invalid_responders"), "{v}");
-    assert_eq!(runs(dir.path()), 0, "no nonce is spent on a refused request");
+    assert_eq!(
+        runs(dir.path()),
+        0,
+        "no nonce is spent on a refused request"
+    );
     assert_eq!(responders_now(&w).await, json!([]));
 }
 
@@ -245,16 +254,15 @@ async fn only_the_daemon_token_redeems() {
         .await;
     assert_eq!(r.status(), 403);
     // The owner's browser, without the token.
-    let r = w
-        .ts
-        .client
-        .request(Method::POST, format!("{}{path}", w.ts.base))
-        .header("cookie", &w.owner)
-        .header("sec-fetch-site", "same-origin")
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
+    let r =
+        w.ts.client
+            .request(Method::POST, format!("{}{path}", w.ts.base))
+            .header("cookie", &w.owner)
+            .header("sec-fetch-site", "same-origin")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
     let s = r.status().as_u16();
     let v: Value = r.json().await.unwrap();
     assert_eq!((s, code(&v)), (403, "token_required"), "{v}");

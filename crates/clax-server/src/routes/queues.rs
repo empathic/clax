@@ -903,8 +903,15 @@ pub async fn redeem_responders(
     let qid = path(qid)?;
     let b = body(req)?;
     let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, "invalid_request", m);
-    if b.intent.len() != 12 || !b.intent.bytes().all(|x| matches!(x, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(bad("intent must be a chitin intent id, 12 lowercase hex".into()));
+    if b.intent.len() != 12
+        || !b
+            .intent
+            .bytes()
+            .all(|x| matches!(x, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(bad(
+            "intent must be a chitin intent id, 12 lowercase hex".into()
+        ));
     }
     if !clax_core::config::valid_chitin_title(&b.requester) {
         return Err(bad("requester must be a chitin title".into()));
@@ -933,18 +940,26 @@ pub async fn redeem_responders(
         })
         .await?;
     }
-    let file = request_file(s.home.root(), &b.intent, b.request.as_bytes())
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
-                format!("could not write the request file: {e}"),
-            )
-        })?;
+    let file = request_file(s.home.root(), &b.intent, b.request.as_bytes()).map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            format!("could not write the request file: {e}"),
+        )
+    })?;
     let fp = file.to_string_lossy().into_owned();
     let mut args = vec![
-        "verify", &b.intent, "--as", &c.as_title, "--job", RESPONDERS_JOB,
-        "--requester", &b.requester, "--request-file", &fp, "--json",
+        "verify",
+        &b.intent,
+        "--as",
+        &c.as_title,
+        "--job",
+        RESPONDERS_JOB,
+        "--requester",
+        &b.requester,
+        "--request-file",
+        &fp,
+        "--json",
     ];
     if let Some(k) = &c.pubkey {
         args.extend(["--pubkey", k.as_str()]);
@@ -970,14 +985,25 @@ pub async fn redeem_responders(
 
 /// Writes `bytes` to a new 0600 file under `<home>/intents` (0700) for
 /// `chitin verify` to hash: a directory only the daemon's user writes.
-fn request_file(home: &std::path::Path, intent: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+fn request_file(
+    home: &std::path::Path,
+    intent: &str,
+    bytes: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write as _;
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
     let dir = home.join("intents");
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     let p = dir.join(format!("{intent}-{:016x}.json", rand::random::<u64>()));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&p)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(p)

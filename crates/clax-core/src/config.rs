@@ -1174,13 +1174,17 @@ impl HomeConfig {
                 format!("must be a table, not {}", kind_of(&table)),
             ));
         };
-        if let Some(k) = dict
-            .keys()
-            .find(|k| {
-                !["chitin", "as", "state_dir", "confirm", "confirm_to", "pubkey"]
-                    .contains(&k.as_str())
-            })
-        {
+        if let Some(k) = dict.keys().find(|k| {
+            ![
+                "chitin",
+                "as",
+                "state_dir",
+                "confirm",
+                "confirm_to",
+                "pubkey",
+            ]
+            .contains(&k.as_str())
+        }) {
             return Err(self.bad(
                 "sign",
                 "[sign]",
