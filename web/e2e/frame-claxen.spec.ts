@@ -75,7 +75,8 @@ async function placeholder(title: string): Promise<string> {
 
 /** The frame named `b` inside the shell's frame of `a`'s version `n`. */
 async function framedIn(page: Page, a: string, n: number): Promise<{ outer: Frame; inner: () => Frame | null }> {
-  // Off the shell first: an open shell reloads itself on a change of approval.
+  // Off the shell first, to a fresh view of A. A test that makes the open
+  // shell reload itself (a withdrawal) waits for that reload before this.
   await page.goto("about:blank");
   const outer = await openArtifact(page, d.base, a, n);
   return { outer, inner: () => outer.childFrames().find(f => f.name() === "b") ?? null };
@@ -151,15 +152,21 @@ test("without the approval, after it is withdrawn, and once the share is dropped
   // Waiting for approval: A's own policy frames nothing of B.
   let at = await framedIn(page, a, 2);
   await refusedBySrc(at.outer);
-  // Approved: it renders.
+  // Approved: it renders. The open shell, which approved nothing, only offers Reload.
   await approve(d.base, d.token, a);
   at = await framedIn(page, a, 2);
   await expect((await frameAt(page, new RegExp(`^${siteOf(b)}/$`))).locator("#ok")).toHaveText(/"db":true/);
-  // Withdrawn: A's page, revalidated, is refused B again.
+  // Withdrawn: the open shell reloads itself at once; once it has, A's
+  // page, opened again, is refused B. (Leaving while that reload is in
+  // flight races it: the reload can win over this test's navigation.)
+  await page.waitForLoadState("load");
+  const reloaded = page.waitForEvent("load");
   await api(d.base, d.token, `/api/artifacts/${a}/capability-approval/frame`, { method: "DELETE" });
+  await reloaded;
   at = await framedIn(page, a, 2);
   await refusedBySrc(at.outer);
-  // Approved again, then B's next version drops the share: refused by B.
+  // Approved again (the open shell, which approved nothing, only offers
+  // Reload), then B's next version drops the share: refused by B.
   await approve(d.base, d.token, a);
   at = await framedIn(page, a, 2);
   await expect((await frameAt(page, new RegExp(`^${siteOf(b)}/$`))).locator("#ok")).toHaveText(/"db":true/);
