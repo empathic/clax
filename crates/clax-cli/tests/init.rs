@@ -131,6 +131,31 @@ fn tree(dir: &Path, skip: &[&str]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// [`tree`] of a checked-in plugin, as this binary hands it out: on a
+/// release's tree the wrapper still pins the release before it, and the
+/// binary's copy pins its own version with no checksums.
+fn handed_out(dir: &Path, skip: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let pin = concat!("PINNED_VERSION=\"", env!("CARGO_PKG_VERSION"), "\"");
+    let mut files = tree(dir, skip);
+    let (_, wrapper) = files
+        .iter_mut()
+        .find(|(rel, _)| rel == "scripts/ensure-clax.sh")
+        .expect("a plugin carries the wrapper");
+    let text = String::from_utf8(wrapper.clone()).unwrap();
+    if !text.lines().any(|l| l == pin) {
+        *wrapper = text
+            .lines()
+            .map(|l| match l.split_once("=\"") {
+                Some(("PINNED_VERSION", _)) => format!("{pin}\n"),
+                Some((name, _)) if name.starts_with("SHA256_") => format!("{name}=\"\"\n"),
+                _ => format!("{l}\n"),
+            })
+            .collect::<String>()
+            .into_bytes();
+    }
+    files
+}
+
 #[test]
 fn init_writes_the_embedded_plugins_as_a_marketplace() {
     let e = Env::new(&[]);
@@ -141,15 +166,15 @@ fn init_writes_the_embedded_plugins_as_a_marketplace() {
     let repo = clax_fake_exe::repo();
     assert_eq!(
         tree(&root.join("plugins/claude-code"), &[]),
-        tree(&repo.join("plugins/claude-code"), &[])
+        handed_out(&repo.join("plugins/claude-code"), &[])
     );
     assert_eq!(
         tree(&root.join("plugins/clax"), &[]),
-        tree(&repo.join("plugins/clax"), &[])
+        handed_out(&repo.join("plugins/clax"), &[])
     );
     assert_eq!(
         tree(&root.join("plugins/pi"), &[]),
-        tree(
+        handed_out(
             &repo.join("plugins/pi"),
             &[
                 "node_modules",
@@ -164,7 +189,7 @@ fn init_writes_the_embedded_plugins_as_a_marketplace() {
     );
     assert_eq!(
         tree(&root.join("plugins/opencode"), &[]),
-        tree(&repo.join("plugins/opencode"), &["test", "BUILD.bazel"])
+        handed_out(&repo.join("plugins/opencode"), &["test", "BUILD.bazel"])
     );
     for m in [
         ".claude-plugin/marketplace.json",
