@@ -3,7 +3,7 @@ import { dispatchTrusted } from "../../../bridge/test/trusted";
 import type { InboxItem } from "../api";
 import { flush, mount } from "../test/svelte";
 import { InboxFeed, QuestionFeed } from "./feed.svelte";
-import { approvalCard, item, view } from "./fixtures";
+import { approvalCard, item, queueRequest, view } from "./fixtures";
 import InboxPage from "./InboxPage.svelte";
 import { settled } from "../test/settled";
 
@@ -654,6 +654,28 @@ describe("InboxPage, Waiting on you", () => {
     expect(rowIds(m.root.querySelector(".rows.waiting")!)).toEqual(["W1", "W2", "W3", "W4", "W5"]);
     expect(m.root.querySelector(".wmore")).toBeNull();
     expect(m.root.querySelector(".igroup")).toBeNull();
+  });
+
+  it("counts a queue request until it is approved, its card kept", async () => {
+    const W = item("queue_request", { id: "IW", seq: 5 });
+    const approved = queueRequest({ status: "approved", decided_at: "2026-10-07T09:18:00Z", queue_id: "7q3k9mzx2b4t" });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return ok({ request: approved, queue: { id: "7q3k9mzx2b4t", name: approved.name } });
+      if (url === "/api/inbox?group=agent") return ok({ agents: [], unread: 1 });
+      if (url === "/api/artifacts") return ok({ artifacts: [] });
+      const u = new URL(url, "http://x");
+      if (u.searchParams.get("waiting") === "1") return ok({ items: [], next_cursor: null, unread: 1, total: 0 });
+      return answer(url, [W]);
+    }));
+    const { m } = page();
+    await settle();
+    expect(m.root.querySelector(".icnt")!.textContent).toBe("1 waiting on you");
+    click([...m.root.querySelectorAll(".qrcard button")].find(b => b.textContent === "Approve")!);
+    await settle();
+    expect(m.root.querySelector(".qrcard .outcome")!.textContent).toContain("Approved: the queue is made");
+    expect(m.root.querySelector(".icnt")!.textContent).toBe("0 waiting on you");
+    expect(m.root.querySelector(".pinned-h")).toBeNull();
+    expect(m.root.querySelector(".wmore")).toBeNull();
   });
 
   it("goes to All items and back, kept in the URL, and a search goes to All items", async () => {

@@ -53,7 +53,7 @@
   // grouped list above; its **Activity** chip picks the notices that wait
   // on no one (versions, publishes, finished and ended sessions, pushes).
   import { onMount } from "svelte";
-  import { type InboxFilter, type InboxItem, type InboxKind, type StripAgent, type TagRef, getToken, listArtifacts } from "../api";
+  import { type InboxFilter, type InboxItem, type InboxKind, type QueueRequest, type StripAgent, type TagRef, getToken, listArtifacts } from "../api";
   import TagPicker from "../ui/TagPicker.svelte";
   import { failureText } from "../trouble";
   import { filterLabel } from "../view/tag-picker-model";
@@ -196,6 +196,12 @@
   const decisions = $derived(cardItems.filter(decision).sort((a, b) => a.seq - b.seq));
   // The cards pinned above the groups, under one heading: "Questions" when all are, else "Waiting on you".
   const pinned = $derived(cards.length + decisions.length);
+  /** Whether decision `i` still waits on the person: a card decided here stays, and waits no more. */
+  const waits = (i: InboxItem) => ["open", "pending"].includes(approvalOf(i)?.status ?? i.connection?.status ?? i.remote_request?.status ?? i.queue_request?.status ?? "");
+  // How many pinned cards wait on the person.
+  const undecided = $derived(cards.filter(q => q.status === "open").length + decisions.filter(waits).length);
+  /** Notes that queue request `r`, item `id`'s, was decided here. */
+  const queueDecided = (id: string, r: QueueRequest) => { cardItems = cardItems.map(i => (i.id === id ? { ...i, read: true, queue_request: r } : i)); };
   // What is pinned as a card, so no group lists it as a row.
   const carded = $derived(new Set([...asCard, ...decisions.map(i => i.id)]));
   const rowsOf = (g: Group) => g.items.filter(i => !carded.has(i.id));
@@ -223,12 +229,12 @@
   // Something unread Mark all read would read: an open approval request stays unread until decided.
   const markable = $derived(groups.some(g => freshOf(g) > 0) || replies.some(i => !i.read) || cardItems.some(i => !i.read && approvalOf(i)?.status !== "open"));
   // Waiting on you: the cards, then the replies, BUDGET of them unless expanded.
-  const waitingCount = $derived(pinned + replies.length);
+  const waitingCount = $derived(undecided + replies.length);
   const left = (n: number) => (expanded ? Infinity : Math.max(0, BUDGET - n));
   const shownCards = $derived(cards.slice(0, left(0)));
   const shownDecisions = $derived(decisions.slice(0, left(shownCards.length)));
   const shownReplies = $derived(replies.slice(0, left(shownCards.length + shownDecisions.length)));
-  const hiddenCount = $derived(waitingCount - shownCards.length - shownDecisions.length - shownReplies.length);
+  const hiddenCount = $derived(pinned + replies.length - shownCards.length - shownDecisions.length - shownReplies.length);
   const activityOn = $derived(filter.kind?.length === ACTIVITY_KINDS.length && ACTIVITY_KINDS.every(k => filter.kind!.includes(k)));
   const cardsFrom = (items: InboxItem[]) => {
     asCard = [...asCard, ...items.filter(i => i.kind === "question" && i.question && qview(i).status === "open" && !asCard.includes(i.id)).map(i => i.id)];
@@ -521,7 +527,7 @@
 
 {#snippet decided(list: InboxItem[])}
   {#if list.length}
-    <div class="dlist">{#each list as i (i.id)}{#if i.kind === "approval"}<ApprovalCard item={i} now={p.now} />{:else if i.kind === "remote_request"}<RemoteRequestCard item={i} now={p.now} />{:else if i.kind === "queue_request"}<QueueRequestCard request={i.queue_request ?? null} now={p.now} />{:else}<ConnectionCard item={i} now={p.now} onRead={toggle} />{/if}{/each}</div>
+    <div class="dlist">{#each list as i (i.id)}{#if i.kind === "approval"}<ApprovalCard item={i} now={p.now} />{:else if i.kind === "remote_request"}<RemoteRequestCard item={i} now={p.now} />{:else if i.kind === "queue_request"}<QueueRequestCard request={i.queue_request ?? null} now={p.now} onDecided={r => queueDecided(i.id, r)} />{:else}<ConnectionCard item={i} now={p.now} onRead={toggle} />{/if}{/each}</div>
   {/if}
 {/snippet}
 
@@ -618,7 +624,7 @@
       {#if hiddenCount > 0}<button type="button" class="more wmore" onclick={() => { expanded = true; }}>{fmt(hiddenCount)} more</button>{/if}
       {#if !waitingCount}<p class="note" role="status">{nothingWaitsText(inbox.unread)} <button type="button" class="ghost" onclick={() => showAll(true)}>{inbox.unread > 0 ? "Show all items" : "All items"}</button></p>{/if}
     {:else}
-      {#if pinned}<h3 class="pinned-h" id="inbox-pinned-h">{decisions.length ? "Waiting on you" : "Questions"}<span class="c">{fmt(pinned)}</span></h3>{/if}
+      {#if undecided}<h3 class="pinned-h" id="inbox-pinned-h">{decisions.some(waits) ? "Waiting on you" : "Questions"}<span class="c">{fmt(undecided)}</span></h3>{/if}
       <QuestionList list={cards} feed={questions} now={p.now} />
       {@render decided(decisions)}
       {#if groups.length}<div class="groups">{#each groups as g (g.key)}{@render group(g)}{/each}</div>{/if}
