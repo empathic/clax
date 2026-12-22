@@ -4868,7 +4868,7 @@ the copy's remote, the link holds the copy's address alone.
 | `queue_resolve` | `queue`, `report_id`, optional `reason` (`fixed`, `duplicate`, `wontfix`, `cannot_reproduce` or `other`, the default) | `{report}`, resolved with `resolve_reason`; `claim_required`, `lease_lost` or `thread_taken` |
 | `queue_fix` | `queue`, `report_id`, `summary`; optional `url`, `commit`, `release`, `verify_url`, `verify_after`, `preview` | `{report}`, and with `preview: true` the fix's `ticket` ("Fix tickets"), `fix_proposed` (`POST …/fix`, with no `fence`: the session's live lease is checked); `claim_required`, `lease_lost`, `thread_taken`, `invalid_fix`, `not_claimable` or `no_preview_origins` |
 | `queue_watch` | `queue`, optional `stop` | `{queue, watching: true, wake}` (`POST /api/queues/<queue>/watch`; `wake` as `watch` gives it), or with `stop: true` `{queue, watching: false}` (`DELETE`) |
-| `queue_consume` | `queue`; optional `remote` (the Clax the queue is on: a `clax remote add` sign-in's name, origin or ID), `consumer` (name or ID), `parallel` (1 to 8, default 1), `release` (a held report's ID) with optional `note`, `stop` | `{queue, running, consumer: {id, name}, parallel, held: [{report, title, url, dir, instructions, held_s}], ended: [{report, url, outcome, failed?, ended_s}], wake, note?}` (below); `running: false` with `exit` and `error` once the process ended by itself, and after `stop: true`; `consume_failed`, `not_consuming`, `not_held`, `outcome_written`, and `not_here` where no process can run |
+| `queue_consume` | `queue`; optional `remote` (the Clax the queue is on: a `clax remote add` sign-in's name, origin or ID), `consumer` (name or ID), `parallel` (1 to 8, default 1), `release` (a held report's ID) with optional `note`, `stop`, `wait` | under Claude Code and Grok Build `{queue, wake}`, the commands to run (below); elsewhere `{queue, running, consumer: {id, name}, parallel, held: [{report, title, url, dir, instructions, held_s}], ended: [{report, url, outcome, failed?, ended_s}], wake, note?, already_waiting?}` (below); `running: false` with `exit` and `error` once the process ended by itself, and after `stop: true`; `consume_failed`, `not_consuming`, `not_held`, `outcome_written`, `subagent`, and `not_here` where no process can run or the session runs the command itself |
 | `queue_request` | `name` and `origins` (optional `reporters_see`, `note`) to ask, or `request_id` alone to keep waiting; optional `timeout_s`, `write_env` (an absolute path on the tools' machine; refused on the remote MCP endpoint) | `{request_id, status, request, call_again}` (`POST /api/queue-requests`, then `GET /api/queue-requests/<id>?wait=` until answered or the wait ends, then `POST …/take`; the card opens in the person's browser), and once approved `grant` with either `wrote` and `variables` (`CLAX_QUEUE`, `CLAX_QUEUE_TOKEN`, `CLAX_QUEUE_KEY` appended to `write_env`, made 0600 if missing) or `token`, `private_key` and `secret`; `grant_taken` when an earlier take took it ("Queue requests") |
 
 #### Report queue tools
@@ -4915,38 +4915,93 @@ diagnostics and comments are written by the app's users. Verifying a fix
 and reopening a report on the reporter's behalf are a person's alone (403
 `not_for_agents`) and are no tools.
 
-`queue_consume` runs `clax queue consume` for the calling session
-(docs/feedback.md, "Consumers"): this same `clax`, on the tool server's
-home and port, as `clax --json queue consume <queue> --parallel <N>
---stop-on-eof --limit 60`, with `--remote <remote>` and `--as=<consumer>`
-when given and `CLAX_CHANNEL=agent`, with the owner's credentials (never a
-`CLAX_CONSUMER_TOKEN` or `CLAX_URL` of the tool server's environment), and
-a pipe on its standard input that only the tool server holds. One process
-runs per session and queue. Only the stdio shim (`clax mcp`, for each of its
+`queue_consume` consumes a queue with `clax queue consume` for the calling
+session (docs/feedback.md, "Consumers"), which talks to the Clax the queue
+is on (with `remote`, `--remote <remote>`) and prints one JSON line per
+event; whatever runs it gives each `claimed` line to the session, and no
+server takes part. Only the stdio shim (`clax mcp`, for each of its
 sessions: Antigravity's conversations and opencode's sessions each have
-their own) and the Pi extension run one; the daemon's `/mcp` endpoints and
-the Worker answer `not_here`. A call with no process running starts one and
-waits up to 15 s for its `consuming` line; a process that exits first is
-`consume_failed` with the last lines of its stderr as the message (such as
-the consumers to choose from with `consumer`) and its `exit`. A call while
-one runs returns its status, and a `consumer`, `parallel` or `remote` other
-than the running one's changes nothing and adds a `note`. The status is made from
-the process's stdout lines: `held` is every report claimed and not ended,
-oldest first, each its `claimed` line with `held_s`; `ended` is the run's
-last 20 outcome lines, oldest first, each with `ended_s` (seconds since it
-ended), the same on every call. `release` writes `{"outcome": "release",
-"note": …}` as the held report's `outcome.json` (a file of its own in the
-directory, then renamed), unless one is there (`outcome_written`), waits up
-to 3 s for the process to post it, and returns the status; a report not
-held is `not_held` with `held` (the IDs held). `stop: true` closes the
-process's standard input (it releases every report it holds and exits 130),
-waits up to 10 s, then kills it, saying so in `error`, and returns the final
-status with `running: false`; with nothing running it returns `{queue,
-running: false, held: [], ended: []}`. A process that ended by itself is
-reported once, with `running: false`, `exit` and as `error` the last lines
-of its stderr; the next call starts another. The tool server stops every
-process when it exits (the shim within 5 s each, Pi at `session_shutdown`),
-and the pipe closes however it ends. `wake` is as `watch` gives it.
+their own) and the Pi extension serve it; the daemon's `/mcp` endpoints and
+the Worker answer `not_here`.
+
+Under Claude Code and Grok Build the session runs the command itself, and
+the tool starts nothing: it returns `{queue, wake}`, where `wake` is
+`{via: "monitor", consume_command, follow_command?, do}`, each value of the
+commands one single-quoted shell word. `consume_command` is
+
+    env -u CLAX_CONSUMER_TOKEN -u CLAX_URL -u CLAX_QUEUE CLAX_CHANNEL=agent '<clax>' --json queue consume '<queue>' [--remote '<remote>'] ['--as=<consumer>'] --parallel <N> --limit 60
+
+(the tool server's `clax`; no `--stop-on-eof`, since its standard input is
+no pipe anyone holds). Under Grok Build its `monitor` tool runs it with
+`persistent: true`, and each line it prints is an event. Under Claude Code,
+whose Monitor is killed after at most 30 minutes (which would stop the
+command and release what it holds), `consume_command` ends with
+`> '<events file>'` and runs as a background Bash task, and the Monitor
+runs `follow_command`, `tail -n +1 -F '<events file>'`, started again when
+it expires (the lines are printed from the first again). The events file
+is `clax-consume-<session ID>-<queue>.jsonl` in the system temporary
+directory. `release`, `stop: true` and `wait: true` are `not_here` there,
+with what to do instead: write `{"outcome":"release","note":…}` as the
+report's `outcome.json`; stop the task running the command, which releases
+every report it holds.
+
+Under any other harness the tool server runs it: this same `clax`, on the
+tool server's home and port, as `clax --json queue consume <queue>
+--parallel <N> --stop-on-eof --limit 60`, with `--remote <remote>` and
+`--as=<consumer>` when given and `CLAX_CHANNEL=agent`, with the owner's
+credentials (never a `CLAX_CONSUMER_TOKEN`, `CLAX_URL` or `CLAX_QUEUE` of
+the tool server's environment), and a pipe on its standard input that only
+the tool server holds. One process runs per session and queue. A call with
+no process running starts one and waits up to 15 s for its `consuming`
+line; a process that exits first is `consume_failed` with the last lines of
+its stderr as the message (such as the consumers to choose from with
+`consumer`) and its `exit`. A call while one runs returns its status, and a
+`consumer`, `parallel` or `remote` other than the running one's changes
+nothing and adds a `note`. The status is made from the process's stdout
+lines: `held` is every report claimed and not ended, oldest first, each its
+`claimed` line with `held_s`; `ended` is the run's last 20 outcome lines,
+oldest first, each with `ended_s` (seconds since it ended), the same on
+every call. `release` writes `{"outcome": "release", "note": …}` as the
+held report's `outcome.json` (a file of its own in the directory, then
+renamed), unless one is there (`outcome_written`), waits up to 3 s for the
+process to post it, and returns the status; a report not held is
+`not_held` with `held` (the IDs held). `stop: true` closes the process's
+standard input (it releases every report it holds and exits 130), waits up
+to 10 s, then kills it, saying so in `error`, and returns the final status
+with `running: false`; with nothing running it returns `{queue, running:
+false, held: [], ended: []}`. A process that ended by itself is reported
+once, with `running: false`, `exit` and as `error` the last lines of its
+stderr; the next call starts another. The tool server stops every process
+when it exits (the shim within 5 s each, Pi at `session_shutdown`), and the
+pipe closes however it ends.
+
+`wait: true` (a start too) returns once something the status shows changed
+since the session's last `queue_consume` result (a report claimed or ended,
+the process ended), at once when it already has; and when consuming stops
+meanwhile, with `{queue, running: false, held: [], ended: []}`. It holds
+nothing while it waits, so a `release` or a `stop` goes on. Under
+Antigravity it waits until then, in the background; elsewhere at most 50 s,
+then returns the status as it is. One is open per session and queue: a
+second returns the status at once with `already_waiting: true`. A
+subagent's is refused (`subagent`).
+
+Each claim reaches the session as the running status's `wake` says, from
+the process's `claimed` line: under Codex the tool server runs `codex queue
+--thread <harness session ID> --message <notice>` (the `codex` the daemon
+would run, found the same way, with the session's `CODEX_HOME` when the
+daemon knows it; killed after 10 s), and `wake` is `{when_idle: true, via:
+"queue", …}`; under Antigravity `wake` is `{when_idle: true, via: "wait",
+…}` and its `do` says to call `queue_consume` with `wait: true` and end the
+turn. Under any other harness, or once a notice did not reach the session
+(no `codex`, no thread ID, a failed `codex queue`), `wake` is `{when_idle:
+false, via: null, reason, do}`, its `do` saying to call `queue_consume` for
+what is held when a worker ends. The notice is one line:
+
+    [clax] Consumer "<consumer>" claimed report <report ID> in queue <queue>: "<title>" (<url>). Its files are in <dir>: give a worker <dir>/instructions.md, which says how to work it and to end by writing outcome.json there. Call queue_consume with queue "<queue>" for every report held.
+
+where `<title>` is quoted as in every notice (one line, whitespace
+collapsed, `"` as `'`, at most 80 characters): the only text in it an app's
+user wrote.
 
 A queue wake reaching a session launched with the Claude Code channel
 carries `queue_id` and `queue_event` (`filed`, `reopened` or `released`)

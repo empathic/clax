@@ -4,6 +4,7 @@
 crates/clax-core/src/gitctx.rs spawn  # reached only through capture, which answers unavailable on iOS, and find_git finds no git there
 crates/clax-core/src/remote.rs process_started  # the ps arm's cfg excludes iOS
 crates/clax-mcp/src/channel.rs process_argv  # the ps arm's cfg excludes iOS
+crates/clax-mcp/src/consume.rs codex_queue  # reached only through Consumers (a claim under Codex), which the stdio shim alone makes; the module is compiled out on iOS
 crates/clax-mcp/src/consume.rs start  # reached only through Consumers, which the stdio shim alone makes (ClaxTools::with_consumers); without it queue_consume answers not_here
 crates/clax-mcp/src/tools.rs run_opener  # reached only through open_in_browser, which answers false on iOS
 crates/clax-realtime/src/push.rs run_queue  # CodexPush, which the iOS host builds disabled

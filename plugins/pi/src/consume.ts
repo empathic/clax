@@ -34,6 +34,8 @@ const KILL_WAIT_MS = 2_000;
 const ENDED_KEPT = 20;
 /** The stderr lines kept, the last ones. */
 const STDERR_KEPT = 20;
+/** The longest a `wait` waits. */
+const WAIT_MS = 50_000;
 
 /** What one run of the process has said, its times in milliseconds. */
 export class Seen {
@@ -49,6 +51,8 @@ export class Seen {
   stderr: string[] = [];
   /** How the process ended (`exit` in a status), once it has. */
   exit: number | string | undefined = undefined;
+  /** Counts each change to what a status shows. */
+  changes = 0;
 
   /** Takes stdout line `text`, which came at `at`. A line that is not a JSON
    * object of the three kinds is passed over. */
@@ -72,7 +76,10 @@ export class Seen {
       this.held = this.held.filter(h => h.line.report !== o.report);
       this.ended.push({ line: o, at });
       if (this.ended.length > ENDED_KEPT) this.ended.splice(0, this.ended.length - ENDED_KEPT);
+    } else {
+      return;
     }
+    this.changes++;
   }
 
   /** Keeps stderr line `text`. */
@@ -134,6 +141,9 @@ export interface Ask {
   parallel?: number;
   release?: { report: string; note?: string };
   stop: boolean;
+  /** Returns once a report is claimed or ends (or the process ends) since
+   * the session's last result, at most WAIT_MS later. */
+  wait?: boolean;
 }
 
 /** An error result's `{code, message, …}`, thrown by `Consumers.call`. */
@@ -157,6 +167,10 @@ class Run {
   readonly seen = new Seen();
   readonly started: number;
   private readonly waiters = new Set<() => void>();
+  /** Seen's `changes` as of the session's last result. */
+  reported = 0;
+  /** A `wait` is open. */
+  waiting = false;
 
   /** `remote`: the one it was started with. */
   constructor(readonly child: ChildProcess, readonly remote: string | undefined, private readonly now: () => number) {
@@ -167,7 +181,9 @@ class Run {
     for (const w of [...this.waiters]) w();
   }
 
+  /** Its status: the session's result. */
   status(queue: string): Json {
+    this.reported = this.seen.changes;
     return this.seen.status(queue, this.now());
   }
 
@@ -194,6 +210,11 @@ class Run {
   }
 }
 
+/** A call that waits on `run` once its turn is over. */
+class Waiting {
+  constructor(readonly run: Run) {}
+}
+
 /** The `clax queue consume` processes of one Pi session, by queue. */
 export class Consumers {
   private readonly runs = new Map<string, Run>();
@@ -203,18 +224,43 @@ export class Consumers {
   constructor(private readonly launch: Launch, private readonly now: () => number = () => Date.now()) {}
 
   /** Does what `ask` asks of session `session`'s process for queue `queue`,
-   * one call per queue at a time; its status (without `wake`). Throws
-   * ConsumeError for an error result. */
-  call(session: string, queue: string, ask: Ask): Promise<Json> {
+   * one call per queue at a time (a wait between its turns); its status
+   * (without `wake`). Throws ConsumeError for an error result. */
+  async call(session: string, queue: string, ask: Ask): Promise<Json> {
+    const out = await this.turn(queue, () => this.callNow(session, queue, ask));
+    return out instanceof Waiting ? this.waitOn(queue, out.run) : out;
+  }
+
+  /** Runs `f` once every earlier call on queue `queue` has. */
+  private turn<T>(queue: string, f: () => Promise<T>): Promise<T> {
     const prev = this.turns.get(queue) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(() => this.callNow(session, queue, ask));
+    const next = prev.catch(() => undefined).then(f);
     const settled = next.catch(() => undefined);
     this.turns.set(queue, settled);
     void settled.then(() => { if (this.turns.get(queue) === settled) this.turns.delete(queue); });
     return next;
   }
 
-  private async callNow(session: string, queue: string, ask: Ask): Promise<Json> {
+  /** Waits for a change to `run` since the session's last result, outside
+   * the queue's turns (a release or a stop goes on), then its status. */
+  private async waitOn(queue: string, run: Run): Promise<Json> {
+    const since = run.reported;
+    try {
+      await run.until(WAIT_MS, s => s.changes !== since);
+    } finally {
+      run.waiting = false;
+    }
+    return this.turn(queue, async () => {
+      if (this.runs.get(queue) !== run) return { queue, running: false, held: [], ended: [] };
+      if (run.seen.exit !== undefined) {
+        this.runs.delete(queue);
+        return died(run.seen, run.status(queue));
+      }
+      return run.status(queue);
+    });
+  }
+
+  private async callNow(session: string, queue: string, ask: Ask): Promise<Json | Waiting> {
     const run = this.runs.get(queue);
     // A process that ended by itself is reported once, then forgotten: the
     // next call starts another.
@@ -250,6 +296,11 @@ export class Consumers {
       return run.status(queue);
     }
     if (run) {
+      if (ask.wait && run.seen.changes === run.reported) {
+        if (run.waiting) return { ...run.status(queue), already_waiting: true };
+        run.waiting = true;
+        return new Waiting(run);
+      }
       const out = run.status(queue);
       const note = differs(run.seen, run.remote, ask);
       if (note) out.note = note;
@@ -295,8 +346,9 @@ export class Consumers {
     let reading = 2;
     let exit: number | string | undefined;
     const settle = () => {
-      if (reading > 0 || exit === undefined) return;
+      if (reading > 0 || exit === undefined || run.seen.exit !== undefined) return;
       run.seen.exit = exit;
+      run.seen.changes++;
       run.changed();
     };
     const read = (stream: NodeJS.ReadableStream | null, take: (l: string) => void) => {

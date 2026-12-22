@@ -184,6 +184,30 @@ describe("clax_queue_consume", () => {
     await call({ stop: true });
   });
 
+  it("waits for a claim, one wait at a time, and a stop ends a wait", async () => {
+    const { pi, ctx, say } = load();
+    const call = async (args: object) => pi.callTool("clax_queue_consume", { queue: QUEUE, ...args }, ctx);
+    const starting = call({});
+    say(consuming);
+    expect(json(await starting).running).toBe(true);
+    // Of two waits, the second is answered at once; the other stays open.
+    const a = call({ wait: true });
+    const b = call({ wait: true });
+    const first = await Promise.race([a.then(r => ({ r, other: b })), b.then(r => ({ r, other: a }))]);
+    expect(json(first.r)).toMatchObject({ already_waiting: true, held: [] });
+    say(claimed(A, reportDir(A)));
+    const woken = json(await first.other);
+    expect(woken.held.map((h: { report: string }) => h.report)).toEqual([A]);
+    expect(woken.already_waiting).toBeUndefined();
+    // A wait holds no turn: a stop goes on, and ends the one open.
+    const c = call({ wait: true });
+    const d = call({ wait: true });
+    const answered = await Promise.race([c.then(r => ({ r, other: d })), d.then(r => ({ r, other: c }))]);
+    expect(json(answered.r).already_waiting).toBe(true);
+    expect(json(await call({ stop: true })).running).toBe(false);
+    expect(json(await answered.other)).toMatchObject({ running: false, held: [] });
+  });
+
   it("ends the consumer when the session shuts down", async () => {
     const { pi, ctx, dir, say } = load();
     const starting = pi.callTool("clax_queue_consume", { queue: QUEUE }, ctx);
