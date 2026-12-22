@@ -17,7 +17,11 @@
   import * as api from "./api";
   import { type Feed, STATE_LABEL, TABS, firstLine, newestAcross, refusal, replyCount, reportHref } from "./model";
 
-  const p: { stream?: EventStream } = $props();
+  const p: {
+    stream?: EventStream;
+    /** The first load ended: the loading page may give way to this one. */
+    onready?: () => void;
+  } = $props();
   const params = new URLSearchParams(location.search);
   let stateKey = $state(TABS.find(t => t.key === params.get("state"))?.key ?? "all");
   let queue = $state(params.get("queue") ?? "");
@@ -82,7 +86,7 @@
 
   onMount(() => {
     document.title = "Reports · Clax";
-    void load();
+    void load().then(() => p.onready?.());
     return p.stream?.watch(["gallery"], e => { if (e.type === "resync") { queues = null; void load(); } });
   });
 </script>

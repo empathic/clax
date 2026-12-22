@@ -4,6 +4,7 @@
 // filed with the SDK's own clients, as a site's backend and page do), opens
 // /queues/<qid>/<tid>, replies and resolves there; a second report filed
 // meanwhile appears on the queue's page with no reload, said in its status line.
+// /reports lists them too, and a click on its row opens the report.
 import { ReporterClient } from "../sdk/src/reporter";
 import { ServiceClient } from "../sdk/src/service";
 import { expect, startDaemon, test } from "./fixtures";
@@ -63,6 +64,16 @@ test("a queue and each of its reports are pages of their own, live", async ({ br
     expect(mine.reports.find(r => r.id === first.id)?.comments.map(c => c.body)).toContain("Fixed in the next build");
     await owner.getByRole("link", { name: "← Changeling feedback" }).click();
     await owner.waitForURL(`${d.base}/queues/${made.qid}`);
+
+    // Every queue's reports: the list takes the place of its loading shapes, and a row opens its report.
+    await owner.goto(`${d.base}/reports`);
+    const row = owner.locator(`.rrow[data-id="${first.id}"]`).getByRole("link");
+    await expect(row).toBeVisible();
+    await expect(owner.locator(".gskel")).toHaveCount(0);
+    await expect(owner.locator("main[aria-busy=true]")).toHaveCount(0);
+    await row.click();
+    await owner.waitForURL(`${d.base}/queues/${made.qid}/${first.id}`);
+    await expect(owner.getByRole("heading", { name: "The total is wrong" })).toBeVisible();
   } finally {
     await d.stop();
   }

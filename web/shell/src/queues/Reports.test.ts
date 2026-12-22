@@ -48,6 +48,19 @@ describe("Reports", () => {
     expect(m.root.querySelector('[role="status"]')!.textContent).toBe("3 reports.");
   });
 
+  it.each([
+    ["listed", { "GET /api/queues": { queues: [QUEUE] }, "GET /api/queues/q1/reports?order=newest": { reports: [report(1)], next: null } }],
+    ["not loaded", {}],
+  ])("says once that the page may show, its reports %s", async (_n, answers) => {
+    stubFetch(answers);
+    const onready = vi.fn();
+    const m = mount(Reports, { onready });
+    expect(onready).not.toHaveBeenCalled();
+    await settle();
+    expect(onready).toHaveBeenCalledTimes(1);
+    expect(m.root.querySelector(".rrow, .rerr")).not.toBeNull();
+  });
+
   it("filters by state and by queue, keeping both in the address", async () => {
     const calls = stubFetch({
       "GET /api/queues": { queues: [QUEUE, Q2] },
