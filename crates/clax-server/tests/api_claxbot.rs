@@ -503,6 +503,15 @@ async fn every_view_is_recorded_once_a_window() {
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].1["filters"], "group=views");
     assert_eq!(audit[0].0["type"], "owner");
+    // The owner's agent reads the owner's usage, recorded as its own view;
+    // a connected person's browser reads their own.
+    let (_, own) = call(ts, &Who::OwnerBrowser, Method::GET, "/api/me/usage", Value::Null).await;
+    let (s, v) = call(ts, &Who::Agent, Method::GET, "/api/me/usage", Value::Null).await;
+    assert_eq!((s, &v), (200, &own));
+    let views = events(ts, "view.usage");
+    assert_eq!(views.len(), 2, "{views:?}");
+    assert_ne!(views[1].0["type"], "owner", "{views:?}");
+    assert_eq!(views[1].1["subject_person"], "*owner");
     // Another viewer's views are their own.
     let (s, _) = call(
         ts,

@@ -236,7 +236,7 @@
           "uri": "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697"
         },
         "graph_ref": "toolpath://clax/6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
-        "head": "e000000000132",
+        "head": "e000000000133",
         "id": "clax-journal-6a1f0c3e-20261006-001"
       },
       "steps": [
@@ -6350,6 +6350,50 @@
               "e000000000131"
             ],
             "timestamp": "2026-10-06T14:09:41.132Z"
+          }
+        },
+        {
+          "change": {
+            "clax://6a1f0c3e9b2d4785a0c1e2f3d4b5a697/s/01JB9S00000000000000000001": {
+              "structural": {
+                "item_id": "01JBQS00000000000000000001",
+                "marked": 1,
+                "read": true,
+                "type": "clax.inbox.mark"
+              }
+            }
+          },
+          "meta": {
+            "clax": {
+              "backfilled": false,
+              "clax_commit": "abc1234def5678abc1234def5678abc1234def56",
+              "clax_version": "0.3.1",
+              "install": "6a1f0c3e9b2d4785a0c1e2f3d4b5a697",
+              "kind": "inbox.mark",
+              "seq": 133,
+              "session_id": "01JB9S00000000000000000001",
+              "v": 1,
+              "via": "mcp"
+            },
+            "description": "Marked 1 of its person's inbox items read",
+            "refs": [
+              {
+                "href": "agent://claude-code/3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44",
+                "rel": "agent-session"
+              },
+              {
+                "href": "file:///Users/alex/.claude/projects/-Users-alex-work-app/3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44.jsonl",
+                "rel": "transcript"
+              }
+            ]
+          },
+          "step": {
+            "actor": "agent:claude-code/3f2c9a1e-5b7d-4c11-9e0a-2d6f8b1c0e44",
+            "id": "e000000000133",
+            "parents": [
+              "e000000000132"
+            ],
+            "timestamp": "2026-10-06T14:09:42.133Z"
           }
         }
       ]

@@ -229,13 +229,12 @@ daemon codes a tool can surface in normal operation:
   request's body arrived too slowly to be verified), `limit_reached`
   (429) and `busy` (503), which the clients retry with backoff, and
   `remote_key_unreadable` (the machine's key cannot be read: reconnect).
-- `not_for_agents` (403): a route that serves people (the inbox, the
+- `not_for_agents` (403): a route that serves people (the
   owner's question lists, People, the event streams, the browser's content
   routes). Agents reach the same content through the tools. The CLI run
-  under a harness prints `The inbox is for people: open
-  http://localhost:7480/inbox in a browser.` (or `This is for people, not
-  agents: open http://localhost:7480/ in a browser.`, naming
-  `/people` for the people, agents and approvals routes) and exits 2.
+  under a harness prints `This is for people, not agents: open
+  http://localhost:7480/ in a browser.` (naming `/people` for the people,
+  agents and approvals routes) and exits 2.
 
 ### publish
 
@@ -2562,9 +2561,9 @@ from its environment, first match wins:
 | `ANTIGRAVITY_AGENT=1` | Antigravity, in the environment of the commands its agent runs | an agent channel |
 
 Otherwise it is the owner. A command under a harness that reaches a route
-that serves people (403 `not_for_agents`: `clax inbox`, and anything reading
-`/api/events` or `/api/stream`) prints one line, such as `The inbox is for
-people: open http://localhost:7480/inbox in a browser.`, and exits 2.
+that serves people (403 `not_for_agents`: anything reading `/api/events` or
+`/api/stream`) prints one line, such as `This is for people, not agents:
+open http://localhost:7480/ in a browser.`, and exits 2.
 
 **Harness shell environments.** `scripts/probe-harness-env.sh` prints the
 environment a harness's shell tool gives a command; the table above lists
@@ -6566,7 +6565,22 @@ Each route serves the caller's own inbox: the owner's to the token, the
 owner's browsers and the paired extension, a connected person's to their
 browser. Another person's item is 404 `not_found`, and a mark of it marks
 nothing. Anyone else (a LAN viewer, a revoked person) gets 403
-`forbidden`, and agents are refused. The routes keep the viewer routes'
+`forbidden`, as does another person's agent.
+
+The owner's agents read and mark the owner's inbox for them, as follows:
+
+- An item about words agents may not read yet (Agent visibility) comes
+  reduced: `withheld: true`, with its `id`, `seq`, `kind`, times, `url` and
+  source IDs, and no text or names. An approval or a connection request is
+  shown by its ID and status alone. A search (`q`) is 400 `invalid_query`
+  while any person's words are withheld from them.
+- A mark leaves unread what still asks the owner to decide (an open
+  question, an undecided approval, connection, remote or queue request),
+  and answers `undecided`, how many of the owner's unread items that is.
+- A mark that changed anything records `inbox.mark` with the agent acting
+  for the owner; the owner's own marks record nothing.
+
+The routes keep the viewer routes'
 `Origin` rules. Their errors are 400 `invalid_query` (a bad filter, date,
 cursor or body) and 404 `not_found`.
 
@@ -6769,8 +6783,12 @@ clax inbox unread <item>...
   prints the URL to answer it at; questions are not answered from the CLI.
 - **read --all** marks every unread item the flags given to it match.
 - **unread** marks items unread.
+- **Under a harness** it reads and marks its person's inbox as an agent:
+  an item whose words the person has not let agents read shows
+  `(withheld)`, and an item that still asks the person to decide stays
+  unread (`marked 3 (2 unread, 2 for the person to decide)`).
 
-The CLI is the owner (the token). Readable output escapes control and
+Otherwise the CLI is the owner (the token). Readable output escapes control and
 bidirectional characters. The global `--json` prints the route's objects:
 - a listing prints the list response;
 - `show` and `read` print their responses;
@@ -7126,6 +7144,8 @@ times, states). **Denied** routes refuse a person's agents (403
 artifacts, versions, documents, questions, inbox items, working records or
 people, or stream events, refuse the owner's agents too, with 403
 `not_for_agents`: they serve people's browsers and the CLI used by hand.
+The inbox, an artifact's permissions and the owner's usage serve the
+owner's agents, through the visibility filter.
 **Grant** routes are the grant flow. `Right` is checked at the artifact
 the path names (403 `not_permitted`). A thread write other than creating
 a thread also needs `clax-comments` `read` there. This table is generated
@@ -7314,7 +7334,7 @@ router), and a test fails when it differs:
 | `GET /api/artifacts/{aid}/net-grants` | Denied | no |
 | `PUT /api/artifacts/{aid}/net-grants` | Denied | no |
 | `POST /api/artifacts/{aid}/net:fetch` | Denied | no |
-| `GET /api/artifacts/{aid}/permissions` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/artifacts/{aid}/permissions` | Denied | no |
 | `POST /api/artifacts/{aid}/push` | Denied | no |
 | `GET /api/artifacts/{aid}/remotes` | Denied | no |
 | `DELETE /api/artifacts/{aid}/remotes/{rid}` | Denied | no |
@@ -7376,12 +7396,12 @@ router), and a test fails when it differs:
 | `POST /api/grants/{gid}/continue` | Grant | — |
 | `POST /api/grants/{gid}/deny` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/grants/{gid}/token` | Grant | — |
-| `GET /api/inbox` | Denied | yes: 403 `not_for_agents` |
-| `POST /api/inbox/read` | Denied | yes: 403 `not_for_agents` |
-| `GET /api/inbox/summary` | Denied | yes: 403 `not_for_agents` |
-| `GET /api/inbox/{id}` | Denied | yes: 403 `not_for_agents` |
-| `POST /api/inbox/{id}/read` | Denied | yes: 403 `not_for_agents` |
-| `POST /api/inbox/{id}/unread` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/inbox` | Denied | no |
+| `POST /api/inbox/read` | Denied | no |
+| `GET /api/inbox/summary` | Denied | no |
+| `GET /api/inbox/{id}` | Denied | no |
+| `POST /api/inbox/{id}/read` | Denied | no |
+| `POST /api/inbox/{id}/unread` | Denied | no |
 | `GET /api/jobs` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/jobs` | Denied | yes: 403 `not_for_agents` |
 | `DELETE /api/jobs/owner` | Denied | yes: 403 `not_for_agents` |
@@ -7412,7 +7432,7 @@ router), and a test fails when it differs:
 | `POST /api/me/bot/purchase` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/me/bot/purchase/confirm` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/me/flags` | Denied | yes: 403 `not_for_agents` |
-| `GET /api/me/usage` | Denied | yes: 403 `not_for_agents` |
+| `GET /api/me/usage` | Denied | no |
 | `GET /api/passkeys` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/passkeys` | Denied | yes: 403 `not_for_agents` |
 | `POST /api/passkeys/challenge` | Denied | yes: 403 `not_for_agents` |
@@ -8962,6 +8982,9 @@ force as its `capabilities`. The artifact's event topic carries
   {granted, granted_at}, db_read: [{source_id, title, granted_at}]}`: what
   the Permissions panel shows (`pending` as `pending_capabilities`; `net`
   as `GET …/net-grants` with `waiting`, the hosts that wait for approval).
+  The owner's agents read it too, approving nothing: a source's title they
+  may not read is `null`, and when they may not read the declaration the
+  answer is `{version, withheld: true, sample}`.
 
 All three are 404 for an unknown artifact. A change to the declaration
 narrows the approval to what is still declared and revokes the `net` and
@@ -10749,6 +10772,7 @@ the body below.
 | `session.start` | `harness, harness_session_id, cwd, transcript_path, pid` (+ `git`) | a session's registration |
 | `session.join` | the same | a hook join or re-registration that changes one of them |
 | `session.end` | `reason (explicit\|ttl)` | an end (the reaper as `system:ttl`) |
+| `inbox.mark` | `read, marked, item_id?` (how many items changed; `item_id` when the call named one) | an agent marking its person's inbox items read or unread, on behalf of that person; a person's own marks are not recorded |
 | `confirmation.answer` | `confirmation_id, decision` (the decision's kind), `answer (approve\|decline)` | the owner's browser answering a browser confirmation |
 | `passkey.add` | `credential_id, alg` | a passkey registered for confirmations |
 | `passkey.remove` | `credential_id, reason (owner\|reset)` | a passkey removed in the owner's browser, or by `clax passkeys reset` |
@@ -11309,7 +11333,7 @@ handle, `*system` as "Clax".
 | `POST /api/me/bot/purchase` | the same, for themselves; writes an order of one pack (`[bot.payments]`), makes a checkout for it at the payment provider and answers `{id, url}`: the browser goes to `url` and comes back to `/settings/buy?purchase=<id>`, or to `/settings/buy?cancelled` when the person leaves without paying (on a local daemon by way of `GET /_clax/buy/return`, a page that holds no data and goes on to `/settings/buy`, since a page load another site makes carries no owner session). 503 `payments_not_configured` while the instance sells none (`purchase.available` in `GET /api/me/bot` is false); 502 `payment_provider_error`. Asked again within ten minutes, before that order is paid or refused, it is the same order and checkout | — |
 | `POST /api/me/bot/purchase/confirm {id}` | the same; reads checkout `id` back from the provider and, once paid, records the purchase against its order (the same person, provider, credits, amount and currency), once however often it is asked; answers the `GET /api/me/bot` view with `recorded` and `granted_milli`, the credits its order grants (added now, or before when `recorded` is false). 402 `not_paid`, 403 `not_yours` (another person's checkout), 400 `unknown_order`, `order_mismatch` (a checkout that is not its order's), 502 `payment_provider_error` | `credits.purchase` |
 | `POST /_clax/stripe/webhook` | the payment provider, by its signature over the raw body (`Stripe-Signature`, at most five minutes old); a paid `checkout.session.completed` or `checkout.session.async_payment_succeeded` records its purchase against its order once, with the event's ID, and answers `{recorded}`, `false` for an event delivered again or a second one about the same payment; an event that is refused is not kept, so it is read anew when delivered again; any other event is acknowledged. The event's `api_version` is not checked: an event is read by its fields, and one without them grants nothing. 400 `bad_signature`, `bad_event` (an event that cannot be read, or has no ID), `unknown_order`, `order_mismatch`, `event_mismatch` (an event recorded about another checkout or as another kind), 503 `payments_not_configured` without a signing secret | `credits.purchase` |
-| `GET /api/me/usage?week=` | the same; `credits` is the week's limit and spend (`weekly_milli`, `spent_milli` and the rest of `week` in `GET /api/me/bot`); on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay) | `view.usage` |
+| `GET /api/me/usage?week=` | the same; `credits` is the week's limit and spend (`weekly_milli`, `spent_milli` and the rest of `week` in `GET /api/me/bot`); on a hosted Clax a run's `artifact_title` is `null` once its artifact is out of the caller's reach (its cost rows stay); the owner's agents read the owner's, a title they may not read `null` | `view.usage` |
 | `GET /api/me/flags` → `{flags: {claxbot, claxbot_unenforced}}` (each person's defaults filled in) | the same, their own; agents 403 `not_for_agents` | — |
 | `GET /api/agents` | as before; ClaxBot is listed first (`handle: "claxbot"`, `builtin: true`, `live`, or `unavailable: no_flag\|no_credits\|not_configured\|model_not_priced`) where the caller may send | — |
 | `POST /api/bot/runs {thread_ids, artifact_id}`; a send or batch with `to: "claxbot"`; `POST /api/artifacts:new` with `build: "claxbot"`; a person's comment on a thread whose last run ended | the sender (a person, or their agent: the run acts for that person); SameOrigin | `bot.run_start`, or `bot.refused` and 403 `no_flag`, `credits_exhausted`, `not_configured` or `model_not_priced` before any model call |

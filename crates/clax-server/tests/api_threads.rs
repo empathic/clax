@@ -1153,14 +1153,12 @@ async fn reopening_and_deleting_need_a_name_or_the_token() {
         200,
         "the owner shell (token) may"
     );
-    assert_eq!(
-        ts.authed(ts.client.delete(url("")))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
+    // Deleting by hand while an agent is live waits for the owner's browser.
+    let path = format!("/api/artifacts/{aid}/threads/{tid}");
+    let res = ts
+        .confirmed(reqwest::Method::DELETE, &path, json!({}))
+        .await;
+    assert_eq!(res.status(), 200);
 }
 
 #[tokio::test]
@@ -1235,7 +1233,13 @@ async fn agents_reopen_and_delete_only_sent_threads_from_a_live_session() {
         .await
         .unwrap();
     assert!(v["guidance"].is_string(), "{v}");
+    let res = agent(del(&sent), true).send().await.unwrap();
+    assert_eq!(res.status(), 202, "it waits for the owner");
+    let v: Value = res.json().await.unwrap();
+    let held = v["confirmation_id"].as_str().unwrap();
+    ts.confirm(held, true).await;
     let v: Value = agent(del(&sent), true)
+        .header(clax_core::confirm::CONFIRMATION_HEADER, held)
         .send()
         .await
         .unwrap()

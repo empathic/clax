@@ -1,10 +1,13 @@
 //! The inbox (spec 2026-10-06-agent-questions-and-inbox §8.1), one per
 //! person (spec 2026-10-08-multi-agent-multi-person §5.3, §18): list and
 //! search items, the unread summary, one item, and read marks, each over
-//! the caller's own items ([`clax_http::views::inbox::recipient_of`]): the owner's
+//! the caller's own items ([`clax_http::views::inbox::reader_of`]): the owner's
 //! for the owner, a connected person's for their browser. Another
-//! person's item is 404. Every route answers 403 `forbidden` to anyone
-//! else (a LAN viewer, a revoked person), refuses agents, and keeps the
+//! person's item is 404. The owner's agents read and mark the
+//! owner's inbox for them ([`clax_http::views::inbox::views_for`]): their
+//! marks are recorded (`inbox.mark`) and leave unread what still asks the
+//! owner to decide. Every route answers 403 `forbidden` to anyone else (a
+//! LAN viewer, a revoked person, another person's agent), and keeps the
 //! viewer routes' origin rules. The changes the marks make reach clients
 //! through the inbox listener ([`clax_http::views::inbox::listen`]); the responses
 //! carry the unread count after them.
@@ -13,7 +16,9 @@ use super::artifacts::{body, path};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
+use clax_core::visibility::authors_of_working;
 use clax_core::{ArtifactId, CoreError};
+use clax_core::audit::AuditCtx;
 use clax_http::agent::DeniedToGrants;
 use clax_http::error::ApiError;
 use clax_http::identity::Identity;
@@ -21,13 +26,14 @@ use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use clax_http::views::approval::fill_card_docs;
 use clax_http::views::inbox::{
-    out_of_reach, recipient_of, view as inbox_view, views as inbox_views,
+    out_of_reach, question_for, reader_of, views_for, InboxReader,
 };
 use clax_store::inbox::{
-    Agent, InboxQuery, Kind, MAX_GROUP_ROWS, MAX_GROUPS, MAX_PAGE, ReadFilter, is_item_id,
+    Agent, AgentMark, InboxQuery, Kind, MAX_GROUP_ROWS, MAX_GROUPS, MAX_PAGE, ReadFilter, is_item_id,
     stored_time,
 };
 use clax_store::questions::ListStatus;
+use clax_store::visibility::Visibility;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -236,11 +242,13 @@ impl ListQuery {
 /// `strip`, the agent strip, as `GET /api/inbox?group=agent` answers it
 /// to `me` (`None`: the owner): each agent with its person's public ID
 /// (null for the owner's agents) and name, and `own` for the caller's own
-/// person's agents (spec 2026-10-08 §11 "Display").
+/// person's agents (spec 2026-10-08 §11 "Display"). An agent that does not
+/// see an entry's person (`vis`) gets no names of it.
 fn strip_view(
     db: &clax_store::Store,
     strip: &[clax_store::inbox::AgentGroup],
     me: Option<&str>,
+    vis: Option<&Visibility>,
 ) -> clax_core::Result<Value> {
     let mut names = std::collections::HashMap::new();
     let mut out = Vec::with_capacity(strip.len());
@@ -268,8 +276,14 @@ fn strip_view(
                 "approvals": g.approvals,
             })),
         });
+        let seen = vis.is_none_or(|v| v.sees(&authors_of_working(g.person.as_deref()), "", None));
+        if !seen {
+            for k in ["name", "person", "person_name"] {
+                v[k] = Value::Null;
+            }
+        }
         // Another Clax's agent: whose Clax it relays from.
-        if g.relay {
+        if g.relay && seen {
             v["via"] = json!(clax_store::attention::relay_via(&person_name));
         }
         out.push(v);
@@ -287,6 +301,19 @@ fn group_cursor(n: clax_store::inbox::GroupNext) -> String {
         GroupNext::Read(Some(s)) => format!("r{s}"),
         GroupNext::Read(None) => "r".into(),
     }
+}
+
+/// 400 `invalid_query` for a search by an agent that does not see every
+/// author: a match would tell it words it may not read.
+fn searchable(q: &InboxQuery, vis: Option<&Visibility>) -> clax_core::Result<()> {
+    if q.text.is_some() && vis.is_some_and(|v| !v.is_all()) {
+        return Err(CoreError::invalid(
+            "invalid_query",
+            "an agent cannot search the inbox here: it holds text from people \
+             whose words agents may not read yet; filter by kind, artifact or date",
+        ));
+    }
+    Ok(())
 }
 
 fn query_of<T>(q: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
@@ -343,8 +370,7 @@ pub async fn list(
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
     q: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    d.refuse_agents()?;
-    let me = recipient_of(&s, &who).await?;
+    let by = reader_of(&s, &d, &who).await?;
     let hosted = s.hosted.is_some();
     let q = query_of(q)?;
     let tags = super::tags::tag_params(raw.as_deref());
@@ -357,10 +383,11 @@ pub async fn list(
             }
             let out = s
                 .store_call(move |db| {
+                    let (vis, me) = (by.visibility(db)?, by.recipient);
                     let hidden = out_of_reach(db, me.as_deref(), hosted)?;
                     let strip = db.inbox_agents_but(me.as_deref(), &hidden)?;
                     Ok(json!({
-                        "agents": strip_view(db, &strip, me.as_deref())?,
+                        "agents": strip_view(db, &strip, me.as_deref(), vis.as_ref())?,
                         "unread": db.inbox_unread_but(me.as_deref(), &hidden)?,
                     }))
                 })
@@ -393,7 +420,7 @@ pub async fn list(
         until: q.until,
         tag: Some(Tags::List(tags)),
     }
-    .query(me.clone())?;
+    .query(by.recipient.clone())?;
     iq.waiting = match q.waiting.as_deref() {
         None | Some("" | "0") => false,
         Some("1") => true,
@@ -439,6 +466,8 @@ pub async fn list(
     // waits in the bulk lane. An unfiltered page reads one page and the
     // unread count.
     let job = move |db: &clax_store::Store| {
+        let (vis, me) = (by.visibility(db)?, by.recipient);
+        searchable(&iq, vis.as_ref())?;
         let mut iq = with_tags(db, iq)?;
         iq.out_of_reach = out_of_reach(db, me.as_deref(), hosted)?;
         // What a person may not read is out of a search's and a tag
@@ -451,7 +480,7 @@ pub async fn list(
             let (groups, next) = db.inbox_groups(&iq, rows)?;
             let mut views = Vec::with_capacity(groups.len());
             for g in &groups {
-                let items = inbox_views(db, &g.items, hosted)?;
+                let items = views_for(db, &g.items, hosted, vis.as_ref())?;
                 // The artifact as its items name it (a deleted one by its ID alone).
                 let artifact = match &g.artifact_id {
                     Some(_) => items.first().map_or(Value::Null, |i| i["artifact"].clone()),
@@ -471,7 +500,7 @@ pub async fn list(
         } else {
             let (rows, next) = db.inbox_list(&iq)?;
             json!({
-                "items": inbox_views(db, &rows, hosted)?,
+                "items": views_for(db, &rows, hosted, vis.as_ref())?,
                 "next_cursor": next.map(|n| n.to_string()),
             })
         };
@@ -512,12 +541,12 @@ pub async fn summary(
     who: Identity,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Result<Json<Value>, ApiError> {
-    d.refuse_agents()?;
-    let me = recipient_of(&s, &who).await?;
+    let by = reader_of(&s, &d, &who).await?;
     let hosted = s.hosted.is_some();
     let tags = super::tags::tag_params(raw.as_deref());
     let mut out = s
         .store_call(move |db| {
+            let (vis, me) = (by.visibility(db)?, by.recipient);
             let tag_ids = db.tag_filter_ids(&tags)?;
             let hidden = out_of_reach(db, me.as_deref(), hosted)?;
             // What a person may not read matches no tag filter: its items
@@ -552,7 +581,9 @@ pub async fn summary(
             }
             let questions = open
                 .iter()
-                .map(|q| clax_http::views::question::view(db, q))
+                .map(|q| {
+                    clax_http::views::question::view(db, q).map(|v| question_for(v, vis.as_ref()))
+                })
                 .collect::<clax_core::Result<Vec<_>>>()?;
             let (rows, _) = db.inbox_list(&InboxQuery {
                 recipient: me.clone(),
@@ -579,7 +610,7 @@ pub async fn summary(
                 "unread": db.inbox_unread_but(me.as_deref(), &hidden)?,
                 "waiting": waiting,
                 "questions": questions,
-                "latest": inbox_views(db, &rows, hosted)?,
+                "latest": views_for(db, &rows, hosted, vis.as_ref())?,
             }))
         })
         .await?;
@@ -623,39 +654,56 @@ pub async fn get_one(
     who: Identity,
     p: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    d.refuse_agents()?;
-    let me = recipient_of(&s, &who).await?;
+    let by = reader_of(&s, &d, &who).await?;
     let hosted = s.hosted.is_some();
     let id = item_id(p)?;
     let mut item = s
         .store_call(move |db| {
+            let (vis, me) = (by.visibility(db)?, by.recipient);
             let i = item_in_reach(db, &id, me.as_deref(), hosted)?;
-            inbox_view(db, &i, hosted)
+            Ok(views_for(db, &[i], hosted, vis.as_ref())?.remove(0))
         })
         .await?;
     fill_card_docs(&s, &mut item).await;
     Ok(Json(json!({"item": item})))
 }
 
-/// Marks `me`'s item `id` read or unread → `{item, unread}`.
+/// Marks `by`'s item `id` read or unread → `{item, unread}`; for an agent
+/// `{item, unread, undecided}`, its item left unread while it still asks
+/// the person to decide.
 async fn mark_one(
     s: AppState,
-    me: Option<String>,
+    ctx: AuditCtx,
+    by: InboxReader,
     id: String,
     read: bool,
 ) -> Result<Json<Value>, ApiError> {
     let hosted = s.hosted.is_some();
     let mut out = s
         .store_call(move |db| {
-            let me = me.as_deref();
+            let vis = by.visibility(db)?;
+            let me = by.recipient.as_deref();
             item_in_reach(db, &id, me, hosted)?;
-            db.inbox_mark(std::slice::from_ref(&id), read, me)?;
+            let undecided = if by.agent {
+                let what = AgentMark::Ids {
+                    ids: vec![id.clone()],
+                    read,
+                };
+                Some(db.inbox_mark_by_agent(&ctx, &what, me)?.undecided)
+            } else {
+                db.inbox_mark(std::slice::from_ref(&id), read, me)?;
+                None
+            };
             let i = db.inbox_item(&id, me)?.ok_or(CoreError::NotFound)?;
             let hidden = out_of_reach(db, me, hosted)?;
-            Ok(json!({
-                "item": inbox_view(db, &i, hosted)?,
+            let mut out = json!({
+                "item": views_for(db, &[i], hosted, vis.as_ref())?.remove(0),
                 "unread": db.inbox_unread_but(me, &hidden)?,
-            }))
+            });
+            if let Some(n) = undecided {
+                out["undecided"] = json!(n);
+            }
+            Ok(out)
         })
         .await?;
     fill_card_docs(&s, &mut out).await;
@@ -670,11 +718,11 @@ pub async fn read_one(
     d: DeniedToGrants,
     _o: SameOrigin,
     who: Identity,
+    audit: AuditCtx,
     p: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    d.refuse_agents()?;
-    let me = recipient_of(&s, &who).await?;
-    mark_one(s, me, item_id(p)?, true).await
+    let by = reader_of(&s, &d, &who).await?;
+    mark_one(s, audit, by, item_id(p)?, true).await
 }
 
 /// `POST /api/inbox/<id>/unread` (the owner, or a connected person) →
@@ -684,11 +732,11 @@ pub async fn unread_one(
     d: DeniedToGrants,
     _o: SameOrigin,
     who: Identity,
+    audit: AuditCtx,
     p: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    d.refuse_agents()?;
-    let me = recipient_of(&s, &who).await?;
-    mark_one(s, me, item_id(p)?, false).await
+    let by = reader_of(&s, &d, &who).await?;
+    mark_one(s, audit, by, item_id(p)?, false).await
 }
 
 #[derive(Deserialize)]
@@ -714,17 +762,19 @@ pub struct ReadBody {
 /// `{all: true, filter?: {q, kind, artifact, agent, since, until, tag}, upto?,
 /// except?}` (every unread item matching the filter, up to item `seq`
 /// `upto`, the newest the client showed, but the item IDs `except`, at
-/// most 500) → `{marked, unread}`. 400 `invalid_query` for
+/// most 500) → `{marked, unread}`. The owner's agent gets
+/// `undecided` too: how many unread items still ask the owner to decide,
+/// which its marks leave unread. 400 `invalid_query` for
 /// neither or both, too many IDs, or a bad filter.
 pub async fn read_many(
     State(s): State<AppState>,
     d: DeniedToGrants,
     _o: SameOrigin,
     who: Identity,
+    audit: AuditCtx,
     req: Result<Json<ReadBody>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    d.refuse_agents()?;
-    let me = recipient_of(&s, &who).await?;
+    let by = reader_of(&s, &d, &who).await?;
     let b = body(req)?;
     enum Mark {
         Ids(Vec<String>),
@@ -745,7 +795,7 @@ pub async fn read_many(
             Mark::Ids(ids)
         }
         (None, true) => {
-            let mut q = b.filter.unwrap_or_default().query(me.clone())?;
+            let mut q = b.filter.unwrap_or_default().query(by.recipient.clone())?;
             q.upto = b.upto;
             let except = b.except.unwrap_or_default();
             if except.len() > MAX_MARK_IDS {
@@ -762,20 +812,38 @@ pub async fn read_many(
     let hosted = s.hosted.is_some();
     let out = s
         .store_call(move |db| {
+            let (vis, agent, me) = (by.visibility(db)?, by.agent, by.recipient);
             let hidden = out_of_reach(db, me.as_deref(), hosted)?;
+            let mut undecided = None;
+            let mut by_agent = |what: AgentMark| -> clax_core::Result<usize> {
+                let m = db.inbox_mark_by_agent(&audit, &what, me.as_deref())?;
+                undecided = Some(m.undecided);
+                Ok(m.marked)
+            };
             let marked = match mark {
+                Mark::Ids(ids) if agent => by_agent(AgentMark::Ids { ids, read: true })?,
                 Mark::Ids(ids) => db.inbox_mark(&ids, true, me.as_deref())?,
                 Mark::All(q) => {
+                    searchable(&q, vis.as_ref())?;
                     let mut q = with_tags(db, *q)?;
                     q.out_of_reach = hidden.clone();
                     if q.text.is_some() || !q.tags.is_empty() {
                         q.text_withheld_at =
                             clax_http::views::inbox::text_withheld_at(db, me.as_deref(), hosted)?;
                     }
-                    db.inbox_mark_all(&q)?
+                    if agent {
+                        by_agent(AgentMark::All(Box::new(q)))?
+                    } else {
+                        db.inbox_mark_all(&q)?
+                    }
                 }
             };
-            Ok(json!({"marked": marked, "unread": db.inbox_unread_but(me.as_deref(), &hidden)?}))
+            let mut out =
+                json!({"marked": marked, "unread": db.inbox_unread_but(me.as_deref(), &hidden)?});
+            if let Some(n) = undecided {
+                out["undecided"] = json!(n);
+            }
+            Ok(out)
         })
         .await?;
     Ok(Json(out))

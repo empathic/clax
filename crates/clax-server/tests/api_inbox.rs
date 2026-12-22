@@ -1402,3 +1402,261 @@ async fn a_group_pages_through_its_cursors_to_the_end_listing_each_item_once() {
     every.sort();
     assert_eq!(once, every, "every item of the group");
 }
+
+/// `method path` as the owner's agent: the token with its session, or with
+/// the agent-channel marker alone (`sid` `None`). (status, body).
+async fn as_agent(
+    ts: &TestServer,
+    sid: Option<&str>,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let mut r = ts.authed(ts.client.request(method, format!("{}{path}", ts.base)));
+    r = match sid {
+        Some(sid) => r.header("x-clax-session", sid),
+        None => r.header("x-clax-channel", "agent"),
+    };
+    if let Some(b) = body {
+        r = r.json(&b);
+    }
+    let r = r.send().await.unwrap();
+    let status = r.status().as_u16();
+    (status, r.json().await.unwrap_or(Value::Null))
+}
+
+/// The `inbox.mark` events recorded so far, as (actor, body).
+fn marks(ts: &TestServer) -> Vec<(Value, Value)> {
+    ts.store
+        .events_after(0, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "inbox.mark")
+        .map(|e| {
+            (
+                serde_json::from_str(&e.actor).unwrap(),
+                serde_json::from_str(&e.body).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_owners_agent_reads_and_marks_the_owners_inbox() {
+    let ts = TestServer::spawn().await;
+    let (sid, aid, tid) = owner_thread(&ts).await;
+    ts.reply_as_agent(&sid, &aid, &tid, "Done: blue").await;
+    let by_hand = get(&ts, "/api/inbox").await;
+    for who in [Some(sid.as_str()), None] {
+        let (status, v) = as_agent(&ts, who, reqwest::Method::GET, "/api/inbox", None).await;
+        assert_eq!((status, &v), (200, &by_hand), "{who:?}: the owner's list");
+        let (status, v) =
+            as_agent(&ts, who, reqwest::Method::GET, "/api/inbox/summary", None).await;
+        assert_eq!((status, v["unread"].as_u64()), (200, Some(2)), "{v}");
+        // With one person alone every word is theirs or their agents'.
+        let (status, v) =
+            as_agent(&ts, who, reqwest::Method::GET, "/api/inbox?q=blue", None).await;
+        assert_eq!((status, item_ids(&v).len()), (200, 1), "{v}");
+    }
+    let id = item_ids(&get(&ts, "/api/inbox?kind=reply").await)[0].clone();
+    let path = format!("/api/inbox/{id}");
+    let (status, v) = as_agent(&ts, Some(&sid), reqwest::Method::GET, &path, None).await;
+    assert_eq!(
+        (status, v["item"]["reply"]["body"].as_str()),
+        (200, Some("Done: blue"))
+    );
+
+    // One item read, then unread: each recorded as the agent's.
+    let post = reqwest::Method::POST;
+    let read = format!("{path}/read");
+    let (status, v) = as_agent(&ts, Some(&sid), post.clone(), &read, None).await;
+    assert_eq!(
+        (status, v["item"]["read"].as_bool(), v["unread"].as_u64()),
+        (200, Some(true), Some(1)),
+        "{v}"
+    );
+    assert_eq!(v["undecided"], 0, "{v}");
+    let (status, v) = as_agent(&ts, None, post.clone(), &format!("{path}/unread"), None).await;
+    assert_eq!(
+        (status, v["item"]["read"].as_bool(), v["unread"].as_u64()),
+        (200, Some(false), Some(2)),
+        "{v}"
+    );
+    let seen = marks(&ts);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(
+        (&seen[0].1["read"], &seen[0].1["marked"], &seen[0].1["item_id"]),
+        (&json!(true), &json!(1), &json!(id))
+    );
+    assert_eq!(seen[1].1["read"], false);
+    for (actor, _) in &seen {
+        assert_ne!(actor["type"], "owner", "the agent did it: {actor}");
+    }
+
+    // All, up to what it saw.
+    let upto = by_hand["items"][0]["seq"].clone();
+    let (status, v) = as_agent(
+        &ts,
+        Some(&sid),
+        post.clone(),
+        "/api/inbox/read",
+        Some(json!({"all": true, "upto": upto})),
+    )
+    .await;
+    assert_eq!((status, v["marked"].as_u64()), (200, Some(2)), "{v}");
+    assert_eq!((&v["unread"], &v["undecided"]), (&json!(0), &json!(0)));
+    // Marking what is read changes nothing and records nothing.
+    let (status, v) = as_agent(
+        &ts,
+        Some(&sid),
+        post,
+        "/api/inbox/read",
+        Some(json!({"ids": [id]})),
+    )
+    .await;
+    assert_eq!((status, v["marked"].as_u64()), (200, Some(0)), "{v}");
+    assert_eq!(marks(&ts).len(), 3);
+    // The owner's own marks are not recorded.
+    ts.post_json("/api/inbox/read", json!({"all": true})).await;
+    assert_eq!(marks(&ts).len(), 3);
+}
+
+#[tokio::test]
+async fn an_agents_marks_leave_what_the_owner_must_decide() {
+    let ts = TestServer::spawn().await;
+    let (sid, aid, tid) = owner_thread(&ts).await;
+    ts.reply_as_agent(&sid, &aid, &tid, "Done").await;
+    let q = ts
+        .ask(
+            &sid,
+            json!({"source": "ask", "questions": [{"question": "Teal?", "header": "Colour",
+                "options": [{"label": "Teal"}, {"label": "Amber"}]}]}),
+        )
+        .await;
+    let item = item_ids(&get(&ts, "/api/inbox?kind=question").await)[0].clone();
+    let post = reqwest::Method::POST;
+    // By ID alone, among others, and with all.
+    let (status, v) = as_agent(
+        &ts,
+        Some(&sid),
+        post.clone(),
+        &format!("/api/inbox/{item}/read"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, v["item"]["read"].as_bool(), v["undecided"].as_u64()),
+        (200, Some(false), Some(1)),
+        "{v}"
+    );
+    assert_eq!(marks(&ts).len(), 0, "nothing changed");
+    let (_, v) = as_agent(
+        &ts,
+        Some(&sid),
+        post.clone(),
+        "/api/inbox/read",
+        Some(json!({"ids": [item]})),
+    )
+    .await;
+    assert_eq!((&v["marked"], &v["undecided"]), (&json!(0), &json!(1)));
+    let (status, v) = as_agent(
+        &ts,
+        Some(&sid),
+        post,
+        "/api/inbox/read",
+        Some(json!({"all": true})),
+    )
+    .await;
+    assert_eq!(
+        (status, &v["marked"], &v["unread"], &v["undecided"]),
+        (200, &json!(2), &json!(1), &json!(1)),
+        "{v}"
+    );
+    // The question is the owner's to answer still, and no agent answers it.
+    let qid = q["question"]["id"].as_str().unwrap();
+    let (status, v) = as_agent(
+        &ts,
+        Some(&sid),
+        reqwest::Method::POST,
+        &format!("/api/questions/{qid}/answer"),
+        Some(json!({"answers": {}})),
+    )
+    .await;
+    assert_eq!(
+        (status, v["error"]["code"].as_str()),
+        (403, Some("not_for_agents"))
+    );
+    // The owner's own mark still marks it.
+    let v: Value = ts
+        .post_json("/api/inbox/read", json!({"all": true}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((&v["marked"], &v["unread"]), (&json!(1), &json!(0)), "{v}");
+    assert!(v.get("undecided").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn another_persons_agent_reaches_no_inbox() {
+    let w = with_sam().await;
+    w.ask("Teal or amber?", None).await;
+    let (_, sams) = w.get_as(&w.cookie, "/api/inbox").await;
+    let item = item_ids(&sams)[0].clone();
+    for (m, path, body) in [
+        ("GET", "/api/inbox".to_string(), None),
+        ("GET", "/api/inbox/summary".into(), None),
+        ("GET", format!("/api/inbox/{item}"), None),
+        ("POST", format!("/api/inbox/{item}/read"), Some(json!({}))),
+        ("POST", "/api/inbox/read".into(), Some(json!({"all": true}))),
+    ] {
+        let r = w.sam.agent(m, &path, Some(&w.session), body).await;
+        let status = r.status().as_u16();
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(
+            (status, v["error"]["code"].as_str()),
+            (403, Some("forbidden")),
+            "{m} {path}: {v}"
+        );
+    }
+    // The owner's agent reaches the owner's inbox alone: Sam's item is not
+    // there, and is not found by its ID.
+    let (status, v) = as_agent(
+        &w.ts,
+        None,
+        reqwest::Method::GET,
+        &format!("/api/inbox/{item}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "{v}");
+    let (status, v) = as_agent(&w.ts, None, reqwest::Method::GET, "/api/inbox", None).await;
+    assert_eq!(status, 200);
+    assert!(!item_ids(&v).contains(&item), "{v}");
+    // It learns that a machine connected, and not whose.
+    let c = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "connection")
+        .expect("Sam's machine connected");
+    let keys: Vec<&String> = c["connection"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["id", "status"], "{c}");
+    // With Sam's words withheld, no search tells of them.
+    let (status, v) =
+        as_agent(&w.ts, None, reqwest::Method::GET, "/api/inbox?q=sam", None).await;
+    assert_eq!(
+        (status, v["error"]["code"].as_str()),
+        (400, Some("invalid_query")),
+        "{v}"
+    );
+    let (status, v) = as_agent(
+        &w.ts,
+        None,
+        reqwest::Method::POST,
+        "/api/inbox/read",
+        Some(json!({"all": true, "filter": {"q": "sam"}})),
+    )
+    .await;
+    assert_eq!(status, 400, "{v}");
+}

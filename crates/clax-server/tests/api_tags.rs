@@ -800,9 +800,32 @@ async fn a_grant_of_the_owners_row_manages_tags_and_applies_them_anywhere() {
     )
     .await;
     assert_eq!((s, &v["tag"]["colour"]), (200, &json!("pink")), "{v}");
+    // Its delete waits for the owner's confirmation.
+    let path = format!("/api/tags/{id}");
+    let (s, v) = json_of(mine.agent("DELETE", &path, Some(&sid), None).await).await;
+    assert_eq!(
+        (s, &v["status"]),
+        (202, &json!("confirmation_pending")),
+        "{v}"
+    );
+    let held = v["confirmation_id"].as_str().unwrap().to_string();
+    ts.confirm(&held, true).await;
     let (s, v) = json_of(
-        mine.agent("DELETE", &format!("/api/tags/{id}"), Some(&sid), None)
-            .await,
+        mine.call(clax_testkit::Call {
+            method: "DELETE",
+            path: &path,
+            authorization: Some(format!("Clax-Grant {}", mine.access())),
+            headers: vec![
+                ("x-clax-session", sid.clone()),
+                (
+                    clax_core::remote::SESSION_SECRET_HEADER,
+                    mine.secret_of(&sid).unwrap(),
+                ),
+                (clax_core::confirm::CONFIRMATION_HEADER, held),
+            ],
+            ..Default::default()
+        })
+        .await,
     )
     .await;
     assert_eq!((s, &v["artifacts"]), (200, &json!(1)), "{v}");

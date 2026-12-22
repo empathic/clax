@@ -281,7 +281,6 @@ async fn no_agent_and_no_page_approves() {
     for (m, path) in [
         (Method::PUT, &approve),
         (Method::DELETE, &withdraw),
-        (Method::GET, &read),
     ] {
         let (status, body) = send(
             authed(&ts, m.clone(), path)
@@ -295,6 +294,13 @@ async fn no_agent_and_no_page_approves() {
             "{m} {path}: {body}"
         );
     }
+    // It reads what the owner reads there, and approves nothing by it.
+    let (_, by_hand) = send(authed(&ts, Method::GET, &read)).await;
+    let (status, body) =
+        send(authed(&ts, Method::GET, &read).header("x-clax-session", &session)).await;
+    assert_eq!((status, &body), (200, &by_hand));
+    assert_eq!(body["pending"], pending);
+    assert_eq!(body["in_force"], json!({}));
     // A page, through the owner's shell.
     let (status, body) = send(
         approval(&ts, &aid)
@@ -313,6 +319,8 @@ async fn no_agent_and_no_page_approves() {
         .agent("PUT", &approve, Some(&sam_session), Some(shown(&pending)))
         .await;
     assert_eq!(res.status(), 403, "{}", res.text().await.unwrap());
+    let res = sam.agent("GET", &read, Some(&sam_session), None).await;
+    assert_eq!(res.status(), 403, "{}", res.text().await.unwrap());
     // A person's browser at the owner's artifact: not theirs to approve.
     let v = ts.store.viewer_of_grant(&sam.grant_id()).unwrap();
     let (status, body) = send(
@@ -327,7 +335,6 @@ async fn no_agent_and_no_page_approves() {
     for (m, path) in [
         (Method::PUT, &approve),
         (Method::DELETE, &withdraw),
-        (Method::GET, &read),
     ] {
         let (status, body) = send(
             authed(&ts, m.clone(), path)
@@ -341,6 +348,14 @@ async fn no_agent_and_no_page_approves() {
             "{m} {path}: {body}"
         );
     }
+    // An agent's request a page made reads nothing.
+    let (status, body) = send(
+        authed(&ts, Method::GET, &read)
+            .header("x-clax-channel", "agent")
+            .header("x-clax-via", "page"),
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
     // A request from another origin, approving or withdrawing.
     let (status, body) = send(
         approval(&ts, &aid)

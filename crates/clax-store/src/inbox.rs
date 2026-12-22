@@ -17,6 +17,7 @@
 
 use super::Store;
 use super::questions::{QuestionRow, Status};
+use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
 use clax_core::working::Ended;
 use clax_core::{CoreError, Result, new_ulid};
 use rusqlite::types::Value as Sql;
@@ -206,11 +207,33 @@ pub struct InboxQuery {
     /// Artifacts out of the recipient's reach (on a hosted daemon): none of
     /// their items matches, is counted or is marked.
     pub out_of_reach: Vec<String>,
+    /// Mark-all only: leave every item that still asks the recipient to
+    /// decide unread ([`UNDECIDED_ALL`]), as an agent's marks do.
+    pub leave_undecided: bool,
     /// Only what waits on the recipient ([`WAITING`]): an open question, an
     /// undecided approval request, and an agent's reply that is the newest
     /// comment of an open thread. A page of them is oldest first, with no
     /// next cursor.
     pub waiting: bool,
+}
+
+/// What an agent marks for its person ([`Store::inbox_mark_by_agent`]).
+#[derive(Clone, Debug)]
+pub enum AgentMark {
+    /// These items, read or unread.
+    Ids { ids: Vec<String>, read: bool },
+    /// Every unread item the query matches, read.
+    All(Box<InboxQuery>),
+}
+
+/// What [`Store::inbox_mark_by_agent`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentMarked {
+    /// Items changed.
+    pub marked: usize,
+    /// The recipient's unread items that still ask them to decide, after
+    /// the mark: an agent leaves these unread.
+    pub undecided: i64,
 }
 
 /// One change to `inbox_items` in a committed transaction: the item `seq`
@@ -455,6 +478,9 @@ fn build(q: &InboxQuery, shape: Shape, now: &str) -> Built {
             // An approval item stays unread until its request is decided
             // (spec 2026-10-08 §9.5): deciding reads it.
             wh.push(format!("NOT {UNDECIDED}"));
+            if q.leave_undecided {
+                wh.push(format!("NOT {UNDECIDED_ALL}"));
+            }
         }
         Shape::Page | Shape::GroupRows | Shape::Count(_) | Shape::Groups => {
             let what = match shape {
@@ -738,6 +764,27 @@ macro_rules! undecided {
     };
 }
 const UNDECIDED: &str = undecided!();
+/// Whether item `i` still asks its recipient to decide: an open question,
+/// an open approval request, a pending connection request, an open remote
+/// connection request or a pending queue request. An agent never marks one
+/// read: the person's own look, or their decision, does.
+macro_rules! undecided_all {
+    () => {
+        concat!(
+            "(",
+            undecided!(),
+            " OR (+i.kind = 'question' AND EXISTS (SELECT 1 FROM questions q
+                WHERE q.id = i.question_id AND q.status = 'open'))
+             OR (+i.kind = 'connection' AND EXISTS (SELECT 1 FROM grants g
+                WHERE g.id = i.grant_id AND g.status = 'pending'))
+             OR (+i.kind = 'remote_request' AND EXISTS (SELECT 1 FROM remote_requests r
+                WHERE r.id = json_extract(i.detail_json, '$.request_id') AND r.status = 'open'))
+             OR (+i.kind = 'queue_request' AND EXISTS (SELECT 1 FROM queue_requests r
+                WHERE r.id = json_extract(i.detail_json, '$.request_id') AND r.status = 'pending')))"
+        )
+    };
+}
+const UNDECIDED_ALL: &str = undecided_all!();
 /// The items that wait on their recipient:
 /// an open question, an undecided approval request ([`UNDECIDED`]), and
 /// an agent's reply that is still its open thread's newest comment, so the
@@ -760,6 +807,20 @@ pub(super) const MARK_READ: &str = concat!(
     WHERE id IN (SELECT value FROM json_each(?1)) AND +COALESCE(recipient, '') = ?3
       AND read_at IS NULL AND NOT ",
     undecided!()
+);
+/// As [`MARK_READ`], leaving every undecided item unread
+/// ([`UNDECIDED_ALL`]): an agent's mark.
+pub(super) const MARK_READ_DECIDED: &str = concat!(
+    "UPDATE inbox_items AS i SET read_at = ?2
+    WHERE id IN (SELECT value FROM json_each(?1)) AND +COALESCE(recipient, '') = ?3
+      AND read_at IS NULL AND NOT ",
+    undecided_all!()
+);
+/// How many of recipient `?1`'s unread items still ask them to decide.
+pub(super) const UNREAD_UNDECIDED: &str = concat!(
+    "SELECT count(*) FROM inbox_items i INDEXED BY inbox_unread
+    WHERE COALESCE(i.recipient, '') = ?1 AND i.read_at IS NULL AND ",
+    undecided_all!()
 );
 /// Marks recipient `?2`'s items `?1` unread.
 pub(super) const MARK_UNREAD: &str = "UPDATE inbox_items SET read_at = NULL
@@ -2127,6 +2188,65 @@ impl Store {
         let b = build(q, Shape::MarkAll, &self.now());
         self.with_tx(|tx| Ok(tx.execute(&b.sql, params_from_iter(b.args.iter()))?))
             .map_err(|e| search_error(e, b.searched))
+    }
+
+    /// An agent marks `recipient`'s items for them, recorded as `inbox.mark`
+    /// (by `ctx`) in the same transaction when anything changed. Items that
+    /// still ask the recipient to decide stay unread ([`AgentMarked`]);
+    /// another recipient's are left as they are.
+    ///
+    /// # Errors
+    /// `invalid_query` when the search text of [`AgentMark::All`] cannot be
+    /// used.
+    pub fn inbox_mark_by_agent(
+        &self,
+        ctx: &AuditCtx,
+        what: &AgentMark,
+        recipient: Option<&str>,
+    ) -> Result<AgentMarked> {
+        let now = self.now();
+        let r = recipient_key(recipient);
+        let (read, sql, args, searched) = match what {
+            AgentMark::Ids { ids, read } => {
+                let json = Sql::Text(super::feedback::id_array(ids));
+                let r = Sql::Text(r.into());
+                let (sql, args) = if *read {
+                    (MARK_READ_DECIDED, vec![json, Sql::Text(now.clone()), r])
+                } else {
+                    (MARK_UNREAD, vec![json, r])
+                };
+                (*read, sql.to_string(), args, false)
+            }
+            AgentMark::All(q) => {
+                let q = InboxQuery {
+                    recipient: recipient.map(str::to_string),
+                    leave_undecided: true,
+                    ..(**q).clone()
+                };
+                let b = build(&q, Shape::MarkAll, &now);
+                (true, b.sql, b.args, b.searched)
+            }
+        };
+        self.with_tx(|tx| {
+            let marked = tx.execute(&sql, params_from_iter(args.iter()))?;
+            if marked > 0 {
+                let mut rec = AuditRecord::new(AuditKind::InboxMark, now.clone())
+                    .with("read", read)
+                    .with("marked", marked);
+                // One item is named; more are counted.
+                if let AgentMark::Ids { ids, .. } = what
+                    && let [id] = ids.as_slice()
+                {
+                    rec = rec.with("item_id", id.as_str());
+                }
+                self.record_audit(tx, ctx, rec)?;
+            }
+            Ok(AgentMarked {
+                marked,
+                undecided: tx.query_row(UNREAD_UNDECIDED, params![r], |x| x.get(0))?,
+            })
+        })
+        .map_err(|e| search_error(e, searched))
     }
 
     /// The automatic push of local version `n` of `aid` to remote `rid` was

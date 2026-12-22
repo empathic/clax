@@ -6,8 +6,7 @@
 
 use clax_core::audit::AuditCtx;
 use clax_store::approvals::{Scope, Via};
-use clax_testkit::TestClient;
-use clax_testkit::TestServer;
+use clax_testkit::{Call, TestClient, TestServer};
 use serde_json::{Value, json};
 
 /// `(status, body)` of a response.
@@ -101,6 +100,28 @@ impl People {
 
     async fn sam_agent(&self, sid: &str, m: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         json_of(self.sam.agent(m, path, Some(sid), body).await).await
+    }
+
+    /// Sam's agent makes the call with confirmation `held`.
+    async fn sam_agent_confirmed(&self, m: &str, path: &str, held: &str) -> (u16, Value) {
+        let sid = &self.sam_session;
+        let secret = self.sam.secret_of(sid).unwrap();
+        json_of(
+            self.sam
+                .call(Call {
+                    method: m,
+                    path,
+                    authorization: Some(format!("Clax-Grant {}", self.sam.access())),
+                    headers: vec![
+                        ("x-clax-session", sid.clone()),
+                        (clax_core::remote::SESSION_SECRET_HEADER, secret),
+                        (clax_core::confirm::CONFIRMATION_HEADER, held.to_string()),
+                    ],
+                    ..Default::default()
+                })
+                .await,
+        )
+        .await
     }
 
     /// Sam's agent `sid` publishes a version of `aid` over `if_version`.
@@ -1899,16 +1920,29 @@ async fn deleting_the_artifact_or_revoking_the_creator_drops_the_raise() {
         )
         .await;
     assert_eq!(status, 200, "{v}");
-    // The first artifact deleted: the raise keeps the second only.
+    // Sam's agent asks to delete the first artifact: nothing is deleted
+    // until the owner confirms, and neither the agent nor Sam may.
+    let path = format!("/api/artifacts/{notes}");
+    let (status, v) = p.sam_agent(&p.sam_session, "DELETE", &path, None).await;
+    assert_eq!((status, &v["status"]), (202, &json!("confirmation_pending")), "{v}");
+    let held = v["confirmation_id"].as_str().unwrap().to_string();
+    let approve = json!({"approve": true});
+    let answer = format!("/api/confirmations/{held}");
     let (status, v) = p
-        .sam_agent(
-            &p.sam_session,
-            "DELETE",
-            &format!("/api/artifacts/{notes}"),
-            None,
-        )
+        .sam_agent(&p.sam_session, "POST", &answer, Some(approve.clone()))
         .await;
-    assert!(status < 300, "{v}");
+    assert_eq!(status, 403, "{v}");
+    let (status, v) = p.sams_browser("POST", &answer, Some(approve)).await;
+    assert_eq!(status, 403, "{v}");
+    let (status, v) = p.sam_agent_confirmed("DELETE", &path, &held).await;
+    assert_eq!((status, &v["status"]), (202, &json!("confirmation_pending")), "{v}");
+    let (status, _) = p.sam_agent(&p.sam_session, "GET", &path, None).await;
+    assert_eq!(status, 200);
+    // Confirmed and asked again, it is deleted: the raise keeps the second
+    // artifact only.
+    p.ts.confirm(&held, true).await;
+    let (status, v) = p.sam_agent_confirmed("DELETE", &path, &held).await;
+    assert_eq!(status, 204, "{v}");
     let (_, v) = p.mias_browser("GET", "/api/people/me", None).await;
     let card = v["agents"]
         .as_array()

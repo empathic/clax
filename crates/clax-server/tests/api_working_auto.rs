@@ -167,10 +167,11 @@ async fn session_end_and_artifact_delete_clear() {
     let (sid, aid, _) = setup(&ts, "claude").await;
     take(&ts, &sid, "piggyback").await;
     let mut ev = ts.events("?types=working").await;
-    ts.authed(ts.client.delete(format!("{}/api/artifacts/{aid}", ts.base)))
-        .send()
-        .await
-        .unwrap();
+    let path = format!("/api/artifacts/{aid}");
+    let r = ts
+        .confirmed(reqwest::Method::DELETE, &path, json!({}))
+        .await;
+    assert_eq!(r.status(), 204);
     assert_eq!(ev.next_named("working").await["working"], json!([]));
 }
 

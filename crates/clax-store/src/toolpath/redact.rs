@@ -455,6 +455,7 @@ fn body_class(kind: &str, field: &str) -> Class {
         ) => Safe,
         ("queue_request.answer", "request_id" | "answer" | "queue_id") => Safe,
         ("queue_request.close", "request_id" | "status") => Safe,
+        ("inbox.mark", "read" | "marked" | "item_id") => Safe,
         ("confirmation.answer", "confirmation_id" | "decision" | "answer") => Safe,
         ("passkey.add", "credential_id" | "alg") => Safe,
         ("passkey.remove", "credential_id" | "reason") => Safe,

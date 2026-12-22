@@ -1681,6 +1681,15 @@ impl Event<'_> {
                 self.show("status"),
                 self.show("request_id")
             ),
+            Some(K::InboxMark) => format!(
+                "Marked {} of its person's inbox items {}",
+                self.show("marked"),
+                if self.show("read") == "false" {
+                    "unread"
+                } else {
+                    "read"
+                }
+            ),
             Some(K::ConfirmationAnswer) => format!(
                 "{} confirmation {} ({})",
                 if self.str("answer") == Some("approve") {

@@ -255,11 +255,25 @@ pub fn run(cli: &crate::Cli, home: &Home, a: &Args) -> anyhow::Result<()> {
     }
 }
 
+/// Of the unread items, those an agent's mark leaves for its person: they
+/// ask for a decision. Empty for the person by hand.
+fn undecided(r: &Value) -> String {
+    match r["undecided"].as_i64() {
+        Some(n) if n > 0 => format!(", {n} for the person to decide"),
+        _ => String::new(),
+    }
+}
+
 fn print_marked(cli: &crate::Cli, r: &Value) {
     if cli.json {
         println!("{r}");
     } else {
-        println!("marked {} ({} unread)", r["marked"], r["unread"]);
+        println!(
+            "marked {} ({} unread{})",
+            r["marked"],
+            r["unread"],
+            undecided(r)
+        );
     }
 }
 
@@ -351,7 +365,10 @@ fn text(i: &Value) -> String {
         "finished" => s(&i["work"]["message"]),
         _ => String::new(),
     };
-    if i["gone"] == true {
+    // What an agent's person has not let it read.
+    if i["withheld"] == true {
+        format!("{t} (withheld)").trim().to_string()
+    } else if i["gone"] == true {
         format!("{t} (gone)").trim().to_string()
     } else {
         t

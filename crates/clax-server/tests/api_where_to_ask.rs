@@ -130,12 +130,11 @@ async fn a_deleted_delivered_artifact_places_nothing() {
     ts.thread_as_owner(&aid, "Gone soon").await;
     let v = poll(&ts, &sid, "tier=piggyback").await;
     assert_eq!(v["where_to_ask"]["where"]["artifact_id"], aid.as_str());
+    let path = format!("/api/artifacts/{aid}");
     let r = ts
-        .authed(ts.client.delete(format!("{}/api/artifacts/{aid}", ts.base)))
-        .send()
-        .await
-        .unwrap();
-    assert!(r.status().is_success(), "{}", r.status());
+        .confirmed(reqwest::Method::DELETE, &path, json!({}))
+        .await;
+    assert_eq!(r.status(), 204);
     let v = where_to_ask_reply(&ts, &sid).await;
     assert_eq!(v["where_to_ask"]["where"], json!({}), "{v}");
 }

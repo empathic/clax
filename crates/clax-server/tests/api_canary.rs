@@ -39,8 +39,6 @@ fn enc(s: &str) -> String {
 /// The routes of spec §7.5's `not_for_agents` rule that a `GET` reaches.
 fn people_reads() -> Vec<String> {
     vec![
-        "/api/inbox".into(),
-        "/api/inbox/summary".into(),
         "/api/questions".into(),
         format!("/api/live/site?origin={}", enc("http://localhost:5173")),
         "/api/events".into(),
@@ -87,13 +85,11 @@ async fn denied_routes_with_others_text_refuse_owner_agents() {
         assert_eq!(r.status(), 200, "{path}: the token alone");
     }
     // The writes of those routes too.
-    for (path, body) in [
-        ("/api/inbox/read".to_string(), json!({"ids": []})),
-        (
+    {
+        let (path, body) = (
             "/api/questions/q/answer".to_string(),
             json!({"answers": {}}),
-        ),
-    ] {
+        );
         let r = ts
             .authed(ts.client.post(format!("{}{path}", ts.base)))
             .header("x-clax-channel", "agent")
@@ -322,6 +318,44 @@ async fn no_canary_reaches_the_owners_agent_through_a_denied_route() {
     sweep(&w, &w.owner_agent(), |c| c.denied).await;
 }
 
+/// The inbox, permissions and usage serve the owner's agent, and tell it
+/// none of Mia's words, which the owner by hand reads in the inbox and the
+/// permissions of her artifact.
+#[tokio::test]
+async fn the_owners_agent_reads_the_owners_reads_without_a_canary() {
+    let w = World::two_people().await;
+    let mut by_hand = String::new();
+    for path in [
+        "/api/inbox".to_string(),
+        "/api/inbox?group=agent".into(),
+        "/api/inbox?group=artifact".into(),
+        "/api/inbox/summary".into(),
+        format!("/api/artifacts/{}/permissions", w.read.artifact),
+        "/api/me/usage".into(),
+    ] {
+        let res = w.ts.get_authed(&path).await;
+        assert_eq!(res.status(), 200, "{path} by hand");
+        by_hand.push_str(&res.text().await.unwrap());
+        let res = w
+            .ts
+            .authed(w.ts.client.get(format!("{}{path}", w.ts.base)))
+            .header("x-clax-channel", "agent")
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let body = res.text().await.unwrap();
+        assert_eq!(status, 200, "{path}: {body}");
+        for c in w.canaries() {
+            assert!(!body.contains(c), "{path} leaked {c}: {body}");
+        }
+    }
+    assert!(
+        w.canaries().iter().any(|c| by_hand.contains(*c)),
+        "the owner by hand reads her words there: {by_hand}"
+    );
+}
+
 #[tokio::test]
 async fn no_canary_reaches_an_unapproved_owner_agent() {
     let w = World::two_people().await;
@@ -492,18 +526,20 @@ async fn every_real_client_runs_against_the_test_daemon() {
 async fn cli_under_a_harness_environment_is_an_agent_channel() {
     let w = World::two_people().await;
     let clients = RealClients::new(&w);
-    // Under a harness, `clax inbox` reaches a route that serves people:
-    // one readable line, exit 2.
+    // Under a harness, `clax inbox` reads the owner's inbox as their agent:
+    // none of Mia's words, and marking leaves what the owner must decide.
     for (k, v) in HARNESS_ENVS {
         let (text, code) = clients.clax(&["inbox"], &[(k, v)]).await;
-        assert_eq!(code, 2, "{k}={v}: {text}");
-        assert!(
-            text.trim()
-                .starts_with("The inbox is for people: open http://")
-                && text.contains("/inbox in a browser."),
-            "{k}={v}: {text}"
-        );
+        assert_eq!(code, 0, "{k}={v}: {text}");
+        for c in w.canaries() {
+            assert!(!text.contains(c), "{k}={v} leaked {c}: {text}");
+        }
     }
+    let (text, code) = clients
+        .clax(&["inbox", "read", "--all"], &[("CLAUDECODE", "1")])
+        .await;
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("for the person to decide"), "{text}");
     // The owner by hand: no harness variable, or CLAX_CHANNEL=owner over
     // one, reads the inbox and sees Mia's words.
     for env in [

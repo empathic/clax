@@ -4,19 +4,26 @@
 //! the task that turns committed inbox changes into each recipient's
 //! `inbox` topic events.
 //!
-//! Views go to people only, the owner's browsers and the CLI by hand, and
-//! connected people's browsers, never to an agent (every inbox route
-//! refuses agents, spec §7.5): people are not filtered (§8.5, §9.5), so a
+//! [`views`] go to people, the owner's browsers and the CLI by hand, and
+//! connected people's browsers; the owner's own agents, which read the
+//! owner's inbox for them, get [`views_for`]'s instead, and other people's
+//! agents none (spec §7.5): people are not filtered (§8.5, §9.5), so a
 //! view carries its sources as they are. A connected person's browser is
 //! on the LAN and never sees a live page (L10): no item about one is made
 //! for a person, and a view for a person names none.
 
+use crate::agent::DeniedToGrants;
+use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::identity::Identity;
 use crate::state::AppState;
-use clax_core::Event;
+use clax_core::visibility::{
+    Reader, authors_of_artifact_field, authors_of_comment, authors_of_version, authors_of_working,
+};
+use clax_core::{ArtifactId, Event};
 use clax_store::Store;
 use clax_store::inbox::{InboxChange, ItemRow, Kind, Sources, ThreadRef};
+use clax_store::visibility::Visibility;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -51,12 +58,7 @@ pub async fn recipient_of(s: &AppState, who: &Identity) -> Result<Option<String>
 /// per item.
 pub const MAX_ITEM_EVENTS: usize = 50;
 
-/// The view of spec §7.6 for `i`, on a hosted daemon when `hosted`.
-pub fn view(st: &Store, i: &ItemRow, hosted: bool) -> clax_core::Result<Value> {
-    Ok(views(st, std::slice::from_ref(i), hosted)?.remove(0))
-}
-
-/// The views of `items`, in the same order, on a hosted daemon when
+/// The views of spec §7.6 for `items`, in the same order, on a hosted daemon when
 /// `hosted`. Their sources are read in one snapshot
 /// ([`Store::inbox_sources`]); a question item's question is read after
 /// it. On a hosted daemon a connected person's view carries no comment
@@ -111,6 +113,236 @@ fn linked_tag(st: &Store, i: &ItemRow, v: &mut Value) -> clax_core::Result<()> {
     v["linked"] =
         json!({"remote": lt.remote_name, "unlinked": lt.unlinked_at.is_some(), "author": author});
     Ok(())
+}
+
+/// Whose inbox a request reads, and what of it: a person reads their own
+/// whole; the owner's agent reads the owner's through what that agent may
+/// see.
+pub struct InboxReader {
+    /// As [`recipient_of`] gives it.
+    pub recipient: Option<String>,
+    /// The caller is the owner's agent, acting for the owner.
+    pub agent: bool,
+}
+
+impl InboxReader {
+    /// What the caller may read of others' words: `None` for a person,
+    /// who is not filtered.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn visibility(&self, st: &Store) -> clax_core::Result<Option<Visibility>> {
+        self.agent
+            .then(|| Visibility::for_reader(st, &Reader::Owner, st.visibility_generation()))
+            .transpose()
+    }
+}
+
+/// Whose inbox `d`'s request reads on a route the owner's agents may call:
+/// the owner's for the owner's agent, else as [`recipient_of`]. A
+/// connected person's agent never gets here ([`DeniedToGrants`]).
+///
+/// # Errors
+/// As [`recipient_of`].
+pub async fn reader_of(
+    s: &AppState,
+    d: &DeniedToGrants,
+    who: &Identity,
+) -> Result<InboxReader, ApiError> {
+    if let Caller::OwnerAgent { .. } = d.caller(s).await? {
+        return Ok(InboxReader {
+            recipient: None,
+            agent: true,
+        });
+    }
+    Ok(InboxReader {
+        recipient: recipient_of(s, who).await?,
+        agent: false,
+    })
+}
+
+/// The views of `items` as `vis`'s agent reads them, in the same order
+/// (`None`: as [`views`] gives them to a person). An agent never gets what
+/// an approval request withholds, nor who asks to connect: those items
+/// carry `{id, status}` alone. Where `vis` does not see every author, each
+/// view is built anew from the fields below, never copied and trimmed, with
+/// `withheld: true` and every text whose author it does not see null.
+pub fn views_for(
+    st: &Store,
+    items: &[ItemRow],
+    hosted: bool,
+    vis: Option<&Visibility>,
+) -> clax_core::Result<Vec<Value>> {
+    let full = views(st, items, hosted)?;
+    let Some(vis) = vis else {
+        return Ok(full);
+    };
+    items
+        .iter()
+        .zip(full)
+        .map(|(i, v)| {
+            if !vis.is_all() {
+                return reduced(st, vis, i, &v);
+            }
+            let mut v = v;
+            match i.kind {
+                Kind::Approval => {
+                    v["approval"] = id_and_status(&v["approval"]);
+                    if !v["thread"].is_null() {
+                        v["thread"]["summary"] = Value::Null;
+                    }
+                }
+                Kind::Connection => v["connection"] = id_and_status(&v["connection"]),
+                _ => {}
+            }
+            Ok(v)
+        })
+        .collect()
+}
+
+/// A question's view as `vis`'s agent reads it (`None`: whole).
+pub fn question_for(view: Value, vis: Option<&Visibility>) -> Value {
+    match vis {
+        Some(vis) if !vis.is_all() => {
+            let mut v = id_and_status(&view);
+            v["created_at"] = view["created_at"].clone();
+            v["withheld"] = json!(true);
+            v
+        }
+        _ => view,
+    }
+}
+
+fn id_and_status(v: &Value) -> Value {
+    if v.is_null() {
+        return Value::Null;
+    }
+    json!({"id": v["id"], "status": v["status"]})
+}
+
+/// `i` from its whole view `full`, for an agent that does not see every
+/// author.
+fn reduced(st: &Store, vis: &Visibility, i: &ItemRow, full: &Value) -> clax_core::Result<Value> {
+    let aid = i.artifact_id.as_deref().unwrap_or_default();
+    let tid = i.thread_id.as_deref();
+    let artifact = match ArtifactId::parse(aid) {
+        Ok(id) => st.get_artifact(&id)?,
+        Err(_) => None,
+    };
+    let field = |name: &str| {
+        artifact
+            .as_ref()
+            .is_some_and(|a| vis.sees(&authors_of_artifact_field(a, name), aid, None))
+    };
+    let shown = |yes: bool, v: &Value| if yes { v.clone() } else { Value::Null };
+    let person = full["agent"]["person"].as_str();
+    let agent_seen = !full["agent"].is_null() && vis.sees(&authors_of_working(person), aid, tid);
+    let threads = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| json!({"id": t["id"], "summary": null}))
+            .collect()
+    };
+    let mut v = json!({
+        "id": i.id,
+        "seq": i.seq,
+        "kind": i.kind.as_str(),
+        "read": i.read_at.is_some(),
+        "created_at": i.created_at,
+        "agent": null,
+        "artifact": null,
+        "thread": null,
+        "reply": null,
+        "version": null,
+        "published": null,
+        "question": null,
+        "work": null,
+        "gone": full["gone"],
+        "url": full["url"],
+        "withheld": true,
+    });
+    if !full["agent"].is_null() {
+        let a = &full["agent"];
+        v["agent"] = json!({
+            "handle": a["handle"],
+            "harness": a["harness"],
+            "own": a["own"],
+            "name": shown(agent_seen, &a["name"]),
+            "project": shown(agent_seen, &a["project"]),
+            "person": shown(agent_seen, &a["person"]),
+            "person_name": shown(agent_seen, &a["person_name"]),
+        });
+    }
+    if !full["artifact"].is_null() {
+        let a = &full["artifact"];
+        v["artifact"] = json!({
+            "id": a["id"],
+            "kind": a["kind"],
+            "title": shown(field("title"), &a["title"]),
+        });
+    }
+    if !full["thread"].is_null() {
+        let t = &full["thread"];
+        v["thread"] = json!({"id": t["id"], "status": t["status"], "summary": null});
+    }
+    match i.kind {
+        Kind::Reply => {
+            let r = &full["reply"];
+            let seen = match (tid, i.comment_id.as_deref()) {
+                (Some(t), Some(c)) => st.get_thread(t)?.is_some_and(|t| {
+                    t.comments
+                        .iter()
+                        .find(|x| x.id == c)
+                        .is_some_and(|x| vis.sees(&authors_of_comment(x), aid, tid))
+                }),
+                _ => false,
+            };
+            v["reply"] = json!({
+                "comment_id": r["comment_id"],
+                "body": shown(seen, &r["body"]),
+                "addressed": r["addressed"],
+            });
+        }
+        Kind::Version => {
+            let r = &full["version"];
+            let seen = match (ArtifactId::parse(aid), i.version_n) {
+                (Ok(id), Some(n)) => st
+                    .get_version(&id, n)?
+                    .is_some_and(|x| vis.sees(&authors_of_version(&x), aid, None)),
+                _ => false,
+            };
+            v["version"] = json!({
+                "n": r["n"],
+                "note": shown(seen, &r["note"]),
+                "addressed": threads(&r["addressed"]),
+            });
+        }
+        Kind::Published => {
+            v["published"] = json!({
+                "description": shown(field("description"), &full["published"]["description"]),
+            });
+        }
+        Kind::Finished => {
+            v["work"] = json!({
+                "message": shown(agent_seen, &full["work"]["message"]),
+                "threads": threads(&full["work"]["threads"]),
+            });
+        }
+        Kind::Question => v["question"] = id_and_status(&full["question"]),
+        Kind::Connection => v["connection"] = id_and_status(&full["connection"]),
+        Kind::Approval => v["approval"] = id_and_status(&full["approval"]),
+        Kind::RemoteRequest => v["remote_request"] = id_and_status(&full["remote_request"]),
+        Kind::QueueRequest => v["queue_request"] = id_and_status(&full["queue_request"]),
+        Kind::Push => v["push"] = json!({"n": full["push"]["n"], "code": full["push"]["code"]}),
+        Kind::Access => {
+            v["access"] =
+                json!({"queue_id": full["access"]["queue_id"], "role": full["access"]["role"]});
+        }
+        // Its text names the pages whose threads were released.
+        Kind::Ended => {}
+    }
+    Ok(v)
 }
 
 /// The artifacts among `recipient`'s items (a connected person's on a

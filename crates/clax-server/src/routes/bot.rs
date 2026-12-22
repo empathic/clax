@@ -13,7 +13,8 @@
 //!   week the time falls in (this week without it), and `credits`, that
 //!   week's limit and spend as `week` of `GET /api/me/bot`; on a hosted
 //!   daemon a
-//!   run's `artifact_title` only while its artifact is in their reach.
+//!   run's `artifact_title` only while its artifact is in their reach. The
+//!   owner's agents read the owner's, a title they may not read null.
 //! - `POST /api/bot/runs {thread_ids, artifact_id}` → `{run}`: a run of
 //!   threads of an artifact, acting for the caller. Refused before any
 //!   model call with 403 `no_flag`, `credits_exhausted`,
@@ -24,7 +25,8 @@
 //!   → a stopped run's unpublished draft, read-only.
 //!
 //! Who may: the `/api/me` routes are the caller's own (the owner or a
-//! connected person; agents 403 `not_for_agents`). A run is seen by the
+//! connected person; agents 403 `not_for_agents`, but for the owner's
+//! agents reading the owner's usage). A run is seen by the
 //! person it acts for, by admins, and by anyone who may read its artifact
 //! (read-only); stopped by the person it acts for and by admins; its draft
 //! read by the person it acts for and by admins. On a hosted daemon an
@@ -44,6 +46,7 @@ use clax_bot::web::WebAccess;
 use clax_core::ArtifactId;
 use clax_core::CoreError;
 use clax_core::audit::{AuditCtx, AuditKind};
+use clax_core::visibility::{Reader, authors_of_artifact_field};
 use clax_http::agent::DeniedToGrants;
 use clax_http::audit::DeferredAudit;
 use clax_http::auth::Caller;
@@ -58,6 +61,7 @@ use clax_store::bot_settings::Setting;
 use clax_store::credits::{KeySource, Unit};
 use clax_store::roles::OWNER;
 use clax_store::secrets::SecretSlot;
+use clax_store::visibility::Visibility;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -765,8 +769,15 @@ pub async fn usage(
     who: Identity,
     q: Result<Query<WeekQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    d.refuse_agents()?;
-    let (caller, person) = me(&s, &d).await?;
+    // The owner's agent reads the owner's usage for them; the view is
+    // recorded as the agent's.
+    let caller = d.caller(&s).await?;
+    let agent = matches!(caller, Caller::OwnerAgent { .. });
+    let person = if agent {
+        OWNER.to_string()
+    } else {
+        may_use(&caller)?
+    };
     let q = q
         .map(|Query(q)| q)
         .map_err(|e| ApiError::bad_request("invalid_query", e.body_text()))?;
@@ -774,7 +785,14 @@ pub async fn usage(
     let v = s
         .store_call(move |st| {
             let at = week_at(st, q.week.as_deref()).map_err(api_to_core)?;
-            let scope = if hosted { scope_of(st, &caller)? } else { None };
+            let scope = match (hosted, agent) {
+                (false, _) => None,
+                (true, true) => scope_of(st, &Caller::Owner { browser: false })?,
+                (true, false) => scope_of(st, &caller)?,
+            };
+            let vis = agent
+                .then(|| Visibility::for_reader(st, &Reader::Owner, st.visibility_generation()))
+                .transpose()?;
             let labels = line_labels(st)?;
             let mut totals: BTreeMap<String, clax_store::credits::Totals> = BTreeMap::new();
             let mut runs = Vec::new();
@@ -797,6 +815,11 @@ pub async fn usage(
                     Some(aid) => st
                         .get_artifact(&ArtifactId::parse(aid)?)?
                         .filter(|_| scope.as_ref().is_none_or(|m| m.lists(st, aid)))
+                        .filter(|a| {
+                            vis.as_ref().is_none_or(|v| {
+                                v.sees(&authors_of_artifact_field(a, "title"), aid, None)
+                            })
+                        })
                         .map(|a| a.title),
                     None => None,
                 };

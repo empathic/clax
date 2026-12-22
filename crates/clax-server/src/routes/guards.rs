@@ -63,7 +63,8 @@ mod l10 {
         /// loopback-only).
         Owner,
         /// It serves one person's own items, the owner's or a connected
-        /// person's (`recipient_of(&s, &who)`, which reads `who.person(`),
+        /// person's (`recipient_of(&s, &who)`, which reads `who.person(`, or
+        /// `reader_of(&s, &d, &who)`, which adds the owner's own agent),
         /// and hands that recipient to every store read and mark, never an
         /// unscoped lookup: no item about a live page is made for a person
         /// (clax-core's inbox), and a person's view names none
@@ -929,18 +930,6 @@ mod l10 {
             "debug builds only; stops a session's feedback polls after their take, changing no history",
         ),
         (
-            "inbox::read_many",
-            "the owner's inbox read marks, not history (§6.11)",
-        ),
-        (
-            "inbox::read_one",
-            "the owner's inbox read marks, not history (§6.11)",
-        ),
-        (
-            "inbox::unread_one",
-            "the owner's inbox read marks, not history (§6.11)",
-        ),
-        (
             "grants::test_fail_index",
             "debug builds only; makes the token index's next change fail",
         ),
@@ -1286,7 +1275,8 @@ mod l10 {
                     Person => {
                         assert!(
                             sig.contains("who: Identity")
-                                && src.contains("let me = recipient_of(&s, &who).await?;")
+                                && (src.contains("let me = recipient_of(&s, &who).await?;")
+                                    || src.contains("let by = reader_of(&s, &d, &who).await?;"))
                                 && !src.contains("require_owner("),
                             "{name} does not scope itself to the caller's person"
                         );
@@ -1949,7 +1939,7 @@ mod agents {
         "question_view(",
         "questions::view(",
         "inbox_view(",
-        "inbox_views(",
+        "views_for(",
         "grant_view(",
         "invite_view(",
         "person_view(",
@@ -1957,6 +1947,26 @@ mod agents {
         "Sse::new(",
         "WebSocketUpgrade",
         "stream_response(",
+    ];
+
+    /// Denied handlers that serve the owner's own agents, acting for the
+    /// owner on the owner's data (Bobby's ruling of 2026-12-21), and what
+    /// in each filters what an agent may not read yet: `reader_of` with
+    /// `views_for` in the inbox, the visibility filter elsewhere.
+    const SERVES_OWNER_AGENTS: &[(&str, &[&str])] = &[
+        ("inbox::list", &["reader_of(", ".visibility(", "views_for("]),
+        ("inbox::summary", &["reader_of(", ".visibility(", "views_for("]),
+        ("inbox::get_one", &["reader_of(", ".visibility(", "views_for("]),
+        // Both hand their reader to `mark_one`, which answers its view.
+        ("inbox::read_one", &["reader_of(", "mark_one("]),
+        ("inbox::unread_one", &["reader_of(", "mark_one("]),
+        // Answers counts alone.
+        ("inbox::read_many", &["reader_of(", ".visibility("]),
+        ("bot::usage", &["Visibility::for_reader(", ".sees("]),
+        (
+            "permissions::permissions",
+            &["reads_as_agent(", "Visibility::for_reader(", ".sees("],
+        ),
     ];
 
     /// Denied handlers the spec names as refusing the owner's agents
@@ -1973,12 +1983,6 @@ mod agents {
         "people::elevate_agent",
         "people::unelevate_agent",
         "people::end_agent",
-        "inbox::list",
-        "inbox::summary",
-        "inbox::get_one",
-        "inbox::read_one",
-        "inbox::unread_one",
-        "inbox::read_many",
         "questions::list",
         "questions::get_one",
         "questions::answer",
@@ -2213,8 +2217,25 @@ mod agents {
     #[test]
     fn every_denied_view_refuses_owner_agents() {
         let mut checked = 0;
+        let mut served = 0;
         for h in every_handler() {
             if !h.sig.contains("DeniedToGrants") {
+                continue;
+            }
+            if let Some((_, filters)) = SERVES_OWNER_AGENTS.iter().find(|(n, _)| *n == h.name) {
+                assert!(
+                    !MUST_REFUSE.contains(&h.name.as_str()),
+                    "{} is listed as refusing agents and as serving them",
+                    h.name
+                );
+                for f in *filters {
+                    assert!(
+                        h.src.contains(f),
+                        "{} serves the owner's agents without {f}",
+                        h.name
+                    );
+                }
+                served += 1;
                 continue;
             }
             let builds = CONTENT_VIEWS
@@ -2235,6 +2256,8 @@ mod agents {
             }
         }
         assert!(checked >= MUST_REFUSE.len(), "{checked}");
+        // A handler renamed or gone leaves no stale entry.
+        assert_eq!(served, SERVES_OWNER_AGENTS.len());
     }
 
     #[test]

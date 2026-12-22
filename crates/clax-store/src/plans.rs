@@ -345,6 +345,18 @@ fn inbox_queries() -> Vec<Hot> {
             &["sqlite_autoindex_inbox_items_1"],
         ),
         (
+            "inbox mark read by an agent",
+            ib::MARK_READ_DECIDED.into(),
+            vec![t("[\"I00040\"]"), t("x"), t("")],
+            &["sqlite_autoindex_inbox_items_1"],
+        ),
+        (
+            "inbox unread and undecided",
+            ib::UNREAD_UNDECIDED.into(),
+            vec![t(ib::SAM)],
+            &["inbox_unread"],
+        ),
+        (
             "inbox mark unread",
             ib::MARK_UNREAD.into(),
             vec![t("[\"I00040\"]"), t(ib::SAM)],

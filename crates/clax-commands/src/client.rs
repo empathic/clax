@@ -279,8 +279,6 @@ pub struct RemoteProbe {
 pub struct NotForAgents {
     /// What the person opens instead, in a browser.
     pub url: String,
-    /// The refused route serves the inbox.
-    pub inbox: bool,
     /// What an agent does instead, when there is such a thing.
     pub instead: Option<String>,
 }
@@ -292,17 +290,10 @@ impl NotForAgents {
             .instead
             .as_deref()
             .map_or(String::new(), |i| format!("; agents: {i}"));
-        if self.inbox {
-            format!(
-                "The inbox is for people: open {} in a browser{instead}.",
-                self.url
-            )
-        } else {
-            format!(
-                "This is for people, not agents: open {} in a browser{instead}.",
-                self.url
-            )
-        }
+        format!(
+            "This is for people, not agents: open {} in a browser{instead}.",
+            self.url
+        )
     }
 }
 
@@ -1057,8 +1048,7 @@ impl Client {
     }
 
     /// [`Client::check`] for a request to `path`, with a `not_for_agents`
-    /// refusal as [`NotForAgents`], naming the inbox for the inbox's
-    /// routes, the People page for people's and agents' (M20), else the
+    /// refusal as [`NotForAgents`], naming the People page for people's and agents' (M20), else the
     /// gallery.
     fn finish(
         &self,
@@ -1068,21 +1058,15 @@ impl Client {
         if res.status() == reqwest::StatusCode::FORBIDDEN {
             let body: serde_json::Value = res.json().unwrap_or(serde_json::json!({}));
             if body["error"]["code"] == "not_for_agents" {
-                let inbox = path.starts_with("/api/inbox");
                 let people = ["/api/people", "/api/agents", "/api/approvals"]
                     .iter()
                     .any(|p| path.starts_with(p));
-                let page = match (inbox, people) {
-                    (true, _) => "/inbox",
-                    (_, true) => "/people",
-                    _ => "/",
-                };
+                let page = if people { "/people" } else { "/" };
                 // Adding a remote is the owner's; an agent asks for one.
                 let instead =
                     (path == "/api/remotes").then(|| "use `clax remote request <url>`".to_string());
                 return Err(NotForAgents {
                     url: self.public_url(page),
-                    inbox,
                     instead,
                 }
                 .into());

@@ -13,7 +13,9 @@
 //!   gated name out of the approval.
 //!
 //! Each serves the people who answer for the page, never the page itself
-//! or an agent: 403 `not_for_agents` for the owner's agents and `forbidden`
+//! or an agent (but the owner's agents read the permissions of a page the
+//! owner administers, approving nothing): 403 `not_for_agents` for the
+//! owner's agents and `forbidden`
 //! for a person's (`Clax-Grant`), 403 `not_for_pages` for a request with
 //! the page marker (`x-clax-via: page`), 403 `admin_only` for a caller who
 //! may not approve ([`may_approve`]: on a local daemon the owner alone, so
@@ -27,6 +29,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Extension, Path, State};
 use axum::http::HeaderMap;
 use clax_core::audit::AuditCtx;
+use clax_core::visibility::{Reader, authors_of_artifact_field};
 use clax_core::{ArtifactId, CoreError, Event, EventBus};
 use clax_http::agent::{DeniedToGrants, admin_only, administers, page_marker};
 use clax_http::auth::Caller;
@@ -37,6 +40,7 @@ use clax_http::state::AppState;
 use clax_http::viewer::SameOrigin;
 use clax_store::Store;
 use clax_store::capability_approvals::Approval;
+use clax_store::visibility::Visibility;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -118,6 +122,33 @@ async fn approver(
     Ok(caller)
 }
 
+/// Whether the caller reads artifact `id`'s permissions as the owner's
+/// agent, of a page the owner administers; false for a caller who may
+/// approve them ([`approver`]). Refused otherwise, and as a page.
+async fn reads_as_agent(
+    s: &AppState,
+    d: &DeniedToGrants,
+    headers: &HeaderMap,
+    id: &ArtifactId,
+) -> Result<bool, ApiError> {
+    let caller = d.caller(s).await?;
+    if !matches!(caller, Caller::OwnerAgent { .. }) {
+        approver(s, d, headers, id).await?;
+        return Ok(false);
+    }
+    if page_marker(&caller, headers)? {
+        return Err(not_for_pages());
+    }
+    let (id, hosted) = (id.clone(), s.hosted.is_some());
+    s.store_call(move |st| {
+        st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+        administers(st, &caller, id.as_str(), hosted)
+    })
+    .await?
+    .then_some(true)
+    .ok_or_else(admin_only)
+}
+
 /// Who an approval records: `person:<ID>` for a person, `owner` for the
 /// owner.
 fn by(c: &Caller) -> String {
@@ -142,6 +173,11 @@ fn aid_of(p: Result<Path<String>, PathRejection>) -> Result<ArtifactId, ApiError
 /// approval); `sample` the owner's sample grant; `db_read` the grants to
 /// read other artifacts' documents, `title` the source's (`null` once it is
 /// gone), on a hosted daemon only those of sources the caller lists.
+///
+/// The owner's agent reads it too, approving nothing. A source's title it
+/// may not read is `null`; when it may not read the declaration
+/// ([`clax_core::visibility`]) the answer is `{version, withheld: true,
+/// sample}`.
 pub async fn permissions(
     State(s): State<AppState>,
     d: DeniedToGrants,
@@ -149,15 +185,30 @@ pub async fn permissions(
     hosted: Option<Extension<HostedRequest>>,
     aid: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    d.refuse_agents()?;
     let id = aid_of(aid)?;
-    approver(&s, &d, &headers, &id).await?;
+    let agent = reads_as_agent(&s, &d, &headers, &id).await?;
     let scope = s.hosted.as_ref().map(|_| hosted.and_then(|h| h.0.member));
     let v = s
         .store_call(move |st| {
             let a = st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
+            let vis = agent
+                .then(|| Visibility::for_reader(st, &Reader::Owner, st.visibility_generation()))
+                .transpose()?;
+            let sees = |a: &clax_core::model::Artifact, field: &str| {
+                vis.as_ref().is_none_or(|v| {
+                    v.sees(&authors_of_artifact_field(a, field), a.id.as_str(), None)
+                })
+            };
             let net = st.net_access(&id)?;
             let sample = st.sample_grant(&id)?;
+            let sampled = json!({"granted": sample.is_some(), "granted_at": sample});
+            if !sees(&a, "capabilities") {
+                return Ok(json!({
+                    "version": a.current_version,
+                    "withheld": true,
+                    "sample": sampled,
+                }));
+            }
             let mut reads = st.grants_of(&id)?;
             if let Some(scope) = &scope {
                 reads.retain(|g| scope.as_ref().is_some_and(|m| m.lists(st, &g.source_id)));
@@ -170,6 +221,7 @@ pub async fn permissions(
                         .map(|src| st.get_artifact(&src))
                         .transpose()?
                         .flatten()
+                        .filter(|src| sees(src, "title"))
                         .map(|src| src.title);
                     Ok(json!({"source_id": g.source_id, "title": title, "granted_at": g.granted_at}))
                 })
@@ -186,7 +238,7 @@ pub async fn permissions(
                     "grants": net.grants,
                     "granted": net.all_granted(),
                 },
-                "sample": {"granted": sample.is_some(), "granted_at": sample},
+                "sample": sampled,
                 "db_read": db_read,
             }))
         })
