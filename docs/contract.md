@@ -12624,10 +12624,10 @@ was made; and a run's end, sent until it is acknowledged.
   sign-in pages, and `/auth/github?next=`, which keeps it through GitHub's
   flow, return to a `next` that is a path on the public origin, ASCII,
   starting with one `/` and holding no backslash or control character,
-  and else to the gallery, and `/signin?next=` in a browser already signed
-  in goes on there; `/auth/github?next=/start/`, the landing page's, returns
-  to the person's own quickstart, `/a/<ID>`, while it is a live artifact of
-  theirs, and else to the gallery), sends one without
+  and else to the gallery, and `/signin?next=` in a browser signed in as a
+  member goes on there; `/auth/github?next=/start/`, the landing page's,
+  returns a new person's first sign-in to the quickstart it made,
+  `/a/<ID>`, and every other sign-in to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
   sent there gets a partitioned session, a hosted Clax's fallback only (a
   local daemon's owner cookie is not sent there). The cookie is

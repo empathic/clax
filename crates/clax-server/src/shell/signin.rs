@@ -126,7 +126,7 @@ pub async fn assemble(
     Some((script_json(&Value::Object(block)), cookies))
 }
 
-/// Where `/signin?next=` sends a browser already signed in: `next` when the
+/// Where `/signin?next=` sends a browser signed in as a member: `next` when the
 /// page would go there itself (`safeNext`, `web/shell/src/hosted/next.ts`:
 /// a path of at most 2048 printable ASCII characters that starts with one
 /// `/` and holds no backslash), else `None` and the page is served.
