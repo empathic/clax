@@ -4992,7 +4992,14 @@ would run, found the same way, with the session's `CODEX_HOME` when the
 daemon knows it; killed after 10 s), and `wake` is `{when_idle: true, via:
 "queue", …}`; under Pi the extension gives the session the notice as a
 follow-up message (`sendUserMessage` with `deliverAs: "followUp"`), and
-`wake` is `{when_idle: true, via: "inject", …}`; under Antigravity `wake`
+`wake` is `{when_idle: true, via: "inject", …}`; under opencode the tool
+server writes the notice as a line of `clax-consume-<opencode session
+ID>-<queue>.txt` in the system temporary directory (emptied when it starts
+the process), which the Clax plugin for opencode follows with `tail -n +1
+-F` from the session's first `clax_queue_consume` call on (until `stop:
+true`, the session's deletion or the plugin's unload) and gives the session
+as a queued synthetic message described `Clax queue`, and `wake` is
+`{when_idle: true, via: "plugin", …}`; under Antigravity `wake`
 is `{when_idle: true, via: "wait", …}` and its `do` says to call
 `queue_consume` with `wait: true` and end the turn. Under any other harness, or once a notice did not reach the session
 (no `codex`, no thread ID, a failed `codex queue`), `wake` is `{when_idle:
