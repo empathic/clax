@@ -377,7 +377,7 @@ case_1() {
         && has "9. [todo] Open the pull request into prod: gh pr create --base prod --head release/0.6.0" \
         && has "10. [todo] Merge the pull request (you, on GitHub): once CI and staging pass, merge it (Create a merge commit)" \
         && has "  Then Deploy prod runs on the merge, each job once those it follows are done:" \
-        && has "candidate, reel     at once" \
+        && has "reel                after candidate" \
         && ! has "11. " && has "starts at step 2" && has "ok: preparing 0.6.0 from origin/prod (at 0.5.0)" && ! has ", clean,"; then
         pass "a dry run checks, prints the plan and changes nothing"
     else fail "a dry run checks, prints the plan and changes nothing (rc=$rc: $(cat "$C/out"))"; fi

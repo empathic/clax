@@ -245,7 +245,7 @@ describe("the device page signed out", () => {
 });
 
 describe("the first render", () => {
-  const signedOut = { origin: "https://clax.example", setup_open: false, signed_in: false, person: null, github: true, legal: { terms_url: "/terms", privacy_url: "/privacy", version: "1", agreed: null } };
+  const signedOut = { origin: "https://clax.example", setup_open: false, signed_in: false, member: false, person: null, github: true, legal: { terms_url: "/terms", privacy_url: "/privacy", version: "1", agreed: null } };
   const block = (o: Partial<SignInBoot>): SignInBoot => ({ v: 1, kind: "signin", status: {}, hosted: null, public: null, invite: null, link: null, device: null, ...o });
 
   it("is the settled page from the daemon's block, asking nothing", () => {

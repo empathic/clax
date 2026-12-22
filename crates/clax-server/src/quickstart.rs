@@ -20,12 +20,12 @@ use clax_http::state::AppState;
 use clax_store::hosted::SessionViewer;
 use clax_store::quickstart::{Seeded, Updated};
 
-/// Seeds the quickstart into the gallery of `person` (`None`: the owner).
-/// Nothing happens when the state carries no release. A failure is logged.
-pub(crate) async fn seed(s: &AppState, person: Option<&str>) {
-    let Some(release) = s.quickstart.clone() else {
-        return;
-    };
+/// Seeds the quickstart into the gallery of `person` (`None`: the owner),
+/// and answers its shell page, `/a/<ID>`, when this call made it: once per
+/// person, at their first sign-in. Nothing happens when the state carries
+/// no release. A failure is logged.
+pub(crate) async fn seed(s: &AppState, person: Option<&str>) -> Option<String> {
+    let release = s.quickstart.clone()?;
     let who = person.map(str::to_string);
     let made = s
         .store_call_async(move |st| async move {
@@ -37,9 +37,13 @@ pub(crate) async fn seed(s: &AppState, person: Option<&str>) {
         Ok(Seeded::Made { artifact, version }) => {
             tracing::info!(artifact = %artifact.id, "seeded the quickstart");
             told(s, &artifact, &version);
+            Some(format!("/a/{}", artifact.id.as_str()))
         }
-        Ok(Seeded::Already | Seeded::Skipped) => {}
-        Err(e) => tracing::warn!(error = ?e, "could not seed the quickstart"),
+        Ok(Seeded::Already | Seeded::Skipped) => None,
+        Err(e) => {
+            tracing::warn!(error = ?e, "could not seed the quickstart");
+            None
+        }
     }
 }
 
@@ -68,36 +72,17 @@ pub(crate) async fn update(s: &AppState, person: Option<&str>) {
 }
 
 /// A sign-in on a hosted site, the owner's as a member's: [`seed`], then
-/// [`update`]. A guest's gallery is left alone.
-pub(crate) async fn sign_in(s: &AppState, who: &SessionViewer) {
+/// [`update`]. A guest's gallery is left alone. Answers the page of the
+/// quickstart this sign-in made ([`seed`]), which only a person's first
+/// sign-in does.
+pub(crate) async fn sign_in(s: &AppState, who: &SessionViewer) -> Option<String> {
     if who.guest {
-        return;
+        return None;
     }
     let person = (!who.owner).then_some(who.viewer.public_id.as_str());
-    seed(s, person).await;
+    let made = seed(s, person).await;
     update(s, person).await;
-}
-
-/// The shell page, `/a/<ID>`, of the quickstart of `person` (`None`: the
-/// owner) while it is a live artifact of theirs; else `None`. A failure is
-/// logged.
-pub(crate) async fn page_of(s: &AppState, person: Option<String>) -> Option<String> {
-    let found = s
-        .store_call(move |st| {
-            let q = st.quickstart_of(person.as_deref())?;
-            let Some(id) = q.and_then(|q| q.artifact_id) else {
-                return Ok(None);
-            };
-            let theirs = st
-                .get_artifact(&id)?
-                .is_some_and(|a| a.authors.creator == person);
-            Ok(theirs.then(|| format!("/a/{}", id.as_str())))
-        })
-        .await;
-    found.unwrap_or_else(|e| {
-        tracing::warn!(error = ?e, "could not look up the quickstart");
-        None
-    })
+    made
 }
 
 fn told(s: &AppState, artifact: &Artifact, version: &Version) {

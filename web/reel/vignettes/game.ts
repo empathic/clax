@@ -196,7 +196,7 @@ export default {
       await frame.locator("#pad").waitFor({ state: "visible" });
       await page.waitForFunction(() => ((window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0) > 0);
     }
-    await alex.locator(`.who .tok.p.here[title="Mia"]`).waitFor({ state: "visible" });
+    await alex.locator(`.who .tok.p.here[title="Mia · here now"]`).waitFor({ state: "visible" });
     return { alex, af, mia, mf, d: { base: d.base, token: d.token }, aid, sid: session.id };
   },
 

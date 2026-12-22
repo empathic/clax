@@ -81,10 +81,12 @@ describe("pageKind", () => {
     expect(inlineAuth("/", undefined).auth).toBeUndefined();
   });
 
-  it("marks the landing page signed in from the block alone", () => {
-    const me = (signed_in: boolean) => ({ v: 1, kind: "signin", status: { hosted: 200 }, hosted: { signed_in } });
+  it("marks the landing page signed in as a member from the block alone", () => {
+    const me = (member: boolean, signed_in = member) => ({ v: 1, kind: "signin", status: { hosted: 200 }, hosted: { signed_in, member } });
     expect("signed" in inlineAuth("/start/", me(true))).toBe(true);
     expect("signed" in inlineAuth("/start/", me(false))).toBe(false);
+    // A guest's session is no member's: `/` would send it back to the landing page.
+    expect("signed" in inlineAuth("/start/", me(false, true))).toBe(false);
     expect("signed" in inlineAuth("/start/", { ...me(true), status: {} })).toBe(false);
     expect("signed" in inlineAuth("/start/", { ...me(true), kind: "gallery" })).toBe(false);
     expect("signed" in inlineAuth("/start/")).toBe(false);
@@ -95,13 +97,13 @@ describe("header", () => {
   it("is the owner's for the token, a hosted owner's session, or the owner's viewer", () => {
     expect(header({ viewer: ok(VIEWER), token: "t" })).toMatchObject({ owner: true, member: true, queues: true, inbox: true, site: false });
     expect(header({ viewer: ok(VIEWER), token: "cxo_1" })).toMatchObject({ owner: true, site: true });
-    const hosted = { origin: "https://c.example", setup_open: false, signed_in: true, person: { public_id: "o1", display_name: "Ada", owner: true, guest: false } };
+    const hosted = { origin: "https://c.example", setup_open: false, signed_in: true, member: true, person: { public_id: "o1", display_name: "Ada", owner: true, guest: false } };
     expect(header({ viewer: ok(VIEWER), hosted: ok(hosted), token: null })).toMatchObject({ owner: true, member: true, queues: true, site: true });
     expect(header({ viewer: ok(OWNER) }, true)).toMatchObject({ owner: true, inbox: true });
   });
 
   it("gives a hosted guest no gear, and a LAN viewer no inbox once the token is refused", () => {
-    const guest = { origin: "https://c.example", setup_open: false, signed_in: true, person: { public_id: "g1", display_name: "Mia", owner: false, guest: true } };
+    const guest = { origin: "https://c.example", setup_open: false, signed_in: true, member: false, person: { public_id: "g1", display_name: "Mia", owner: false, guest: true } };
     expect(header({ viewer: ok(VIEWER), hosted: ok(guest), token: null })).toMatchObject({ owner: false, member: false, queues: false, inbox: false, site: true });
     expect(header({ viewer: ok(VIEWER), hosted: no(404), token: null })).toMatchObject({ member: false, inbox: false });
     // A token route that did not answer says nothing: the owner check asks again.

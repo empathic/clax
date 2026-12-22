@@ -88,4 +88,46 @@ mv "$T/worker.tar" "$C/worker/worker.tar"
 
 expect "a head that is not a full commit ID is a usage error" 2 "is not a full commit ID" 0123456
 
+# The reel, verified apart (--reel): staging.yml's reel artifact alone.
+R2="$T/reel-candidate"
+mkdir -p "$R2/reel"
+echo reel > "$R2/reel/reel.mp4"
+echo "reel.mp4 $R/.github/workflows/staging.yml $HEAD_SHA" >> "$T/state/attested"
+cp "$T/state/attested" "$T/attested.all"
+
+# `expect_reel <case> <want exit> <output pattern> [<head>]`
+expect_reel() {
+    local out rc
+    out="$("$SCRIPT" --reel "${4:-$HEAD_SHA}" "$R2" 2>&1)"; rc=$?
+    if [ "$rc" = "$2" ] && grep -qE -- "$3" <<< "$out"; then pass "$1"
+    else fail "$1 (rc=$rc: $out)"; fi
+}
+
+expect_reel "an attested reel passes" 0 "verified reel/reel.mp4 \(staging.yml at 0123456789ab\)"
+expect_reel "it verifies the reel alone" 0 "1 files verified"
+expect_reel "a reel built from another commit is refused" 1 \
+    "reel/reel.mp4 is not attested as staging.yml's at $OTHER" "$OTHER"
+
+{ grep -v '^reel.mp4 ' "$T/attested.all"; echo "reel.mp4 $R/.github/workflows/deploy-prod.yml $HEAD_SHA"; } > "$T/state/attested"
+expect_reel "a reel attested by another workflow is refused" 1 "reel/reel.mp4 is not attested as staging.yml's"
+cp "$T/attested.all" "$T/state/attested"
+
+echo poster > "$R2/reel/reel-poster.jpg"
+echo "reel-poster.jpg $R/.github/workflows/staging.yml $HEAD_SHA" >> "$T/state/attested"
+expect_reel "a file beside the reel is refused, even attested" 1 "reel/reel-poster.jpg is no file of a reel"
+rm "$R2/reel/reel-poster.jpg"
+cp "$T/attested.all" "$T/state/attested"
+
+mkdir -p "$R2/worker" && cp "$C/worker/worker.tar" "$R2/worker/"
+expect_reel "the Worker is no file of a reel" 1 "worker/worker.tar is no file of a reel"
+rm -r "$R2/worker"
+
+mv "$R2/reel/reel.mp4" "$T/reel.mp4"
+expect_reel "no reel is refused" 1 "no $R2/reel/reel.mp4"
+mv "$T/reel.mp4" "$R2/reel/reel.mp4"
+
+mkdir -p "$C/reel" && cp "$R2/reel/reel.mp4" "$C/reel/"
+expect "the reel is no file of the candidate's rest" 1 "reel/reel.mp4 is no file of a candidate"
+rm -r "$C/reel"
+
 exit "$FAILED"

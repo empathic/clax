@@ -429,12 +429,13 @@ async fn a_returning_person_gets_the_new_release() {
     assert_eq!(list[0]["id"], id);
 }
 
-/// A sign-in from the landing page (`next=/start/`) returns to the person's
-/// own quickstart while it is a live artifact of theirs, and to the
-/// gallery once it is not; any other `next`, one like it included, keeps
-/// its destination, and none leaves the origin.
+/// A new account's first sign-in from the landing page (`next=/start/`)
+/// returns to the person's own quickstart; every later one, each from a
+/// browser of no session as a new device's, opens the gallery. Any other
+/// `next`, one like it included, keeps its destination, and none leaves
+/// the origin.
 #[tokio::test]
-async fn a_sign_in_from_the_landing_page_returns_to_the_persons_quickstart() {
+async fn a_sign_in_from_the_landing_page_returns_to_the_persons_quickstart_once() {
     let site = Site::with_quickstart("a").await;
     site.account(2, "grace", None);
     let (grace, to) = site.sign_in_next(2, "/start/").await;
@@ -447,10 +448,11 @@ async fn a_sign_in_from_the_landing_page_returns_to_the_persons_quickstart() {
         .unwrap()
         .artifact_id
         .unwrap();
-    let page = format!("/a/{}", id.as_str());
-    assert_eq!(to, page);
-    // Returning, she lands in it again; signing in elsewhere keeps its place.
-    assert_eq!(site.sign_in_next(2, "/start/").await.1, page);
+    assert_eq!(to, format!("/a/{}", id.as_str()));
+    // Returning, from any browser, she lands in her gallery; signing in
+    // elsewhere keeps its place.
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
+    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
     site.sign_in(2).await.unwrap();
     let port = site.ts.addr.port();
     let cases = [
@@ -469,17 +471,26 @@ async fn a_sign_in_from_the_landing_page_returns_to_the_persons_quickstart() {
     for (next, want) in cases {
         assert_eq!(site.sign_in_next(2, &next).await.1, want, "{next:?}");
     }
+}
 
-    // Once she deletes it, the landing page's sign-in opens her gallery.
-    site.ts
-        .store
-        .delete_artifact(&clax_core::audit::AuditCtx::DAEMON, &id)
-        .unwrap();
-    assert_eq!(site.sign_in_next(2, "/start/").await.1, "/");
+/// Only a person's first sign-in opens their quickstart: one whose first
+/// was not from the landing page has a quickstart, and every sign-in of
+/// theirs from the landing page opens the gallery.
+#[tokio::test]
+async fn a_person_who_first_signed_in_elsewhere_is_taken_to_the_gallery() {
+    let site = Site::with_quickstart("a").await;
+    site.account(4, "ivy", None);
+    let ivy = site.sign_in(4).await.unwrap();
+    let pid = pid_of(&site, &ivy).await;
+    let seeded = site.ts.store.quickstart_of(Some(&pid)).unwrap().unwrap();
+    assert!(seeded.artifact_id.is_some(), "her first sign-in made it");
+    assert_eq!(site.sign_in_next(4, "/tags").await.1, "/tags");
+    assert_eq!(site.sign_in_next(4, "/start/").await.1, "/");
+    assert_eq!(site.sign_in_next(4, "/start/").await.1, "/");
 }
 
 /// The site's owner signing in from the landing page lands on their own
-/// quickstart, as anyone else does.
+/// quickstart the first time, as anyone else does.
 #[tokio::test]
 async fn the_owner_signing_in_from_the_landing_page_lands_on_their_own_quickstart() {
     let site = Site::with_quickstart("a").await;
@@ -499,8 +510,8 @@ async fn the_owner_signing_in_from_the_landing_page_lands_on_their_own_quickstar
     let list = site.listing(&owner).await;
     assert_eq!(list.len(), 1, "{list:?}");
     assert_eq!(list[0]["id"], id.as_str());
-    // Returning, they land in it again.
-    assert_eq!(site.sign_in_next(1, "/start/").await.1, page);
+    // Returning, from any browser, they land in their gallery.
+    assert_eq!(site.sign_in_next(1, "/start/").await.1, "/");
 }
 
 /// Without a quickstart release (none carried, or `[gallery] quickstart =
