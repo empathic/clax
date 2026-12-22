@@ -186,46 +186,69 @@ struct GatedList {
     /// when nothing but its `version` is left (`frame`, whose `share`
     /// stands alone).
     whole: bool,
+    /// The entries of the list in a declaration, each once, in first
+    /// mention order: what waits, what is approved and what is active are
+    /// all read through it, so they agree.
+    entries: fn(&Value) -> Vec<String>,
 }
 
 const NET_HOSTS: GatedList = GatedList {
     capability: "net",
     key: "hosts",
     whole: true,
+    entries: net_hosts_of,
 };
 
 const FRAME_SITES: GatedList = GatedList {
     capability: "frame",
     key: "sites",
     whole: false,
+    entries: frame_sites_of,
 };
 
-impl GatedList {
-    /// The string entries of `caps.<capability>.<key>`, each once; anything
-    /// else is skipped, so a malformed declaration yields no entries rather
-    /// than an error.
-    fn of<'a>(&self, caps: &'a Value) -> Vec<&'a str> {
-        let mut out: Vec<&str> = Vec::new();
-        for e in caps
-            .get(self.capability)
-            .and_then(|c| c.get(self.key))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if !out.contains(&e) {
-                out.push(e);
-            }
+/// The string entries of `caps.net.hosts`, each once; anything else is
+/// skipped, so a malformed declaration yields no entries rather than an
+/// error.
+fn net_hosts_of(caps: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in caps
+        .get("net")
+        .and_then(|c| c.get("hosts"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !out.iter().any(|o| o == e) {
+            out.push(e.to_string());
         }
-        out
+    }
+    out
+}
+
+/// `caps.frame.sites` as the site policy reads it
+/// ([`crate::frame::frame_sites`]): none when `frame` does not pass
+/// [`crate::frame::check`], so a malformed declaration stored before `frame`
+/// was validated neither waits on nor is approved for a site it never
+/// frames.
+fn frame_sites_of(caps: &Value) -> Vec<String> {
+    crate::frame::frame_sites(caps)
+        .iter()
+        .map(|id| id.as_str().to_string())
+        .collect()
+}
+
+impl GatedList {
+    /// The entries of `caps.<capability>.<key>` ([`Self::entries`]).
+    fn of(&self, caps: &Value) -> Vec<String> {
+        (self.entries)(caps)
     }
 
     /// The entries of `earlier` that still count for `next`: all of them,
     /// except for a capability outside [`GATED`] declared in `next` at
     /// another major than in `earlier` ([`version_of`]), whose entries all
     /// wait again. (A [`GATED`] capability's new major waits by its name.)
-    fn kept<'a>(&self, earlier: &'a Value, next: &Value) -> Vec<&'a str> {
+    fn kept(&self, earlier: &Value, next: &Value) -> Vec<String> {
         let major = |c: &Value| c.get(self.capability).map(|v| version_of(v).major);
         if !GATED.contains(&self.capability) && major(earlier) != major(next) {
             return Vec::new();
@@ -239,7 +262,6 @@ impl GatedList {
         self.of(next)
             .into_iter()
             .filter(|e| !had.contains(e))
-            .map(str::to_string)
             .collect()
     }
 
@@ -247,7 +269,7 @@ impl GatedList {
     /// `ok` holds, in `from`'s order. When none remains the capability goes
     /// if it is [`Self::whole`]; otherwise the key goes, and the capability
     /// with it when nothing but its `version` is left.
-    fn cut(&self, map: &mut serde_json::Map<String, Value>, from: &Value, ok: &[&str]) {
+    fn cut(&self, map: &mut serde_json::Map<String, Value>, from: &Value, ok: &[String]) {
         let Some(cfg) = map.get_mut(self.capability).and_then(Value::as_object_mut) else {
             return;
         };
@@ -255,7 +277,7 @@ impl GatedList {
             .of(from)
             .into_iter()
             .filter(|e| ok.contains(e))
-            .map(|e| Value::String(e.to_string()))
+            .map(Value::String)
             .collect();
         if kept.is_empty() && self.whole {
             map.remove(self.capability);
@@ -436,7 +458,7 @@ pub fn in_force(approved: Option<&Value>, next: &Value) -> Value {
 /// list in `frame.sites`.
 pub fn approvable(before: Option<&Value>, next: &Value, shown: &[String]) -> Result<Value> {
     let declared = FRAME_SITES.of(next);
-    if let Some(stray) = shown.iter().find(|s| !declared.contains(&s.as_str())) {
+    if let Some(stray) = shown.iter().find(|s| !declared.contains(s)) {
         return Err(CoreError::invalid(
             "invalid_args",
             format!(
@@ -446,7 +468,7 @@ pub fn approvable(before: Option<&Value>, next: &Value, shown: &[String]) -> Res
     }
     let empty = Value::Object(serde_json::Map::new());
     let mut ok = FRAME_SITES.kept(before.unwrap_or(&empty), next);
-    ok.extend(shown.iter().map(String::as_str));
+    ok.extend(shown.iter().cloned());
     let mut out = next.clone();
     if let Some(map) = out.as_object_mut() {
         FRAME_SITES.cut(map, next, &ok);
@@ -838,6 +860,31 @@ mod tests {
             approved,
             "once approved, as declared"
         );
+        // A `frame` stored before it was validated: the site policy
+        // (crate::frame::frame_sites) reads no site of it, so none waits and
+        // none can be approved.
+        for malformed in [
+            json!({"frame": {"sites": [B], "embed": 1}}),
+            json!({"frame": {"sites": ["nope"]}}),
+            json!({"frame": {"sites": [B, "nope"], "share": [C]}}),
+        ] {
+            assert!(pending(None, &malformed).is_empty(), "{malformed}");
+            for shown in [vec![B.to_string()], vec!["nope".to_string()]] {
+                assert!(
+                    approvable(None, &malformed, &shown).is_err(),
+                    "{malformed} {shown:?}"
+                );
+            }
+            let approved = approvable(None, &malformed, &[]).unwrap();
+            assert!(
+                crate::frame::frame_sites(&in_force(Some(&approved), &malformed)).is_empty(),
+                "{malformed}"
+            );
+            assert!(
+                crate::frame::frame_sites(&in_force(Some(&malformed), &malformed)).is_empty(),
+                "{malformed}"
+            );
+        }
     }
 
     #[test]
