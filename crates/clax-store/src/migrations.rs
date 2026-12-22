@@ -6866,8 +6866,8 @@ mod tests {
         assert_eq!(super::UNTITLED_MIGRATION, 77);
         assert_eq!(super::SESSION_BRANCH_MIGRATION, 78);
         assert_eq!(super::BOT_SESSIONS_MIGRATION, 79);
-        assert_eq!(user_version(&c), super::BOT_SESSIONS_MIGRATION);
         assert_eq!(super::COMMENT_AGENT_PERSON_MIGRATION, 80);
+        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");

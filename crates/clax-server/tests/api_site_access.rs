@@ -4167,7 +4167,8 @@ fn purged_draft(st: &clax_store::Store) -> clax_core::ArtifactId {
         }))
         .unwrap(),
     )
-    .unwrap();
+    .unwrap()
+    .by(clax_core::attribution::Attribution::Owner);
     let d = st.create_draft(&ctx, None, p).unwrap();
     let did = clax_core::ArtifactId::parse(&d.artifact.id).unwrap();
     st.clax_object_made(&did).unwrap();

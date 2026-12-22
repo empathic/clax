@@ -3650,6 +3650,7 @@ mod tests {
                 &id,
                 MetaPatch {
                     title: Some("Own".into()),
+                    by: Some(clax_core::visibility::Author::Owner),
                     ..Default::default()
                 },
             )
@@ -3670,6 +3671,7 @@ mod tests {
                 MetaPatch {
                     title: Some("Ignored".into()),
                     untitled: true,
+                    by: Some(clax_core::visibility::Author::Owner),
                     ..Default::default()
                 },
             )

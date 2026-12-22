@@ -352,7 +352,8 @@ fn row_exists(tx: &Transaction<'_>, key: &str) -> Result<bool> {
 /// left, never a page they had.
 fn held_an_artifact(tx: &Transaction<'_>, person: Option<&str>) -> Result<bool> {
     Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM artifacts WHERE current_version > 0 AND person IS ?1)",
+        "SELECT EXISTS (SELECT 1 FROM artifacts WHERE current_version > 0
+                AND (person IS ?1 OR (?1 IS NULL AND person = '*owner')))",
         params![person],
         |r| r.get(0),
     )?)
@@ -590,6 +591,27 @@ mod tests {
         ));
         assert_eq!(st.list_artifacts().unwrap().len(), 1);
         assert!(st.zero_version_artifacts().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_owner_who_held_an_artifact_named_theirs_is_not_seeded() {
+        let (_d, st) = store();
+        let mine = st.insert_artifact_for_test("Earlier page", "2026-10-01T00:00:00Z");
+        st.with_tx(|tx| {
+            tx.execute(
+                "UPDATE artifacts SET person = '*owner' WHERE id = ?1",
+                [mine.as_str()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(
+            st.seed_quickstart(DAEMON, None, &release("a"))
+                .await
+                .unwrap(),
+            Seeded::Skipped
+        ));
+        assert_eq!(st.list_artifacts().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -254,12 +254,12 @@ test("a connected person's ClaxBot run publishes and replies for them, never for
     console.log(`head: ${JSON.stringify({ version: 2, published_by: head.published_by, owner: head.owner })}`);
     expect(head.published_by).toMatchObject({ name: "Sam", public_id: samId, known: true });
 
-    // In the owner's sidebar the reply reads as ClaxBot's for Sam, not as the owner's agent.
+    // In the owner's sidebar the reply reads as ClaxBot's with Sam, its run's person, not as the owner's agent.
     await openArtifact(page, d.base, aid, 2);
     if (!(await page.locator("aside.sidebar").isVisible())) await page.getByRole("button", { name: /Threads/ }).first().click();
     const card = page.locator(`.thread-card[data-thread="${tid}"]`);
     await expect(card).toContainText("Changed it to say hello.");
-    await expect(card.locator(".msg.agent .author")).toHaveText(/^ClaxBot \(for Sam\)/);
+    await expect(card.locator(".msg.agent .author")).toHaveText(/^@ClaxBot · Sam/);
     await walkthroughShot(page, "claxbot-reply", { clip: card });
   } finally {
     await leave(sam);
