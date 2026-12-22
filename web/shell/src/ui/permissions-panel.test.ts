@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { writable } from "svelte/store";
 import PermissionsPanel from "./PermissionsPanel.svelte";
 import { permissionsOpen } from "./more-menu.svelte";
+import { settled } from "../test/settled";
 
 let token: string | null = "tok";
 vi.mock("../api", async orig => ({ ...(await orig<typeof import("../api")>()), getToken: () => Promise.resolve(token) }));
@@ -128,6 +129,48 @@ describe("PermissionsPanel", () => {
     expect(document.querySelector(".approval-panel")!.textContent).toContain(`other claxen (${C})`);
     button("Approve")!.click();
     expect(ctl.approve).toHaveBeenCalledWith(shown);
+  });
+
+  it("closes its dialog back to the rows when a new read lengthens the list waiting under it, and approves nothing", async () => {
+    const [B, C] = ["8r4m0nay3c5v", "2b4t7q3k9mzx"];
+    const shown = { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) };
+    const a: Record<string, unknown> = answer({ pending: shown, approved: null, in_force: {} });
+    const { ctl } = setup(a);
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(button("Review")).toBeDefined());
+    button("Review")!.click();
+    await vi.waitFor(() => expect(button("Approve")).toBeDefined());
+    // A withdrawal elsewhere: same version and digest, B waits too; the panel reads its answer again.
+    const longer = { ...shown, frames: [B, C] };
+    a.pending = longer;
+    ctl.state.update(s => ({ ...s, data: { artifact: { ...s.data.artifact, pending_capabilities: longer } } }));
+    await vi.waitFor(() => expect(document.querySelector(".approval-panel")).toBeNull());
+    expect(document.querySelector("[data-permission='pending:frame']")!.textContent).toContain(`Other claxen (${B}, ${C})`);
+    expect(ctl.approve).not.toHaveBeenCalled();
+  });
+
+  it("draws only its latest read: an older answer that lands last is dropped", async () => {
+    const [B, C] = ["8r4m0nay3c5v", "2b4t7q3k9mzx"];
+    const older = answer({ pending: { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) }, approved: null, in_force: {} });
+    const newer = answer({ pending: { version: 3, capabilities: [], hosts: [], frames: [B, C], declaration_sha256: "a".repeat(64) }, approved: null, in_force: {} });
+    const { ctl } = setup(older);
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.startsWith("/api/artifacts?artifact=")) return new Response(JSON.stringify({ artifacts: [] }));
+      // The first read of the permissions answers last, with the older list.
+      if (reads++ === 0) { await held; return new Response(JSON.stringify(older)); }
+      return new Response(JSON.stringify(newer));
+    }));
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(reads).toBe(1));
+    ctl.state.update(s => ({ ...s, data: { artifact: { ...s.data.artifact, pending_capabilities: newer.pending } } }));
+    await vi.waitFor(() => expect(document.querySelector("[data-permission='pending:frame']")?.textContent).toContain(`Other claxen (${B}, ${C})`));
+    release();
+    // The older read lands; it must not replace the rows.
+    await settled();
+    expect(document.querySelector("[data-permission='pending:frame']")!.textContent).toContain(`Other claxen (${B}, ${C})`);
   });
 
   it("says nothing of framing for a page that declares none", async () => {

@@ -12,7 +12,8 @@
   // (`claxTitles`, `claxName`); under the rows, one line says who the
   // declaration's `frame.share` lets show this clax inside their pages,
   // with no control. Review's Approve sends the `pending` of this panel's
-  // own read, the one its dialog shows. Withdrawing an approval changes what the page is
+  // own read that its dialog opened with (ApprovalDialog), and of two
+  // reads only the later one is drawn. Withdrawing an approval changes what the page is
   // served: the open page hears it without a reload
   // (ArtifactController.permissionsChanged), and the panel stays open and
   // reads the answer again. Loaded after the
@@ -61,21 +62,28 @@
 
   const auth = (): Record<string, string> => (token ? { authorization: `Bearer ${token}` } : {});
 
+  // Each read takes a ticket; only the latest one's answer, or failure, is
+  // drawn, so an older read that lands last never replaces a newer one.
+  let loads = 0;
   async function load(): Promise<void> {
+    const ticket = ++loads;
     try {
-      token = await getToken();
+      const tk = await getToken();
+      if (ticket !== loads) return;
+      token = tk;
       const res = await fetch(`/api/artifacts/${ctl.id}/permissions`, { headers: auth() });
       // The answer and its rows are drawn together: never the answer
       // without its rows ("asks for nothing") while the grants are read.
       const a = { ...(await readJson<object>(res)), id: ctl.id } as PermissionsView;
       const ids = claxIds(a);
       const [comments, t] = await Promise.all([ctl.host?.grantState("comments") ?? null, ids.length ? claxTitles(ids) : new Map<string, string>()]);
+      if (ticket !== loads) return;
       rows = permissionRows(a, comments ?? null, t);
       titles = t;
       answer = a;
       error = null;
     } catch (e) {
-      error = failureText("Could not load the permissions.", e);
+      if (ticket === loads) error = failureText("Could not load the permissions.", e);
     }
   }
   // What the controller's refetch (a permissions event, an approval from
