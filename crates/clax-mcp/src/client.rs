@@ -1137,6 +1137,23 @@ impl DaemonClient {
         .await
     }
 
+    /// [`DaemonClient::publish_version`] with `Prefer: respond-async`: a
+    /// version that checks are due on answers at once (202)
+    /// `{candidate: {id, state, base, url}, url}`, its candidate proposed;
+    /// any other answers as a publish does.
+    pub async fn propose_version(&self, id: &str, body: &Value) -> Result<Value> {
+        self.json(|c| {
+            c.request(
+                reqwest::Method::POST,
+                &format!("/api/artifacts/{id}/versions"),
+            )
+            .header("prefer", "respond-async")
+            .timeout(self.publish_timeout)
+            .json(body)
+        })
+        .await
+    }
+
     /// `PATCH /api/artifacts/<id>` with metadata fields; `{artifact}`.
     pub async fn patch(&self, id: &str, body: &Value) -> Result<Value> {
         self.json(|c| {

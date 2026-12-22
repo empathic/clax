@@ -12,7 +12,9 @@ export type Row = { n: number; current: boolean; latest: boolean; who: string; w
 /** `numbers`: the pin numbering the sidebar uses; `me`: this viewer's public ID. */
 /** `live`: the artifact is a live page, whose versions are snapshots: each
  * row names its version "snapshot", and only v1 has a note ("First snapshot"). */
-export type RowInput = { versions: Version[]; latest: number; shown: number; now: Date; threads: Thread[]; numbers: Map<string, number>; me: string | null; live?: boolean };
+export type RowInput = { versions: Version[]; latest: number; shown: number; now: Date; threads: Thread[]; numbers: Map<string, number>; me: string | null; live?: boolean;
+  /** Whether the viewer is the owner: their own proposals read "you". */
+  owner?: boolean };
 
 /** The versions newest first. */
 export function versionRows(i: RowInput): Row[] {

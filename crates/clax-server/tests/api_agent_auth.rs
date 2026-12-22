@@ -1012,6 +1012,7 @@ fn every_route() -> Vec<(String, String, bool)> {
             "events" => include_str!("../src/routes/events.rs"),
             "extension" => include_str!("../src/routes/extension.rs"),
             "feedback" => include_str!("../src/routes/feedback.rs"),
+            "candidates" => include_str!("../src/routes/candidates.rs"),
             "grants" => include_str!("../src/routes/grants.rs"),
             "health" => include_str!("../src/routes/health.rs"),
             "inbox" => include_str!("../src/routes/inbox.rs"),

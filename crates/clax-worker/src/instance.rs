@@ -176,6 +176,21 @@
 //! and lasts no longer than its run; after an eviction the reader
 //! reconnects with its `Last-Event-ID` and the new server replays the
 //! committed steps.
+//!
+//! # Candidates
+//!
+//! An update a registered check is due on is proposed as a candidate
+//! (`clax_store::candidates`) and settled by the server's checker
+//! (`clax_server::candidates`): handed over at its proposal and settled
+//! in a task of the object's (a publish that waits on it keeps the object
+//! busy until then). While one is checking the alarm is wanted only after
+//! a back-off ([`CandidatesWake`]), longer after each settle that leaves
+//! one checking: the timed work then settles any no task settles (one
+//! whose settle failed). A candidate left checking by an eviction is
+//! settled by the next incarnation, at its start and at that alarm,
+//! running only the checks it has not decided; a settled candidate a
+//! ClaxBot run waits on wakes the run. Refused candidates' files past
+//! their keep are dropped with the prune.
 
 use clax_http::state::InstanceFeedback;
 use std::cell::{Cell, RefCell};
@@ -341,6 +356,10 @@ pub(crate) struct Instance {
     /// What keeps the claxen's own servers in step
     /// (`clax_http::site_host::SiteSync`): in the instance role alone.
     pub(crate) sync: Option<clax_http::site_host::SiteSync>,
+    /// The checker of proposed versions (`clax_server::candidates`), which
+    /// the alarm drives (the module docs' Candidates); none in the artifact
+    /// role, whose instance decides its versions.
+    checker: Option<clax_server::candidates::Checker>,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
     web: Option<Arc<dyn clax_bot::WebSource>>,
@@ -399,6 +418,9 @@ pub(crate) struct Host {
     /// Whether the last prune of ended ClaxBot runs left more: the next
     /// alarm, [`MIN_ALARM_MS`] away, prunes again ([`prune_wanted`]).
     prune_more: Cell<bool>,
+    /// When the candidates still checking want the alarm
+    /// ([`CandidatesWake`]).
+    candidates: RefCell<CandidatesWake>,
     /// When the alarm last tried a price catalog refresh (ms), so a
     /// catalog that cannot be read is tried at most once in
     /// [`CATALOG_RETRY_MS`].
@@ -1166,13 +1188,15 @@ impl Instance {
         clax_core::set_build_commit(build_commit(&var(env, "CLAX_BUILD_COMMIT")));
         app.build = Some(var(env, "CLAX_BUILD")).filter(|b| !b.is_empty());
         app.feedback = feedback_of(env, &app);
-        let (bot, web, test_web) = match role {
+        let (bot, checker, web, test_web) = match role {
             Role::Instance => {
                 let test_web = test_web(state, env)?;
                 let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
-                (Some(bot), web, test_web)
+                // After the driver, whose wakes a settled candidate's run needs.
+                let checker = clax_server::candidates::install(&app);
+                (Some(bot), Some(checker), web, test_web)
             }
-            Role::Artifact => (None, None, None),
+            Role::Artifact => (None, None, None, None),
         };
         app.seats
             .set_limits(clax_core::seats::SeatLimits::from_env(|k| {
@@ -1220,6 +1244,7 @@ impl Instance {
             bot,
             heard,
             sync,
+            checker,
             web,
             test_web,
             _shutdown: shutdown_tx,
@@ -1797,7 +1822,9 @@ impl Host {
                 .map(|t| t.timestamp_millis() as f64),
             None => None,
         };
-        [sweep, grants, leases, optimize, unseen, pass]
+        // The candidates still checking, after the back-off.
+        let candidates = self.candidates_due(inst, now).await;
+        [sweep, grants, leases, optimize, unseen, pass, candidates]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -2333,6 +2360,7 @@ impl Host {
             wrote: Cell::new(false),
             last_optimize: Cell::new(now_ms()),
             prune_more: Cell::new(false),
+            candidates: RefCell::new(CandidatesWake::default()),
             last_catalog_try: Cell::new(f64::NEG_INFINITY),
             bodies: BodyBudget::default(),
             artifact: RefCell::new(artifact),
@@ -2685,7 +2713,87 @@ impl Host {
                 .await
                 .unwrap_or(false);
             self.prune_more.set(more);
+            // Refused candidates' branches past their keep.
+            if let Err(e) = inst
+                .app
+                .store
+                .call_async(|st| async move { st.prune_refused_candidates_async().await })
+                .await
+            {
+                tracing::warn!(error = %e, "refused candidates' prune failed");
+            }
         }
+        // The candidates still checking, when due: those no task of this
+        // incarnation settles (one whose settle failed, one an eviction
+        // cut short) settled here, each running the checks it has not
+        // decided.
+        if let Some(checker) = &inst.checker
+            && self
+                .candidates_due(inst, now)
+                .await
+                .is_some_and(|at| at <= now)
+        {
+            let left = checker.settle_due().await;
+            self.candidates.borrow_mut().settled(left, now_ms());
+        }
+    }
+
+    /// When the candidates still checking want the alarm (ms), from the
+    /// store as it is at `now` ([`CandidatesWake`]).
+    async fn candidates_due(&self, inst: &Instance, now: f64) -> Option<f64> {
+        inst.checker.as_ref()?;
+        let checking = inst
+            .app
+            .store
+            .call(Store::any_candidate_checking)
+            .await
+            .unwrap_or(true);
+        self.candidates.borrow_mut().due(checking, now)
+    }
+}
+
+/// When the candidates still checking want the alarm: never while none
+/// is; while one is, after a back-off from when it was first seen
+/// ([`crate::web_source::PROBE_BACKOFF`]), doubling after each settle that
+/// leaves one checking up to [`crate::web_source::PROBE_BACKOFF_MAX`], so a
+/// candidate a task settles costs no alarm of its own and one whose settle
+/// failed, or that an eviction cut short, is settled again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CandidatesWake {
+    /// The last wait (ms); `0.0` with none.
+    wait_ms: f64,
+    /// When the next settle is due (ms).
+    at: Option<f64>,
+}
+
+impl CandidatesWake {
+    /// A settle at `now` left one checking (`left`) or not.
+    fn settled(&mut self, left: bool, now: f64) {
+        if left {
+            let first = crate::web_source::PROBE_BACKOFF.as_millis() as f64;
+            let max = crate::web_source::PROBE_BACKOFF_MAX.as_millis() as f64;
+            self.wait_ms = if self.wait_ms == 0.0 {
+                first
+            } else {
+                (self.wait_ms * 2.0).min(max)
+            };
+            self.at = Some(now + self.wait_ms);
+        } else {
+            *self = CandidatesWake::default();
+        }
+    }
+
+    /// When the next settle is due at `now`, `checking` whether a
+    /// candidate is.
+    fn due(&mut self, checking: bool, now: f64) -> Option<f64> {
+        if !checking {
+            *self = CandidatesWake::default();
+            return None;
+        }
+        if self.at.is_none() {
+            self.settled(true, now);
+        }
+        self.at
     }
 }
 
@@ -2891,6 +2999,26 @@ impl Host {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    /// A candidate checking wants the alarm only after the back-off, which
+    /// stands when asked again, doubles after each settle that leaves one
+    /// checking, and goes when none is.
+    #[test]
+    fn a_checking_candidate_wants_the_alarm_only_after_a_growing_back_off() {
+        let backoff = crate::web_source::PROBE_BACKOFF.as_millis() as f64;
+        assert!(backoff > MIN_ALARM_MS);
+        let now = 1_000_000.0;
+        let mut wake = CandidatesWake::default();
+        assert_eq!(wake.due(false, now), None);
+        assert_eq!(wake.due(true, now), Some(now + backoff));
+        assert_eq!(wake.due(true, now + MIN_ALARM_MS), Some(now + backoff));
+        let later = now + backoff;
+        wake.settled(true, later);
+        assert_eq!(wake.due(true, later), Some(later + 2.0 * backoff));
+        wake.settled(false, later);
+        assert_eq!(wake.due(false, later), None);
+        assert_eq!(wake.due(true, later), Some(later + backoff));
+    }
 
     /// The planner refresh and the prune are due [`OPTIMIZE_MS`] after
     /// the last once something was written, and the prune at every alarm

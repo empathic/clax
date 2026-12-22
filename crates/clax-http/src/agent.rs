@@ -154,6 +154,11 @@ need!(ArtifactsPatch, Artifacts, "update", Filtered, DEFAULT_LIMIT);
 need!(ArtifactsDelete, Artifacts, "delete", Own, DEFAULT_LIMIT);
 need!(VersionsList, Artifacts, "read", Filtered, DEFAULT_LIMIT);
 need!(VersionGet, Artifacts, "read", Filtered, DEFAULT_LIMIT);
+// Proposed versions and their checks: read as the versions are, files
+// and details withheld as a version's files are.
+need!(CandidatesList, Artifacts, "read", Filtered, DEFAULT_LIMIT);
+need!(CandidateGet, Artifacts, "read", Filtered, DEFAULT_LIMIT);
+need!(CandidateFile, Artifacts, "read", Filtered, DEFAULT_LIMIT);
 need!(
     Publish,
     Artifacts,
@@ -326,6 +331,21 @@ pub const ROUTES: &[(&str, &str, NeedInfo)] = &[
     ("DELETE", "/api/artifacts/{aid}", ArtifactsDelete::INFO),
     ("GET", "/api/artifacts/{aid}/versions", VersionsList::INFO),
     ("GET", "/api/artifacts/{aid}/versions/{n}", VersionGet::INFO),
+    (
+        "GET",
+        "/api/artifacts/{aid}/candidates",
+        CandidatesList::INFO,
+    ),
+    (
+        "GET",
+        "/api/artifacts/{aid}/candidates/{cid}",
+        CandidateGet::INFO,
+    ),
+    (
+        "GET",
+        "/api/artifacts/{aid}/candidates/{cid}/files/{*path}",
+        CandidateFile::INFO,
+    ),
     ("POST", "/api/artifacts/{aid}/versions", Publish::INFO),
     ("POST", "/api/artifacts/{aid}/fork", ArtifactsFork::INFO),
     ("GET", "/api/artifacts/{aid}/files", FilesList::INFO),
@@ -622,6 +642,9 @@ pub const ROUTE_NEEDS: &[RouteNeed] = &[
     route_need!("artifacts::delete", ArtifactsDelete),
     route_need!("artifacts::list_versions", VersionsList),
     route_need!("artifacts::get_version", VersionGet),
+    route_need!("candidates::list", CandidatesList),
+    route_need!("candidates::get", CandidateGet),
+    route_need!("candidates::file", CandidateFile),
     route_need!("artifacts::publish", Publish),
     route_need!("artifacts::files", FilesList),
     route_need!("app_bundles::head", ArtifactHead),
@@ -735,6 +758,9 @@ pub const FILTERED_LIVE: &[&str] = &[
     "ArtifactsPatch",
     "VersionsList",
     "VersionGet",
+    "CandidatesList",
+    "CandidateGet",
+    "CandidateFile",
     "Publish",
     "FilesList",
     "FileContent",

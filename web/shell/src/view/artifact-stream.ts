@@ -200,6 +200,8 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   if (e.type === "comments") c.noteComments(e.comments);
   // An approval or a withdrawal, here or in another view: what is in force changed.
   if (e.type === "permissions") c.permissionsChanged();
+  // A candidate's progress, and a version that may have been one.
+  if (e.type === "candidate" || e.type === "version") candidates(c, m => (e.type === "candidate" ? m.followCandidate(c, e) : m.loadCandidates(c)));
   if (e.type === "working") { c.workingAt = ++c.clock; c.set({ working: e.working }); }
   if (e.type === "drafts") { c.draftsAt = ++c.clock; c.draftsChanged(e.drafts); }
   // A name set in another view of this viewer (the owner's other browser,
@@ -216,6 +218,7 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
   if (e.type === "resync" || e.type === "ready") {
     c.loadThreads();
     c.loadDrafts();
+    candidates(c, m => m.loadCandidates(c));
     c.reporter?.fetch();
     const t = ++c.clock;
     const tt = c.tagTicket();
@@ -235,6 +238,12 @@ export function onArtifactEvent(c: ArtifactController, e: ArtifactEvent): void {
 
 /** The views whose title `followTitle` follows. */
 const titled = new WeakSet<ArtifactController>();
+
+/** Runs `f` with the candidates' reads (`candidates-load.ts`), loaded on
+ * first use off the artifact entry. */
+function candidates(c: ArtifactController, f: (m: typeof import("./candidates-load")) => void): void {
+  void import("./candidates-load").then(m => { if (!c.disposed) f(m); }, () => {});
+}
 
 /** This viewer's name as `people` (a presence list) gives it, taken when it
  * differs: it was set in another view of this viewer (the owner's other
