@@ -89,7 +89,13 @@ test("on a hosted instance with nothing configured everyone files a report about
     await owner.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
     await owner.keyboard.press("f");
     await expect(bar).toBeVisible();
-    await owner.keyboard.press("s");
+    // The bar's buttons answer the keyboard while Element is picking (Chromium
+    // drops a nested `click()` on a button it is clicking for a key).
+    await bar.getByRole("button", { name: "Cancel" }).press("Space");
+    await expect(bar).toHaveCount(0);
+    await owner.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    await owner.keyboard.press("f");
+    await bar.getByRole("button", { name: "Screen" }).press("Enter");
     const composer = owner.getByRole("form", { name: "New report" });
     await expect(composer.getByRole("img", { name: "Screenshot of the page" })).toBeVisible();
     await composer.getByRole("textbox", { name: "Report" }).fill("The gallery's tag bar overlaps the first card.");
