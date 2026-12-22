@@ -4974,7 +4974,8 @@ runs `follow_command`, `tail -n +1 -F '<events file>'`, started again when
 it expires (the lines are printed from the first again). The events file
 is `clax-consume-<session ID>-<queue>.jsonl` in the system temporary
 directory, made by the tool server readable by its owner alone before it
-answers. `release`, `stop: true` and `wait: true` are `not_here` there,
+answers (`file_unwritable` when a file of that name exists that is not
+this user's own private file). `release`, `stop: true` and `wait: true` are `not_here` there,
 with what to do instead: write `{"outcome":"release","note":…}` as the
 report's `outcome.json`; stop the task running the command, which releases
 every report it holds.

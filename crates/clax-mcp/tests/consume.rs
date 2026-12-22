@@ -44,6 +44,7 @@ exit 130"#,
     }
 
     fn consumers(&self) -> Consumers {
+        std::fs::create_dir_all(self.dir.path().join("home")).unwrap();
         Consumers::new(
             self.dir.path().join("clax"),
             self.dir.path().join("home"),
@@ -283,6 +284,11 @@ async fn each_claim_is_a_line_of_the_plugins_file() {
     let mut f = Fake::new();
     let file = f.dir.path().join("notices.txt");
     std::fs::write(&file, "an earlier run's\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let consumers = f.consumers();
     let v = consumers
         .call("S", "Q", ask(Start::default(), Tell::Plugin(file.clone())))

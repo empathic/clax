@@ -3858,13 +3858,13 @@ impl ClaxTools {
                 if session.harness == "claude" {
                     // The shell's `>` writes a file no other user reads.
                     let events = crate::consume::events_file(&session.id, &a.queue);
-                    crate::consume::private_file(&events, false).map_err(|e| {
-                        render::error(
+                    if let Err(e) = crate::consume::private_file(&events, false, consumers.home()) {
+                        return Err(render::error(
                             "file_unwritable",
                             format!("cannot write {}: {e}", events.display()),
                             json!({}),
-                        )
-                    })?;
+                        ));
+                    }
                 }
                 let wake = crate::consume::shell_wake(
                     &session.harness,

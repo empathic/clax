@@ -104,17 +104,49 @@ pub fn events_file(session: &str, queue: &str) -> PathBuf {
     std::env::temp_dir().join(format!("clax-consume-{session}-{queue}.jsonl"))
 }
 
-/// Makes `path` a file only its owner reads and writes (0600), empty when
-/// `empty`; an existing file keeps its contents otherwise.
-pub fn private_file(path: &Path, empty: bool) -> std::io::Result<()> {
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(empty);
+/// Makes `path` a regular file only its owner reads and writes (0600),
+/// empty when `empty`. A `path` that exists must be such a file already,
+/// owned by the owner of `home`: a symbolic link, another user's file or a
+/// file others can read is refused, since the system temporary directory
+/// may be shared.
+pub fn private_file(path: &Path, empty: bool, home: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        o.mode(0o600);
+        new.mode(0o600);
     }
-    o.open(path).map(drop)
+    match new.open(path) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let m = std::fs::symlink_metadata(path)?;
+    #[cfg(unix)]
+    let ours = {
+        use std::os::unix::fs::MetadataExt as _;
+        m.is_file() && m.mode() & 0o077 == 0 && m.uid() == std::fs::metadata(home)?.uid()
+    };
+    #[cfg(not(unix))]
+    let ours = {
+        let _ = home;
+        m.is_file()
+    };
+    if !ours {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "it exists and is not this user's private file",
+        ));
+    }
+    if empty {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)?;
+    }
+    Ok(())
 }
 
 /// What a `queue_consume` start asks of the session.
@@ -569,6 +601,11 @@ impl Consumers {
         }
     }
 
+    /// The home its processes run on.
+    pub fn home(&self) -> &Path {
+        &self.inner.home
+    }
+
     fn slot(&self, session: &str, queue: &str) -> Slot {
         self.inner
             .slots
@@ -777,7 +814,7 @@ impl Consumers {
             .stderr(std::process::Stdio::piped());
         if let Tell::Plugin(file) = &ask.tell {
             // This run's claims alone.
-            private_file(file, true)?;
+            private_file(file, true, &i.home)?;
         }
         let mut child = cmd.spawn()?;
         let started = Instant::now();
@@ -1122,6 +1159,34 @@ mod tests {
                 .unwrap()
                 .contains("--stop-on-eof")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_made_new_or_must_already_be_this_users_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let file = d.path().join("events");
+        private_file(&file, false, d.path()).unwrap();
+        assert_eq!(mode(&file), 0o600);
+        // Its own file is kept as it is, or emptied when asked.
+        std::fs::write(&file, "a line\n").unwrap();
+        private_file(&file, false, d.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a line\n");
+        private_file(&file, true, d.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+        // A file others can read, and a link to anything, are refused untouched.
+        let open = d.path().join("open");
+        std::fs::write(&open, "theirs").unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&open, &link).unwrap();
+        for p in [&open, &link] {
+            let e = private_file(p, true, d.path()).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{p:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&open).unwrap(), "theirs");
     }
 
     #[test]
