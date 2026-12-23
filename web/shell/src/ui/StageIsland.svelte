@@ -24,7 +24,7 @@
   import { fromStore } from "svelte/store";
   import { INDEX_FILE } from "../../../bridge/src/protocol";
   import { getToken } from "../api";
-  import { type ClaxTitles, claxTitles } from "../caps/approval";
+  import { type FramedClaxen, framedReader } from "../caps/approval";
   import type { Declared } from "../caps/availability";
   import { partFailed } from "../conn-notice";
   import { registerShield } from "../caps/gesture";
@@ -51,15 +51,18 @@
   const pending = $derived(ctl.pending(s));
   let reviewing = $state(false);
   $effect(() => { if (!pending) reviewing = false; });
-  // The titles of the claxen the version waits to frame, read once per list;
-  // until they come (or for one this viewer does not list) a clax is named by its ID.
-  let titles = $state<ClaxTitles>(new Map());
+  // The claxen the version waits to frame, each read once in this view, for
+  // whoever may approve them; until the answer comes (or for one this viewer
+  // may not read) a clax is named by its ID and nothing more is said of it.
+  let framed = $state.raw<FramedClaxen | undefined>();
+  // svelte-ignore state_referenced_locally
+  const readFramed = framedReader(ctl.id);
   const framesKey = $derived((pending?.frames ?? []).join(","));
   $effect(() => {
     const ids = framesKey ? framesKey.split(",") : [];
     if (!ids.length) return;
     let gone = false;
-    void claxTitles(ids).then(t => { if (!gone) titles = t; });
+    void readFramed(ids).then(f => { if (!gone) framed = f; });
     return () => { gone = true; };
   });
   // Whether this viewer is the owner (holds the token): the owner's approval also lets the page reach its hosts and Claude.
@@ -132,7 +135,7 @@
       <drafts.Banner {s} {shown} onShow={a => ctl.showDraftOf(a)} onBack={() => ctl.backFromDraft()} />
     {/if}
     {#if pending && !s.deleted}
-      <ApprovalBar {pending} {titles} onReview={() => { reviewing = true; }} />
+      <ApprovalBar {pending} titles={framed?.titles} onReview={() => { reviewing = true; }} />
     {/if}
     {#if s.spectator && SpectatorBanner}
       <SpectatorBanner code={s.spectator.code} joinable={s.spectator.joinable} onJoin={() => ctl.joinLive()} />
@@ -163,7 +166,7 @@
     <div class="banner notice" role="alert"><span>{s.notice}</span><button onclick={() => ctl.dismissNotice()}>Dismiss</button></div>
   {/if}
   {#if reviewing && pending}
-    <ApprovalDialog {pending} title={s.data?.artifact.title ?? ""} {titles} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={shown => { void ctl.approve(shown); }} onClose={() => { reviewing = false; }} />
+    <ApprovalDialog {pending} id={ctl.id} title={s.data?.artifact.title ?? ""} {framed} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={shown => { void ctl.approve(shown); }} onClose={() => { reviewing = false; }} />
   {/if}
   {#if s.ask && !s.native?.includes("ask")}<PromptDialog ask={s.ask} />{/if}
   {#if s.sheet === "keys" && KeysSheet}<KeysSheet onClose={() => ctl.closeSheet()} />{/if}

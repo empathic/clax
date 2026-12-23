@@ -1,7 +1,7 @@
 // The approval bar's copy and its one write: what a version asks for, what
 // approving lets the page do, and the PUT that approves the declaration the
 // bar showed (plan 2026-10-26-quickstart-d-permissions, Decisions 8 and 9).
-import { type PendingCapabilities, getToken, listArtifacts } from "../api";
+import { type PendingCapabilities, getArtifact, getToken, listArtifacts } from "../api";
 import { readError } from "../trouble";
 
 type Words = { label: string; detail: string };
@@ -80,6 +80,60 @@ export async function claxTitles(ids: readonly string[]): Promise<Map<string, st
   const out = new Map<string, string>();
   await Promise.all([...new Set(ids)].map(id => listArtifacts(id).then(l => { const t = l.find(a => a.id === id)?.title; if (t) out.set(id, t); }, () => {})));
   return out;
+}
+
+/** Whether `active`, another clax's active declaration, lets clax `own` show
+ * it in a frame: its `frame.share` names `own`, or is `"*"`. */
+export function letsShow(active: Record<string, unknown>, own: string): boolean {
+  const share = (active.frame as { share?: unknown } | null | undefined)?.share;
+  return share === "*" || (Array.isArray(share) && share.includes(own));
+}
+
+/** What this viewer's reads told of the claxen a page frames: their titles,
+ * and the IDs of those that do not let it show them. A clax this viewer may
+ * not read, that does not exist, or whose read failed, is in neither. */
+export type FramedClaxen = { titles: ClaxTitles; closed: ReadonlySet<string> };
+
+/** Reads the claxen that clax `own` frames, for one view: each by
+ * `GET /api/artifacts/<ID>` as the viewer, once however often it is asked for. */
+export function framedReader(own: string): (ids: readonly string[]) => Promise<FramedClaxen> {
+  type Read = { title: string; closed: boolean } | null;
+  const reads = new Map<string, Promise<Read>>();
+  const read = (id: string) => getArtifact(id).then(({ artifact: a }): Read =>
+    // A null declaration is one withheld from this viewer: nothing is known of it.
+    ({ title: a.title, closed: !!a.capabilities_in_force && !letsShow(a.capabilities_in_force, own) })).catch((): Read => null);
+  return async ids => {
+    const titles = new Map<string, string>(), closed = new Set<string>();
+    await Promise.all([...new Set(ids)].map(async id => {
+      let r = reads.get(id);
+      if (!r) reads.set(id, r = read(id));
+      const got = await r;
+      if (got?.title) titles.set(id, got.title);
+      if (got?.closed) closed.add(id);
+    }));
+    return { titles, closed };
+  };
+}
+
+/** A line on the framed claxen that do not let the page show them, ending in
+ * `id`, the page's own ID, shown as text to copy. */
+export type ClosedNote = { text: string; id: string };
+
+/** What the approval dialog and the Permissions panel say of those of `ids`,
+ * the claxen that clax `own` lists in `frame.sites`, that do not let it show
+ * them (`framed.closed`): which, and what in them changes it.
+ * Null when there is none. It has no control: approving for this clax
+ * changes nothing in another. */
+export function closedNote(ids: readonly string[], own: string, framed: FramedClaxen): ClosedNote | null {
+  const closed = ids.filter(id => framed.closed.has(id));
+  if (!closed.length) return null;
+  const names = closed.map(id => claxName(id, framed.titles)).join(", ");
+  return {
+    id: own,
+    text: closed.length === 1
+      ? `${names} does not yet let this clax show it, so its frame stays blocked. To change that, its maker or their agent must publish it with this clax's ID in frame.share:`
+      : `${names} do not yet let this clax show them, so their frames stay blocked. To change that, the maker of each, or their agent, must publish it with this clax's ID in frame.share:`,
+  };
 }
 
 /** The items of `p` (as approved by the owner, or, with `owner` false, by a

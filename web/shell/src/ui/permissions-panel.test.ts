@@ -20,7 +20,7 @@ const answer = (over: Record<string, unknown> = {}) => ({
 });
 
 const mounted: object[] = [];
-type Policy = { content_security_policy?: "self" | "unrestricted"; may_tag?: boolean; patch?: (body: unknown) => Response; titles?: Record<string, string> };
+type Policy = { content_security_policy?: "self" | "unrestricted"; may_tag?: boolean; patch?: (body: unknown) => Response; titles?: Record<string, string>; shares?: Record<string, unknown> };
 function setup(a: Record<string, unknown>, policy: Policy = {}) {
   const calls: { method: string; url: string; body?: unknown }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -28,6 +28,11 @@ function setup(a: Record<string, unknown>, policy: Policy = {}) {
     calls.push({ method: init.method ?? "GET", url, body });
     const listed = /^\/api\/artifacts\?artifact=(\w+)$/.exec(url);
     if (listed) return new Response(JSON.stringify({ artifacts: policy.titles?.[listed[1]] ? [{ id: listed[1], title: policy.titles[listed[1]] }] : [] }), { status: 200 });
+    const read = /^\/api\/artifacts\/(\w+)$/.exec(url)?.[1];
+    if (read && !init.method && read !== ID) {
+      return policy.titles?.[read] ? new Response(JSON.stringify({ artifact: { title: policy.titles[read], capabilities_in_force: { frame: { share: policy.shares?.[read] ?? "*" } } }, versions: [] }))
+        : new Response(JSON.stringify({ error: { code: "not_found", message: "no" } }), { status: 404 });
+    }
     if (init.method === "PATCH") return policy.patch?.(body) ?? new Response(JSON.stringify({ artifact: { content_security_policy: (body as { content_security_policy: string }).content_security_policy } }), { status: 200 });
     return new Response(JSON.stringify(init.method === "DELETE" ? { withdrawn: true } : a), { status: 200 });
   }));
@@ -114,6 +119,34 @@ describe("PermissionsPanel", () => {
     expect(document.querySelector("[data-testid=frame-share]")!.textContent).toBe(`This clax's declaration lets these claxen show it inside their pages: “Dashboard” (${D}).`);
     (document.querySelector("[data-permission='approved:frame'] button") as HTMLButtonElement).click();
     await vi.waitFor(() => expect(calls.some(c => c.method === "DELETE" && c.url === `/api/artifacts/${ID}/capability-approval/frame`)).toBe(true));
+  });
+
+  it("says which framed claxen do not let the page show them, reading each once per opening", async () => {
+    const [B, C, X] = ["8r4m0nay3c5v", "2b4t7q3k9mzx", "9mzx2b4t7q3k"];
+    const pending = { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) };
+    const { ctl, calls } = setup(answer({
+      pending, in_force: { frame: { sites: [B, X] } }, net: { declared: [], waiting: [], grants: [], granted: false },
+      approved: { version: 2, capabilities: { frame: { sites: [B, X] } }, approved_at: "2026-10-01T00:00:00Z", by: "owner" },
+    }), { titles: { [B]: "Budget", [C]: "Calendar" }, shares: { [B]: [C], [C]: [] } });
+    const words = (name: string) => `${name} does not yet let this clax show it, so its frame stays blocked. To change that, its maker or their agent must publish it with this clax's ID in frame.share: ${ID}`;
+    const reads = () => calls.filter(c => c.url === `/api/artifacts/${B}`).length;
+    permissionsOpen.current!();
+    // One it may not read (X) is not spoken of.
+    await vi.waitFor(() => expect(document.querySelector("[data-permission='approved:frame'] [data-testid=frame-closed]")?.textContent).toBe(words(`“Budget” (${B})`)));
+    expect(document.querySelector("[data-permission='pending:frame'] [data-testid=frame-closed]")).toBeNull();
+    button("Review")!.click();
+    flushSync();
+    expect(document.querySelector(".approval-panel [data-testid=frame-closed]")!.textContent).toBe(words(`“Calendar” (${C})`));
+    // The answer read again while the panel is open reads no clax again; opened again, it does.
+    const answers = () => calls.filter(c => c.url === `/api/artifacts/${ID}/permissions`).length;
+    const before = answers();
+    ctl.state.update(s => ({ ...s, data: { artifact: { ...s.data.artifact, pending_capabilities: { ...pending, version: 4 } } } }));
+    await vi.waitFor(() => expect(answers()).toBe(before + 1));
+    expect(reads()).toBe(1);
+    button("Close")!.click();
+    flushSync();
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(reads()).toBe(2));
   });
 
   it("approves the declaration its own dialog shows, never the controller's newer list", async () => {
