@@ -96,6 +96,29 @@ CRATES = {
             "@crates_wasm//:async-trait-0.1.92"
         ]
     },
+    "crates/clax-checker": {
+        "bins": {},
+        "default_features": [],
+        "deps": [
+            "//crates/clax-pack:clax_pack"
+        ],
+        "dev_deps": [],
+        "edition": "2024",
+        "features": [],
+        "has_build_script": False,
+        "lib": "clax_checker",
+        "lib_root": "src/lib.rs",
+        "name": "clax-checker",
+        "tests": {},
+        "version": "0.12.0",
+        "wasm_deps": [
+            "@crates_wasm//:wasm-bindgen-0.2.129"
+        ],
+        "wasm_path_deps": [
+            "//crates/clax-pack:clax_pack"
+        ],
+        "wasm_proc_macro_deps": []
+    },
     "crates/clax-cli": {
         "bins": {
             "clax": "src/main.rs"
@@ -135,6 +158,7 @@ CRATES = {
             "//crates/clax-core:clax_core",
             "//crates/clax-hooks:clax_hooks",
             "//crates/clax-mcp:clax_mcp",
+            "//crates/clax-pack:clax_pack",
             "//crates/clax-store:clax_store",
             "//crates/clax-surface:clax_surface"
         ],
@@ -462,6 +486,39 @@ CRATES = {
         ],
         "wasm_proc_macro_deps": []
     },
+    "crates/clax-pack": {
+        "bins": {},
+        "default_features": [],
+        "deps": [
+            "//crates/clax-core:clax_core",
+            "//crates/clax-stack:clax_stack",
+            "//crates/clax-surface:clax_surface"
+        ],
+        "dev_deps": [],
+        "edition": "2024",
+        "features": [],
+        "has_build_script": False,
+        "lib": "clax_pack",
+        "lib_root": "src/lib.rs",
+        "name": "clax-pack",
+        "tests": {},
+        "version": "0.12.0",
+        "wasm_deps": [
+            "@crates_wasm//:oxc_allocator-0.139.0",
+            "@crates_wasm//:oxc_ast-0.139.0",
+            "@crates_wasm//:oxc_ast_visit-0.139.0",
+            "@crates_wasm//:oxc_parser-0.139.0",
+            "@crates_wasm//:oxc_span-0.139.0",
+            "@crates_wasm//:serde-1.0.229",
+            "@crates_wasm//:serde_json-1.0.151"
+        ],
+        "wasm_path_deps": [
+            "//crates/clax-core:clax_core",
+            "//crates/clax-stack:clax_stack",
+            "//crates/clax-surface:clax_surface"
+        ],
+        "wasm_proc_macro_deps": []
+    },
     "crates/clax-realtime": {
         "bins": {},
         "default_features": [],
@@ -572,6 +629,7 @@ CRATES = {
             "//crates/clax-core:clax_core",
             "//crates/clax-http:clax_http",
             "//crates/clax-mcp:clax_mcp",
+            "//crates/clax-pack:clax_pack",
             "//crates/clax-realtime:clax_realtime",
             "//crates/clax-rt:clax_rt",
             "//crates/clax-sample:clax_sample",
@@ -629,6 +687,7 @@ CRATES = {
             "//crates/clax-core:clax_core",
             "//crates/clax-http:clax_http",
             "//crates/clax-mcp:clax_mcp",
+            "//crates/clax-pack:clax_pack",
             "//crates/clax-realtime:clax_realtime",
             "//crates/clax-rt:clax_rt",
             "//crates/clax-sample:clax_sample",
@@ -638,6 +697,25 @@ CRATES = {
         "wasm_proc_macro_deps": [
             "@crates_wasm//:async-trait-0.1.92"
         ]
+    },
+    "crates/clax-stack": {
+        "bins": {},
+        "default_features": [],
+        "deps": [],
+        "dev_deps": [],
+        "edition": "2024",
+        "features": [],
+        "has_build_script": False,
+        "lib": "clax_stack",
+        "lib_root": "src/lib.rs",
+        "name": "clax-stack",
+        "tests": {},
+        "version": "0.12.0",
+        "wasm_deps": [
+            "@crates_wasm//:wasm-bindgen-0.2.129"
+        ],
+        "wasm_path_deps": [],
+        "wasm_proc_macro_deps": []
     },
     "crates/clax-store": {
         "bins": {},

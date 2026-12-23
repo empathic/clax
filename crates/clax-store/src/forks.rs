@@ -34,6 +34,10 @@
 //!   came from ([`clax_core::model::ForkedFrom`]); version 1's note says it,
 //!   by ID (`Forked from <artifact ID>@v<n>`), as the git commit does, so
 //!   it names nothing the fork's readers may not see.
+//! - The packs the version lists ([`crate::packs`]) are checked again,
+//!   by the store's version check, before anything is copied; a fork of a
+//!   version whose packs are refused, or of one that lists packs on a
+//!   store with no check, is refused.
 //! - The transaction records `artifact.create` with `forked_from
 //!   {artifact_id, n}` and `version.publish` with `source {artifact_id,
 //!   n}` under the caller's context.
@@ -156,6 +160,9 @@ impl Store {
         // version 1, the same files, is served under too: the legacy one
         // for a version that names none.
         let contract = clax_core::contract::stamp(self.version_root(from, n).await?);
+        // The packs the version lists, checked again for the fork before
+        // anything is copied (`crate::packs`).
+        self.check_fork_packs(from, n, &id, &files).await?;
         let note = fork_note(from.as_str(), n);
         let meta = self.publisher_meta(person, session_id, None)?;
         let paths: Vec<&str> = files.keys().map(String::as_str).collect();

@@ -1,8 +1,9 @@
 //! The manifest notation: a definition as one JSON document, for a
 //! program to build and send. The crate's documentation gives its shape.
 //!
-//! The reader ([`parse_manifest`]) reads the text into a tree that keeps
-//! every object's members in the order written, refuses what the
+//! The reader ([`parse_manifest`]) reads the text with [`crate::json`]
+//! into a tree that keeps every object's members in the order written
+//! and gives each key once, refuses what the
 //! notation cannot say, and builds the parts of a definition; the rules
 //! a definition keeps are [`crate::check::build`]'s, as they are for the
 //! `.d.ts` reader. It remembers where each declaration is written, so
@@ -10,8 +11,7 @@
 //! It reads a manifest to its end and says the first mistake of each
 //! entry it cannot read. It recurses as deep as the text nests its
 //! arrays and objects, which is no deeper than
-//! [`Limits::manifest_nesting`] (`serde_json` reads the text with no
-//! bound of its own; the bound is this reader's), and builds nothing
+//! [`Limits::manifest_nesting`] ([`crate::json::read`]'s bound), and builds nothing
 //! that nests deeper than the limit lets a definition nest, so it
 //! cannot be made to exhaust the stack.
 //!
@@ -23,172 +23,16 @@
 use crate::allow::Pattern;
 use crate::check::{self, Author, Decl, Notation, Site, shown};
 use crate::error::{Error, Errors, Place};
+use crate::json::{self, Node};
 use crate::limits::Limits;
 use crate::model::{Access, Definition, Field, Interface, Kind, Member, Namespace, Op, Param, Ty};
 use crate::value::IMAGE_MEDIA_TYPES;
-use serde::de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 
 /// The version of the manifest notation this crate reads and writes: the
 /// number a manifest gives as `clax_surface`.
 pub const MANIFEST_VERSION: u64 = 1;
-
-// ------------------------------------------------------------------ tree
-
-/// A JSON value as the document has it: an object's members in the
-/// order written.
-pub(crate) enum Node {
-    Null,
-    Bool(bool),
-    /// A number: itself, when it is a whole number from 0 up.
-    Num(Option<u64>),
-    Str(String),
-    Arr(Vec<Node>),
-    Obj(Vec<(String, Node)>),
-}
-
-/// Reads one JSON value that has `depth` arrays and objects around it,
-/// in a text that may nest them `max` deep and hold `values` values, of
-/// which `left` are still to come.
-#[derive(Clone, Copy)]
-struct Tree<'a> {
-    depth: usize,
-    max: usize,
-    values: usize,
-    left: &'a Cell<usize>,
-}
-
-impl Tree<'_> {
-    /// What reads a value an array or object here holds.
-    fn inside<E: serde::de::Error>(self) -> Result<Self, E> {
-        if self.depth == self.max {
-            return Err(E::custom(format_args!(
-                "arrays and objects nested more than {} deep, the limit for a manifest",
-                self.max
-            )));
-        }
-        Ok(Tree {
-            depth: self.depth + 1,
-            ..self
-        })
-    }
-
-    /// Counts the value being read: a number, a string, `true`,
-    /// `false`, `null`, an array or an object.
-    fn counted<E: serde::de::Error>(self, node: Node) -> Result<Node, E> {
-        match self.left.get().checked_sub(1) {
-            Some(left) => {
-                self.left.set(left);
-                Ok(node)
-            }
-            None => Err(E::custom(format_args!(
-                "more than {} values, the limit for a manifest",
-                self.values
-            ))),
-        }
-    }
-}
-
-impl<'de> DeserializeSeed<'de> for Tree<'_> {
-    type Value = Node;
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Node, D::Error> {
-        d.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Tree<'_> {
-    type Value = Node;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON value")
-    }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Node, E> {
-        self.counted(Node::Null)
-    }
-    fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Node, E> {
-        self.counted(Node::Bool(v))
-    }
-    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Node, E> {
-        self.counted(Node::Num(Some(v)))
-    }
-    fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Node, E> {
-        self.counted(Node::Num(u64::try_from(v).ok()))
-    }
-    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Node, E> {
-        self.counted(Node::Num(None))
-    }
-    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Node, E> {
-        self.counted(Node::Str(v.to_string()))
-    }
-    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Node, E> {
-        self.counted(Node::Str(v))
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Node, A::Error> {
-        let inside = self.inside()?;
-        self.counted(Node::Null)?;
-        let mut items = Vec::new();
-        while let Some(item) = seq.next_element_seed(inside)? {
-            items.push(item);
-        }
-        Ok(Node::Arr(items))
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
-        let inside = self.inside()?;
-        self.counted(Node::Null)?;
-        let mut pairs = Vec::new();
-        let mut keys = BTreeSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key.clone()) {
-                return Err(A::Error::custom(format_args!(
-                    "the key `{}` is given twice in one object",
-                    shown(&key)
-                )));
-            }
-            pairs.push((key, map.next_value_seed(inside)?));
-        }
-        Ok(Node::Obj(pairs))
-    }
-}
-
-/// Why the text is not the JSON a manifest is, as `serde_json` or
-/// [`Tree`] said it, with its line.
-fn not_json(e: &serde_json::Error) -> Error {
-    let text = e.to_string();
-    // `serde_json` ends what it says with where: ` at line 3 column 7`.
-    let said = text
-        .rsplit_once(" at line ")
-        .map_or(text.as_str(), |(said, _)| said);
-    let message = if e.is_data() {
-        format!("{said} (column {})", e.column())
-    } else {
-        format!("the manifest is not JSON: {said} (column {})", e.column())
-    };
-    Error {
-        at: Place::Line(e.line().max(1)),
-        message,
-    }
-}
-
-/// The text as a tree, when it is JSON that nests its arrays and
-/// objects no more than `nesting` deep and holds no more than `values`
-/// values. `serde_json` reads it, with no limit of its own on how deep:
-/// the limits are [`Tree`]'s.
-pub(crate) fn tree(src: &str, nesting: usize, values: usize) -> Result<Node, Error> {
-    let mut de = serde_json::Deserializer::from_str(src);
-    de.disable_recursion_limit();
-    let left = Cell::new(values);
-    let read = Tree {
-        depth: 0,
-        max: nesting,
-        values,
-        left: &left,
-    };
-    let node = read.deserialize(&mut de).map_err(|e| not_json(&e))?;
-    de.end().map_err(|e| not_json(&e))?;
-    Ok(node)
-}
 
 // ---------------------------------------------------------------- places
 
@@ -376,7 +220,12 @@ pub fn parse_manifest(
         }));
     }
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let document = tree(src, limits.manifest_nesting(), limits.manifest_values)?;
+    let document = json::read(
+        src,
+        "manifest",
+        limits.manifest_nesting(),
+        limits.manifest_values,
+    )?;
     let mut r = Reader {
         trail: Trail(Vec::new()),
         places: Places {
@@ -671,7 +520,7 @@ impl Reader {
                     ),
                 );
             }
-            Some((_, Node::Num(Some(MANIFEST_VERSION)))) => {}
+            Some((_, Node::Num(n))) if n.as_u64() == Some(MANIFEST_VERSION) => {}
             Some((at, _)) => {
                 return self.refuse(
                     at,

@@ -146,6 +146,7 @@ pub mod linked;
 pub mod live;
 pub mod migrations;
 pub mod net_grants;
+pub mod packs;
 pub mod passkeys;
 pub mod people;
 #[cfg(test)]
@@ -273,6 +274,9 @@ pub struct Store {
     /// Told of each version recorded from a pushed commit
     /// ([`Store::set_pushed_listener`]).
     pushed_listener: RwLock<Option<PushedListener>>,
+    /// The check every version that lists packs passes before it is
+    /// written ([`Store::set_version_check`]); none refuses such a version.
+    version_check: RwLock<Option<Arc<dyn clax_core::packs::VersionCheck>>>,
     /// Whether this store is a hosted daemon's, which decides who
     /// administers an artifact for a pushed declaration
     /// ([`Store::set_hosted`]).
@@ -481,6 +485,7 @@ impl Store {
             grants_changed: std::sync::atomic::AtomicBool::new(false),
             grants_listener: RwLock::new(None),
             pushed_listener: RwLock::new(None),
+            version_check: RwLock::new(None),
             resumed_at: Mutex::new(stamp(clock.now())),
             member_caps: RwLock::new(None),
             bot_overrides: RwLock::default(),

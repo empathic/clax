@@ -11,6 +11,7 @@ const OTHER = "u_00000000000000000000bb";
 function site(answer: (method: string, args: unknown[]) => unknown) {
   const calls: [string, string, unknown[]][] = [];
   const client: OriginClient = {
+    send: () => Promise.reject(new Error("no request")),
     call: async (cap, method, a) => {
       const args = a as unknown[];
       calls.push([cap, method, args]);
@@ -279,6 +280,7 @@ describe("db.artifact(id) on the page's own origin", () => {
     const state = { gate: null as Promise<void> | null, v: 1 };
     const calls: string[] = [];
     const client: OriginClient = {
+      send: () => Promise.reject(new Error("no request")),
       call: async (_cap, method, a) => {
         calls.push(method);
         if (method === "read_get") {

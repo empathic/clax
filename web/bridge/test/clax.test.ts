@@ -2,7 +2,7 @@ import { Script, createContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NAMESPACES, type Namespaces } from "../src/namespaces";
 import { type UseContext, resolveUse } from "../src/caps/resolve";
-import { type Grant, installGlobals, makeClax } from "../src/clax";
+import { type Grant, installGlobals, makeClax, makePack } from "../src/clax";
 import { installClaudePolyfill } from "../src/polyfill-claude";
 import { commentsContext } from "../src/comments-context";
 import { parseContract } from "../src/meta";
@@ -353,5 +353,34 @@ describe("parseContract", () => {
     expect(parseContract("clax@1.0")).toEqual({ family: "clax", major: 1, minor: 0 });
     expect(parseContract("clax@1.12")).toEqual({ family: "clax", major: 1, minor: 12 });
     for (const v of ["0.3.0", "0.2.61", "", "clax@01.0", "clax@1", "clax@1.0.0", "Clax@1.0"]) expect(parseContract(v), v).toEqual({ family: "legacy" });
+  });
+});
+
+describe("clax.pack (root 1.1)", () => {
+  it("is a root member, whatever minor the page declares, and resolves null without a resolver", async () => {
+    for (const contract of ["clax@1.0", "clax@1.1"]) {
+      const clax = makeClax(() => null, noChange, contract) as Clax & { pack(n: unknown): Promise<unknown> };
+      expect(typeof clax.pack, contract).toBe("function");
+      await expect(clax.pack("board"), contract).resolves.toBeNull();
+    }
+  });
+
+  it("asks once a name, in a later microtask, never rejecting", async () => {
+    const asked: string[] = [];
+    const board = { move: async () => 1 };
+    const pack = makePack(async name => {
+      asked.push(name);
+      if (name === "broken") throw new Error("the site could not be reached");
+      return name === "board" ? board : null;
+    });
+    const p = pack("board");
+    expect(asked).toEqual([]);
+    expect(pack("board")).toBe(p);
+    await expect(p).resolves.toBe(board);
+    await expect(pack("broken")).resolves.toBeNull();
+    await expect(pack(42)).resolves.toBeNull();
+    expect(asked).toEqual(["board", "broken", ""]);
+    const clax = makeClax(() => null, noChange, "clax@1.1", NAMESPACES, pack) as Clax & { pack: typeof pack };
+    expect(clax.pack).toBe(pack);
   });
 });

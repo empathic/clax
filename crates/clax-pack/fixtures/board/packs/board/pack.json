@@ -1,0 +1,6 @@
+{
+  "clax_pack": "1.0",
+  "needs": {
+    "db": { "read": ["cards", "columns"], "write": ["cards", "columns"] }
+  }
+}

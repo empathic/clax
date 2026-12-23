@@ -272,6 +272,13 @@ impl From<CoreError> for ApiError {
                 err.extra.insert("rule".into(), json!(p.code()));
                 err
             }
+            // A version refused for its packs (`clax_core::packs`): its
+            // detail (`refusals`, …) rides beside the sentence.
+            CoreError::PackRefused(r) => {
+                let mut err = ApiError::new(StatusCode::BAD_REQUEST, r.code, r.message);
+                err.extra.extend(r.detail);
+                err
+            }
             CoreError::ThreadTaken { name } => {
                 let message = CoreError::ThreadTaken { name: name.clone() }.to_string();
                 let mut err = ApiError::new(StatusCode::CONFLICT, "thread_taken", message);
@@ -544,6 +551,30 @@ mod tests {
         assert_eq!(
             (e.status, e.code, e.extra["current"].as_u64()),
             (StatusCode::BAD_REQUEST, "if_version_required", Some(2))
+        );
+    }
+
+    /// A version refused for its packs: its detail beside the sentence,
+    /// 400.
+    #[test]
+    fn a_pack_refusal_carries_its_detail() {
+        let mut detail = serde_json::Map::new();
+        detail.insert(
+            "refusals".into(),
+            json!([{"file": "packs/board/pack.json"}]),
+        );
+        let e = ApiError::from(CoreError::from(clax_core::packs::PackRefused {
+            code: clax_core::packs::CODE_INVALID_PACK,
+            message: "packs/board: …".into(),
+            detail,
+        }));
+        assert_eq!(
+            (e.status, e.code),
+            (StatusCode::BAD_REQUEST, clax_core::packs::CODE_INVALID_PACK)
+        );
+        assert_eq!(
+            e.extra["refusals"],
+            json!([{"file": "packs/board/pack.json"}])
         );
     }
 

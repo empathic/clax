@@ -1192,6 +1192,10 @@ impl Instance {
             Role::Instance => {
                 let test_web = test_web(state, env)?;
                 let (bot, web) = worker_bot(env, state, &mut app, test_web.clone());
+                // A version that lists packs is checked before it is recorded, as
+                // on a native daemon; a pack's modules are parsed by the checker
+                // module (crates/clax-checker), never by this one.
+                clax_server::packs::install(&app);
                 // After the driver, whose wakes a settled candidate's run needs.
                 let checker = clax_server::candidates::install(&app);
                 (Some(bot), Some(checker), web, test_web)

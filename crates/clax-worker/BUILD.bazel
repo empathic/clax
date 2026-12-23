@@ -96,6 +96,7 @@ ENTRIES = [
     "test-deploy-config.mjs",
     "test-feedback.mjs",
     "test-per-clax.mjs",
+    "test-packs.mjs",
     "test-sandbox.mjs",
     "test-smoke-minted.mjs",
     "test-teardown.mjs",
@@ -214,6 +215,27 @@ js_test(
         "local",
         "manual",
     ],
+    timeout = "long",
+)
+
+# A clax's packs on a hosted Clax: a version that lists packs is checked
+# before it is recorded, its modules parsed in the checker module's own
+# instance, and the page's site serves a pack and its module
+# (test-packs.mjs), from the Pack API reference's example clax.
+js_test(
+    name = "packs_test",
+    args = ["--no-build"],
+    data = [
+        ":bundle",
+        ":node_modules",
+        ":scripts",
+        "//crates/clax-pack:board_fixture_bin",
+        "//web:dist",
+    ],
+    entry_point = ":test-packs_mjs",
+    env = {"CLAX_WORKER_BUNDLE": "$(rootpath :bundle)"},
+    patch_node_fs = False,
+    tags = ["cpu:2"],
     timeout = "long",
 )
 

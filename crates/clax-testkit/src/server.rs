@@ -769,6 +769,9 @@ impl TestServer {
         // their own with `spawn_with`.
         state.gallery_boot_budget = crate::HANG;
         f(&mut state);
+        // A version that lists packs is checked before it is recorded,
+        // as `clax serve` checks it.
+        clax_server::packs::install(&state);
         // The checker of proposed versions, as `clax serve` installs it;
         // no check is registered unless a test registers one
         // (`Store::register_check`, `crate::checks`).

@@ -57,7 +57,9 @@
 //! `invalid_capabilities`), and so does a change of the declaration, its
 //! capabilities or its root contract, by a pusher who does not administer
 //! the artifact (`admin_only`): its maker,
-//! and on a local Clax the owner ([`Store::set_hosted`]). A commit
+//! and on a local Clax the owner ([`Store::set_hosted`]). So does a commit
+//! whose `clax.json` lists packs the version check refuses (`invalid_pack`,
+//! or `packs_unavailable` with no check: `crate::packs`). A commit
 //! whose tree has no `clax.json` naming a root contract is a version of
 //! the legacy root, as its tree is the version. The note is the commit's message,
 //! after a line saying so when the commit does not simply follow the
@@ -226,7 +228,8 @@ impl Store {
                         | "invalid_manifest"
                         | "invalid_capabilities"
                         | "contract_unsupported"
-                        | "admin_only"),
+                        | "admin_only"
+                        | "packs_unavailable"),
                     message,
                 }) => {
                     let by = [Author::of_token(pusher.person.as_deref())];
@@ -234,6 +237,18 @@ impl Store {
                     let refusal = Refusal {
                         reason: code,
                         message: Some(&message),
+                    };
+                    self.record_push_refused(ctx, id, &c.commit, pusher, refusal)?;
+                    refused.push(c.commit.clone());
+                }
+                // A pack its clax.json lists breaks a rule of the Pack API
+                // (`crate::packs`): refused, naming the first refusal.
+                Err(CoreError::PackRefused(r)) => {
+                    let by = [Author::of_token(pusher.person.as_deref())];
+                    self.revoke_blind_tokens(id, &by).await?;
+                    let refusal = Refusal {
+                        reason: r.code,
+                        message: Some(&r.message),
                     };
                     self.record_push_refused(ctx, id, &c.commit, pusher, refusal)?;
                     refused.push(c.commit.clone());

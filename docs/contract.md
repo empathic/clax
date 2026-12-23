@@ -324,6 +324,17 @@ version, the daemon does not serve (a major it does not serve, or a minor
 above the one it serves) is 400 `contract_unsupported`, whose message names
 what was asked and the versions served.
 
+This Clax serves root `clax@1.1`: root 1.0 with `clax.pack(name)` added
+(a pack's library in the page, "Runtime capabilities"). Root 1.0's type
+definitions stay served, unchanged, at `/_clax/contract/clax/1.0/clax.d.ts`
+beside 1.1's. A page declaring `clax@1.0` is served the same root, so
+`clax.pack` is there on it too; a page that calls it declares `clax@1.1`,
+so a Clax that serves only root 1.0 refuses its publish
+(`contract_unsupported`) instead of serving a page that finds no `pack`.
+No publish is refused or warned for calling `clax.pack` under `clax@1.0`.
+The versions the daemon writes of its own (an external artifact's link
+page) declare the latest root it serves, `clax@1.1`.
+
 Every new version names its root contract: its `clax.json` names a
 `contract`, sent with it, written by the daemon from the `contract`
 argument, carried forward from the previous version, or, when a write
@@ -612,6 +623,15 @@ Errors:
 - `contract_unsupported`: the root `contract`, or a capability's `version`,
   is one the daemon does not serve; the message names what was asked and
   the versions served (see `clax.json` above).
+- `invalid_pack`: the version's `clax.json` lists packs, and one breaks a
+  rule of the Pack API (`docs/superpowers/specs/2026-12-14-packs-v0/pack-api.md`,
+  section 9; `clax pack check` makes the same checks). Extra field
+  `refusals`: `[{file, place, code, message}]`, each refusal in the
+  reference's order, `place` the JSON Pointer of the value refused, `line
+  <n>`, or `null` for the whole file; and `unread`, how many more files
+  have a refusal not listed, when there are any. Checked on every way a
+  version is made: a publish, a restore, a fork, a pushed commit.
+  `packs_unavailable` (400) instead when this Clax checks no packs.
 - `invalid_icon`: `icon.svg` breaks a rule of the icon subset ("Page
   contract"). The message is the sentence to act on; extra field `rule`
   names the rule: `too_large`, `not_xml`, `doctype`, `nesting`,
@@ -8392,13 +8412,15 @@ every call of a capability whose `available` is `false` rejects it, and a
 capability may refuse one call with it while `available` stays `true` (a
 viewer who declined consent). `retryable` is `true` when the same call may
 succeed if made again. Treat a code the page does not know as a failure of
-that call. `clax.assetUrl(id)` is the one member outside the capabilities.
+that call. `clax.assetUrl(id)` and `clax.pack(name)` (below) are the
+members outside the capabilities.
 
 The type definitions are the contract. Before writing a page, fetch the
 ones you use from your daemon, where `daemon_url` comes from the `status`
-tool: the root, `<daemon_url>/_clax/contract/clax/1.0/clax.d.ts` (the
+tool: the root, `<daemon_url>/_clax/contract/clax/1.1/clax.d.ts` (the
 `clax` global, `HostError`, `available`, `onAvailable`, `version`,
-`assetUrl`), and each capability's,
+`assetUrl`, `pack`; root 1.0's, without `pack`, stays served at
+`<daemon_url>/_clax/contract/clax/1.0/clax.d.ts`), and each capability's,
 `<daemon_url>/_clax/contract/<name>/<version>/<name>.d.ts` (names:
 `permissions`, `artifact`, `db`, `downloads`, `user`, `comments`,
 `assets`, `room`, `sample`, `net`, `shell`, `notify`, `share`, `file`,
@@ -8408,7 +8430,8 @@ Declare the contract the page is written against and what it uses in
 `clax.json` at its root,
 `{"contract": "clax@1.0", "capabilities": {"db": {}, "user": {"scopes": ["profile"]}}}`,
 or pass `contract` and the inner object as `capabilities` on `publish` and
-Clax writes the file. The `capabilities` object is the full set: passing it
+Clax writes the file; a page that calls `clax.pack` declares `clax@1.1`.
+The `capabilities` object is the full set: passing it
 replaces the stored one, omitting it (and any `clax.json`) keeps it, and
 `{}` clears it. Every new version names the contract: a new page names
 it (in `clax.json` or as `contract`), a later publish naming neither
@@ -8438,7 +8461,8 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   to it. Only the person's own browser can publish; other views reject
   `not_writer`.
 - `db`: shared JSON documents at paths such as `tasks/t1`, live through
-  `onSnapshot`; page writes are last-writer-wins. `data/users/<id>/` is
+  `onSnapshot`; page writes are last-writer-wins (a pack's library writes
+  pinned instead: `clax.pack` below). `data/users/<id>/` is
   private to the viewer whose `user.id()` is `<id>`. Levels: agents and
   scripts with the token are `owner`, the person's browser is `admin`, a
   viewer on another machine who entered a name is `interact`, one who did
@@ -8511,6 +8535,27 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   See "The home screen's capability" below.
 - `permissions`: `state()` and `request()`; the only prompt is the consent
   to the first page-written comment.
+
+A clax that carries packs (`packs/<name>/`, listed in `clax.json`'s
+`packs`) lets its page call a pack's library:
+`const board = await clax.pack("board")` (root `clax@1.1`) resolves an
+object with one async function per operation of the pack's `lib.js` (by its
+name below the surface: `board.move(id, to)`, `board["columns.list"]()`),
+loaded from the version the page is, or `null` (no such pack, a page that
+cannot load it); it never rejects. The library runs in the viewer's
+browser, as the viewer, at the viewer's level under the clax's db rules:
+its reads carry versions, and its one `db` batch a call is pinned to the
+versions it read and all-or-nothing, so a second tab's move of the same
+card rejects `conflict` (never last-writer-wins). Arguments and results are
+checked against the pack's `surface.d.ts`, and a failure rejects a
+`HostError` whose `code` is a `PackErrorCode` (in the root's file) or one
+the operation declares with `@throws`: `conflict` and `unavailable` are
+`retryable`, `unknown_outcome` (its batch was sent and may have landed) is
+not, and a `provider_error` for an error the library threw names the pack's
+file and line. A pack is part of the clax's source: nothing is approved,
+and every viewer gets it. `needs` and the one write are checks on the
+library's author, not walls: the page's own `db` reaches the same
+collections.
 
 The viewer's gesture: `openComposer` and `compose` open the composer only
 within about five seconds of the viewer's input in the page, with focus in
@@ -8590,6 +8635,50 @@ plan for:
   their `available` is `false` at once in a page that is not framed, and
   after 10 seconds in a frame that is not the Clax viewer. A call the shell
   never answers stays pending; it does not reject `upstream_error`.
+- `clax.pack(name)` (root 1.1, `Clax.pack` in `clax/1.1/clax.d.ts`; the
+  Pack API reference, section 7): the page's version's pack, from its site
+  (`GET /_clax/api/packs/<name>?version=<n>`, the pack's descriptor, and
+  `…/lib.mjs?version=<n>&sha256=<hex>`, its library's modules as one
+  module), the module imported from the page's own origin as a script (a
+  page whose content policy refuses `'self'` scripts gets `null`, with a
+  console warning). It is loaded on the page's first `clax.pack` call, by a
+  part of the bridge of its own, and memoised per name for the page's
+  life: a version published while the page is open is seen on reload.
+  Each call runs the module's function anew with a `clax` of its own (the
+  four `db` reads, one `db.batch`, `clax.error`, and the operations of the
+  packs its `needs.packs` declares), whose inner calls are made one at a
+  time, and ends as a `HostError`: `conflict` (`retryable`) and
+  `forbidden` passed on, a code the operation declares, `invalid_args`,
+  `invalid_result`, `provider_error`, `unavailable` (`retryable`: the site
+  did not answer, nothing that may have been written was sent) and
+  `unknown_outcome` (not `retryable`: the batch was sent and not
+  answered). A batch rejection carries `op` (the entry's index) and
+  `path`. A `provider_error` for an error the library threw names the
+  pack's file and line it was thrown at
+  (`board.move failed at packs/board/rules/wip.js:9: TypeError: …`) when
+  the browser's stack names a line of the module, and
+  `board.move failed in packs/board: …` otherwise. The library's
+  `db.batch` is one request to the site's `docs:batch`, as the viewer,
+  without last-writer-wins: an entry without `if_version` creates its
+  document and is a `conflict` where it exists. A library's calls of
+  another pack's (`clax.<pack>.<op>`) are answered by that pack's library
+  as the same version of the clax carries it, loaded with it, in a call of
+  its own with its own `needs` and one write; a call of an operation not
+  tagged `@read` is the caller's one write, and a chain of calls passes
+  through at most four packs. While an operation tagged `@read` runs,
+  nothing it calls writes: a `db.batch`, or a call of an operation not
+  tagged `@read`, by it or below it, is `forbidden`. The calls of the
+  whole chain count toward the one limit of a call's inner calls (200).
+  The library shares the page's globals (state may outlive a call;
+  `fetch`, `document`, `window` exist), and the clock and `Math.random`
+  are the browser's. A library may await its `clax` calls and promises
+  settled in the same task (a chain of promises, `queueMicrotask`); one
+  the page settles in a later task (`fetch`, a timer, an event) is not
+  waited for: once the library has run all it can with no `clax` call
+  queued or out, the call ends `provider_error` ("the library awaited a
+  promise that never settles"), so a library must not await one. The
+  conformance cases of `crates/clax-pack/conformance/page/` hold the
+  page's runtime to the Pack API reference.
 - The viewer's gesture is judged by the Clax window from its own events (see
   "The viewer's gesture" under "The `comments` capability" for the exact
   rules). Without it, `create`, `reply`, `resolve`, and `delete` reject
@@ -10618,7 +10707,7 @@ the body below.
 |---|---|---|
 | `artifact.create` | `title, kind (html\|live), icon, capabilities, contract_version`; `forked_from{artifact_id, n}` on a fork | first publish, a fork, or a live page's creation |
 | `version.publish` | `n, label, note, title, files{path:{sha256,size,content_type}}, content_sha256, carried[paths], addresses[thread IDs], by_page`; `source{artifact_id, n}` on a fork's version 1; `restored_from` (the version restored) for a restore made at once (one proposed as a candidate has `candidate` instead); `candidate` for a version that accepts a candidate (its step then has two parents: the path's previous step and the candidate's last) | every version write, a restore (`versions:restore`) included; for a restore, `carried` names only the files (other than `index.html`) whose bytes equal the previous version's |
-| `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|contract_unsupported\|contract_required\|admin_only), message?` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest, declares a root it may not, or changes the declaration its pusher does not administer (`message`: the refusal's words, for a refusal of the commit's contents); once per commit |
+| `version.push_refused` | `commit, person, session, reason (unknown_person\|person_revoked\|not_a_person\|no_right\|session_ended\|foreign_session\|grant_ended\|push_too_large\|invalid_manifest\|invalid_capabilities\|contract_unsupported\|contract_required\|admin_only\|invalid_pack\|packs_unavailable), message?` (`system:daemon`) | a commit pushed to an artifact's repository left unrecorded because its pusher may not publish the artifact, its trees are too large, or its `clax.json` is not a valid manifest, declares a root it may not, changes the declaration its pusher does not administer, or lists packs that are refused or that this Clax does not check (`message`: the refusal's words, for a refusal of the commit's contents); once per commit |
 | `version.propose` | `candidate, base, files{path:{sha256,size,content_type}}, content_sha256, person, session?, run?` | an update proposed as a candidate on version `base`: one that a registered check is due on ("Proposed versions"); its step's parent in an artifact's path is the step of its base version. Every later record of the candidate (`check.start`, `check.result`, `version.refuse`, and the `version.publish` that accepts it) carries the actor, channel, git state and tool call this record was made under; a candidate whose proposal is not recorded reads as `anonymous` |
 | `check.start` | `check, candidate, name, detail` (`name` `<registrant>:<what>`; `detail` the check's own JSON, never file contents) | a check of a candidate made `pending` with its proposal |
 | `check.result` | `check, candidate, name, outcome (passed\|failed\|inconclusive), detail, cost{lines[{line, qty}], credits_milli, charged?, run?}` | a check decided, its cost charged in the same transaction |

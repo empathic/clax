@@ -1,7 +1,9 @@
 /**
  * Runtime bridge injected into every published page.
  * It exposes `window.clax` (clax.ts), each capability's namespace under the
- * root contract the page's tag names (`data-contract`), and on a page whose
+ * root contract the page's tag names (`data-contract`) and `clax.pack(name)`,
+ * a pack of this clax at this page's version or null (`parts/pack.ts`),
+ * and on a page whose
  * tag names no `clax@` root (every page published before it) also the
  * `claude` global of contract 0.3.0, whose `use(name)` is a polyfill over
  * `window.clax` that resolves
@@ -72,8 +74,9 @@
  * the `origin` part (the site's client, those
  * capabilities' members and the room's socket), on a framed page's first
  * request for a shell capability the `caps` part (an unframed page gets
- * null for those without loading anything), and `room` and `sample` each a
- * part of their own once granted. A part that cannot load is reported to the
+ * null for those without loading anything), `room` and `sample` each a
+ * part of their own once granted, and on the page's first `clax.pack()`
+ * the `pack` part (over the `origin` part's site client). A part that cannot load is reported to the
  * shell once (clax:degraded). Waiting for the parse keeps the parts' module
  * loads from ever coming before the page's own import maps; the shell hears
  * of the first need that waits for it and of the parse's end (clax:wait),
@@ -97,7 +100,8 @@ import { Rpc } from "./rpc";
 import type { Routes } from "./routes";
 import { whenParsed } from "./parsed";
 import { ORIGIN_CAPABILITIES } from "./capabilities";
-import { type Grant, installGlobals, makeClax } from "./clax";
+import { type Grant, installGlobals, makeClax, makePack } from "./clax";
+import { NAMESPACES } from "./namespaces";
 import { installClaudePolyfill } from "./polyfill-claude";
 
 /** How long the focus outline flashes after a scroll-to (`showFocus` with
@@ -215,7 +219,12 @@ type PartName = keyof Parts;
   // approval landing or one withdrawn): the grant kept for that name goes,
   // so window.clax asks again and reports the change to onAvailable.
   let changed!: (name: string, available: boolean) => void;
-  const clax = makeClax(grantOf, l => { changed = l; }, contract.family === "clax" ? meta.contract : "clax@1.0");
+  // `clax.pack(name)` (root 1.1): a pack of this clax at this page's
+  // version, by the `pack` part over the `origin` part's site client.
+  const pack = makePack(name => parts.origin()
+    .then(o => Promise.all([o.pageSite(relay ? o.relayedSite(rpc, noCookie) : undefined, framed && noCookie), parts.pack()]))
+    .then(([site, p]) => p.packFor(name, site, meta.version)));
+  const clax = makeClax(grantOf, l => { changed = l; }, contract.family === "clax" ? meta.contract : "clax@1.0", NAMESPACES, pack);
   /** Once every use() asked so far has answered and the page has had a
    * turn after, or `ms` passed. */
   const usesSettled = (ms: number) => Promise.race([
