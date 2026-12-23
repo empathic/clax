@@ -909,6 +909,10 @@ impl BotHost for ServerHost {
         }
     }
 
+    fn framing(&self) -> Option<clax_core::framing::SiteFraming> {
+        Some(clax_http::site_access::instance_framing(&self.state))
+    }
+
     async fn plan_publish<'s>(
         &'s self,
         cx: &OpCtx<'_>,
@@ -1004,6 +1008,34 @@ impl BotHost for ServerHost {
             })
             .await?;
         }
+        // What the run is told of the claxen the version frames, journaled
+        // with the publish so that a replay is told the same.
+        let (me, r) = (self.me(), run.clone());
+        let (pages, declared) = (crate::framing::put_pages(&p), p.capabilities.clone());
+        let site = clax_http::site_access::instance_framing(&self.state);
+        let framed = self
+            .on_store(move |st| {
+                let id = ArtifactId::parse(&r.artifact_id).map_err(|e| host_error(&e))?;
+                let declared = match declared {
+                    Some(c) => c,
+                    None => st
+                        .get_artifact(&id)
+                        .map_err(|e| host_error(&e))?
+                        .map(|a| a.capabilities)
+                        .unwrap_or_default(),
+                };
+                crate::framing::warnings(st, &site, &id, &declared, &pages, |other| {
+                    // As the run would read `other`, were it its own.
+                    let at = Run {
+                        artifact_id: other.id.clone(),
+                        ..r.clone()
+                    };
+                    Ok(me.artifact(st, &at).is_ok())
+                })
+                .map_err(|e| host_error(&e))
+            })
+            .await?;
+        p.warnings.extend(framed);
         let (state, ctx) = (self.state.clone(), cx.audit.clone());
         Ok(Box::new(move |entry: CallEntry| {
             Box::pin(async move {

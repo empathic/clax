@@ -10,6 +10,7 @@ use crate::host::host_error;
 use crate::surface::{Answer, Call};
 use clax_bot_sandbox::HostError;
 use clax_core::ArtifactId;
+use clax_store::site_sessions::ContentSecurityPolicy;
 use serde_json::{Value, json};
 
 impl ClaxSession<'_> {
@@ -29,7 +30,19 @@ impl ClaxSession<'_> {
         let mut st = self.lock();
         match call.op {
             "draft.check" => {
-                Ok(serde_json::to_value(check::check(&st.draft)).expect("serialisable"))
+                let mut report = check::check(&st.draft);
+                if let Some(site) = self.provider.host.framing() {
+                    let own =
+                        ArtifactId::parse(&self.run.artifact_id).map_err(|e| host_error(&e))?;
+                    let unrestricted = self
+                        .provider
+                        .store
+                        .content_security_policy(&own)
+                        .map_err(|e| host_error(&e))?
+                        == ContentSecurityPolicy::Unrestricted;
+                    report.add(check::frames(&st.draft, &own, &site, unrestricted));
+                }
+                Ok(serde_json::to_value(report).expect("serialisable"))
             }
             "files.list" => Ok(st.draft.list()),
             "files.read" => st.draft.read(s(0)).map(Value::String),

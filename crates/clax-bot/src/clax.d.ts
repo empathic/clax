@@ -39,6 +39,8 @@ interface CheckReport {
 interface PublishResult {
   version: Int;
   url?: string;
+  /** What does not work in the version as it stands, though it is published, and who must do what. */
+  warnings?: string[];
 }
 interface RebaseReport {
   version: Int;

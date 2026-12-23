@@ -33,6 +33,13 @@ async fn daemon(fake: &FakeMessages) -> TestServer {
         clax_server::bot::start_driver(&d);
     })
     .await;
+    model(&ts, fake).await;
+    ts
+}
+
+/// Points `ts`'s ClaxBot at `fake`, with the instance key set after: a new
+/// address drops the key.
+async fn model(ts: &TestServer, fake: &FakeMessages) {
     ts.store
         .set_bot_settings(&AuditCtx::DAEMON, &on_fake(&fake.base))
         .unwrap();
@@ -45,7 +52,6 @@ async fn daemon(fake: &FakeMessages) -> TestServer {
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
-    ts
 }
 
 /// The events of run `rid` after `after`, read until `run_end`: (ID,
@@ -1776,6 +1782,72 @@ async fn an_editors_run_names_clax_root_on_a_page_whose_capabilities_no_file_hol
             m.capabilities
         ),
         (Some("clax@1.0".to_string()), json!({"db": {}}))
+    );
+}
+
+/// A run whose draft frames another clax by its shell address is told so by
+/// the draft's check and again by its publish, and, once it frames the site
+/// and declares it, that the other clax does not share yet.
+#[tokio::test]
+async fn a_run_is_told_of_a_clax_its_page_cannot_frame() {
+    let fake = FakeMessages::start(vec![]).await;
+    let ts = daemon(&fake).await;
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let game = id_of(&ts.publish("Game", &[("index.html", "<p>game</p>")]).await["artifact"]);
+    let aid = id_of(&ts.publish("Gallery", &[("index.html", "<p>hi</p>")]).await["artifact"]);
+    let tid = id_of(&ts.thread(&aid, 1, "Show the game.").await);
+    let shell = format!("http://localhost:{}/a/{game}", ts.addr.port());
+    let root = format!("http://{}/", ts.site_host(&game));
+    let tell = |edit: &str| {
+        format!(
+            "{edit}
+             const r = await clax.draft.check();
+             const p = await clax.draft.publish({{note: 'Shows the game'}});
+             await clax.threads.reply('{tid}', JSON.stringify([r.problems.filter((x) => x.rule === 'frame').map((x) => x.message), p.warnings ?? []]));"
+        )
+    };
+    let fake = FakeMessages::start(vec![
+        Turn::script(
+            "tu_1",
+            "Frame it",
+            &tell(&format!(
+                "await clax.files.replace('index.html', '<p>hi</p>', '<iframe id=f></iframe><script>f.src = \"{shell}\"</script>');"
+            )),
+        ),
+        Turn::script(
+            "tu_2",
+            "Frame its site",
+            &tell(&format!(
+                "await clax.files.replace('index.html', '{shell}', '{root}');
+                 await clax.files.write('clax.json', JSON.stringify({{contract: 'clax@1.0', capabilities: {{frame: {{sites: ['{game}']}}}}}}));"
+            )),
+        ),
+        Turn::finish("Shown."),
+    ])
+    .await;
+    model(&ts, &fake).await;
+    run_to_end(&ts, &ts.owner_cookie(), &aid, &tid).await;
+    let t = ts.store.get_thread(&tid).unwrap().unwrap();
+    let said: Vec<[Vec<String>; 2]> = t
+        .comments
+        .iter()
+        .filter_map(|c| serde_json::from_str(&c.body).ok())
+        .collect();
+    let [[checked, told], [checked_after, told_after]] = &said[..] else {
+        panic!("{:?}", t.comments);
+    };
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].contains(&format!("by its shell address, {shell},"))
+            && checked[0].contains(&format!("frame its site root, {root};")),
+        "{checked:?}"
+    );
+    assert_eq!(told, &[format!("index.html: {}", checked[0])]);
+    assert!(checked_after.is_empty(), "{checked_after:?}");
+    assert_eq!(told_after.len(), 1, "{told_after:?}");
+    assert!(
+        told_after[0].starts_with(&format!("clax {game} does not yet let this clax show it")),
+        "{told_after:?}"
     );
 }
 
