@@ -5,7 +5,7 @@
 import type { Frame, Page } from "@playwright/test";
 import { test, expect, type Daemon, CONTRACT, api, approve, contentFrame, frameAt, openArtifact, publish, publishAs, registerSession, streamLive } from "./fixtures";
 import { ownerCookie } from "./questions-helpers";
-import { walkthroughShot } from "./walkthrough";
+import { WALKTHROUGH_DIR, walkthroughShot } from "./walkthrough";
 
 let d: Daemon;
 test.beforeEach(({ daemon }) => { d = daemon; });
@@ -248,4 +248,60 @@ test("a private clax framed by an approved clax it shares to signs in through a 
   await nextVersion("Private shared to A", b, 1, PRIVATE, {});
   await navigate(outer, `${siteOf(b)}/`);
   await expect.poll(() => inner()?.url()).toBe(REFUSED);
+});
+
+/** A page that sets its frame's address from script, as a gallery of claxen does. */
+const scripted = (src: string) => `<!doctype html><html><head><title>Gallery of games</title><style>
+:root { color-scheme: light dark; --ink: #1c1b19; --paper: #fbfaf7; }
+@media (prefers-color-scheme: dark) { :root { --ink: #eceae4; --paper: #1b1a18; } }
+body { margin: 0; padding: 24px; background: var(--paper); color: var(--ink); font-family: system-ui, sans-serif; }
+iframe { width: 100%; height: 320px; box-sizing: border-box; border: 1px solid #8a8a8a; border-radius: 6px; }
+</style></head><body><h1>Gallery of games</h1><iframe name="b" title="Game"></iframe>
+<script>const games = [{ url: ${JSON.stringify(src)} }]; document.querySelector("iframe").src = games[0].url;</script></body></html>`;
+
+test("a page that frames another clax at Clax's own address, or undeclared, is told what a frame needs, never to drop the Content Security Policy", async ({ page }) => {
+  const b = await worldClax("Game", FRAMED, FRAMED_DB);
+  const notice = page.locator("[data-blocked-notice]");
+  // At the shell's address: the report names Clax's origin alone, so the notice cannot say which clax.
+  const a = (await publish(d.base, d.token, "Gallery of games", { "index.html": scripted(`${d.base}/a/${b}`) })).artifact.id;
+  await openArtifact(page, d.base, a, 1);
+  await expect(notice).toContainText("This clax tried to show a Clax address in a frame, and Clax blocked it. A clax shows another clax at that clax's own site, and declares it (frame.sites): ask the agent that made the page to fix this.");
+  await expect(notice.getByTestId("blocked-sites")).toHaveText(new URL(d.base).origin);
+  await expect(notice.getByRole("button")).toHaveText(["Dismiss"]);
+  await expect(notice).not.toContainText("Content Security Policy");
+  if (WALKTHROUGH_DIR) {
+    const size = page.viewportSize()!;
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await walkthroughShot(page, `frame-notice-${colorScheme}`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator(".phone-tabs").getByRole("button", { name: "Page" }).click();
+      await expect(notice).toBeVisible();
+      await walkthroughShot(page, `frame-notice-${colorScheme}-phone`);
+      await page.setViewportSize(size);
+    }
+    await page.emulateMedia({ colorScheme: null });
+  }
+  // At its own site, but not declared: named by its ID.
+  await publish(d.base, d.token, "Gallery of games", { "index.html": scripted(`${siteOf(b)}/`) }, 1, a);
+  await page.goto("about:blank");
+  await openArtifact(page, d.base, a, 2);
+  await expect(notice).toContainText("This clax tried to show another clax, and Clax blocked it. The page must declare that clax by its ID (frame.sites): ask the agent that made the page to do that.");
+  await expect(notice.getByTestId("blocked-sites")).toHaveText(b);
+  await expect(notice.getByRole("button")).toHaveText(["Dismiss"]);
+  await walkthroughShot(page, "frame-notice-undeclared");
+  // Declared, it waits: the approval bar holds Review, and the notice has it once the bar is hidden.
+  await nextVersion("Gallery of games", a, 2, scripted(`${siteOf(b)}/`), { frame: { sites: [b] } });
+  await page.goto("about:blank");
+  await openArtifact(page, d.base, a, 3);
+  await expect(notice).toContainText("This clax tried to show another clax, which waits for your approval. Review it to let it show.");
+  const bar = page.locator("[data-approval-bar]");
+  await expect(bar).toBeVisible();
+  await expect(notice.getByRole("button")).toHaveText(["Dismiss"]);
+  await walkthroughShot(page, "frame-notice-waiting");
+  await bar.getByRole("button", { name: "Review" }).click();
+  await page.getByRole("button", { name: "Not now" }).click();
+  await expect(bar).toHaveCount(0);
+  await notice.getByRole("button", { name: "Review" }).click();
+  await expect(page.getByRole("button", { name: "Not now" })).toBeVisible();
 });
