@@ -2459,3 +2459,73 @@ async fn a_lapsed_lease_publishes_the_reports_state() {
         );
     }
 }
+
+/// ClaxBot's writes on a run that names a report: the reply, the resolve
+/// and the publish are each refused, and the report stays as it was.
+#[tokio::test]
+async fn a_claxbot_run_does_not_change_a_report() {
+    use clax_bot::BotHost;
+    use clax_store::bot_runs::{DriverId, NewRun, RequestKind};
+    let q = setup().await;
+    let st = q.ts.store.clone();
+    let owner = clax_store::roles::OWNER;
+    let audit = clax_bot::run::bot_ctx(owner);
+    let run = st
+        .create_run(
+            &audit,
+            NewRun {
+                artifact_id: q.aid.clone(),
+                person: owner.into(),
+                request: RequestKind::Thread,
+                thread_ids: vec![q.tid.clone()],
+                model: "claude-sonnet-5-5".into(),
+                key_source: clax_store::credits::KeySource::Instance,
+                base_version: 1,
+                agent_grant: None,
+                web: String::new(),
+            },
+        )
+        .unwrap();
+    let driver = DriverId::mint();
+    st.claim_run(&run.id, &driver, 60).unwrap().unwrap();
+    let host = clax_server::bot::ServerHost::new(q.ts.state.clone());
+    let cx = clax_bot::OpCtx::new(&run, &audit, 1, 1, 0);
+    let before = st.get_thread(&q.tid).unwrap().unwrap();
+
+    let plan = host.plan_reply(&cx, &q.tid, "Done.").await.ok().unwrap();
+    let entry = st
+        .call_entry(&run.id, &driver, 1, 1, 0, "threads.reply", "h0")
+        .unwrap();
+    let e = clax_bot::host::run_plan(plan, entry).await.unwrap_err();
+    assert_eq!(e.code, "queue_report", "{}", e.message);
+
+    let plan = host
+        .plan_write(&cx, "threads.resolve", &[json!(q.tid)])
+        .await
+        .ok()
+        .unwrap();
+    let entry = st
+        .call_entry(&run.id, &driver, 1, 1, 1, "threads.resolve", "h1")
+        .unwrap();
+    let e = clax_bot::host::run_plan(plan, entry).await.unwrap_err();
+    assert_eq!(e.code, "queue_report", "{}", e.message);
+
+    let draft = clax_bot::host::PublishDraft {
+        files: vec![clax_bot::host::PublishFile {
+            path: "index.html".into(),
+            content: b"<p>new</p>".to_vec(),
+            content_type: "text/html".into(),
+        }],
+        if_version: 1,
+        note: None,
+        addresses: vec![q.tid.clone()],
+    };
+    let e = host.plan_publish(&cx, draft).await.err().unwrap();
+    assert_eq!(e.code, "external_artifact", "{}", e.message);
+
+    let after = st.get_thread(&q.tid).unwrap().unwrap();
+    assert_eq!(after.comments.len(), before.comments.len());
+    assert_eq!(after.status, before.status);
+    assert!(st.addressed_in(&q.tid).unwrap().is_empty());
+    assert!(st.bot_calls(&run.id, 1).unwrap().is_empty());
+}

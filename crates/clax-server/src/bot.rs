@@ -912,6 +912,10 @@ impl BotHost for ServerHost {
             .on_store(move |st| {
                 me.check_write(st, &r, RightType::Artifacts, "update")?;
                 let id = ArtifactId::parse(&r.artifact_id).map_err(|e| host_error(&e))?;
+                // Clax keeps no content of an external page, as a report's is.
+                if st.external_of(&id).map_err(|e| host_error(&e))?.is_some() {
+                    return Err(host_error(&clax_core::CoreError::ExternalArtifact));
+                }
                 let a = st.get_artifact(&id).map_err(|e| host_error(&e))?;
                 let files: Vec<String> = match a {
                     Some(a) => st

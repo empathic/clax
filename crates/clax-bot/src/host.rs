@@ -65,6 +65,8 @@ pub fn host_error(e: &CoreError) -> HostError {
             "conflict",
             format!("the artifact is at version {current}; someone else published"),
         ),
+        CoreError::QueueReport { .. } => HostError::new("queue_report", e.to_string()),
+        CoreError::ExternalArtifact => HostError::new("external_artifact", e.to_string()),
         other => HostError::new("internal", other.to_string()),
     }
 }

@@ -2218,6 +2218,69 @@ fn a_wake_seen_by_its_comment_leaves_the_report_to_its_claim() {
     });
 }
 
+/// ClaxBot's journaled reply and resolve write nothing on a report: no
+/// comment, no change of status and no journal entry.
+#[test]
+fn a_journaled_reply_or_resolve_leaves_a_report_as_it_is() {
+    let (_d, st) = store();
+    let qid = queue(&st, ReportersSee::Own);
+    let tid = file(&st, &qid, None, None);
+    let report = || st.get_thread(&tid).unwrap().unwrap();
+    let before = report();
+    let run = st
+        .create_run(
+            DAEMON,
+            crate::bot_runs::NewRun {
+                artifact_id: before.artifact_id.clone(),
+                person: crate::roles::OWNER.into(),
+                request: crate::bot_runs::RequestKind::Thread,
+                thread_ids: vec![tid.clone()],
+                model: "claude-sonnet-5-5".into(),
+                key_source: crate::credits::KeySource::Instance,
+                base_version: 1,
+                agent_grant: None,
+                web: String::new(),
+            },
+        )
+        .unwrap();
+    let entry = |seq: i64, op: &str| crate::CallEntry {
+        run_id: run.id.clone(),
+        step_n: 1,
+        seq,
+        attempt: 1,
+        op: op.into(),
+        args_hash: "h".into(),
+        ok: true,
+        result: serde_json::Value::Null,
+    };
+    let reply = crate::NewComment {
+        author_kind: clax_core::model::AUTHOR_AGENT,
+        author_name: "ClaxBot".into(),
+        author_public_id: None,
+        via_session_id: None,
+        body: "Done.".into(),
+        via_page: false,
+    };
+    let refused = |r: clax_core::Result<crate::Journaled>| match r {
+        Err(CoreError::QueueReport { queue_id }) => assert_eq!(queue_id, qid),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("written"),
+    };
+    refused(st.add_comment_journaled(DAEMON, &tid, reply, &entry(0, "threads.reply"), &|_| Ok(())));
+    refused(st.resolve_thread_journaled(
+        DAEMON,
+        &tid,
+        "agent:claxbot",
+        None,
+        &entry(1, "threads.resolve"),
+        &|_| Ok(()),
+    ));
+    let after = report();
+    assert_eq!(after.comments.len(), before.comments.len());
+    assert_eq!(after.status, before.status);
+    assert!(st.bot_calls(&run.id, 1).unwrap().is_empty());
+}
+
 #[test]
 fn comments_leave_a_verified_or_resolved_report_as_it_is() {
     let (_d, st) = store();

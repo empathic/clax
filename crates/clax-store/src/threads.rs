@@ -49,6 +49,17 @@ pub struct NewComment {
     pub via_page: bool,
 }
 
+/// [`CoreError::QueueReport`] when `t` is a queue's report: a ClaxBot run
+/// does not change one.
+fn refuse_report(t: &Thread) -> Result<()> {
+    match &t.queue_id {
+        Some(q) => Err(CoreError::QueueReport {
+            queue_id: q.clone(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Why `bytes` cannot be stored as a clip (not a PNG, or over [`MAX_CLIP_BYTES`]),
 /// or `None` when it can.
 pub fn clip_problem(bytes: &[u8]) -> Option<String> {
@@ -1254,10 +1265,11 @@ impl Store {
     /// [`Store::add_comment`] journaled as `entry` in the comment's own
     /// transaction (ClaxBot's replies, `crate::bot_runs`): the journal's
     /// answer when it holds `entry`'s key, writing nothing; else the
-    /// comment and its entry, `{comment_id}`, together.
+    /// comment and its entry, `{comment_id}`, together. A queue's report
+    /// takes none.
     ///
     /// # Errors
-    /// [`Store::add_comment`]'s; `key_reused`.
+    /// [`Store::add_comment`]'s; `key_reused`; [`CoreError::QueueReport`].
     pub fn add_comment_journaled(
         &self,
         ctx: &AuditCtx,
@@ -1270,7 +1282,8 @@ impl Store {
             return Ok(prev);
         }
         let mut out = None;
-        self.add_comment_then(ctx, thread_id, c, |tx, _, comment| {
+        self.add_comment_then(ctx, thread_id, c, |tx, t, comment| {
+            refuse_report(t)?;
             guard(&super::bot_runs::Tx(tx))?;
             out =
                 Some(self.journal_in(tx, entry, serde_json::json!({"comment_id": comment.id}))?);
@@ -1284,7 +1297,7 @@ impl Store {
     /// [`Store::add_comment_journaled`] is; the value is `null`.
     ///
     /// # Errors
-    /// [`Store::resolve_thread`]'s; `key_reused`.
+    /// [`Store::resolve_thread`]'s; `key_reused`; [`CoreError::QueueReport`].
     pub fn resolve_thread_journaled(
         &self,
         ctx: &AuditCtx,
@@ -1298,7 +1311,8 @@ impl Store {
             return Ok(prev);
         }
         let mut out = None;
-        self.resolve_thread_then(ctx, thread_id, by, person, |tx, _| {
+        self.resolve_thread_then(ctx, thread_id, by, person, |tx, t| {
+            refuse_report(t)?;
             guard(&super::bot_runs::Tx(tx))?;
             out = Some(self.journal_in(tx, entry, serde_json::Value::Null)?);
             Ok(None)
