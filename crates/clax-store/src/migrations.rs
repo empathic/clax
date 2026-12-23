@@ -2825,6 +2825,39 @@ pub const MIGRATIONS: &[&str] = &[
     //
     // `comments.agent_person` is the migration's mark (`MARKS_AFTER_APP`).
     "ALTER TABLE comments ADD COLUMN agent_person TEXT;",
+    // 81: grants on a token (`crate::grant_raises`): `grant_elevations`
+    // holds each granter's grant of zero-default rights (`clax-queues`,
+    // spec `clax_core::rights::RightType::zero_by_default`) to a grant (an
+    // agent token or a connected machine), one per (grant, granter; NULL
+    // the owner), as `session_elevations` holds a session's raises. It
+    // outlives the grant's sessions and ends with the grant, or at its own
+    // `expires_at` when it has one. No queue row is made: every existing
+    // token starts with no queue access at all, which its person (or
+    // another queue member) grants. A token of migration 70's
+    // `queue.request` scope becomes a queue-request token of this model:
+    // its approver's grant of `clax-queue-requests` `request`, ending when
+    // its scope did; `grants.scope` and `grants.scope_expires_at` are no
+    // longer read, and are cleared. A few pages at any number of rows
+    // elsewhere: the scoped grants are few and short-lived.
+    //
+    // `grant_elevations` is the migration's mark (`MARKS_AFTER_APP`).
+    "CREATE TABLE grant_elevations (
+        grant_id TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
+        granter TEXT,
+        access_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        version TEXT NOT NULL,
+        expires_at TEXT
+    );
+    CREATE UNIQUE INDEX grant_elevations_key ON grant_elevations(grant_id, COALESCE(granter, ''));
+    CREATE INDEX grant_elevations_by_granter ON grant_elevations(granter) WHERE granter IS NOT NULL;
+    INSERT INTO grant_elevations (grant_id, granter, access_json, created_at, version, expires_at)
+        SELECT g.id, CASE WHEN COALESCE(v.owner, 0) = 1 THEN NULL ELSE v.public_id END,
+               '[{\"type\":\"clax-queue-requests\",\"actions\":[\"request\"]}]',
+               COALESCE(g.decided_at, g.created_at), 'm74-' || g.id, g.scope_expires_at
+          FROM grants g JOIN viewers v ON v.id = g.viewer_id
+         WHERE g.scope IS NOT NULL AND g.scope_expires_at IS NOT NULL;
+    UPDATE grants SET scope = NULL, scope_expires_at = NULL WHERE scope IS NOT NULL;",
 ];
 
 /// The ClaxBot migration, as a schema version (spec
@@ -2961,9 +2994,12 @@ pub const SESSION_BRANCH_MIGRATION: u32 = UNTITLED_MIGRATION + 1;
 /// version.
 pub const BOT_SESSIONS_MIGRATION: u32 = SESSION_BRANCH_MIGRATION + 1;
 
-/// The migration that adds `comments.agent_person`, as a schema version,
-/// and this build's last.
+/// The migration that adds `comments.agent_person`, as a schema version.
 pub const COMMENT_AGENT_PERSON_MIGRATION: u32 = BOT_SESSIONS_MIGRATION + 1;
+
+/// The migration that adds grants on a token (`grant_elevations`), as a
+/// schema version, and this build's last.
+pub const GRANT_RAISES_MIGRATION: u32 = COMMENT_AGENT_PERSON_MIGRATION + 1;
 
 /// The audit journal's migration, as a schema version (the
 /// `user_version` it leaves).
@@ -3126,11 +3162,11 @@ const APP_MIGRATION_MARKS: [Mark<'static>; 8] = [
 
 /// What each migration after the app's leaves in the schema, in order:
 /// ClaxBot's ([`CLAXBOT_MIGRATION`]), then [`LEGACY_PATHS_MIGRATION`] to
-/// [`COMMENT_AGENT_PERSON_MIGRATION`]. They follow the app's in every
+/// [`GRANT_RAISES_MIGRATION`]. They follow the app's in every
 /// numbering, so a later numbering that takes a main migration below the
 /// app's moves them with the app's, and adoption tells how many of them a
 /// database holds by these marks, as it does the app's.
-const MARKS_AFTER_APP: [Mark<'static>; 31] = [
+const MARKS_AFTER_APP: [Mark<'static>; 32] = [
     Mark::Table("person_roles"),
     Mark::Column("artifacts", "legacy_paths"),
     Mark::Table("app_data_moved"),
@@ -3162,6 +3198,7 @@ const MARKS_AFTER_APP: [Mark<'static>; 31] = [
     Mark::Column("sessions", "branch"),
     Mark::Index("sessions_live_agent_name"),
     Mark::Column("comments", "agent_person"),
+    Mark::Table("grant_elevations"),
 ];
 
 /// Brings a database written by an earlier `flutter-app` build, which
@@ -6306,9 +6343,11 @@ mod tests {
         );
         assert!(MIGRATIONS[first + 38].contains("ADD COLUMN agent_person"));
         assert_eq!(
-            MIGRATIONS.len() as u32,
-            super::COMMENT_AGENT_PERSON_MIGRATION
+            super::GRANT_RAISES_MIGRATION,
+            super::COMMENT_AGENT_PERSON_MIGRATION + 1
         );
+        assert!(MIGRATIONS[first + 39].contains("CREATE TABLE grant_elevations ("));
+        assert_eq!(MIGRATIONS.len() as u32, super::GRANT_RAISES_MIGRATION);
     }
 
     #[test]
@@ -6476,7 +6515,7 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             // The schema as it was at 67 (without 68's analytics and the
-            // migrations 69 to 80 after it), with an artifact.
+            // migrations 69 to 81 after it), with an artifact.
             c.execute_batch(
                 "ALTER TABLE comments DROP COLUMN agent_person;
                  ALTER TABLE remote_links DROP COLUMN pulled;
@@ -6503,6 +6542,7 @@ mod tests {
                  ALTER TABLE grants DROP COLUMN scope;
                  ALTER TABLE grants DROP COLUMN scope_expires_at;
                  ALTER TABLE device_codes DROP COLUMN scope;
+                 DROP TABLE grant_elevations;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6514,7 +6554,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         let setting: String = c
             .query_row("SELECT analytics FROM artifacts", [], |r| r.get(0))
             .unwrap();
@@ -6561,7 +6601,8 @@ mod tests {
             // The schema as it was at 70: the owner's queue, a person's
             // with a triage member, and a row the person's maker had.
             c.execute_batch(
-                "ALTER TABLE comments DROP COLUMN agent_person;
+                "DROP TABLE grant_elevations;
+                 ALTER TABLE comments DROP COLUMN agent_person;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6588,7 +6629,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         let rows: Vec<(String, String, String, String)> = c
             .prepare(
                 "SELECT queue_id, person, role, created_at FROM queue_members
@@ -6623,7 +6664,8 @@ mod tests {
             // inbox as migration 70 made it), with an inbox item of each
             // kind it took and a queue with members.
             c.execute_batch(&format!(
-                "ALTER TABLE comments DROP COLUMN agent_person;
+                "DROP TABLE grant_elevations;
+                 ALTER TABLE comments DROP COLUMN agent_person;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6719,7 +6761,7 @@ mod tests {
         assert_eq!(was.0.len(), 11);
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         assert_eq!(before(&c), was, "every item and member kept");
         c.execute(
             "INSERT INTO inbox_items (id, kind, key, recipient, created_at)
@@ -6774,7 +6816,8 @@ mod tests {
         {
             let c = Connection::open(home.db_path()).unwrap();
             c.execute_batch(&format!(
-                "ALTER TABLE comments DROP COLUMN agent_person;
+                "DROP TABLE grant_elevations;
+                 ALTER TABLE comments DROP COLUMN agent_person;
                  DROP INDEX sessions_live_agent_name;
                  ALTER TABLE sessions DROP COLUMN branch;
                  ALTER TABLE artifacts DROP COLUMN untitled;
@@ -6794,7 +6837,7 @@ mod tests {
         }
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         let owed = |c: &Connection| -> Vec<String> {
             c.prepare("SELECT artifact_id FROM clax_erase_owed ORDER BY artifact_id")
                 .unwrap()
@@ -6867,7 +6910,8 @@ mod tests {
         assert_eq!(super::SESSION_BRANCH_MIGRATION, 78);
         assert_eq!(super::BOT_SESSIONS_MIGRATION, 79);
         assert_eq!(super::COMMENT_AGENT_PERSON_MIGRATION, 80);
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(super::GRANT_RAISES_MIGRATION, 81);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         assert!(super::JOBS_TABLES.contains(&"job_step_marks"));
         for table in super::JOBS_TABLES {
             assert_eq!(table_count(&c, table), 1, "{table}");
@@ -7647,7 +7691,7 @@ mod tests {
 
         drop(Store::open(&home).unwrap());
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         assert_eq!(user_version(&c), MIGRATIONS.len() as u32);
         for table in [
             "legal_agreements",
@@ -8149,14 +8193,15 @@ mod tests {
         // the queue access's to 72, the grant graph's to 73, the clax
         // admissions' to 74, the clax erases' to 75, the pulled links' to 76,
         // the untitled flag's to 77, the session branch's to 78, ClaxBot's
-        // sessions' to 79 and the agent comments' person to 80.
+        // sessions' to 79, the agent comments' person to 80 and the grants on a
+        // token's to 81.
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path().join("ax"));
         installed_at_43(&home);
         drop(Store::open(&home).unwrap());
         let (cols, before) = {
             let c = Connection::open(home.db_path()).unwrap();
-            assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+            assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
             (columns_of(&c), every_row(&c))
         };
 
@@ -8164,8 +8209,8 @@ mod tests {
         let c = Connection::open(home.db_path()).unwrap();
         assert_eq!(
             user_version(&c),
-            super::COMMENT_AGENT_PERSON_MIGRATION + 1,
-            "ClaxBot's 50 and the migrations 51 to 80 after it are one later now"
+            super::GRANT_RAISES_MIGRATION + 1,
+            "ClaxBot's 50 and the migrations 51 to 81 after it are one later now"
         );
         assert_eq!(shape_of(&c), fresh, "the later build's schema");
         assert_eq!(rows_in(&c, &cols), before, "every row kept");
@@ -8184,7 +8229,7 @@ mod tests {
             "ok"
         );
         let copied = Connection::open(&copy).unwrap();
-        assert_eq!(user_version(&copied), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&copied), super::GRANT_RAISES_MIGRATION);
         assert_eq!(
             every_row(&copied),
             before,
@@ -8198,7 +8243,7 @@ mod tests {
         crate::migrate_with(&mut c, &later).unwrap();
         assert_eq!(
             (user_version(&c), schema_of(&c), every_row(&c)),
-            (super::COMMENT_AGENT_PERSON_MIGRATION + 1, schema, rows)
+            (super::GRANT_RAISES_MIGRATION + 1, schema, rows)
         );
     }
 
@@ -8472,7 +8517,7 @@ mod tests {
     fn every_installed_home_opens_at_the_last_migration_keeping_every_table_and_row() {
         let fresh = fresh_shape();
         let last = MIGRATIONS.len() as u32;
-        assert_eq!(last, super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(last, super::GRANT_RAISES_MIGRATION);
         for (name, fixtures) in installed_homes() {
             let dir = tempfile::tempdir().unwrap();
             let home = Home::at(dir.path().join("ax"));
@@ -9100,7 +9145,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             run_indexes(&c),
@@ -9376,7 +9421,7 @@ mod tests {
         );
         drop(opened_after_the_runs(&home));
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         let before = every_row(&c);
         let set = |sql: &str| {
             c.execute(
@@ -9466,7 +9511,7 @@ mod tests {
             .query_row([], |r| r.get::<_, i64>(0))
             .unwrap();
         crate::migrate_with(&mut c, &super::NUMBERING).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         let finished: i64 = c
             .prepare_cached("SELECT count(*) FROM bot_runs WHERE status = 'finished'")
             .unwrap()
@@ -9788,7 +9833,7 @@ mod tests {
 
         let st = opened_after_the_runs(&home);
         let c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         assert_eq!(shape_of(&c), fresh_shape(), "a fresh database's schema");
         assert_eq!(
             rows_in(&c, &cols),
@@ -10048,7 +10093,7 @@ mod tests {
         drop(at_64_with_runs(&home));
         drop(opened_after_the_runs(&home));
         let mut c = Connection::open(home.db_path()).unwrap();
-        assert_eq!(user_version(&c), super::COMMENT_AGENT_PERSON_MIGRATION);
+        assert_eq!(user_version(&c), super::GRANT_RAISES_MIGRATION);
         let (schema, rows) = (schema_of(&c), every_row(&c));
         let before = super::Numbering {
             migrations: &MIGRATIONS[..super::RUN_BINDINGS_MIGRATION as usize],
@@ -10059,7 +10104,7 @@ mod tests {
             matches!(
                 refused,
                 Err(clax_core::CoreError::SchemaNewer { found, known })
-                    if found == super::COMMENT_AGENT_PERSON_MIGRATION
+                    if found == super::GRANT_RAISES_MIGRATION
                         && known == super::RUN_BINDINGS_MIGRATION
             ),
             "{refused:?}"
