@@ -5325,6 +5325,20 @@ async fn a_publish_says_a_framed_clax_does_not_share_only_to_who_may_read_it() {
             .starts_with(&format!("clax {open} does not yet let this clax show it")),
         "{out}"
     );
+    // Nor do quoted IDs a page may frame, undeclared, tell more.
+    let ids = format!("<iframe></iframe><script>['{secret}', '{open}', '8r4m0nay3c5v']</script>");
+    let (_, r) = agent
+        .call(
+            "publish",
+            json!({"contract": "clax@1.0", "html": ids, "title": "Gallery"}),
+        )
+        .await;
+    assert_eq!(tool_code(&r), "", "{r}");
+    let out = tool_json(&r);
+    let said = out["warnings"].as_array().expect("warned");
+    assert_eq!(said.len(), 1, "{out}");
+    let starts = format!("index.html: this page names clax {open}, which");
+    assert!(said[0].as_str().unwrap().starts_with(&starts), "{out}");
     // The owner's agent, by the token, reads both.
     let (s, v) = site
         .ts

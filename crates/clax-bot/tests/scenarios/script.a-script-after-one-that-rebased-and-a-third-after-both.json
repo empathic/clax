@@ -889,7 +889,7 @@
           ],
           "is_error": false,
           "published": null,
-          "result": "{\"calls\":[{\"code\":null,\"ok\":true,\"op\":\"files.write\"},{\"code\":null,\"ok\":true,\"op\":\"draft.check\"}],\"logs\":[],\"value\":{\"ok\":true,\"problems\":[]}}",
+          "result": "{\"calls\":[{\"code\":null,\"ok\":true,\"op\":\"files.write\"},{\"code\":null,\"ok\":true,\"op\":\"draft.check\"}],\"logs\":[],\"value\":{\"notes\":[],\"ok\":true,\"problems\":[]}}",
           "title": "Script"
         }
       },
@@ -1103,7 +1103,7 @@
           "tool_use_id": "tu_1"
         },
         "stop_reason": "tool_use",
-        "system": "<15572 bytes, sha256 bca73029379765ead3a8a69ebc917c2850cbb09a7f99c919b12de65feff74746, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
+        "system": "<15797 bytes, sha256 6531396921723dfdbc13e88ad971e21d081f62ba6acf09a57258f753cff6ae35, from \"You are ClaxBot, the agent built into Clax, a place where pe\">",
         "usage": {
           "cache_creation_input_tokens": 500,
           "cache_read_input_tokens": 2000,
@@ -1403,6 +1403,7 @@
           "logs": [],
           "mem_peak_bytes": "<measured>",
           "value": {
+            "notes": [],
             "ok": true,
             "problems": []
           },
@@ -1411,7 +1412,7 @@
         "published": null,
         "replied": [],
         "result": {
-          "content": "{\"calls\":[{\"code\":null,\"ok\":true,\"op\":\"files.write\"},{\"code\":null,\"ok\":true,\"op\":\"draft.check\"}],\"logs\":[],\"value\":{\"ok\":true,\"problems\":[]}}",
+          "content": "{\"calls\":[{\"code\":null,\"ok\":true,\"op\":\"files.write\"},{\"code\":null,\"ok\":true,\"op\":\"draft.check\"}],\"logs\":[],\"value\":{\"notes\":[],\"ok\":true,\"problems\":[]}}",
           "tool_use_id": "tu_3",
           "type": "tool_result"
         },

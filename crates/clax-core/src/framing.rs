@@ -8,6 +8,7 @@
 use crate::ArtifactId;
 use crate::frame::{FrameShare, MAX_FRAME_IDS, frame_share, frame_sites};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
 
 /// Where a site's pages are served and who frames them: the shell's origins
 /// (`clax_http::site_access::shell_origins`), and the scheme, site domain
@@ -67,37 +68,191 @@ pub struct FrameFinding {
     pub path: String,
     /// The clax named.
     pub id: ArtifactId,
-    /// What is wrong if the page frames it, the address to frame, and what
-    /// each of the two declares.
+    /// What is wrong, the address to frame, and what each of the two
+    /// declares.
     pub message: String,
 }
 
-/// Whether `html` holds an element that frames another document.
-#[must_use]
-pub fn has_frame(html: &str) -> bool {
-    let bytes = html.as_bytes();
-    bytes.iter().enumerate().any(|(i, b)| {
-        *b == b'<'
-            && ["iframe", "frame", "embed", "object"].iter().any(|name| {
-                let end = i + 1 + name.len();
-                bytes
-                    .get(i + 1..end)
-                    .is_some_and(|t| t.eq_ignore_ascii_case(name.as_bytes()))
-                    && bytes
-                        .get(end)
-                        .is_some_and(|c| c.is_ascii_whitespace() || b"/>".contains(c))
-            })
-    })
+/// What [`Framing::findings`] reads in a version's pages: each clax in one
+/// list alone, each list in the order the pages first name them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameFindings {
+    /// Frames that are blocked as the markup stands: an `<iframe>` or
+    /// `<frame>` whose `src` is a shell address, or the site of a clax the
+    /// version does not declare.
+    pub certain: Vec<FrameFinding>,
+    /// Addresses that are blocked if the page frames them. Its text does
+    /// not say whether it frames them or links to them.
+    pub conditional: Vec<FrameFinding>,
+    /// Quoted strings that have the form of an artifact ID the version does
+    /// not declare, which a page may make a site's address of. Whether one
+    /// is a clax, and one the publisher may read, is the caller's to look
+    /// up, and to say nothing of when it is not.
+    pub candidates: Vec<FrameFinding>,
 }
 
-/// How a page names one other clax.
+/// Most distinct claxen [`Framing::findings`] keeps track of: once a
+/// version's pages have named this many, a further one is passed over.
+pub const MAX_NAMED: usize = 256;
+
+/// Most findings a publisher is told of.
+pub const MAX_FINDINGS: usize = MAX_FRAME_IDS;
+
+/// Whether `html` holds an `<iframe>` or a `<frame>`, in its markup or in a
+/// script's text. `<object>` and `<embed>` do not count: a site's policy
+/// blocks both (`object-src 'none'`), whatever its version declares.
+#[must_use]
+pub fn has_frame(html: &str) -> bool {
+    html.match_indices('<')
+        .any(|(at, _)| ["iframe", "frame"].iter().any(|n| opens(html, at, n)))
+}
+
+/// Whether a `name` tag opens at `at`, a `<` of `html`.
+fn opens(html: &str, at: usize, name: &str) -> bool {
+    let end = at + 1 + name.len();
+    let bytes = html.as_bytes();
+    bytes
+        .get(at + 1..end)
+        .is_some_and(|t| t.eq_ignore_ascii_case(name.as_bytes()))
+        && bytes
+            .get(end)
+            .is_some_and(|c| c.is_ascii_whitespace() || b"/>".contains(c))
+}
+
+/// Elements whose content is text, never markup.
+const TEXT_ELEMENTS: [&str; 5] = ["script", "style", "textarea", "title", "noscript"];
+
+/// The `src` of each `<iframe>` and `<frame>` of `html`'s markup, with the
+/// offset of its tag: not one in a comment, in an element whose content is
+/// text, or beside a `srcdoc`, which a browser shows instead.
+fn frame_srcs(html: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = html[from..].find('<').map(|i| from + i) {
+        if html[at..].starts_with("<!--") {
+            match html[at + 4..].find("-->") {
+                Some(i) => from = at + 4 + i + 3,
+                None => break,
+            }
+            continue;
+        }
+        if !html
+            .as_bytes()
+            .get(at + 1)
+            .is_some_and(u8::is_ascii_alphabetic)
+        {
+            from = at + 1;
+            continue;
+        }
+        let (attrs, end) = attributes(html, at + 1);
+        from = end;
+        if let Some(name) = TEXT_ELEMENTS.iter().find(|n| opens(html, at, n)) {
+            match html[from..]
+                .match_indices("</")
+                .find(|(i, _)| opens(html, from + i + 1, name))
+            {
+                Some((i, _)) => from += i + 2,
+                None => break,
+            }
+        } else if opens(html, at, "iframe") || opens(html, at, "frame") {
+            let of = |name: &str| attrs.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+            if let (Some((_, src)), None) = (of("src"), of("srcdoc")) {
+                out.push((at, src.trim()));
+            }
+        }
+    }
+    out
+}
+
+/// The attributes, each a name and its value as written, of the tag whose
+/// name starts at `at`, and the offset after the tag.
+fn attributes(html: &str, at: usize) -> (Vec<(&str, &str)>, usize) {
+    let b = html.as_bytes();
+    let past = |mut i: usize, on: &dyn Fn(u8) -> bool| {
+        while i < b.len() && on(b[i]) {
+            i += 1;
+        }
+        i
+    };
+    let space = |c: u8| c.is_ascii_whitespace();
+    let mut out = Vec::new();
+    let mut i = past(at, &|c| !space(c) && !b"/>".contains(&c));
+    loop {
+        i = past(i, &|c| space(c) || c == b'/');
+        if i >= b.len() {
+            return (out, i);
+        }
+        if b[i] == b'>' {
+            return (out, i + 1);
+        }
+        // A name's first byte is one even when it is `=`.
+        let end = past(i + 1, &|c| !space(c) && !b"/>=".contains(&c));
+        let name = html.get(i..end).unwrap_or_default();
+        i = end;
+        let eq = past(i, &space);
+        let mut value = "";
+        if b.get(eq) == Some(&b'=') {
+            let v = past(eq + 1, &space);
+            (value, i) = match b.get(v) {
+                Some(&q @ (b'"' | b'\'')) => {
+                    let end = past(v + 1, &|c| c != q);
+                    (&html[v + 1..end], (end + 1).min(b.len()))
+                }
+                _ => {
+                    let end = past(v, &|c| !space(c) && c != b'>');
+                    (&html[v..end], end)
+                }
+            };
+        }
+        out.push((name, value));
+    }
+}
+
+/// How a page names another clax, the one it is told of first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Way {
+    /// A frame's `src` is its shell address.
+    FramesShell,
+    /// A frame's `src` is on its site.
+    FramesSite,
+    /// Its shell address is in the text.
+    Shell,
+    /// Its site origin is in the text.
+    Site,
+    /// Its ID is a quoted string.
+    Id,
+}
+
+/// One other clax the pages name.
 struct Named {
-    path: String,
-    id: ArtifactId,
-    /// The shell address it names it by, when it does.
-    shell: Option<String>,
-    /// It names the clax's site origin.
-    site: bool,
+    /// Where they first do: the page's index and the offset in it.
+    first: (usize, usize),
+    /// Each way they do: the first page's index, and the shell address
+    /// (empty for the others).
+    ways: BTreeMap<Way, (usize, String)>,
+}
+
+/// The other claxen the pages name, at most [`MAX_NAMED`].
+struct Names<'a> {
+    own: Option<&'a ArtifactId>,
+    by_id: HashMap<ArtifactId, Named>,
+}
+
+impl Names<'_> {
+    fn note(&mut self, id: ArtifactId, way: Way, at: (usize, usize), address: &str) {
+        if Some(&id) == self.own || (self.by_id.len() >= MAX_NAMED && !self.by_id.contains_key(&id))
+        {
+            return;
+        }
+        let n = self.by_id.entry(id).or_insert_with(|| Named {
+            first: at,
+            ways: BTreeMap::new(),
+        });
+        n.first = n.first.min(at);
+        n.ways
+            .entry(way)
+            .or_insert_with(|| (at.0, address.to_string()));
+    }
 }
 
 /// The artifact ID `text` starts with.
@@ -129,109 +284,168 @@ fn declares(key: &str, id: &str) -> String {
     json!({"frame": {key: [id]}}).to_string()
 }
 
+/// The ID a path that starts with `rest` has for its first segment.
+fn segment_id(rest: &str) -> Option<ArtifactId> {
+    leading_id(rest).filter(|id| !in_segment(&rest[id.as_str().len()..]))
+}
+
 impl Framing<'_> {
-    /// Every other clax `text` names by its shell address (its offset, its
-    /// ID, that address) or its site origin (no address), in order.
-    fn mentions(&self, text: &str) -> Vec<(usize, ArtifactId, Option<String>)> {
-        let mut out = Vec::new();
-        for shell in &self.site.shells {
-            let prefix = format!("{shell}/a/");
-            for (at, _) in text.match_indices(&prefix) {
-                let rest = &text[at + prefix.len()..];
-                if let Some(id) = leading_id(rest)
-                    && !in_segment(&rest[id.as_str().len()..])
-                {
-                    let address = format!("{prefix}{id}");
-                    out.push((at, id, Some(address)));
-                }
-            }
-        }
-        let scheme = format!("{}://", self.site.scheme);
-        for (at, _) in text.match_indices(&scheme) {
-            let rest = &text[at..];
-            if let Some(id) = leading_id(&rest[scheme.len()..])
-                && let Some(after) = rest.strip_prefix(&self.site.origin(&id))
-                && !in_origin(after)
-            {
-                out.push((at, id, None));
-            }
-        }
-        out.sort_by_key(|(at, ..)| *at);
-        out
+    /// The clax whose site origin `text` starts with, `/` written as
+    /// `slash`.
+    fn site_at(&self, text: &str, slash: &str) -> Option<ArtifactId> {
+        let scheme = format!("{}://", self.site.scheme).replace('/', slash);
+        let id = leading_id(text.strip_prefix(&scheme)?)?;
+        let origin = self.site.origin(&id).replace('/', slash);
+        text.strip_prefix(&origin)
+            .is_some_and(|after| !in_origin(after))
+            .then_some(id)
     }
 
-    /// The other claxen the version's `pages` (each a path and its HTML)
-    /// name in a way they cannot be framed, of the pages that hold a frame
-    /// ([`has_frame`]): by the shell address, `<shell>/a/<ID>`, which is for
-    /// a link and refused in a frame; or by a site origin the version does
-    /// not declare in `frame.sites`. The text, markup and inline scripts
-    /// alike, does not say whether an address is linked or framed, so each
-    /// message is conditional.
-    ///
-    /// One finding per clax, in the order the pages first name them, at most
-    /// [`MAX_FRAME_IDS`]. None for the artifact itself, nor for a clax the
-    /// version declares (or needs not to) and names by its site origin: its
-    /// shell address beside that is taken for a link.
-    #[must_use]
-    pub fn findings<'p>(
+    /// The clax a frame's `src` names, and the way: by its shell address,
+    /// given too, or that address's path alone; or by its site.
+    fn framed(&self, src: &str) -> Option<(ArtifactId, Way, String)> {
+        for shell in self.site.shells.iter().map(String::as_str).chain([""]) {
+            let prefix = format!("{shell}/a/");
+            if let Some(id) = src.strip_prefix(&prefix).and_then(segment_id) {
+                let address = format!("{prefix}{id}");
+                return Some((id, Way::FramesShell, address));
+            }
+        }
+        Some((self.site_at(src, "/")?, Way::FramesSite, String::new()))
+    }
+
+    /// Every way `pages` name other claxen, of the pages that hold a frame
+    /// ([`has_frame`]). Addresses are read as written and as JSON may write
+    /// them, each `/` as `\/`. A page is read once for each spelling, so
+    /// the work is in proportion to its length.
+    fn names<'p>(
         &self,
         pages: impl IntoIterator<Item = (&'p str, &'p str)>,
-    ) -> Vec<FrameFinding> {
-        let mut named: Vec<Named> = Vec::new();
+    ) -> (Vec<&'p str>, Names<'_>) {
+        let mut names = Names {
+            own: self.own,
+            by_id: HashMap::new(),
+        };
+        let mut paths = Vec::new();
         for (path, text) in pages {
             if !has_frame(text) {
                 continue;
             }
-            for (_, id, shell) in self.mentions(text) {
-                if Some(&id) == self.own {
-                    continue;
+            let page = paths.len();
+            paths.push(path);
+            for (at, src) in frame_srcs(text) {
+                if let Some((id, way, address)) = self.framed(src) {
+                    names.note(id, way, (page, at), &address);
                 }
-                let site = shell.is_none();
-                match named.iter_mut().find(|n| n.id == id) {
-                    Some(n) => {
-                        n.site |= site;
-                        if n.shell.is_none() && shell.is_some() {
-                            n.path = path.to_string();
-                            n.shell = shell;
+            }
+            for slash in ["/", "\\/"] {
+                for shell in &self.site.shells {
+                    let prefix = format!("{shell}/a/");
+                    let written = prefix.replace('/', slash);
+                    for (at, _) in text.match_indices(&written) {
+                        if let Some(id) = segment_id(&text[at + written.len()..]) {
+                            let address = format!("{prefix}{id}");
+                            names.note(id, Way::Shell, (page, at), &address);
                         }
                     }
-                    None => named.push(Named {
-                        path: path.to_string(),
-                        id,
-                        shell,
-                        site,
-                    }),
+                }
+                let scheme = format!("{}://", self.site.scheme).replace('/', slash);
+                for (at, _) in text.match_indices(&scheme) {
+                    if let Some(id) = self.site_at(&text[at..], slash) {
+                        names.note(id, Way::Site, (page, at), "");
+                    }
+                }
+            }
+            for (at, quote) in text.match_indices(['"', '\'', '`']) {
+                let rest = &text[at + 1..];
+                if let Some(id) = leading_id(rest)
+                    && rest[id.as_str().len()..].starts_with(quote)
+                {
+                    names.note(id, Way::Id, (page, at), "");
                 }
             }
         }
-        let sites = frame_sites(self.declared);
-        named
-            .into_iter()
-            .filter_map(|n| {
-                let declared = sites.contains(&n.id);
-                if n.site && (declared || self.unrestricted) {
-                    return None;
-                }
-                Some(FrameFinding {
-                    message: self.message(&n, declared),
-                    path: n.path,
-                    id: n.id,
-                })
-            })
-            .take(MAX_FRAME_IDS)
-            .collect()
+        (paths, names)
     }
 
-    fn message(&self, n: &Named, declared: bool) -> String {
-        let id = &n.id;
+    /// The other claxen the version's `pages` (each a path and its HTML)
+    /// name in a way they cannot be framed, of the pages that hold a frame
+    /// ([`has_frame`]), each by the first of these that holds:
+    ///
+    /// 1. a frame's `src` is its shell address, `<shell>/a/<ID>` or that
+    ///    path alone, which is for a link and refused in a frame;
+    /// 2. a frame's `src` is on its site, which the version does not
+    ///    declare in `frame.sites`;
+    /// 3. the text, markup and inline scripts alike, holds its shell
+    ///    address, unless the version declares it: the address is then
+    ///    taken for a link;
+    /// 4. the text holds its site origin, undeclared;
+    /// 5. the text holds its ID as a quoted string, undeclared.
+    ///
+    /// The first two are certain, the next two conditional, the last a
+    /// candidate ([`FrameFindings`]). An [`Framing::unrestricted`] artifact
+    /// declares nothing, so 2, 4 and 5 do not hold for it, nor 3 for a clax
+    /// it names by its site or ID too. The artifact itself is never named.
+    /// The first [`MAX_NAMED`] distinct claxen are read, and at most
+    /// [`MAX_FINDINGS`] are certain or conditional.
+    #[must_use]
+    pub fn findings<'p>(
+        &self,
+        pages: impl IntoIterator<Item = (&'p str, &'p str)>,
+    ) -> FrameFindings {
+        let (paths, names) = self.names(pages);
+        let sites = frame_sites(self.declared);
+        let mut named: Vec<_> = names.by_id.into_iter().collect();
+        named.sort_by_key(|(_, n)| n.first);
+        let mut out = FrameFindings::default();
+        for (id, n) in named {
+            let declared = sites.contains(&id);
+            let needs_none = declared || self.unrestricted;
+            let elsewhere = [Way::FramesSite, Way::Site, Way::Id]
+                .iter()
+                .any(|w| n.ways.contains_key(w));
+            let Some((way, (page, address))) = n.ways.iter().find(|(way, _)| match way {
+                Way::FramesShell => true,
+                Way::Shell => !(declared || self.unrestricted && elsewhere),
+                Way::FramesSite | Way::Site | Way::Id => !needs_none,
+            }) else {
+                continue;
+            };
+            let list = match way {
+                Way::FramesShell | Way::FramesSite => &mut out.certain,
+                Way::Shell | Way::Site => &mut out.conditional,
+                Way::Id => &mut out.candidates,
+            };
+            list.push(FrameFinding {
+                path: paths[*page].to_string(),
+                message: self.message(&id, *way, address, declared),
+                id,
+            });
+        }
+        out.certain.truncate(MAX_FINDINGS);
+        out.conditional.truncate(MAX_FINDINGS - out.certain.len());
+        out
+    }
+
+    fn message(&self, id: &ArtifactId, way: Way, address: &str, declared: bool) -> String {
         let root = format!("{}/", self.site.origin(id));
-        let wrong = match &n.shell {
-            Some(address) => format!(
+        let wrong = match way {
+            Way::FramesShell => format!(
+                "this page frames clax {id} by its shell address, {address}, which is for a link and is blocked in a frame"
+            ),
+            Way::FramesSite => format!(
+                "this page frames clax {id}, which this version does not declare in frame.sites, so the frame is blocked"
+            ),
+            Way::Shell => format!(
                 "this page names clax {id} by its shell address, {address}, which is for a link and is blocked in a frame"
             ),
-            None => format!(
-                "this page names the site of clax {id}, which this version does not declare in frame.sites, so a frame of it is blocked"
+            Way::Site | Way::Id => format!(
+                "this page names clax {id}, which this version does not declare in frame.sites, so a frame of it is blocked"
             ),
+        };
+        let when = match way {
+            Way::FramesShell | Way::FramesSite => ": ",
+            Way::Shell | Way::Site | Way::Id => ". If this page shows it in an <iframe>: ",
         };
         let declare = if declared {
             format!(
@@ -247,7 +461,7 @@ impl Framing<'_> {
             )
         };
         format!(
-            "{wrong}. If this page frames it: frame its site root, {root}{declare}; and clax {id} must declare {} (or \"*\")",
+            "{wrong}{when}frame its site root, {root}{declare}; and clax {id} must declare {} (or \"*\")",
             self.share()
         )
     }
@@ -319,31 +533,29 @@ mod tests {
         }
     }
 
-    /// The findings of `pages`, as `path:ID` and whether each says the shell
-    /// address is the trouble.
-    fn found(f: Framing<'_>, pages: &[(&str, &str)]) -> Vec<(String, bool)> {
-        f.findings(pages.iter().copied())
-            .into_iter()
-            .map(|f| {
-                (
-                    format!("{}:{}", f.path, f.id),
-                    f.message.contains("by its shell address"),
-                )
-            })
-            .collect()
+    /// The findings of `pages`, `path:ID` each: certain, conditional and
+    /// candidates.
+    fn found(f: Framing<'_>, pages: &[(&str, &str)]) -> [Vec<String>; 3] {
+        let f = f.findings(pages.iter().copied());
+        [f.certain, f.conditional, f.candidates].map(|l| {
+            l.iter()
+                .map(|f| format!("{}:{}", f.path, f.id))
+                .collect::<Vec<_>>()
+        })
     }
-
-    /// What it shows, the instance, the declaration, the page, and each
-    /// finding's clax with whether it is by the shell address.
-    type Case<'a> = (&'a str, SiteFraming, &'a Value, String, Vec<(String, bool)>);
 
     #[test]
     fn a_page_is_told_of_each_clax_it_cannot_frame() {
         let none = json!({});
         let sites_b = json!({"frame": {"sites": [B]}});
-        let shell = |b: &str| (format!("index.html:{b}"), true);
-        let site = |b: &str| (format!("index.html:{b}"), false);
-        let cases: Vec<Case> = vec![
+        // The address the page contract has a page make of another's ID.
+        let made = format!(
+            "<iframe id=f></iframe><script>f.src = location.protocol + \"//\" + location.host.replace(/^[^.]+/, \"{B}\") + \"/\";</script>"
+        );
+        let open = format!("<a href=\"https://clax.example/a/{B}\">Open</a>");
+        // What it shows, the instance, the declaration, the page, and what
+        // is certain, conditional and a candidate.
+        let cases = [
             (
                 "the shell address in a script's string",
                 hosted(),
@@ -351,94 +563,145 @@ mod tests {
                 format!(
                     "<iframe id=f></iframe><script>const g = {{url: \"https://clax.example/a/{B}\"}}; f.src = g.url;</script>"
                 ),
-                vec![shell(B)],
+                ["", B, ""],
             ),
             (
-                "the shell address in markup, on the other loopback name",
+                "the shell address and the site as JSON may write them",
+                hosted(),
+                &none,
+                format!(
+                    r#"<iframe id=f></iframe><script>["https:\/\/clax.example\/a\/{B}", "https:\/\/{C}.clax.run\/"]</script>"#
+                ),
+                ["", "BC", ""],
+            ),
+            (
+                "a frame of the shell address, on the other loopback name",
                 local(),
                 &none,
-                format!("<IFRAME src='http://127.0.0.1:7480/a/{B}?v=2'></IFRAME>"),
-                vec![shell(B)],
+                format!("<IFRAME title=x SRC = 'http://127.0.0.1:7480/a/{B}?v=2'></IFRAME>"),
+                [B, "", ""],
             ),
             (
-                "the shell address of a declared clax",
+                "a frame of the shell address of a declared clax",
                 hosted(),
                 &sites_b,
                 format!("<iframe src=https://clax.example/a/{B}></iframe>"),
-                vec![shell(B)],
+                [B, "", ""],
             ),
             (
-                "an undeclared site",
+                "a frame of the shell address's path",
+                hosted(),
+                &sites_b,
+                format!("<iframe src=\"/a/{B}\"></iframe><frame src=\"/a/{C}#x\">"),
+                ["BC", "", ""],
+            ),
+            (
+                "a frame of an undeclared site",
                 local(),
                 &none,
                 format!("<iframe src=\"http://{B}.localhost:7480/\"></iframe>"),
-                vec![site(B)],
+                [B, "", ""],
             ),
             (
-                "an undeclared site, in the app",
+                "an undeclared site in a script's string, in the app",
                 app(),
                 &none,
-                format!("<object data=\"clax://{B}.c\"></object>"),
-                vec![site(B)],
+                format!("<iframe></iframe><script>const u = 'clax://{B}.c';</script>"),
+                ["", B, ""],
             ),
             (
                 "a declared site",
                 hosted(),
                 &sites_b,
                 format!("<iframe src=\"https://{B}.clax.run/\"></iframe>"),
-                vec![],
+                ["", "", ""],
             ),
             (
                 "a declared site, and a link to open it in Clax",
                 hosted(),
                 &sites_b,
-                format!(
-                    "<a href=\"https://clax.example/a/{B}\">Open</a><iframe src=\"https://{B}.clax.run/\"></iframe>"
-                ),
-                vec![],
+                format!("{open}<iframe src=\"https://{B}.clax.run/\"></iframe>"),
+                ["", "", ""],
             ),
             (
-                "an undeclared site and its shell address are one finding",
+                "a declared clax's address made at run time, and a link to it",
+                hosted(),
+                &sites_b,
+                format!("{open}{made}"),
+                ["", "", ""],
+            ),
+            (
+                "an undeclared clax's address made at run time",
+                hosted(),
+                &none,
+                made.clone(),
+                ["", "", B],
+            ),
+            (
+                "the same beside a link: one finding",
+                hosted(),
+                &none,
+                format!("{made}{open}"),
+                ["", B, ""],
+            ),
+            (
+                "a link beside a frame of the page's own",
+                hosted(),
+                &none,
+                format!("{open}<iframe srcdoc=\"<p>x\"></iframe>"),
+                ["", B, ""],
+            ),
+            (
+                "frames that are no markup of the page, or show a srcdoc",
                 hosted(),
                 &none,
                 format!(
-                    "<iframe src=\"https://{B}.clax.run/\"></iframe><a href=\"https://clax.example/a/{B}\">Open</a>"
+                    "<!-- <iframe src=\"https://clax.example/a/{B}\"></iframe> --><script>'<iframe src=\"https://clax.example/a/{B}\">'</script><iframe srcdoc=\"<p>\" src=\"https://clax.example/a/{B}\"></iframe>"
                 ),
-                vec![shell(B)],
+                ["", B, ""],
             ),
             (
                 "each clax once, in the order named",
                 hosted(),
                 &none,
                 format!(
-                    "<embed src=\"https://{C}.clax.run\"><iframe src=\"https://clax.example/a/{B}\"></iframe> https://{C}.clax.run/x"
+                    "https://{C}.clax.run/ <iframe src=\"https://clax.example/a/{B}\"></iframe> https://{C}.clax.run/x https://clax.example/a/{B}"
                 ),
-                vec![site(C), shell(B)],
+                [B, C, ""],
             ),
             (
-                "no frame",
+                "no frame: an object's source is blocked whatever is declared",
                 hosted(),
                 &none,
-                format!("<iframes><a href=\"https://clax.example/a/{B}\">Open</a>"),
-                vec![],
+                format!(
+                    "<iframes><object data=\"https://{B}.clax.run/\"></object><embed src=\"https://{B}.clax.run/\">{open}"
+                ),
+                ["", "", ""],
             ),
             (
                 "the page's own addresses",
                 hosted(),
                 &none,
                 format!(
-                    "<iframe src=\"https://{A}.clax.run/x\"></iframe> https://clax.example/a/{A}"
+                    "<iframe src=\"https://{A}.clax.run/x\"></iframe> https://clax.example/a/{A} \"{A}\""
                 ),
-                vec![],
+                ["", "", ""],
             ),
             (
                 "addresses of nothing here",
                 hosted(),
                 &none,
                 format!(
-                    "<iframe src=\"https://clax.example/a/{B}x\"></iframe> https://clax.example/a/é{B} https://{B}.clax.run.example/ https://{B}.clax.run:81/ https://other.example/a/{B} http://{B}.localhost:7480/"
+                    "<iframe src=\"https://clax.example/a/{B}x\"></iframe> https://clax.example/a/é{B} https://{B}.clax.run.example/ https://{B}.clax.run:81/ https://other.example/a/{B} http://{B}.localhost:7480/ \"{B}' \"{B}x\" \"é{B}\""
                 ),
-                vec![],
+                ["", "", ""],
+            ),
+            (
+                "markup left open",
+                hosted(),
+                &none,
+                format!("<iframe src=\"https://clax.example/a/{B}"),
+                [B, "", ""],
             ),
         ];
         for (name, on, declared, html, want) in cases {
@@ -449,6 +712,13 @@ mod tests {
                 declared,
                 unrestricted: false,
             };
+            let want = want.map(|w| {
+                let ids = if w == "BC" { vec![B, C] } else { vec![w] };
+                ids.into_iter()
+                    .filter(|i| !i.is_empty())
+                    .map(|i| format!("index.html:{i}"))
+                    .collect::<Vec<_>>()
+            });
             assert_eq!(found(f, &[("index.html", &html)]), want, "{name}");
         }
     }
@@ -462,26 +732,54 @@ mod tests {
             declared: &none,
             unrestricted: false,
         };
-        let shell = format!("<iframe src=\"http://localhost:7480/a/{B}\"></iframe>");
-        let site = format!("<iframe src=\"http://{B}.localhost:7480/\"></iframe>");
+        let address = format!("http://localhost:7480/a/{B}");
         let ends = format!(
-            "If this page frames it: frame its site root, http://{B}.localhost:7480/; declare {{\"frame\":{{\"sites\":[\"{B}\"]}}}} in this clax's clax.json, which its person then approves in Clax; and clax {B} must declare {{\"frame\":{{\"share\":[\"{A}\"]}}}} (or \"*\")"
+            "frame its site root, http://{B}.localhost:7480/; declare {{\"frame\":{{\"sites\":[\"{B}\"]}}}} in this clax's clax.json, which its person then approves in Clax; and clax {B} must declare {{\"frame\":{{\"share\":[\"{A}\"]}}}} (or \"*\")"
         );
-        let said = |f: Framing<'_>, html: &str| f.findings([("a.html", html)])[0].message.clone();
-        assert_eq!(
-            said(f, &shell),
-            format!(
-                "this page names clax {B} by its shell address, http://localhost:7480/a/{B}, which is for a link and is blocked in a frame. {ends}"
-            )
-        );
-        assert_eq!(
-            said(f, &site),
-            format!(
-                "this page names the site of clax {B}, which this version does not declare in frame.sites, so a frame of it is blocked. {ends}"
-            )
-        );
-        // What is declared already is kept; what needs no declaration says
-        // none; a clax with no ID yet says so.
+        let said = |f: Framing<'_>, html: &str| {
+            let f = f.findings([("a.html", html)]);
+            let all = [f.certain, f.conditional, f.candidates].concat();
+            assert_eq!(all.len(), 1, "{html}: {all:?}");
+            all[0].message.clone()
+        };
+        let shell = format!("<iframe src=\"{address}\"></iframe>");
+        let undeclared =
+            "which this version does not declare in frame.sites, so a frame of it is blocked";
+        for (html, starts) in [
+            (
+                shell.clone(),
+                format!(
+                    "this page frames clax {B} by its shell address, {address}, which is for a link and is blocked in a frame: "
+                ),
+            ),
+            (
+                format!("<iframe src=\"http://{B}.localhost:7480/\"></iframe>"),
+                format!(
+                    "this page frames clax {B}, which this version does not declare in frame.sites, so the frame is blocked: "
+                ),
+            ),
+            (
+                format!("<iframe></iframe>{address}"),
+                format!(
+                    "this page names clax {B} by its shell address, {address}, which is for a link and is blocked in a frame. If this page shows it in an <iframe>: "
+                ),
+            ),
+            (
+                format!("<iframe></iframe>http://{B}.localhost:7480"),
+                format!(
+                    "this page names clax {B}, {undeclared}. If this page shows it in an <iframe>: "
+                ),
+            ),
+            (
+                format!("<iframe></iframe>'{B}'"),
+                format!(
+                    "this page names clax {B}, {undeclared}. If this page shows it in an <iframe>: "
+                ),
+            ),
+        ] {
+            assert_eq!(said(f, &html), format!("{starts}{ends}"), "{html}");
+        }
+        // What is declared already is kept; a clax with no ID yet says so.
         let sites = json!({"frame": {"sites": [B]}});
         let kept = said(
             Framing {
@@ -491,15 +789,25 @@ mod tests {
             &shell,
         );
         assert!(kept.contains("; keep {\"frame\":"), "{kept}");
+        // What needs no declaration is told of a shell address alone.
         let open = Framing {
             unrestricted: true,
             own: None,
             ..f
         };
-        assert!(open.findings([("a.html", site.as_str())]).is_empty());
-        let said = said(open, &shell);
-        assert!(!said.contains("\"sites\""), "{said}");
-        assert!(said.contains("[\"<this clax's ID>\"]"), "{said}");
+        let free = format!("<iframe src=\"http://{B}.localhost:7480/\"></iframe>'{B}'{address}");
+        assert_eq!(
+            open.findings([("a.html", free.as_str())]),
+            FrameFindings::default()
+        );
+        let told = said(open, &shell);
+        assert!(!told.contains("\"sites\""), "{told}");
+        assert!(told.contains("[\"<this clax's ID>\"]"), "{told}");
+    }
+
+    /// The `n`th of many IDs.
+    fn nth(n: usize) -> String {
+        format!("8r4m0na{n:05}")
     }
 
     #[test]
@@ -511,15 +819,33 @@ mod tests {
             declared: &none,
             unrestricted: false,
         };
-        let many: String = (0..MAX_FRAME_IDS + 4)
-            .map(|n| format!("<iframe src=\"https://clax.example/a/8r4m0nay3c{n:02}\"></iframe>"))
-            .collect();
-        assert_eq!(f.findings([("a.html", many.as_str())]).len(), MAX_FRAME_IDS);
+        let many = |each: &dyn Fn(String) -> String| -> String {
+            (0..MAX_NAMED * 4).map(|n| each(nth(n))).collect()
+        };
+        // However many the pages name, no more than so many are kept, and
+        // what is said of one kept still grows.
+        let mut html = many(&|i| format!("<iframe></iframe>https://clax.example/a/{i} '{i}'"));
+        html.push_str(&format!("https://{}.clax.run/", nth(0)));
+        let (_, names) = f.names([("a.html", html.as_str())]);
+        assert_eq!(names.by_id.len(), MAX_NAMED);
+        assert_eq!(names.by_id[&id(&nth(0))].ways.len(), 3);
+        let [certain, conditional, candidates] = found(f, &[("a.html", &html)]);
+        assert_eq!(
+            [certain.len(), conditional.len(), candidates.len()],
+            [0, MAX_FINDINGS, 0]
+        );
+        let html = many(&|i| format!("<iframe src='https://clax.example/a/{i}'></iframe>"));
+        let html = format!("<iframe src='/a/{B}'></iframe>https://{C}.clax.run/{html}");
+        let [certain, conditional, _] = found(f, &[("a.html", &html)]);
+        assert_eq!([certain.len(), conditional.len()], [MAX_FINDINGS, 0]);
+        let html = many(&|i| format!("<iframe></iframe>'{i}'"));
+        assert_eq!(found(f, &[("a.html", &html)])[2].len(), MAX_NAMED);
+
         let site = format!("<iframe src=\"https://{B}.clax.run/\"></iframe>");
         let shell = format!("<iframe src=\"https://clax.example/a/{B}\"></iframe>");
         assert_eq!(
-            found(f, &[("a.html", &site), ("b.html", &shell)]),
-            [(format!("b.html:{B}"), true)]
+            found(f, &[("a.html", &site), ("b.html", &shell)])[0],
+            [format!("b.html:{B}")]
         );
     }
 

@@ -42,7 +42,7 @@ impl ClaxSession<'_> {
                         == ContentSecurityPolicy::Unrestricted;
                     report.add(check::frames(&st.draft, &own, &site, unrestricted));
                 }
-                Ok(serde_json::to_value(report).expect("serialisable"))
+                Ok(serde_json::to_value(report).expect("serializable"))
             }
             "files.list" => Ok(st.draft.list()),
             "files.read" => st.draft.read(s(0)).map(Value::String),

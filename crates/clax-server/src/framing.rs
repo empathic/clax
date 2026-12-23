@@ -2,7 +2,7 @@
 //! frame ([`warnings`]), for the publish routes and ClaxBot's: advice in
 //! the answer's `warnings`, never a refusal.
 
-use clax_core::framing::{Framing, SiteFraming, not_shared};
+use clax_core::framing::{Framing, MAX_FINDINGS, SiteFraming, not_shared};
 use clax_core::model::Artifact;
 use clax_core::publish::{FileChange, ValidatedPublish};
 use clax_core::{ArtifactId, CoreError};
@@ -11,7 +11,7 @@ use clax_store::site_sessions::ContentSecurityPolicy;
 use serde_json::Value;
 
 /// `bytes`, the file `path` of type `content_type`, as text when it is a
-/// page that frames something ([`clax_core::framing::has_frame`]).
+/// page that holds a frame ([`clax_core::framing::has_frame`]).
 pub(crate) fn framing_page<'a>(content_type: &str, bytes: &'a [u8]) -> Option<&'a str> {
     if !content_type.starts_with("text/html") {
         return None;
@@ -21,7 +21,7 @@ pub(crate) fn framing_page<'a>(content_type: &str, bytes: &'a [u8]) -> Option<&'
         .filter(|t| clax_core::framing::has_frame(t))
 }
 
-/// The pages `p` puts that frame something, by path.
+/// The pages `p` puts that hold a frame, by path.
 pub(crate) fn put_pages(p: &ValidatedPublish) -> Vec<(String, String)> {
     p.files
         .iter()
@@ -36,11 +36,13 @@ pub(crate) fn put_pages(p: &ValidatedPublish) -> Vec<(String, String)> {
 
 /// What the publisher of a version of `own` that declares `declared` is
 /// told of the claxen it frames: what `pages` name in a way they cannot
-/// frame ([`Framing::findings`], each after its page's path), then each
-/// other clax of its `frame.sites` whose active declaration does not let
-/// `own` frame it ([`not_shared`]). Of the latter, one that `readable`
-/// says the publisher may not read is passed over as one that does not
-/// exist is, so nothing here tells them apart.
+/// frame ([`Framing::findings`], each after its page's path: the certain,
+/// then the conditional, then the candidates that are claxen, at most
+/// [`MAX_FINDINGS`]), then each other clax of its `frame.sites` whose
+/// active declaration does not let `own` frame it ([`not_shared`]). Of the
+/// candidates and of the latter, one that `readable` says the publisher may
+/// not read is passed over as one that does not exist is, so nothing here
+/// tells them apart.
 ///
 /// # Errors
 /// The store's, and `readable`'s.
@@ -56,25 +58,29 @@ pub(crate) fn warnings(
     if pages.is_empty() && sites.is_empty() {
         return Ok(Vec::new());
     }
-    let found = Framing {
+    let reads = |id: &ArtifactId| match st.get_artifact(id)? {
+        Some(a) => readable(&a),
+        None => Ok(false),
+    };
+    let read = Framing {
         own: Some(own),
         site,
         declared,
         unrestricted: st.content_security_policy(own)? == ContentSecurityPolicy::Unrestricted,
     }
     .findings(pages.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let mut found = [read.certain, read.conditional].concat();
+    for f in read.candidates {
+        if found.len() < MAX_FINDINGS && reads(&f.id)? {
+            found.push(f);
+        }
+    }
     let mut out: Vec<String> = found
         .iter()
         .map(|f| format!("{}: {}", f.path, f.message))
         .collect();
     for other in sites {
-        if found.iter().any(|f| f.id == other) {
-            continue;
-        }
-        let Some(b) = st.get_artifact(&other)? else {
-            continue;
-        };
-        if readable(&b)? {
+        if !found.iter().any(|f| f.id == other) && reads(&other)? {
             out.extend(not_shared(
                 own,
                 &other,
