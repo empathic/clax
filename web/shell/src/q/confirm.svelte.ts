@@ -27,8 +27,8 @@ export type ConfirmationView = {
   expires_at: string;
   confirm_url: string;
   agents: ConfirmAgent[];
-  /** The decision as recorded: its `kind` names it. */
-  decision?: { kind?: string };
+  /** The decision as recorded: its `kind` names it, and `credential_id` is the passkey a registration adds. */
+  decision?: { kind?: string; credential_id?: string };
 };
 
 /** Whether `c` adds a passkey: a registration the daemon holds, and adds once `c` is approved. */

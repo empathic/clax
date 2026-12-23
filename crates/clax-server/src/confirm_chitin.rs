@@ -47,6 +47,9 @@
 //!   binding names a confirmation still open are tracked again. An item
 //!   approved while Clax was down answers nothing (its confirmation expires;
 //!   the agent asks again).
+//! - **Not offered.** Registering a passkey ([`offered`]) is confirmed only
+//!   in Clax: the key is added by the browser's answer, so an answer from
+//!   here would approve it and add nothing.
 //! - **Off.** A hosted daemon, no `[sign]`, or `confirm = false` queues
 //!   nothing. A chitin that fails is logged; the browser card still works.
 
@@ -221,6 +224,13 @@ async fn takes_brief(c: &SignConfig) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a confirmation of `decision` is offered to chitin: every one but
+/// a passkey's registration, which the browser's answer alone carries out
+/// (`routes::confirmations`).
+pub fn offered(decision: &Value) -> bool {
+    decision["kind"] != "register_passkey"
 }
 
 /// What a flow-log line says of an item: approved with a passkey, or
@@ -480,6 +490,7 @@ async fn run(
                 Ok(db
                     .open_confirmations()?
                     .into_iter()
+                    .filter(|x| offered(&x.decision))
                     .map(|x| (confirm::binding(&x.id, &x.decision), x.id))
                     .collect())
             })
@@ -499,7 +510,7 @@ async fn run(
                     let Event::Confirmation { confirmation: v } = &e.event else { continue };
                     let Some(id) = v["id"].as_str() else { continue };
                     if v["status"] == "open" {
-                        if asked.insert(id.to_string()) {
+                        if offered(&v["decision"]) && asked.insert(id.to_string()) {
                             let (c, to, v, tx) = (c.clone(), to.clone(), v.clone(), done_tx.clone());
                             let id = id.to_string();
                             clax_rt::spawn(async move {

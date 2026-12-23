@@ -187,6 +187,29 @@ describe("passkeys for confirmations", () => {
     }
   });
 
+  it("says a registration expired only once the passkeys are read without it", async () => {
+    const key = { credential_id: "AQ", alg: -7, created_at: "2026-10-30T10:02:00.000Z" };
+    for (const [REG, after, err] of [
+      ["cf_aaaabbbbccccddddeeeeffff00003333", settings(), "The passkey was not added: its confirmation expired."],
+      ["cf_aaaabbbbccccddddeeeeffff00004444", [500, { error: { code: "internal", message: "no" } }], "This page can't tell whether the passkey was added. Settings lists your passkeys."],
+      ["cf_aaaabbbbccccddddeeeeffff00005555", settings({ require_passkey: true, required: true, passkeys: [key] }), null],
+    ] as const) {
+      const reg: ConfirmationView = { ...registration(REG), decision: { kind: "register_passkey", credential_id: "AQ" } };
+      let keys: unknown = settings();
+      stubFetch({ "GET /api/passkeys": () => keys, "GET /api/confirmations": { confirmations: [card(), reg] } });
+      await passkeySettings(true);
+      await confirmations().refresh();
+      const m = mount(ConfirmationCard, { c: card(), now });
+      await settle();
+      keys = after;
+      confirmations().take({ ...reg, status: "expired" });
+      await settle();
+      if (err) expect(m.root.querySelector(".pk-setup .err")!.textContent).toBe(err);
+      else expect(m.root.querySelector(".coffer")!.textContent).toBe("Passkey added: Confirm now asks for your passkey.");
+      m.unmount();
+    }
+  });
+
   it("confirms with an assertion where passkeys are required", async () => {
     const calls = stubFetch({
       "GET /api/passkeys": settings({ require_passkey: true, required: true, passkeys: [{ credential_id: "AQ", alg: -7, created_at: "2026-10-30T10:00:00.000Z", added_by: { via: "a browser session", agents_live: ["ada (claude)"] } }] }),

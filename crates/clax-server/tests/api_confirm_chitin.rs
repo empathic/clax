@@ -6,6 +6,7 @@
 //! a flow log the test appends to as chitin-approve does.
 
 use clax_core::working::ManualClock;
+use clax_testkit::passkey::SoftPasskey;
 use clax_testkit::{TestServer, error_code as code, until};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -290,6 +291,41 @@ async fn without_confirm_to_nothing_is_queued() {
     held(&open_world(&ts, &aid, None).await);
     lull(1500).await;
     assert!(!Path::new(&dir.path().join("say.1")).exists());
+}
+
+/// A passkey's registration is confirmed only in Clax, whose answer adds the
+/// key: it is never queued, and the browser card still adds it.
+#[tokio::test]
+async fn registering_a_passkey_is_not_queued_and_the_browser_adds_it() {
+    let r = rig(None, None).await;
+    let key = SoftPasskey::new();
+    let (origin, rp) = r.ts.passkey_rp().await;
+    let owner = r.ts.owner_cookie();
+    let c =
+        r.ts.passkey_challenge(&owner, json!({"purpose": "register"}))
+            .await;
+    let reg = key.registration(&c, &origin, &rp);
+    let id = held(
+        &r.ts
+            .as_browser_confirming(&owner, Method::POST, "/api/passkeys", reg, None)
+            .await,
+    );
+    lull(1500).await;
+    assert!(!r.bin_dir().join("say.1").exists());
+    r.ts.confirm(&id, true).await;
+    let (s, v) =
+        r.ts.as_browser(&owner, Method::GET, "/api/passkeys", json!(null))
+            .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["passkeys"][0]["credential_id"],
+        key.credential_id(),
+        "{v}"
+    );
+    // The next decision is queued as before.
+    let aid = page(&r.ts, "Next").await;
+    let next = held(&open_world(&r.ts, &aid, None).await);
+    assert!(r.queued(1).await.last().unwrap().contains(&next));
 }
 
 #[tokio::test]

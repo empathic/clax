@@ -3508,7 +3508,8 @@ challenge), holds it with the confirmation, and adds it, requiring
 passkeys from then on, when that confirmation is approved, with no call
 made again. The shell shows a waiting registration on the first other
 open card's setup line (**Confirm adding it** / **Cancel**), and as a
-card of its own only when no other is open.
+card of its own only when no other is open. It is confirmed only in Clax,
+whose answer adds the key, and is never offered to chitin.
 While it is on and a passkey is registered:
 
 - approving a confirmation from a browser session takes an assertion over

@@ -28,7 +28,11 @@
     heard.add(c.id);
     if (c.status === "approved") { await done(); return; }
     if (cancelled.has(c.id)) return;
-    setup.err = c.status === "declined" ? "The passkey was not added: its confirmation was declined." : "The passkey was not added: its confirmation expired.";
+    if (c.status === "declined") { setup.err = "The passkey was not added: its confirmation was declined."; return; }
+    // Gone from the open ones past its time, its answer unheard: the passkeys say whether it was added.
+    const s = await passkeySettings(true);
+    if (s?.passkeys.some(k => k.credential_id === c.decision?.credential_id)) { setup.err = null; setup.settings = s; setup.finished++; return; }
+    setup.err = s ? "The passkey was not added: its confirmation expired." : "This page can't tell whether the passkey was added. Settings lists your passkeys.";
   }
   confirmations().onEnded(c => { void ended(c); });
 
