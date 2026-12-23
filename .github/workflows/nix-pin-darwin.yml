@@ -77,6 +77,36 @@ jobs:
           bazelisk test --keep_going
           //web:typecheck //web:lint //web:unit //web:bundle_size
           //web:e2e_gesture //web:e2e_chrome_overlay //web:e2e_queues //web:e2e_rest
+      # One annotation per failed check, naming its failed tests, for a reader without the job log. The names
+      # come from each test.log: these runners write no JUnit file, so test.xml says only whether the check passed.
+      # The disk can hold an earlier run's results, so only those newer than this checkout count.
+      - name: Name the failed tests
+        if: failure()
+        continue-on-error: true
+        run: |
+          export LC_ALL=C.UTF-8
+          clean() { sed -E -e 's/\x1b\[[0-9;]*m//g' -e 's#/home/[^] "():,;]*/web/#web/#g' -e 's#/(home|root|tmp|var|mnt|opt|usr)/[^] "():,;]*#<path>#g'; }
+          for t in typecheck lint unit bundle_size e2e_gesture e2e_chrome_overlay e2e_queues e2e_rest; do
+            log=bazel-testlogs/web/$t/test.log xml=bazel-testlogs/web/$t/test.xml
+            if ! [ "$log" -nt .bazelrc ] || grep -q '<testsuite .*errors="0"' "$xml" 2>/dev/null; then continue; fi
+            mapfile -t names < <(clean < "$log" | awk -v t="$t" '
+              function add(s) { if (!seen[s]++) print s }
+              { sub(/^ +/, "") }
+              t ~ /^e2e_/ && /^✘/ { sub(/^.*\] › e2e\//, ""); sub(/ \([0-9.]+(ms|s|m|h)\)$/, ""); add($0) }
+              t == "unit" && /^FAIL / { sub(/^FAIL +/, ""); add($0) }
+              t == "typecheck" && /: error TS[0-9]+: / { add($0) }
+              t == "typecheck" && /^(Error|Warn): / { add(last ": " $0) }
+              t == "lint" && /^[^ ]+ [^ ]+\([^ ]+\): / { rule = $0; sub(/^[^ ]+ /, "", rule) }
+              t == "lint" && /^(,-|╭─)\[/ { at = $0; gsub(/^[^[]*\[|\]$/, "", at); add(at ": " rule) }
+              t == "bundle_size" && /over its budget/ { add($0) }
+              { last = $0 }')
+            msg="${#names[@]} failed: "
+            [ "${#names[@]}" -gt 0 ] || msg="no failed test named; see the log"
+            for name in "${names[@]}"; do msg+="${name:0:80}; "; done
+            msg=${msg:0:900}
+            msg=${msg//'%'/%25} msg=${msg//$'\r'/%0D} msg=${msg//$'\n'/%0A}
+            echo "::error title=//web%3A$t::$msg"
+          done
       # The disk is unmounted when the job ends; a running server holds it.
       - name: Stop Bazel
         if: always()
