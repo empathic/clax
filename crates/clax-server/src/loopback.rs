@@ -13,12 +13,15 @@
 //! endpoint, so a tool call cannot re-enter one. A response is read whole
 //! up to [`RESPONSE_LIMIT`]. The router is built on the first call, from
 //! the state the loopback was made with: a router does not hold itself.
+//!
+//! Natively a call is answered on a task of its own, which ends with the
+//! call.
 
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use clax_http::state::AppState;
 use clax_mcp::client::{InProcess, InProcessFuture};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use tower::ServiceExt;
 
 /// The `Host` of every in-process request.
@@ -45,7 +48,7 @@ pub fn caller_credential(headers: &axum::http::HeaderMap) -> Option<HeaderValue>
 
 pub struct Loopback {
     state: AppState,
-    router: OnceLock<axum::Router>,
+    router: Arc<OnceLock<axum::Router>>,
     limit: usize,
 }
 
@@ -57,7 +60,7 @@ impl Loopback {
         );
         Loopback {
             state,
-            router: OnceLock::new(),
+            router: Arc::default(),
             limit: RESPONSE_LIMIT,
         }
     }
@@ -93,15 +96,15 @@ impl InProcess for Loopback {
             );
             return Box::pin(async move { res });
         }
-        let router = self
-            .router
-            .get_or_init(|| crate::router::build_router(self.state.clone()))
-            .clone();
+        let (state, router) = (self.state.clone(), self.router.clone());
         let limit = self.limit;
         let mut req = req.map(Body::from);
         req.headers_mut()
             .insert(header::HOST, HeaderValue::from_static(HOST));
-        Box::pin(async move {
+        let answer = async move {
+            let router = router
+                .get_or_init(|| crate::router::build_router(state))
+                .clone();
             let res = match router.oneshot(req).await {
                 Ok(res) => res,
                 Err(never) => match never {},
@@ -118,6 +121,90 @@ impl InProcess for Loopback {
                     )
                 }
             }
+        };
+        Box::pin(async move {
+            on_own_task(answer).await.unwrap_or_else(|_| {
+                refusal(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "stopping",
+                    "the daemon is stopping",
+                )
+            })
         })
+    }
+}
+
+/// `answer`'s output, from a task of its own that runs as part of the
+/// caller's: under its cause ([`clax_core::cause`]) and span, stopped when
+/// this future is dropped, and its panic the caller's. An error only when
+/// the runtime stopped first.
+#[cfg(not(target_arch = "wasm32"))]
+async fn on_own_task<F>(answer: F) -> Result<F::Output, clax_rt::JoinError>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    use tracing::Instrument as _;
+    struct Task<T>(clax_rt::JoinHandle<T>);
+    impl<T> Drop for Task<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let answer = answer.in_current_span();
+    let mut task = Task(match clax_core::cause::carried() {
+        Some(cause) => clax_rt::spawn(cause.scope(answer)),
+        None => clax_rt::spawn(answer),
+    });
+    match (&mut task.0).await {
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        done => done,
+    }
+}
+
+/// On a Worker, `answer` as part of the caller's own task.
+#[cfg(target_arch = "wasm32")]
+async fn on_own_task<F: Future>(answer: F) -> Result<F::Output, clax_rt::JoinError> {
+    Ok(answer.await)
+}
+
+#[cfg(test)]
+#[warn(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn a_dropped_call_stops_its_task() {
+        let (started, starts) = oneshot::channel::<()>();
+        let (held, ends) = oneshot::channel::<()>();
+        let mut call = Box::pin(on_own_task(async move {
+            let _held = held;
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }));
+        tokio::select! {
+            _ = &mut call => panic!("the call ended"),
+            r = starts => r.unwrap(),
+        }
+        drop(call);
+        // `held` goes with the task, never sent.
+        assert!(ends.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_calls_panic_is_its_callers() {
+        async fn fails() {
+            panic!("inside")
+        }
+        let err = tokio::spawn(on_own_task(fails())).await.unwrap_err();
+        assert_eq!(err.into_panic().downcast_ref::<&str>(), Some(&"inside"));
+    }
+
+    #[tokio::test]
+    async fn a_call_runs_under_its_callers_cause() {
+        let call = on_own_task(async { clax_core::cause::current() });
+        let seen = clax_core::cause::scope(Arc::from("req-1"), call).await;
+        assert_eq!(seen.unwrap().as_deref(), Some("req-1"));
     }
 }
