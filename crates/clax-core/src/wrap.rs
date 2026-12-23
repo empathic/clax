@@ -236,17 +236,35 @@ pub fn wrap_page_framed_by(
 /// bridge reports a page view only from a tag so marked. A page with no
 /// bridge tag is returned unchanged.
 pub fn with_count(page: &str) -> String {
-    let tag = page
-        .match_indices(BRIDGE_START)
-        .map(|(i, _)| i)
-        .find(|&i| is_bridge_tag(&page[i..]));
+    edit_bridge_tag(page, |tag| format!("{tag} data-count=\"1\""))
+}
+
+/// What a fragment's served page has between its doctype and its bridge tag.
+const FRAGMENT_HEAD: &str = "<html><head>";
+
+/// `page`, a page as [`wrap_page_framed_by`] serves it, with its bridge tag
+/// (from `<script` up to its `></script>`) replaced by what `edit` makes of
+/// it. The tag is the one at the place where the wrap puts it. A page with
+/// no bridge tag there is returned unchanged.
+pub fn edit_bridge_tag(page: &str, edit: impl FnOnce(&str) -> String) -> String {
+    let unchanged = || page.to_string();
+    if !is_full_document(page) {
+        return unchanged();
+    }
+    let mut start = bridge_insertion_point(page);
+    if page[start..].starts_with(FRAGMENT_HEAD) {
+        start += FRAGMENT_HEAD.len();
+    }
+    if !is_bridge_tag(&page[start..]) {
+        return unchanged();
+    }
     // A tag's attribute values are escaped, so its first `>` ends it.
-    let end = tag.and_then(|i| page[i..].find('>').map(|j| i + j));
-    match end {
-        Some(at) if page[at..].starts_with("></script>") => {
-            format!("{} data-count=\"1\"{}", &page[..at], &page[at..])
+    match page[start..].find('>').map(|j| start + j) {
+        Some(end) if page[end..].starts_with("></script>") => {
+            let tag = edit(&page[start..end]);
+            format!("{}{tag}{}", &page[..start], &page[end..])
         }
-        _ => page.to_string(),
+        _ => unchanged(),
     }
 }
 
@@ -324,6 +342,40 @@ mod tests {
         let again = wrap_page(&out, "7q3k9mzx2b4t", 2, "0.2.61", "index.html", V);
         assert!(!again.contains("data-count"), "{again}");
         assert_eq!(with_count("<p>no tag</p>"), "<p>no tag</p>");
+    }
+
+    #[test]
+    fn an_edit_changes_the_tag_the_wrap_wrote_and_nothing_else() {
+        let tag = "<script src=\"/_clax/bridge.js\" data-artifact=\"x\"";
+        let (a, b) = tag.split_at(20);
+        let nested = format!("{a}{tag}></script>{b}");
+        for page in [
+            format!("<!doctype html PUBLIC '{nested}'><p>hi</p>"),
+            format!("<!doctype html PUBLIC '{nested}></script>'><p>hi</p>"),
+            format!("\u{FEFF} <!doctype html>\n<!-- {nested} --><p>hi</p>"),
+            format!("<p>{nested}</p>"),
+            "<html><head><title>a</title></head><p>hi</p>".to_string(),
+        ] {
+            let framed = wrap_page(&page, "7q3k9mzx2b4t", 2, "0.2.61", "index.html", V);
+            let own = bridge_tag("7q3k9mzx2b4t", 2, "0.2.61", V);
+            let own = own.strip_suffix("></script>").unwrap();
+            let out = edit_bridge_tag(&framed, |t| {
+                assert_eq!(t, own);
+                format!("{t} data-load=\"v\"")
+            });
+            assert!(out.contains(&format!("{own} data-load=\"v\"></script>")));
+            assert_eq!(out.matches("data-load").count(), 1, "{out}");
+        }
+        // A doctype that never ends holds the tag: nothing to edit.
+        let open = wrap_page(
+            &format!("<!doctype html PUBLIC '{tag}'"),
+            "7q3k9mzx2b4t",
+            2,
+            "0.2.61",
+            "index.html",
+            V,
+        );
+        assert_eq!(edit_bridge_tag(&open, |_| unreachable!()), open);
     }
 
     #[test]

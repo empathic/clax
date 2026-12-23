@@ -8,6 +8,8 @@
 //!   the state its frame's `/_clax/session/start` handed it. Answers
 //!   `{"src": "<site origin>/_clax/session?code=<code>&next=<path>"}`, 400
 //!   without a state, 404 when the caller may not read the artifact.
+//! - `POST /api/artifacts/<id>/frame-load`: on a trusted host, whether a
+//!   value is the one of a page's load in a frame ([`frame_load`]).
 //! - `GET /site-signin?host=<site host>&next=<path>&state=<state>`: a visit
 //!   the site sent here with a state (400 without one). An unknown host is
 //!   404; with no session and no link to the artifact, the sign-in page,
@@ -173,6 +175,46 @@ pub async fn site_code(
         Some(src) => Ok(private(Json(json!({"src": src})).into_response())),
         None => Err(ApiError::not_found()),
     }
+}
+
+/// `POST /api/artifacts/<id>/frame-load`'s body: what a framed page's hello
+/// said.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadBody {
+    /// The value of the page's load.
+    value: String,
+    version: u32,
+    file: String,
+}
+
+/// `POST /api/artifacts/<id>/frame-load`: whether `value` is one the daemon
+/// put on that file's page, on a trusted host's frame path, in the last ten
+/// minutes ([`clax_http::frame_load`]). 204 when it is, 404 when it is not
+/// or the caller is not the owner's browser. It changes nothing; the shell
+/// takes each value for one document.
+pub async fn frame_load(
+    State(s): State<AppState>,
+    d: DeniedToGrants,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    p: Result<Path<String>, PathRejection>,
+    body: Result<Json<LoadBody>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    d.refuse_agents()?;
+    let aid = clax_http::headers::parse_id(&super::artifacts::path(p)?)?;
+    let body = match body {
+        Ok(Json(b)) => b,
+        Err(e) => return Err(ApiError::bad_request("invalid_json", e.body_text())),
+    };
+    let (value, file) = (body.value.as_str(), body.file.as_str());
+    if clax_http::host::frames_host(&s, &headers).is_none()
+        || request_holder(&s, &headers, &extensions).is_none()
+        || !s.frame_loads.holds(value, aid.as_str(), body.version, file)
+    {
+        return Err(ApiError::not_found());
+    }
+    Ok(private(StatusCode::NO_CONTENT.into_response()))
 }
 
 /// `GET /site-signin`'s query.

@@ -215,6 +215,14 @@ pub struct TrustedFrame {
     pub shell_origins: [String; 2],
 }
 
+/// The request's `Host` when artifacts are framed from paths of it
+/// ([`FRAME_PATH`]): one of `[serve] trusted_hosts`, with `[serve]
+/// trusted_host_frames` on.
+pub fn frames_host<'a>(s: &AppState, headers: &'a axum::http::HeaderMap) -> Option<&'a str> {
+    let host = headers.get(axum::http::header::HOST)?.to_str().ok()?;
+    (s.trusted_host_frames && crate::auth::trusted_host(host, &s.trusted_hosts)).then_some(host)
+}
+
 /// `path` as `(<id>, <rest>)` when it is under [`FRAME_PATH`]: `<rest>` is
 /// the path after the ID, `/` when there is none; `None` for a path that
 /// is not, or names no well-formed artifact ID.

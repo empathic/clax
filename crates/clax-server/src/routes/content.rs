@@ -252,28 +252,50 @@ async fn lookup(
 /// `html` (a page as [`lookup`] wrapped it, its bridge tag naming
 /// [`clax_http::site_access::bridge_shell`]) as a trusted-host frame serves
 /// it (`[serve] trusted_host_frames`, a request on a `[serve] trusted_hosts`
-/// name, which reaches the site routes only through
+/// name, `host`, which reaches the site routes only through
 /// [`clax_http::host::FRAME_PATH`]): the tag names the shell on this host,
 /// on `https` and `http` (`data-origin`, which the bridge reads as a list),
 /// and says `data-api="frame"`, so the bridge sends every call of its
 /// site's API through the shell (`site.fetch`), as its opaque origin keeps
-/// no site cookie. Anything else: `html` as it is.
-fn trusted_frame_page(s: &AppState, req: &HeaderMap, html: Arc<String>) -> Arc<String> {
-    let host = req
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
-    if !s.trusted_host_frames || !clax_http::auth::trusted_host(host, &s.trusted_hosts) {
-        return html;
-    }
-    // The host is a trusted name, which `trusted_host_ok` keeps to letters,
-    // digits, `.` and `-`, with a numeric port: nothing to escape.
-    let from = format!(
-        " data-origin=\"{}\"",
-        clax_http::site_access::bridge_shell(s)
-    );
-    let to = format!(" data-origin=\"https://{host} http://{host}\" data-api=\"frame\"");
-    Arc::new(html.replacen(&from, &to, 1))
+/// no site cookie. A page served `unrestricted` keeps the tag's own shell,
+/// as it always has. `load`, this load's value ([`clax_http::frame_load`]),
+/// goes on the tag either way (`data-load`).
+///
+/// Only the tag the wrap wrote is changed
+/// ([`clax_core::wrap::edit_bridge_tag`]).
+fn trusted_frame_page(
+    s: &AppState,
+    host: &str,
+    html: &str,
+    load: Option<&str>,
+    unrestricted: bool,
+) -> String {
+    clax_core::wrap::edit_bridge_tag(html, |tag| {
+        // The host is a trusted name, which `trusted_host_ok` keeps to
+        // letters, digits, `.` and `-`, with a numeric port, and a value
+        // has no character to escape either.
+        let mut tag = if unrestricted {
+            tag.to_string()
+        } else {
+            let from = format!(
+                " data-origin=\"{}\"",
+                clax_http::site_access::bridge_shell(s)
+            );
+            let to = format!(" data-origin=\"https://{host} http://{host}\" data-api=\"frame\"");
+            tag.replacen(&from, &to, 1)
+        };
+        if let Some(load) = load {
+            tag.push_str(&format!(" data-load=\"{load}\""));
+        }
+        tag
+    })
+}
+
+/// Whether a page is asked for by a frame, as far as the request says: a
+/// browser names no destination to a plain `http` host. One opened in a tab
+/// or a window has no shell around it and gets no value.
+fn may_be_framed(req: &HeaderMap) -> bool {
+    !req.contains_key("sec-fetch-dest") || clax_http::site_access::framed(req)
 }
 
 /// The error a wrap answers when the page it expected cached has gone.
@@ -333,6 +355,9 @@ fn tagged_by_policy(source: &[u8], unrestricted: bool) -> Vec<u8> {
 /// stay the same for both; its `ETag` is of the bytes sent, mark included,
 /// so a page a browser revalidates after the setting changes is answered
 /// `200` with the right tag, never `304`.
+///
+/// A page on a trusted host's frame path ([`trusted_frame_page`]) carries a
+/// value of its own load, so it is `no-store` with no `ETag`.
 pub(crate) async fn serve_version(
     s: &AppState,
     id: ArtifactId,
@@ -346,7 +371,7 @@ pub(crate) async fn serve_version(
     let live = s.live_ids.contains(id.as_str()).then_some(own.as_str());
     let index = rel == INDEX;
     let counting = s.hosted.is_some() && s.embed.is_none() && live.is_none();
-    let (served, csp, count) = lookup(s, id, n, rel, index, counting).await?;
+    let (served, csp, count) = lookup(s, id.clone(), n, rel.clone(), index, counting).await?;
     let served = match served {
         Served::Page(html) if count => Served::Page(Arc::new(clax_core::wrap::with_count(&html))),
         other => other,
@@ -354,6 +379,14 @@ pub(crate) async fn serve_version(
     // Whether the response carries an `unrestricted` site's policy, not the
     // lockdown.
     let unrestricted = csp == ContentSecurityPolicy::Unrestricted && live.is_none();
+    if let (Served::Page(html), Some(host)) = (&served, clax_http::host::frames_host(s, req)) {
+        let load = may_be_framed(req).then(|| s.frame_loads.mint(id.as_str(), n, &rel));
+        let page = trusted_frame_page(s, host, html, load.as_deref(), unrestricted);
+        let mut res = axum::response::Html(page).into_response();
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return Ok(framed_by_shell(s, res, req, live, csp));
+    }
     let (bytes, meta) = match served {
         Served::Page(html) if unrestricted => {
             let etag = http_cache::etag_of(&tagged_by_policy(html.as_bytes(), true));
@@ -363,7 +396,6 @@ pub(crate) async fn serve_version(
             return Ok(framed_by_shell(s, res, req, live, csp));
         }
         Served::Page(html) => {
-            let html = trusted_frame_page(s, req, html);
             return Ok(framed_by_shell(
                 s,
                 http_cache::html(req, &html),

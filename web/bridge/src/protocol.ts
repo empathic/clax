@@ -225,6 +225,12 @@ export type MigrationResult = { ok: true } | { ok: false; error: string };
  * anchor's quote is not), for showing in place of the quote. */
 export interface PickDesc { tag: string; role: string | null; name: string | null; text?: string | null }
 
+/** What every message from a page in a trusted host's frame says beside its
+ * own fields: `load`, the value the daemon put on that load's bridge tag
+ * (`data-load`). The message counts in the shell only with the value
+ * confirmed for this load (`FrameLoad`, shell/src/view). */
+export interface FromLoad { load?: string }
+
 export type BridgeToShell =
   /** `again`: the answer to `clax:greet`, from the document that greeted
    * before, its state (its routes) as it was. */

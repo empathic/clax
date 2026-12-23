@@ -12,8 +12,11 @@ export type PermissionState = "granted" | "prompt" | "denied" | "unavailable";
 export type PromptKind = "capability" | "download" | "crossRead" | "sample" | "comments";
 /** A consent prompt. `always`, the label of an "always" choice, is given
  * where an Allow is kept beyond this view (`ALWAYS`); the Clax app's host
- * may draw it, and its answer is an Allow (`app/native.ts`). */
-export type Prompt = { kind: PromptKind; title: string; body: string; allow: string; deny: string; always?: string };
+ * may draw it, and its answer is an Allow (`app/native.ts`).
+ * `passkeyAfter` is given only where an Allow grants nothing by itself, as
+ * the owner's passkey touch always comes after it: the shell's dialog then
+ * takes the Allow from a key or an assistive technology too. */
+export type Prompt = { kind: PromptKind; title: string; body: string; allow: string; deny: string; always?: string; passkeyAfter?: true };
 export type PromptAnswer = "allow" | "deny" | "dismiss";
 
 /** The "always" choice's label, on prompts whose Allow is kept. */

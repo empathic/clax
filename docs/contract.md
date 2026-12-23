@@ -7409,6 +7409,7 @@ router), and a test fails when it differs:
 | `PUT /api/artifacts/{aid}/db-grants/{source}` | Denied | no |
 | `GET /api/artifacts/{aid}/docs:collections` | Denied | no |
 | `GET /api/artifacts/{aid}/drafts` | Denied | yes: 403 `not_for_agents` |
+| `POST /api/artifacts/{aid}/frame-load` | Denied | yes: 403 `not_for_agents` |
 | `GET /api/artifacts/{aid}/git-token` | Denied | no |
 | `POST /api/artifacts/{aid}/git-token` | Denied | no |
 | `GET /api/artifacts/{aid}/live` | Denied | yes: 403 `not_for_agents` |
@@ -9259,22 +9260,37 @@ characters with no `.` or `..` segment, and never under Clax's own
 in the owner's views when declared, and `null` elsewhere.
 `w.approve({challenge, assertion})` takes two paths on the shell's origin,
 each under a declared prefix (resolved first, so `..` cannot leave one;
-else `not_declared`, before any request). The shell reads `GET challenge`,
-which answers `{ok: true, publicKey: {challenge, rpId?, allowCredentials?,
-timeout?}, intent?: {to, text}}` with binary fields in base64url (an
-answer without `ok: true` rejects `refused` with its `reason`). It then
-shows its own dialog, "Approve with your passkey?", whose text is the
-service's `intent` ("“A” asks you to approve sending this to <to>:" and
-the text) or, without one, the origin it asks on, never the page's words.
-Only on Approve does it call `navigator.credentials.get` (user
-verification required, the click on Approve being the gesture), post the
-assertion to `assertion` as JSON (`{id, rawId, type, response:
-{clientDataJSON, authenticatorData, signature, userHandle}}`, base64url),
-and resolve with the service's JSON answer. Every call asks; nothing is
-kept. Rejections: `cancelled` (Cancel, or the passkey prompt cancelled or
-timed out), `refused`, `unsupported` (no passkeys in this browser),
-`invalid_argument`, `unavailable`. The types are `ClaxExtensions.WebAuthn`
-in `clax-extensions.d.ts`.
+else `not_declared`, before any request). Call it from the owner's click
+or key press in the page (the gesture rule of `openComposer`, judged as
+the call arrives). Without one the shell first shows a dialog of its own,
+"See a request to approve or decline?", and asks nothing of the service
+until the owner chooses Continue; it does not refuse, since a press by an
+assistive technology may not count as a gesture in the page. The shell then
+reads `GET challenge`, which answers `{ok: true, publicKey: {challenge,
+rpId?, allowCredentials?, timeout?}, intent: {to, text}, verdict?}` with
+binary fields in base64url (an answer without `ok: true` rejects `refused`
+with its `reason`; one whose `intent` does not name both, or names a blank
+one, or whose `verdict` is neither `"approve"`, the default, nor
+`"decline"`, rejects `refused` with no dialog). It then shows its own
+dialog, "Approve with your passkey?" or "Decline with your passkey?", whose
+text is the service's `intent` ("… asks you to approve sending this to
+<to>:", or "… asks you to decline this message to <to>:", and the text).
+Both dialogs name the page by its address, then by its title, shown as what
+the page calls itself ("The page /a/<id>, which calls itself “A”,"; the
+title on one line, without quote marks, cut at 80 characters).
+Only on Approve (or Decline) does it call `navigator.credentials.get` (user
+verification required, the press on that button, by pointer, key or
+assistive technology, being the gesture), post the assertion to `assertion`
+as JSON (`{id, rawId, type, response: {clientDataJSON, authenticatorData,
+signature, userHandle}}`, base64url), and resolve with the service's JSON
+answer. No approval is kept: each one takes the dialog and the passkey
+again. Once the first dialog is answered with anything but Continue, later
+calls without a press in the page reject `cancelled` with no dialog until
+the page is loaded again; a call with a press still asks. Rejections:
+`cancelled` (Cancel, a call refused after one, or the passkey prompt
+cancelled or timed out), `refused`, `unsupported` (no passkeys in this
+browser), `invalid_argument`, `unavailable`. The types are
+`ClaxExtensions.WebAuthn` in `clax-extensions.d.ts`.
 
 ## Room protocol
 
@@ -10176,7 +10192,14 @@ request of `<id>` with the path that follows), in a sandbox without
 `allow-same-origin` (the `<iframe>`'s, and a `sandbox` policy on every
 response there), its bridge relaying every site API call through the
 shell (`data-api="frame"`, `site.fetch`); the bootstrap's and `GET
-/api/artifacts/<id>`'s `site` then carry `path: "/_clax/frame/"`. Only the
+/api/artifacts/<id>`'s `site` then carry `path: "/_clax/frame/"`. Each
+page served there in a frame carries a value of its own load on its bridge
+tag (`data-load`; the page is `no-store`), which the bridge removes and
+says with every message (`load`); the shell answers only messages with a
+value `POST /api/artifacts/<id>/frame-load` (`{value, version, file}`; the
+owner's browser alone) knows (204; 404 for any other, or after ten
+minutes), each taken for one document. The shell's own pages on that host
+have `frame-src 'self'` in their policy. Only the
 owner reads there (see docs/usage.md). `routed_artifacts` (a list of at
 most 256 artifact IDs, or `["*"]` for every artifact, live pages and
 later ones included; unset by default; anything else is `bad_config`)

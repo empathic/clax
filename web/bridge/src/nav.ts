@@ -50,17 +50,40 @@ export function linkedPage(href: string, pageUrl: string, file: string): PageLin
  * in place). A link to this page's own path, a fragment included, stays with
  * the browser. */
 export function linkToHandOver(e: MouseEvent, o: { welcomed: boolean; pageUrl: string; file: string }): LinkTarget | null {
-  if (!o.welcomed || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return null;
-  const a = (e.target as Element | null)?.closest?.("a[href]");
-  if (!a || a.localName !== "a" || !("href" in a) || typeof a.href !== "string") return null;
-  const link = a as HTMLAnchorElement;
-  if (link.hasAttribute("download") || link.relList.contains("external")) return null;
-  const target = link.getAttribute("target") || link.ownerDocument.querySelector("base[target]")?.getAttribute("target") || "";
-  if (target !== "" && target.toLowerCase() !== "_self") return null;
+  const link = o.welcomed ? followed(e) : null;
+  if (!link || link.relList.contains("external")) return null;
   const r = resolve(link.href, o.pageUrl, o.file);
   if (!r) return null;
   if (r.file !== o.file) return { kind: "page", file: r.file, hash: r.hash };
   return r.respelled ? { kind: "self", hash: r.hash } : null;
+}
+
+/** The link a plain, primary click that the page did not cancel follows in
+ * this same browsing context, or null for any other click. */
+function followed(e: MouseEvent): HTMLAnchorElement | null {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return null;
+  const a = (e.target as Element | null)?.closest?.("a[href]");
+  if (!a || a.localName !== "a" || !("href" in a) || typeof a.href !== "string") return null;
+  const link = a as HTMLAnchorElement;
+  if (link.hasAttribute("download")) return null;
+  const target = link.getAttribute("target") || link.ownerDocument.querySelector("base[target]")?.getAttribute("target") || "";
+  return target === "" || target.toLowerCase() === "_self" ? link : null;
+}
+
+/** The schemes of a link that leads out of a trusted host's frame. */
+const OUTSIDE = new Set(["http:", "https:", "mailto:", "tel:", "sms:"]);
+
+/** The address a click would take a trusted host's frame to outside the
+ * page's own host (another site, or an app such as mail), or null. The
+ * shell frames only its own host there (`frame-src 'self'`), so the bridge
+ * opens it in a new tab instead. */
+export function linkOutside(e: MouseEvent, pageUrl: string): string | null {
+  const link = followed(e);
+  if (!link) return null;
+  try {
+    const target = new URL(link.href, pageUrl);
+    return OUTSIDE.has(target.protocol) && target.origin !== new URL(pageUrl).origin ? target.href : null;
+  } catch { return null; }
 }
 
 /** The parts of `Location` that following a link in place uses. */

@@ -87,12 +87,12 @@ import { type Blocked, BlockedLog, lockdownRefusal } from "./blocked";
 import { commentsContext } from "./comments-context";
 import { type CountWorld, count } from "./count";
 import { type ErrorRing, installErrorRing } from "./inspect";
-import { hashFor, helloFor, isFirstBridge, parseContract, readMeta } from "./meta";
-import { followInPlace, linkToHandOver } from "./nav";
+import { hashFor, helloFor, isFirstBridge, parseContract, readMeta, takeLoad } from "./meta";
+import { followInPlace, linkOutside, linkToHandOver } from "./nav";
 import type { CommentPart, Parts } from "./parts/types";
 import { type Clock, retrying } from "./part-loader";
 import { PickFlow } from "./pick";
-import { type Anchor, type AnchorResult, type Box, type BridgeToShell, INSPECT_FRAME, MIGRATE_FRAME } from "./protocol";
+import { type Anchor, type AnchorResult, type Box, type BridgeToShell, type CallRequest, INSPECT_FRAME, MIGRATE_FRAME } from "./protocol";
 import { Rpc } from "./rpc";
 import type { Routes } from "./routes";
 import { whenParsed } from "./parsed";
@@ -122,6 +122,8 @@ type PartName = keyof Parts;
   // (a copy the page carried in, or a second injection) stands down.
   const script = document.currentScript as HTMLScriptElement | null;
   if (!isFirstBridge(script)) return;
+  // Taken first, and kept in this scope alone.
+  const load = takeLoad(script);
   // In the app's migration view the page runs none of its own markup: the
   // bridge, its first script, turns the rest of the document into hidden
   // text before the parser reaches any of it, so only the migration writes.
@@ -154,8 +156,12 @@ type PartName = keyof Parts;
   const ring: ErrorRing = inspectFrame ? installErrorRing(window) : [[], []];
   const Observer = MutationObserver;
   let shellOrigin: string | null = null;
+  // On a trusted host's frame every message says this load's value, and goes
+  // to a parent on this page's own host, where the shell is
+  // (`location.origin`, which names the host in a sandbox too).
+  const host = location.origin;
   const post = (m: BridgeToShell, transfer: Transferable[] = []) =>
-    shellWin.postMessage(m, shellOrigin ?? "*", transfer);
+    load === null ? shellWin.postMessage(m, shellOrigin ?? "*", transfer) : shellWin.postMessage({ ...m, load }, host, transfer);
   /** Reports a failed attempt to load `part`: to the shell once it has
    * welcomed this page (every part is first asked for after that). */
   const failed = (part: PartName) => (e: unknown) => {
@@ -242,6 +248,14 @@ type PartName = keyof Parts;
   });
 
   if (!framed) return; // opened directly: there is no shell
+
+  // The feedback overlay's report calls (web/overlay/src/page-relay.ts), posted to this window by a script of this page.
+  addEventListener("message", e => {
+    const m = e.data as Partial<CallRequest> | null;
+    if (e.source !== window || m?.type !== "clax:call" || m.ns !== "reporter" || m.method !== "fetch") return;
+    if (typeof m.id !== "string" || !m.id.startsWith("overlay:") || !Array.isArray(m.args)) return;
+    rpc.forward({ type: "clax:call", id: m.id, ns: "reporter", method: "fetch", args: m.args });
+  });
 
   // The tag names the shell's origin (`data-origin`): the page's own URL,
   // on its site, does not.
@@ -389,6 +403,12 @@ type PartName = keyof Parts;
   // Bubble phase on the window: the page's own handlers run first, and comment
   // mode's capture-phase handler stops a click before it gets here.
   addEventListener("click", e => {
+    const outside = load === null ? null : linkOutside(e, location.href);
+    if (outside !== null) {
+      e.preventDefault();
+      window.open(outside, "_blank", "noopener");
+      return;
+    }
     const link = linkToHandOver(e, { welcomed, pageUrl: location.href, file: meta.file });
     if (!link) return;
     e.preventDefault();

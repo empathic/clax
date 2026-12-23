@@ -17,6 +17,15 @@ export function readMeta(script: HTMLScriptElement | null): PageMeta {
   };
 }
 
+/** The value the daemon gave this load of the page (`data-load`, on a
+ * trusted host's frame), or null. The tag loses it, and it is not part of
+ * `PageMeta`: the bridge alone keeps it. */
+export function takeLoad(script: HTMLScriptElement | null): string | null {
+  const load = script?.dataset.load || null;
+  script?.removeAttribute("data-load");
+  return load;
+}
+
 /** The runtime contract a page's `data-contract` names: Clax's root,
  * `clax@<major>.<minor>`, or any other value (`0.3.0`, `0.2.61`, none),
  * which every page published before Clax's own root carries: legacy. */

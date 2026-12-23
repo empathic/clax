@@ -15,7 +15,7 @@ import type { HandlerFactory } from "./host";
 import { lazyHandler } from "./lazy";
 import { permissionsHandler } from "./permissions";
 
-/** The composer tier's gesture at a call's arrival (device, home, shell). */
+/** The composer tier's gesture at a call's arrival (device, home, shell, webauthn). */
 const composerAtArrival = (): ArrivalGesture => ({ composer: frameGesture() });
 
 /** The strict tier's gesture at a call's arrival (artifact.publish). */
@@ -49,5 +49,6 @@ export const REGISTRY: Record<string, HandlerFactory> = {
   // In the Clax app, a page's calls to its own site's API (site.ts).
   site: lazyHandler(() => import("./site").then(m => m.siteHandler)),
   user: lazyHandler(() => import("./user").then(m => m.userHandler)),
-  webauthn: lazyHandler(() => import("./webauthn").then(m => m.webauthnHandler)),
+  // Without a gesture it asks in the shell before anything is read (webauthn.ts).
+  webauthn: lazyHandler(() => import("./webauthn").then(m => m.webauthnHandler), composerAtArrival),
 };

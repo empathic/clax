@@ -686,6 +686,10 @@ mod l10 {
             "ends the caller's own session's subscription to a queue's wakes; it changes no content",
         ),
         (
+            "site_signin::frame_load",
+            "says whether a value is one of a framed page's load; changes nothing",
+        ),
+        (
             "site_signin::site_code",
             "mints a one-use code for the caller's own browser to read a site it may read; changes nothing",
         ),

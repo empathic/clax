@@ -178,6 +178,7 @@ DELETE /api/artifacts/{aid}/db-grants/{source} db_grant.revoke gap
 PUT /api/artifacts/{aid}/db-grants/{source} db_grant.create held:grant_access
 GET /api/artifacts/{aid}/docs:collections collection.list gap
 GET /api/artifacts/{aid}/drafts draft.list_artifact gap
+POST /api/artifacts/{aid}/frame-load frame_load.check exempt:wire
 GET /api/artifacts/{aid}/git-token git.token_list gap
 POST /api/artifacts/{aid}/git-token git.token_create exempt:secret
 GET /api/artifacts/{aid}/live live_page.read gap

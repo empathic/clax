@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { type PlaceLocation, followInPlace, linkToHandOver, linkedPage } from "../src/nav";
+import { type PlaceLocation, followInPlace, linkOutside, linkToHandOver, linkedPage } from "../src/nav";
 
 const SUB = "http://7q3k9mzx2b4t.localhost:7480/_clax/v/2/";
 const MAIN = "http://localhost:7480/c/7q3k9mzx2b4t/v/2/";
@@ -82,6 +82,35 @@ describe("linkToHandOver", () => {
     for (const href of ["javascript:void(0)", "data:text/html,x", `blob:${SUB}0f7c`]) {
       expect(click(`<a href="${href}">x</a>`), href).toBeNull();
     }
+  });
+});
+
+describe("linkOutside", () => {
+  afterEach(() => { document.body.replaceChildren(); });
+  const PAGE = "https://clax.example.ts.net/_clax/frame/7q3k9mzx2b4t/_clax/v/2/";
+  function click(html: string, init: MouseEventInit = {}) {
+    document.body.innerHTML = html;
+    let out: string | null | undefined;
+    const listen = (e: Event) => { out = linkOutside(e as MouseEvent, PAGE); e.preventDefault(); };
+    document.addEventListener("click", listen);
+    document.querySelector("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init }));
+    document.removeEventListener("click", listen);
+    return out;
+  }
+
+  it("names where a plain click leaves the page's host for, another site or an app", () => {
+    expect(click(`<a href="https://example.com/x"><b>x</b></a>`)).toBe("https://example.com/x");
+    expect(click(`<a rel="external" href="https://example.com/x">x</a>`)).toBe("https://example.com/x");
+    expect(click(`<a href="mailto:a@b.c">x</a>`)).toBe("mailto:a@b.c");
+    expect(click(`<a href="tel:+1">x</a>`)).toBe("tel:+1");
+  });
+
+  it("leaves the page's own host, other clicks and targets, and scripts to the browser", () => {
+    expect(click(`<a href="${PAGE}about.html">x</a>`)).toBeNull();
+    expect(click(`<a href="https://example.com/" target="_blank">x</a>`)).toBeNull();
+    expect(click(`<a href="https://example.com/" download>x</a>`)).toBeNull();
+    expect(click(`<a href="https://example.com/">x</a>`, { metaKey: true })).toBeNull();
+    for (const href of ["javascript:void(0)", "data:text/html,x"]) expect(click(`<a href="${href}">x</a>`), href).toBeNull();
   });
 });
 

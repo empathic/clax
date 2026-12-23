@@ -306,6 +306,65 @@ describe("PromptDialog", () => {
     });
   }
 
+  /** The dialog of a prompt whose button says `allow`, with the passkey touch after it or not. */
+  function mountButton(allow: string, passkeyAfter: boolean) {
+    const answer = vi.fn();
+    const ask = askFor(answer);
+    ask.prompt = { ...ask.prompt, allow, deny: "Cancel", ...(passkeyAfter ? { passkeyAfter: true as const } : {}) };
+    return { ...mount(PromptDialog, { ask }), answer };
+  }
+
+  // Each grants nothing by itself: the owner's passkey touch comes after it.
+  for (const word of ["Continue", "Approve", "Decline"]) {
+    it(`takes a key's or an assistive technology's press on ${word}, once armed, and a pointer's as ever`, () => {
+      const { root, answer } = mountButton(word, true);
+      const go = button(root, word);
+      keyClick(go);
+      expect(answer).not.toHaveBeenCalled();
+      arm();
+      // Stamped before arming, though handled after.
+      flush(() => { dispatchTrusted(go, pointerish("click", { pointerId: -1, timeStamp: 0 })); });
+      expect(answer).not.toHaveBeenCalled();
+      // A pointer's click with no fresh press of its own.
+      click(go);
+      expect(answer).not.toHaveBeenCalled();
+      keyClick(go);
+      expect(answer.mock.calls).toEqual([["allow"]]);
+      pressClick(go);
+      expect(answer.mock.calls).toEqual([["allow"], ["allow"]]);
+    });
+
+    it(`never takes a script's click on ${word}`, () => {
+      const { root, answer } = mountButton(word, true);
+      const go = button(root, word);
+      arm();
+      flush(() => { go.click(); });
+      flush(() => { go.dispatchEvent(pointerish("click", { detail: 1, pointerId: 1 })); });
+      expect(answer).not.toHaveBeenCalled();
+      expect(root.querySelector(".act-hint")!.textContent).toBe(`Click to ${word.toLowerCase()}`);
+    });
+  }
+
+  // These grant with nothing after them: a pointer's click alone, named by the button's own word.
+  for (const word of ["Allow", "Save"]) {
+    it(`keeps ${word} for a pointer's click, and says to click to ${word.toLowerCase()}`, () => {
+      const { root, answer } = mountButton(word, false);
+      const go = button(root, word);
+      arm();
+      keyClick(go);
+      expect(answer).not.toHaveBeenCalled();
+      expect(root.querySelector(".act-hint")!.textContent).toBe(`Click to ${word.toLowerCase()}`);
+      pressClick(go);
+      expect(answer).toHaveBeenCalledWith("allow");
+    });
+  }
+
+  it("takes a key's or an assistive technology's press on Cancel at once", () => {
+    const { root, answer } = mountButton("Continue", true);
+    keyClick(button(root, "Cancel"));
+    expect(answer.mock.calls).toEqual([["deny"]]);
+  });
+
   it("dismisses on Escape at once, and denies on Don't allow", () => {
     const first = mountDialog();
     dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

@@ -8,15 +8,29 @@
 // - `challenge` and `assertion` are paths on the shell's origin, each under
 //   a prefix the page declares (`capabilities.webauthn.paths`); anything else
 //   is refused before any request.
-// - The shell reads the challenge (`GET`, `{ok, publicKey, intent?}`), shows
-//   the owner its own dialog, naming what is approved (the challenge's
-//   `intent`, `{to, text}`, when it names one), and only on Approve runs
-//   `navigator.credentials.get` (user verification required), then posts the
-//   assertion (`POST`, JSON) and answers the page with the service's answer.
-// - Nothing is kept: every call asks. The page's own text never reaches the
-//   dialog; only the service's.
+// - The challenge is read after the owner acts. Their gesture in the page is
+//   enough (`frameGesture`, gesture.ts, judged as the call arrives). Without
+//   one the shell first shows a dialog of its own, and reads the challenge
+//   only on Continue. It does not refuse there: a press by an assistive
+//   technology may not count as a gesture in the page. Once that dialog is
+//   answered with anything but Continue, every later call without a gesture
+//   is refused with no dialog until the frame's page greets again. Such
+//   calls ask one after another, so one waiting is refused too.
+// - The shell reads the challenge (`GET`, `{ok, publicKey, intent, verdict?}`)
+//   and shows the owner its own dialog, naming what is approved or declined
+//   (the challenge's `intent`, `{to, text}`, and `verdict`, "approve" when
+//   absent; a challenge that does not name both, or whose verdict is another
+//   word, is refused, with no dialog). Only on Approve (or Decline) does it
+//   run `navigator.credentials.get` (user verification required), then post
+//   the assertion (`POST`, JSON) and answer the page with the service's answer.
+//   So neither dialog's button grants anything by itself, and both take a
+//   key's or an assistive technology's press (`passkeyAfter`).
+// - No approval is kept: every call asks. Both dialogs name the page by its
+//   address; the one thing of the page's own in them is its title, shown as
+//   what the page calls itself.
 // This module is a lazy chunk (registry.ts), loaded on the page's first call.
 import { CapError } from "./errors";
+import { frameGesture } from "./gesture";
 import type { HandlerFactory } from "./host";
 
 /** The codes a page may see from `webauthn.approve` (clax-extensions.d.ts `WebAuthn.ErrorCode`). */
@@ -60,6 +74,7 @@ type Challenge = {
   ok?: unknown; reason?: unknown;
   publicKey?: { challenge?: unknown; rpId?: unknown; timeout?: unknown; allowCredentials?: { id?: unknown }[] };
   intent?: { to?: unknown; text?: unknown };
+  verdict?: unknown;
 };
 
 async function json(res: Response): Promise<unknown> {
@@ -70,34 +85,88 @@ async function json(res: Response): Promise<unknown> {
   }
 }
 
-/** What the dialog says is approved: the service's words, never the page's. */
-export function dialogBody(title: string, c: Challenge): string {
-  const to = typeof c.intent?.to === "string" ? c.intent.to : null;
-  const text = typeof c.intent?.text === "string" ? c.intent.text : null;
-  if (to !== null && text !== null) return `“${title}” asks you to approve sending this to ${to}:\n\n${text}`;
-  return `“${title}” asks for your passkey on ${location.host}.`;
+type Intent = { to: string; text: string };
+
+/** Who the challenge is for and what it says, or null when it does not name both. */
+export function intentOf(c: Challenge): Intent | null {
+  const { to, text } = c.intent ?? {};
+  return typeof to === "string" && typeof text === "string" && to.trim() !== "" && text.trim() !== "" ? { to, text } : null;
+}
+
+type Verdict = "approve" | "decline";
+
+/** What the service says its challenge does: approve when it does not say, null for a word this shell does not know. */
+export function verdictOf(c: Challenge): Verdict | null {
+  if (c.verdict === undefined || c.verdict === "approve") return "approve";
+  return c.verdict === "decline" ? "decline" : null;
+}
+
+/** The longest part of a page's title a dialog shows, in characters. */
+const TITLE_MAX = 80;
+
+/**
+ * The page as a dialog names it: its address, then its title, said to be the
+ * page's own word for itself. The title goes on one line, with no quote mark
+ * or control character of its own, so it ends where the dialog's quotes do.
+ */
+export function pageName(aid: string, title: string | null): string {
+  const line = (title ?? "").replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").replace(/["„″〝〞＂\p{Pi}\p{Pf}]/gu, "'").trim();
+  if (line === "") return `The page /a/${aid}`;
+  const chars = [...line];
+  const shown = chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX).join("")}…` : line;
+  return `The page /a/${aid}, which calls itself “${shown}”,`;
+}
+
+/** What the dialog says is approved or declined, in the service's words; `page` is `pageName`'s. */
+export function dialogBody(page: string, verdict: Verdict, { to, text }: Intent): string {
+  const what = verdict === "decline" ? "decline this message to" : "approve sending this to";
+  return `${page} asks you to ${what} ${to}:\n\n${text}`;
 }
 
 export const webauthnHandler: HandlerFactory = env => {
   const paths = declaredPaths(env.declared);
   let disposed = false;
+  // The document in the frame: whether the owner did not choose Continue in
+  // it, and its latest ask without a gesture, which the next one waits for.
+  let shown = { refused: false, asked: Promise.resolve() };
 
-  async function title(): Promise<string> {
+  /** Whether the owner chooses Continue, for a call without a gesture. */
+  function continues(): Promise<boolean> {
+    const doc = shown;
+    const ask = doc.asked.then(async () => {
+      if (doc.refused || doc !== shown || disposed) return false;
+      const go = await env.prompt({
+        kind: "capability", title: "See a request to approve or decline?",
+        body: `${pageName(env.aid, await title())} wants to ask for your passkey on ${location.host}. Continue shows whether it is to approve or to decline, who it is for and what it says. Nothing is approved or declined yet.`,
+        allow: "Continue", deny: "Cancel", passkeyAfter: true,
+      });
+      if (go !== "allow") doc.refused = true;
+      return go === "allow";
+    });
+    doc.asked = ask.then(() => {}, () => {});
+    return ask;
+  }
+
+  async function title(): Promise<string | null> {
     try {
       const r = await fetch(`/api/artifacts/${env.aid}`, { headers: { authorization: `Bearer ${env.token ?? ""}` } });
-      const j = (await r.json()) as { artifact?: { title?: string } };
-      return j.artifact?.title || env.aid;
+      const j = (await r.json()) as { artifact?: { title?: unknown } };
+      return typeof j.artifact?.title === "string" ? j.artifact.title : null;
     } catch {
-      return env.aid;
+      return null;
     }
   }
 
-  async function approve(arg: unknown): Promise<unknown> {
+  async function approve(arg: unknown, gesture: boolean): Promise<unknown> {
     if (env.token === null) throw new CapError("not_declared", "webauthn is the owner's only");
     const a = (arg !== null && typeof arg === "object" ? arg : {}) as Record<string, unknown>;
     const challenge = checkPath(a.challenge, paths, "challenge");
     const assertion = checkPath(a.assertion, paths, "assertion");
     if (typeof navigator.credentials?.get !== "function") throw new CapError("unsupported", "this browser has no passkeys");
+    if (!gesture) {
+      if (!(await continues())) throw new CapError("cancelled", "the owner did not continue");
+      if (disposed) throw new CapError("unavailable", "this view has closed");
+    }
     let c: Challenge;
     try {
       c = (await json(await fetch(challenge, { cache: "no-store" }))) as Challenge;
@@ -108,9 +177,14 @@ export const webauthnHandler: HandlerFactory = env => {
     if (c.ok !== true || !pk || typeof pk.challenge !== "string") {
       throw new CapError("refused", typeof c.reason === "string" ? c.reason : "the service issued no challenge");
     }
+    const intent = intentOf(c);
+    if (!intent) throw new CapError("refused", "the challenge does not say who it is for and what it says");
+    const verdict = verdictOf(c);
+    if (!verdict) throw new CapError("refused", "the challenge is neither to approve nor to decline");
     if (disposed) throw new CapError("unavailable", "this view has closed");
-    const answer = await env.prompt({ kind: "capability", title: "Approve with your passkey?", body: dialogBody(await title(), c), allow: "Approve", deny: "Cancel" });
-    if (answer !== "allow") throw new CapError("cancelled", "the owner did not approve");
+    const word = verdict === "decline" ? "Decline" : "Approve";
+    const answer = await env.prompt({ kind: "capability", title: `${word} with your passkey?`, body: dialogBody(pageName(env.aid, await title()), verdict, intent), allow: word, deny: "Cancel", passkeyAfter: true });
+    if (answer !== "allow") throw new CapError("cancelled", `the owner did not ${verdict}`);
     let cred: PublicKeyCredential;
     try {
       cred = (await navigator.credentials.get({
@@ -143,10 +217,12 @@ export const webauthnHandler: HandlerFactory = env => {
   }
 
   return {
-    async call(method, args) {
-      if (method === "approve") return approve(args[0]);
+    async call(method, args, gesture) {
+      if (method === "approve") return approve(args[0], gesture?.composer ?? frameGesture());
       throw new CapError("capability_removed", `webauthn.${method} is not part of this runtime`);
     },
+    // A new document may ask once more.
+    reset() { shown = { refused: false, asked: Promise.resolve() }; },
     dispose() { disposed = true; },
   };
 };

@@ -1,7 +1,7 @@
 // Requests from the page's capability namespaces to the shell, and the shell's
 // answers and pushes (see protocol.ts). Nothing is sent before the shell's
 // welcome: until then requests queue, so they go only to the shell's origin.
-import type { BridgeToShell, ShellToBridge } from "./protocol";
+import type { BridgeToShell, CallRequest, ShellToBridge } from "./protocol";
 
 /** How long `use()` waits for a shell that never answers before resolving null. */
 export const USE_TIMEOUT_MS = 10_000;
@@ -78,6 +78,11 @@ export class Rpc {
   private send(m: BridgeToShell): void {
     if (this.open) this.post(m);
     else this.queue.push(m);
+  }
+
+  /** A call another Clax script of this page made under its own id: sent as this page's calls are. Its answer reaches the window, where that script listens. */
+  forward(m: CallRequest): void {
+    this.send(m);
   }
 
   private nextId(): string {

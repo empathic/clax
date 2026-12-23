@@ -31,6 +31,7 @@ pub mod discovery_cache;
 pub mod error;
 pub mod exports;
 pub mod extension;
+pub mod frame_load;
 pub mod git_remotes;
 pub mod github;
 pub mod grant_auth;

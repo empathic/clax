@@ -7,14 +7,16 @@ const QID = "01MAD02N2G05WXPMPKSY280S36";
 
 type Posted = { msg: { type: string; id: string; ns: string; method: string; args: [{ method: string; path: string; headers: [string, string][]; body: ArrayBuffer | null }] }; origin: string };
 
-/** A frame's window whose parent answers each `clax:call` with `answer`, from `from`. */
+/** A frame's window: each `clax:call` posted to it (for its bridge) is answered with `answer`, from the parent or as `from` says. The parent itself takes no message. */
 function framed(answer: (m: Posted["msg"]) => unknown, from = { origin: INSTANCE, sameParent: true }) {
   const listeners = new Set<(e: MessageEvent) => void>();
   const posted: Posted[] = [];
   // Resolves once the answer has been handed to every listener.
   let done = () => {};
   const answered = new Promise<void>(r => { done = r; });
-  const parent = {
+  const parent = { postMessage: () => { throw new Error("the overlay posted to the shell itself"); } };
+  const win = {
+    parent,
     postMessage: (msg: Posted["msg"], origin: string) => {
       posted.push({ msg, origin });
       queueMicrotask(() => {
@@ -23,9 +25,6 @@ function framed(answer: (m: Posted["msg"]) => unknown, from = { origin: INSTANCE
         done();
       });
     },
-  };
-  const win = {
-    parent,
     addEventListener: (_t: string, l: (e: MessageEvent) => void) => listeners.add(l),
     removeEventListener: (_t: string, l: (e: MessageEvent) => void) => listeners.delete(l),
   } as unknown as Window;
@@ -45,12 +44,12 @@ describe("page relay (data-auth=\"clax:page\")", () => {
     expect(snippetFromTag(tag, "https://clax.example/_clax/frame/abc/_clax/v/1/")?.auth).toBe("clax:page");
   });
 
-  it("mints through the shell's reporter capability, at the instance's origin, and answers the token", async () => {
+  it("mints through the shell's reporter capability, by the page's own bridge, and answers the token", async () => {
     const f = framed(ok(200, '{"token":"tok","expires_at":"2026-12-21T00:00:00Z"}'));
     const { auth } = pageRelay(f.win, INSTANCE, QID);
     await expect(auth("pk", { traceparent: "00-a-b-01" })).resolves.toEqual({ token: "tok", expires_at: "2026-12-21T00:00:00Z" });
     const [{ msg, origin }] = f.posted;
-    expect(origin).toBe(INSTANCE);
+    expect(origin).toBe("*");
     expect(msg).toMatchObject({ type: "clax:call", ns: "reporter", method: "fetch" });
     expect(msg.id).toMatch(/^overlay:/);
     const req = msg.args[0];

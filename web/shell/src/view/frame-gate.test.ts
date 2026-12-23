@@ -49,4 +49,25 @@ describe("FrameGate", () => {
     g.hello(true);
     expect(g.open).toBe(true);
   });
+  it("stays closed while a hello is asked about, and takes a load meanwhile as that document's own", () => {
+    const g = new FrameGate();
+    g.asked();
+    expect(g.open).toBe(false);
+    expect(g.load()).toBe(false);
+    g.settled(true);
+    expect(g.open).toBe(true);
+    // The next document loads without greeting.
+    expect(g.load()).toBe(true);
+    expect(g.open).toBe(false);
+  });
+  it("keeps the page whose load comes after the answer, and none that was refused", () => {
+    const g = new FrameGate();
+    g.asked();
+    g.settled(true);
+    expect(g.load()).toBe(false);
+    expect(g.open).toBe(true);
+    g.asked();
+    g.settled(false);
+    expect(g.open).toBe(false);
+  });
 });

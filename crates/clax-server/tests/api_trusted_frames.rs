@@ -274,6 +274,142 @@ async fn on_a_trusted_host_the_frame_is_a_sandboxed_path_whose_db_reads_through_
     assert_ne!(res.status(), 200);
 }
 
+/// `GET path` as [`get`] asks as the owner, from the shell, naming the
+/// destination `dest` (`Sec-Fetch-Dest`) and the kept copy `etag`.
+async fn navigate(
+    ts: &TestServer,
+    path: &str,
+    dest: Option<&str>,
+    etag: Option<&str>,
+) -> reqwest::Response {
+    let mut req = ts
+        .client
+        .get(format!("{}{path}", ts.base))
+        .header("host", TRUSTED)
+        .header("tailscale-user-login", OWNER)
+        .header("sec-fetch-site", "same-origin");
+    if let Some(dest) = dest {
+        req = req.header("sec-fetch-dest", dest);
+    }
+    if let Some(etag) = etag {
+        req = req.header("if-none-match", etag);
+    }
+    req.send().await.unwrap()
+}
+
+/// The value of its load on the bridge tag of `page`, if it has one.
+fn load_of(page: &str) -> Option<String> {
+    let (_, rest) = page.split_once(" data-load=\"")?;
+    Some(rest[..rest.find('"').unwrap()].to_string())
+}
+
+/// What the shell on [`TRUSTED`] is told as `login` of a hello that says
+/// `value`, for artifact `aid`'s `file` at `version`.
+async fn told(ts: &TestServer, login: &str, aid: &str, hello: (&str, u32, &str)) -> u16 {
+    let (value, version, file) = hello;
+    ts.client
+        .post(format!("{}/api/artifacts/{aid}/frame-load", ts.base))
+        .header("host", TRUSTED)
+        .header("tailscale-user-login", login)
+        .header("sec-fetch-site", "same-origin")
+        .header("origin", format!("https://{TRUSTED}"))
+        .json(&json!({"value": value, "version": version, "file": file}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// `POST path` as the owner's agent: the daemon token with the channel
+/// marker alone.
+async fn agent(ts: &TestServer, path: &str, body: &Value) -> reqwest::Response {
+    ts.authed(ts.client.post(format!("{}{path}", ts.base)))
+        .header("x-clax-channel", "agent")
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn each_load_of_a_framed_page_has_a_value_the_shell_can_ask_about() {
+    let dist = dist();
+    let ts = daemon(&dist, true).await;
+    let (aid, other) = (fold_page(&ts).await, fold_page(&ts).await);
+    let src = format!("/_clax/frame/{aid}/_clax/v/1/");
+    // A value per load.
+    let mut values = Vec::new();
+    for dest in [None, Some("iframe"), Some("iframe")] {
+        let res = navigate(&ts, &src, dest, Some("*")).await;
+        assert_eq!(res.status(), 200, "{dest:?}");
+        assert_eq!(res.headers()["cache-control"], "no-store");
+        assert!(!res.headers().contains_key("etag"));
+        values.push(load_of(&res.text().await.unwrap()).expect("a value"));
+    }
+    assert!(values[0] != values[1] && values[1] != values[2]);
+    // None for a page in a tab of its own.
+    let res = navigate(&ts, &src, Some("document"), None).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(load_of(&res.text().await.unwrap()), None);
+
+    // Known for that artifact's file at that version alone, to the owner on
+    // this host alone.
+    let value = values[0].as_str();
+    let index = "index.html";
+    assert_eq!(told(&ts, OWNER, &aid, (value, 1, index)).await, 204);
+    assert_eq!(told(&ts, OWNER, &other, (value, 1, index)).await, 404);
+    assert_eq!(told(&ts, OWNER, &aid, (value, 2, index)).await, 404);
+    assert_eq!(told(&ts, OWNER, &aid, (value, 1, "app.js")).await, 404);
+    for wrong in ["", "x", &value[1..], &format!("{value}A")] {
+        let status = told(&ts, OWNER, &aid, (wrong, 1, index)).await;
+        assert_eq!(status, 404, "{wrong}");
+    }
+    for login in ["eve@github", ""] {
+        let status = told(&ts, login, &aid, (value, 1, index)).await;
+        assert!(matches!(status, 401 | 403 | 404), "{login}: {status}");
+    }
+    let path = format!("/api/artifacts/{aid}/frame-load");
+    let body = json!({"value": value, "version": 1, "file": index});
+    let res = ts.post_json(&path, body.clone()).await;
+    assert_eq!(res.status(), 404);
+    let res = agent(&ts, &path, &body).await;
+    assert_eq!(res.status(), 403);
+}
+
+#[tokio::test]
+async fn a_shell_page_names_what_it_may_frame_when_it_frames_its_own_paths() {
+    let dist = dist();
+    let policy = |res: &reqwest::Response| {
+        res.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut tags = Vec::new();
+    for (frames, csp) in [
+        (true, "frame-ancestors 'none'; frame-src 'self'"),
+        (false, "frame-ancestors 'none'"),
+    ] {
+        let ts = daemon(&dist, frames).await;
+        let aid = fold_page(&ts).await;
+        for path in ["/".to_string(), format!("/a/{aid}")] {
+            let res = get(&ts, &path, OWNER, "none").await;
+            assert_eq!(res.status(), 200, "{path}");
+            assert_eq!(policy(&res), csp, "{path}");
+            let etag = res.headers()["etag"].to_str().unwrap().to_string();
+            if path == "/" {
+                tags.push(etag);
+            }
+        }
+        let page = navigate(&ts, &format!("/_clax/frame/{aid}/_clax/v/1/"), None, None).await;
+        let value = load_of(&page.text().await.unwrap());
+        assert_eq!(value.is_some(), frames);
+    }
+    // The tag names the policy.
+    assert_ne!(tags[0], tags[1]);
+}
+
 #[tokio::test]
 async fn without_the_setting_a_trusted_host_frames_as_main_does() {
     let dist = dist();

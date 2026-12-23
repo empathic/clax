@@ -7,7 +7,10 @@
   // keeps the main thread busy before that paint. The page opened it, so
   // "Allow" grants only on a trusted pointer's click (`guardedAction`, the
   // tainted keyboard trail): Enter or Space on it, or any other activation
-  // with no pointer, says "Click to allow" and grants nothing. A press that
+  // with no pointer, says to click it ("Click to allow") and grants nothing.
+  // Where a passkey touch always comes after it (`passkeyAfter`), it grants
+  // nothing by itself, so there a trusted key's or assistive technology's
+  // press counts too, once it is armed; a script's never does. A press that
   // began before "Allow" was armed never grants: a click counts only when
   // the same pointer (by its pointerId) went down after arming, judged by the
   // event's own timeStamp as well as by when it is handled, so input the
@@ -19,7 +22,7 @@
   import { nextFrame } from "../view/after-paint";
   import { onHostVisibility, visibility } from "../visibility";
   import { ALLOW_DELAY_MS, type Ask } from "../view/prompt-queue";
-  import { guardedAction } from "../view/trail";
+  import { fromPointer, guardedAction } from "../view/trail";
   import { inertOutside, trapTab } from "./modal";
 
   let { ask }: { ask: Ask } = $props();
@@ -118,11 +121,13 @@
     <div class="actions">
       <button type="button" bind:this={deny} onclick={() => ask.answer("deny")}>{ask.prompt.deny}</button>
       <button type="button" class="primary" disabled={!armed} onclick={e => {
-        hint = guardedAction(e, "allow", () => {
-          const ok = grants(e);
+        // A key's or an assistive technology's press, where a passkey touch comes after it.
+        const pressed = ask.prompt.passkeyAfter === true && e.isTrusted && !fromPointer(e);
+        hint = guardedAction(e, ask.prompt.allow.toLowerCase(), () => {
+          const ok = pressed ? after(e) : grants(e);
           spent(e);
           if (ok) ask.answer("allow");
-        }, true);
+        }, !pressed);
       }}>{ask.prompt.allow}</button>
     </div>
     <p class="act-hint" role="status">{hint ?? ""}</p>

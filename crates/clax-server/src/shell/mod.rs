@@ -91,6 +91,29 @@ fn unframeable(mut res: Response) -> Response {
     res
 }
 
+/// The policy of a shell page on a host that frames artifacts from its own
+/// paths ([`clax_http::host::frames_host`]): [`unframeable`]'s, and frames
+/// of this host alone.
+const OWN_FRAMES: &str = "frame-ancestors 'none'; frame-src 'self'";
+
+/// `page`, a page of the shell, as it is served: revalidated by its `ETag`
+/// and [`unframeable`], with [`OWN_FRAMES`] where that holds. The tag then
+/// names the policy too, so a page whose policy changed is answered `200`.
+fn shell_html(s: &clax_http::state::AppState, req: &HeaderMap, page: &str) -> Response {
+    if clax_http::host::frames_host(s, req).is_none() {
+        return unframeable(http_cache::html(req, page));
+    }
+    let etag = http_cache::etag_of(format!("{page}\0{OWN_FRAMES}").as_bytes());
+    let mut res = unframeable(http_cache::tagged_as(req, etag, REVALIDATE, || {
+        axum::response::Html(page.to_string()).into_response()
+    }));
+    res.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(OWN_FRAMES),
+    );
+    res
+}
+
 /// An entry of the shell (`index.html` or `artifact.html`) as an HTML page
 /// with no bootstrap block (its marker removed), marked for an embedding
 /// app's transport when the core is embedded ([`boot::with_embed_meta`]).
@@ -119,10 +142,11 @@ fn entry_with(
     };
     let block = block.map(boot::boot_script).unwrap_or_default();
     let page = String::from_utf8_lossy(&f.data).replacen(boot::BOOT_MARK, &block, 1);
-    Ok(unframeable(http_cache::html(
+    Ok(shell_html(
+        s,
         req,
         &boot::with_embed_meta(&page, s.embed.as_ref(), &embedded_transport(s)),
-    )))
+    ))
 }
 
 /// A page of the bundled Terms of Service or Privacy Policy
@@ -313,14 +337,14 @@ pub async fn artifact_page(
         s.embed.as_ref(),
         &embedded_transport(&s),
     );
-    let mut res = http_cache::html(&req, &page);
+    let mut res = shell_html(&s, &req, &page);
     let h = res.headers_mut();
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(PRIVATE_REVALIDATE),
     );
     h.insert(header::VARY, HeaderValue::from_static("Cookie"));
-    Ok(unframeable(res))
+    Ok(res)
 }
 
 /// The bootstrap `assemble` makes, or none (logged) when it fails or takes

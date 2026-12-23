@@ -24,7 +24,7 @@ const controllers: { dispose(): void }[] = [];
 async function started(seed: Seed = {}) {
   vi.stubGlobal("SharedWorker", FakeWorker);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    const own = seed.routes?.(url, init);
+    const own = await seed.routes?.(url, init);
     if (own !== undefined) return own instanceof Response ? own : new Response(JSON.stringify(own));
     if (seed.tokenless && url === "/api/token") return new Response(JSON.stringify({ error: { code: "not_owner", message: "only the owner's browser holds the token" } }), { status: 403 });
     return new Response(JSON.stringify(
@@ -148,6 +148,146 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     const asked = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([u]) => String(u));
     expect(asked.filter(u => u.endsWith("/healthz"))).toEqual([]);
     ctl.dispose();
+  });
+
+  describe("a frame on a path, whose messages count with the value confirmed for this load", () => {
+    const site = { domain: "localhost", scheme: "https", port: null, path: "/_clax/frame/" };
+    const LOAD = `/api/artifacts/${ID}/frame-load`;
+    const files = { "about.html": { sha256: "x", size: 1, mime: "text/html" } };
+    const data = { ...loaded, versions: [{ ...loaded.versions[0], files }], site };
+    const refusal = () => new Response(JSON.stringify({ error: { code: "not_found", message: "no" } }), { status: 404 });
+    /** A view whose daemon answers for the values `known`, each of the page
+     * it is written with (`<file>/<value>`), and what the shell posts to the
+     * frame. */
+    async function framed(known: string[], answer?: (body: { value: string; version: number; file: string }) => unknown) {
+      const asked: { value: string; version: number; file: string }[] = [];
+      const { ctl, frame } = await started({ routes: (url, init) => {
+        if (url === LOAD) {
+          const body = JSON.parse(String(init!.body)) as (typeof asked)[number];
+          asked.push(body);
+          const own = answer?.(body);
+          if (own !== undefined) return own;
+          return body.version === 2 && known.includes(`${body.file}/${body.value}`) ? new Response(null, { status: 204 }) : refusal();
+        }
+        return url.startsWith(`/api/artifacts/${ID}`) && !url.includes("/threads") ? data : undefined;
+      } });
+      const posted: string[] = [];
+      const win = frame.contentWindow!;
+      win.postMessage = ((m: { type: string }) => { posted.push(m.type); }) as Window["postMessage"];
+      const say = (m: Record<string, unknown>) => fromFrame(win, m, "null");
+      const greet = (load?: unknown, over: Record<string, unknown> = {}) => say({ type: "clax:hello", artifact: ID, version: 2, file: "index.html", ...(load === undefined ? {} : { load }), ...over });
+      const welcomes = () => posted.filter(t => t === "clax:welcome").length;
+      return { ctl, frame, asked, posted, say, greet, welcomes };
+    }
+
+    it("welcomes the page once the daemon knew its value, not before", async () => {
+      const { ctl, frame, asked, posted, greet, welcomes } = await framed(["index.html/v1"]);
+      expect(frame.getAttribute("src")).toBe(`/_clax/frame/${ID}/_clax/v/2/`);
+      greet("v1");
+      expect(posted).toEqual([]);
+      expect(ctl.gate.open).toBe(false);
+      await vi.waitFor(() => expect(welcomes()).toBe(1));
+      expect(asked).toEqual([{ value: "v1", version: 2, file: "index.html" }]);
+      expect(ctl.state.get().file).toBe("index.html");
+      // Its own load, after its hello.
+      frame.dispatchEvent(new Event("load"));
+      expect(ctl.gate.open).toBe(true);
+    });
+
+    it("welcomes a hello only with an unused value confirmed for its page", async () => {
+      const { ctl, frame, asked, posted, say, greet, welcomes } = await framed(["index.html/v1", "about.html/v2"]);
+      greet("v1");
+      await vi.waitFor(() => expect(welcomes()).toBe(1));
+      frame.dispatchEvent(new Event("load"));
+      say({ type: "clax:bye", load: "v1" });
+      posted.length = 0;
+      // No value; an unknown one; a used one; another page's.
+      greet();
+      greet("unknown");
+      await settled();
+      greet("v1");
+      greet("v2");
+      await settled();
+      say({ type: "clax:use", id: "u1", name: "db" });
+      expect(asked.map(a => a.value)).toEqual(["v1", "unknown", "v2"]);
+      expect(ctl.gate.open).toBe(false);
+      expect(ctl.state.get().file).toBeNull();
+      expect(posted).toEqual([]);
+    });
+
+    it("hears no message without the page's value while the page is shown", async () => {
+      const { ctl, say, greet, welcomes } = await framed(["index.html/v1"]);
+      greet("v1");
+      await vi.waitFor(() => expect(welcomes()).toBe(1));
+      say({ type: "clax:navigate", file: "about.html" });
+      say({ type: "clax:navigate", file: "about.html", load: "unknown" });
+      await settled();
+      expect(ctl.state.get().file).toBe("index.html");
+      expect(ctl.gate.open).toBe(true);
+    });
+
+    it("answers a report call that says the page's value, as its bridge forwards it, and drops one that does not", async () => {
+      const { posted, say, greet, welcomes } = await framed(["index.html/v1"]);
+      greet("v1");
+      await vi.waitFor(() => expect(welcomes()).toBe(1));
+      const call = { type: "clax:call", ns: "reporter", method: "fetch", args: [{ method: "GET", path: "/api/queues/q1/reporter/badge", headers: [], body: null }] };
+      say({ ...call, id: "overlay:1" });
+      await settled();
+      expect(posted).not.toContain("clax:call-result");
+      say({ ...call, id: "overlay:2", load: "v1" });
+      await vi.waitFor(() => expect(posted).toContain("clax:call-result"));
+      await settled();
+      expect(posted.filter(t => t === "clax:call-result")).toHaveLength(1);
+    });
+
+    it("closes at a new hello until its value is confirmed", async () => {
+      const { ctl, greet, welcomes } = await framed(["index.html/v1"]);
+      greet("v1");
+      await vi.waitFor(() => expect(welcomes()).toBe(1));
+      greet();
+      expect(ctl.gate.open).toBe(false);
+      expect(ctl.state.get().file).toBeNull();
+    });
+
+    it("follows the page to another of the version's files, and keeps it past a late goodbye", async () => {
+      const { ctl, frame, say, greet, welcomes } = await framed(["index.html/v1", "about.html/v2"]);
+      greet("v1");
+      await vi.waitFor(() => expect(welcomes()).toBe(1));
+      frame.dispatchEvent(new Event("load"));
+      say({ type: "clax:bye", load: "v1" });
+      greet("v2", { file: "about.html" });
+      say({ type: "clax:bye", load: "v1" });
+      frame.dispatchEvent(new Event("load"));
+      await vi.waitFor(() => expect(welcomes()).toBe(2));
+      expect(ctl.state.get().file).toBe("about.html");
+      expect(ctl.gate.open).toBe(true);
+    });
+
+    it("opens for the page that greets again after a load with no new document", async () => {
+      const { ctl, frame, asked, posted, greet, welcomes } = await framed(["index.html/v1"]);
+      greet("v1");
+      await vi.waitFor(() => expect(welcomes()).toBe(1));
+      frame.dispatchEvent(new Event("load"));
+      frame.dispatchEvent(new Event("load"));
+      expect(ctl.gate.open).toBe(false);
+      expect(posted.at(-1)).toBe("clax:greet");
+      greet("v1", { again: true });
+      expect(ctl.gate.open).toBe(true);
+      expect(welcomes()).toBe(2);
+      expect(asked).toHaveLength(1);
+    });
+
+    it("opens nothing for a page that left before the daemon answered", async () => {
+      let answer!: (r: Response) => void;
+      const { ctl, say, greet, welcomes } = await framed([], () => new Promise<Response>(r => { answer = r; }));
+      greet("v1");
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      say({ type: "clax:bye", load: "v1" });
+      answer(new Response(null, { status: 204 }));
+      await settled();
+      expect(ctl.gate.open).toBe(false);
+      expect(welcomes()).toBe(0);
+    });
   });
 
   it("opens the thread the address names once its page greets, and brings its card into view when it renders", async () => {

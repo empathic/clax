@@ -332,6 +332,9 @@ pub struct AppState {
     /// `trusted_hosts`, artifacts are framed from `/_clax/frame/<id>/…` of
     /// that host, sandboxed ([`crate::host::FRAME_PATH`]).
     pub trusted_host_frames: bool,
+    /// The values that tie each load of such a frame to the page served in
+    /// it ([`crate::frame_load`]).
+    pub frame_loads: Arc<crate::frame_load::FrameLoads>,
     /// The grant flow's token index and nonce caches (spec §6.4, §6.6).
     pub grant_auth: Arc<crate::grant_auth::GrantAuth>,
     /// The bounds on agents' unverified request bodies (spec §6.6).
@@ -642,6 +645,7 @@ impl AppState {
             sign: None,
             local_github: None,
             trusted_host_frames: p.trusted_host_frames,
+            frame_loads: Arc::default(),
             grant_auth,
             agent_gate: Arc::new(crate::agent::Gate::new(p.agent_timer)),
             vis_gen,

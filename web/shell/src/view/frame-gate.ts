@@ -26,6 +26,21 @@ export class FrameGate {
     if (ok) this.helloSinceLoad = true;
   }
 
+  /** A hello came whose document the daemon must first vouch for
+   * (`FrameLoad`): closed meanwhile. It counts for the next load, which can
+   * be its own document's, from now. */
+  asked(): void {
+    this.open = false;
+    this.helloSinceLoad = true;
+  }
+
+  /** The answer for the hello `asked` was called for, unless its document
+   * left meanwhile. A load since then was that document's own, so the next
+   * one without a hello still closes the gate. */
+  settled(ok: boolean): void {
+    this.open = ok;
+  }
+
   /** The frame loaded a document. True when no matching hello came since the
    * previous load: the gate closed, and the page and its pins are forgotten. */
   load(): boolean {

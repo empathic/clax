@@ -1,7 +1,7 @@
 // The artifact view's state and behaviour, framework-free. Components render
 // `state` and call the intent methods; the frame is a FrameHost the mount
 // gives it.
-import { type Anchor, type AnchorResult, INDEX_FILE, type ShellToBridge } from "../../../bridge/src/protocol";
+import { type Anchor, type AnchorResult, type BridgeToShell, type FromLoad, INDEX_FILE, type ShellToBridge } from "../../../bridge/src/protocol";
 import { approveCapabilities } from "../caps/approval";
 import { ApiError, type Artifact, type Attention, type ContentSecurityPolicy, type PendingCapabilities, type SampleStatus, type TagRef, type Version, getArtifact, getToken } from "../api";
 import { getDrafts, getSampleStatus, putLooked, putSeen } from "./view-api";
@@ -30,6 +30,7 @@ import type { Boot } from "./boot";
 import { CAPTURE_LATE, type Draft, MAX_CLIP_BYTES, captureWait, nextDraft, respaced, withClip } from "./composer-model";
 import type { ArtifactStream } from "./artifact-stream";
 import { FrameGate } from "./frame-gate";
+import { FrameLoad } from "./frame-load";
 import type { PresenceView } from "./presence-model";
 import type { Presence, PresenceReporter } from "./presence-reporter";
 import type { FrameHost } from "./frame-host";
@@ -266,6 +267,8 @@ const threadIds = (ts: Thread[]) => ts.map(t => t.id).join(",");
 /** How long a thread the address names waits for its card to render. */
 const REVEAL_MS = 5000;
 
+type Hello = Extract<BridgeToShell, { type: "clax:hello" }>;
+
 export class ArtifactController {
   readonly state: Store<ViewState>;
   readonly id: string;
@@ -324,6 +327,8 @@ export class ArtifactController {
   // (see FrameGate).
   /** @internal */
   readonly gate = new FrameGate();
+  /** Which document of a frame on a path is the page (see FrameLoad). */
+  private readonly frameLoad = new FrameLoad();
   private readonly anchorIds = new AnchorHandles();
   /** @internal */
   readonly threadLoad: ThreadSync;
@@ -773,6 +778,7 @@ export class ArtifactController {
     if (this.gateFor !== key) {
       this.gateFor = key;
       this.gate.reset();
+      this.frameLoad.leave();
       this.failedParts.clear();
       this.forgetBlocked();
       if (s.openInTab) this.set({ openInTab: null });
@@ -926,8 +932,9 @@ export class ArtifactController {
     // A draft never greets: its redemption's load ends the handshake.
     const hs = this.hs;
     if (hs?.phase === "code" && !hs.page && hs.el === this.frame?.el) hs.phase = "done";
-    const wasOpen = this.gate.open;
+    const wasOpen = this.gate.open || this.frameLoad.waiting;
     if (this.gate.load()) {
+      this.frameLoad.drop();
       this.leaveDocument();
       this.failedParts.clear();
       this.forgetBlocked();
@@ -969,6 +976,7 @@ export class ArtifactController {
     this.frameHash = hash;
     this.pendingFragment = null;
     this.gate.close();
+    this.frameLoad.leave();
     this.leaveDocument();
     this.failedParts.clear();
     this.forgetBlocked();
@@ -1384,6 +1392,7 @@ export class ArtifactController {
    * until the next document greets. A page that posts this itself only cuts
    * itself off, as `clax:cancel` only turns its own comment mode off. */
   private frameLeft(): void {
+    this.frameLoad.leave();
     this.gate.bye();
     this.leaveDocument();
     this.failedParts.clear();
@@ -1398,6 +1407,108 @@ export class ArtifactController {
     this.liveView?.left();
   }
 
+  /** The page a hello names (`INDEX_FILE` for none). */
+  private fileOf(m: Hello): string {
+    return typeof m.file === "string" && m.file ? m.file : INDEX_FILE;
+  }
+
+  /** Whether a hello is the shown version's page. A stale or foreign document
+   * in the frame, or one naming a page this version does not hold, gets no
+   * welcome, no anchors, and no pins; nor does a draft page, which is never
+   * the version's page (its agent's script may greet as one: it gets no
+   * capability). */
+  private greets(m: Hello): boolean {
+    return this.s.showDraft === null && helloMatches(m, this.id, this.shown()) && this.holds(this.fileOf(m));
+  }
+
+  /** A hello with a new value `load` came from a frame on a path: the page
+   * before it is gone, and this one is welcomed once the daemon confirms the
+   * value for this load (`FrameLoad`). When Clax was not reached, the frame
+   * loads the page again at Clax's next answer. */
+  private async vouch(m: Hello, load: unknown): Promise<void> {
+    const ok = this.greets(m);
+    const value = this.frameLoad.ask(ok ? load : null);
+    this.gate.bye();
+    this.leaveDocument();
+    this.failedParts.clear();
+    this.forgetBlocked();
+    this.set({ file: null, resolved: {} });
+    if (value === null) return;
+    this.gate.asked();
+    const win = this.frameWin();
+    const file = this.fileOf(m);
+    let known = false;
+    let away = false;
+    try {
+      const token = await getToken();
+      await readJson(await fetch(`/api/artifacts/${encodeURIComponent(this.id)}/frame-load`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ value, version: m.version, file }),
+      }));
+      known = true;
+    } catch (e) { away = unreached(e); }
+    if (this.disposed || this.frameWin() !== win) return;
+    if (away) {
+      const off = onBack(() => {
+        off();
+        if (this.disposed || this.frameWin() !== win || !this.frameLoad.asks(value)) return;
+        // Without the fragment, which alone would load nothing; the page is
+        // sent to it once it greets.
+        const hash = location.hash;
+        this.navigateFrame(file, true);
+        this.frameHash = hash;
+        this.pendingFragment = hash || null;
+      });
+      this.life.defer(off);
+      return;
+    }
+    if (!this.frameLoad.answered(value, known)) return;
+    // Judged again: a draft may be shown by now.
+    this.gate.settled(this.greets(m));
+    this.greeted(m);
+  }
+
+  /** A hello was judged (the gate says how): the page is welcomed and sent
+   * what it is to show, or forgotten. */
+  private greeted(m: Hello): void {
+    if (this.hs?.phase === "code") this.hs.phase = "done";
+    this.pendingPick = null;
+    this.failedParts.clear();
+    // Another document's reports go with it; the same document greeting
+    // again (`again`) tells them again after its welcome.
+    if (m.again !== true || !this.gate.open) this.forgetBlocked();
+    this.set({ resolved: {} });
+    this.anchorIds.forget();
+    if (!this.gate.open) { this.leaveDocument(); this.set({ file: null }); return; }
+    const file = this.fileOf(m);
+    this.host?.reset();
+    this.set({ file });
+    // The address bar follows the frame to another page. A link the page
+    // handed over already pushed its URL; any other navigation (a script,
+    // a form) made the frame's own history entry, so the URL is replaced.
+    const r = parseShellPath(location.pathname);
+    if (r.kind !== "artifact" || r.file !== file) setUrl(this.here(this.pinnedVersion) + location.hash);
+    // A fragment the page was not sent to (an adopted frame's, or one
+    // the address bar moved to before it greeted) goes first, so the
+    // page reports it after the welcome rather than its own.
+    if (this.pendingFragment !== null) {
+      this.send({ type: "clax:hash", hash: this.pendingFragment });
+      this.pendingFragment = null;
+    }
+    this.send({ type: "clax:welcome", mode: this.s.commenting ? "comment" : "view", ...this.app?.welcome(file, m.again === true), ...(shellTheme() ? { theme: shellTheme()! } : {}) });
+    this.resolveAll();
+    this.sendFocus();
+    this.liveView?.hello();
+    const p = this.pendingScroll;
+    if (p) {
+      // The jump's page greeted: scroll there. Another page greeted: the
+      // viewer moved on, so the jump is dropped without a notice.
+      this.clearPending();
+      if (p.thread.anchor.file === file) this.send({ type: "clax:scroll-to", anchor: p.thread.anchor, sameVersion: p.thread.version_n === this.shown() });
+    }
+  }
+
   /** `waited`: a pick start judged again after waiting for the app host's
    * release attestation (see `clax:pick-start`). */
   private onMessage(e: MessageEvent, waited = false): void {
@@ -1408,55 +1519,23 @@ export class ArtifactController {
       const st = acceptSiteState(e, this.frameWin(), origin);
       if (st) { void this.redeem(hs, st); return; }
     }
-    if (acceptByeFromFrame(e, this.frameWin(), origin)) { this.frameLeft(); return; }
+    if (acceptByeFromFrame(e, this.frameWin(), origin)) {
+      // Not when it is late, from a page before the one that greeted since.
+      if (!this.frameLoad.past((e.data as FromLoad).load)) this.frameLeft();
+      return;
+    }
     const m = acceptFromFrame(e, this.frameWin(), origin);
     if (!m) return;
+    // A frame on a path: its messages count only with the value confirmed for
+    // this load.
+    if (isPathFrame(this.s.origin ?? "") && !this.frameLoad.is((m as FromLoad).load)) {
+      if (m.type === "clax:hello") void this.vouch(m, (m as FromLoad).load);
+      return;
+    }
     switch (m.type) {
       case "clax:no-cookie": this.noCookie(); break;
       case "clax:storage-access": this.storageAnswered(); break;
-      case "clax:hello": {
-        // A stale or foreign document in the frame, or one naming a page
-        // this version does not hold, gets no welcome, no anchors, and no pins;
-        // nor does a draft page, which is never the version's page (its
-        // agent's script may greet as one: it gets no capability).
-        const greeted = typeof m.file === "string" && m.file ? m.file : INDEX_FILE;
-        this.gate.hello(this.s.showDraft === null && helloMatches(m, this.id, this.shown()) && this.holds(greeted));
-        if (this.hs?.phase === "code") this.hs.phase = "done";
-        this.pendingPick = null;
-        this.failedParts.clear();
-        // Another document's reports go with it; the same document greeting
-        // again (`again`) tells them again after its welcome.
-        if (m.again !== true || !this.gate.open) this.forgetBlocked();
-        this.set({ resolved: {} });
-        this.anchorIds.forget();
-        if (!this.gate.open) { this.leaveDocument(); this.set({ file: null }); break; }
-        this.host?.reset();
-        this.set({ file: greeted });
-        // The address bar follows the frame to another page. A link the page
-        // handed over already pushed its URL; any other navigation (a script,
-        // a form) made the frame's own history entry, so the URL is replaced.
-        const r = parseShellPath(location.pathname);
-        if (r.kind !== "artifact" || r.file !== greeted) setUrl(this.here(this.pinnedVersion) + location.hash);
-        // A fragment the page was not sent to (an adopted frame's, or one
-        // the address bar moved to before it greeted) goes first, so the
-        // page reports it after the welcome rather than its own.
-        if (this.pendingFragment !== null) {
-          this.send({ type: "clax:hash", hash: this.pendingFragment });
-          this.pendingFragment = null;
-        }
-        this.send({ type: "clax:welcome", mode: this.s.commenting ? "comment" : "view", ...this.app?.welcome(greeted, m.again === true), ...(shellTheme() ? { theme: shellTheme()! } : {}) });
-        this.resolveAll();
-        this.sendFocus();
-        this.liveView?.hello();
-        const p = this.pendingScroll;
-        if (p) {
-          // The jump's page greeted: scroll there. Another page greeted: the
-          // viewer moved on, so the jump is dropped without a notice.
-          this.clearPending();
-          if (p.thread.anchor.file === greeted) this.send({ type: "clax:scroll-to", anchor: p.thread.anchor, sameVersion: p.thread.version_n === this.shown() });
-        }
-        break;
-      }
+      case "clax:hello": this.gate.hello(this.greets(m)); this.greeted(m); break;
       case "clax:pick-start": {
         // The viewer's pick itself: taken only in comment mode and while the
         // viewer's latest input went to the frame (`frameGesture`, the

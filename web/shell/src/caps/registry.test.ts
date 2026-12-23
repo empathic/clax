@@ -41,6 +41,7 @@ async function registry(): Promise<{ REGISTRY: Record<string, HandlerFactory>; l
   vi.doMock("./artifact", async orig => { await gate; return orig(); });
   vi.doMock("./device", async orig => { await gate; return orig(); });
   vi.doMock("./shell", async orig => { await gate; return orig(); });
+  vi.doMock("./webauthn", async orig => { await gate; return orig(); });
   at.unwatch.push((await import("./gesture")).unwatchShell);
   const { REGISTRY } = await import("./registry");
   return { REGISTRY, link: (await import("./device-link")).deviceLink };
@@ -66,6 +67,23 @@ describe("a lazy capability judges the viewer's gesture when the call arrives, n
     at.open();
     await expect(call).resolves.toEqual({ version: "4" });
     expect(fetched.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true);
+  });
+
+  it("webauthn.approve with no gesture asks before it reads anything though the viewer clicks while the chunk loads", async () => {
+    const fetched = stubDaemon();
+    Object.defineProperty(navigator, "credentials", { value: { get: vi.fn() }, configurable: true });
+    const prompt = vi.fn(async (_p: unknown) => "deny" as const);
+    const { REGISTRY } = await registry();
+    at.verdict = "no_gesture";
+    const owner = { ...env(), declared: { webauthn: { paths: ["/approve/v1/"] } }, prompt } as unknown as CapEnv;
+    const call = REGISTRY.webauthn(owner, null as never).call("approve", [{ challenge: "/approve/v1/challenge/i1", assertion: "/approve/v1/assertion/i1" }]);
+    const refused = expect(call).rejects.toMatchObject({ code: "cancelled" });
+    await settle();
+    at.verdict = "ok";
+    at.open();
+    await refused;
+    expect(prompt.mock.calls.map(([p]) => (p as { title: string }).title)).toEqual(["See a request to approve or decline?"]);
+    expect(fetched.mock.calls.map(([url]) => url)).not.toContain("/approve/v1/challenge/i1");
   });
 
   it("artifact.publish with no gesture is refused though the viewer clicks while the chunk loads", async () => {
