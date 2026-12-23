@@ -51,7 +51,12 @@ the runbook is `docs/usage.md`, "Releasing". The `dev` environment
    GitHub release `vX.Y.Z` from its files, carries the release and the
    plugins' pin to `main` as the release App ("The release App", below),
    publishes the Pi package from `main` and tears staging down. Nothing
-   else pushes to `prod`, which never holds the pin.
+   else pushes to `prod`, which never holds the pin. GitHub shows an
+   approval it waits for (Deploy prod's `production`, Publish Pi
+   package's `npm`) only on the run's own page, and a run queued behind
+   it shows nothing: `just release` with no version lists every run
+   waiting on an approval, what is queued behind it and whether it is
+   stale (docs/usage.md, "What `just release` does").
 5. The SDK package, `@empathic/clax-client-sdk`, is not part of this:
    `just release-sdk X.Y.Z`, run by hand, tags `sdk-vX.Y.Z` on `main` and
    publishes it from there (docs/usage.md, "Releasing the SDK package"),

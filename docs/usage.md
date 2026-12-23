@@ -1741,7 +1741,7 @@ staging; merging it releases it. The only local step is cutting it.
    prod run and carried to `main` (the `carry/<version>` pull request
    merged). Preflight refuses until then, naming what to wait for
    ("What `just release` does", below); `just release` with no version
-   lists what is unfinished.
+   lists what is unfinished, and every run waiting on your approval.
 
 2. **Try staging.** On every push to `release/<version>`, `staging.yml`
    builds the release candidate once (the binaries with `SHA256SUMS`, and
@@ -1842,7 +1842,20 @@ one's push depends on them (`crates/clax-worker/README.md`).
 between). With no version, it prints the current release, the versions
 `origin/prod` and `origin/main` are at (with `main`'s pin), any release
 pull request open into `prod`, what is unfinished of the release before,
-and the next patch, minor and major versions, and changes nothing. Given a version, the steps run in order, each once the one before
+every run waiting on your approval, and the next patch, minor and major
+versions, and changes nothing. The runs waiting on you are those of
+Deploy prod, Publish Pi package and staging whose job waits on an
+environment's approval (`production`, `npm`, `staging`), which GitHub
+shows only on the run's own page: each with what it is for (the version
+at its commit), the environment, how long it has waited and its URL; the
+later runs of its workflow queued behind it (Publish Pi package's
+concurrency group runs one at a time and never cancels, so an
+unanswered approval holds back every later publish); and, as stale, one
+that has waited more than a day (`STALE_WAIT_SECONDS`) or that a newer
+tag supersedes, with the advice to reject a superseded one rather than
+approve it (approving runs it for its old commit). When nothing waits it
+says so; when GitHub cannot be read (`gh` not signed in), that it could
+not check. A dry run ends with the same list. Given a version, the steps run in order, each once the one before
 it is done, and the dry run lists them, with Deploy prod's jobs after the
 merge and which of them run at once. Until `origin/prod`'s version is the
 release's, it prepares the pull request (steps 2-9), in a worktree of its

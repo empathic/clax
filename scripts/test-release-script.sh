@@ -119,7 +119,22 @@ case "$1 $2" in
         url="https://github.com/$GH_REPO/pull/7"
         echo "OPEN $url" > "$S/pr"
         echo "$url" ;;
+    "api repos/$GH_REPO/actions/runs/"*/pending_deployments)
+        # The --jq filter's answer: the environments run N waits on.
+        id="${2#repos/"$GH_REPO"/actions/runs/}"
+        cat "$S/envs-${id%/pending_deployments}" 2>/dev/null || true ;;
     "run list")
+        # Runs waiting on an approval, and pending ones: the --jq filter's
+        # answer, $FAKE_STATE/waiting-<workflow> ("ID\tCREATED\tUPDATED\tSHA\t
+        # URL\tNAME\tTITLE" lines) and $FAKE_STATE/pending-<workflow> (created
+        # times, one line); nothing without them. Both fail while
+        # $FAKE_STATE/runs-fail exists.
+        st="$(flag --status "$@")"
+        if [ "$st" = waiting ] || [ "$st" = pending ]; then
+            if [ -e "$S/runs-fail" ]; then echo "HTTP 401: Bad credentials (fake)" >&2; exit 1; fi
+            cat "$S/$st-$(flag --workflow "$@")" 2>/dev/null || true
+            exit 0
+        fi
         case "$(flag --workflow "$@")" in
             deploy-prod.yml)
                 # The --jq filter's answer: the run's URL, or "" with none;
@@ -385,7 +400,7 @@ case_1() {
         && has "10. [todo] Merge the pull request (you, on GitHub): once CI and staging pass, merge it (Create a merge commit)" \
         && has "  Then Deploy prod runs on the merge, each job once those it follows are done:" \
         && has "reel                after candidate" \
-        && ! has "11. " && has "starts at step 2" && has "ok: preparing 0.6.0 from origin/prod (at 0.5.0)" && ! has ", clean,"; then
+        && ! has "11. " && has "starts at step 2" && has "Waiting on you: nothing" && has "ok: preparing 0.6.0 from origin/prod (at 0.5.0)" && ! has ", clean,"; then
         pass "a dry run checks, prints the plan and changes nothing"
     else fail "a dry run checks, prints the plan and changes nothing (rc=$rc: $(cat "$C/out"))"; fi
 }
@@ -998,6 +1013,7 @@ case_42() {
     if [ "$rc" = 0 ] && [ "$before" = "$(snapshot)" ] && [ -z "$(actions)" ] \
         && has "The current release: 0.5.0" && has "origin's newest release tag: v0.5.0" \
         && has "origin/prod: 0.5.0" && has "origin/main: 0.5.0" && ! has "under way" && ! has "unfinished" \
+        && has "Waiting on you: nothing (no run of deploy-prod.yml publish-pi.yml staging.yml waits on an approval)" \
         && has "The next release, one of:" \
         && has "just release 0.5.1    a patch" && has "just release 0.6.0    a minor release" \
         && has "just release 1.0.0    a major release"; then
@@ -1022,9 +1038,59 @@ case_42() {
     else fail "the act flag with no version (rc=$rc: $(cat "$C/out"))"; fi
 }
 
+case_44() {
+    # --- no version: the runs that wait on the owner's approval ---------------------
+    # A Publish Pi package run waits on npm, its title naming main's commit
+    # (0.5.0), made 50 minutes ago and waiting for 5, with one later run
+    # queued behind it and one from before it.
+    new_case
+    printf '501\t%s\t%s\t%s\thttps://github.com/empathic/clax-test/actions/runs/501\tPublish Pi package\tPublish Pi package %s\n' \
+        $((1000000 - 3000)) $((1000000 - 300)) "$PROD0" "$MAIN0" > "$FAKE_STATE/waiting-publish-pi.yml"
+    echo "$((1000000 - 900)) $((1000000 - 4000))" > "$FAKE_STATE/pending-publish-pi.yml"
+    echo npm > "$FAKE_STATE/envs-501"
+    : > "$FAKE_STATE/calls"
+    release; rc=$?
+    if [ "$rc" = 0 ] && has "Waiting on you (GitHub shows these only on each run's page; approve or reject under Review deployments):" \
+        && has "  Publish Pi package (publish-pi.yml), for 0.5.0 (commit ${MAIN0:0:12}): waits on the npm environment's approval, for 5m00s; https://github.com/empathic/clax-test/actions/runs/501" \
+        && has "    1 later run is queued behind it, and starts only once this one ends" && ! has "stale" \
+        && has "The next release, one of:" \
+        && [ "$(grep -c '^gh run list --workflow .* --status waiting ' "$FAKE_STATE/calls")" = 3 ] \
+        && [ "$(grep -c '^gh api ' "$FAKE_STATE/calls")" = 1 ]; then
+        pass "with no version, it names a run waiting on an approval and the run queued behind it"
+    else fail "with no version, a waiting run (rc=$rc: $(cat "$FAKE_STATE/calls"); $(cat "$C/out"))"; fi
+    # Once v0.6.0 is tagged, the 0.5.0 publish is superseded: reject it.
+    o tag v0.6.0 prod
+    release; rc=$?
+    if [ "$rc" = 0 ] && has "    stale: v0.6.0 supersedes 0.5.0; reject it, do not approve it (approving runs it for its old commit)"; then
+        pass "with no version, a waiting run a newer release supersedes is stale, to be rejected"
+    else fail "with no version, a superseded waiting run (rc=$rc: $(cat "$C/out"))"; fi
+}
+case_44b() {
+    # A Deploy prod run on a commit not here waits on production for 27
+    # hours, nothing behind it, and no environment readable: stale by its
+    # wait alone.
+    new_case
+    printf '601\t%s\t%s\t%s\thttps://github.com/empathic/clax-test/actions/runs/601\tDeploy prod\tMerge pull request #9 from empathic/release/0.5.1\n' \
+        $((1000000 - 98000)) $((1000000 - 97200)) 0123456789abcdef0123456789abcdef01234567 > "$FAKE_STATE/waiting-deploy-prod.yml"
+    release; rc=$?
+    if [ "$rc" = 0 ] \
+        && has "  Deploy prod (deploy-prod.yml), \"Merge pull request #9 from empathic/release/0.5.1\": waits on an approval, for 1d03h; https://github.com/empathic/clax-test/actions/runs/601" \
+        && has "    stale: it has waited more than 1d00h; approve it only if its commit is still what to ship, else reject it (approving runs it for its old commit)" \
+        && ! has "queued behind"; then
+        pass "with no version, a run that has waited more than a day is stale"
+    else fail "with no version, a stale waiting run (rc=$rc: $(cat "$C/out"))"; fi
+    # GitHub cannot be read: it says it could not check, and goes on.
+    : > "$FAKE_STATE/runs-fail"
+    release; rc=$?
+    if [ "$rc" = 0 ] && has "Waiting on you: could not check (gh run list --workflow deploy-prod.yml --status waiting failed; is gh signed in?)" \
+        && ! has "Deploy prod (deploy-prod.yml)" && has "just release 0.5.1    a patch"; then
+        pass "with no version, a failing GitHub API leaves the waiting runs unchecked, saying so"
+    else fail "with no version, the API failing (rc=$rc: $(cat "$C/out"))"; fi
+}
+
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 [ "$JOBS" -le 8 ] || JOBS=8
-CASES="case_1 case_2 case_2b case_2c case_3 case_3b case_3c case_3d case_3d2 case_3d3 case_3e case_43 case_43b case_43c case_43d case_17 case_17b case_17c case_3f case_18 case_18b case_19 case_21 case_22 case_22b case_22c case_23 case_24 case_25 case_26 case_27 case_29 case_30 case_31 case_31b case_31c case_32 case_33 case_36 case_37 case_38 case_39 case_40 case_40b case_41 case_42"
+CASES="case_1 case_2 case_2b case_2c case_3 case_3b case_3c case_3d case_3d2 case_3d3 case_3e case_43 case_43b case_43c case_43d case_17 case_17b case_17c case_3f case_18 case_18b case_19 case_21 case_22 case_22b case_22c case_23 case_24 case_25 case_26 case_27 case_29 case_30 case_31 case_31b case_31c case_32 case_33 case_36 case_37 case_38 case_39 case_40 case_40b case_41 case_42 case_44 case_44b"
 # A case's subshell exits 0 once its last check has run; one that dies on
 # the way (an unbound variable under set -u, say) exits otherwise, and fails
 # the gate whatever it printed before. Each case's status is collected by its

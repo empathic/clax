@@ -14,9 +14,10 @@
 # tag, or origin/prod's version when that is newer), the versions origin's
 # prod and main are at (and main's pin), any release pull request open
 # into prod, what is unfinished of the release before (see "The release
-# before" below), and the next patch, minor and major versions, as the
-# commands that cut them; it
-# changes nothing (it fetches origin's main and prod).
+# before" below), the workflow runs waiting on the owner's approval (see
+# waiting below; a dry run ends with them too), and the next patch, minor
+# and major versions, as the commands that cut them; it changes nothing (it
+# fetches origin's main and prod).
 #
 # The dry run, the default, runs the read-only checks and prints every step
 # with whether it is done already; it changes nothing (it fetches origin's
@@ -177,10 +178,11 @@ logged() {
 now() {
     if [ -n "${CLAX_RELEASE_NOW_FILE:-}" ]; then cat "$CLAX_RELEASE_NOW_FILE"; else date +%s; fi
 }
-# A duration in seconds as 45s, 3m12s or 1h05m.
+# A duration in seconds as 45s, 3m12s, 1h05m or 8d02h.
 dur() {
     local s="$1"
-    if [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+    if [ "$s" -ge 86400 ]; then printf '%dd%02dh' $((s / 86400)) $((s % 86400 / 3600))
+    elif [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
     elif [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s / 60)) $((s % 60))
     else printf '%ds' "$s"; fi
 }
@@ -327,6 +329,70 @@ newest_tag() {
 deploy_run() {
     gh run list --workflow deploy-prod.yml --commit "$1" --limit 10 --json event,status,conclusion,url \
         --jq '[.[] | select(.event != "schedule")][0] // empty | "\(.status)/\(.conclusion // "") \(.url)"'
+}
+
+# The workflows of the release whose jobs run in an environment that may
+# wait on the owner's approval: GitHub shows such a wait only on the run's
+# own page, and a run its concurrency group queues behind one shows nothing.
+WAIT_WORKFLOWS=(deploy-prod.yml publish-pi.yml staging.yml)
+# A run that has waited this long is stale.
+STALE_WAIT_SECONDS=86400
+# Prints, under a heading, each run of WAIT_WORKFLOWS that waits on an
+# environment's approval: what it is for, the environment, how long it has
+# waited (since the run last changed, which its wait did), its URL, the runs
+# of its workflow queued behind it, and, once it has waited
+# STALE_WAIT_SECONDS or a newer release supersedes it, what to do. GitHub's
+# repository-wide list does not filter by "waiting"; each workflow's does:
+# one call per workflow, then per waiting run its pending deployments and
+# its workflow's pending runs. $1 is origin's newest tag's X.Y.Z, or
+# nothing.
+waiting() {
+    local newest="$1" wf runs line id born at sha url name title commit v envs pend behind n waited t
+    local -a found=()
+    for wf in "${WAIT_WORKFLOWS[@]}"; do
+        runs="$(gh run list --workflow "$wf" --status waiting --limit 10 --json databaseId,createdAt,updatedAt,headSha,url,workflowName,displayTitle \
+            --jq '.[] | "\(.databaseId)\t\(.createdAt | fromdateiso8601)\t\(.updatedAt | fromdateiso8601)\t\(.headSha)\t\(.url)\t\(.workflowName)\t\(.displayTitle)"' 2>/dev/null)" \
+            || { say ""; say "Waiting on you: could not check (gh run list --workflow $wf --status waiting failed; is gh signed in?)"; return 0; }
+        while IFS= read -r line; do
+            [ -n "$line" ] && found+=("$wf	$line")
+        done <<< "$runs"
+    done
+    say ""
+    if [ "${#found[@]}" = 0 ]; then
+        say "Waiting on you: nothing (no run of ${WAIT_WORKFLOWS[*]} waits on an approval)"
+        return 0
+    fi
+    say "Waiting on you (GitHub shows these only on each run's page; approve or reject under Review deployments):"
+    for line in "${found[@]}"; do
+        IFS=$'\t' read -r wf id born at sha url name title <<< "$line"
+        # The commit it is for: the one its title names (Publish Pi package
+        # names the one it publishes), else the run's head.
+        commit="${title##* }"
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || commit="$sha"
+        v="$(version_at "$commit")" || v=""
+        envs="$(gh api "repos/$GH_REPO/actions/runs/$id/pending_deployments" --jq '[.[].environment.name] | join(", ")' 2>/dev/null)" || envs=""
+        waited=$(($(now) - at))
+        [ "$waited" -ge 0 ] || waited=0
+        if [ -n "$v" ]; then t="for $v (commit ${commit:0:12})"; else t="\"$title\""; fi
+        if [ -n "$envs" ]; then envs="the $envs environment's approval"; else envs="an approval"; fi
+        say "  $name ($wf), $t: waits on $envs, for $(dur "$waited"); $url"
+        # Later runs its concurrency group holds back: pending, no job started.
+        pend="$(gh run list --workflow "$wf" --status pending --limit 20 --json createdAt \
+            --jq '[.[] | .createdAt | fromdateiso8601 | tostring] | join(" ")' 2>/dev/null)" || pend="?"
+        if [ "$pend" = "?" ]; then
+            say "    could not check what is queued behind it (gh run list --workflow $wf --status pending failed)"
+        else
+            behind=0
+            for n in $pend; do [ "$n" -le "$born" ] || behind=$((behind + 1)); done
+            if [ "$behind" = 1 ]; then say "    1 later run is queued behind it, and starts only once this one ends"
+            elif [ "$behind" -gt 1 ]; then say "    $behind later runs are queued behind it, and start only once this one ends"; fi
+        fi
+        if [ -n "$v" ] && [ -n "$newest" ] && semver_ok "$v" && [ "$(ver_cmp "$newest" "$v")" = 1 ]; then
+            say "    stale: v$newest supersedes $v; reject it, do not approve it (approving runs it for its old commit)"
+        elif [ "$waited" -ge "$STALE_WAIT_SECONDS" ]; then
+            say "    stale: it has waited more than $(dur "$STALE_WAIT_SECONDS"); approve it only if ${v:-its commit} is still what to ship, else reject it (approving runs it for its old commit)"
+        fi
+    done
 }
 
 # The release before (the header's "The release before"): what is
@@ -766,6 +832,7 @@ versions() {
     unfinished "$remote" || UNFINISHED=("unknown: $UNFINISHED_ERR")
     for r in ${UNFINISHED[@]+"${UNFINISHED[@]}"}; do say "  unfinished: $r"; done
     if [ -n "$BUILT_ON" ]; then say "  note: $BUILT_ON"; fi
+    waiting "$newest"
     read -r patch minor major <<< "$(next_versions "${cur:-0.0.0}")"
     say ""
     if [ "${#UNFINISHED[@]}" -gt 0 ]; then
@@ -885,6 +952,7 @@ if [ "$ACT" = 0 ]; then
         exit 1
     fi
     say "A run with $ACT_FLAG starts at step $NEXT. Nothing was changed."
+    waiting "$(newest_tag "$(g ls-remote --tags --refs origin 'v*' 2>/dev/null)")"
     exit 0
 fi
 
