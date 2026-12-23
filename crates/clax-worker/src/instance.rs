@@ -439,7 +439,7 @@ pub(crate) struct Host {
     pub(crate) absent: RefCell<Option<Rc<Instance>>>,
     /// In the artifact role, what is to be sent to the instance and is not
     /// yet (`crate::clax`), read from its storage at its first use.
-    pub(crate) outbox: clax_http::clax_link::Outbox,
+    pub(crate) outbox: Rc<clax_http::clax_link::Outbox>,
 }
 
 /// How long `GET /api/admin/web` waits for the web source's check
@@ -504,6 +504,29 @@ pub(crate) async fn alarm_soon(storage: &worker::Storage, cached: &Cell<Option<O
 
 fn now_ms() -> f64 {
     js_sys::Date::now()
+}
+
+/// Sets `state`'s alarm `wait` from now, at least [`MIN_ALARM_MS`], unless
+/// one is set sooner; `known` ([`Host::alarm_known`]) is then unknown, so
+/// the next [`Host::schedule`] reads it again.
+pub(crate) async fn alarm_within(
+    state: &State,
+    wait: std::time::Duration,
+    known: &Cell<Option<Option<f64>>>,
+) {
+    let storage = state.storage();
+    let wait = (wait.as_millis() as f64).max(MIN_ALARM_MS);
+    let at = now_ms() + wait;
+    let sooner = matches!(storage.get_alarm().await, Ok(Some(set)) if (set as f64) <= at);
+    if !sooner
+        && storage
+            .set_alarm(std::time::Duration::from_millis(wait as u64))
+            .await
+            .is_err()
+    {
+        worker::console_warn!("a clax's alarm was not set for what waits for the instance");
+    }
+    known.set(None);
 }
 
 /// `bytes` random bytes from the platform's cryptographic source
@@ -1803,6 +1826,12 @@ impl Host {
             .reduce(f64::min)
     }
 
+    /// The alarm's time as this object knows it ([`Host::schedule`]), for a
+    /// task of its own that sets the alarm ([`alarm_within`]).
+    pub(crate) fn alarm_known(&self) -> Rc<Cell<Option<Option<f64>>>> {
+        self.alarm.clone()
+    }
+
     /// What every event ends with: the seats and presence kept, and the
     /// alarm set for the next due work, no sooner than [`MIN_ALARM_MS`]
     /// from now, unless one already set fires first; deleted when nothing
@@ -1827,7 +1856,7 @@ impl Host {
                 let sweep = inst.app.next_sweep_in().map(|d| now + d.as_millis() as f64);
                 // Later after each failed send in a row.
                 let retry = self.outbox.retry_in().map_or(0.0, |d| d.as_millis() as f64);
-                let waiting = (self.outbox_waiting() || inst.app.analytics.handed_waiting())
+                let waiting = (self.outbox_due() || inst.app.analytics.handed_waiting())
                     .then_some(now + retry);
                 match (sweep, waiting) {
                     (Some(a), Some(b)) => Some(a.min(b)),
@@ -2344,7 +2373,7 @@ impl Host {
             refused: Cell::new(false),
             sync_complete: Cell::new(false),
             absent: RefCell::new(None),
-            outbox: clax_http::clax_link::Outbox::default(),
+            outbox: Rc::default(),
         }
     }
 
@@ -2479,9 +2508,10 @@ impl Host {
         crate::clax::as_owner(&mut req, &inst.app.token);
         self.revive(&inst).await;
         let mut res = inst.router.clone().call(req).await.map_err(rust_err)?;
-        // Before the answer leaves: the instance hears what the page's
-        // request changed of its documents (`crate::clax`).
-        self.tell_instance(&inst, false).await;
+        // The instance hears what the page's request changed of its
+        // documents (`crate::clax`), kept first, sent after the answer
+        // leaves: the answer never waits for it.
+        self.tell_instance_soon(&inst);
         let out = match Self::opened(&mut res) {
             Some((carried, att)) => self.accept(&inst, carried, att),
             None => {

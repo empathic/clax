@@ -105,10 +105,13 @@
 //! module docs state what the instance trusts of them):
 //!
 //! - `POST /_internal/clax/docs` `{artifact, changes}`: after a site
-//!   request whose page changed its documents, before the answer leaves,
-//!   the changes its own bus carried (`clax_http::clax_link::DocsHeard`);
-//!   the instance publishes them and makes up its audit copies of them
-//!   (204).
+//!   request whose page changed its documents, the changes its own bus
+//!   carried (`clax_http::clax_link::DocsHeard`), kept in the outbox before
+//!   the answer leaves and sent once it has left, so the page's answer never
+//!   waits for the instance nor fails with it; one send runs at a time, and
+//!   the changes of the requests that come meanwhile go together in the
+//!   next. The instance publishes them and makes up its audit copies of
+//!   them (204).
 //! - `POST /_internal/clax/views` `{artifact, batches}`: from its alarm,
 //!   its page views' sums due, as named batches
 //!   (`clax_http::analytics::view_batches`), at most
@@ -147,8 +150,8 @@
 //!
 //! These handed requests and the pulls are the only site requests that
 //! reach the instance as requests; a document write tells it once, after the
-//! request, and page views reach it in batches from the alarm, never per
-//! view. What a call to the instance fails to deliver waits in the
+//! request's answer left (writes that come while a send runs go together),
+//! and page views reach it in batches from the alarm, never per view. What a call to the instance fails to deliver waits in the
 //! object's storage (`outbox`, `clax_http::clax_link::ClaxOutbox`) and is
 //! sent again by its next request's or its alarm's call (the alarm comes
 //! soon while anything waits, later after each failure in a row, up to
@@ -157,12 +160,13 @@
 //!
 //! With `CLAX_TEST_ROUTES` = `1`, `GET /_worker/clax-storage[?needle=…]`
 //! on its site host answers what the object keeps, read without a write
-//! or a server: `{tables, built, holds, copy_taken, copy_stored}`, its
-//! storage's tables, whether it built its server, whether its storage as
-//! a whole (every value of every table, one after another, as one string
+//! or a server: `{tables, built, holds, copy_taken, copy_stored, alarm}`,
+//! its storage's tables, whether it built its server, whether its storage
+//! as a whole (every value of every table, one after another, as one string
 //! of bytes) holds `needle`, the last copy's number its storage keeps
 //! (`COPY_TAKEN_KEY`) and the one its built server's store recorded (each
-//! `null` when there is none); `POST /_worker/clax-forget` there makes the object forget its
+//! `null` when there is none), and whether its alarm is set;
+//! `POST /_worker/clax-forget` there makes the object forget its
 //! copy, its storage deleted, as an object made before any copy was sent
 //! holds none; and `POST /_worker/clax-alarm` there runs its alarm now.
 //!
@@ -463,7 +467,7 @@ impl Host {
         }
         let test_routes = crate::instance::var(&self.env, "CLAX_TEST_ROUTES") == "1";
         if test_routes && url.path() == STORAGE_PATH {
-            return self.storage_probe(&url);
+            return self.storage_probe(&url).await;
         }
         if test_routes && url.path() == FORGET_PATH && req.method() == worker::Method::Post {
             return self.forget_copy().await;
@@ -806,7 +810,7 @@ impl Host {
         }
         if let Some(h) = &old.heard {
             self.outbox
-                .add_docs(&KeptOutbox(&self.state, &old.app), h.take());
+                .add_docs(&KeptOutbox::new(&self.state, &old.app), h.take());
         }
     }
 
@@ -831,7 +835,7 @@ impl Host {
     /// the storage as a whole holds the `needle` query parameter: every
     /// value of every table, in order, as one string of bytes, so a needle
     /// split across two of the database's pages is found too.
-    fn storage_probe(&self, url: &worker::Url) -> Result<Response> {
+    async fn storage_probe(&self, url: &worker::Url) -> Result<Response> {
         let needle = url
             .query_pairs()
             .find(|(k, _)| k == "needle")
@@ -886,6 +890,7 @@ impl Host {
             "holds": holds,
             "copy_taken": copy_taken,
             "copy_stored": copy_stored,
+            "alarm": self.state.storage().get_alarm().await?.is_some(),
         }))
     }
 
@@ -1089,11 +1094,20 @@ async fn to_instance(env: &Env, path: &str, body: String) -> Result<Response> {
 /// The object's storage of what waits for the instance: its document
 /// changes at [`OUTBOX_KEY`], its view batches in its server's store
 /// (`clax_http::analytics::views_out`).
-struct KeptOutbox<'a>(&'a State, &'a clax_http::state::AppState);
+struct KeptOutbox(State, clax_http::state::AppState);
 
-impl KeptOutbox<'_> {
+impl KeptOutbox {
+    fn new(state: &State, app: &clax_http::state::AppState) -> KeptOutbox {
+        use wasm_bindgen::JsCast;
+        let raw: &wasm_bindgen::JsValue = state.as_raw().as_ref();
+        let raw = raw
+            .clone()
+            .unchecked_into::<worker::worker_sys::DurableObjectState>();
+        KeptOutbox(State::from(raw), app.clone())
+    }
+
     fn read(&self) -> ClaxOutbox {
-        crate::instance::kv_get(self.0, OUTBOX_KEY)
+        crate::instance::kv_get(&self.0, OUTBOX_KEY)
             .ok()
             .flatten()
             .and_then(|j| serde_json::from_str(&j).ok())
@@ -1102,13 +1116,13 @@ impl KeptOutbox<'_> {
 
     fn write(&self, o: &ClaxOutbox) {
         let json = serde_json::to_string(o).unwrap_or_default();
-        if let Err(e) = crate::instance::kv_put(self.0, OUTBOX_KEY, &json) {
+        if let Err(e) = crate::instance::kv_put(&self.0, OUTBOX_KEY, &json) {
             worker::console_warn!("what waits for the instance was not kept: {e}");
         }
     }
 }
 
-impl clax_http::clax_link::OutboxKeep for KeptOutbox<'_> {
+impl clax_http::clax_link::OutboxKeep for KeptOutbox {
     fn load_docs(&self) -> Vec<clax_store::docs::DocChange> {
         self.read().docs
     }
@@ -1148,12 +1162,12 @@ impl clax_http::clax_link::OutboxKeep for KeptOutbox<'_> {
 
 /// A clax's object's calls to the instance for its outbox, naming its
 /// artifact.
-struct ToInstance<'a> {
-    env: &'a Env,
-    aid: &'a str,
+struct ToInstance {
+    env: Env,
+    aid: String,
 }
 
-impl ToInstance<'_> {
+impl ToInstance {
     async fn post<T: serde::Serialize>(
         &self,
         path: &str,
@@ -1164,14 +1178,14 @@ impl ToInstance<'_> {
             body,
         };
         let body = serde_json::to_string(&call).map_err(|e| e.to_string())?;
-        to_instance(self.env, path, body)
+        to_instance(&self.env, path, body)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
     }
 }
 
-impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
+impl clax_http::clax_link::OutboxLink for ToInstance {
     async fn docs(
         &self,
         changes: &[clax_store::docs::DocChange],
@@ -1196,7 +1210,7 @@ impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
             },
         };
         let body = serde_json::to_string(&call).map_err(|e| e.to_string())?;
-        let mut res = to_instance(self.env, VIEWS_PATH, body)
+        let mut res = to_instance(&self.env, VIEWS_PATH, body)
             .await
             .map_err(|e| e.to_string())?;
         res.json().await.map_err(|e| e.to_string())
@@ -1204,9 +1218,11 @@ impl clax_http::clax_link::OutboxLink for ToInstance<'_> {
 }
 
 impl Host {
-    /// Whether something waits for the instance (the alarm comes soon).
-    pub(crate) fn outbox_waiting(&self) -> bool {
-        self.outbox.waiting()
+    /// Whether something waits for the instance that the alarm is to send
+    /// (`clax_http::clax_link::Outbox::due`): not what a send under way
+    /// carries.
+    pub(crate) fn outbox_due(&self) -> bool {
+        self.outbox.due()
     }
 
     /// Tells the instance what a clax's server has for it (see the module
@@ -1219,16 +1235,56 @@ impl Host {
         let Some(aid) = self.artifact.borrow().clone() else {
             return;
         };
-        let keep = KeptOutbox(&self.state, &inst.app);
+        let keep = KeptOutbox::new(&self.state, &inst.app);
         let heard = inst.heard.as_ref().map(|h| h.take()).unwrap_or_default();
         if inst.app.analytics.take_handed_out() {
             self.outbox.views_added();
         }
         let link = ToInstance {
-            env: &self.env,
-            aid: &aid,
+            env: self.env.clone(),
+            aid,
         };
         self.outbox.tell(&link, &keep, heard, with_views).await;
+    }
+
+    /// After a site request: the document changes its server's bus carried
+    /// are kept in the outbox now, and, when any wait, sent to the instance
+    /// on a task of their own, so the request's answer neither waits for
+    /// the instance nor fails with it. One send runs at a time
+    /// (`clax_http::clax_link::Outbox`): the changes of requests that come
+    /// while one runs go together in the next. No alarm is set for what
+    /// that task sends: one that went through leaves none; what fails stays
+    /// kept, and the task sets the alarm for it, which sends it again.
+    pub(crate) fn tell_instance_soon(&self, inst: &Instance) {
+        let Some(aid) = self.artifact.borrow().clone() else {
+            return;
+        };
+        let keep = KeptOutbox::new(&self.state, &inst.app);
+        if inst.app.analytics.take_handed_out() {
+            self.outbox.views_added();
+        }
+        let heard = inst.heard.as_ref().map(|h| h.take()).unwrap_or_default();
+        if heard.is_empty() {
+            return;
+        }
+        self.outbox.add_docs(&keep, heard);
+        self.outbox.sending();
+        let outbox = self.outbox.clone();
+        let alarm = self.alarm_known();
+        let link = ToInstance {
+            env: self.env.clone(),
+            aid,
+        };
+        self.state.wait_until(async move {
+            outbox.tell(&link, &keep, Vec::new(), false).await;
+            outbox.sent();
+            if outbox.due() {
+                let wait = outbox
+                    .retry_in()
+                    .unwrap_or(clax_http::clax_link::RETRY_FIRST);
+                crate::instance::alarm_within(&keep.0, wait, &alarm).await;
+            }
+        });
     }
 
     /// A call of a clax's own server to the instance (see the module docs'
