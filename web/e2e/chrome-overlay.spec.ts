@@ -1064,9 +1064,12 @@ test("the panel shows the live page's questions above its threads, answers one, 
   await panel.eval(`document.querySelector('[data-thread="${far}"] .card-head').click()`);
   const unread = async () => (await api(live, "/api/inbox/summary")).unread as number;
   const tabLabel = () => panel.eval<string>(`document.querySelector("#ptab-inbox")?.getAttribute("aria-label") ?? ""`);
-  // The tab's count is the daemon's: two questions and the new artifact.
-  const counted = async () => `Inbox, ${await unread()} unread`;
+  const waiting = async () => (await api(live, "/api/inbox/summary")).waiting as number;
+  // The tab's count is the daemon's of what waits on the person: the two
+  // questions, and not the new artifact, which is only unread.
+  const counted = async () => `Inbox, ${await waiting()} waiting on you`;
   expect(await unread()).toBe(3);
+  expect(await waiting()).toBe(2);
   await expect.poll(tabLabel).toBe(await counted());
   await shot("page-light");
   await scheme("dark");

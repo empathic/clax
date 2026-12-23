@@ -77,8 +77,10 @@ test("/inbox lists the unread items, opens one and marks it read, and keeps its 
   await expect(group.locator(".gtitle")).toHaveText("Sales dashboard");
   const row = group.locator(".irow", { hasText: "published the page" });
   await expect(row).toHaveAttribute("data-unread", "");
-  await expect(page.locator(".gbar .inbox-link .count")).toHaveText("1");
-  await expect(page).toHaveTitle(/^\(1\) /);
+  // Unread, but nothing that waits on them: no count beside Inbox or in the title.
+  await expect(page.locator(".gbar .inbox-link")).toHaveAccessibleName("Inbox");
+  await expect(page.locator(".gbar .inbox-link .count")).toHaveCount(0);
+  await expect(page).toHaveTitle("Inbox · Clax");
   await page.getByRole("searchbox", { name: "Search the inbox" }).fill("sales");
   await advance(page, 250);
   await expect(page).toHaveURL(/\/inbox\?search=sales$/);

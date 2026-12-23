@@ -218,8 +218,8 @@ for (const theme of THEMES) {
       await expect(card.locator(".esc")).toHaveText("After Ask me here, the terminal's dialog stays open until you press Esc there.");
       await expect(card.getByRole("button", { name: "Ask me here" })).toBeVisible();
       expect(await timeOnFirstLine(card)).toBe(true);
-      // The question and the published item.
-      await expect(page.locator(".gbar .inbox-link .count")).toHaveText("2");
+      // The question waits on them; the published item does not.
+      await expect(page.locator(".gbar .inbox-link .count")).toHaveText("1");
       await shot(page, "inbox-terminal", size, theme);
       await page.goto(`${d.base}/`);
       const sum = page.locator(`.inbox-sum .qcard.in-terminal[data-question="${n.question.id}"]`);

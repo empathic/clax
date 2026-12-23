@@ -1,7 +1,8 @@
 // The inbox end to end against the real daemon (spec
 // 2026-10-06-agent-questions-and-inbox §7, §8, §9.2): an agent's reply arrives
 // unread, opening it marks it read, the read history stays searchable, and
-// Mark all read empties the count.
+// Mark all read reads what is there; the count is of what waits on the
+// person, so a reply that is its open thread's last word stays in it.
 import { mkdirSync } from "node:fs";
 import { test, expect, api, publishAs, registerSession } from "./fixtures";
 import { ask, replyAsAgent, threadAsOwner } from "./questions-helpers";
@@ -20,8 +21,8 @@ test("replies arrive unread, a look marks them read, and history stays searchabl
   const row = unread.locator(".irow", { hasText: "the header is blue" });
   await expect(row).toBeVisible();
   await expect(row).toHaveAttribute("data-unread", "");
-  // The artifact's publication and the reply.
-  await expect(page.locator(".gbar .inbox-link .count")).toHaveText("2");
+  // The reply waits on them; the artifact's publication, unread too, does not.
+  await expect(page.locator(".gbar .inbox-link .count")).toHaveText("1");
   // Opens the thread; the look marks the reply read.
   await row.locator(".open").click();
   await expect(page).toHaveURL(new RegExp(`/a/${artifact.id}`));
@@ -39,10 +40,15 @@ test("replies arrive unread, a look marks them read, and history stays searchabl
   // A second reply comes in while the inbox is open; Mark all read reads it.
   await page.goto(`${d.base}/inbox`);
   await replyAsAgent(d.base, d.token, s.id, artifact.id, tid, "Also bolded the title");
-  await expect(unread.locator(".irow", { hasText: "Also bolded the title" })).toBeVisible();
-  await expect(page.locator(".gbar .inbox-link .count")).not.toHaveText("");
+  const second = unread.locator(".irow", { hasText: "Also bolded the title" });
+  await expect(second).toHaveAttribute("data-unread", "");
+  await expect(page.locator(".gbar .inbox-link .count")).toHaveText("1");
   await page.getByRole("button", { name: "Mark all read" }).click();
-  await expect(page.locator(".gbar .inbox-link .count")).toBeHidden();
+  await expect(second).not.toHaveAttribute("data-unread", "");
+  await expect.poll(async () => (await api(d.base, d.token, "/api/inbox/summary") as { unread: number }).unread).toBe(0);
+  // Read, the reply is still its thread's last word: it waits, and counts.
+  await expect(second).toBeVisible();
+  await expect(page.locator(".gbar .inbox-link .count")).toHaveText("1");
 });
 
 test("lists each page once: new ones open and bold, the rest folded, the Unread chip, a group's Mark read in place, the Page filter", async ({ page, freshDaemon: d }) => {
