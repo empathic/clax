@@ -54,7 +54,7 @@
 
 use crate::error::ApiError;
 use crate::host::SiteRequest;
-use crate::hosted::{MemberRights, cookie_value};
+use crate::hosted::cookie_value;
 use crate::state::AppState;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -62,7 +62,6 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use clax_core::ArtifactId;
-use clax_core::rights::RightType;
 use clax_store::site_sessions::Holder;
 use serde::{Deserialize, Serialize};
 
@@ -468,12 +467,13 @@ pub fn clear_state_cookie(secure: bool, partitioned: bool) -> HeaderValue {
 /// Whether `holder` may read artifact `aid` now, as `GET
 /// /api/artifacts/<id>` decides for them: the owner always on a local
 /// daemon; on a hosted one (`hosted`) the owner, and anywhere a person, by
-/// their scope ([`MemberRights::allows_at`]: within their reach their
-/// rights, beyond it the shares they hold, then the artifact's link), so
-/// on a hosted daemon the owner reads another person's artifact only as
-/// one shared with them or open by its link; a guest and a link viewer
-/// while it is shared by link. No one reads one that is deleted, that does not
-/// exist, or whose maker is revoked.
+/// their scope ([`clax_store::access::read_level`]: within their reach
+/// their rights, beyond it the shares they hold, then the artifact's
+/// link), so on a hosted daemon the owner reads another person's artifact
+/// only as one shared with them or open by its link; a guest and a link
+/// viewer while it is shared by link. No one reads one that is deleted,
+/// that has no version, that does not exist, or (but the owner of a local
+/// daemon) whose maker is revoked.
 ///
 /// # Errors
 /// The store's.
@@ -483,26 +483,33 @@ pub fn holder_reads(
     holder: &Holder,
     aid: &ArtifactId,
 ) -> clax_core::Result<bool> {
-    if st.get_artifact(aid)?.is_none() {
+    use clax_store::access::{Asker, read_level};
+    let Some(record) = st
+        .clax_access(aid.as_str())?
+        .filter(|r| !r.deleted && r.has_version)
+    else {
         return Ok(false);
-    }
-    match holder {
-        Holder::Owner if !hosted => Ok(true),
-        Holder::Owner => {
-            MemberRights::owner(st)?.allows_at(st, (RightType::Artifacts, "read"), aid.as_str())
-        }
+    };
+    let rights;
+    let asker = match holder {
+        Holder::Owner => Asker::Owner { hosted },
         Holder::Person(pid) => {
-            let member = match MemberRights::of_person(st, pid) {
-                Ok(m) => m,
+            rights = match st.person_rights(pid) {
+                Ok(r) => r,
                 Err(clax_core::CoreError::NotFound | clax_core::CoreError::Invalid { .. }) => {
                     return Ok(false);
                 }
                 Err(e) => return Err(e),
             };
-            member.allows_at(st, (RightType::Artifacts, "read"), aid.as_str())
+            Asker::Person {
+                public_id: pid,
+                rights: &rights,
+            }
         }
-        Holder::Guest(_) | Holder::Link => Ok(st.link_access(aid.as_str())?.is_some()),
-    }
+        Holder::Guest(_) => Asker::Guest,
+        Holder::Link => Asker::Link,
+    };
+    Ok(read_level(&record, asker).is_ok())
 }
 
 /// The public origin: hosted mode's, else the local daemon's browser base
