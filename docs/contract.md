@@ -420,6 +420,29 @@ argument, or the artifact's stored root is legacy (as when a page moves
 off the legacy runtime). A warning never refuses the publish; a version
 with nothing to warn of carries no `warnings`.
 
+`warnings` also names each other clax the version cannot frame as it
+stands (see "Framing other claxen"), one string each, reading the same
+files whatever the root contract. Of the HTML pages that hold an
+`<iframe>`, `<frame>`, `<embed>` or `<object>`, their text, markup and
+inline scripts alike:
+
+- one a page names by its shell address, `<shell>/a/<ID>`, which is for a
+  link and is blocked in a frame;
+- one a page names by its site origin that the version does not list in
+  `frame.sites` (nothing is said at `unrestricted`, which needs no list).
+
+A page's text does not say whether an address is linked or framed, so
+these say what holds if the page frames it: the site root to frame
+instead, the `frame.sites` this version declares and the `frame.share` the
+other clax must declare. The artifact itself is never named, nor a clax
+that is declared and named by its site origin; at most 16 are. Then comes
+each clax in the version's `frame.sites` whose active declaration does not
+let this one frame it, when the publisher may read that clax; one they may
+not read, like one that does not exist, is not mentioned. An address in
+another file, or put together at run time, is not seen. A ClaxBot run
+reads the same of its draft: the addresses as `frame` problems of
+`draft.check()`, and all of it in the `warnings` of `draft.publish()`.
+
 With `tags`, the tool first reads the tags there are (`GET /api/tags`): a
 name that is none fails the call with `unknown_tag`, naming the tags there
 are, and nothing is published. Once the version is published, it adds them
@@ -8877,7 +8900,8 @@ capabilities").
 
 Each side's headers follow from its own active declaration alone; neither
 artifact is looked up, and the browser enforces both (the headers a site is
-served with are described under "Security model"):
+served with are described under "Security model"). A publish's `warnings`
+say what is still missing on either side (see `publish`'s result):
 
 - B's live root (its current version's pages and files at paths not under
   `/_clax/`, and a 404 of such a path its current version lacks) carries
