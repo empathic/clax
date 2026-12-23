@@ -1203,9 +1203,10 @@ mod tests {
                         .any(|p| next.starts_with(p))
                 })
                 .map_or(text.len(), |(i, _)| i);
-            if f.file_name()
-                .is_some_and(|n| n.to_string_lossy().ends_with("_tests.rs"))
-            {
+            if f.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                n == "tests.rs" || n.ends_with("_tests.rs")
+            }) {
                 continue;
             }
             let code = &text[..end];
