@@ -5408,7 +5408,9 @@ without `thread_id`) leave reports out, and every route of one thread
 (`GET`, `DELETE`, `/annotation`, `/clip`, `/comments`, `/resolve`, `/reopen`, `/send`,
 `/handoff`, and so `comments_read` with its `thread_id`, `comments_reply`
 and `comments_resolve`) answers 409 `queue_report` for a report, its `error`
-naming the report's `queue_id`. A comment on a report that is delivered to
+naming the report's `queue_id`. A batch send (`POST
+/api/artifacts/<id>/threads:send`) answers the same when any thread it names
+is a report, and writes nothing. A comment on a report that is delivered to
 an agent (`wait_for_feedback`, a notice) carries `queue_id`, and its text
 names the queue tools to answer it with.
 

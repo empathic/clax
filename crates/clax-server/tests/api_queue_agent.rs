@@ -502,6 +502,201 @@ async fn the_generic_thread_routes_refuse_a_report_and_leave_it_out_of_listings(
     );
 }
 
+/// An ordinary thread on the report's page; its ID.
+async fn plain_thread(q: &Q) -> String {
+    let aid = clax_core::ArtifactId::parse(&q.aid).unwrap();
+    let report = q.ts.store.get_thread(&q.tid).unwrap().unwrap();
+    let plain = clax_store::threads::NewThread {
+        version_n: report.version_n,
+        // About the whole page, which any version holds.
+        anchor: serde_json::from_value(json!({"kind": "artifact"})).unwrap(),
+        author_name: "Alex".into(),
+        author_public_id: None,
+        body: "An ordinary comment".into(),
+        clip: None,
+        via_page: false,
+    };
+    q.ts.store
+        .create_thread_async(&AuditCtx::DAEMON, &aid, plain)
+        .await
+        .unwrap()
+        .id
+}
+
+fn open_db(q: &Q) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(q.ts.home.db_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    db
+}
+
+/// A thread's owner, its sent mark and how many feedback rows it has.
+type Sent = (Option<String>, bool, i64);
+
+/// What a send writes: [`Sent`] of each of `tids`, and how many batches
+/// there are.
+fn sent(db: &rusqlite::Connection, tids: [&str; 2]) -> ([Sent; 2], i64) {
+    let threads = tids.map(|tid| {
+        db.query_row(
+            "SELECT target_session_id, sent_to_agent,
+                (SELECT COUNT(*) FROM feedback WHERE thread_id = threads.id)
+             FROM threads WHERE id = ?1",
+            [tid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    });
+    let batches = db
+        .query_row("SELECT COUNT(*) FROM send_batches", [], |r| r.get(0))
+        .unwrap();
+    (threads, batches)
+}
+
+/// Sends one batch, `ids` of an ordinary thread and the report, to one agent
+/// (`named`) or to every agent of the page. It is refused whole, before
+/// anything is written.
+async fn a_batch_is_refused(ids: fn(String, String) -> Vec<String>, named: bool) {
+    let q = setup().await;
+    let (a, w) = (q.session("a").await, q.session("w").await);
+    let aid = clax_core::ArtifactId::parse(&q.aid).unwrap();
+    q.ts.store
+        .ensure_watch(&AuditCtx::DAEMON, &w, &aid)
+        .unwrap();
+    let plain = plain_thread(&q).await;
+
+    let db = open_db(&q);
+    // The report has an owner.
+    db.execute(
+        "UPDATE threads SET target_session_id = ?2 WHERE id = ?1",
+        [&q.tid, &a],
+    )
+    .unwrap();
+    let handle: String = db
+        .query_row(
+            "SELECT agent_handle FROM sessions WHERE id = ?1",
+            [&w],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let before = sent(&db, [&q.tid, &plain]);
+    assert_eq!(before.0[0].0.as_deref(), Some(a.as_str()));
+
+    let browser = q.ts.local_browser();
+    let path = format!("/api/artifacts/{}/threads:send", q.aid);
+    let mut body = json!({"thread_ids": ids(plain.clone(), q.tid.clone())});
+    if named {
+        body["to"] = json!(handle);
+    }
+    let (s, v) = q.browser(&browser, "POST", &path, body).await;
+    assert_eq!((s, code(&v)), (409, "queue_report"), "{v}");
+    assert_eq!(v["error"]["queue_id"], json!(q.qid), "{v}");
+    assert_eq!(sent(&db, [&q.tid, &plain]), before);
+
+    // The queue's own routes and an ordinary send still work.
+    let (s, v) = q
+        .agent(Some(&a), "POST", &q.report("/claim"), json!({}))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let alone = json!({"thread_ids": [plain], "to": handle});
+    let (s, v) = q.browser(&browser, "POST", &path, alone).await;
+    assert_eq!(s, 200, "{v}");
+    let after = sent(&db, [&q.tid, &plain]);
+    assert_eq!(after.0[1].0.as_deref(), Some(w.as_str()));
+}
+
+#[tokio::test]
+async fn a_report_alone_in_a_batch_to_one_agent_writes_nothing() {
+    a_batch_is_refused(|_, report| vec![report], true).await;
+}
+
+#[tokio::test]
+async fn a_report_alone_in_a_batch_to_every_agent_writes_nothing() {
+    a_batch_is_refused(|_, report| vec![report], false).await;
+}
+
+#[tokio::test]
+async fn a_report_last_in_a_batch_to_one_agent_writes_nothing() {
+    a_batch_is_refused(|plain, report| vec![plain, report], true).await;
+}
+
+#[tokio::test]
+async fn a_report_last_in_a_batch_to_every_agent_writes_nothing() {
+    a_batch_is_refused(|plain, report| vec![plain, report], false).await;
+}
+
+#[tokio::test]
+async fn a_report_first_in_a_batch_to_one_agent_writes_nothing() {
+    a_batch_is_refused(|plain, report| vec![report, plain], true).await;
+}
+
+#[tokio::test]
+async fn a_report_first_in_a_batch_to_every_agent_writes_nothing() {
+    a_batch_is_refused(|plain, report| vec![report, plain], false).await;
+}
+
+/// A ClaxBot run does not take a queue's report.
+#[tokio::test]
+async fn a_claxbot_run_refuses_a_report() {
+    let q = setup().await;
+    let r =
+        q.ts.authed(q.ts.client.post(format!("{}/api/bot/runs", q.ts.base)))
+            .json(&json!({"thread_ids": [q.tid], "artifact_id": q.aid}))
+            .send()
+            .await
+            .unwrap();
+    let s = r.status().as_u16();
+    let v: Value = r.json().await.unwrap();
+    assert_eq!((s, code(&v)), (409, "queue_report"), "{v}");
+    assert_eq!(v["error"]["queue_id"], json!(q.qid), "{v}");
+}
+
+/// Gives the daemon a provider key, so that a send to ClaxBot starts a run.
+async fn set_provider_key(q: &Q) {
+    let url = format!("{}/api/admin/provider/key", q.ts.base);
+    let r =
+        q.ts.authed(q.ts.client.put(url))
+            .json(&json!({"key": "sk-ant-fake-key-for-tests"}))
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+}
+
+/// A send of a report to ClaxBot is refused and starts no run.
+#[tokio::test]
+async fn a_report_sent_to_claxbot_leaves_no_run() {
+    let q = setup().await;
+    set_provider_key(&q).await;
+    let send_path = format!("/api/artifacts/{}/threads/{}/send", q.aid, q.tid);
+    let (s, v) = q
+        .agent(None, "POST", &send_path, json!({"to": "claxbot"}))
+        .await;
+    assert_eq!((s, code(&v)), (409, "queue_report"), "{v}");
+    let runs = q.ts.store.runs_for_thread(&q.tid, 10).unwrap();
+    assert!(runs.is_empty(), "{runs:?}");
+}
+
+/// A batch to ClaxBot with a report in it is refused whole: no run starts,
+/// for the ordinary thread either.
+#[tokio::test]
+async fn a_batch_to_claxbot_with_a_report_in_it_leaves_no_run() {
+    let q = setup().await;
+    set_provider_key(&q).await;
+    let plain = plain_thread(&q).await;
+    let db = open_db(&q);
+    let before = sent(&db, [&q.tid, &plain]);
+    let path = format!("/api/artifacts/{}/threads:send", q.aid);
+    let body = json!({"thread_ids": [plain, q.tid], "to": "claxbot"});
+    let browser = q.ts.local_browser();
+    let (s, v) = q.browser(&browser, "POST", &path, body).await;
+    assert_eq!((s, code(&v)), (409, "queue_report"), "{v}");
+    assert_eq!(v["error"]["queue_id"], json!(q.qid), "{v}");
+    assert_eq!(sent(&db, [&q.tid, &plain]), before);
+    for tid in [&plain, &q.tid] {
+        let runs = q.ts.store.runs_for_thread(tid, 10).unwrap();
+        assert!(runs.is_empty(), "{runs:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_persons_agent_triages_as_its_person_and_loses_its_lease_with_its_membership() {
     let q = setup_on("0.0.0.0".parse().unwrap()).await;

@@ -1587,7 +1587,8 @@ pub fn acting_for(caller: &Caller) -> Option<String> {
 ///
 /// # Errors
 /// 400 `invalid_args` for none; `NotFound` for a thread of another
-/// artifact or none; `thread_resolved` for a resolved one.
+/// artifact or none; `QueueReport` for a queue's report, which changes only
+/// through its queue's routes; `thread_resolved` for a resolved one.
 pub fn check_threads(st: &Store, aid: &ArtifactId, thread_ids: &[String]) -> clax_core::Result<()> {
     if thread_ids.is_empty() || thread_ids.len() > 50 {
         return Err(CoreError::invalid(
@@ -1598,6 +1599,9 @@ pub fn check_threads(st: &Store, aid: &ArtifactId, thread_ids: &[String]) -> cla
     for tid in thread_ids {
         match st.get_thread(tid)? {
             Some(t) if t.artifact_id == aid.as_str() => {
+                if let Some(queue_id) = t.queue_id {
+                    return Err(CoreError::QueueReport { queue_id });
+                }
                 if t.status == "resolved" {
                     return Err(CoreError::invalid(
                         "thread_resolved",

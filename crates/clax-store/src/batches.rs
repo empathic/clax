@@ -58,7 +58,8 @@ impl Store {
     /// batch, all or nothing. Errors, checked in this order before anything is
     /// written: `invalid_args` (none, more than [`MAX_BATCH_THREADS`], or not
     /// ULIDs), `note_too_long`, `unknown_agent` (`to` is not a live owner or
-    /// watcher of the artifact), `unknown_thread` (missing or on another
+    /// watcher of the artifact), [`CoreError::QueueReport`] (a thread is a
+    /// queue's report), `unknown_thread` (missing or on another
     /// artifact; the message names them), `thread_resolved` (names them), and
     /// `nothing_to_send` when no thread has a viewer comment without a row.
     /// Already-sent threads are accepted: they send only what they have not
@@ -114,15 +115,19 @@ impl Store {
             let mut unknown = Vec::new();
             let mut resolved = Vec::new();
             for t in &ids {
-                let row: Option<(String, String)> = tx
-                    .query_row("SELECT artifact_id, status FROM threads WHERE id = ?1", params![t], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })
+                let row: Option<(String, String, Option<String>)> = tx
+                    .query_row(
+                        "SELECT artifact_id, status, queue_id FROM threads WHERE id = ?1",
+                        params![t],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
                     .optional()?;
                 match row {
-                    Some((a, _)) if a != aid.as_str() => unknown.push(t.clone()),
+                    Some((a, _, _)) if a != aid.as_str() => unknown.push(t.clone()),
                     None => unknown.push(t.clone()),
-                    Some((_, s)) if s == "resolved" => resolved.push(t.clone()),
+                    // A report changes only through its queue.
+                    Some((_, _, Some(queue_id))) => return Err(CoreError::QueueReport { queue_id }),
+                    Some((_, s, None)) if s == "resolved" => resolved.push(t.clone()),
                     Some(_) => {}
                 }
             }
