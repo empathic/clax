@@ -12,8 +12,9 @@
   // loaded the first time there is a draft or the view is a spectator; so
   // is the notice that offers the page in a tab when the frame could not
   // open it (view/open-in-tab.svelte). The notice that Clax's lockdown
-  // blocked the page from other sites (BlockedNotice) sits in the foot too,
-  // loaded the first time a page reports one, for a clax still at `self`
+  // blocked the page from other sites, or from another clax it tried to
+  // show in a frame (BlockedNotice), sits in the foot too, loaded the
+  // first time a page reports one, for a clax still at `self`
   // (and, to whoever may approve, once it is `unrestricted`, to reload).
   // The pins show while the Pins switch is on (`s.pins`); their
   // colours and the card a pin opens (ui/pin-chunk.ts) load after the first
@@ -24,10 +25,11 @@
   import { INDEX_FILE } from "../../../bridge/src/protocol";
   import { getToken } from "../api";
   import { type ClaxTitles, claxTitles } from "../caps/approval";
+  import type { Declared } from "../caps/availability";
   import { partFailed } from "../conn-notice";
   import { registerShield } from "../caps/gesture";
   import { shellPath } from "../route";
-  import { type ArtifactController, type Loaded, type ViewState, policyOf, viewReady } from "../view/artifact-controller";
+  import { type ArtifactController, type Loaded, type ViewState, listOf, policyOf, viewReady } from "../view/artifact-controller";
   import { afterPaint } from "../view/after-paint";
   import type { Thread } from "../threads";
   import { permissionsOpen } from "./more-menu.svelte";
@@ -137,7 +139,11 @@
     {/if}
     {#if blockedShown && Blocked}
       {@const open = permissionsOpen.current}
-      <Blocked origins={s.blocked} admin={s.data.artifact.may_approve === true} unrestricted={policyOf(s) === "unrestricted"}
+      {@const a = s.data.artifact}
+      {@const admin = a.may_approve === true}
+      <Blocked refused={s.blocked} view={{ admin, unrestricted: policyOf(s) === "unrestricted", id: ctl.id, site: s.origin ?? "", shell: location.origin,
+        active: listOf((a.capabilities_in_force ?? {}) as Declared, "frame", "sites"), waiting: (admin && a.pending_capabilities?.frames) || [] }}
+        onReview={pending ? null : () => { ctl.showApproval(); reviewing = true; }}
         onPermissions={open ? () => open("policy") : null} onReload={() => ctl.reloadHere()} onDismiss={() => ctl.dismissBlocked()} />
     {/if}
   </div>

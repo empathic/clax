@@ -24,7 +24,7 @@ import { afterPaint, nextFrame } from "./after-paint";
 import { keepPins, pinsShown } from "./pins-model";
 import { EMPTY_SELECTION, type Selection, prune, toggle, unsent } from "./batch-model";
 import { AnchorHandles } from "./anchor-handles";
-import { BlockedSites } from "./blocked";
+import { BlockedSites, type Refused } from "./blocked";
 import type { Decided } from "./changelog-model";
 import { rallyOnce } from "./rally";
 import type { Boot } from "./boot";
@@ -191,9 +191,10 @@ export type ViewState = {
    * replacement starts a new capability host. */
   tags: { tags: TagRef[]; may: boolean } | null;
   /** The other sites Clax's lockdown blocked the greeted page from
-   * (`clax:blocked`, `blocked.ts`), first reported first: text the page
-   * sent, for the notice to name. Empty for a new document. */
-  blocked: string[];
+   * (`clax:blocked`, `blocked.ts`), first reported first, each with whether
+   * it was to be shown in a frame: text the page sent, for the notice to
+   * name. Empty for a new document. */
+  blocked: Refused[];
   /** The viewer dismissed the blocked notice for this document. */
   blockedDismissed: boolean;
   /** The artifact's Content Security Policy as the setting last set it here; null: as
@@ -216,7 +217,7 @@ export function commentsOff(s: ViewState): boolean {
 
 /** The list at `d[name][key]` (`net.hosts`, `frame.sites`): the entries
  * approved one by one; none for anything else. */
-const listOf = (d: Declared, name: string, key: string): string[] => {
+export const listOf = (d: Declared, name: string, key: string): string[] => {
   const v = d[name]?.[key];
   return Array.isArray(v) ? (v as string[]) : [];
 };
@@ -1693,7 +1694,7 @@ export class ArtifactController {
         // notice names it (StageIsland). The page could post this itself,
         // so it is checked and kept as text, at most BLOCKED_MAX, and
         // nothing is done because of it.
-        if (this.gate.open && this.blockedSites.add(m, this.s.origin ?? "")) this.set({ blocked: this.blockedSites.origins });
+        if (this.gate.open && this.blockedSites.add(m, this.s.origin ?? "")) this.set({ blocked: this.blockedSites.sites });
         break;
       }
       case "clax:hover": break;

@@ -41,15 +41,26 @@ describe("BlockedSites", () => {
     expect(b.add({ directive: "script-src-elem", origin: "https://a.example" }, OWN)).toBe(false);
     expect(b.add({ directive: "style-src-elem", origin: "https://a.example" }, OWN)).toBe(false);
     expect(b.add({ directive: "font-src", origin: "https://b.example" }, OWN)).toBe(true);
-    expect(b.origins).toEqual(["https://a.example", "https://b.example"]);
+    expect(b.sites).toEqual([{ origin: "https://a.example", frame: false }, { origin: "https://b.example", frame: false }]);
+  });
+  it("tells a frame from anything else, whichever directive the browser names a refused frame by", () => {
+    for (const directive of ["frame-src", "child-src", "default-src"]) {
+      const b = new BlockedSites();
+      expect(b.add({ directive: "connect-src", origin: "https://a.example" }, OWN)).toBe(true);
+      expect(b.add({ directive, origin: "https://a.example" }, OWN), directive).toBe(true);
+      expect(b.sites, directive).toEqual([{ origin: "https://a.example", frame: false }, { origin: "https://a.example", frame: true }]);
+    }
+    const b = new BlockedSites();
+    expect(b.add({ directive: "frame-src", origin: "https://a.example" }, OWN)).toBe(true);
+    expect(b.add({ directive: "default-src", origin: "https://a.example" }, OWN)).toBe(false);
   });
   it("keeps at most BLOCKED_MAX reports, however many a page posts", () => {
     const b = new BlockedSites();
     for (let i = 0; i < BLOCKED_MAX * 50; i++) b.add({ directive: "img-src", origin: `https://h${i}.example` }, OWN);
-    expect(b.origins).toHaveLength(BLOCKED_MAX);
+    expect(b.sites).toHaveLength(BLOCKED_MAX);
     expect(b.add({ directive: "img-src", origin: "https://late.example" }, OWN)).toBe(false);
     b.clear();
-    expect(b.origins).toEqual([]);
+    expect(b.sites).toEqual([]);
     expect(b.add({ directive: "img-src", origin: "https://late.example" }, OWN)).toBe(true);
   });
 });
