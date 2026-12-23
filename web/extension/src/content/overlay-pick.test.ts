@@ -24,7 +24,7 @@ vi.mock("./snapshot", async orig => {
 const { COMPOSER_CONFIRM_MS, NOTICE_MS, startOnce } = await import("./overlay-app");
 const { MAX_URL, URL_TOO_LONG } = await import("../messages");
 
-type Listener = (m: unknown, sender: chrome.runtime.MessageSender, answer?: (r: unknown) => void) => void;
+type Listener = (m: unknown, sender: chrome.runtime.MessageSender, answer: (r: unknown) => void) => void;
 const WORKER = { id: "test-extension" } as chrome.runtime.MessageSender;
 const PICK = "0123456789abcdef0123456789abcdef";
 const PICK2 = "fedcba9876543210fedcba9876543210";
@@ -53,7 +53,7 @@ async function run() {
 }
 /** Runs the timers of `ms`. */
 const elapse = (ms: number) => { const due = pending.filter(e => e.ms === ms); pending = pending.filter(e => e.ms !== ms); due.forEach(e => e.fn()); };
-const tell = (m: unknown) => listeners.forEach(l => l(m, WORKER));
+const tell = (m: unknown) => listeners.forEach(l => l(m, WORKER, () => {}));
 const host = () => document.querySelector("feedback-overlay") as HTMLElement;
 const frames = () => roots.flatMap(r => [...r.querySelectorAll("iframe")]);
 const save = () => document.getElementById("save")!;

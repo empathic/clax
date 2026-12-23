@@ -113,7 +113,7 @@ describe("Picks", () => {
     await flush();
     const draft = p.sent.at(-1);
     p.fire({ t: "post", body: "hi" });
-    s.picks.pick(5, pick(ID(1)));
+    await s.picks.attach(5, pick(ID(1)));
     await flush();
     return { draft, posts: s.posted.length, clip: s.posted[0]?.form.get("clip") ?? null };
   }

@@ -6,7 +6,7 @@ const hasOverlay = (boot: string) => probeDocument(boot).present;
 import { MAX_WAIT_MS, QUIET_MS, Resolver, type Timers } from "./resolver";
 import { dispatchTrusted } from "../../../bridge/test/trusted";
 
-type Listener = (m: unknown, sender: chrome.runtime.MessageSender) => void;
+type Listener = (m: unknown, sender: chrome.runtime.MessageSender, answer: (r: unknown) => void) => void;
 const WORKER = { id: "test-extension" } as chrome.runtime.MessageSender;
 const A = "01J9AAAAAAAAAAAAAAAAAAAAAA";
 
@@ -55,7 +55,7 @@ function env(): OverlayEnv {
     now: () => timers.now(),
   };
 }
-const tell = (m: unknown, sender = WORKER) => listeners.forEach(l => l(m, sender));
+const tell = (m: unknown, sender = WORKER) => listeners.forEach(l => l(m, sender, () => {}));
 const tick = (ms: number) => ticks.filter(e => e.ms === ms).forEach(e => e.fn());
 const hosts = () => [...document.querySelectorAll("feedback-overlay")];
 const pins = () => roots.flatMap(r => [...r.querySelectorAll("button.pin")]);
