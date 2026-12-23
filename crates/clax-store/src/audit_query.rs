@@ -38,8 +38,8 @@ pub enum ActorFilter {
 /// An audit query; every field that is set narrows it.
 #[derive(Clone, Debug, Default)]
 pub struct AuditQuery {
-    /// Words found in the kind, the actor or the body (case-insensitive
-    /// for ASCII).
+    /// Words found in the kind, the actor or the body, for a reader who is
+    /// not an admin as the view shows them (case-insensitive for ASCII).
     pub q: Option<String>,
     pub actor: Option<ActorFilter>,
     pub group: Option<KindGroup>,
@@ -103,6 +103,27 @@ pub struct AuditPage {
 
 const COLS: &str = "seq, at, kind, actor, artifact_id, artifact2_id, thread_id, session_id,
     question_id, call_id, origin, body, backfilled";
+
+/// The SQL text of an event's actor that the words of a reader who is not
+/// an admin are looked for in: what the view names it by.
+const ACTOR_SHOWN: &str = "CASE json_extract(actor, '$.type')
+      WHEN 'viewer' THEN 'viewer ' || coalesce(json_extract(actor, '$.public_id'), '') || ' ' ||
+        coalesce(json_extract(actor, '$.display_name'), '')
+      WHEN 'agent' THEN 'agent ' || coalesce(json_extract(actor, '$.agent_handle'),
+        json_extract(actor, '$.session_id'), '')
+      WHEN 'client' THEN 'client ' || coalesce(json_extract(actor, '$.client_name'), '')
+      WHEN 'bot' THEN 'bot ' || coalesce(json_extract(actor, '$.on_behalf_of'), '')
+      WHEN 'owner' THEN 'owner'
+      WHEN 'system' THEN 'system'
+      ELSE 'anonymous' END";
+
+/// The SQL text of an event's body that the words of a reader who is not an
+/// admin are looked for in: as the audit view shows it them.
+const BODY_SHOWN: &str = "CASE WHEN kind = 'bot.run_end'
+      AND json_extract(body, '$.reason') = 'key_rejected'
+      AND NOT EXISTS (SELECT 1 FROM bot_runs k
+        WHERE k.id = json_extract(e.body, '$.run') AND k.key_source = 'own')
+    THEN json_set(body, '$.reason', 'model_error') ELSE body END";
 
 /// `s` with `\`, `%` and `_` escaped for `LIKE … ESCAPE '\'`.
 fn like_escape(s: &str) -> String {
@@ -302,18 +323,22 @@ impl Store {
         }
         if let Some(q) = query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
             let n = bind(&mut args, Box::new(like_escape(q)));
+            let (actor, text) = match reader {
+                AuditReader::Admin => ("actor", "body"),
+                AuditReader::Person(_) => (ACTOR_SHOWN, BODY_SHOWN),
+            };
             let body = match &query.searcher {
                 Some(p) => {
                     let (own, arg) = actor_sql(&ActorFilter::Person(p.clone()), args.len() + 1);
                     if let Some(arg) = arg {
                         bind(&mut args, Box::new(arg));
                     }
-                    format!("(body LIKE ?{n} ESCAPE '\\' AND (kind <> 'view.audit' OR {own}))")
+                    format!("(({text}) LIKE ?{n} ESCAPE '\\' AND (kind <> 'view.audit' OR {own}))")
                 }
-                None => format!("body LIKE ?{n} ESCAPE '\\'"),
+                None => format!("({text}) LIKE ?{n} ESCAPE '\\'"),
             };
             conds.push(format!(
-                "(kind LIKE ?{n} ESCAPE '\\' OR actor LIKE ?{n} ESCAPE '\\' OR {body})"
+                "(kind LIKE ?{n} ESCAPE '\\' OR ({actor}) LIKE ?{n} ESCAPE '\\' OR {body})"
             ));
         }
         if let Some(a) = &query.actor {
@@ -705,6 +730,159 @@ mod tests {
                 .is_none()
         );
         assert!(st.audit_event(&AuditReader::Admin, seen).unwrap().is_some());
+    }
+
+    /// Words match an actor by what the view shows of it, unless an admin
+    /// asks.
+    #[test]
+    fn a_persons_words_match_what_the_view_shows_of_an_actor() {
+        let clock = Arc::new(ManualClock::at("2026-10-21T10:00:00Z"));
+        let (_d, st) = store_with_clock(clock);
+        let sam = person(&st, "Sam", 1);
+        let page = artifact(&st, None).to_string();
+        st.with_write(|c| {
+            c.execute(
+                "UPDATE artifacts SET person = ?1 WHERE id = ?2",
+                rusqlite::params![sam, page],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        // On Sam's page, by others.
+        let on = |actor: Actor| {
+            let mut rec = AuditRecord::new(AuditKind::BotCancel, st.now());
+            rec.ids.artifact = Some(page.clone());
+            st.record_event(&ctx(actor), rec).unwrap()
+        };
+        let handled = on(Actor::Agent(AgentActor {
+            session_id: Some("sess-okapi".into()),
+            harness: Some("codex".into()),
+            harness_session_id: Some("hs-lemur".into()),
+            agent_handle: Some("a_heron".into()),
+            transcript_path: Some("/home/ibis/log.jsonl".into()),
+            grant_id: Some("gr-zebra".into()),
+            person: Some("p-tapir".into()),
+            channel: None,
+        }));
+        let unnamed = on(Actor::Agent(AgentActor {
+            session_id: Some("sess-quokka".into()),
+            ..Default::default()
+        }));
+        let client = on(Actor::Client {
+            grant_id: "gr-bison".into(),
+            client_name: "Wren laptop".into(),
+        });
+        let service = on(Actor::Service {
+            queue_id: "q-moose".into(),
+            grant_id: "gr-otter".into(),
+        });
+        let shown = on(Actor::Viewer {
+            public_id: "p-finch".into(),
+            display_name: Some("Robin".into()),
+            person: true,
+        });
+        let found = |reader: &AuditReader, words: &str| -> Vec<i64> {
+            let query = AuditQuery {
+                q: Some(words.into()),
+                ..Default::default()
+            };
+            let page = st.query_audit(reader, &query).unwrap();
+            page.events.iter().map(|e| e.seq).collect()
+        };
+        let sams = AuditReader::Person(sam);
+        for (words, seq) in [
+            ("a_heron", handled),
+            ("sess-quokka", unnamed),
+            ("wren", client),
+            ("p-finch", shown),
+            ("robin", shown),
+        ] {
+            assert_eq!(found(&sams, words), [seq], "{words}");
+            assert_eq!(found(&AuditReader::Admin, words), [seq], "{words}");
+        }
+        for (words, seq) in [
+            ("sess-okapi", handled),
+            ("hs-lemur", handled),
+            ("ibis", handled),
+            ("gr-zebra", handled),
+            ("p-tapir", handled),
+            ("gr-bison", client),
+            ("q-moose", service),
+            ("gr-otter", service),
+        ] {
+            assert!(found(&sams, words).is_empty(), "{words}");
+            assert_eq!(found(&AuditReader::Admin, words), [seq], "{words}");
+        }
+        assert!(found(&sams, "service").is_empty());
+        assert_eq!(found(&sams, "anonymous"), [service]);
+        let bot = on(Actor::Bot {
+            on_behalf_of: "p-gecko".into(),
+        });
+        assert_eq!(found(&sams, "p-gecko"), [bot]);
+        assert_eq!(found(&AuditReader::Admin, "p-gecko"), [bot]);
+    }
+
+    /// Words match why a run ended by the reason the view shows its
+    /// reader.
+    #[test]
+    fn a_persons_words_match_the_reason_the_view_shows_of_a_run() {
+        let clock = Arc::new(ManualClock::at("2026-10-21T10:00:00Z"));
+        let (_d, st) = store_with_clock(clock);
+        let sam = person(&st, "Sam", 1);
+        let page = artifact(&st, None).to_string();
+        st.with_write(|c| {
+            c.execute(
+                "UPDATE artifacts SET person = ?1 WHERE id = ?2",
+                rusqlite::params![sam, page],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let ended = |run: &str| {
+            let mut rec = AuditRecord::new(AuditKind::BotRunEnd, st.now())
+                .with("run", run)
+                .with("reason", "key_rejected");
+            rec.ids.artifact = Some(page.clone());
+            st.record_event(DAEMON, rec).unwrap()
+        };
+        let found = |reader: &AuditReader, words: &str| -> Vec<i64> {
+            let query = AuditQuery {
+                q: Some(words.into()),
+                ..Default::default()
+            };
+            let page = st.query_audit(reader, &query).unwrap();
+            page.events.iter().map(|e| e.seq).collect()
+        };
+        let sams = AuditReader::Person(sam.clone());
+        // A run no longer stored counts as one on the instance's key.
+        let gone = ended("run-gone");
+        assert_eq!(found(&sams, "model_error"), [gone]);
+        assert!(found(&sams, "key_rejected").is_empty());
+        assert_eq!(found(&AuditReader::Admin, "key_rejected"), [gone]);
+        assert!(found(&AuditReader::Admin, "model_error").is_empty());
+
+        let run = st
+            .create_run(
+                &ctx(Actor::Bot {
+                    on_behalf_of: sam.clone(),
+                }),
+                NewRun {
+                    artifact_id: page.clone(),
+                    person: sam,
+                    request: RequestKind::Brief,
+                    thread_ids: vec![],
+                    model: "claude-sonnet-5-5".into(),
+                    key_source: KeySource::Own,
+                    base_version: 1,
+                    agent_grant: None,
+                    web: String::new(),
+                },
+            )
+            .unwrap();
+        let own = ended(&run.id);
+        assert_eq!(found(&sams, "key_rejected"), [own]);
+        assert_eq!(found(&sams, "model_error"), [gone]);
+        assert_eq!(found(&AuditReader::Admin, "key_rejected"), [own, gone]);
     }
 
     #[test]

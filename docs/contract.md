@@ -11465,6 +11465,10 @@ problem, last_problem}`; without a key-encryption key the key routes
 answer 503 `no_kek`. A view is recorded at most once in five minutes per
 viewer and subject.
 
+`GET /api/audit?q=` finds an event by words in its kind, its actor or its
+body, ASCII letters in either case: for an admin as they are stored, for
+anyone else as the view shows them.
+
 A stored key's `last_problem` is the last failed request made with it, by
 a run's model call or by the provider's test or model list:
 `{at, class, status, type, message, request_id}`, `at` when Clax noted it
