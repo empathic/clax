@@ -11,7 +11,7 @@ name: nix-pin-darwin
 
 on:
   push:
-    branches: [wip/bdelanghe, pin/ui-api-mcp-2026-12-22]
+    branches: [wip/bdelanghe, pin/ui-api-mcp-2026-12-22, pin/clax-0.9.1-2026-12-22]
   workflow_dispatch:
 
 permissions:
@@ -45,3 +45,39 @@ jobs:
           path: ${{ runner.temp }}/nix-pin
           retention-days: 14
           if-no-files-found: error
+
+  # The web checks, for a release branch that has no pull request to run ci.yml. They are a job of this
+  # workflow so that a failure fails the run: home's pin.sh pins only from a run that succeeded. Nothing here
+  # uploads or publishes, and the Bazel disk is read and never kept.
+  web:
+    name: Web checks and version files
+    if: github.ref == 'refs/heads/pin/clax-0.9.1-2026-12-22'
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-bazel
+        with:
+          name: bazel
+          commit: "false"
+      # For the scripts below, which run cargo; Bazel fetches its own compiler.
+      - name: Install Rust
+        run: rustup toolchain install
+      - name: Install Chromium's system libraries
+        run: bazelisk run //web:playwright -- install-deps chromium
+      - name: Check that every version file agrees
+        run: scripts/check-version.sh
+      - name: Check that Bazel's files match Cargo's
+        run: scripts/bazel-sync.sh --check
+      - name: Build the web bundles
+        run: bazelisk build //web:dist //web:dist_extension //web:dist_sdk
+      - name: Typecheck, lint, unit tests, bundle size and browser tests
+        run: >-
+          bazelisk test --keep_going
+          //web:typecheck //web:lint //web:unit //web:bundle_size
+          //web:e2e_gesture //web:e2e_chrome_overlay //web:e2e_queues //web:e2e_rest
+      # The disk is unmounted when the job ends; a running server holds it.
+      - name: Stop Bazel
+        if: always()
+        run: bazelisk shutdown || true
