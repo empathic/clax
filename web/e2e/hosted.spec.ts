@@ -21,6 +21,7 @@
 import { createServer } from "node:net";
 import { type Browser, type Page } from "@playwright/test";
 import { NO_KEY_CONFIG, api, expect, publish, publishAs, registerSession, setName, startDaemon, test } from "./fixtures";
+import { tokenAgent } from "./hosted-helpers";
 
 const SECRET = "e2e setup secret";
 
@@ -355,24 +356,6 @@ test("a guest on a page shared by link sees an agent drafting and shows the draf
     await d.stop();
   }
 });
-
-/** An MCP client of agent token `token` on `origin`'s /mcp/json, named `name`: its tool calls, in its session. */
-async function tokenAgent(origin: string, token: string, name: string) {
-  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` };
-  const rpc = async (id: number, method: string, params: unknown) => {
-    const r = await fetch(`${origin}/mcp/json`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
-    expect(r.status, await r.clone().text()).toBe(200);
-    return r;
-  };
-  const init = await rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name, version: "1" } });
-  headers["mcp-session-id"] = init.headers.get("mcp-session-id")!;
-  return {
-    async call(tool: string, args: unknown): Promise<{ isError?: boolean; text: string }> {
-      const r = await (await rpc(2, "tools/call", { name: tool, arguments: args })).json();
-      return { isError: r.result?.isError, text: (r.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("") };
-    },
-  };
-}
 
 test("a member's token agent is named in the owner's Send menu, and the member allows the owner from their inbox", async ({ browser }) => {
   const { d, origin } = await hostedDaemon();
