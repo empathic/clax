@@ -320,7 +320,8 @@ pub(crate) fn check_may_hand_off_in(
 /// `touched.targets`, so their waits learn the rows are gone. Untargeted
 /// undelivered rows become `sid`'s (or are deleted, for a comment `sid`
 /// has a row for already). Recorded as `thread.take {thread_id, session,
-/// cause}` under `ctx`.
+/// cause}` under `ctx`. A queue's report is never taken here: its claim
+/// gives it its owner.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_in(
     st: &Store,
@@ -336,11 +337,11 @@ pub(crate) fn take_in(
     if owner_in(tx, tid)?.is_some_and(|o| o.live) || !may_take_in(tx, sid, comment_ids)? {
         return Ok(false);
     }
-    let Some(aid) = tx
+    let Some((aid, queued)) = tx
         .query_row(
-            "SELECT artifact_id FROM threads WHERE id = ?1",
+            "SELECT artifact_id, queue_id IS NOT NULL FROM threads WHERE id = ?1",
             params![tid],
-            |r| r.get::<_, String>(0),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
         )
         .optional()?
     else {
@@ -348,7 +349,7 @@ pub(crate) fn take_in(
     };
     // A routed artifact's threads have no agent owner
     // ([`Store::set_routed_artifacts`]).
-    if st.routed(&aid) {
+    if queued || st.routed(&aid) {
         return Ok(false);
     }
     tx.execute(

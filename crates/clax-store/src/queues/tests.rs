@@ -2180,6 +2180,44 @@ fn watchers_list_and_unwatch() {
     ));
 }
 
+/// Files a report into a queue session `a` watches, has `a` see its wake by
+/// `see` (given the report's thread and its comment), then claims it for
+/// another session. Only the claim gives the report an owner.
+fn a_seen_wake_takes_nothing(see: fn(&Store, &str, String, String) -> bool) {
+    let (_d, st) = store();
+    let qid = queue(&st, ReportersSee::Own);
+    let a = session(&st, "claude", "a");
+    let b = session(&st, "codex", "b");
+    st.watch_queue(&qid, &a).unwrap();
+    let tid = file(&st, &qid, None, None);
+    let t = st.get_thread(&tid).unwrap().unwrap();
+    let cid = t.comments[0].id.clone();
+    assert!(see(&st, &a, tid.clone(), cid), "the wake was there to see");
+    assert!(st.thread_owner(&tid).unwrap().is_none());
+    st.claim(DAEMON, &qid, &tid, &b).unwrap();
+    assert_eq!(st.thread_owner(&tid).unwrap().unwrap().session_id, b);
+}
+
+#[test]
+fn a_wake_seen_by_its_thread_leaves_the_report_to_its_claim() {
+    a_seen_wake_takes_nothing(|st, sid, tid, _| {
+        let vis = crate::visibility::Visibility::all();
+        let touched = st.acknowledge(DAEMON, sid, &[tid], &vis, None).unwrap();
+        !touched.threads.is_empty()
+    });
+}
+
+#[test]
+fn a_wake_seen_by_its_comment_leaves_the_report_to_its_claim() {
+    a_seen_wake_takes_nothing(|st, sid, _, cid| {
+        let vis = crate::visibility::Visibility::all();
+        let touched = st
+            .acknowledge_comments(DAEMON, sid, &[cid], &vis, None)
+            .unwrap();
+        !touched.threads.is_empty()
+    });
+}
+
 #[test]
 fn comments_leave_a_verified_or_resolved_report_as_it_is() {
     let (_d, st) = store();
