@@ -455,7 +455,10 @@ describe("EventStream", () => {
       addEventListener(type: string, cb: () => void) { if (type === "error") this.onError = cb; }
     }
     vi.stubGlobal("SharedWorker", BrokenWorker);
-    const w = new EventStream(window);
+    // A fresh module: an earlier test cuts a shared worker off, which the module keeps for the page's life.
+    vi.resetModules();
+    const { EventStream: Fresh } = await import("./stream");
+    const w = new Fresh(window);
     w.watch(["gallery"], () => {});
     await vi.advanceTimersByTimeAsync(TOKEN_WAIT_MS + 5000);
     expect(made).toBe(1);
