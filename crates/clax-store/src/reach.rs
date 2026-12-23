@@ -38,7 +38,16 @@ impl Store {
     /// ID; `None` is the owner) ([`super::access::ClaxAccess::reach`]).
     pub fn reach(&self, aid: &str, person: Option<&str>) -> Result<Reach> {
         self.with_read(|c| {
-            Ok(super::access::record_in(c, aid)?.map_or(Reach::Gone, |r| r.reach(person)))
+            use super::access::Asker;
+            let none = clax_core::rights::Rights::default();
+            let asker = match person {
+                None => Asker::Owner { hosted: true },
+                Some(public_id) => Asker::Person {
+                    public_id,
+                    rights: &none,
+                },
+            };
+            Ok(super::access::record_in(c, aid)?.map_or(Reach::Gone, |r| r.reach(asker)))
         })
     }
 

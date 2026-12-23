@@ -16,17 +16,17 @@ use super::hosted::LinkAccess;
 use super::reach::Reach;
 use super::shares::ShareAccess;
 use clax_core::Result;
+use clax_core::attribution::Attribution;
 use clax_core::db::Level;
 use clax_core::rights::{RightType, Rights};
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// One share of a clax: the person it names (by public ID; `owner` when
-/// that is the instance's owner) and what it lets them do there. A share
-/// still waiting for a GitHub login names no one and is not one here.
+/// One share of a clax: who it names (the instance's owner, or a person)
+/// and what it lets them do there. A share still waiting for a GitHub
+/// login names no one and is not one here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Share {
-    pub public_id: String,
-    pub owner: bool,
+    pub to: Attribution,
     pub access: ShareAccess,
 }
 
@@ -35,9 +35,8 @@ pub struct Share {
 pub struct ClaxAccess {
     /// The clax's ID.
     pub id: String,
-    /// Its maker: `None` for the instance's owner, else a person's public
-    /// ID.
-    pub maker: Option<String>,
+    /// Its maker: the instance's owner, or a person.
+    pub maker: Attribution,
     /// Its maker is revoked: it is taken down until they are reinstated.
     pub taken_down: bool,
     pub deleted: bool,
@@ -74,6 +73,18 @@ pub enum Asker<'a> {
     Visitor,
 }
 
+impl Asker<'_> {
+    /// Whether `who` (a clax's maker, a share's sharee) is this asker. A
+    /// guest, a link holder and a visitor are no one a clax names.
+    fn is(&self, who: &Attribution) -> bool {
+        match (self, who) {
+            (Asker::Owner { .. }, Attribution::Owner) => true,
+            (Asker::Person { public_id, .. }, Attribution::Person(p)) => p == public_id,
+            _ => false,
+        }
+    }
+}
+
 /// Why [`level`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -89,15 +100,15 @@ impl ClaxAccess {
         self.deleted || self.taken_down
     }
 
-    /// Where it lies relative to `person` (a public ID; `None` is the
-    /// owner): within the owner's reach when the owner made it, within
-    /// everyone's when the owner made it or they did.
-    pub fn reach(&self, person: Option<&str>) -> Reach {
-        match &self.maker {
-            _ if self.gone() => Reach::Gone,
-            None => Reach::Within,
-            Some(m) if Some(m.as_str()) == person => Reach::Within,
-            Some(_) => Reach::Beyond,
+    /// Where it lies relative to `asker`: within everyone's reach when
+    /// the owner made it, else within its maker's alone.
+    pub fn reach(&self, asker: Asker<'_>) -> Reach {
+        if self.gone() {
+            Reach::Gone
+        } else if self.maker == Attribution::Owner || asker.is(&self.maker) {
+            Reach::Within
+        } else {
+            Reach::Beyond
         }
     }
 
@@ -119,28 +130,13 @@ impl ClaxAccess {
         })
     }
 
-    /// Whether a share naming the asker (`owner`, else `public_id`) allows
-    /// `action` of `kind`.
-    fn share_allows(
-        &self,
-        owner: bool,
-        public_id: &str,
-        (kind, action): (RightType, &str),
-    ) -> bool {
-        self.shares
-            .iter()
-            .filter(|s| {
-                if owner {
-                    s.owner
-                } else {
-                    s.public_id == public_id
-                }
-            })
-            .any(|s| {
-                s.access
-                    .rights(&self.id)
-                    .is_ok_and(|r| r.allows(kind, action, Some(&self.id), &|_| false))
-            })
+    /// Whether a share naming `asker` allows `action` of `kind`.
+    fn share_allows(&self, asker: Asker<'_>, (kind, action): (RightType, &str)) -> bool {
+        self.shares.iter().filter(|s| asker.is(&s.to)).any(|s| {
+            s.access
+                .rights(&self.id)
+                .is_ok_and(|r| r.allows(kind, action, Some(&self.id), &|_| false))
+        })
     }
 }
 
@@ -166,21 +162,21 @@ pub fn level(
         Asker::Owner { hosted: false } if record.deleted => Err(Refusal::Gone),
         Asker::Owner { hosted: false } => Ok(Level::Admin),
         _ if record.gone() => Err(Refusal::Gone),
-        Asker::Owner { hosted: true } => match record.reach(None) {
+        Asker::Owner { hosted: true } => match record.reach(asker) {
             Reach::Within => Ok(Level::Admin),
-            _ if record.share_allows(true, "", right) || record.link_allows(right) => {
+            _ if record.share_allows(asker, right) || record.link_allows(right) => {
                 Ok(Level::Interact)
             }
             _ => Err(Refusal::NotAdmitted),
         },
-        Asker::Person { public_id, rights } => {
-            let granted = match record.reach(Some(public_id)) {
+        Asker::Person { rights, .. } => {
+            let granted = match record.reach(asker) {
                 Reach::Within => {
-                    let own = |_: &str| record.maker.as_deref() == Some(public_id);
+                    let own = |_: &str| asker.is(&record.maker);
                     rights.allows(kind, action, Some(&record.id), &own)
-                        || record.share_allows(false, public_id, right)
+                        || record.share_allows(asker, right)
                 }
-                _ => record.share_allows(false, public_id, right),
+                _ => record.share_allows(asker, right),
             };
             if granted || record.link_allows(right) {
                 Ok(Level::Interact)
@@ -213,10 +209,8 @@ const RECORD_COLUMNS: &str = "a.person, m.person_revoked_at IS NOT NULL, a.delet
 fn record_of(aid: &str, r: &rusqlite::Row<'_>) -> rusqlite::Result<ClaxAccess> {
     Ok(ClaxAccess {
         id: aid.to_string(),
-        // `*owner` (and NULL, from before authors were required) is the
-        // owner's.
-        maker: clax_core::attribution::rights_person(r.get::<_, Option<String>>(0)?.as_deref())
-            .map(str::to_string),
+        // NULL is from before authors were required: the owner's.
+        maker: Attribution::of_person(r.get::<_, Option<String>>(0)?.as_deref()),
         taken_down: r.get(1)?,
         deleted: r.get(2)?,
         has_version: r.get(3)?,
@@ -269,11 +263,12 @@ impl Store {
                 if let (Some(public_id), Some(owner), Some(access)) = share
                     && let Some(access) = ShareAccess::parse(&access)
                 {
-                    rec.shares.push(Share {
-                        public_id,
-                        owner,
-                        access,
-                    });
+                    let to = if owner {
+                        Attribution::Owner
+                    } else {
+                        Attribution::Person(public_id)
+                    };
+                    rec.shares.push(Share { to, access });
                 }
             }
             Ok(record)
@@ -288,10 +283,20 @@ mod tests {
 
     const AID: &str = "7q3k9mzx2b4t";
 
-    fn record(maker: Option<&str>) -> ClaxAccess {
+    /// A record of a clax the owner made.
+    fn owners() -> ClaxAccess {
+        record(Attribution::Owner)
+    }
+
+    /// A record of a clax person `id` made.
+    fn made_by(id: &str) -> ClaxAccess {
+        record(Attribution::Person(id.into()))
+    }
+
+    fn record(maker: Attribution) -> ClaxAccess {
         ClaxAccess {
             id: AID.into(),
-            maker: maker.map(str::to_string),
+            maker,
             taken_down: false,
             deleted: false,
             has_version: true,
@@ -325,8 +330,7 @@ mod tests {
 
     fn shared_with_person(mut r: ClaxAccess, access: ShareAccess) -> ClaxAccess {
         r.shares.push(Share {
-            public_id: "person".into(),
-            owner: false,
+            to: Attribution::Person("person".into()),
             access,
         });
         r
@@ -334,7 +338,7 @@ mod tests {
 
     #[test]
     fn within_reach_the_owner_is_admin_and_a_person_has_their_rights() {
-        let owners = record(None);
+        let owners = owners();
         assert_eq!(read(&owners, HOSTED), Ok(Level::Admin));
         assert_eq!(read(&owners, person(&reader())), Ok(Level::Interact));
         assert_eq!(
@@ -342,7 +346,7 @@ mod tests {
             Err(Refusal::NotAdmitted)
         );
         // What a person made is within their own reach.
-        let own = record(Some("person"));
+        let own = made_by("person");
         let own_only = Rights::parse(&serde_json::json!([
             {"type": "clax-artifacts", "actions": ["read"], "locations": ["own"]}
         ]))
@@ -353,7 +357,7 @@ mod tests {
 
     #[test]
     fn beyond_reach_rights_admit_no_one() {
-        let anothers = record(Some("maker"));
+        let anothers = made_by("maker");
         assert_eq!(read(&anothers, HOSTED), Err(Refusal::NotAdmitted));
         assert_eq!(
             read(&anothers, person(&reader())),
@@ -364,8 +368,8 @@ mod tests {
     #[test]
     fn a_share_admits_the_one_it_names_at_its_level() {
         let none = no_rights();
-        for maker in [None, Some("maker")] {
-            let shared = shared_with_person(record(maker), ShareAccess::Viewer);
+        for clax in [owners(), made_by("maker")] {
+            let shared = shared_with_person(clax, ShareAccess::Viewer);
             assert_eq!(read(&shared, person(&none)), Ok(Level::Interact));
             assert_eq!(
                 level(&shared, person(&none), (RightType::Artifacts, "delete")),
@@ -378,10 +382,9 @@ mod tests {
             assert_eq!(read(&shared, other), Err(Refusal::NotAdmitted));
         }
         // The owner's share reaches what another person made.
-        let mut to_owner = record(Some("maker"));
+        let mut to_owner = made_by("maker");
         to_owner.shares.push(Share {
-            public_id: "owner-id".into(),
-            owner: true,
+            to: Attribution::Owner,
             access: ShareAccess::Viewer,
         });
         assert_eq!(read(&to_owner, HOSTED), Ok(Level::Interact));
@@ -389,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_link_admits_anyone_at_its_level() {
-        let mut linked = record(Some("maker"));
+        let mut linked = made_by("maker");
         for asker in [Asker::Guest, Asker::Link, Asker::Visitor] {
             assert_eq!(read(&linked, asker), Err(Refusal::NotAdmitted));
         }
@@ -408,7 +411,7 @@ mod tests {
 
     #[test]
     fn a_site_open_to_the_world_lets_a_visitor_read_and_nothing_else() {
-        let mut open = record(Some("maker"));
+        let mut open = made_by("maker");
         open.world = true;
         assert_eq!(read(&open, Asker::Visitor), Ok(Level::Public));
         assert_eq!(
@@ -422,7 +425,7 @@ mod tests {
     #[test]
     fn a_deleted_or_taken_down_clax_is_gone_for_everyone() {
         let none = no_rights();
-        let mut gone = shared_with_person(record(Some("maker")), ShareAccess::Editor);
+        let mut gone = shared_with_person(made_by("maker"), ShareAccess::Editor);
         gone.link = Some(LinkAccess::Commenter);
         gone.world = true;
         gone.taken_down = true;
@@ -450,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_local_daemons_owner_is_admin_at_everything_not_deleted() {
-        let mut anothers = record(Some("maker"));
+        let mut anothers = made_by("maker");
         assert_eq!(read(&anothers, LOCAL), Ok(Level::Admin));
         anothers.taken_down = true;
         assert_eq!(read(&anothers, LOCAL), Ok(Level::Admin));
@@ -465,7 +468,7 @@ mod tests {
         st.hosted_setup(DAEMON, "Owner").unwrap();
         let aid = artifact(&st, None);
         let record = st.clax_access(aid.as_str()).unwrap().unwrap();
-        assert_eq!(record.maker, None);
+        assert_eq!(record.maker, Attribution::Owner);
         assert_eq!(read(&record, HOSTED), Ok(Level::Admin));
         assert_eq!(st.clax_access("nosuchclax00").unwrap(), None);
     }
