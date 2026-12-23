@@ -2,7 +2,8 @@
 // the sharing routes; web/shell/src/ui/ShareDialog.svelte): the owner
 // invites Sam, whose invite gives them their own space alone; on the
 // artifact the owner opens Share, adds a GitHub login no one has signed in
-// with (it waits) and Sam (a suggestion), and Sam's gallery then holds the
+// with (the daemon asks a fake GitHub, e2e/fake-github.ts, whose account it
+// is; it waits) and Sam (a suggestion), and Sam's gallery then holds the
 // artifact, with no Share of Sam's there. The public gallery is off (the
 // default), so the dialog offers no Public. The owner shares it with anyone
 // with the link and copies the link; a signed-out browser sees no "Public on
@@ -20,6 +21,7 @@ import { mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute } from "node:path";
 import { type Browser, type Page } from "@playwright/test";
+import { startFakeGitHub } from "./fake-github";
 import { NO_KEY_CONFIG, expect, publish, setName, startDaemon, test } from "./fixtures";
 
 const SECRET = "e2e setup secret";
@@ -62,8 +64,11 @@ async function shots(p: Page, name: string) {
 test("the owner shares one artifact with one person and a login, shares it by link with no public listing, and a signed-out browser opens the link", async ({ browser }) => {
   const port = await freePort();
   const origin = `http://localhost:${port}`;
-  const config = `${NO_KEY_CONFIG}[hosted]\npublic_origin = "${origin}"\nsetup_secret_env = "CLAX_E2E_SETUP_SECRET"\n`;
-  const d = await startDaemon({ config, port, env: { CLAX_E2E_SETUP_SECRET: SECRET } });
+  // Adding a login looks up its account, so this Clax has a GitHub to ask.
+  const gh = await startFakeGitHub("e2e-client", "e2e-secret");
+  gh.account(7, "octocat");
+  const config = `${NO_KEY_CONFIG}[hosted]\npublic_origin = "${origin}"\nsetup_secret_env = "CLAX_E2E_SETUP_SECRET"\ngithub_client_id = "e2e-client"\ngithub_client_secret_env = "CLAX_E2E_GITHUB_SECRET"\ngithub_api_base = "${gh.base}"\ngithub_oauth_base = "${gh.base}"\n`;
+  const d = await startDaemon({ config, port, env: { CLAX_E2E_SETUP_SECRET: SECRET, CLAX_E2E_GITHUB_SECRET: "e2e-secret" } });
   test.skip(d.port !== port, `the daemon took port ${d.port}, not ${port}`);
   try {
     const { artifact } = await publish(d.base, d.token, "Launch plan", { "index.html": "<title>Launch plan</title><h1>Launch plan</h1><p>Draft</p>" });
@@ -111,7 +116,7 @@ test("the owner shares one artifact with one person and a login, shares it by li
     await dialog.getByRole("button", { name: "Add", exact: true }).click();
     await expect(dialog.locator(".shared li")).toHaveCount(1);
     await expect(dialog.locator(".shared li").first()).toContainText("@octocat");
-    await expect(dialog.locator(".shared li").first()).toContainText("once they sign in with GitHub");
+    await expect(dialog.locator(".shared li").first()).toContainText("has access once that GitHub account signs in");
     // Sam, from the suggestions.
     await dialog.getByRole("textbox", { name: "GitHub login" }).fill("Sa");
     await dialog.locator(".hints button", { hasText: "Sam" }).click();
@@ -151,7 +156,7 @@ test("the owner shares one artifact with one person and a login, shares it by li
     const anon = await page(browser);
     await anon.goto(`${origin}/`);
     await anon.waitForURL(`${origin}/signin`);
-    await expect(anon.getByText("You are not signed in.")).toBeVisible();
+    await expect(anon.getByTestId("github-signin")).toBeVisible();
     await expect(anon.getByRole("region", { name: "Public on Clax" })).toHaveCount(0);
     await shots(anon, "signin");
     await anon.goto(`${origin}/a/${artifact.id}`);
@@ -163,12 +168,13 @@ test("the owner shares one artifact with one person and a login, shares it by li
     await expect(owner.getByRole("dialog").getByTestId("general-note")).toHaveText("Only the people added can open it.");
     const later = await page(browser);
     await later.goto(`${origin}/signin`);
-    await expect(later.getByText("You are not signed in.")).toBeVisible();
+    await expect(later.getByTestId("github-signin")).toBeVisible();
     await expect(later.getByRole("region", { name: "Public on Clax" })).toHaveCount(0);
     const closed = await later.request.get(`${origin}/api/artifacts/${artifact.id}`);
     expect(closed.status()).toBeGreaterThanOrEqual(400);
   } finally {
     await d.stop();
+    await gh.stop();
   }
 });
 
