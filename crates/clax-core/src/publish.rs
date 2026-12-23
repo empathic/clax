@@ -114,7 +114,9 @@ pub struct ValidatedPublish {
     /// force written into it when it names none.
     pub rendered_manifest: bool,
     /// What the publisher is told with the version made, in the answer's
-    /// `warnings`: an argument the publish did not follow.
+    /// `warnings`: an argument the publish did not follow, and in a
+    /// ClaxBot draft's publish the claxen its pages cannot frame (the
+    /// caller adds them; `crate::framing`).
     pub warnings: Vec<String>,
     /// The note after [`crate::working::clean_line`].
     pub note: Option<String>,

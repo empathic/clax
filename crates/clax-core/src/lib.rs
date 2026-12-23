@@ -34,6 +34,7 @@ pub mod exit;
 pub mod extension;
 pub mod feedback;
 pub mod frame;
+pub mod framing;
 pub mod gitctx;
 pub mod grants;
 pub mod home;
