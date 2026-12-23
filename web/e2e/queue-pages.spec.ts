@@ -37,7 +37,7 @@ test("a queue and each of its reports are pages of their own, live", async ({ br
     await owner.reload();
     await owner.getByRole("link", { name: "Changeling feedback", exact: true }).click();
     await owner.waitForURL(`${d.base}/queues/${made.qid}`);
-    await expect(owner).toHaveTitle("Changeling feedback · Clax");
+    await expect(owner).toHaveTitle("Changeling feedback · Queues · Clax");
     await expect(owner.getByRole("heading", { name: "Changeling feedback" })).toBeVisible();
     const card = owner.getByRole("link", { name: /^The total is wrong/ });
     await expect(card).toHaveAttribute("href", `/queues/${made.qid}/${first.id}`);
@@ -45,24 +45,29 @@ test("a queue and each of its reports are pages of their own, live", async ({ br
     // Live: a report filed now appears in place, and is said.
     await file("The date is wrong too");
     await expect(owner.getByRole("link", { name: /^The date is wrong too/ })).toBeVisible();
-    await expect(owner.locator(".qv .heard")).toHaveText("1 new report.");
+    await expect(owner.locator(".qview > [aria-live]")).toHaveText("1 new report.");
 
     // The report's own page: its thread, reply and resolve.
     await card.click();
     await owner.waitForURL(`${d.base}/queues/${made.qid}/${first.id}`);
     await expect(owner.getByRole("heading", { name: "The total is wrong" })).toBeVisible();
-    await expect(owner).toHaveTitle("Report: The total is wrong · Clax");
-    await owner.getByRole("textbox", { name: "Reply" }).fill("Fixed in the next build");
-    await owner.getByRole("button", { name: "Send reply" }).click();
-    await expect(owner.locator(".rv .said")).toHaveText("Reply sent.");
-    await expect(owner.getByText("Fixed in the next build")).toBeVisible();
-    await owner.getByRole("button", { name: "Resolve" }).click();
-    await expect(owner.locator(".rv .said")).toHaveText("Resolved.");
-    await expect(owner.locator(".rv .st")).toHaveText("Resolved");
+    await expect(owner).toHaveTitle("The total is wrong · Changeling feedback · Clax");
+    const talk = owner.getByRole("region", { name: "Conversation" });
+    await talk.getByRole("textbox", { name: "Reply" }).fill("Fixed in the next build");
+    await talk.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(talk.getByRole("status")).toHaveText("Replied.");
+    await expect(talk.getByText("Fixed in the next build")).toBeVisible();
+    // Resolve asks why first.
+    const actions = owner.getByRole("region", { name: "Actions" });
+    await actions.getByRole("button", { name: "Resolve", exact: true }).click();
+    await actions.getByRole("combobox", { name: "Reason" }).selectOption("fixed");
+    await actions.locator("form").getByRole("button", { name: "Resolve", exact: true }).click();
+    await expect(actions.getByRole("status")).toHaveText("Resolved: fixed.");
+    await expect(owner.locator(".rview .state")).toHaveText("Resolved");
     // The reporter reads the reply.
     const mine = await reporter.myReports();
     expect(mine.reports.find(r => r.id === first.id)?.comments.map(c => c.body)).toContain("Fixed in the next build");
-    await owner.getByRole("link", { name: "← Changeling feedback" }).click();
+    await owner.locator(".rview .back").getByRole("link", { name: "Changeling feedback" }).click();
     await owner.waitForURL(`${d.base}/queues/${made.qid}`);
   } finally {
     await d.stop();
