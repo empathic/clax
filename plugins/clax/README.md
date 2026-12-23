@@ -78,17 +78,20 @@ binary differ.
 
 ## What it adds
 
-- The `clax` MCP server (`clax mcp --agent codex`): forty-three tools,
+- The `clax` MCP server (`clax mcp --agent codex`): forty-four tools,
   `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`, `tag`, `tags`, `fork`,
   `asset_upload`, `status`, `comments_read`, `comments_reply`,
   `comments_resolve`, `comments_handoff`, `watch`, `wait_for_feedback`, `working`, `draft`, `git_remote`, `ask`, `where_to_ask`, `connect_instance`, `publish_public`,
   and the data tools
   `db_get`, `db_list`, `db_query`, `db_set`, `db_update`, `db_delete`,
   `db_str_replace`, `db_batch`, and the report queue tools
-  `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`, `queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_request`, which Codex names `mcp__clax__<tool>`. The first
+  `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`, `queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_consume`, `queue_request`, which Codex names `mcp__clax__<tool>`. The first
   tool call starts the daemon when none is running.
 - The `clax` skill: when to publish, the page contract, and the comment
   loop.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a subagent
+  (`docs/feedback.md`, "From a harness session").
 - Hooks (`hooks/hooks.json`), run as `clax hook --agent codex <event>`:
   `SessionStart` (`session-start`) registers the Codex session with the daemon
   and records its Codex session ID and `CODEX_HOME`, and adds any comments

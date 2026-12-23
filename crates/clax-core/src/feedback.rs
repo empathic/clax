@@ -670,20 +670,24 @@ pub struct Notice {
 /// Longest title a notice line quotes, in characters.
 const NOTICE_TITLE_CHARS: usize = 80;
 
-/// The one line `clax feedback follow` prints for `n`: the artifact, the
-/// thread, and the tool call that reads it. It never includes the comment.
-/// A queue's wake names the queue, the report and the queue tools that
-/// read and take it.
-pub fn render_notice(n: &Notice) -> String {
-    let title: String = n
-        .title
-        .split_whitespace()
+/// Title `raw` as a notice line quotes it: on one line, its whitespace
+/// collapsed, `"` as `'`, at most [`NOTICE_TITLE_CHARS`] characters.
+pub fn notice_title(raw: &str) -> String {
+    raw.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .replace('"', "'")
         .chars()
         .take(NOTICE_TITLE_CHARS)
-        .collect();
+        .collect()
+}
+
+/// The one line `clax feedback follow` prints for `n`: the artifact, the
+/// thread, and the tool call that reads it. It never includes the comment.
+/// A queue's wake names the queue, the report and the queue tools that
+/// read and take it.
+pub fn render_notice(n: &Notice) -> String {
+    let title = notice_title(&n.title);
     match (&n.queue_id, n.event) {
         (Some(q), Some(QueueEvent::Filed)) => format!(
             "[clax] New report in queue {q}: \"{title}\" ({url}), report {tid}. Call {tail}",

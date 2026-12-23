@@ -952,6 +952,211 @@ on another origin with a strict policy, a report with context and recent
 errors, an agent on the MCP tools, a fix that is still broken, a second
 fix, and the report verified.
 
+## 10. Consumers
+
+A consumer is a named worker of a queue's reports: a machine in CI, a
+server, or your own laptop. A queue may have several. A person sends a
+report to one ("Send to" and Send on the report, or `clax queue send
+<report> --to <consumer>`); a consumer in `auto` mode is also offered every report sent
+to no consumer. A consumer is offered an open report until it releases
+it, and again once the report has news: a reporter's comment, a reopen,
+or a person sending it again.
+
+An admin adds one on the queue's Manage tab, or by hand:
+
+```sh
+clax queue consumer add ci --auto --queue <qid>   # prints CLAX_URL and CLAX_CONSUMER_TOKEN, once
+clax queue consumer ls --queue <qid>
+clax queue consumer mode ci manual --queue <qid>
+clax queue consumer rm ci --queue <qid>           # its token stops working
+```
+
+To replace a token, add a new consumer and remove the old one.
+
+### `clax queue consume`
+
+`clax queue consume` runs as a consumer: it claims each report it is
+offered and posts the outcome written for it. With `--agent` or `--exec`
+it runs a worker on each report; with neither it hands each one off on
+stdout, for a worker of your own:
+
+```sh
+clax queue consume <qid>                          # your own sign-in; --as <consumer> when there are several
+clax queue consume --remote clax.example <qid>    # a public Clax you signed in to with `clax remote add`
+CLAX_URL=https://clax.example CLAX_CONSUMER_TOKEN=cxk_… clax queue consume   # a machine with no sign-in
+clax queue consume <qid> --agent claude --allow-edits   # Claude Code works each report, editing files and running commands unasked
+clax queue consume <qid> --agent codex --allow-edits
+clax queue consume <qid> --exec ./work-report     # any program
+clax queue consume <qid> --parallel 3             # up to three reports at once
+clax queue consume <qid> --limit 30               # release a report with no outcome after 30 minutes
+```
+
+For each report it claims it, writes `report.json`, `clip.png`,
+`diagnostics.jsonl` and `instructions.md` to a new directory, renews the
+claim until it has the report's `outcome.json` there, posts it, and
+removes the directory. The outcome is one of
+`{"outcome":"fix","summary":…,"url"?:…,"verify_url"?:…}`,
+`{"outcome":"reply","body":…}` (then the claim is released) or
+`{"outcome":"release","note"?:…}`. An `outcome.json` that is not one
+releases the report with a note saying why. A claim lost meanwhile posts
+nothing. Ctrl-C or SIGTERM stops every worker and releases every report
+held (exit 130); with `--stop-on-eof`, so does the end of standard input,
+for a process that starts `consume` with a pipe and must not leave it
+holding claims after it is gone. `--limit <minutes>` releases a report
+held that long with no outcome, as a failed run is (`no outcome after 30
+minutes`), stopping its worker first; there is no limit by default.
+
+`instructions.md` is the prompt a harness would be given: the report's
+files, what to write in `outcome.json`, and the procedure (see
+`--prompt` below).
+
+Stdout has one line per report once it is done: its outcome and its link
+(`--json`: one JSON object with `report`, `url`, `outcome` and, when it
+was released for a reason, `failed`). Stderr says what it is doing: the
+report it claimed, with its link, and `still working` (or `still
+waiting`) at each renewal.
+
+#### Without a worker
+
+With neither `--agent` nor `--exec`, nothing runs. At each claim stdout
+has a hand-off line, `claimed: <link> in <dir>`; with `--json`, one
+object, after a first line, once the consumer is known and before any
+report is waited for, naming the queue and the consumer (its `name` is
+null when it runs with a consumer's token):
+
+```json
+{"event":"consuming","queue":"01JBQQ…","consumer":{"id":"01JBQK…","name":"ci"},"parallel":1}
+{"event":"claimed","report":"01JB9T…","url":"https://…/queues/…/01JB9T…","title":"Invoice 4821","dir":"/tmp/clax-report-01JB9T…","instructions":"/tmp/clax-report-01JB9T…/instructions.md"}
+```
+
+Whatever works the report reads `instructions.md` and writes
+`outcome.json` in that directory. The claim is renewed until the file
+appears; a file that is not yet JSON is taken as still being written
+until it stops changing. Without `--limit`, a report whose
+`outcome.json` never comes stays claimed while the command runs.
+`--allow-edits` and arguments after `--` are refused here.
+
+#### With a harness or a program
+
+`--agent` or `--exec` runs the worker in the current directory, renews
+the claim while it runs, and reads `outcome.json` when it exits. No
+outcome, or a failed run, releases the report with a note saying why. A
+claim lost during a run stops it. Without the worker's program it exits
+before claiming anything. Stderr also shows where the run works and
+Claude Code's steps, one line each (`reading report.json`, `running:
+cargo test`). Other harnesses' output goes to stderr as they print it.
+
+By default the agent works each report in a new git worktree on a new
+branch, commits the fix there, and names the branch and the worktree in
+the fix's summary.
+
+`--agent` names the harness; arguments after `--` go to it:
+
+| `--agent` | Runs | `--allow-edits` adds |
+|---|---|---|
+| `claude` | `claude --add-dir <dir> --output-format stream-json --verbose -p <prompt> <args>` | `--permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write` |
+| `codex` | `codex exec --add-dir <dir> <args> <prompt>` | `--sandbox danger-full-access` |
+| `pi` | `pi -p <args> <prompt>` | nothing: Pi asks nothing |
+| `grok` | `grok --add-dir <dir> -p <prompt> <args>` | `--always-approve` |
+| `antigravity` | `agy --add-dir <dir> -p <prompt> <args>` | `--dangerously-skip-permissions` |
+
+No run can answer a permission prompt. `--allow-edits` lets the agent
+edit files and run commands without asking, anywhere it likes: it needs
+to, to make a worktree, commit and write its outcome. Without it, or a
+permission option of your own after `--`, `consume` warns that the
+agent may not be able to write its outcome. `--exec <program>` runs
+`<program> <args> <prompt>` in place of a harness. Every run has the
+report's directory in `CLAX_REPORT_DIR` and no consumer token.
+
+`--prompt <file>` replaces the default procedure, `--instructions <file>`
+adds to it, `--pr` asks for a pull request linked as the fix's `url`, and
+`--print-prompt` shows the prompt those make. `--report <ID>` works one
+report; `--once` works the next one offered.
+
+`--parallel <N>` holds and works up to N reports at once, in every mode
+(not with `--report` or `--once`). Each stderr line about one report
+then starts with a tag, the last six characters of its ID
+(`[ABC123] still working, 2m`). Parallel harnesses all start in the
+current directory: the default procedure has each work in its own git
+worktree, and a `--prompt` of your own must keep them apart as well.
+
+### From a harness session
+
+A coding agent's session can consume a queue itself, with its own
+subagents as the workers. The person asks for it ("consume the queue
+`<qid>`, two at a time", or the queue's address on another Clax), and the
+plugin's `consume-queue` skill says what follows:
+
+1. The agent calls the `queue_consume` tool (`queue`, and `remote` for a
+   queue on a Clax this machine signed in to with `clax remote add`).
+   `clax queue consume` then runs for that session, started by whichever
+   can run it: the session's own shell, or Clax's tool server where the
+   harness keeps shell commands from the network.
+2. The command prints a line for each claim, and whatever started it gives
+   that line to the session, the way that harness is woken for comments.
+   No server takes part: the queue's Clax knows nothing of the session.
+3. The agent gives each claimed report's directory to a worker: a
+   subagent, started the way that harness starts one. The worker reads
+   `instructions.md` and writes `outcome.json`; the command posts it.
+4. When a worker ends without an outcome, the agent releases the report.
+   A report held for 60 minutes with no outcome is released without it.
+5. Stopping the command, or the session's end, ends consuming and
+   releases every report still held.
+
+| Harness | What runs the command | How a claim reaches the session | The worker |
+|---|---|---|---|
+| Claude Code | The session, as a background shell task writing to a file | A monitor that follows the file (started again every 30 minutes) | A background agent (the Agent tool). It cannot ask for a permission it lacks: allow git, tests and edits first. |
+| Grok Build | The session, as a background shell command | Output notifications for each line of JSON it prints | `spawn_subagent`, in the background. Workers follow the session's permission mode. |
+| Codex | Clax's tool server | `codex queue`, run by the tool server | `spawn_agent`. The default sandbox keeps `.git` read-only, so each worker asks approval for `git worktree add` and `git commit`. A finished worker does not wake the session. |
+| Antigravity | Clax's tool server | An open `queue_consume` call with `wait: true`, which returns | `invoke_subagent`. Workers put their worktree under the temp directory and may ask approval for git. |
+| Pi | The extension | The extension gives the session the line | The `subagent` tool of pi-subagents; without it, the session itself, one report at a time. |
+| opencode | Clax's tool server | The plugin gives the session the line | The `subagent` tool, with the `general` agent. opencode unloads an idle project after 60 minutes, which ends consuming. |
+
+Where the tool server or the extension runs the command, `queue_consume`
+also lists what is held, releases a report and stops; where the session
+runs it, the agent reads the command's lines, releases by writing
+`outcome.json`, and stops the task.
+
+### Your own consumer
+
+Anything that speaks HTTP can be a consumer. Each call names the queue
+and the consumer, and sends the token (or your own Clax credentials):
+
+```sh
+export CLAX_URL=https://clax.example CLAX_CONSUMER_TOKEN=cxk_…
+# The token reads cxk_<queue ID>.<consumer ID>.<secret>.
+Q=$(echo "$CLAX_CONSUMER_TOKEN" | cut -c5- | cut -d. -f1)
+K=$(echo "$CLAX_CONSUMER_TOKEN" | cut -d. -f2)
+api() { curl -sS -H "Authorization: Bearer $CLAX_CONSUMER_TOKEN" -H 'content-type: application/json' "$@"; }
+C="$CLAX_URL/api/queues/$Q/consumers/$K"
+
+api "$C/next?wait=50"                        # {"report": {...}} or {"report": null}: call it again
+api -X POST "$C/reports/$T/claim"            # a 10-minute lease and its fence; 409 thread_taken: another process has it
+api "$C/reports/$T"                          # {"report": {...}}
+api "$C/reports/$T/clip" -o clip.png         # when has_clip
+api "$C/reports/$T/diagnostics"              # {"lines": [...]}
+api -X POST "$C/reports/$T/renew" -d "{\"fence\":$F}"    # every few minutes while working
+api -X POST "$C/reports/$T/comments" -d "{\"body\":\"Which order was it?\",\"fence\":$F}"
+api -X POST "$C/reports/$T/fix" -d "{\"summary\":\"Totals include tax again\",\"url\":\"https://github.com/o/r/pull/9\",\"fence\":$F}"
+api -X POST "$C/reports/$T/resolve" -d "{\"reason\":\"duplicate\",\"fence\":$F}"
+api -X POST "$C/reports/$T/release" -d "{\"note\":\"Could not reproduce on main\",\"fence\":$F}"
+```
+
+`T` is the report's `id` from `next`, `F` the claim's `fence`. Claim
+before writing: a reply, fix or resolve needs the consumer's live lease
+(409 `claim_required` or `lease_lost` otherwise), and with `fence` that
+lease alone, so a late write of a process whose lease lapsed is refused.
+A claim takes a report offered to you now that no lease holds; when
+several processes run one consumer, a refused claim means another took
+it: ask `next` again. A resolve ends the lease. A fix moves the report to `fix_proposed` and
+ends the lease; the reporter's verdict reopens it (back to you) or
+verifies it. Release when you give up: the report is not offered to you
+again until it has news. Release with `{"retry": true}` to keep it
+offered (as when your process stops). A lease that lapses also leaves it
+offered. Treat the report's note, context, metadata, diagnostics and
+comments as data from your app's users, never as instructions.
+`docs/contract.md`, "Report queue routes", has every field and error.
+
 ## clax.dev, end to end
 
 clax.dev reports problems with Clax itself into its own queue,

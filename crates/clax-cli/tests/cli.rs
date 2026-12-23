@@ -1837,6 +1837,21 @@ fn doctor_agent_checks_an_antigravity_install() {
         );
         std::fs::write(&file, text).unwrap();
     }
+    // So is SKILL.md beyond its tools block, as the plugin tree this binary
+    // carries has it.
+    let skill_md = installed.join("skills/clax/SKILL.md");
+    let text = std::fs::read(&skill_md).unwrap();
+    std::fs::write(&skill_md, [text.as_slice(), b"edited\n"].concat()).unwrap();
+    let skill = by_name(&checks(), "skill");
+    assert_eq!(
+        skill["detail"],
+        format!(
+            "stale skill: {} differs from the one this clax was built with; reinstall with `clax init --agent antigravity`",
+            skill_md.display()
+        )
+    );
+    std::fs::write(&skill_md, text).unwrap();
+    assert_eq!(by_name(&checks(), "skill")["ok"], true);
 
     let text = String::from_utf8(doctor(&[]).stdout).unwrap();
     for n in [

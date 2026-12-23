@@ -24,7 +24,7 @@ server's first start downloads into `~/.clax/bin/<version>/`.
 
 ## What it adds
 
-- The `clax` MCP server (`clax mcp --agent opencode`): forty-three tools,
+- The `clax` MCP server (`clax mcp --agent opencode`): forty-four tools,
   which opencode names `clax_<tool>`:
   `clax_publish`, `clax_read`, `clax_list`, `clax_delete`, `clax_open`,
   `clax_pin`, `clax_unpin`, `clax_tag`, `clax_tags`, `clax_fork`,
@@ -38,10 +38,13 @@ server's first start downloads into `~/.clax/bin/<version>/`.
   `clax_db_batch`, and the report queue tools `clax_queue_list`,
   `clax_queue_claim`, `clax_queue_renew`, `clax_queue_release`,
   `clax_queue_reply`, `clax_queue_resolve`, `clax_queue_get`,
-  `clax_queue_fix`, `clax_queue_watch`, `clax_queue_request`. One server
+  `clax_queue_fix`, `clax_queue_watch`, `clax_queue_consume`, `clax_queue_request`. One server
   serves every session in a project; each opencode session, a subagent's
   included, gets a Clax session of its own on its first call.
 - The `clax` skill.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a subagent
+  (`docs/feedback.md`, "From a harness session").
 - A follower per session: after a session's first Clax tool call the plugin
   runs `clax feedback follow` for it, and each comment notice it prints
   reaches the session as a message, which wakes it when idle.

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Generate the plugins' skill files and script copies from their one source.
 
-The skill text is written once, in plugins/shared/skill/: a file per section
-that every harness shares, and harness/<plugin>/ for what one harness alone
-says. Each file in SKILLS below is its parts in order, a blank line between
-them. A harness installs its plugin directory as it is in the repository, so
+The skills' text is written once, in plugins/shared/skill/: a file per section
+that every harness shares (the `clax` skill's at the top, another skill's in
+its own folder), and harness/<plugin>/ for what one harness alone says. Each
+file in SKILLS below is its parts in order, a blank line between them. A harness installs its plugin directory as it is in the repository, so
 the generated files are committed.
 
 Also generated:
@@ -88,6 +88,16 @@ SKILLS = {
         "working-beside-others.md", "runtime-capabilities.md", "not-yet-available.md"],
 }
 
+# The consume-queue skill: the same parts for every plugin, then how that
+# harness consumes (it runs the command itself, or Clax's tool server runs
+# it) and what the harness adds.
+_RUNS_THE_COMMAND = {"claude-code", "clax-grok"}
+for _plugin in PLUGINS:
+    _how = "with-the-command" if _plugin in _RUNS_THE_COMMAND else "with-the-tool"
+    SKILLS[f"plugins/{_plugin}/skills/consume-queue/SKILL.md"] = [
+        "consume-queue/frontmatter.md", "consume-queue/intro.md", "consume-queue/steps.md",
+        f"consume-queue/{_how}.md", f"harness/{_plugin}/consume-queue.md"]
+
 # script: the plugins that carry a copy of it, in their scripts/
 COPIES = {
     "scripts/ensure-clax.sh": ["claude-code", "clax", "clax-grok", "clax-antigravity", "pi", "opencode"],
@@ -117,8 +127,9 @@ def block(plugin, tools):
 def skill(path, parts, tools):
     plugin = path.split("/")[1]
     texts = [block(plugin, tools) if p == TOOLS else part(p) for p in parts]
-    # The marker follows the frontmatter, which must open the file.
-    if parts[0] == "frontmatter.md":
+    # The marker follows the frontmatter, which must open the file: a
+    # first part that opens with `---` is the frontmatter.
+    if texts[0].startswith("---\n"):
         texts[0] += "\n" + MARKER
     else:
         texts.insert(0, MARKER)

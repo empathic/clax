@@ -487,6 +487,11 @@ impl EventBus {
         self.tx.subscribe()
     }
 
+    /// How many receivers are subscribed now.
+    pub fn subscribers(&self) -> usize {
+        self.tx.receiver_count()
+    }
+
     /// The ID of the latest event published (0 before the first).
     pub fn last_id(&self) -> u64 {
         self.ring().last

@@ -17,19 +17,23 @@ export interface FakeContext {
   ctx: ExtensionCommandContext;
   /** Messages passed to `ctx.ui.notify`. */
   notes: { message: string; type?: string }[];
+  /** Whether the agent is in a turn: `ctx.isIdle()` answers its opposite. */
+  busy: { is: boolean };
 }
 
 /** A context for a session with ID `sessionId` working in `cwd`, whose
  * session file is `sessionFile` (none when not given). */
 export function fakeContext(cwd: string, sessionId: string, sessionFile?: string): FakeContext {
   const notes: { message: string; type?: string }[] = [];
+  const busy = { is: false };
   const ctx = {
     cwd,
     hasUI: false,
+    isIdle: () => !busy.is,
     sessionManager: { getSessionId: () => sessionId, getSessionFile: () => sessionFile },
     ui: { notify: (message: string, type?: string) => { notes.push({ message, type }); } },
   } as unknown as ExtensionCommandContext;
-  return { ctx, notes };
+  return { ctx, notes, busy };
 }
 
 export class FakePi {

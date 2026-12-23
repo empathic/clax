@@ -13,8 +13,8 @@
 #   claude  loads the Clax plugin from this checkout for this run:
 #           claude --plugin-dir plugins/claude-code, with an installed
 #           clax@clax disabled for the session (--settings)
-#   pi      loads the Clax extension and skill from this checkout for this
-#           run: pi -ne -e plugins/pi/src/clax.ts --skill plugins/pi/skills/clax
+#   pi      loads the Clax extension and skills from this checkout for this
+#           run: pi -ne -e plugins/pi/src/clax.ts --skill plugins/pi/skills
 #           (-ne: no extension is discovered, so an installed Clax package
 #           does not load twice; other installed extensions are off too)
 #   codex   runs the installed Clax plugin with the fresh build. Codex's own
@@ -128,7 +128,7 @@ case "$harness" in
         claude --plugin-dir "$ROOT/plugins/claude-code" --settings '{"enabledPlugins":{"clax@clax":false}}' "$@"
         ;;
     pi)
-        pi -ne -e "$ROOT/plugins/pi/src/clax.ts" --skill "$ROOT/plugins/pi/skills/clax" "$@"
+        pi -ne -e "$ROOT/plugins/pi/src/clax.ts" --skill "$ROOT/plugins/pi/skills" "$@"
         ;;
     codex)
         echo "clax dev: Codex runs its installed Clax plugin; run \`just install\` to try plugin changes"

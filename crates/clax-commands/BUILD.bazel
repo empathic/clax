@@ -1,16 +1,14 @@
 load("//bazel:cargo.bzl", "cargo_package")
 
 cargo_package(
-    # The plugins' skills `clax doctor --agent` compares
+    # The launcher the unit tests' bundle carries (src/lib.rs), the shell
+    # cases `clax haiku` is checked against (src/commands/haiku.rs) and the
+    # plugins' skills the `clax doctor --agent` tests install
     # (src/commands/doctor_agent.rs).
-    compile_data = [
+    test_compile_data = [
         "//plugins:embedded",
         "//plugins/opencode:embedded",
         "//plugins/pi:embedded",
-    ],
-    # The launcher the unit tests' bundle carries (src/lib.rs) and the shell
-    # cases `clax haiku` is checked against (src/commands/haiku.rs).
-    test_compile_data = [
         "//scripts:ensure-clax.sh",
         "//web:shell_cases",
     ],

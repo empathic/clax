@@ -85,6 +85,19 @@ impl Shim {
         dir
     }
 
+    /// Starts a Codex shim whose `CLAX_SESSION_ID` (its thread ID) is
+    /// `thread`, with `CLAX_CODEX_BIN` naming `codex`.
+    async fn start_codex(thread: &str, codex: &std::path::Path) -> Shim {
+        let codex = codex.to_str().unwrap();
+        Shim::spawn_with(
+            tempfile::tempdir().unwrap(),
+            None,
+            "codex",
+            &[("CLAX_SESSION_ID", thread), ("CLAX_CODEX_BIN", codex)],
+        )
+        .await
+    }
+
     /// Starts `clax mcp --agent <agent>` with the inherited harness
     /// environment cleared and only `session_var` set.
     async fn spawn(
@@ -92,6 +105,16 @@ impl Shim {
         heartbeat_ms: Option<u64>,
         agent: &str,
         session_var: (&str, &str),
+    ) -> Shim {
+        Shim::spawn_with(dir, heartbeat_ms, agent, &[session_var]).await
+    }
+
+    /// [`Shim::spawn`] with each of `vars` set.
+    async fn spawn_with(
+        dir: tempfile::TempDir,
+        heartbeat_ms: Option<u64>,
+        agent: &str,
+        vars: &[(&str, &str)],
     ) -> Shim {
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         let home = dir.path().join("ax");
@@ -116,7 +139,7 @@ impl Shim {
                 .env("CLAX_HOME", &home)
                 .env("CLAX_CODEX_BIN", "")
                 .env("HOME", dir.path())
-                .env(session_var.0, session_var.1)
+                .envs(vars.iter().copied())
                 .env("CLAX_NO_OPEN", "1")
                 // Captures never race the real deadline on a loaded machine.
                 .env(clax_mcp::git::DEADLINE_VAR, "20000")
@@ -259,11 +282,22 @@ impl Shim {
     /// Sends a `wait_for_feedback` call with `args` from root conversation
     /// `root`, returning its handle, by which the test can cancel it.
     async fn start_wait(&self, root: &str, args: Value) -> RequestHandle<RoleClient> {
+        self.start_call(root, "wait_for_feedback", args).await
+    }
+
+    /// Sends a call of tool `name` with `args` from root conversation
+    /// `root`, returning its handle.
+    async fn start_call(
+        &self,
+        root: &str,
+        name: &'static str,
+        args: Value,
+    ) -> RequestHandle<RoleClient> {
         let (Value::Object(meta), Value::Object(args)) = (from_conversation(root, root), args)
         else {
             panic!("the meta and the tool arguments are objects")
         };
-        let mut params = CallToolRequestParams::new("wait_for_feedback").with_arguments(args);
+        let mut params = CallToolRequestParams::new(name).with_arguments(args);
         params.meta = Some(meta.into());
         self.client()
             .send_cancellable_request(
@@ -385,6 +419,7 @@ async fn serves_the_tools_and_registers_the_harness_session() {
             "publish",
             "publish_public",
             "queue_claim",
+            "queue_consume",
             "queue_fix",
             "queue_get",
             "queue_list",
@@ -550,7 +585,7 @@ async fn a_daemon_that_cannot_start_is_reported_as_unreachable() {
     std::fs::write(dir.path().join("ax"), "not a directory").unwrap();
     let mut shim = Shim::start_in(dir, None).await;
 
-    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 43);
+    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 44);
     let r = within("the tool's answer", shim.call("list", json!({}))).await;
     let (v, is_error) = body(&r);
     assert!(is_error, "{v}");
@@ -836,7 +871,7 @@ async fn comment(shim: &Shim, aid: &str, body: &'static str) {
 #[tokio::test]
 async fn an_antigravity_shim_registers_no_session_before_a_call() {
     let shim = Shim::start_antigravity().await;
-    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 43);
+    assert_eq!(shim.client().list_all_tools().await.unwrap().len(), 44);
     assert_eq!(shim.antigravity_sessions().await, Vec::<Value>::new());
     shim.finish().await;
 }
@@ -1236,5 +1271,341 @@ async fn a_wait_with_a_timeout_is_bounded() {
     assert_eq!(shim.expire(&sid).await, 1);
     let v = ok(&wait_result(wait).await);
     assert_eq!(v["call_again"], true, "{v}");
+    shim.finish().await;
+}
+
+/// Files a report titled `title` into queue `qid` of `shim`'s home, as a
+/// reporter of the app would; its ID.
+fn file_report(shim: &Shim, qid: &str, title: &str) -> String {
+    use clax_store::queues::{ExternalScope, NewReport, ReporterToken};
+    let token = ReporterToken {
+        queue_id: qid.to_string(),
+        service_grant_id: "g1".into(),
+        reporter_id: "emp-1".into(),
+        origin: "https://app.example.com".into(),
+        public_key: String::new(),
+        expires_at: "2099-01-01T00:00:00.000Z".into(),
+        profile: None,
+    };
+    clax_store::Store::open(&shim.home())
+        .unwrap()
+        .file_report(
+            &clax_core::audit::AuditCtx::DAEMON,
+            qid,
+            Some(&token),
+            ExternalScope::Instance,
+            NewReport {
+                external_id: Some(format!("invoice:{title}")),
+                url: "https://app.example.com/invoices/4821".into(),
+                title: title.into(),
+                anchor: serde_json::from_value(clax_testkit::element_anchor()).unwrap(),
+                body: "The total is wrong".into(),
+                author_name: "emp-1".into(),
+                metadata: Value::Null,
+                revision: None,
+                clip: None,
+                context: None,
+                server: None,
+                diagnostics: None,
+            },
+        )
+        .unwrap()
+        .id
+}
+
+/// A `queue_consume` result's JSON.
+async fn consume(shim: &Shim, args: Value) -> Value {
+    let v = consume_result(shim, args).await;
+    assert!(v.get("error").is_none(), "{v}");
+    v
+}
+
+/// A `queue_consume` result's JSON, an error's too.
+async fn consume_result(shim: &Shim, args: Value) -> Value {
+    let r = shim.call("queue_consume", args).await;
+    let text = &r.content[0].as_text().expect("text content").text;
+    let v: Value = serde_json::from_str(text).expect("result text is JSON");
+    assert_eq!(r.is_error == Some(true), v.get("error").is_some(), "{v}");
+    v
+}
+
+/// A queue in `shim`'s home with one `auto` consumer, `ci`: its ID.
+fn consumed_queue(shim: &Shim) -> String {
+    let qid = clax_store::Store::open(&shim.home())
+        .unwrap()
+        .create_queue(
+            &clax_core::audit::AuditCtx::DAEMON,
+            None,
+            clax_store::queues::NewQueue {
+                name: "App reports".into(),
+                origins: vec!["https://app.example.com".into()],
+                reporters_see: clax_core::queue::ReportersSee::Own,
+            },
+        )
+        .unwrap()
+        .id;
+    let added = std::process::Command::new(clax_bin(None))
+        .args(["queue", "consumer", "add", "ci", "--auto", "--queue", &qid])
+        .env("CLAX_HOME", shim.home().root())
+        .env("CLAX_CODEX_BIN", "")
+        .env("CLAX_CHANNEL", "owner")
+        .env("HOME", shim.dir.path())
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{added:?}");
+    qid
+}
+
+/// A stand-in `codex` in `dir` that appends each `queue` it is run for,
+/// `<thread> <message>`, to `dir/queued`.
+fn fake_codex(dir: &std::path::Path) -> PathBuf {
+    clax_fake_exe::install(
+        &dir.join("codex"),
+        "#!/bin/sh\nprintf '%s %s\\n' \"$3\" \"$5\" >> \"$(dirname \"$0\")/queued\"\n",
+    )
+}
+
+/// `queue_consume` under Codex runs `clax queue consume` for the shim's
+/// session and tells it of each claim with `codex queue`: a report's files
+/// and instructions are in its `dir`, an outcome written there moves it to
+/// `ended`, `release` gives one back, and `stop` ends the process.
+#[tokio::test]
+async fn queue_consume_runs_a_consumer_for_a_codex_session_and_queues_each_claim() {
+    let codex_dir = tempfile::tempdir().unwrap();
+    let codex = fake_codex(codex_dir.path());
+    let shim = Shim::start_codex("th-1", &codex).await;
+    ok(&shim.call("status", json!({})).await);
+    let qid = consumed_queue(&shim);
+    let fixed = file_report(&shim, &qid, "Invoice 4821");
+    let released = file_report(&shim, &qid, "Invoice 4822");
+
+    let started = consume(&shim, json!({"queue": qid})).await;
+    assert_eq!(started["running"], true, "{started}");
+    assert_eq!(started["consumer"]["name"], "ci", "{started}");
+    assert_eq!(started["parallel"], 1, "{started}");
+    assert_eq!(started["wake"]["via"], "queue", "{started}");
+
+    let status = || consume(&shim, json!({"queue": qid}));
+    let held = until("the first report held", || async {
+        let v = status().await;
+        (v["held"][0]["report"] == fixed.as_str()).then_some(v)
+    })
+    .await;
+    let h = &held["held"][0];
+    assert_eq!(h["title"], "Invoice 4821", "{held}");
+    let dir = PathBuf::from(h["dir"].as_str().unwrap());
+    assert!(dir.join("report.json").is_file(), "{held}");
+    assert_eq!(
+        h["instructions"],
+        dir.join("instructions.md").to_str().unwrap()
+    );
+    assert!(dir.join("instructions.md").is_file(), "{held}");
+
+    std::fs::write(
+        dir.join("outcome.json"),
+        r#"{"outcome":"fix","summary":"Totals now include tax"}"#,
+    )
+    .unwrap();
+    let next = until("the fix posted and the next report held", || async {
+        let v = status().await;
+        (v["ended"][0]["report"] == fixed.as_str() && v["held"][0]["report"] == released.as_str())
+            .then_some(v)
+    })
+    .await;
+    assert_eq!(next["ended"][0]["outcome"], "fix", "{next}");
+    let report = async |tid: &str| {
+        shim.get(&format!("/api/queues/{qid}/reports/{tid}")).await["report"].clone()
+    };
+    assert_eq!(report(&fixed).await["state"], "fix_proposed");
+    // Each claim was queued to the session's Codex thread, with all it
+    // needs to start a worker.
+    let queued = until("both claims queued to codex", || async {
+        let q = std::fs::read_to_string(codex_dir.path().join("queued")).unwrap_or_default();
+        (q.lines().count() == 2).then_some(q)
+    })
+    .await;
+    let notice = clax_mcp::consume::claim_notice(&qid, "ci", h);
+    assert_eq!(queued.lines().next().unwrap(), format!("th-1 {notice}"));
+    assert!(
+        queued
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains(&format!("claimed report {released} in queue {qid}")),
+        "{queued}"
+    );
+
+    let after = consume(
+        &shim,
+        json!({"queue": qid, "release": released, "note": "Needs the customer's data"}),
+    )
+    .await;
+    let after = if after["held"] == json!([]) {
+        after
+    } else {
+        until("the release posted", || async {
+            let v = consume(&shim, json!({"queue": qid})).await;
+            (v["held"] == json!([])).then_some(v)
+        })
+        .await
+    };
+    assert_eq!(after["ended"][1]["report"], released.as_str(), "{after}");
+    assert_eq!(after["ended"][1]["outcome"], "release", "{after}");
+    let r = report(&released).await;
+    assert_eq!(r["state"], "open", "{r}");
+    assert!(r["claim"].is_null(), "{r}");
+
+    let stopped = consume(&shim, json!({"queue": qid, "stop": true})).await;
+    assert_eq!(stopped["running"], false, "{stopped}");
+    assert!(stopped.get("error").is_none(), "{stopped}");
+    assert_eq!(stopped["ended"].as_array().unwrap().len(), 2, "{stopped}");
+    shim.finish().await;
+}
+
+/// Under Claude Code `queue_consume` starts nothing: it gives the commands
+/// for the session to run, which consume as the tool server would, and
+/// refuses `release`, `stop` and `wait`, saying what to do instead.
+#[tokio::test]
+async fn queue_consume_under_claude_code_gives_the_commands_to_run() {
+    let shim = Shim::start(None).await;
+    ok(&shim.call("status", json!({})).await);
+    let qid = consumed_queue(&shim);
+    let tid = file_report(&shim, &qid, "Invoice 4821");
+
+    let v = consume(&shim, json!({"queue": qid, "consumer": "ci"})).await;
+    assert_eq!(v["queue"], qid.as_str(), "{v}");
+    assert!(v.get("running").is_none(), "nothing runs: {v}");
+    let w = &v["wake"];
+    assert_eq!(w["via"], "monitor", "{v}");
+    let cmd = w["consume_command"].as_str().unwrap();
+    let follow = w["follow_command"].as_str().unwrap();
+    assert!(
+        cmd.contains(" --json queue consume ") && cmd.contains("'--as=ci'"),
+        "{cmd}"
+    );
+    assert!(follow.starts_with("tail -n +1 -F '"), "{follow}");
+    for (args, says) in [
+        (json!({"release": tid}), "outcome.json"),
+        (
+            json!({"stop": true}),
+            "stop the task running consume_command",
+        ),
+        (json!({"wait": true}), "start it as wake.do says"),
+    ] {
+        let mut a = args.clone();
+        a["queue"] = json!(qid);
+        let e = consume_result(&shim, a).await;
+        assert_eq!(e["error"]["code"], "not_here", "{args}: {e}");
+        assert!(
+            e["error"]["message"].as_str().unwrap().contains(says),
+            "{e}"
+        );
+    }
+
+    // The command, as a shell runs it, claims the report and writes its
+    // line where follow_command reads.
+    let mut run = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("exec {cmd}"))
+        .env("CLAX_HOME", shim.home().root())
+        .env("HOME", shim.dir.path())
+        .env("CLAX_CODEX_BIN", "")
+        .env("CLAX_CONSUMER_TOKEN", "cxk_not.this.one")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let events = PathBuf::from(
+        follow
+            .trim_start_matches("tail -n +1 -F ")
+            .trim_matches('\''),
+    );
+    let line = until("the claimed line in the events file", || async {
+        let text = std::fs::read_to_string(&events).unwrap_or_default();
+        text.lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|l| l["event"] == "claimed")
+    })
+    .await;
+    assert_eq!(line["report"], tid.as_str(), "{line}");
+    let pid = run.id().unwrap().to_string();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let exit = within("the command's exit", run.wait()).await.unwrap();
+    assert_eq!(exit.code(), Some(130), "SIGTERM releases what it holds");
+    let r = shim.get(&format!("/api/queues/{qid}/reports/{tid}")).await["report"].clone();
+    assert!(r["claim"].is_null(), "{r}");
+    let _ = std::fs::remove_file(&events);
+    shim.finish().await;
+}
+
+/// Under Grok Build `queue_consume` gives the one command its persistent
+/// monitor runs.
+#[tokio::test]
+async fn queue_consume_under_grok_gives_the_command_its_monitor_runs() {
+    let shim = Shim::start_grok("g-1").await;
+    ok(&shim.call("status", json!({})).await);
+    let qid = consumed_queue(&shim);
+    let v = consume(&shim, json!({"queue": qid, "remote": "acme"})).await;
+    let w = &v["wake"];
+    assert_eq!(w["via"], "monitor", "{v}");
+    assert!(w.get("follow_command").is_none(), "{v}");
+    let cmd = w["consume_command"].as_str().unwrap();
+    assert!(
+        cmd.ends_with(&format!(
+            " --json queue consume '{qid}' --remote 'acme' --parallel 1 --limit 60"
+        )),
+        "{cmd}"
+    );
+    shim.finish().await;
+}
+
+/// Under Antigravity the shim runs the process, its `wake` says to wait,
+/// a `wait: true` call returns with the report claimed (at once when it
+/// was claimed since the last result), and a subagent's wait is refused.
+#[tokio::test]
+async fn queue_consume_under_antigravity_waits_for_a_claim() {
+    let shim = Shim::start_antigravity().await;
+    session_of(&shim, "r1").await;
+    let qid = consumed_queue(&shim);
+    // Filed in the store, which tells no waiting consumer: filed first.
+    let tid = file_report(&shim, &qid, "Invoice 4821");
+    let call =
+        |args: Value| shim.call_with_meta(from_conversation("r1", "r1"), "queue_consume", args);
+    let started = ok(&call(json!({"queue": qid})).await);
+    assert_eq!(started["wake"]["via"], "wait", "{started}");
+    assert!(
+        started["wake"]["do"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!(
+                "Call queue_consume with queue \"{qid}\" and wait: true"
+            )),
+        "{started}"
+    );
+    let sub = shim
+        .call_with_meta(
+            from_conversation("r1", "s1"),
+            "queue_consume",
+            json!({"queue": qid, "wait": true}),
+        )
+        .await;
+    let (v, is_error) = body(&sub);
+    assert!(is_error, "{v}");
+    assert_eq!(v["error"]["code"], "subagent", "{v}");
+
+    let wait = shim
+        .start_call("r1", "queue_consume", json!({"queue": qid, "wait": true}))
+        .await;
+    let woken = ok(&wait_result(wait).await);
+    assert_eq!(woken["held"][0]["report"], tid.as_str(), "{woken}");
+    let stopped = ok(&call(json!({"queue": qid, "stop": true})).await);
+    assert_eq!(stopped["running"], false, "{stopped}");
     shim.finish().await;
 }

@@ -336,6 +336,22 @@ mod l10 {
         ("queue_agent::reopen", NoArtifact),
         ("queue_agent::diagnostics", NoArtifact),
         ("queue_agent::comment_clip", NoArtifact),
+        ("queue_agent::send", NoArtifact),
+        ("queues::create_consumer", NoArtifact),
+        ("queues::patch_consumer", NoArtifact),
+        ("queues::delete_consumer", NoArtifact),
+        ("queue_consumers::list", NoArtifact),
+        ("queue_consumers::next", NoArtifact),
+        ("queue_consumers::get_one", NoArtifact),
+        ("queue_consumers::clip", NoArtifact),
+        ("queue_consumers::comment_clip", NoArtifact),
+        ("queue_consumers::diagnostics", NoArtifact),
+        ("queue_consumers::claim", NoArtifact),
+        ("queue_consumers::renew", NoArtifact),
+        ("queue_consumers::release", NoArtifact),
+        ("queue_consumers::reply", NoArtifact),
+        ("queue_consumers::fix", NoArtifact),
+        ("queue_consumers::resolve", NoArtifact),
         ("discovery::get", NoArtifact),
         ("setup::feedback", NoArtifact),
         ("grants::revoke", NoArtifact),
@@ -457,6 +473,7 @@ mod l10 {
             "queues" => include_str!("queues.rs"),
             "queue_requests" => include_str!("queue_requests.rs"),
             "queue_agent" => include_str!("queue_agent.rs"),
+            "queue_consumers" => include_str!("queue_consumers.rs"),
             "discovery" => include_str!("discovery.rs"),
             "agent" => include_str!("../../../clax-http/src/agent.rs"),
             "mcp" => include_str!("mcp.rs"),
@@ -641,6 +658,10 @@ mod l10 {
         (
             "queue_agent::renew",
             "a heartbeat on the caller's own lease (spec 2026-10-27-clax-sdk-design §7.4)",
+        ),
+        (
+            "queue_consumers::renew",
+            "a heartbeat on the consumer's own lease",
         ),
         (
             "queue_agent::watch",
@@ -1011,9 +1032,13 @@ mod l10 {
             .and_then(|(method, _, _)| clax_http::agent::need_of(&method.parse().unwrap(), path))
     }
 
-    /// The need an `Agent<…>` or `TokenOrAgent<…>` in `sig` names.
+    /// The need an `Agent<…>`, `TokenOrAgent<…>` or `ConsumerCall<…>` (an
+    /// `Agent<…>` but for a consumer's token) in `sig` names.
     fn agent_need(sig: &str) -> Option<String> {
-        let at = sig.find("Agent<")? + "Agent<".len();
+        let at = sig
+            .find("Agent<")
+            .map(|i| i + "Agent<".len())
+            .or_else(|| sig.find("ConsumerCall<").map(|i| i + "ConsumerCall<".len()))?;
         let rest = &sig[at..];
         let name = &rest[..rest.find('>')?];
         Some(name.rsplit("::").next().unwrap().to_string())
@@ -1836,6 +1861,79 @@ mod agents {
                 Own,
                 Some((Comments, "read")),
             ),
+            // A queue's consumers, run under a member's own credentials.
+            (
+                "GET",
+                "/api/queues/{qid}/consumers",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "GET",
+                "/api/queues/{qid}/consumers/{kid}/next",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "GET",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "GET",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/clip",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "GET",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/comments/{cid}/clip",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "GET",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/diagnostics",
+                Own,
+                Some((Comments, "read")),
+            ),
+            (
+                "POST",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/claim",
+                Own,
+                Some((Comments, "reply")),
+            ),
+            (
+                "POST",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/renew",
+                Own,
+                Some((Comments, "reply")),
+            ),
+            (
+                "POST",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/release",
+                Own,
+                Some((Comments, "reply")),
+            ),
+            (
+                "POST",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/comments",
+                Own,
+                Some((Comments, "reply")),
+            ),
+            (
+                "POST",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/fix",
+                Own,
+                Some((Comments, "reply")),
+            ),
+            (
+                "POST",
+                "/api/queues/{qid}/consumers/{kid}/reports/{tid}/resolve",
+                Own,
+                Some((Comments, "resolve")),
+            ),
         ]
     };
 
@@ -2011,15 +2109,20 @@ mod agents {
         out
     }
 
-    /// The need an `Agent<…>` or `TokenOrAgent<…>` in `sig` names.
+    /// The need an `Agent<…>`, `TokenOrAgent<…>` or `ConsumerCall<…>` in
+    /// `sig` names.
     fn agent_need(sig: &str) -> Option<&str> {
-        let at = sig.find("Agent<")? + "Agent<".len();
+        let at = sig
+            .find("Agent<")
+            .map(|i| i + "Agent<".len())
+            .or_else(|| sig.find("ConsumerCall<").map(|i| i + "ConsumerCall<".len()))?;
         let rest = &sig[at..];
         rest[..rest.find('>')?].rsplit("::").next()
     }
 
     fn class_count(sig: &str) -> usize {
         sig.matches("Agent<").count()
+            + sig.matches("ConsumerCall<").count()
             + sig.matches("DeniedToGrants").count()
             + sig.matches("GrantFlow").count()
             + sig.matches("McpCaller").count()
@@ -2484,8 +2587,9 @@ mod agents {
         assert!(n > 0, "clax-antigravity");
         // Pi: it resolves the binary through the wrapper (no arguments: the
         // path; `which`: the path, never installing), then runs it directly
-        // only for `--version`, `status --json` and `serve --json`, the last
-        // two with CLAX_CHANNEL=agent.
+        // only for `--version`, `status --json`, `serve --json` and
+        // `queue_consume`'s `--json … queue consume`, the last three with
+        // CLAX_CHANNEL=agent.
         let daemon = read("plugins/pi/src/daemon.ts");
         for (i, _) in daemon.match_indices("runWrapper(") {
             let call = line_at(&daemon, i);
@@ -2498,10 +2602,12 @@ mod agents {
         }
         let clax = read("plugins/pi/src/clax.ts");
         let client = read("plugins/pi/src/client.ts");
+        let consume = read("plugins/pi/src/consume.ts");
         for (file, text) in [
             ("daemon.ts", &daemon),
             ("clax.ts", &clax),
             ("client.ts", &client),
+            ("consume.ts", &consume),
         ] {
             for (i, _) in text
                 .match_indices("execFile(")
@@ -2518,7 +2624,11 @@ mod agents {
                         && call.contains("CLAX_CHANNEL: \"agent\""))
                     || (call.contains("execFile(bin, args,")
                         && call.contains("CLAX_CHANNEL: \"agent\"")
-                        && daemon.contains("const args = [\"serve\", \"--json\""));
+                        && daemon.contains("const args = [\"serve\", \"--json\""))
+                    || (file == "consume.ts"
+                        && call.starts_with("spawn(bin, args,")
+                        && call.contains("CLAX_CHANNEL: \"agent\"")
+                        && consume.contains("\"queue\", \"consume\", queue,"));
                 assert!(ok, "plugins/pi/src/{file}: {call}");
             }
         }

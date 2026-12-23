@@ -1,7 +1,7 @@
 // The plugin against a fake opencode context and a fake `clax`, which the
 // plugin's own wrapper runs through CLAX_BIN.
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -102,7 +102,7 @@ function fakeContext(opts: { stored?: string[]; ended?: string[]; noIdleHook?: b
     ...(opts.ended ?? []).map((id): [string, unknown] => [`follow/${id}`, false]),
   ]);
   const removed: string[] = [];
-  let toolHook: (event: { tool: string; sessionID: string }) => unknown = () => {};
+  let toolHook: (event: { tool: string; sessionID: string; input?: unknown; result?: unknown }) => unknown = () => {};
   let idleHook: ((event: { sessionID: string; background: unknown[] }) => Promise<void>) | undefined;
   const events: { type: string; data: { sessionID: string } }[] = [];
   let wakeEvents = () => {};
@@ -150,7 +150,7 @@ function fakeContext(opts: { stored?: string[]; ended?: string[]; noIdleHook?: b
     synthetic,
     storage,
     removed,
-    toolCall: (tool: string, sessionID: string) => toolHook({ tool, sessionID }),
+    toolCall: (tool: string, sessionID: string, input?: unknown, result?: unknown) => toolHook({ tool, sessionID, input, result }),
     idle: (sessionID: string) => idleHook!({ sessionID, background: [] }),
     hasIdleHook: () => idleHook !== undefined,
     emit: (type: string, sessionID: string) => (events.push({ type, data: { sessionID } }), wakeEvents()),
@@ -186,6 +186,42 @@ test("it registers the Clax MCP server and skill", { timeout: HANG_MS }, async (
     assert.equal(skill.path, join(stage, "skills/clax/SKILL.md"));
     assert.ok(!skill.content.startsWith("---"));
     assert.match(skill.content, /## Live feedback in opencode/);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("it registers every skill the plugin ships, each under its directory's name", { timeout: HANG_MS }, async () => {
+  home("skills");
+  // The staged plugin with a second skill, and a directory without a SKILL.md.
+  const two = join(scratch, "plugin-two");
+  cpSync(stage, two, { recursive: true });
+  mkdirSync(join(two, "skills/other"));
+  writeFileSync(join(two, "skills/other/SKILL.md"), "---\nname: other\ndescription: Another skill\n---\n\n# Other\n");
+  mkdirSync(join(two, "skills/notes"));
+  writeFileSync(join(two, "skills/notes/README.md"), "Not a skill.\n");
+  const withTwo: typeof plugin = (await import(pathToFileURL(join(two, "server.ts")).href)).default;
+  const f = fakeContext();
+  const cleanup = await withTwo.setup(f.ctx);
+  try {
+    const clax = readFileSync(join(stage, "skills/clax/SKILL.md"), "utf8");
+    const body = clax.slice(clax.indexOf("\n---\n", 3) + "\n---\n".length);
+    assert.deepEqual(f.skills, [
+      {
+        id: "clax",
+        name: "clax",
+        description: /^description: (.*)$/m.exec(clax)![1],
+        path: join(two, "skills/clax/SKILL.md"),
+        content: body,
+      },
+      {
+        id: "other",
+        name: "other",
+        description: "Another skill",
+        path: join(two, "skills/other/SKILL.md"),
+        content: "\n# Other\n",
+      },
+    ]);
   } finally {
     await cleanup();
   }
@@ -318,5 +354,35 @@ test("a deleted or archived session's follower stops and its Clax session ends",
     );
   } finally {
     await cleanup();
+  }
+});
+
+test("a session consuming a queue is woken by each claim's notice in its claims file", { timeout: HANG_MS }, async () => {
+  home("consume");
+  const queue = "01K6AB3Q9X7N2M4P5R6S8T0V1Q";
+  const { claimsFile } = await import(pathToFileURL(join(stage, "server.ts")).href);
+  // The Clax tool server makes the file when it starts the process, and
+  // names it in the result's wake.
+  const file = join(scratch, "claims.txt");
+  writeFileSync(file, "");
+  const result = { output: { running: true, wake: { via: "plugin", file } } };
+  assert.equal(claimsFile(result), file);
+  assert.equal(claimsFile({ output: JSON.stringify(result.output) }), file);
+  assert.equal(claimsFile({ output: { wake: { via: null } } }), undefined);
+  assert.equal(claimsFile(undefined), undefined);
+  const f = fakeContext();
+  const cleanup = await plugin.setup(f.ctx);
+  const claimed = () => f.synthetic.filter((s) => s.description === "Clax queue");
+  try {
+    f.toolCall("clax_queue_consume", "ses_c", { queue: "not a queue" }, result);
+    f.toolCall("clax_queue_consume", "ses_c", { queue }, result);
+    const notice = `[clax] Consumer "ci" claimed report 01K6AB3Q9X7N2M4P5R6S8T0VAA in queue ${queue}: "Total" (http://x/a). Its files are in /tmp/r: give a worker /tmp/r/instructions.md, which says how to work it and to end by writing outcome.json there. Call queue_consume with queue "${queue}" for every report held.`;
+    appendFileSync(file, `${notice}\n`);
+    await f.until(() => claimed().length === 1);
+    assert.deepEqual(claimed()[0], { sessionID: "ses_c", text: notice, description: "Clax queue", delivery: "queue" });
+    f.toolCall("clax_queue_consume", "ses_c", { queue, stop: true });
+  } finally {
+    await cleanup();
+    rmSync(file, { force: true });
   }
 });

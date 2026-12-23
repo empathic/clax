@@ -51,14 +51,14 @@ never fails a turn.
 
 ## What it adds
 
-- The `clax-antigravity_clax` MCP server (`clax mcp --agent antigravity`, `mcp_config.json`): forty-three tools,
+- The `clax-antigravity_clax` MCP server (`clax mcp --agent antigravity`, `mcp_config.json`): forty-four tools,
   `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`, `tag`, `tags`, `fork`,
   `asset_upload`, `status`, `comments_read`, `comments_reply`,
   `comments_resolve`, `comments_handoff`, `watch`, `wait_for_feedback`, `working`, `draft`, `git_remote`, `ask`, `where_to_ask`, `connect_instance`, `publish_public`,
   and the data tools
   `db_get`, `db_list`, `db_query`, `db_set`, `db_update`, `db_delete`,
   `db_str_replace`, `db_batch`, and the report queue tools
-  `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`, `queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_request`.
+  `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`, `queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_consume`, `queue_request`.
   Eleven of them are eager: their descriptions are in the model's context
   and it calls them as `mcp_clax-antigravity_clax_<tool>`. They are
   `publish`, `read`, `list`, `open`, `status`, `watch`, `wait_for_feedback`,
@@ -86,6 +86,9 @@ never fails a turn.
   that core and names the files in `skills/clax/references/` (the tools,
   asking the person, runtime capabilities, working beside others), which
   the model reads when it needs them.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a subagent
+  (`docs/feedback.md`, "From a harness session").
 - Hooks (`hooks.json`), each run from the plugin directory through the
   wrapper as `clax hook --agent antigravity <event>`:
   - `PreInvocation` (`prompt`, 5 s), through `scripts/tool-hook.sh

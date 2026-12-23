@@ -6,6 +6,9 @@
 //! themselves, in the agent session the command names, so no result
 //! carries (and so consumes) the session's waiting feedback.
 
+mod consume;
+mod consumers;
+
 use super::feedback::{self, Pace, Ready, SessionArgs, Target};
 use super::tools::{self, InSession};
 use crate::client::Client;
@@ -93,6 +96,38 @@ pub enum Cmd {
     /// sent to the session is passed over: it still arrives through its
     /// delivery tiers.
     Follow(FollowArgs),
+    /// Manage the queue's consumers: the named workers its reports are
+    /// sent to (admins add, remove and set their mode).
+    #[command(subcommand)]
+    Consumer(consumers::ConsumerCmd),
+    /// Send a report to one of the queue's consumers, or with --nobody to
+    /// none. A claim another holder has on it ends.
+    Send(consumers::SendArgs),
+    /// Run as one of the queue's consumers: claim each report it is
+    /// offered and post the outcome written for it, until interrupted.
+    ///
+    /// For each report it claims it, writes report.json (with clip.png and
+    /// diagnostics.jsonl when present) and instructions.md to a new
+    /// directory, and renews the claim until it has the outcome.json
+    /// written there: a fix, a reply (then a release) or a release, which
+    /// it posts. With --agent or --exec it runs that harness or program in
+    /// the current directory with any arguments after `--`, and reads the
+    /// outcome when the run exits; no outcome, or a failed run, releases
+    /// the report. With neither, it prints a line naming the report's
+    /// directory on stdout and waits for outcome.json to appear there
+    /// (with --json, its first line names the queue and the consumer:
+    /// `{"event":"consuming",…}`). Prints one line per report when it is
+    /// done: its outcome and its address. --parallel N holds up to N
+    /// reports at once. --limit M releases a report held M minutes with no
+    /// outcome.
+    ///
+    /// Runs with your own credentials (the local daemon, a `clax connect`
+    /// connection, or with --remote a `clax remote` sign-in), as any
+    /// consumer of a queue you are a member of; or with the consumer's
+    /// token (--token or CLAX_CONSUMER_TOKEN, with --url or CLAX_URL) and
+    /// no daemon. Ctrl-C or SIGTERM, or with --stop-on-eof the end of
+    /// standard input, stops every worker and releases every report held.
+    Consume(consume::ConsumeArgs),
 }
 
 #[derive(clap::Args, Clone, Debug)]
@@ -320,6 +355,9 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
     if let Cmd::Follow(a) = cmd {
         return follow(home, a);
     }
+    if let Cmd::Consume(a) = cmd {
+        return consume::run(cli, home, a);
+    }
     let c = Client::connect(home, cli.port_for(home)?)?;
     match cmd {
         Cmd::Create(a) => create(cli, home, &c, a),
@@ -365,7 +403,9 @@ pub fn run(cli: &crate::Cli, home: &Home, cmd: &Cmd) -> anyhow::Result<()> {
             };
             act(cli, &c, &a.act, "resolve", body)
         }
-        Cmd::Follow(_) => unreachable!("handled above"),
+        Cmd::Consumer(k) => consumers::run(cli, &c, k),
+        Cmd::Send(a) => consumers::send(cli, &c, a),
+        Cmd::Follow(_) | Cmd::Consume(_) => unreachable!("handled above"),
     }
 }
 

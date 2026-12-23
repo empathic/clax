@@ -707,6 +707,12 @@ describe("clax Pi extension", () => {
         { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", report_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W", summary: "Fixed", url: "https://x", commit: "c", release: "r", verify_url: "https://y", verify_after: "release:1" },
       ],
       clax_queue_watch: [{ queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W" }, { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", stop: true }],
+      clax_queue_consume: [
+        { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W" },
+        { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", consumer: "triage", parallel: 8 },
+        { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", release: "01K6AB3Q9X7N2M4P5R6S8T0V1W", note: "needs the customer's data" },
+        { queue: "01K6AB3Q9X7N2M4P5R6S8T0V1W", stop: true },
+      ],
       clax_queue_request: [
         { name: "Acme reports", origins: ["https://app.example.com", "https://app-pr-*.example.com"], reporters_see: "all", note: "for the beta", timeout_s: 60, write_env: "/srv/app/.env" },
         { request_id: "01K6AB3Q9X7N2M4P5R6S8T0V1W" },
@@ -749,6 +755,7 @@ describe("clax Pi extension", () => {
       clax_queue_get: [{ queue: "q" }, { queue: "q", report_id: "r", capture: 1 }],
       clax_queue_fix: [{ queue: "q", report_id: "r" }, { queue: "q", report_id: "r", summary: "s", fence: 3 }],
       clax_queue_watch: [{}, { queue: "q", stop: "yes" }],
+      clax_queue_consume: [{}, { queue: "q", parallel: 0 }, { queue: "q", parallel: 9 }, { queue: "q", stop: "yes" }, { queue: "q", bogus: 1 }],
       clax_queue_request: [{ bogus: 1 }, { name: "n", reporters_see: "some" }, { timeout_s: -1 }],
     };
     expect(Object.keys(valid).sort()).toEqual([...TOOLS].sort());

@@ -112,14 +112,14 @@ binary differ.
 
 ## What it adds
 
-- The `clax` MCP server (`clax mcp --agent claude`): forty-three tools,
+- The `clax` MCP server (`clax mcp --agent claude`): forty-four tools,
   `publish`, `read`, `list`, `delete`, `open`, `pin`, `unpin`, `tag`, `tags`, `fork`,
   `asset_upload`, `status`, `comments_read`, `comments_reply`,
   `comments_resolve`, `comments_handoff`, `watch`, `wait_for_feedback`, `working`, `draft`, `git_remote`, `ask`, `where_to_ask`, `connect_instance`, `publish_public`,
   and the data tools
   `db_get`, `db_list`, `db_query`, `db_set`, `db_update`, `db_delete`,
   `db_str_replace`, `db_batch`, and the report queue tools
-  `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`, `queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_request`.
+  `queue_list`, `queue_claim`, `queue_renew`, `queue_release`, `queue_reply`, `queue_resolve`, `queue_get`, `queue_fix`, `queue_watch`, `queue_consume`, `queue_request`.
 - Hooks (`hooks/hooks.json`), run as `clax hook --agent claude <event>`
   (`PostToolUse` through its gate script).
   Hooks never start a daemon (the first tool call does); with none running
@@ -147,6 +147,9 @@ binary differ.
   - `SessionEnd` (`session-end`, 5 s): ends the session.
 - The `clax` skill: when to publish, the page contract, and the comment
   loop.
+- The `consume-queue` skill: how the session consumes a report queue with
+  `queue_consume`, giving each report Clax claims to a background agent
+  (`docs/feedback.md`, "From a harness session").
 - Commands: `/clax:open [ID]`, `/clax:list`,
   `/clax:serve [--bind 0.0.0.0|stop|status]`, `/clax:doctor`,
   `/clax:comments [ID]` (read an artifact's threads and act on those sent
