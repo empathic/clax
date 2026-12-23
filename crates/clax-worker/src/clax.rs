@@ -312,15 +312,27 @@ async fn pull_from_instance(env: &Env, aid: &str) -> Pull {
     }
 }
 
+/// The `x-clax-` headers a caller says who it is with
+/// (`clax_http::identity`): passed on to the instance with a socket's
+/// decision, where every other `x-clax-` header is the Worker's own.
+const CALLERS_OWN: [&str; 4] = [
+    clax_http::headers::SESSION_HEADER,
+    "x-clax-session-secret",
+    clax_http::identity::CHANNEL_HEADER,
+    "x-clax-owner-proof",
+];
+
 /// The headers of an app host's socket request the instance decides by
 /// ([`decide_room`], and a live socket's, `crate::shell`): its own, but for those of the WebSocket's upgrade,
-/// which this call is not, and the internal ones.
+/// which this call is not, and every `x-clax-` one that is not the
+/// caller's own account of who it is ([`CALLERS_OWN`]): the instance
+/// refuses the owner's agent by those.
 pub(crate) fn decided_by(h: &worker::Headers) -> Result<worker::Headers> {
     let out = worker::Headers::new();
     for (k, v) in h.entries() {
         let skip = matches!(k.as_str(), "upgrade" | "connection" | "host")
             || k.starts_with("sec-websocket-")
-            || k.starts_with("x-clax-");
+            || (k.starts_with("x-clax-") && !CALLERS_OWN.contains(&k.as_str()));
         if !skip {
             out.append(&k, &v)?;
         }

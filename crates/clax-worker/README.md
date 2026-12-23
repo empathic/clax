@@ -43,7 +43,8 @@ changes), then
   asset writes, the draft's file and the page's read of its artifact
   reaching the instance as requests; an app host's room socket and a
   site's sharing one hub; and an object with no copy asking the instance
-  once, and none once every artifact has its copy;
+  once, and none once every artifact has its copy; and an artifact's
+  live sockets held by its shell object (`src/shell.rs`);
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;

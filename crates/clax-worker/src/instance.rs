@@ -71,8 +71,11 @@
 //! (`crate::shell`), which holds it on a hub of its own and asks this
 //! object only who its caller is, once as it opens and once after each
 //! wake of its own; the seat it takes is this object's, under that
-//! object's key. A live socket this object is sent (a request that is no
-//! upgrade is answered here) is held as below.
+//! object's key, kept with the seat across this object's wakes. The Worker
+//! sends this object no live socket's upgrade (a request of that path that
+//! is no upgrade is answered here), so what follows holds, for live
+//! sockets, only for one this object accepted before the shell objects
+//! existed and reopens after a wake.
 //!
 //! `GET /api/stream`, `GET /api/artifacts/<id>/live` (the live layers) and
 //! `GET /api/artifacts/<id>/room` (the `room` capability) upgrade to
@@ -435,7 +438,9 @@ pub(crate) struct Host {
     /// it since it was made, by kind (`crate::shell`): live sockets'
     /// callers decided, decided again (one call for all an object holds),
     /// and closes taken.
-    pub(crate) from_shells: Cell<[u64; 3]>,
+    pub(crate) from_shells: Cell<[u64; 4]>,
+    /// The messages this object's own sockets sent it.
+    messages: Cell<u64>,
     /// In the instance role, the times the Worker asked where the claxen's
     /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
@@ -1404,10 +1409,15 @@ fn erase_deleted(app: &AppState, env: &Env) {
             let Ok(id) = clax_core::ArtifactId::parse(&aid) else {
                 continue;
             };
+            // Its live sockets close at once, from a task of their own:
+            // neither the close nor the erase waits for the other.
+            let (shells, gone) = (env.clone(), id.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                crate::shell::close_deleted(&shells, gone.as_str()).await;
+            });
             if let Err(e) = host.erase(&id).await {
                 worker::console_error!("the store of deleted artifact {aid} was not erased: {e}");
             }
-            crate::shell::close_deleted(&env, id.as_str()).await;
         }
     });
 }
@@ -2073,7 +2083,9 @@ impl Host {
     ///   `path` there, read from the object directly (not through the move);
     /// - `GET /_worker/requests`: `{requests, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
-    ///   sessions}, from_shells: {live, live_again, live_left}}`, the
+    ///   sessions}, from_shells: {live, live_again, live_left, seats_left},
+    ///   messages}` (`seats_left` the seats a shell object's closed sockets
+    ///   gave back, `messages` those this object's own sockets sent it), the
     ///   requests the object took since it was made (this route's aside; the
     ///   claxen's calls and the Worker's among them), where the claxen's
     ///   copies stand ([`Host::site_copies`]), how often the Worker asked
@@ -2123,13 +2135,14 @@ impl Host {
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
             let [handed, docs, views, pulls, rooms, sessions] = self.from_claxen.get();
-            let [live, live_again, live_left] = self.from_shells.get();
+            let [live, live_again, live_left, seats_left] = self.from_shells.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
                 "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions},
-                "from_shells": {"live": live, "live_again": live_again, "live_left": live_left},
+                "from_shells": {"live": live, "live_again": live_again, "live_left": live_left, "seats_left": seats_left},
+                "messages": self.messages.get(),
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2369,7 +2382,8 @@ impl Host {
             erased: Cell::new(erased),
             served: Cell::new(0),
             from_claxen: Cell::new([0; 6]),
-            from_shells: Cell::new([0; 3]),
+            from_shells: Cell::new([0; 4]),
+            messages: Cell::new(0),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
             refused: Cell::new(false),
@@ -2540,6 +2554,7 @@ impl Host {
         ws: WebSocket,
         message: WebSocketIncomingMessage,
     ) -> Result<()> {
+        self.messages.set(self.messages.get() + 1);
         let Ok(inst) = self.instance() else {
             return Ok(());
         };

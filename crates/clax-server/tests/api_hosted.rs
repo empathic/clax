@@ -5597,7 +5597,9 @@ async fn a_live_socket_another_host_holds_is_decided_here_and_its_seat_is_kept_h
     let (mut theirs, _) = LiveSocket::open_decided(&hub, &aid, "0000000000000sam", true);
     assert_eq!(mine.message("ping"), Some(LiveStep::Send("pong".into())));
     assert_eq!(
-        mine.message(r#"{"t":"cursor","version":1,"file":"index.html"}"#),
+        mine.message(
+            r#"{"t":"cursor","version":1,"file":"index.html","anchor":{"path":[0],"offset":1,"x":0.5,"y":0.5}}"#
+        ),
         None
     );
     hub.flush(&aid);

@@ -31,17 +31,22 @@
 //! client's cap (`clax_http::socket_caps`), by itself: the instance does
 //! not count them.
 //!
-//! An object woken from hibernation has an empty hub: at its first event it
-//! asks the instance to decide every socket it holds again, in one call
-//! ([`LIVE_AGAIN_PATH`], by each one's kept credentials), and each joins
-//! again and is sent its welcome, or is closed (1008 when it may no longer
-//! open, 4429 with no seat, 1013 when the instance did not answer: the page
-//! opens it again).
+//! An object woken from hibernation has an empty hub: at its first event,
+//! a socket's close included, it asks the instance to decide every open
+//! socket it holds again, in one call ([`LIVE_AGAIN_PATH`], by each one's
+//! kept credentials), and each joins again and is sent its welcome, or is
+//! closed (1008 when it may no longer open, 4429 with no seat, 1013 when
+//! the instance did not answer: the page opens it again). Every event that
+//! arrives meanwhile waits for that answer. A second welcome on one socket
+//! tells its page that the hub started over: the page drops the others'
+//! layers and sends its own again (`web/shell/src/view/live-view.ts`).
 //!
-//! A socket that closes gives its seat back ([`LIVE_LEFT_PATH`], the keys
-//! of the closed sockets). A call that fails leaves the key on the seat at
+//! A socket that closes gives its seat back, once ([`LIVE_LEFT_PATH`], the
+//! keys of the closed sockets), and so does an upgrade that fails after
+//! the instance was asked. A call that fails leaves the key on the seat at
 //! the instance: the seat is released as any is, once its person has had
-//! no input for `clax_core::seats::SEAT_IDLE_MS`.
+//! no input for `clax_core::seats::SEAT_IDLE_MS`. The instance keeps these
+//! keys with its seats across its own wakes (`clax_core::seats::KeptSeat`).
 //!
 //! # What the instance tells it
 //!
@@ -65,7 +70,7 @@
 //! carries; `POST /_worker/clax-shell/<ID>/forget` drops what its sockets
 //! carry, the sockets kept, as a wake from hibernation finds them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
@@ -116,9 +121,14 @@ const CLOSE_TRY_AGAIN: (u16, &str) = (1013, "try again");
 struct Attachment {
     sock: String,
     aid: String,
-    /// Whether the instance holds a seat under the socket's key.
+    /// Whether the instance holds a seat under the socket's key that it
+    /// was not yet told to give back.
     #[serde(default)]
     seated: bool,
+    /// Whether the object closed the socket, or heard it close: it is
+    /// never joined again (the runtime may still list it).
+    #[serde(default)]
+    closed: bool,
     #[serde(flatten)]
     creds: SocketCredentials,
 }
@@ -162,6 +172,24 @@ struct Held {
     live: LiveSocket,
 }
 
+/// Marks `ws` closed in its attachment and answers what it carried before:
+/// `None` for a socket with no attachment. With `unseat`, the attachment
+/// also says its seat is given back.
+fn mark_closed(ws: &WebSocket, unseat: bool) -> Option<Attachment> {
+    let att = ws.deserialize_attachment::<Attachment>().ok().flatten()?;
+    if !att.closed || (unseat && att.seated) {
+        let now = Attachment {
+            sock: att.sock.clone(),
+            aid: att.aid.clone(),
+            seated: att.seated && !unseat,
+            closed: true,
+            creds: att.creds.clone(),
+        };
+        let _ = ws.serialize_attachment(&now);
+    }
+    Some(att)
+}
+
 /// What one object holds in memory.
 struct Shell {
     hub: Arc<LiveLayers>,
@@ -181,6 +209,7 @@ impl Shell {
                         let _ = held.ws.send_with_str(t);
                     }
                     LiveStep::Close(c, r) => {
+                        mark_closed(&held.ws, false);
                         let _ = held.ws.close(Some(c), Some(r));
                         ended.push(key.clone());
                     }
@@ -200,8 +229,8 @@ pub struct ClaxShellDo {
     env: Env,
     shell: Rc<Shell>,
     /// Whether the sockets the object found at its start were decided
-    /// again.
-    revived: Cell<bool>,
+    /// again; held while they are, so every event waits for it.
+    revived: tokio::sync::Mutex<bool>,
 }
 
 /// POSTs `body` as JSON to `path` on the instance's object, bounded
@@ -272,17 +301,33 @@ impl ClaxShellDo {
         self.revive().await;
         let sock = crate::instance::random_hex(16)?;
         let conn = held_seat_conn(&sock);
+        // Once the instance was asked it may hold a seat under `conn`:
+        // every way out that leaves no socket gives it back, after the
+        // answer (a key the instance does not hold is ignored there).
+        let give_back = || {
+            let (env, aid, conn) = (self.env.clone(), aid.to_string(), conn.clone());
+            self.state
+                .wait_until(async move { tell_left(&env, &aid, vec![conn]).await });
+        };
         let mut res = match self.decide(&req, url, &conn).await {
             Ok(r) => r,
             Err(e) => {
                 worker::console_warn!("{aid}'s live socket's caller was not decided: {e}");
+                give_back();
                 return crate::clax::instance_unreachable();
             }
         };
         if res.status_code() != 200 {
             return Ok(res);
         }
-        let (person, text, seated, creds) = match res.json::<LiveDecided>().await? {
+        let decided = match res.json::<LiveDecided>().await {
+            Ok(d) => d,
+            Err(e) => {
+                give_back();
+                return Err(e);
+            }
+        };
+        let (person, text, seated, creds) = match decided {
             LiveDecided::Admitted {
                 person,
                 text,
@@ -298,30 +343,32 @@ impl ClaxShellDo {
                 return Response::from_websocket(pair.client);
             }
         };
-        let gave_back = |conn: String| async move {
-            if seated {
-                tell_left(&self.env, aid, vec![conn]).await;
-            }
-        };
         let slot = match self.shell.caps.admit(&SocketClient::of_credentials(&creds)) {
             Ok(s) => s,
             Err(e) => {
                 use axum::response::IntoResponse;
-                gave_back(conn).await;
+                give_back();
                 return Response::try_from(e.into_response());
             }
         };
-        let pair = WebSocketPair::new()?;
+        let pair = match WebSocketPair::new() {
+            Ok(p) => p,
+            Err(e) => {
+                give_back();
+                return Err(e);
+            }
+        };
         self.state.accept_web_socket(&pair.server);
         let att = Attachment {
             sock: sock.clone(),
             aid: aid.to_string(),
             seated,
+            closed: false,
             creds,
         };
         if let Err(e) = pair.server.serialize_attachment(&att) {
             let _ = pair.server.close(Some(1011), Some("no attachment"));
-            gave_back(conn).await;
+            give_back();
             return Err(e);
         }
         let (live, welcome) = LiveSocket::open_decided(&self.shell.hub, aid, &person, text);
@@ -337,21 +384,25 @@ impl ClaxShellDo {
         Response::from_websocket(pair.client)
     }
 
-    /// What every event starts with: the sockets the object holds but
-    /// carries nothing for (accepted before it hibernated or was evicted)
-    /// decided again by the instance, in one call, and joined again or
-    /// closed (see the module docs).
+    /// What every event starts with, or, for a socket's close, goes on
+    /// with: the open sockets the object holds but carries nothing for
+    /// (accepted before it hibernated or was evicted) decided again by the
+    /// instance, in one call, and joined again or closed (see the module
+    /// docs). An event that arrives while the instance is asked waits here
+    /// for its answer.
     async fn revive(&self) {
-        if self.revived.replace(true) {
+        let mut revived = self.revived.lock().await;
+        if *revived {
             return;
         }
+        *revived = true;
         let mut lost: Vec<(WebSocket, Attachment)> = Vec::new();
         for ws in self.state.get_websockets() {
             let Ok(Some(att)) = ws.deserialize_attachment::<Attachment>() else {
                 let _ = ws.close(Some(1011), Some("no attachment"));
                 continue;
             };
-            if !self.shell.sockets.borrow().contains_key(&att.sock) {
+            if !att.closed && !self.shell.sockets.borrow().contains_key(&att.sock) {
                 lost.push((ws, att));
             }
         }
@@ -382,13 +433,26 @@ impl ClaxShellDo {
                 "the instance did not decide a shell object's live sockets again"
             );
             for (ws, _) in lost {
+                mark_closed(&ws, false);
                 let _ = ws.close(Some(CLOSE_TRY_AGAIN.0), Some(CLOSE_TRY_AGAIN.1));
             }
             return;
         };
+        // The seats the instance took again for sockets that closed while
+        // it was asked.
+        let mut left: HashMap<String, Vec<String>> = HashMap::new();
         for ((ws, mut att), answer) in lost.into_iter().zip(answers) {
-            // Closed, or decided by another event, while the instance was asked.
-            if self.shell.sockets.borrow().contains_key(&att.sock) {
+            let closed = ws
+                .deserialize_attachment::<Attachment>()
+                .ok()
+                .flatten()
+                .is_none_or(|now| now.closed);
+            if closed {
+                if matches!(answer, Some(LiveDecided::Admitted { seated: true, .. })) {
+                    left.entry(att.aid)
+                        .or_default()
+                        .push(held_seat_conn(&att.sock));
+                }
                 continue;
             }
             match answer {
@@ -416,19 +480,29 @@ impl ClaxShellDo {
                     );
                 }
                 Some(LiveDecided::NoSeat) => {
+                    mark_closed(&ws, true);
                     let _ = ws.close(Some(CLOSE_NO_SEAT), Some(clax_core::seats::NO_SEAT_CODE));
                 }
                 None => {
+                    mark_closed(&ws, true);
                     let _ = ws.close(Some(1008), Some("the live socket could not be reopened"));
                 }
             }
+        }
+        if !left.is_empty() {
+            let env = self.env.clone();
+            self.state.wait_until(async move {
+                for (aid, conns) in left {
+                    tell_left(&env, &aid, conns).await;
+                }
+            });
         }
         self.shell.drain();
     }
 
     /// Closes the sockets `close` names, those the hub carries nothing for
-    /// among them; when it names all of them, the seats they held are
-    /// given back after the answer.
+    /// among them. A socket named by its key lost its seat already; when
+    /// all are named, the seats they held are given back after the answer.
     fn close(&self, close: &Close) {
         let mut left: HashMap<String, Vec<String>> = HashMap::new();
         for ws in self.state.get_websockets() {
@@ -436,10 +510,11 @@ impl ClaxShellDo {
                 continue;
             };
             let conn = held_seat_conn(&att.sock);
-            if close.conns.as_ref().is_some_and(|c| !c.contains(&conn)) {
+            if att.closed || close.conns.as_ref().is_some_and(|c| !c.contains(&conn)) {
                 continue;
             }
             self.shell.sockets.borrow_mut().remove(&att.sock);
+            mark_closed(&ws, true);
             let _ = ws.close(Some(close.code), Some(close.reason.as_str()));
             if close.conns.is_none() && att.seated {
                 left.entry(att.aid).or_default().push(conn);
@@ -453,11 +528,13 @@ impl ClaxShellDo {
                 }
             });
         }
+        self.shell.drain();
     }
 
-    /// Drops what closed socket `ws` carried, and gives its seat back.
+    /// Drops what closed socket `ws` carried, and gives its seat back if
+    /// that was not done yet.
     async fn forget(&self, ws: &WebSocket) {
-        let Ok(Some(att)) = ws.deserialize_attachment::<Attachment>() else {
+        let Some(att) = mark_closed(ws, true) else {
             return;
         };
         self.shell.sockets.borrow_mut().remove(&att.sock);
@@ -477,7 +554,9 @@ impl ClaxShellDo {
             })),
             (worker::Method::Post, "/forget") => {
                 self.shell.sockets.borrow_mut().clear();
-                self.revived.set(false);
+                if let Ok(mut revived) = self.revived.try_lock() {
+                    *revived = false;
+                }
                 Response::empty().map(|r| r.with_status(204))
             }
             _ => Response::error("Not found", 404),
@@ -514,7 +593,7 @@ impl DurableObject for ClaxShellDo {
             state,
             env,
             shell,
-            revived: Cell::new(false),
+            revived: tokio::sync::Mutex::new(false),
         }
     }
 
@@ -588,11 +667,14 @@ impl DurableObject for ClaxShellDo {
     ) -> Result<()> {
         self.forget(&ws).await;
         let _ = ws.close(Some(1000), Some("closed"));
+        // A close that woke the object: the others join its hub again.
+        self.revive().await;
         Ok(())
     }
 
     async fn websocket_error(&self, ws: WebSocket, _error: worker::Error) -> Result<()> {
         self.forget(&ws).await;
+        self.revive().await;
         Ok(())
     }
 }
@@ -678,7 +760,13 @@ impl Host {
     /// `seat_idle`, as the instance closes its own), from a task of its
     /// own, so the event's answer never waits for a shell object.
     pub(crate) fn close_unseated(&self, inst: &Instance) {
-        let released = inst.unseated.take();
+        let mut released = inst.unseated.take();
+        // A socket decided again since (its person came back past the idle
+        // time, and the take released the old seat first) holds a seat.
+        for (aid, conns) in &mut released {
+            conns.retain(|c| !inst.app.seats.holds(aid, c));
+        }
+        released.retain(|_, conns| !conns.is_empty());
         if released.is_empty() {
             return;
         }
@@ -741,7 +829,9 @@ impl Host {
                 Err(e) => return Response::error(format!("{e}"), 400),
             };
             for conn in &left.conns {
-                clax_server::routes::live_layers::left(&inst.app, &left.artifact, conn);
+                if clax_server::routes::live_layers::left(&inst.app, &left.artifact, conn) {
+                    count(3);
+                }
             }
             Response::empty().map(|r| r.with_status(204))
         } else {

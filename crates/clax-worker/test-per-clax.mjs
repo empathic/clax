@@ -66,11 +66,13 @@
 //     object (src/shell.rs): two people's sockets are welcomed, the
 //     instance asked once per socket who its caller is
 //     (`from_shells.live`); what one's pointer sends reaches the other
-//     with no request to the instance; an object that lost what its
+//     with no request to the instance and no message on a socket of its
+//     own; an object that lost what its
 //     sockets carried (the test route's forget, as a wake from
 //     hibernation) asks the instance once for all of them and welcomes
 //     each again; a socket that closes gives its seat back in one call; a
-//     foreign origin is refused as the instance refuses it; a request of
+//     foreign origin, and the owner's agent, are refused as the instance
+//     refuses them; a request of
 //     that path that is no upgrade is the instance's; and deleting the
 //     artifact closes its sockets 4410.
 //
@@ -665,7 +667,11 @@ async function liveSockets({ mode, port, host, origin, owner, shell, ada, counte
   for (let n = 0; n < 5; n++) hers.send({ t: "cursor", version: 1, file: "index.html", anchor: { path: [0], offset: n, x: 0.5, y: 0.5 } });
   await until("Kim's socket hears the owner's pointer", async () => his.frames.some((f) => f.t === "live" && JSON.stringify(f).includes(herWelcome.person_id)));
   const pointed = await counted();
-  check(pointed.requests === opened.requests, `${mode}: what a pointer sends reaches no request of the instance's`, { before: opened.requests, after: pointed.requests });
+  check(
+    pointed.requests === opened.requests && pointed.messages === opened.messages,
+    `${mode}: what a pointer sends reaches no request of the instance's and no socket of its own`,
+    { before: [opened.requests, opened.messages], after: [pointed.requests, pointed.messages] },
+  );
 
   // The object lost what its sockets carried: one call decides both again.
   const forgot = await send(port, "POST", `/_worker/clax-shell/${aid}/forget`, { host });
@@ -691,12 +697,19 @@ async function liveSockets({ mode, port, host, origin, owner, shell, ada, counte
     const p = await probe();
     return p?.sockets === 1 && p;
   });
-  check(remaining.joined === 1, `${mode}: a closed live socket leaves ${aid}'s shell object and gives its seat back`, { remaining, from_shells: left.from_shells });
+  const settled = await counted();
+  check(
+    remaining.joined === 1 && settled.from_shells.live_left - again.from_shells.live_left === 1 && settled.from_shells.seats_left - again.from_shells.seats_left === 1,
+    `${mode}: a closed live socket leaves ${aid}'s shell object and gives its seat back, in one call`,
+    { remaining, before: again.from_shells, first: left.from_shells, after: settled.from_shells },
+  );
 
   // Refused as the instance refuses it; no upgrade is the instance's.
   const upgrade = { upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" };
   const foreign = await send(port, "GET", `/api/artifacts/${aid}/live`, { host, origin: "http://evil.example", cookie: `clax_session=${ada}`, ...upgrade });
   check(foreign.status === 403 && foreign.json?.error?.code === "forbidden_origin", `${mode}: a foreign origin's live socket is refused 403 forbidden_origin`, { status: foreign.status, text: foreign.text.slice(0, 200) });
+  const agent = await send(port, "GET", `/api/artifacts/${aid}/live`, { host, authorization: `Bearer ${TOKEN}`, "x-clax-session": "per-clax-agent", ...upgrade });
+  check(agent.status === 403 && agent.json?.error?.code === "not_for_agents", `${mode}: the owner's agent's live socket is refused 403 not_for_agents`, { status: agent.status, text: agent.text.slice(0, 200) });
   const plain = await send(port, "GET", `/api/artifacts/${aid}/live`, { host, origin, cookie: `clax_session=${ada}` });
   check(plain.status === 426 && plain.headers["x-clax-served-by"] === "instance", `${mode}: a live request that is no upgrade is the instance's, 426`, { status: plain.status, by: plain.headers["x-clax-served-by"], text: plain.text.slice(0, 200) });
 

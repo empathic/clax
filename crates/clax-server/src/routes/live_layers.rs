@@ -526,10 +526,9 @@ pub fn decided(
 /// closed: its person's seat is left, as a socket of this server's leaves
 /// it when it drops. A `conn` that is no such host's key
 /// ([`clax_realtime::live_layers::HELD_SEAT_CONN_PREFIX`]) is ignored.
-pub fn left(s: &AppState, aid: &str, conn: &str) {
-    if conn.starts_with(clax_realtime::live_layers::HELD_SEAT_CONN_PREFIX) {
-        s.seats.leave(aid, conn);
-    }
+/// Answers whether the connection held a seat.
+pub fn left(s: &AppState, aid: &str, conn: &str) -> bool {
+    conn.starts_with(clax_realtime::live_layers::HELD_SEAT_CONN_PREFIX) && s.seats.leave(aid, conn)
 }
 
 /// What [`LiveOpened`] carries: the socket (or the close to send at once)

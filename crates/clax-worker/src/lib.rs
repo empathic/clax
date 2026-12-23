@@ -510,7 +510,10 @@ pub(crate) fn app_room(path: &str) -> Option<clax_core::ArtifactId> {
 /// `/api/artifacts/<ID>/live` with a well-formed ID.
 pub(crate) fn app_live(path: &str) -> Option<clax_core::ArtifactId> {
     match path.split('/').collect::<Vec<_>>().as_slice() {
-        ["", "api", "artifacts", id, "live"] => clax_core::ArtifactId::parse(id).ok(),
+        // Decoded as the instance's router decodes it: an encoded ID is the
+        // same artifact's socket.
+        ["", "api", "artifacts", id, "live"] => clax_http::live_access::percent_decoded(id)
+            .and_then(|id| clax_core::ArtifactId::parse(&id).ok()),
         _ => None,
     }
 }
@@ -1400,7 +1403,13 @@ mod tests {
             super::app_live("/api/artifacts/abcdefghjkmn/live").map(|a| a.as_str().to_string()),
             Some("abcdefghjkmn".to_string())
         );
+        assert_eq!(
+            super::app_live("/api/artifacts/%61bcdefghjkmn/live").map(|a| a.as_str().to_string()),
+            Some("abcdefghjkmn".to_string()),
+            "an encoded ID is decoded as the instance's router decodes it"
+        );
         for p in [
+            "/api/artifacts/%zzbcdefghjkmn/live",
             "/api/artifacts/x/live",
             "/api/artifacts//live",
             "/api/artifacts/abcdefghjkmn/live/x",

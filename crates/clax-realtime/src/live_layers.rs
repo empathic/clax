@@ -30,7 +30,7 @@ pub const SEAT_CONN_PREFIX: &str = "live:";
 /// What the seat connection of a live socket another host holds is keyed
 /// by ([`held_seat_conn`]): [`SEAT_CONN_PREFIX`], then this, then that
 /// host's own key of the socket.
-pub const HELD_SEAT_CONN_PREFIX: &str = "live:held:";
+pub const HELD_SEAT_CONN_PREFIX: &str = clax_core::seats::HELD_CONN;
 
 /// The seat connection key of a live socket another host holds under its
 /// own key `sock` (a clax's shell object on the hosted Worker): the server
