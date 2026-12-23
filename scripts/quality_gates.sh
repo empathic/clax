@@ -73,6 +73,7 @@ lane_scripts() {
     run "release command"       scripts/test-release-script.sh &&
     run "SDK release command"   scripts/test-release-sdk.sh &&
     run "version bump"          scripts/test-check-version-bump.sh &&
+    run "release current"       scripts/test-check-release-current.sh &&
     run "prod GitHub setup"     scripts/test-setup-prod-github.sh &&
     run "tool hook gate"        scripts/test-tool-hook.sh &&
     run "extension signing"     scripts/test-extension-signing.sh &&
