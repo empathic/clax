@@ -290,11 +290,13 @@ filegroup(
 # What the unit tests and the typecheck read outside web/: the toolpath
 # vectors, the browser tests of the hosted demo (they import demo/lib), the
 # home app's modules, its unit tests and the kit (apps/clax_app/home_unit),
-# the host relay's scripts for one long answer (relay_fixture), and the
+# the host relay's scripts for one long answer (relay_fixture), the
+# workspace version the extension's manifest takes (cargo_toml), and the
 # reel's recorder (web/reel, a package of its own, so no input of :dist).
 UNIT_DATA = [
     ":files",
     ":node_modules",
+    "//:cargo_toml",
     "//web/reel:files",
     "//apps/clax_app:home",
     "//apps/clax_app:home_unit",
