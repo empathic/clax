@@ -427,32 +427,34 @@ legacy root is read only in the files the publish sends. Of the HTML pages
 that hold an `<iframe>` or a `<frame>`, each clax is named by the first of
 these that holds:
 
-- a frame's `src` is its shell address, `<shell>/a/<ID>`, or that path
-  alone: the address is for a link and is blocked in a frame;
+- a frame's `src` is its shell address, `<shell>/a/<ID>`, which is for a
+  link and is blocked in a frame, or that path alone, which does not lead to
+  the clax from the page's own site;
 - a frame's `src` is on its site, and the version does not list it in
   `frame.sites`;
 - the page's text, markup and inline scripts alike, holds its shell
-  address, and the version does not list it in `frame.sites` (the shell
-  address of one it lists is taken for a link);
+  address, or that path as a quoted string (passed over for a clax the
+  version lists in `frame.sites` whose site origin or quoted ID the
+  version's pages hold too: the address is then taken for a link);
 - the text holds its site origin, and the version does not list it;
 - the text holds its ID as a quoted string, the version does not list it,
   and it is a clax the publisher may read.
 
-The first two are blocked as the page stands. The text does not say whether
+The first two do not work as the page stands. The text does not say whether
 the others are framed, so those warnings say what holds if the page shows
 the clax in an `<iframe>`. Each gives the site root to frame, the
 `frame.sites` this version declares and the `frame.share` the other clax
-must declare. At `unrestricted`, which needs no list, nothing is said of a
-clax the version does not list, but of its shell address: in a frame's
-`src`, or in the text of a page that names it in no other way. The artifact
-itself is never named, at most 16 claxen are, and only the first 256 the
-pages name are read. Then comes each clax in the version's `frame.sites`
-whose active declaration does not let this one frame it, when the publisher
-may read that clax. One they may not read, like one that does not exist, is
-not mentioned there or for a quoted ID. A page that makes its iframe in
-script alone, an address in another file, and an ID put together from parts
-are not seen. When the warnings cannot be worked out, the answer goes
-without them.
+must declare if it does not yet. At `unrestricted`, which needs no list,
+every clax is taken for listed. The artifact itself is never named, and at
+most 16 claxen are named so. Only the first 256 the pages name are read,
+those of the frames' `src` first. Then comes each clax in the version's
+`frame.sites` (up to 16 more) whose active declaration does not let this
+one frame it, when the publisher may read that clax; a draft artifact is
+said to be a draft, since its `frame.share` never takes effect. One they may
+not read, like one that does not exist, is not mentioned there or for a
+quoted ID. A page that makes its iframe in script alone, an address in
+another file, and an ID put together from parts are not seen. When the
+warnings cannot be worked out, the answer goes without them.
 
 A ClaxBot run's `draft.check()` reads the same of its draft: the first two
 as `frame` problems, and the shell addresses and site origins in the text as
@@ -13151,10 +13153,12 @@ was made; and a run's end, sent until it is acknowledged.
   clax shows another clax at that clax's own site, and declares it
   (frame.sites): ask the agent that made the page to fix this.", the one
   case still said once the setting is `unrestricted`, where any other
-  refused frame counts as another site. Anyone else reads one line that
-  names no clax, "This page tried to show another clax, and Clax blocked
+  refused frame counts as another site. Anyone else reads one line at most,
+  and it names no clax: "This page tried to show another clax, and Clax blocked
   it." or "This page tried to show a Clax address in a frame, and Clax
-  blocked it.", joined with other sites when it tried those too. A frame
+  blocked it.", joined with other sites when it tried those too. They read
+  nothing of a clax approved since, and nothing at all once the setting is
+  `unrestricted`. A frame
   that the other clax itself refuses (its `frame.share`) is not a
   violation of this page's policy, so the notice says nothing of it (see
   "Approving capabilities"). **Dismiss** hides it until another document
