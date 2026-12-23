@@ -333,13 +333,17 @@ mod tests {
             .collect()
     }
 
+    /// What it shows, the instance, the declaration, the page, and each
+    /// finding's clax with whether it is by the shell address.
+    type Case<'a> = (&'a str, SiteFraming, &'a Value, String, Vec<(String, bool)>);
+
     #[test]
     fn a_page_is_told_of_each_clax_it_cannot_frame() {
         let none = json!({});
         let sites_b = json!({"frame": {"sites": [B]}});
         let shell = |b: &str| (format!("index.html:{b}"), true);
         let site = |b: &str| (format!("index.html:{b}"), false);
-        let cases: Vec<(&str, SiteFraming, &Value, String, Vec<(String, bool)>)> = vec![
+        let cases: Vec<Case> = vec![
             (
                 "the shell address in a script's string",
                 hosted(),
