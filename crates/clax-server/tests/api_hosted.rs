@@ -5533,6 +5533,119 @@ async fn a_kept_socket_reopens_only_while_its_session_is_live() {
     assert!(live_layers::reopen(s, &aid, &held).await.is_none());
 }
 
+/// A live socket another host holds (a clax's shell object on the hosted
+/// Worker) is decided here by its kept credentials: the person's seat is
+/// this server's, under that host's key, until the host says the socket
+/// closed; the host's own hub carries what its sockets send each other;
+/// and a session that ended is not decided again.
+#[tokio::test]
+async fn a_live_socket_another_host_holds_is_decided_here_and_its_seat_is_kept_here() {
+    use clax_core::seats::OWNER_KEY;
+    use clax_http::identity::SocketCredentials;
+    use clax_realtime::live_layers::{LiveLayers, held_seat_conn};
+    use clax_server::routes::live_layers::{self, LiveDecided, LiveSocket, LiveStep};
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let res = site
+        .ts
+        .post_json(
+            "/api/artifacts",
+            json!({"contract": "clax@1.0", "title": "Live", "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}}),
+        )
+        .await;
+    assert_eq!(res.status(), 201);
+    let aid = res.json::<Value>().await.unwrap()["artifact"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The owner's browser has a viewer, as a page that opens a live socket has.
+    let res = site
+        .req(&owner, reqwest::Method::GET, "/api/viewers/me")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let s = &site.ts.state;
+    let held = SocketCredentials {
+        session: Some(clax_core::secret::sha256_hex(
+            owner.cookie.as_deref().unwrap(),
+        )),
+        ..SocketCredentials::default()
+    };
+    let conn = held_seat_conn("0123456789abcdef0123456789abcdef");
+    assert!(!s.seats.is_seated(&aid, OWNER_KEY));
+    let Some(LiveDecided::Admitted {
+        person,
+        text,
+        seated,
+        creds,
+    }) = live_layers::decide_again(s, &aid, &held, &conn).await
+    else {
+        panic!("the owner's live socket is admitted");
+    };
+    assert!(text && seated);
+    assert_eq!(creds, held);
+    assert!(s.seats.is_seated(&aid, OWNER_KEY), "the seat is taken here");
+
+    // The host's hub alone carries what its sockets send each other.
+    let hub = Arc::new(LiveLayers::new(Arc::new(clax_core::working::SystemClock)));
+    let (mut mine, welcome) = LiveSocket::open_decided(&hub, &aid, &person, text);
+    assert_eq!(
+        serde_json::from_str::<Value>(&welcome).unwrap()["person_id"],
+        person
+    );
+    let (mut theirs, _) = LiveSocket::open_decided(&hub, &aid, "0000000000000sam", true);
+    assert_eq!(mine.message("ping"), Some(LiveStep::Send("pong".into())));
+    assert_eq!(
+        mine.message(
+            r#"{"t":"cursor","version":1,"file":"index.html","anchor":{"path":[0],"offset":1,"x":0.5,"y":0.5}}"#
+        ),
+        None
+    );
+    hub.flush(&aid);
+    let heard: Vec<LiveStep> = theirs.drain();
+    assert!(
+        heard
+            .iter()
+            .any(|step| matches!(step, LiveStep::Send(b) if b.contains(&person) && b.contains("index.html"))),
+        "{heard:?}"
+    );
+    assert!(
+        !mine
+            .drain()
+            .iter()
+            .any(|step| matches!(step, LiveStep::Close(..))),
+        "nothing of the server's closes it"
+    );
+
+    // Only that host's key gives the seat back.
+    live_layers::left(s, &aid, "live:1");
+    assert!(s.seats.is_seated(&aid, OWNER_KEY));
+    live_layers::left(s, &aid, &conn);
+    assert!(!s.seats.is_seated(&aid, OWNER_KEY), "the seat is left");
+
+    // Neither the token nor a session opened it: nothing decides it.
+    let nobody = SocketCredentials::default();
+    assert!(
+        live_layers::decide_again(s, &aid, &nobody, &conn)
+            .await
+            .is_none()
+    );
+    // The session ends while the host sleeps: its socket is not decided again.
+    let res = site
+        .req(&owner, reqwest::Method::POST, "/api/hosted/signout")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 204);
+    assert!(
+        live_layers::decide_again(s, &aid, &held, &conn)
+            .await
+            .is_none()
+    );
+    assert!(!s.seats.is_seated(&aid, OWNER_KEY), "no seat for a refusal");
+}
+
 impl Site {
     /// Sam, who may read, comment on, send and watch `budget`, signed in;
     /// with his public ID and an agent token's MCP client `client` that

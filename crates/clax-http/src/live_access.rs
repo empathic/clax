@@ -73,7 +73,7 @@ impl SeesLive {
 
 /// `seg` percent-decoded as the router decodes a path parameter; `None`
 /// when it does not decode to UTF-8 (the router refuses it too).
-pub(crate) fn percent_decoded(seg: &str) -> Option<String> {
+pub fn percent_decoded(seg: &str) -> Option<String> {
     if !seg.contains('%') {
         return Some(seg.to_string());
     }
