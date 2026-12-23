@@ -9026,17 +9026,28 @@ force as its `capabilities`. The artifact's event topic carries
 
 In the Clax shell, the approval bar and its dialog name what waits in
 `frame.sites` last, as "other claxen", each clax by its ID, after its
-title where the viewer lists it (`GET /api/artifacts?artifact=<ID>`):
+title where the viewer may read it (`GET /api/artifacts/<ID>`):
 `“Budget” (8r4m0nay3c5v)`. The title is cut to 40 characters, its double
 quotes shown as `'`, its brackets, commas, control characters and
 direction marks as spaces and each run shaped as an ID as `…`, so it
-never stands in for the ID nor reads as another entry; the share line below names
-claxen the same way. The
+never stands in for the ID nor reads as another entry; the share line below
+names claxen the same way, with a title where the viewer lists the clax
+(`GET /api/artifacts?artifact=<ID>`). Under what waits in `frame.sites`, the
+dialog says which of those claxen do not let this one show them, as their
+active `frame.share` (`capabilities_in_force` in the same read) neither
+names it nor is `"*"`: "“Budget” (8r4m0nay3c5v) does not yet let this clax
+show it, so its frame stays blocked. To change that, its maker or their
+agent must publish it with this clax's ID in frame.share:" and this clax's
+ID, as text to copy. It has no control, and the sites can be approved all
+the same. A clax the viewer may not read, or whose read failed, is named by
+its ID and nothing is said of it. Each is read once per view of the page,
+or per opening of the panel, and only for a viewer who may approve. The
 Permissions panel lists them as one row waiting for approval, with
 **Review**; the approved ones (the active `frame.sites`) as one row,
 "Other claxen (…)", "Approved for v<n>", whose **Revoke** withdraws
-`frame`, shown only while at least one site is approved; and, under the
-rows, one line on who the active `frame.share` lets show this clax inside
+`frame`, shown only while at least one site is approved, and which says
+which of them do not let this clax show them, as the dialog does; and,
+under the rows, one line on who the active `frame.share` lets show this clax inside
 their pages: the claxen it names, or for `"*"` any website, even while the
 viewer is signed in to it. That line states the page's declaration and
 has no control. What a page may frame is in its response's headers, so a
@@ -13108,11 +13119,29 @@ was made; and a run's end, sent until it is acknowledged.
   load from other sites, and Clax blocked it.". Once the setting is
   `unrestricted`, the first says "This clax is now served without Clax's
   Content Security Policy. Reload to let it reach these sites." with
-  **Reload**, and the second goes. A frame of another clax that the
-  page's approved `frame.sites` does not hold is refused like any other
-  site and named by its site's origin; a clax that waits for approval is
-  listed in the panel as waiting (see "Approving capabilities"). **Dismiss**
-  hides it until another document greets; nothing of it is kept. A page
+  **Reload**, and the second goes. A refused frame of another clax (known
+  by its site's origin, and named by its ID), or of a Clax address (Clax's
+  own origin; on a local daemon `localhost` or `127.0.0.1` at its port),
+  is said apart, for its remedy is `frame.sites`, never the setting. A
+  viewer who may approve reads a line for each case met: "This clax tried
+  to show another clax, which waits for your approval. Review it to let it
+  show." with **Review** (left out while the approval bar shows, which has
+  its own); "This clax may now show another clax. Reload to show it." with
+  **Reload**, for one approved since; "This clax tried to show another
+  clax, and Clax blocked it. The page must declare that clax by its ID
+  (frame.sites): ask the agent that made the page to do that."; and "This
+  clax tried to show a Clax address in a frame, and Clax blocked it. A
+  clax shows another clax at that clax's own site, and declares it
+  (frame.sites): ask the agent that made the page to fix this.", the one
+  case still said once the setting is `unrestricted`, where any other
+  refused frame counts as another site. Anyone else reads one line that
+  names no clax, "This page tried to show another clax, and Clax blocked
+  it." or "This page tried to show a Clax address in a frame, and Clax
+  blocked it.", joined with other sites when it tried those too. A frame
+  that the other clax itself refuses (its `frame.share`) is not a
+  violation of this page's policy, so the notice says nothing of it (see
+  "Approving capabilities"). **Dismiss** hides it until another document
+  greets; nothing of it is kept. A page
   of a site open to the world visited outside the shell has no shell to
   tell: its viewer sees only what the browser's console says.
 - On a site open to the world, a request with no site session of a holder
