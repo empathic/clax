@@ -28,6 +28,7 @@
 import { type Options, createContext, destroyContext, domToPng } from "modern-screenshot";
 import { REDACT_ATTR, SHOW_ATTR, UNRENDERED } from "./anchor";
 import { blockAncestor } from "./block";
+import { closestFlat, inRedacted } from "./sendable";
 import { backgroundBehind, outlineColors } from "./target";
 import { type TextPoint, type TextWindow, charsBetween, nextText, pointAt, pointInto, prevText, windowAround } from "./text-walk";
 
@@ -341,7 +342,7 @@ export async function renderClipWithReport(el: Element, win: Window = window, ti
   const at: Rect = crop ? { x: r.left + crop.x, y: r.top + crop.y, w: crop.w, h: crop.h } : { x: r.left, y: r.top, w: r.width, h: r.height };
   const seen = survey(el, origin, at, !!opts.viewport);
   const shown = opts.omitted?.at ?? at;
-  const omitted = opts.omitted?.list ?? seen.omitted;
+  const omitted = inRedacted(el) ? [] : opts.omitted?.list ?? seen.omitted;
   let drawnAt = 1;
   // A crop renders the element at its own size, moved so the crop sits in a
   // picture of the crop's size (the declarations replace the forced size).
@@ -521,17 +522,6 @@ interface Survey {
 /** The mark a scrolled box carries for the length of a render: "left,top" in CSS px. */
 const SCROLL_ATTR = "data-clax-scrolled";
 
-/** The nearest element at or above `el` that matches `sel`, across shadow roots. */
-function closestComposed(el: Element, sel: string): Element | null {
-  for (let cur: Element | null = el; cur; ) {
-    const hit = cur.closest(sel);
-    if (hit) return hit;
-    const host: Element | undefined = (cur.getRootNode() as ShadowRoot).host;
-    cur = host ?? null;
-  }
-  return null;
-}
-
 /** Whether a fixed element's containing block is the viewport: no ancestor
  * makes one for it (a transform, a filter, a perspective, paint containment). */
 function viewportFixed(el: Element, win: Window): boolean {
@@ -562,11 +552,14 @@ function stuckOffset(el: HTMLElement): { dx: number; dy: number } {
  * fixed and stuck elements. */
 function survey(root: Element, origin: string, at: Rect, viewport: boolean): Survey {
   const found: Omitted[] = [];
-  const blocks: Rect[] = [];
+  // The picture holds no element above the root, so a redaction there covers
+  // all of the picture here.
+  const covered = inRedacted(root);
+  const blocks: Rect[] = covered ? [{ x: 0, y: 0, w: at.w, h: at.h }] : [];
   const pinned: Survey["pinned"] = viewport ? [] : null;
   const scrolled: Survey["scrolled"] = [];
   const rootBox = root.getBoundingClientRect();
-  const stack: { el: Element; redacted: boolean }[] = [{ el: root, redacted: false }];
+  const stack: { el: Element; redacted: boolean }[] = [{ el: root, redacted: covered }];
   while (stack.length) {
     const { el, redacted: under } = stack.pop()!;
     const redacted = under || el.hasAttribute(REDACT_ATTR);
@@ -613,11 +606,11 @@ function survey(root: Element, origin: string, at: Rect, viewport: boolean): Sur
       stack.push({ el: c, redacted });
     }
   }
-  const editableAt = closestComposed(root, "[contenteditable]");
+  const editableAt = closestFlat(root, "[contenteditable]");
   return {
     omitted: largest(found),
     blocks,
-    shown: !!closestComposed(root, `[${SHOW_ATTR}]`),
+    shown: !!closestFlat(root, `[${SHOW_ATTR}]`),
     editable: !!editableAt && editableAt.getAttribute("contenteditable")?.toLowerCase() !== "false",
     pinned,
     scrolled,
@@ -747,7 +740,8 @@ function scrollElements(root: Element): void {
  * `data-clax-ignore` are left out; typed values are blanked (`blankTyped`);
  * every `data-clax-redact` element is drawn as a block of `colour` (a rule
  * in the picture's style that paints its box and hides what it holds, and,
- * for a replaced element, a block drawn over the picture at its box). */
+ * for a replaced element, a block drawn over the picture at its box; over
+ * all of the picture when `root` is in one). */
 function privateRender(root: Element, origin: string, seen: Survey, colour: string): Pick<Options, "filter" | "onCloneNode" | "onCreateForeignObjectSvg"> {
   return {
     filter: n => !leftOut(n, origin),

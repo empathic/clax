@@ -4,20 +4,32 @@
 // and turns them into words ("the button “Save”", "an image", “Mon 5 km”),
 // never a selector; and the name an anchor records for its element at pick
 // time (`nameOf`). Loaded with the comment part.
-import { OVERLAY_HOSTS, spacedText, textIndex } from "./anchor";
+//
+// All of it goes with a comment, so it holds only text a comment may carry
+// (./sendable.ts).
+import { IGNORE_ATTR, OVERLAY_HOSTS, spacedText, textIndex } from "./anchor";
 import { KIND_WORDS, MAX_NAME, type PickDesc } from "./protocol";
+import { closestFlat, sendableText, touchesRedacted } from "./sendable";
 
 /** Characters of an element's text its description keeps, at most. */
 export const DESC_TEXT = 200;
 
 /** `el`'s text for a label (`spacedText`), cut at `DESC_TEXT` characters.
  * The anchor's quote keeps the index's own text, which re-anchoring matches. */
-const shownText = (el: Element): string | null => spacedText(textIndex(el), 0, Infinity, DESC_TEXT);
+const shownText = (el: Element, max = DESC_TEXT): string | null => spacedText(textIndex(el), 0, Infinity, max, sendableText());
+
+/** What reads `el`'s naming attributes: nothing for an element in or around
+ * what the page redacts, or in what it ignores, since they may say what that
+ * holds. */
+function naming(el: Element): (n: string) => string | null {
+  const hush = touchesRedacted(el) || !!closestFlat(el, `[${IGNORE_ATTR}]`);
+  return n => (hush ? null : el.getAttribute(n));
+}
 
 /** `el`'s tag, role and accessible name, as the page gives them, and its text. */
 export function describeElement(el: Element): PickDesc {
-  const a = (n: string) => el.getAttribute(n);
-  return { tag: el.localName, role: a("role"), name: a("aria-label") ?? a("alt") ?? a("title"), text: shownText(el) };
+  const a = naming(el);
+  return { tag: el.localName, role: el.getAttribute("role"), name: a("aria-label") ?? a("alt") ?? a("title"), text: shownText(el) };
 }
 
 /** Characters of an element's text, or of a heading, a name keeps, at most. */
@@ -34,13 +46,14 @@ function plain(s: string | null | undefined, max = NAME_TEXT): string | null {
 }
 
 /** `el`'s text as a reader sees it, cut at `NAME_TEXT` characters. */
-const textOf = (el: Element): string | null => plain(spacedText(textIndex(el), 0, Infinity, NAME_TEXT));
+const textOf = (el: Element): string | null => plain(shownText(el, NAME_TEXT));
 
 /** `el`'s accessible name as the page gives it: `aria-label`, the text of
  * the elements `aria-labelledby` names, `alt`, `title`, a table's caption or
  * a figure's caption. */
 function accessibleName(el: Element): string | null {
-  const a = (n: string) => plain(el.getAttribute(n));
+  const attr = naming(el);
+  const a = (n: string) => plain(attr(n));
   const by = el.getAttribute("aria-labelledby")?.split(/\s+/).map(id => (id ? el.ownerDocument.getElementById(id) : null)).filter((e): e is HTMLElement => !!e);
   const caption = el.localName === "table" ? el.querySelector(":scope > caption") : el.localName === "figure" ? el.querySelector(":scope > figcaption") : null;
   return a("aria-label") ?? (by?.length ? plain(by.map(textOf).filter(Boolean).join(" ")) : null) ?? a("alt") ?? a("title") ?? (caption ? textOf(caption) : null);

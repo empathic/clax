@@ -5,6 +5,7 @@
 
 import { type Anchor, type AnchorRect, INDEX_FILE, type ResolveMethod } from "./protocol";
 import { nameOf } from "./describe";
+import { sendableText, touchesRedacted } from "./sendable";
 import { sha256Hex } from "./sha256";
 
 export const AFFIX = 32;
@@ -25,7 +26,8 @@ export const isOverlayHost = (el: Element) => el.localName === OVERLAY_TAG || el
 /** Marks an element a page renders never shows (and comment mode never
  * picks): Clax's own interface carries it, and a host marks its own. */
 export const IGNORE_ATTR = "data-clax-ignore";
-/** Marks an element a page render draws as a solid block of its box. */
+/** Marks an element a page render draws as a solid block of its box, and
+ * whose text no comment carries (./sendable.ts). */
 export const REDACT_ATTR = "data-clax-redact";
 /** Marks a field (or what holds fields) whose typed value a page render
  * shows; a password field's never is. */
@@ -165,20 +167,62 @@ function span(idx: TextIndex, el: Element): [number, number] | null {
   return [inside[0].start, lastPiece.start + lastPiece.node.data.length];
 }
 
-function affixes(idx: TextIndex, start: number, quote: string) {
-  return { prefix: cut(idx.text, Math.max(0, start - AFFIX), start), suffix: cut(idx.text, start + quote.length, start + quote.length + AFFIX) };
+/** The first part of `idx.text` from `from` to `to` that is more than blanks
+ * and that a comment may carry (`ok`) without a break, so the page's text
+ * still holds it word for word; null when there is none. Reads no further
+ * than a quote reaches. */
+function sentPart(idx: TextIndex, from: number, to: number, ok: (t: Text) => boolean): [number, number] | null {
+  let a = from;
+  let b = from;
+  const some = () => /\S/.test(idx.text.slice(a, b));
+  for (const { node, start } of idx.pieces) {
+    const stop = start + node.data.length;
+    if (start >= to || b - a >= MAX_QUOTE) break;
+    if (stop <= from) continue;
+    if (ok(node)) b = Math.min(to, stop);
+    else if (some()) break;
+    else a = b = Math.min(to, stop);
+  }
+  return some() ? [a, b] : null;
+}
+
+/** The `AFFIX` characters on each side of `quote`, stopping at text a comment
+ * may not carry. */
+function affixes(idx: TextIndex, start: number, quote: string, ok: (t: Text) => boolean) {
+  const end = start + quote.length;
+  let lo = Math.max(0, start - AFFIX);
+  let hi = Math.min(idx.text.length, end + AFFIX);
+  for (const p of idx.pieces) {
+    const stop = p.start + p.node.data.length;
+    if (p.start >= hi) break;
+    if (stop <= lo || ok(p.node)) continue;
+    if (p.start >= end) hi = p.start;
+    else lo = Math.min(start, stop);
+  }
+  return { prefix: cut(idx.text, lo, start), suffix: cut(idx.text, end, hi) };
+}
+
+/** `quote`, `prefix`, `suffix` and `label` of an anchor on `idx.text` from
+ * `from` to `to`: only what a comment may carry (`sentPart`). */
+function quoted(idx: TextIndex, from: number, to: number): Pick<Anchor, "quote" | "prefix" | "suffix" | "label"> {
+  const ok = sendableText();
+  const part = sentPart(idx, from, to, ok);
+  if (!part) return { quote: null, prefix: null, suffix: null };
+  const quote = cut(idx.text, part[0], Math.min(part[1], part[0] + MAX_QUOTE));
+  return { quote, ...affixes(idx, part[0], quote, ok), ...labelOf(idx, part[0], quote) };
 }
 
 /** `idx.text` from `start` to `end` as a reader sees it: a space between two
  * text nodes of different elements (unless the join has one, or the second
  * opens with closing punctuation), whitespace and control characters
- * collapsed to one space, trimmed, cut at `max` characters; null when empty. */
-export function spacedText(idx: TextIndex, start: number, end: number, max: number): string | null {
+ * collapsed to one space, trimmed, cut at `max` characters; null when empty.
+ * With `ok`, only the text nodes it takes. */
+export function spacedText(idx: TextIndex, start: number, end: number, max: number, ok: (t: Text) => boolean = () => true): string | null {
   let out = "";
   let prev: Element | null = null;
   for (const { node, start: s } of idx.pieces) {
     if (s >= end) break;
-    if (s + node.data.length <= start) continue;
+    if (s + node.data.length <= start || !ok(node)) continue;
     const data = node.data.slice(Math.max(0, start - s), end - s);
     const parent = node.parentElement;
     out += (prev && parent !== prev && !/^[\s.,;:!?)\]}]/.test(data) ? " " : "") + data;
@@ -205,28 +249,23 @@ export function named(el: Element): { name?: string } {
 /** An anchor on `el` of the page published at `file`. */
 export function buildElementAnchor(doc: Document, el: Element, file: string = INDEX_FILE): Anchor {
   const idx = textIndex(doc.body);
-  const s = span(idx, el);
-  let quote: string | null = null;
-  let prefix: string | null = null;
-  let suffix: string | null = null;
-  let label = {};
-  if (s && idx.text.slice(s[0], s[1]).trim()) {
-    quote = cut(idx.text, s[0], Math.min(s[1], s[0] + MAX_QUOTE));
-    ({ prefix, suffix } = affixes(idx, s[0], quote));
-    label = labelOf(idx, s[0], quote);
-  }
-  return { kind: "element", selector: cssPath(el), quote, prefix, suffix, html_hash: htmlHash(el), rect: anchorRect(el, doc.defaultView!), custom_name: null, file, ...label, ...named(el) };
+  const [from, to] = span(idx, el) ?? [0, 0];
+  return { kind: "element", selector: cssPath(el), ...quoted(idx, from, to), html_hash: sentHash(el), rect: anchorRect(el, doc.defaultView!), custom_name: null, file, ...named(el) };
 }
+
+/** `htmlHash(el)` for a new anchor, or null where `el` is in, or holds, what
+ * the page redacts. Such an anchor is found again by its selector, then its
+ * quote. */
+export const sentHash = (el: Element): string | null => (touchesRedacted(el) ? null : htmlHash(el));
 
 /** An anchor on `range` of the page published at `file`. */
 export function buildRangeAnchor(doc: Document, range: Range, file: string = INDEX_FILE): Anchor {
   const idx = textIndex(doc.body);
   const start = boundaryOffset(idx, range.startContainer, range.startOffset);
   const end = Math.max(start, boundaryOffset(idx, range.endContainer, range.endOffset));
-  const quote = cut(idx.text, start, Math.min(end, start + MAX_QUOTE));
   const c = range.commonAncestorContainer;
   const el = c.nodeType === Node.ELEMENT_NODE ? (c as Element) : c.parentElement!;
-  return { kind: "range", selector: cssPath(el), quote, ...affixes(idx, start, quote), html_hash: htmlHash(el), rect: anchorRect(range, doc.defaultView!), custom_name: null, file, ...labelOf(idx, start, quote), ...named(el) };
+  return { kind: "range", selector: cssPath(el), ...quoted(idx, start, end), html_hash: sentHash(el), rect: anchorRect(range, doc.defaultView!), custom_name: null, file, ...named(el) };
 }
 
 const commonSuffix = (a: string, b: string) => { let n = 0; while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n++; return n; };
@@ -258,8 +297,9 @@ export const FINGERPRINT_TEXT = 32;
  * (as quotes read it), its text nodes joined by spaces, whitespace collapsed
  * and trimmed. Read from `idx`, the page's shared text index, when given
  * (re-anchoring many threads), else by walking only as much of `el` as that
- * needs (drawing one area); both give the same text. */
-export function textPrefix(el: Element, idx?: TextIndex): string {
+ * needs (drawing one area), calling `read` with each text node; both give the
+ * same text. */
+export function textPrefix(el: Element, idx?: TextIndex, read: (t: Text) => void = () => {}): string {
   let out = "";
   const add = (t: Text) => { out = `${out} ${t.data.slice(0, 4000)}`.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trimStart(); };
   if (idx) {
@@ -275,15 +315,19 @@ export function textPrefix(el: Element, idx?: TextIndex): string {
         return p && !SKIP.has(p.tagName) && !p.closest(OVERLAY_HOSTS) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       },
     });
-    for (let n = walker.nextNode(); n && out.length < FINGERPRINT_TEXT + 1; n = walker.nextNode()) add(n as Text);
+    for (let n = walker.nextNode(); n && out.length < FINGERPRINT_TEXT + 1; n = walker.nextNode()) { add(n as Text); read(n as Text); }
   }
   return cut(out.trim(), 0, FINGERPRINT_TEXT);
 }
 
 /** An area's element fingerprint: its local name, text prefix, and child
- * element count. */
-export function fingerprint(el: Element): { tag: string; text: string; children: number } {
-  return { tag: tagOf(el), text: textPrefix(el), children: ownChildren(el) };
+ * element count. No text where a comment may not carry all of the prefix: it
+ * is compared with the page's whole text, so part of it would not match. */
+export function fingerprint(el: Element): { tag: string; text?: string; children: number } {
+  const ok = sendableText();
+  let all = true;
+  const text = textPrefix(el, undefined, t => { all &&= ok(t); });
+  return { tag: tagOf(el), ...(all ? { text } : {}), children: ownChildren(el) };
 }
 
 /** `el`'s child elements but Clax's overlay hosts. */

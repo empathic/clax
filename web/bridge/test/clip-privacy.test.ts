@@ -151,6 +151,20 @@ describe("private DOM renders", () => {
     expect([block.getAttribute("x"), block.getAttribute("y"), block.getAttribute("width"), block.getAttribute("height")]).toEqual(["50", "60", "30", "20"]);
   });
 
+  it.each([
+    ["in a redaction", `<section data-clax-redact><div id="root">SECRET<iframe id="f"></iframe></div></section>`],
+    ["the redaction itself", `<div id="root" data-clax-redact>SECRET<iframe id="f"></iframe></div>`],
+  ])("covers all of a picture whose root is %s, and says nothing of what is in it", async (_what, html) => {
+    document.body.innerHTML = html;
+    const root = document.getElementById("root")!;
+    sized(root, 10, 20, 400, 300);
+    sized(document.getElementById("f")!, 20, 40, 100, 100);
+    const res = await renderClipWithReport(root, window, 20_000);
+    const blocks = [...rendered().querySelectorAll("rect[data-clax-redacted]")];
+    expect(blocks.map(b => ["x", "y", "width", "height", "fill"].map(k => b.getAttribute(k)))).toEqual([["0", "0", "400", "300", "#000"]]);
+    expect(res.omitted).toEqual([]);
+  });
+
   it("keeps the values under a rendered root that is itself data-clax-show", async () => {
     document.body.innerHTML = `<section data-clax-show><div id="root"><input id="q"></div></section>`;
     const root = document.getElementById("root")!;
