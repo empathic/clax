@@ -297,7 +297,10 @@ fn serve(a: Serve) -> anyhow::Result<()> {
             |_| Ok(()),
         )?;
     }
-    let rt = tokio::runtime::Runtime::new()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(clax_server::serve::worker_stack_size())
+        .enable_all()
+        .build()?;
     let ordinal = shard_ordinal(a.ordinal, &pod)?;
     let peer_key = peer_key(a.peer_key)?;
     let fleet = Fleet::new(FleetConfig {

@@ -173,6 +173,22 @@ pub fn generate_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// The least stack size of a thread of the server's runtime, in bytes.
+const WORKER_STACK_SIZE: usize = 8 << 20;
+
+/// The stack size, in bytes, for the threads of a runtime that serves the
+/// router: 8 MiB, or `RUST_MIN_STACK` where that is larger.
+pub fn worker_stack_size() -> usize {
+    stack_size_for(std::env::var("RUST_MIN_STACK").ok().as_deref())
+}
+
+/// [`worker_stack_size`] with `RUST_MIN_STACK` set to `min`; one that is
+/// not a number counts as unset.
+fn stack_size_for(min: Option<&str>) -> usize {
+    min.and_then(|v| v.parse().ok())
+        .map_or(WORKER_STACK_SIZE, |v: usize| v.max(WORKER_STACK_SIZE))
+}
+
 /// Most descriptors the daemon asks for: far more connections than one
 /// daemon serves, and a finite limit for the processes it spawns, which
 /// inherit it (an unlimited one, which macOS allows, breaks programs that
@@ -848,6 +864,16 @@ mod tests {
         assert!(!slept(m + SLEEP_SLACK, m), "within the slack");
         assert!(slept(Duration::from_secs(3600), m), "an hour asleep");
         assert!(!slept(Duration::ZERO, m), "a clock set back");
+    }
+
+    #[test]
+    fn the_worker_stack_size_is_the_larger_of_ours_and_the_environments() {
+        assert_eq!(stack_size_for(None), WORKER_STACK_SIZE, "unset");
+        assert_eq!(stack_size_for(Some("1048576")), WORKER_STACK_SIZE);
+        assert_eq!(stack_size_for(Some("16777216")), 16 << 20);
+        for garbage in ["", "16M", "-1"] {
+            assert_eq!(stack_size_for(Some(garbage)), WORKER_STACK_SIZE);
+        }
     }
 
     #[tokio::test]

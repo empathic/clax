@@ -299,6 +299,7 @@ impl Embed {
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("clax-rt")
+            .thread_stack_size(clax_server::serve::worker_stack_size())
             .enable_all()
             .build()
         {

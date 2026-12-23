@@ -30,7 +30,10 @@ pub fn run(home: &Home, a: ServeArgs) -> anyhow::Result<()> {
         Some(dir) => Arc::new(DiskTree::new(dir)),
         None => crate::bundle::web_ui(),
     };
-    let rt = tokio::runtime::Runtime::new()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(clax_server::serve::worker_stack_size())
+        .enable_all()
+        .build()?;
     let cfg = ServeConfig {
         home: home.clone(),
         bind: a.bind,
