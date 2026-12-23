@@ -2,15 +2,16 @@
 //! approved (`capability_approvals`, migration 58), one row per artifact,
 //! and the declaration in force that follows from it.
 //!
-//! A declaration's [`GATED`] names reach past the page, so a name or `net`
-//! host that the approved declaration lacks waits for approval
+//! A declaration's [`GATED`](clax_core::capabilities::GATED) names reach
+//! past the page, so a name, `net` host or `frame` site that the approved
+//! declaration lacks waits for approval
 //! ([`clax_core::capabilities::pending`]); with no approval on record the
 //! approved declaration is `{}`, so every first declaration of a gated name
 //! waits. Until it is approved, the declaration in force is the current
 //! one without what waits ([`clax_core::capabilities::in_force`]). Every
 //! write that changes the declaration narrows the approval to what the new
 //! declaration still has ([`clax_core::capabilities::narrow`]) and revokes
-//! the grants it no longer covers, so a name or host a version drops asks
+//! the grants it no longer covers, so a name, host or site a version drops asks
 //! again when a later version, or a restore, declares it. A hidden
 //! draft is held to its live app's approval and is never approved itself.
 //! Deleting the artifact removes its row (a trigger on the soft delete,
@@ -21,7 +22,9 @@ use super::Store;
 use super::docs::caps_in;
 use super::drafts::is_hidden_in;
 use clax_core::audit::{AuditCtx, AuditKind, AuditRecord};
-use clax_core::capabilities::{Added, GATED, declaration_sha256, in_force, narrow, pending};
+use clax_core::capabilities::{
+    Added, approvable, declaration_sha256, in_force, narrow, pending, withdrawable, withdrawn,
+};
 use clax_core::{ArtifactId, CoreError, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -184,16 +187,26 @@ pub(crate) fn narrow_in(
     Ok(())
 }
 
-/// Records `caps` as `id`'s approved declaration at `version`, replacing
-/// any earlier approval; nothing is granted or audited.
+/// Records `caps`, `id`'s current declaration, as its approved one at
+/// `version`, replacing any earlier approval; nothing is granted or
+/// audited. Of `frame.sites` it records only the entries in `frames` (the
+/// waiting sites the approver was shown) and those the earlier approval
+/// already held ([`approvable`]), so the others keep waiting.
+///
+/// # Errors
+/// `invalid_args` (invalid) for an entry of `frames` that `caps` does not
+/// list in `frame.sites`.
 pub(crate) fn record_in(
     c: &Connection,
     id: &ArtifactId,
     version: u32,
     caps: &Value,
+    frames: &[String],
     by: &str,
     now: &str,
 ) -> Result<Approval> {
+    let before = approval_in(c, id)?.map(|a| a.capabilities);
+    let caps = &approvable(before.as_ref(), caps, frames)?;
     c.execute(
         "INSERT INTO capability_approvals (artifact_id, version_n, capabilities_json, approved_at, by)
             VALUES (?1, ?2, ?3, ?4, ?5)
@@ -241,7 +254,7 @@ impl Store {
     }
 
     /// The declaration in force: the current declaration without the
-    /// gated names and `net` hosts that wait for approval. A hidden draft's
+    /// gated names, `net` hosts and `frame` sites that wait for approval. A hidden draft's
     /// declaration is held to its live app's approval.
     ///
     /// # Errors
@@ -262,7 +275,10 @@ impl Store {
     /// Approves `id`'s current declaration as of `version` and
     /// `declaration_sha256` (a [`Pending`]'s), which must be the current
     /// version and declaration, so neither a version published since nor a
-    /// declaration changed at the same version is approved unseen. In one
+    /// declaration changed at the same version is approved unseen. Of its
+    /// `frame.sites` only those in `frames`, the waiting sites the approver
+    /// was shown, become approved ([`record_in`]); the others wait on, so a
+    /// client that shows no sites approves none. In one
     /// transaction it records the declaration and, with `grant` (the
     /// approver is the owner, whose consent the grants stand for), grants
     /// the `net` hosts that waited and, when `sample` waited, the sample
@@ -277,13 +293,15 @@ impl Store {
     /// `NotFound` when the artifact is missing or deleted; `draft`
     /// (invalid) for a hidden draft, held to its app's approval;
     /// [`CoreError::StaleVersion`] when `version` or `declaration_sha256`
-    /// is not the current one.
+    /// is not the current one; `invalid_args` (invalid) for an entry of
+    /// `frames` the declaration does not list in `frame.sites`.
     pub fn approve_capabilities(
         &self,
         audit: &AuditCtx,
         id: &ArtifactId,
         version: u32,
         declaration_sha256: &str,
+        frames: &[String],
         by: &str,
         grant: bool,
     ) -> Result<Approval> {
@@ -297,12 +315,12 @@ impl Store {
             let before = approval_in(tx, id)?.map(|a| a.capabilities);
             let waited = pending(before.as_ref(), &caps);
             let now = self.now();
-            let approval = record_in(tx, id, version, &caps, by, &now)?;
+            let approval = record_in(tx, id, version, &caps, frames, by, &now)?;
             if !matches!(by, "clax" | "migration") {
                 super::quickstart::stop_in(tx, id, &now)?;
             }
             let mut fields = json!({"capability_approval": {
-                "version": version, "by": by, "capabilities": caps,
+                "version": version, "by": by, "capabilities": approval.capabilities,
             }});
             let mut granted = Vec::new();
             for h in waited.hosts.iter().filter(|_| grant) {
@@ -332,14 +350,20 @@ impl Store {
     }
 
     /// Takes `name` out of `id`'s approved declaration, so the current
-    /// version's declaration of it waits for approval again; whether it was
-    /// approved. A withdrawal is recorded as `artifact.update` under
+    /// version's declaration of it waits for approval again; for `frame`
+    /// only its approved `frame.sites` are taken out, so each site waits
+    /// again and `frame.share` stays ([`withdrawn`]). Returns whether
+    /// anything was approved (for `frame`, whether a site was): when
+    /// nothing was, nothing changes, is recorded or stops. A withdrawal is
+    /// recorded as `artifact.update` under
     /// `audit` and stops Clax's updates to a seeded quickstart for good
     /// (`crate::quickstart`), so a release never approves the name again.
     /// Grants made on approval stay: revoke them on their own.
     ///
     /// # Errors
-    /// `invalid_args` (invalid) when `name` is not one of [`GATED`];
+    /// `invalid_args` (invalid) when `name` is neither one of
+    /// [`GATED`](clax_core::capabilities::GATED) nor `frame`
+    /// ([`withdrawable`]);
     /// `NotFound` when the artifact is missing or deleted; `draft`
     /// (invalid) for a hidden draft, held to its app's approval.
     pub fn withdraw_capability(
@@ -348,7 +372,7 @@ impl Store {
         id: &ArtifactId,
         name: &str,
     ) -> Result<bool> {
-        if !GATED.contains(&name) {
+        if !withdrawable(name) {
             return Err(CoreError::invalid(
                 "invalid_args",
                 format!("{name} needs no approval, so it has none to withdraw"),
@@ -360,13 +384,10 @@ impl Store {
             let Some(mut approval) = approval_in(tx, id)? else {
                 return Ok(false);
             };
-            let removed = approval
-                .capabilities
-                .as_object_mut()
-                .is_some_and(|m| m.remove(name).is_some());
-            if !removed {
+            let Some(left) = withdrawn(&approval.capabilities, name) else {
                 return Ok(false);
-            }
+            };
+            approval.capabilities = left;
             tx.execute(
                 "UPDATE capability_approvals SET capabilities_json = ?2 WHERE artifact_id = ?1",
                 params![id.as_str(), approval.capabilities.to_string()],
@@ -417,8 +438,16 @@ mod tests {
             .pending_capabilities(id)
             .unwrap()
             .expect("something pending");
-        st.approve_capabilities(DAEMON, id, p.version, &p.declaration_sha256, "owner", true)
-            .unwrap()
+        st.approve_capabilities(
+            DAEMON,
+            id,
+            p.version,
+            &p.declaration_sha256,
+            &p.added.frames,
+            "owner",
+            true,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -432,6 +461,7 @@ mod tests {
             &a,
             p.version,
             &p.declaration_sha256,
+            &[],
             "person:u_mia",
             false,
         )
@@ -481,6 +511,7 @@ mod tests {
                 added: Added {
                     capabilities: strings(&["net"]),
                     hosts: strings(&["a.example.com"]),
+                    frames: vec![],
                 },
             })
         );
@@ -558,7 +589,7 @@ mod tests {
             .unwrap()
             .declaration_sha256;
         assert!(matches!(
-            st.approve_capabilities(DAEMON, &a, 1, &sha, "owner", true),
+            st.approve_capabilities(DAEMON, &a, 1, &sha, &[], "owner", true),
             Err(CoreError::StaleVersion { current: 2 })
         ));
         assert_eq!(rows(&st), 0, "nothing recorded");
@@ -595,6 +626,7 @@ mod tests {
                 added: Added {
                     capabilities: vec![],
                     hosts: strings(&["b.example.com"]),
+                    frames: vec![],
                 },
             })
         );
@@ -783,6 +815,7 @@ mod tests {
                 &a,
                 shown.version,
                 &shown.declaration_sha256,
+                &[],
                 "owner",
                 true
             ),
@@ -800,6 +833,237 @@ mod tests {
             now.added.hosts,
             strings(&["a.example.com", "b.example.com"])
         );
+    }
+
+    #[test]
+    fn frame_sites_wait_and_withdrawing_frame_makes_them_wait_again() {
+        let (_d, st) = store();
+        let (b, c) = ("8r4m0nay3c5v", "7q3k9mzx2b4t");
+        let caps = json!({"frame": {"sites": [b], "share": "*"}});
+        let a = artifact_declaring(&st, caps.clone());
+        let p = st.pending_capabilities(&a).unwrap().unwrap();
+        assert_eq!(
+            (p.added.capabilities, p.added.frames),
+            (vec![], strings(&[b]))
+        );
+        assert_eq!(
+            st.capabilities_in_force(&a).unwrap(),
+            json!({"frame": {"share": "*"}})
+        );
+        approve(&st, &a);
+        assert_eq!(st.capabilities_in_force(&a).unwrap(), caps);
+        publish(
+            &st,
+            &a,
+            1,
+            json!({"frame": {"sites": [b, c], "share": "*"}}),
+        );
+        assert_eq!(
+            st.pending_capabilities(&a).unwrap().unwrap().added.frames,
+            strings(&[c])
+        );
+        assert_eq!(st.capabilities_in_force(&a).unwrap(), caps);
+        approve(&st, &a);
+        assert!(st.withdraw_capability(DAEMON, &a, "frame").unwrap());
+        assert_eq!(
+            st.pending_capabilities(&a).unwrap().unwrap().added.frames,
+            strings(&[b, c])
+        );
+        assert_eq!(
+            st.capabilities_in_force(&a).unwrap(),
+            json!({"frame": {"share": "*"}})
+        );
+        // Withdrawing took out the sites alone: the share stays approved,
+        // and with no site left approved a second withdrawal changes
+        // nothing.
+        assert_eq!(
+            st.capability_approval(&a).unwrap().unwrap().capabilities,
+            json!({"frame": {"share": "*"}})
+        );
+        assert!(!st.withdraw_capability(DAEMON, &a, "frame").unwrap());
+
+        // A declaration whose frame has a share alone: its approval (here
+        // of `shell`) holds the share, but no site, so there is no frame
+        // approval to withdraw.
+        let share_only = json!({"shell": {}, "frame": {"share": [b]}});
+        let s = artifact_declaring(&st, share_only.clone());
+        approve(&st, &s);
+        assert_eq!(
+            st.capability_approval(&s).unwrap().unwrap().capabilities,
+            share_only
+        );
+        assert!(!st.withdraw_capability(DAEMON, &s, "frame").unwrap());
+        assert_eq!(
+            st.capability_approval(&s).unwrap().unwrap().capabilities,
+            share_only,
+            "the approval is untouched"
+        );
+        assert_eq!(st.capabilities_in_force(&s).unwrap(), share_only);
+    }
+
+    #[test]
+    fn the_site_policy_reads_the_setting_and_the_active_declaration_together() {
+        use crate::site_sessions::{ContentSecurityPolicy, SitePolicyRow};
+        let (_d, st) = store();
+        let b = "8r4m0nay3c5v";
+        let caps = json!({"frame": {"sites": [b], "share": "*"}});
+        let a = artifact_declaring(&st, caps.clone());
+        // The site waits: the active declaration has the share alone.
+        assert_eq!(
+            st.site_policy(&a).unwrap(),
+            SitePolicyRow {
+                content_security_policy: ContentSecurityPolicy::SelfOnly,
+                capabilities: json!({"frame": {"share": "*"}}),
+            }
+        );
+        approve(&st, &a);
+        assert_eq!(st.site_policy(&a).unwrap().capabilities, caps);
+        // An artifact with nothing to read frames nothing.
+        let missing = ArtifactId::parse("9z9z9z9z9z9z").unwrap();
+        assert_eq!(
+            st.site_policy(&missing).unwrap(),
+            SitePolicyRow {
+                content_security_policy: ContentSecurityPolicy::SelfOnly,
+                capabilities: json!({}),
+            }
+        );
+    }
+
+    #[test]
+    fn an_approval_covers_only_the_frame_sites_it_names() {
+        let (_d, st) = store();
+        let (b, c, x) = ("8r4m0nay3c5v", "7q3k9mzx2b4t", "5n2p8wqr3k7m");
+        let caps = json!({"sample": {}, "frame": {"sites": [b, c], "share": "*"}});
+        let a = artifact_declaring(&st, caps.clone());
+        let p = st.pending_capabilities(&a).unwrap().unwrap();
+        let approve_with = |frames: &[&str]| {
+            st.approve_capabilities(
+                DAEMON,
+                &a,
+                p.version,
+                &p.declaration_sha256,
+                &strings(frames),
+                "owner",
+                true,
+            )
+        };
+
+        // Named a site the declaration does not list: nothing recorded.
+        assert!(matches!(
+            approve_with(&[b, x]),
+            Err(CoreError::Invalid {
+                code: "invalid_args",
+                ..
+            })
+        ));
+        assert_eq!(rows(&st), 0);
+
+        // None named: the rest is approved, both sites wait.
+        let approval = approve_with(&[]).unwrap();
+        assert_eq!(
+            approval.capabilities,
+            json!({"sample": {}, "frame": {"share": "*"}})
+        );
+        assert_eq!(
+            st.capabilities_in_force(&a).unwrap(),
+            json!({"sample": {}, "frame": {"share": "*"}})
+        );
+        let still = st.pending_capabilities(&a).unwrap().unwrap();
+        assert_eq!(
+            (still.added.capabilities, still.added.frames),
+            (vec![], strings(&[b, c]))
+        );
+
+        // One named: that one alone.
+        approve_with(&[c]).unwrap();
+        assert_eq!(
+            st.capabilities_in_force(&a).unwrap(),
+            json!({"sample": {}, "frame": {"sites": [c], "share": "*"}})
+        );
+        assert_eq!(
+            st.pending_capabilities(&a).unwrap().unwrap().added.frames,
+            strings(&[b])
+        );
+
+        // None named again: the approved one stays approved.
+        approve_with(&[]).unwrap();
+        assert_eq!(
+            st.capability_approval(&a).unwrap().unwrap().capabilities,
+            json!({"sample": {}, "frame": {"sites": [c], "share": "*"}})
+        );
+        approve_with(&[b]).unwrap();
+        assert_eq!(st.capabilities_in_force(&a).unwrap(), caps);
+        assert_eq!(st.pending_capabilities(&a).unwrap(), None);
+    }
+
+    #[test]
+    fn a_frame_list_naming_its_own_artifact_is_refused() {
+        let (_d, st) = store();
+        let a = artifact_declaring(&st, json!({}));
+        for caps in [
+            json!({"frame": {"sites": [a.as_str()]}}),
+            json!({"frame": {"share": [a.as_str()]}}),
+        ] {
+            let r = st.update_meta(
+                DAEMON,
+                &a,
+                crate::MetaPatch {
+                    capabilities: Some(caps.clone()),
+                    ..crate::MetaPatch::default()
+                },
+            );
+            assert!(
+                matches!(
+                    r,
+                    Err(CoreError::Invalid {
+                        code: "invalid_capabilities",
+                        ..
+                    })
+                ),
+                "{caps}: {r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn restoring_a_version_whose_frame_no_longer_validates_is_refused() {
+        let (_d, st) = store();
+        let a = artifact_declaring(&st, json!({}));
+        publish(&st, &a, 1, json!({}));
+        // Version 1's declaration as recorded before `frame` was a
+        // capability, or naming its own artifact.
+        for recorded in [
+            json!({"frame": {"embed": ["8r4m0nay3c5v"]}}),
+            json!({"frame": {"sites": [a.as_str()]}}),
+        ] {
+            st.with_tx(|tx| {
+                tx.execute(
+                    "UPDATE versions SET capabilities_json = ?2 WHERE artifact_id = ?1 AND n = 1",
+                    params![a.as_str(), recorded.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let r = st.restore_version(
+                DAEMON,
+                &a,
+                1,
+                2,
+                None,
+                clax_core::attribution::Attribution::Owner,
+            );
+            assert!(
+                matches!(
+                    r,
+                    Err(CoreError::Invalid {
+                        code: "invalid_capabilities",
+                        ..
+                    })
+                ),
+                "{recorded}: {r:?}"
+            );
+            assert_eq!(st.list_versions(&a).unwrap().len(), 2, "{recorded}");
+        }
     }
 
     fn draft(st: &Store, of: &ArtifactId, caps: Value) -> (ArtifactId, u32) {
@@ -848,7 +1112,7 @@ mod tests {
         );
         let before = rows(&st);
         assert!(matches!(
-            st.approve_capabilities(DAEMON, &d, n, &p_sha, "owner", true),
+            st.approve_capabilities(DAEMON, &d, n, &p_sha, &[], "owner", true),
             Err(CoreError::Invalid { code: "draft", .. })
         ));
         assert_eq!(rows(&st), before, "nothing recorded");
@@ -872,7 +1136,7 @@ mod tests {
             st.capability_approval(&a).map(|_| ()),
             st.capabilities_in_force(&a).map(|_| ()),
             st.pending_capabilities(&a).map(|_| ()),
-            st.approve_capabilities(DAEMON, &a, 1, "x", "owner", true)
+            st.approve_capabilities(DAEMON, &a, 1, "x", &[], "owner", true)
                 .map(|_| ()),
         ] {
             assert!(matches!(r, Err(CoreError::NotFound)), "{r:?}");

@@ -971,6 +971,7 @@ fn waiting_line(pending: &Value) -> Option<String> {
     let added = clax_core::capabilities::Added {
         capabilities: strings("capabilities"),
         hosts: strings("hosts"),
+        frames: strings("frames"),
     };
     if !pending.is_object() || added.is_empty() {
         return None;

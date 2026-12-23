@@ -2337,6 +2337,7 @@ mod tests {
             added: Added {
                 capabilities: vec!["shell".into()],
                 hosts: Vec::new(),
+                frames: Vec::new(),
             },
         }
     }

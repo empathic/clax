@@ -509,7 +509,10 @@ StreamSubscription<StreamEvent> forgetDeleted(
 /// capability or `net` host outside what the person's sheet listed
 /// ([shownCapabilities], [shownHosts]): the pending set is against the last
 /// approved declaration and can be wider than the sheet; the shell's bar
-/// asks about the rest. A refusal (403 `admin_only`,
+/// asks about the rest. Waiting `frame` sites ([PendingCapabilities.frames])
+/// do not hold the approval back: no sheet lists them, so the call names
+/// none, and the daemon approves no site an approval does not name; they
+/// keep waiting for the shell's bar. A refusal (403 `admin_only`,
 /// 409 `stale_version`, the network) is logged and not thrown: what landed
 /// stays, and the shell's bar asks.
 Future<void> approveCapabilities(

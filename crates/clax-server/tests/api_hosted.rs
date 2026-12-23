@@ -3043,7 +3043,8 @@ async fn a_members_page_waits_for_its_maker() {
         .call(
             "publish",
             json!({"contract": "clax@1.0", "html": "<h1>1</h1>", "title": "Mia's controls",
-                "capabilities": {"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]}}}),
+                "capabilities": {"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]},
+                    "frame": {"sites": ["8r4m0nay3c5v"]}}}),
         )
         .await;
     assert_eq!(tool_code(&r), "", "{r}");
@@ -3081,20 +3082,40 @@ async fn a_members_page_waits_for_its_maker() {
         json!(["net", "sample", "shell"]),
         "{v}"
     );
+    assert_eq!(pending["frames"], json!(["8r4m0nay3c5v"]), "{v}");
     let shown =
         json!({"version": pending["version"], "declaration_sha256": pending["declaration_sha256"]});
     let (s, v) = site
         .send(&owner, reqwest::Method::PUT, &approve, shown.clone())
         .await;
     assert_eq!((s, code(&v)), (403, "admin_only"), "{v}");
-    // Its maker approves it, and the editor's view has it in force.
-    let (s, v) = site.send(&mia, reqwest::Method::PUT, &approve, shown).await;
+    // Its maker approves it, and the editor's view has it in force; the
+    // frame site waits until an approval names it.
+    let (s, v) = site
+        .send(&mia, reqwest::Method::PUT, &approve, shown.clone())
+        .await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         v["approval"]["by"],
         json!(format!("person:{}", site.pid(&mia).await))
     );
-    let declared = json!({"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]}});
+    let unframed = json!({"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]}});
+    assert_eq!(v["in_force"], unframed, "{v}");
+    let (_, v) = site.get(&mia, &path).await;
+    assert_eq!(
+        v["artifact"]["pending_capabilities"]["frames"],
+        json!(["8r4m0nay3c5v"]),
+        "{v}"
+    );
+    let mut with_frames = shown;
+    with_frames["frames"] = json!(["8r4m0nay3c5v"]);
+    let (s, v) = site
+        .send(&mia, reqwest::Method::PUT, &approve, with_frames)
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let declared = json!({"shell": {}, "sample": {}, "net": {"hosts": ["x.clax.invalid"]},
+        "frame": {"sites": ["8r4m0nay3c5v"]}});
+    assert_eq!(v["approval"]["capabilities"], declared, "{v}");
     let (_, v) = site.get(&owner, &path).await;
     assert_eq!(v["artifact"]["capabilities_in_force"], declared, "{v}");
     // A member's approval grants nothing: the grants stand for the owner's

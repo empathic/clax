@@ -934,3 +934,259 @@ async fn an_apps_push_with_its_bundle_starts_self() {
     assert!(!unrestricted(&public.ts.store, &raid));
     assert!(unrestricted(&ada.store, &aid));
 }
+
+/// An artifact made with the token, declaring `caps`: an index, a script
+/// and a picture beside it.
+async fn declaring(ts: &TestServer, caps: Value) -> String {
+    let files = json!({
+        "index.html": {"content": "<h1>hi</h1>", "encoding": "utf8"},
+        "app.js": {"content": "export {}", "encoding": "utf8"},
+        "pic.svg": {"content": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>", "encoding": "utf8"},
+    });
+    let (s, v) = ts
+        .token_call(
+            Method::POST,
+            "/api/artifacts",
+            json!({"contract": "clax@1.0", "title": "Framing", "capabilities": caps, "files": files}),
+            None,
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    v["artifact"]["id"].as_str().unwrap().to_string()
+}
+
+/// The single `Content-Security-Policy` of `res`.
+fn policy(res: &reqwest::Response) -> String {
+    let p = policies(res);
+    assert_eq!(p.len(), 1, "{p:?}");
+    p[0].clone()
+}
+
+/// Artifact IDs no artifact here has: who frames, and what is framed, is
+/// never looked up.
+const OTHER: &str = "8r4m0nay3c5v";
+const ANOTHER: &str = "7q3k9mzx2b4t";
+
+#[tokio::test]
+async fn a_share_lets_its_claxen_frame_the_live_root_and_nothing_else() {
+    let ts = TestServer::spawn().await;
+    let port = ts.addr.port();
+    let shells = format!("frame-ancestors 'self' http://localhost:{port} http://127.0.0.1:{port}");
+    let named = declaring(&ts, json!({"frame": {"share": [OTHER, ANOTHER]}})).await;
+    let anyone = declaring(&ts, json!({"frame": {"share": "*"}})).await;
+    let none = declaring(&ts, json!({})).await;
+    let shared = |aid: &str| {
+        if aid == named {
+            format!("{shells} http://{OTHER}.localhost:{port} http://{ANOTHER}.localhost:{port}")
+        } else if aid == anyone {
+            format!("{shells} *")
+        } else {
+            shells.clone()
+        }
+    };
+    for aid in [&named, &anyone, &none] {
+        // The live root, each of its files, and a path it lacks (404).
+        for (path, status) in [
+            ("/", 200),
+            ("/app.js", 200),
+            ("/pic.svg", 200),
+            ("/missing.html", 404),
+        ] {
+            let res = ts.site_get(aid, path).await;
+            assert_eq!(res.status(), status, "{aid} {path}");
+            let p = policy(&res);
+            assert!(
+                p.starts_with(&format!("{}; default-src", shared(aid))),
+                "{aid} {path}: {p}"
+            );
+            assert!(lockdown(&p), "{aid} {path}: {p}");
+        }
+        // A pinned version, Clax's own paths and an error under /_clax/: the
+        // shell's alone.
+        for path in [
+            "/_clax/v/1/",
+            "/_clax/v/1/app.js",
+            "/_clax/v/1/missing.html",
+            "/_clax/healthz",
+            "/_clax/v/9/",
+        ] {
+            let res = ts.site_get(aid, path).await;
+            let p = policy(&res);
+            assert!(
+                p.starts_with(&format!("{shells}; default-src")),
+                "{aid} {path}: {p}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn approved_sites_are_what_the_content_frames() {
+    let ts = TestServer::spawn().await;
+    let port = ts.addr.port();
+    let aid = declaring(&ts, json!({"frame": {"sites": [OTHER]}})).await;
+    let src = format!("; frame-src 'self' data: blob: http://{OTHER}.localhost:{port}");
+    // Waiting for approval: nothing more than the lockdown's.
+    let res = ts.site_get(&aid, "/").await;
+    assert!(!policy(&res).contains("frame-src"), "{}", policy(&res));
+    ts.approve(&aid).await.expect("the site waited");
+    // The artifact's own content, revalidated: the approved site.
+    for path in [
+        "/",
+        "/app.js",
+        "/_clax/v/1/",
+        "/missing-at-the-root-is-not-content.html",
+    ] {
+        let res = ts.site_get(&aid, path).await;
+        let p = policy(&res);
+        assert_eq!(p.ends_with(&src), res.status() == 200, "{path}: {p}");
+    }
+    // A version's file served immutable, and everything that is not
+    // content, frames nothing beyond the lockdown's.
+    for path in ["/_clax/v/1/app.js", "/_clax/v/9/", "/_clax/healthz"] {
+        let res = ts.site_get(&aid, path).await;
+        assert!(
+            !policy(&res).contains("frame-src"),
+            "{path}: {}",
+            policy(&res)
+        );
+    }
+    // At unrestricted, no source restriction at all.
+    let (s, v) = set(&ts, &aid, "unrestricted").await;
+    assert_eq!(s, 200, "{v}");
+    assert!(framing_alone(&policy(&ts.site_get(&aid, "/").await)));
+}
+
+#[tokio::test]
+async fn a_withdrawn_approval_holds_from_the_next_revalidation() {
+    let ts = TestServer::spawn().await;
+    let aid = declaring(
+        &ts,
+        json!({"frame": {"sites": [OTHER], "share": [ANOTHER]}}),
+    )
+    .await;
+    ts.approve(&aid).await.expect("the site waited");
+    let cookie = ts.site_cookie(&aid).await;
+    for path in ["/", "/app.js", "/_clax/v/1/"] {
+        let res = site_get_if(&ts, &aid, &cookie, path, None).await;
+        assert_eq!(res.status(), 200, "{path}");
+        let approved = policy(&res);
+        assert!(approved.contains("frame-src"), "{path}: {approved}");
+        let (_, tag) = caching(&res);
+        let tag = tag.unwrap_or_else(|| panic!("{path}: no ETag"));
+        // Unchanged, the copy is current, and its 304 carries the policy.
+        let res = site_get_if(&ts, &aid, &cookie, path, Some(&tag)).await;
+        assert_eq!(res.status(), 304, "{path}");
+        assert_eq!(policy(&res), approved, "{path}");
+        // Withdrawn: the copy kept is answered whole, with the policy now
+        // current, whose own copy is then current.
+        let (s, v) = ts
+            .token_call(
+                Method::DELETE,
+                &format!("/api/artifacts/{aid}/capability-approval/frame"),
+                json!({}),
+                None,
+            )
+            .await;
+        assert_eq!(s, 200, "{v}");
+        let res = site_get_if(&ts, &aid, &cookie, path, Some(&tag)).await;
+        assert_eq!(res.status(), 200, "{path}");
+        let withdrawn = policy(&res);
+        assert!(!withdrawn.contains("frame-src"), "{path}: {withdrawn}");
+        let (_, now) = caching(&res);
+        let res = site_get_if(&ts, &aid, &cookie, path, now.as_deref()).await;
+        assert_eq!(res.status(), 304, "{path}");
+        assert_eq!(policy(&res), withdrawn, "{path}");
+        ts.approve(&aid).await.expect("the site waited again");
+    }
+}
+
+#[tokio::test]
+async fn with_no_frame_declared_the_tags_are_as_before() {
+    let ts = TestServer::spawn().await;
+    let aid = declaring(&ts, json!({"db": {}})).await;
+    let cookie = ts.site_cookie(&aid).await;
+    // A page's tag is its bytes', as `clax_http::http_cache::html` makes it.
+    let res = site_get_if(&ts, &aid, &cookie, "/", None).await;
+    let (_, tag) = caching(&res);
+    let body = res.text().await.unwrap();
+    assert_eq!(
+        tag.as_deref(),
+        Some(clax_http::http_cache::etag_of(body.as_bytes()).as_str())
+    );
+}
+
+#[tokio::test]
+async fn the_visitor_cookie_set_for_a_frame_is_partitioned() {
+    let ts = TestServer::spawn().await;
+    let aid = declaring(&ts, json!({"frame": {"share": "*"}})).await;
+    let res = ts
+        .confirmed(
+            Method::PATCH,
+            &format!("/api/artifacts/{aid}"),
+            json!({"site_access": "world"}),
+        )
+        .await;
+    assert_eq!(res.status(), 200);
+    let visit = |dest: &'static str| {
+        ts.client
+            .get(format!("{}/", ts.base))
+            .header("host", ts.site_host(&aid))
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", dest)
+            .send()
+    };
+    let cookie = |res: &reqwest::Response| {
+        res.headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .find(|c| c.starts_with("clax_visitor="))
+            .unwrap_or_else(|| panic!("no visitor cookie: {:?}", res.headers()))
+    };
+    let framed = visit("iframe").await.unwrap();
+    assert_eq!(framed.status(), 200);
+    assert!(
+        cookie(&framed).ends_with("; HttpOnly; Secure; SameSite=None; Partitioned"),
+        "{}",
+        cookie(&framed)
+    );
+    let top = visit("document").await.unwrap();
+    assert!(
+        cookie(&top).ends_with("; HttpOnly; SameSite=Lax"),
+        "{}",
+        cookie(&top)
+    );
+}
+
+#[tokio::test]
+async fn a_draft_artifact_is_framed_by_the_shell_alone_whatever_it_shares() {
+    let ts = TestServer::spawn().await;
+    let port = ts.addr.port();
+    let shells = format!("frame-ancestors 'self' http://localhost:{port} http://127.0.0.1:{port}");
+    for share in [json!([OTHER]), json!("*")] {
+        let res = ts
+            .authed(ts.client.post(format!("{}/api/drafts", ts.base)))
+            .json(
+                &json!({"of": null, "contract": "clax@1.0", "title": "Draft",
+                "capabilities": {"frame": {"share": share}},
+                "files": {"index.html": "<p>draft</p>"}}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 201);
+        let d = res.json::<Value>().await.unwrap()["draft"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // Its root and a path it lacks: the shell's framing alone.
+        for path in ["/", "/missing.html"] {
+            let p = policy(&ts.site_get(&d, path).await);
+            assert!(
+                p.starts_with(&format!("{shells}; default-src")),
+                "{share} {path}: {p}"
+            );
+        }
+    }
+}

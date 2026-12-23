@@ -76,13 +76,14 @@ it needs a root contract, declared or carried. Publishing refuses a contract
 or a version the daemon does not serve (`contract_unsupported`). Render
 without a capability first and light features up when its `available`
 resolves `true`: it is `false` for a name the page did not declare and
-outside the Clax viewer (on the artifact's own site opened directly, `db`,
-`assets`, `user` and `room` still work). `permissions` and `user` need no
+outside the Clax viewer (on the artifact's own site opened directly, or
+framed by any page but the viewer's, `db`, `assets`, `user` and `room`
+still work). `permissions` and `user` need no
 declaration.
 
 A page published before root contracts, which declares no `contract`, still gets `window.claude` beside `window.clax`, as on claude.ai: its `use(name)` resolves a namespace or `null` (contract 0.3.0, `<daemon_url>/_clax/contract/0.3.0/<name>.d.ts`). Its next version must declare one, whether or not it has a `clax.json` yet, and declaring `clax@1.0` removes `window.claude`, so port the page's calls in that version: `await window.claude.use("x")` becomes `window.clax.x` once `await clax.x.available` is true, and `claude.assetUrl(id)` becomes `clax.assetUrl(id)`. A publish whose files still call `window.claude` answers `warnings` naming each line.
 
-A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
+A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `share`, `file`, `camera`, `location`) is in force only once the person who answers for the artifact approves (on your own Clax, its owner; on a hosted Clax, the page's maker) the version that first declares it, a new `net` host, or a new major `version` of it, in Clax. Until then its `available` is `false`, and the version before keeps what was approved; a new minor needs no approval. Each clax a `frame.sites` lists (the claxen a page frames, by ID) waits for approval the same way, on its own; `frame.share` never waits. Publishing never approves, whoever publishes; the publish result says what waits. Tell the person to approve it in Clax.
 
 - `artifact`: `publish(html)` saves a complete document
   (starting `<!doctype html>`) as a new version, and every open view reloads
@@ -137,6 +138,17 @@ A capability that reaches past the page (`net`, `sample`, `shell`, `notify`, `sh
   host list. Only the person's own views get it:
   elsewhere `clax.net.available` is `false`. Types:
   `net/1.0/net.d.ts`.
+- `frame` (declaration only: `window.clax` has no `frame`): one clax shown
+  in another's `<iframe>`, when both declare it. The page that frames lists
+  the claxen it shows by artifact ID, `{"frame": {"sites": ["<ID>"]}}`; each
+  waits for the person's approval, as a `net` host does. The clax framed
+  lists who may show it, `{"frame": {"share": ["<ID>"]}}`, or `"*"` for any
+  site; that never waits. At most 16 IDs in each list, never the artifact's
+  own. Frame the root of the other clax's own site (its current version:
+  the page's own origin with its ID replaced by the other's), never a
+  `/_clax/` address or a pinned version. It runs there as an ordinary site
+  with no Clax shell: no bridge to the page around it, and no comments,
+  prompts or capabilities relayed through it.
 - `shell` (Clax's own): `highlight(control)` rings one of Clax's controls,
   `"comment"`, `"threads"`, `"versions"`, `"publish"`, `"fork"` or
   `"send"`, for 6 s or until the viewer presses anywhere in Clax's own bar or panels or presses Escape there (a press in the page does not reach Clax: call `highlight` again to move the ring, or let it lapse), and resolves `false` when that control is not shown to them now

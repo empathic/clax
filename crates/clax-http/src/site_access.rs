@@ -5,7 +5,8 @@
 //!   as a [`SiteCaller::Visitor`], unless a site session names its holder.
 //!   A visitor is known by the visitor cookie ([`VISITOR_COOKIE`], on
 //!   `https` [`SECURE_VISITOR_COOKIE`]: host-only, `HttpOnly`, `Path=/`,
-//!   `SameSite=Lax`, a year), which the first navigation or `/_clax/api/`
+//!   a year; `SameSite=Lax`, or set for a frame `SameSite=None; Secure;
+//!   Partitioned`), which the first navigation or `/_clax/api/`
 //!   response without one sets: it holds a secret this daemon minted
 //!   (anything else is replaced), from which [`visitor_id`] derives their
 //!   ID.
@@ -30,8 +31,10 @@
 //!   session when the browser may read the artifact (partitioned for a
 //!   frame), except a frame that sends none of the site's cookies, which
 //!   gets [`no_cookie_page`] (the browser keeps them from it, so that
-//!   sign-in could not land); anything else answers 401
-//!   `site_session_required`.
+//!   sign-in could not land), and a frame of the live root of a site that
+//!   another clax may frame, which gets [`framed_signin_page`] (its sign-in
+//!   runs in a tab and hands the code back, [`hand_back_page`]); anything
+//!   else answers 401 `site_session_required`.
 //!
 //! The cookie is host-only, `HttpOnly` and `Path=/`, and lasts as long as
 //! the browser's session; its session row lasts an hour from its last use.
@@ -173,10 +176,16 @@ pub fn visitor_cookie_name(secure: bool) -> &'static str {
 }
 
 /// `Set-Cookie` for visitor secret `value`: host-only, `Path=/`, `HttpOnly`,
-/// `SameSite=Lax` (`Secure` when `secure`), for [`VISITOR_MAX_AGE_S`].
-pub fn visitor_cookie(secure: bool, value: &str) -> HeaderValue {
+/// for [`VISITOR_MAX_AGE_S`]; `SameSite=None; Secure; Partitioned` when
+/// `partitioned` (a framed navigation's, [`framed`]: a frame is a
+/// third-party context, the shell's or another site's, which keeps it its
+/// own visitor in that partition), else `SameSite=Lax` (`Secure` when
+/// `secure`), as [`site_cookie`] is.
+pub fn visitor_cookie(secure: bool, partitioned: bool, value: &str) -> HeaderValue {
     let name = visitor_cookie_name(secure);
-    let tail = if secure {
+    let tail = if partitioned {
+        "; Secure; SameSite=None; Partitioned"
+    } else if secure {
         "; Secure; SameSite=Lax"
     } else {
         "; SameSite=Lax"
@@ -558,22 +567,28 @@ fn shell_origins_of(hosted: Option<&str>, embed: Option<&str>, host: &str) -> Ve
     out
 }
 
-/// `frame-ancestors 'self' <shell origins>` for the site whose `Host` is
-/// `host` ([`shell_origins`]): only the artifact's own pages and the shell
-/// may frame a site page.
-pub fn frame_ancestors(s: &AppState, host: &str) -> String {
-    frame_ancestors_of(hosted_origin(s), embed_shell(s), host)
-}
-
-/// [`frame_ancestors`] from the hosted public origin and an embedding
-/// app's shell origin.
-fn frame_ancestors_of(hosted: Option<&str>, embed: Option<&str>, host: &str) -> String {
-    let mut p = String::from("frame-ancestors 'self'");
-    for o in shell_origins_of(hosted, embed, host) {
-        p.push(' ');
-        p.push_str(&o);
+/// Who frames the site whose `Host` is `host`, and where every artifact's
+/// site is served, for [`crate::content_policy::site_policy`]: the shell's
+/// origins ([`shell_origins`]) and the scheme, site domain and port of a
+/// site origin as [`site_origin`] makes it (an embedding app's content
+/// scheme and domain with no port; else the public origin's scheme, the
+/// site domain and the `Host`'s port).
+pub fn site_framing(s: &AppState, host: &str) -> crate::content_policy::SiteFraming {
+    let shells = shell_origins(s, host);
+    if let Some((scheme, domain)) = s.embed.as_ref().and_then(|e| e.site_hosts()) {
+        return crate::content_policy::SiteFraming {
+            shells,
+            scheme: scheme.to_string(),
+            domain: domain.to_string(),
+            port: None,
+        };
     }
-    p
+    crate::content_policy::SiteFraming {
+        shells,
+        scheme: if secure(s) { "https" } else { "http" }.to_string(),
+        domain: s.sites().domain().to_string(),
+        port: host.rsplit_once(':').and_then(|(_, p)| p.parse().ok()),
+    }
 }
 
 /// `max-age` of `Strict-Transport-Security` on an `https` site: a year.
@@ -591,9 +606,10 @@ pub const CORP: axum::http::HeaderName =
 /// open to the world), `Strict-Transport-Security` ([`HSTS`]) on `https`,
 /// and, unless a content route set the response's policy itself
 /// ([`ContentPolicySet`](crate::content_policy::ContentPolicySet)), the
-/// lockdown `Content-Security-Policy` after [`frame_ancestors`]
-/// ([`crate::content_policy::lockdown`]), beside any policy the response
-/// has (policies only narrow): a 404, a redirect, `/_clax/…` or a refusal
+/// lockdown `Content-Security-Policy` after `frame-ancestors 'self'` and
+/// the shell's origins ([`crate::content_policy::site_policy`] of
+/// [`PolicyFor::Other`](crate::content_policy::PolicyFor::Other)), beside
+/// any policy the response has (policies only narrow): a 404, a redirect, `/_clax/…` or a refusal
 /// a page frames or opens is held to the page's own rules. A response the
 /// access layer decided ([`SiteAnswer`]) also takes its caching and CORS
 /// headers by who it was answered to (see [`SiteAnswer`] and the module
@@ -663,11 +679,23 @@ pub fn site_headers(p: SitePolicy<'_>, host: &str, answer: Option<SiteAnswer>, h
             HeaderValue::from_static(HSTS),
         );
     }
-    if !policy_set
-        && let Ok(v) = HeaderValue::from_str(&crate::content_policy::lockdown(&frame_ancestors_of(
-            hosted, embed, host,
-        )))
-    {
+    if policy_set {
+        return;
+    }
+    // Any other response of the site: the policy names no artifact's site,
+    // so none of its domain is needed.
+    let framing = crate::content_policy::SiteFraming {
+        shells: shell_origins_of(hosted, embed, host),
+        scheme: String::new(),
+        domain: String::new(),
+        port: None,
+    };
+    if let Ok(v) = HeaderValue::from_str(&crate::content_policy::site_policy(
+        &framing,
+        &serde_json::Value::Null,
+        clax_store::site_sessions::ContentSecurityPolicy::SelfOnly,
+        crate::content_policy::PolicyFor::Other,
+    )) {
         h.append(header::CONTENT_SECURITY_POLICY, v);
     }
 }
@@ -772,13 +800,340 @@ pub fn cookieless_frame(s: &AppState, headers: &HeaderMap) -> bool {
 /// How a site sends a navigation without a session on to sign in for
 /// `next`: [`signin_redirect`], or for a frame without the site's cookies
 /// ([`cookieless_frame`]), where that sign-in could not land,
-/// [`no_cookie_page`].
+/// [`no_cookie_page`]. A framed navigation of a private site's live root
+/// that another clax may frame takes [`framed_signin`] first.
 pub fn signin(s: &AppState, headers: &HeaderMap, next: &str) -> Response {
     if cookieless_frame(s, headers) {
         no_cookie_page(s, headers)
     } else {
         signin_redirect(s, headers, next)
     }
+}
+
+/// The query parameter of the public host's `/site-signin` that says its
+/// code is for the framed sign-in page ([`framed_signin_page`]):
+/// `frame=1`. The code is then partitioned and handed to
+/// [`HAND_BACK_PATH`] in place of `/_clax/session`.
+pub const FRAME_SIGNIN_PARAM: &str = "frame";
+
+/// The site path of the hand-back page ([`hand_back_page`]):
+/// `/_clax/session/hand-back?code=<code>&next=<path>`.
+pub const HAND_BACK_PATH: &str = "/_clax/session/hand-back";
+
+/// The query parameter, with the value [`FRAMED_REDEEM_VALUE`], by which
+/// the framed sign-in page's redemption names itself:
+/// `/_clax/session?code=&next=&signin=frame`. A code that does not redeem
+/// there lands back on the framed sign-in page ([`framed_signin`]); without
+/// it a failed redemption takes [`signin`], as the shell's own handshake
+/// (begun at `/_clax/session/start`) always has. It grants nothing: with
+/// it, a frame gets only the page a framed navigation of the live root
+/// without a session already gets; without it, only what a framed
+/// navigation of any other path without a session already gets.
+pub const FRAMED_REDEEM_PARAM: &str = "signin";
+
+/// The value of [`FRAMED_REDEEM_PARAM`]: `frame`.
+pub const FRAMED_REDEEM_VALUE: &str = "frame";
+
+/// The message the framed sign-in page answers the hand-back page's code
+/// with, to the hand-back window and its own origin alone; the hand-back
+/// page closes only on it ([`hand_back_page`]).
+pub const CODE_TAKEN: &str = "clax:site-code-taken";
+
+/// The longest site code the hand-back page relays.
+const MAX_CODE: usize = 128;
+
+/// `s` escaped for HTML text and attribute values.
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `v` as JSON inside a script element: no `<` may close it.
+fn script_json(v: &serde_json::Value) -> String {
+    v.to_string().replace('<', "\\u003c")
+}
+
+/// What brings a frame to the framed sign-in page ([`framed_signin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FramedSigninAfter {
+    /// A navigation of the live root that found no site session.
+    Navigation,
+    /// The framed sign-in page's own redemption
+    /// (`/_clax/session?…&signin=frame`, [`FRAMED_REDEEM_PARAM`]) of a code
+    /// that did not redeem.
+    Redemption,
+}
+
+/// The framed sign-in page for a navigation of `next` on artifact `aid`'s
+/// site that found no site session, when it is one
+/// ([`framed_signin_page`]): `headers` are a framed navigation's
+/// ([`framed`]), `next`'s path is the live root's (not under `/_clax/`),
+/// the artifact is no live page, its site is not open to the world, and
+/// its active `frame.share` is not empty, so a clax other than the shell may
+/// frame it. `None` for any other (and when the store cannot say): the
+/// navigation goes on to [`signin`].
+///
+/// After a failed [`FramedSigninAfter::Redemption`] in a frame that sent
+/// none of the site's cookies ([`cookieless_frame`]), the page the frame
+/// had set its state cookie with, the browser did not keep that cookie: a
+/// sign-in in the frame cannot land, so the page says so and offers only
+/// **Open in a tab** ([`framed_signin_page`], `keeps_cookies` false).
+pub async fn framed_signin(
+    s: &AppState,
+    headers: &HeaderMap,
+    aid: &ArtifactId,
+    next: &str,
+    after: FramedSigninAfter,
+) -> Option<Response> {
+    let path = next.split(['?', '#']).next().unwrap_or("/");
+    if !framed(headers) || path.starts_with("/_clax/") || s.live_ids.contains(aid.as_str()) {
+        return None;
+    }
+    let lookup = aid.clone();
+    let (world, row) = s
+        .store_call(move |st| {
+            st.get_artifact(&lookup)?
+                .ok_or(clax_core::CoreError::NotFound)?;
+            Ok((st.site_open_to_world(&lookup)?, st.site_policy(&lookup)?))
+        })
+        .await
+        .ok()?;
+    if world
+        || clax_core::frame::frame_share(&row.capabilities) == clax_core::frame::FrameShare::None
+    {
+        return None;
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let ancestors = crate::content_policy::frame_ancestors(
+        &site_framing(s, host),
+        &row.capabilities,
+        crate::content_policy::PolicyFor::LiveRoot,
+    );
+    let keeps_cookies = !(after == FramedSigninAfter::Redemption && cookieless_frame(s, headers));
+    Some(framed_signin_page(
+        s,
+        headers,
+        aid,
+        next,
+        &ancestors,
+        keeps_cookies,
+    ))
+}
+
+/// Where the framed sign-in page's **Open in a tab** leads for `next` on
+/// artifact `aid`'s site: on a hosted Clax `next` itself, the site
+/// top-level, where the public origin's sign-in decides; on a local daemon
+/// the public origin's `/a/<ID>`, the clax in the shell, which signs its
+/// own frame in with the proof the browser keeps (a top-level navigation
+/// of the site would be sent to `/site-signin`, which the local gate
+/// refuses for want of that proof).
+fn open_in_a_tab(s: &AppState, aid: &ArtifactId, next: &str) -> String {
+    if s.hosted.is_some() {
+        next.to_string()
+    } else {
+        format!("{}/a/{}", public_origin(s), aid.as_str())
+    }
+}
+
+/// The page a frame of a private site's live root gets without a site
+/// session, when a clax other than the shell may frame it
+/// ([`framed_signin`]): a **Sign in to view** button and an **Open in a
+/// tab** link (top-level, `target="_blank"`, `rel="noopener"`: `next` on a
+/// hosted Clax, the public origin's `/a/<ID>` on a local daemon,
+/// [`open_in_a_tab`]). When the tab the button opens is blocked
+/// (`window.open` answers `null`) the page says so and points to the link.
+///
+/// With `keeps_cookies` false (a browser that did not keep this frame's
+/// state cookie, [`framed_signin`]) it has no button and sets no state: it
+/// says this browser does not keep this frame's sign-in, and offers the
+/// link alone.
+///
+/// It sets the handshake's state ([`state_for`]) in the partitioned state
+/// cookie. The button opens (`window.open`, a click) the public host's
+/// `/site-signin` for `next` with that state and `frame=1`
+/// ([`FRAME_SIGNIN_PARAM`]), top-level in a new tab, where the browser's own
+/// session on the public host decides; its code ends on [`HAND_BACK_PATH`],
+/// which posts it back to this window. The page takes `{"type":
+/// "clax:site-code", code, next}` only from the window it opened and its
+/// own origin, answers that window `{"type": "clax:site-code-taken"}`
+/// ([`CODE_TAKEN`]) at its own origin, and goes on to
+/// `/_clax/session?code=&next=&signin=frame` ([`FRAMED_REDEEM_PARAM`]),
+/// which redeems the code beside this frame's partitioned state cookie; a
+/// code that does not redeem lands back here.
+///
+/// Its `Content-Security-Policy` is `default-src 'none'`, its own script
+/// and style (a nonce), `base-uri 'none'`, `form-action 'none'`, and the
+/// live root's `frame-ancestors` (`ancestors`): the shell and the claxen
+/// the active `frame.share` names may frame it, nobody else. It is
+/// `no-store` and says nothing of the artifact. In a frame that sends none
+/// of the site's cookies ([`cookieless_frame`]) it also does what
+/// [`no_cookie_page`] does for the shell's frame.
+pub fn framed_signin_page(
+    s: &AppState,
+    headers: &HeaderMap,
+    aid: &ArtifactId,
+    next: &str,
+    ancestors: &str,
+    keeps_cookies: bool,
+) -> Response {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let secure = secure(s);
+    let nonce = new_state();
+    let shell = if cookieless_frame(s, headers) {
+        no_cookie_script(&shell_origins(s, host))
+    } else {
+        String::new()
+    };
+    let link = format!(
+        "<p><a href=\"{}\" target=\"_blank\" rel=\"noopener\">Open in a tab</a></p>",
+        escape_html(&open_in_a_tab(s, aid, next))
+    );
+    let style = format!(
+        "<style nonce=\"{nonce}\">:root{{color-scheme:light dark}}body{{margin:0;min-height:100vh;display:grid;place-content:center;gap:12px;\
+font:15px/1.4 system-ui,sans-serif;text-align:center;background:Canvas;color:CanvasText}}\
+button{{font:inherit;padding:8px 16px;border-radius:8px;border:1px solid;cursor:pointer}}</style>"
+    );
+    let head = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Sign in</title>";
+    let state = keeps_cookies.then(|| state_for(headers, secure));
+    let html = match &state {
+        None => {
+            let script = if shell.is_empty() {
+                String::new()
+            } else {
+                format!("<script nonce=\"{nonce}\">{shell}</script>")
+            };
+            format!(
+                "{head}{style}<body><p>This browser does not keep this frame's sign-in.</p>{link}{script}"
+            )
+        }
+        Some(state) => {
+            let signin = format!(
+                "{}&{FRAME_SIGNIN_PARAM}=1",
+                signin_url(s, host, next, state)
+            );
+            format!(
+                "{head}{style}\
+<body><p>Sign in to see this page here.</p><p><button type=\"button\" id=\"signin\">Sign in to view</button></p>\
+<p id=\"blocked\" hidden>This browser blocked the sign-in tab: open the page in a tab instead.</p>{link}\
+<script nonce=\"{nonce}\">{shell}const U={signin_js},N={next_js};let w=null;\
+document.getElementById(\"signin\").addEventListener(\"click\",()=>{{w=open(U,\"_blank\");if(!w)document.getElementById(\"blocked\").hidden=!1}});\
+addEventListener(\"message\",e=>{{const m=e.data;\
+if(!w||e.source!==w||e.origin!==location.origin||!m||m.type!==\"clax:site-code\"||typeof m.code!==\"string\")return;\
+e.source.postMessage({{type:{taken}}},location.origin);\
+location.replace(\"/_clax/session?\"+new URLSearchParams({{code:m.code,next:typeof m.next===\"string\"?m.next:N,{marker}:{marker_value}}}))}});</script>",
+                taken = script_json(&serde_json::json!(CODE_TAKEN)),
+                marker = FRAMED_REDEEM_PARAM,
+                marker_value = script_json(&serde_json::json!(FRAMED_REDEEM_VALUE)),
+                signin_js = script_json(&serde_json::json!(signin)),
+                next_js = script_json(&serde_json::json!(next)),
+            )
+        }
+    };
+    let mut res = axum::response::Html(html).into_response();
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(v) = HeaderValue::from_str(&format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; \
+         base-uri 'none'; form-action 'none'; {ancestors}"
+    )) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    if let Some(state) = &state {
+        h.insert(header::SET_COOKIE, state_cookie(secure, true, state));
+    }
+    res.extensions_mut()
+        .insert(crate::content_policy::ContentPolicySet);
+    res
+}
+
+/// The hand-back page (`GET` [`HAND_BACK_PATH`]`?code=&next=`): where the
+/// public host's `/site-signin` with `frame=1` sends a code, top-level in
+/// the tab the framed sign-in page opened ([`framed_signin_page`]). It
+/// takes the code out of its address and posts `{"type": "clax:site-code",
+/// code, next}` to `window.opener` with its own origin as the target (a
+/// window of any other origin gets nothing). It closes only when that
+/// opener answers `{"type": "clax:site-code-taken"}` ([`CODE_TAKEN`]) from
+/// its own origin; otherwise (no opener, an opener of another origin, or a
+/// code that is not a code's form, which is relayed to no one) it stays,
+/// saying the sign-in is done and to return to the page. So whether the
+/// tab closes tells a window of another origin nothing about who may read
+/// the artifact.
+///
+/// Its `Content-Security-Policy` is `default-src 'none'`, its own script
+/// and style (a nonce), `base-uri 'none'`, `form-action 'none'` and
+/// `frame-ancestors 'none'`; it is `no-store` and `Referrer-Policy:
+/// no-referrer` (the code is in its address), and loads nothing.
+pub fn hand_back_page(code: &str, next: &str) -> Response {
+    let next = safe_next(next);
+    let code_ok = !code.is_empty()
+        && code.len() <= MAX_CODE
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let nonce = new_state();
+    let relay = if code_ok {
+        format!(
+            "if(opener){{addEventListener(\"message\",e=>{{if(e.source===opener&&e.origin===location.origin&&e.data&&e.data.type==={})close()}});\
+opener.postMessage({},location.origin)}}",
+            script_json(&serde_json::json!(CODE_TAKEN)),
+            script_json(&serde_json::json!({"type": "clax:site-code", "code": code, "next": next}))
+        )
+    } else {
+        String::new()
+    };
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Signed in</title>\
+<style nonce=\"{nonce}\">:root{{color-scheme:light dark}}body{{margin:0;min-height:100vh;display:grid;place-content:center;\
+font:15px/1.4 system-ui,sans-serif;text-align:center;background:Canvas;color:CanvasText}}</style>\
+<body><p>Sign-in done. Return to the page you came from.</p>\
+<script nonce=\"{nonce}\">history.replaceState(null,\"\",location.pathname);{relay}</script>"
+    );
+    let mut res = axum::response::Html(html).into_response();
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; \
+         base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    res.extensions_mut()
+        .insert(crate::content_policy::ContentPolicySet);
+    res
+}
+
+/// The script of [`no_cookie_page`] for the shell origins `shells`.
+fn no_cookie_script(shells: &[String]) -> String {
+    let list = script_json(&serde_json::json!(shells));
+    format!(
+        "const S={list};\
+addEventListener(\"message\",e=>{{if(e.source!==parent||!S.includes(e.origin)||!e.data||e.data.type!==\"clax:storage-access\")return;\
+Promise.resolve(document.requestStorageAccess?.()).then(()=>!!document.requestStorageAccess,()=>!1)\
+.then(g=>parent.postMessage({{type:\"clax:storage-access\",granted:g}},e.origin))}});\
+for(const o of S)parent.postMessage({{type:\"clax:no-cookie\"}},o);"
+    )
 }
 
 /// The document a frame without the site's cookies gets
@@ -796,16 +1151,9 @@ pub fn no_cookie_page(s: &AppState, headers: &HeaderMap) -> Response {
         .unwrap_or("");
     let shells = shell_origins(s, host);
     let nonce = new_state();
-    // Inside a script element: no `<` may close it.
-    let list = serde_json::json!(shells)
-        .to_string()
-        .replace('<', "\\u003c");
     let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><script nonce=\"{nonce}\">const S={list};\
-addEventListener(\"message\",e=>{{if(e.source!==parent||!S.includes(e.origin)||!e.data||e.data.type!==\"clax:storage-access\")return;\
-Promise.resolve(document.requestStorageAccess?.()).then(()=>!!document.requestStorageAccess,()=>!1)\
-.then(g=>parent.postMessage({{type:\"clax:storage-access\",granted:g}},e.origin))}});\
-for(const o of S)parent.postMessage({{type:\"clax:no-cookie\"}},o);</script>"
+        "<!doctype html><meta charset=\"utf-8\"><script nonce=\"{nonce}\">{}</script>",
+        no_cookie_script(&shells)
     );
     let mut res = axum::response::Html(html).into_response();
     let h = res.headers_mut();
@@ -955,6 +1303,7 @@ pub async fn site_access_layer(
             let mints = held.is_none()
                 && (navigation(req.method(), req.headers())
                     || req.uri().path().starts_with("/_clax/api/"));
+            let partitioned = framed(req.headers());
             let secret = held.unwrap_or_else(|| mint_visitor_secret(&keys));
             req.extensions_mut().insert(SiteCaller::Visitor(visitor_id(
                 &keys,
@@ -963,8 +1312,10 @@ pub async fn site_access_layer(
             )));
             let mut res = next.run(req).await;
             if mints {
-                res.headers_mut()
-                    .append(header::SET_COOKIE, visitor_cookie(secure, &secret));
+                res.headers_mut().append(
+                    header::SET_COOKIE,
+                    visitor_cookie(secure, partitioned, &secret),
+                );
             }
             // The runtime's answers are the caller's own (its documents,
             // its whoami): never a shared cache's.
@@ -980,7 +1331,13 @@ pub async fn site_access_layer(
                 .path_and_query()
                 .map_or("/", |p| p.as_str())
                 .to_string();
-            let mut res = signin(&s, req.headers(), &safe_next(&next));
+            let next = safe_next(&next);
+            let after = FramedSigninAfter::Navigation;
+            let mut res = match framed_signin(&s, req.headers(), &site.artifact, &next, after).await
+            {
+                Some(page) => page,
+                None => signin(&s, req.headers(), &next),
+            };
             res.extensions_mut().insert(SiteAnswer::default());
             return res;
         }
@@ -1102,15 +1459,31 @@ mod tests {
 
     #[test]
     fn the_visitor_cookie_lasts_a_year_and_holds_a_secret_not_the_id() {
-        let c = visitor_cookie(true, "s").to_str().unwrap().to_string();
+        let c = visitor_cookie(true, false, "s")
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             c,
             "__Host-clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"
         );
-        let local = visitor_cookie(false, "s").to_str().unwrap().to_string();
+        let local = visitor_cookie(false, false, "s")
+            .to_str()
+            .unwrap()
+            .to_string();
         assert_eq!(
             local,
             "clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
+        );
+        // Set for a frame (the shell's, or another site's that may frame
+        // it), partitioned as the site cookie is.
+        assert_eq!(
+            visitor_cookie(true, true, "s").to_str().unwrap(),
+            "__Host-clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=None; Partitioned"
+        );
+        assert_eq!(
+            visitor_cookie(false, true, "s").to_str().unwrap(),
+            "clax_visitor=s; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=None; Partitioned"
         );
         let tok = VisitorKeys::of_token("tok");
         let secret = mint_visitor_secret(&tok);
