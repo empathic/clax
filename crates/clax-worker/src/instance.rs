@@ -67,6 +67,13 @@
 //!
 //! # Sockets
 //!
+//! On the app host a live socket's upgrade goes to its clax's shell object
+//! (`crate::shell`), which holds it on a hub of its own and asks this
+//! object only who its caller is, once as it opens and once after each
+//! wake of its own; the seat it takes is this object's, under that
+//! object's key. A live socket this object is sent (a request that is no
+//! upgrade is answered here) is held as below.
+//!
 //! `GET /api/stream`, `GET /api/artifacts/<id>/live` (the live layers) and
 //! `GET /api/artifacts/<id>/room` (the `room` capability) upgrade to
 //! WebSockets the object accepts with the hibernation API: the router
@@ -341,6 +348,10 @@ pub(crate) struct Instance {
     /// What keeps the claxen's own servers in step
     /// (`clax_http::site_host::SiteSync`): in the instance role alone.
     pub(crate) sync: Option<clax_http::site_host::SiteSync>,
+    /// In the instance role, the seats released for want of input that
+    /// live sockets the claxen's shell objects hold were on, until those
+    /// objects are told (`crate::shell`).
+    pub(crate) unseated: crate::shell::Unseated,
     /// ClaxBot's web source, when the Worker has one
     /// ([`AdminWebView`], [`Instance::start_wanted_web_check`]).
     web: Option<Arc<dyn clax_bot::WebSource>>,
@@ -420,6 +431,11 @@ pub(crate) struct Host {
     /// asked for, app host room callers decided (and decided again), and
     /// hosted sessions checked again.
     pub(crate) from_claxen: Cell<[u64; 6]>,
+    /// In the instance role, the calls the claxen's shell objects made of
+    /// it since it was made, by kind (`crate::shell`): live sockets'
+    /// callers decided, decided again (one call for all an object holds),
+    /// and closes taken.
+    pub(crate) from_shells: Cell<[u64; 3]>,
     /// In the instance role, the times the Worker asked where the claxen's
     /// copies stand ([`WORKER_FACTS_PATH`]) since it was made.
     pub(crate) asked: Cell<u64>,
@@ -1144,8 +1160,10 @@ impl Instance {
             }
         };
         app.clax_app = Arc::new(clax_app(env)?);
+        let unseated = crate::shell::Unseated::default();
         if role == Role::Instance {
-            erase_deleted(&app);
+            erase_deleted(&app, env);
+            unseated.listen(&app.seats);
             // Each person new to the instance is seeded with the web
             // build's quickstart, when the build carries one (no Worker
             // setting turns it off).
@@ -1220,6 +1238,7 @@ impl Instance {
             bot,
             heard,
             sync,
+            unseated,
             web,
             test_web,
             _shutdown: shutdown_tx,
@@ -1359,11 +1378,14 @@ impl Instance {
 }
 
 /// Erases each deleted artifact's store (`AppDataHost::erase`: its object's
-/// storage) as the instance publishes its deletion, from a task of its own.
-fn erase_deleted(app: &AppState) {
+/// storage) as the instance publishes its deletion, and closes the live
+/// sockets its shell object holds (`crate::shell::close_deleted`), from a
+/// task of its own.
+fn erase_deleted(app: &AppState, env: &Env) {
     use tokio::sync::broadcast::error::RecvError;
     let mut rx = app.events.subscribe();
     let host = app.app_data.clone();
+    let env = env.clone();
     wasm_bindgen_futures::spawn_local(async move {
         loop {
             let aid = match rx.recv().await {
@@ -1385,6 +1407,7 @@ fn erase_deleted(app: &AppState) {
             if let Err(e) = host.erase(&id).await {
                 worker::console_error!("the store of deleted artifact {aid} was not erased: {e}");
             }
+            crate::shell::close_deleted(&env, id.as_str()).await;
         }
     });
 }
@@ -1803,12 +1826,17 @@ impl Host {
             .reduce(f64::min)
     }
 
-    /// What every event ends with: the seats and presence kept, and the
+    /// What every event ends with: the seats and presence kept, the shell
+    /// objects told of the seats their live sockets lost
+    /// (`Host::close_unseated`), and the
     /// alarm set for the next due work, no sooner than [`MIN_ALARM_MS`]
     /// from now, unless one already set fires first; deleted when nothing
     /// is due.
     pub(crate) async fn schedule(&self, inst: &Instance) {
         inst.keep(&self.state);
+        if self.role == Role::Instance {
+            self.close_unseated(inst);
+        }
         let storage = self.state.storage();
         let set = match self.alarm.get() {
             Some(at) => at,
@@ -2045,12 +2073,12 @@ impl Host {
     ///   `path` there, read from the object directly (not through the move);
     /// - `GET /_worker/requests`: `{requests, site_copies,
     ///   site_copies_asked, from_claxen: {handed, docs, views, pulls, rooms,
-    ///   sessions}}`, the
+    ///   sessions}, from_shells: {live, live_again, live_left}}`, the
     ///   requests the object took since it was made (this route's aside; the
     ///   claxen's calls and the Worker's among them), where the claxen's
     ///   copies stand ([`Host::site_copies`]), how often the Worker asked
-    ///   that, and the calls the claxen's own servers made of it by kind
-    ///   (`crate::clax`);
+    ///   that, and the calls the claxen's own servers and shell objects
+    ///   made of it by kind (`crate::clax`, `crate::shell`);
     /// - with `CLAX_TEST_WEB` = `1` too, `POST /_worker/web-fixtures` and
     ///   `GET /_worker/web-fixtures` ([`InstanceDo::web_fixtures`]).
     ///
@@ -2095,11 +2123,13 @@ impl Host {
                 Err(e) => return Some(Response::error(format!("{e}"), 500)),
             };
             let [handed, docs, views, pulls, rooms, sessions] = self.from_claxen.get();
+            let [live, live_again, live_left] = self.from_shells.get();
             return Some(Response::from_json(&serde_json::json!({
                 "requests": self.served.get(),
                 "site_copies": copies,
                 "site_copies_asked": self.asked.get(),
                 "from_claxen": {"handed": handed, "docs": docs, "views": views, "pulls": pulls, "rooms": rooms, "sessions": sessions},
+                "from_shells": {"live": live, "live_again": live_again, "live_left": live_left},
             })));
         }
         if path == "/_worker/sandbox" {
@@ -2339,6 +2369,7 @@ impl Host {
             erased: Cell::new(erased),
             served: Cell::new(0),
             from_claxen: Cell::new([0; 6]),
+            from_shells: Cell::new([0; 3]),
             asked: Cell::new(0),
             pulling: RefCell::new(None),
             refused: Cell::new(false),
@@ -2400,6 +2431,9 @@ impl Host {
             }
             if url.path().starts_with(crate::clax::FROM_CLAX_PREFIX) {
                 return self.answer_clax(&inst, &url, req).await;
+            }
+            if url.path().starts_with(crate::shell::FROM_SHELL_PREFIX) {
+                return self.answer_shell(&inst, &url, req).await;
             }
             if url.path() == "/_internal/reach" {
                 let call: ReachCall = match req.json().await {
