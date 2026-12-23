@@ -5021,13 +5021,16 @@ second returns the status at once with `already_waiting: true`. A
 subagent's is refused (`subagent`).
 
 Each claim reaches the session as the running status's `wake` says, from
-the process's `claimed` line: under Codex the tool server runs `codex queue
+the process's `claimed` line (a claim made while a `wait: true` call is
+open is that call's answer and is not given again): under Codex the tool server runs `codex queue
 --thread <harness session ID> --message <notice>` (the `codex` the daemon
 would run, found the same way, with the session's `CODEX_HOME` when the
 daemon knows it; killed after 10 s), and `wake` is `{when_idle: true, via:
 "queue", …}`; under Pi the extension gives the session the notice as a
-follow-up message (`sendUserMessage` with `deliverAs: "followUp"`), and
-`wake` is `{when_idle: true, via: "inject", …}`; under opencode the tool
+follow-up message (`sendUserMessage` with `deliverAs: "followUp"`) when
+the session is idle, at once or at its turn's end, and only for a report
+no `queue_consume` result has shown it as held, and `wake` is
+`{when_idle: true, via: "inject", …}`; under opencode the tool
 server writes the notice as a line of a file of its own
 (`clax-consume-<opencode session ID>-<queue>.txt` in its temporary
 directory, readable by its owner alone, emptied when it starts the

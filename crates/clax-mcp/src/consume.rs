@@ -824,12 +824,14 @@ impl Consumers {
             let changed = changed.clone();
             move || changed.send_modify(|n| *n = n.wrapping_add(1))
         };
+        let waiting: Arc<AtomicBool> = Arc::default();
         let out = child.stdout.take().map(|o| {
-            let (seen, bump, tell, queue) = (
+            let (seen, bump, tell, queue, waiting) = (
                 seen.clone(),
                 bump.clone(),
                 ask.tell.clone(),
                 queue.to_string(),
+                waiting.clone(),
             );
             tokio::spawn(async move {
                 let mut lines = BufReader::new(o).lines();
@@ -839,7 +841,10 @@ impl Consumers {
                         s.line(&l, started.elapsed())
                             .map(|c| claim_notice(&queue, &s.consumer_name(), &c))
                     };
-                    if let Some(n) = notice {
+                    // A claim an open wait returns is not told twice.
+                    if let Some(n) = notice
+                        && !waiting.load(std::sync::atomic::Ordering::SeqCst)
+                    {
                         tell_claim(&tell, n, &seen, &bump);
                     }
                     bump();
@@ -887,7 +892,7 @@ impl Consumers {
             tell: ask.tell.clone(),
             remote: s.remote.clone(),
             reported: 0,
-            waiting: Arc::default(),
+            waiting,
         })
     }
 

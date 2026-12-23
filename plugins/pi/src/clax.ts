@@ -2838,6 +2838,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
     // Pi awaits this handler before it continues, so registration gets at most
     // the start budget; the first tool call registers when this did not.
     pi.on("session_start", async (_event, ctx) => {
+      idle = () => ctx.isIdle();
       live = true;
       const signal = startBudget();
       let spent: (() => void) | undefined;
@@ -2862,17 +2863,22 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
 
     tools.inject = { start: startInject, running: () => live && !!stopInject };
 
-    // Each claim of a queue this session consumes: its notice, as a
-    // follow-up message, which wakes an idle session.
-    tools.consumers.notify = text => {
+    // Each claim of a queue this session consumes that no queue_consume
+    // result has shown it: its notice, as a follow-up message, given when
+    // the session is idle (at once if it is, else at its turn's end), so a
+    // claim the agent already took from a result is not told again.
+    let idle: (() => boolean) | undefined;
+    const giveClaims = (atTurnEnd: boolean) => {
       if (!live) return;
       try {
-        pi.sendUserMessage(text, { deliverAs: "followUp" });
+        if (!atTurnEnd && idle && !idle()) return;
+        for (const text of tools.consumers.unshownNotices()) pi.sendUserMessage(text, { deliverAs: "followUp" });
       } catch {
         // A session whose runtime is stale (/new, /resume, /fork, quit)
         // takes no message.
       }
     };
+    tools.consumers.onClaim = () => giveClaims(false);
 
     pi.on("session_shutdown", async () => {
       live = false;
@@ -2941,6 +2947,7 @@ export function claxExtension(opts: ClaxOptions = {}): (pi: ExtensionAPI) => voi
       });
     }
     pi.on("agent_end", async () => {
+      giveClaims(true);
       const c = tools.existingClient();
       if (!c?.session()) return;
       lastRenew = 0;

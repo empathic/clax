@@ -277,6 +277,45 @@ async fn each_claim_is_pushed_to_codex_and_a_failed_push_is_said() {
     consumers.call("S", "Q", stop()).await.unwrap();
 }
 
+/// A claim an open wait returns is not also pushed; one that no wait
+/// returns is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_an_open_wait_returns_is_not_pushed_as_well() {
+    let mut f = Fake::new();
+    let file = f.dir.path().join("notices.txt");
+    let consumers = f.consumers();
+    consumers
+        .call("S", "Q", ask(Start::default(), Tell::Plugin(file.clone())))
+        .await
+        .unwrap();
+    let one = tokio::spawn({
+        let c = consumers.clone();
+        async move { c.call("S", "Q", waiting(None)).await.unwrap() }
+    });
+    let two = tokio::spawn({
+        let c = consumers.clone();
+        async move { c.call("S", "Q", waiting(None)).await.unwrap() }
+    });
+    // The second is answered at once: the first is open.
+    let (_, open) = answered_first(one, two).await;
+    f.claim("A");
+    let woken = within("the wait woken by the claim", open).await.unwrap();
+    assert_eq!(woken["held"][0]["report"], "A", "{woken}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    f.claim("B");
+    let text = until("B's notice written", || async {
+        std::fs::read_to_string(&file)
+            .ok()
+            .filter(|t| !t.is_empty())
+    })
+    .await;
+    assert!(
+        text.contains("claimed report B") && !text.contains("claimed report A"),
+        "{text}"
+    );
+    consumers.call("S", "Q", stop()).await.unwrap();
+}
+
 /// Under opencode each claim's notice is a line of the plugin's file,
 /// which a start empties.
 #[tokio::test(flavor = "multi_thread")]

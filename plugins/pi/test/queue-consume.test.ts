@@ -225,6 +225,27 @@ describe("clax_queue_consume", () => {
     await pi.emit("session_shutdown", { type: "session_shutdown" }, ctx);
   });
 
+  it("tells a busy session of a claim at its turn's end, and never of one a result already showed it", async () => {
+    const { pi, ctx, busy, say } = load();
+    const call = (args: object) => pi.callTool("clax_queue_consume", { queue: QUEUE, ...args }, ctx);
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+    busy.is = true;
+    const starting = call({});
+    say(consuming);
+    await starting;
+    // Claimed in the turn, and seen in a result: no notice follows.
+    say(claimed(A, reportDir(A)));
+    await expect.poll(async () => json(await call({})).held.length).toBe(1);
+    await pi.emit("agent_end", { type: "agent_end" }, ctx);
+    expect(pi.sent).toEqual([]);
+    // Claimed in the next turn and not seen: told when that turn ends.
+    say({ report: A, url: `http://x/${A}`, outcome: "fix" });
+    say(claimed(B, reportDir(B)));
+    await expect.poll(async () => { await pi.emit("agent_end", { type: "agent_end" }, ctx); return pi.sent.length; }).toBe(1);
+    expect((pi.sent[0].content as string).startsWith(`[clax] Consumer "ci" claimed report ${B} in queue ${QUEUE}`)).toBe(true);
+    await pi.emit("session_shutdown", { type: "session_shutdown" }, ctx);
+  });
+
   it("ends the consumer when the session shuts down", async () => {
     const { pi, ctx, dir, say } = load();
     const starting = pi.callTool("clax_queue_consume", { queue: QUEUE }, ctx);

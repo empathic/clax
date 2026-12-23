@@ -210,9 +210,13 @@ class Run {
     for (const w of [...this.waiters]) w();
   }
 
+  /** The reports a status has shown the session as held. */
+  readonly shown = new Set<unknown>();
+
   /** Its status: the session's result. */
   status(queue: string): Json {
     this.reported = this.seen.changes;
+    for (const h of this.seen.held) this.shown.add(h.line.report);
     return this.seen.status(queue, this.now());
   }
 
@@ -249,9 +253,25 @@ export class Consumers {
   private readonly runs = new Map<string, Run>();
   /** Each queue's calls, one at a time. */
   private readonly turns = new Map<string, Promise<unknown>>();
-  /** Gives the session a claim's notice. Set by the extension; absent,
-   * nothing does. */
-  notify?: (text: string) => void;
+  /** Called when a report is claimed. Set by the extension. */
+  onClaim?: () => void;
+
+  /** The notice of each report claimed and not ended that no status has
+   * shown the session, each given once: what the extension gives the
+   * session when it is idle, so a claim it already saw in a result is not
+   * told again. */
+  unshownNotices(): string[] {
+    const out: string[] = [];
+    for (const [queue, run] of this.runs) {
+      if (run.seen.exit !== undefined) continue;
+      for (const h of run.seen.held) {
+        if (run.shown.has(h.line.report)) continue;
+        run.shown.add(h.line.report);
+        out.push(claimNotice(queue, run.seen.consumerName(), h.line));
+      }
+    }
+    return out;
+  }
 
   constructor(private readonly launch: Launch, private readonly now: () => number = () => Date.now()) {}
 
@@ -391,7 +411,7 @@ export class Consumers {
     };
     read(child.stdout, l => {
       const claimed = run.seen.line(l, this.now());
-      if (claimed) this.notify?.(claimNotice(queue, run.seen.consumerName(), claimed));
+      if (claimed) this.onClaim?.();
     });
     read(child.stderr, l => run.seen.stderrLine(l));
     child.on("error", e => {
