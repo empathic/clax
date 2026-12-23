@@ -124,7 +124,7 @@ describe("what a framed clax lets this one do", () => {
     expect(closedNote(ids, A, { titles, closed: new Set(closed) })).toEqual(text === null ? null : { text, id: A });
   });
 
-  it("reads each framed clax once in a view, and tells nothing of one it may not read, whose declaration is withheld, or whose read failed", async () => {
+  it("reads each framed clax once, and tells nothing of one it may not read, whose declaration is withheld, or whose read failed", async () => {
     const urls: string[] = [];
     const artifacts: Record<string, unknown> = {
       [B]: { title: "Game", capabilities_in_force: {} },
@@ -143,6 +143,23 @@ describe("what a framed clax lets this one do", () => {
     expect([...got.closed]).toEqual([B]);
     expect([...(await read([B, "unknown00000"])).closed]).toEqual([B]);
     expect(urls.sort()).toEqual([B, C, D, "unknown00000", "offline00000"].map(id => `/api/artifacts/${id}`).sort());
+  });
+
+  it("reads again a clax whose read failed, and with a new reader one that has changed since", async () => {
+    let answer = (): Response => { throw new TypeError("Failed to fetch"); };
+    const fetched = vi.fn(async () => answer());
+    vi.stubGlobal("fetch", fetched);
+    const holding = (share: string[]) => () => new Response(JSON.stringify({ artifact: { title: "Game", capabilities_in_force: { frame: { share } } }, versions: [] }));
+    const read = framedReader(A);
+    expect(await read([B])).toEqual({ titles: new Map(), closed: new Set() });
+    answer = () => new Response(JSON.stringify({ error: { code: "internal", message: "no" } }), { status: 500 });
+    expect(await read([B])).toEqual({ titles: new Map(), closed: new Set() });
+    answer = holding([]);
+    expect(await read([B])).toEqual({ titles: new Map([[B, "Game"]]), closed: new Set([B]) });
+    answer = holding([A]);
+    expect((await read([B])).closed).toEqual(new Set([B]));
+    expect(fetched).toHaveBeenCalledTimes(3);
+    expect(await framedReader(A)([B])).toEqual({ titles: new Map([[B, "Game"]]), closed: new Set() });
   });
 });
 

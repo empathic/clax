@@ -1,7 +1,7 @@
 // The approval bar's copy and its one write: what a version asks for, what
 // approving lets the page do, and the PUT that approves the declaration the
 // bar showed (plan 2026-10-26-quickstart-d-permissions, Decisions 8 and 9).
-import { type PendingCapabilities, getArtifact, getToken, listArtifacts } from "../api";
+import { ApiError, type PendingCapabilities, getArtifact, getToken, listArtifacts } from "../api";
 import { readError } from "../trouble";
 
 type Words = { label: string; detail: string };
@@ -94,14 +94,20 @@ export function letsShow(active: Record<string, unknown>, own: string): boolean 
  * not read, that does not exist, or whose read failed, is in neither. */
 export type FramedClaxen = { titles: ClaxTitles; closed: ReadonlySet<string> };
 
-/** Reads the claxen that clax `own` frames, for one view: each by
- * `GET /api/artifacts/<ID>` as the viewer, once however often it is asked for. */
+/** Reads the claxen that clax `own` frames, for one opening of what shows
+ * them: each by `GET /api/artifacts/<ID>` as the viewer, once however often
+ * it is asked for. An answer (404 is one) is kept, so what another clax's
+ * maker changes since takes a new reader; a read that failed is not, so the
+ * next asks again. */
 export function framedReader(own: string): (ids: readonly string[]) => Promise<FramedClaxen> {
   type Read = { title: string; closed: boolean } | null;
   const reads = new Map<string, Promise<Read>>();
   const read = (id: string) => getArtifact(id).then(({ artifact: a }): Read =>
     // A null declaration is one withheld from this viewer: nothing is known of it.
-    ({ title: a.title, closed: !!a.capabilities_in_force && !letsShow(a.capabilities_in_force, own) })).catch((): Read => null);
+    ({ title: a.title, closed: !!a.capabilities_in_force && !letsShow(a.capabilities_in_force, own) })).catch((e): Read => {
+    if (!(e instanceof ApiError && e.status === 404)) reads.delete(id);
+    return null;
+  });
   return async ids => {
     const titles = new Map<string, string>(), closed = new Set<string>();
     await Promise.all([...new Set(ids)].map(async id => {

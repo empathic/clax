@@ -51,18 +51,21 @@
   const pending = $derived(ctl.pending(s));
   let reviewing = $state(false);
   $effect(() => { if (!pending) reviewing = false; });
-  // The claxen the version waits to frame, each read once in this view, for
-  // whoever may approve them; until the answer comes (or for one this viewer
-  // may not read) a clax is named by its ID and nothing more is said of it.
+  // The claxen the version waits to frame, for whoever may approve them: each
+  // read once when the bar lists them and once at each opening of the dialog
+  // (`opened`), as their makers may have changed them since; the last answer
+  // stands until the next comes. Without one (or for a clax this viewer may
+  // not read) a clax is named by its ID and nothing more is said of it.
   let framed = $state.raw<FramedClaxen | undefined>();
-  // svelte-ignore state_referenced_locally
-  const readFramed = framedReader(ctl.id);
+  let opened = $state(0);
+  function review() { opened++; reviewing = true; }
   const framesKey = $derived((pending?.frames ?? []).join(","));
   $effect(() => {
+    void opened;
     const ids = framesKey ? framesKey.split(",") : [];
     if (!ids.length) return;
     let gone = false;
-    void readFramed(ids).then(f => { if (!gone) framed = f; });
+    void framedReader(ctl.id)(ids).then(f => { if (!gone) framed = f; });
     return () => { gone = true; };
   });
   // Whether this viewer is the owner (holds the token): the owner's approval also lets the page reach its hosts and Claude.
@@ -135,7 +138,7 @@
       <drafts.Banner {s} {shown} onShow={a => ctl.showDraftOf(a)} onBack={() => ctl.backFromDraft()} />
     {/if}
     {#if pending && !s.deleted}
-      <ApprovalBar {pending} titles={framed?.titles} onReview={() => { reviewing = true; }} />
+      <ApprovalBar {pending} titles={framed?.titles} onReview={review} />
     {/if}
     {#if s.spectator && SpectatorBanner}
       <SpectatorBanner code={s.spectator.code} joinable={s.spectator.joinable} onJoin={() => ctl.joinLive()} />
@@ -146,7 +149,7 @@
       {@const admin = a.may_approve === true}
       <Blocked refused={s.blocked} view={{ admin, unrestricted: policyOf(s) === "unrestricted", id: ctl.id, site: s.origin ?? "", shell: location.origin,
         active: listOf((a.capabilities_in_force ?? {}) as Declared, "frame", "sites"), waiting: (admin && a.pending_capabilities?.frames) || [] }}
-        onReview={pending ? null : () => { ctl.showApproval(); reviewing = true; }}
+        onReview={pending ? null : () => { ctl.showApproval(); review(); }}
         onPermissions={open ? () => open("policy") : null} onReload={() => ctl.reloadHere()} onDismiss={() => ctl.dismissBlocked()} />
     {/if}
   </div>

@@ -53,7 +53,8 @@
   let answer = $state<PermissionsView | null>(null);
   let rows = $state<PermissionRow[]>([]);
   let titles = $state<ClaxTitles>(new Map());
-  // The claxen the page frames, each read once per opening of the panel.
+  // The claxen the page frames, each read once per opening of the panel
+  // and of its dialog.
   let framed = $state.raw<FramedClaxen | undefined>();
   // svelte-ignore state_referenced_locally
   let readFramed = framedReader(ctl.id);
@@ -159,6 +160,8 @@
   function review() {
     ctl.showApproval();
     reviewing = true;
+    readFramed = framedReader(ctl.id);
+    void load();
   }
   const modal = (el: HTMLElement) => {
     const undo = inertOutside(el);

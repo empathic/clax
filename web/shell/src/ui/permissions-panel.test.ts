@@ -121,7 +121,7 @@ describe("PermissionsPanel", () => {
     await vi.waitFor(() => expect(calls.some(c => c.method === "DELETE" && c.url === `/api/artifacts/${ID}/capability-approval/frame`)).toBe(true));
   });
 
-  it("says which framed claxen do not let the page show them, reading each once per opening", async () => {
+  it("says which framed claxen do not let the page show them, reading each once per opening of the panel and of its dialog", async () => {
     const [B, C, X] = ["8r4m0nay3c5v", "2b4t7q3k9mzx", "9mzx2b4t7q3k"];
     const pending = { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) };
     const { ctl, calls } = setup(answer({
@@ -137,16 +137,18 @@ describe("PermissionsPanel", () => {
     button("Review")!.click();
     flushSync();
     expect(document.querySelector(".approval-panel [data-testid=frame-closed]")!.textContent).toBe(words(`“Calendar” (${C})`));
-    // The answer read again while the panel is open reads no clax again; opened again, it does.
+    // Review reads the answer and each clax again.
     const answers = () => calls.filter(c => c.url === `/api/artifacts/${ID}/permissions`).length;
+    await vi.waitFor(() => expect([answers(), reads()]).toEqual([2, 2]));
+    // The answer read again while the panel is open reads no clax again; opened again, it does.
     const before = answers();
     ctl.state.update(s => ({ ...s, data: { artifact: { ...s.data.artifact, pending_capabilities: { ...pending, version: 4 } } } }));
     await vi.waitFor(() => expect(answers()).toBe(before + 1));
-    expect(reads()).toBe(1);
+    expect(reads()).toBe(2);
     button("Close")!.click();
     flushSync();
     permissionsOpen.current!();
-    await vi.waitFor(() => expect(reads()).toBe(2));
+    await vi.waitFor(() => expect(reads()).toBe(3));
   });
 
   it("approves the declaration its own dialog shows, never the controller's newer list", async () => {
