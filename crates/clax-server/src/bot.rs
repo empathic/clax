@@ -1009,7 +1009,8 @@ impl BotHost for ServerHost {
             .await?;
         }
         // What the run is told of the claxen the version frames, journaled
-        // with the publish so that a replay is told the same.
+        // with the publish so that a replay is told the same. Advice only:
+        // a failure to work it out is logged, and refuses nothing.
         let (me, r) = (self.me(), run.clone());
         let (pages, declared) = (crate::framing::put_pages(&p), p.capabilities.clone());
         let site = clax_http::site_access::instance_framing(&self.state);
@@ -1034,7 +1035,11 @@ impl BotHost for ServerHost {
                 })
                 .map_err(|e| host_error(&e))
             })
-            .await?;
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(run = %run.id, error = %e, "a publish's warnings were not worked out");
+                Vec::new()
+            });
         p.warnings.extend(framed);
         let (state, ctx) = (self.state.clone(), cx.audit.clone());
         Ok(Box::new(move |entry: CallEntry| {
