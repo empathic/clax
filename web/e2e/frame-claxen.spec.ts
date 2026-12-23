@@ -342,7 +342,14 @@ test("whoever approves a framed clax is told while it does not let this one show
     }
     await page.emulateMedia({ colorScheme: null });
   }
-  // Approved all the same: the panel's row says it now.
+  // The other clax lets this one show it meanwhile: opened again in the same view, the dialog has nothing more to say.
+  await nextVersion("Game", b, 1, FRAMED, { ...FRAMED_DB, frame: { share: [a] } });
+  await dialog.press("Escape");
+  await bar.getByRole("button", { name: "Review" }).click();
+  await expect(dialog.getByTestId("frame-closed")).toHaveCount(0);
+  await expect(dialog).toContainText(`other claxen (“Game” (${b}))`);
+  // It no longer does, and is approved all the same: the panel's row says it now.
+  await nextVersion("Game", b, 2, FRAMED, FRAMED_DB);
   await approve(d.base, d.token, a);
   await framedIn(page, a, 2);
   await openPanel();
@@ -350,7 +357,7 @@ test("whoever approves a framed clax is told while it does not let this one show
   await expect(row.getByTestId("frame-closed")).toHaveText(closedWords(`“Game” (${b})`, a));
   await walkthroughShot(page, "frame-share-panel");
   // The other clax names this one: a fresh view shows it, and has nothing more to say.
-  await nextVersion("Game", b, 1, FRAMED, { ...FRAMED_DB, frame: { share: [a] } });
+  await nextVersion("Game", b, 3, FRAMED, { ...FRAMED_DB, frame: { share: [a] } });
   await framedIn(page, a, 2);
   await expect((await frameAt(page, new RegExp(`^${siteOf(b)}/$`))).locator("#ok")).toHaveText(/"db":true/);
   await openPanel();
