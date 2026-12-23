@@ -855,6 +855,10 @@ so it can leave things out. Mark your markup:
 | `data-clax-ignore` | Not rendered at all, and never pickable: your own floating UI, chat widgets, the overlay's neighbours. It is also hidden during an exact screenshot. |
 | `data-clax-show` | Keeps typed values of the fields inside it. By default every input value, textarea, select and contenteditable text is blanked; passwords always are. |
 
+The browser extension takes its screenshot of the tab itself. It covers
+what `data-clax-redact` marks, and any frame it cannot read, with a solid
+block; when it cannot be sure of that, it takes no screenshot and says so.
+
 Cross-origin iframes, images from other origins, tainted canvases and
 videos the renderer cannot reload are left out and listed in
 `context.capture.omitted` (with their rectangles, in the screenshot's own

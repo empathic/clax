@@ -61,10 +61,11 @@ export function startBackground(c: typeof chrome) {
   // Loaders an earlier build registered per origin would bring Clax to every tab of the origin.
   void origins.dropLoaders(c.scripting, c.storage.local).catch(() => {});
 
-  const toOverlay = (tabId: number, m: WorkerToOverlay) => {
+  const askOverlay = (tabId: number, m: WorkerToOverlay): Promise<unknown> => {
     const documentId = docs.get(tabId);
-    quietly(() => c.tabs.sendMessage(tabId, m, documentId ? { documentId } : { frameId: 0 }));
+    return c.tabs.sendMessage(tabId, m, documentId ? { documentId } : { frameId: 0 });
   };
+  const toOverlay = (tabId: number, m: WorkerToOverlay) => quietly(() => askOverlay(tabId, m));
   const { pairer, api, tabs, picks, sites, inbox, queues, fromOverlay } = createWorker({
     pair: {
       sendNative: (host, msg) => askNative(c.runtime, host, msg),
@@ -79,7 +80,8 @@ export function startBackground(c: typeof chrome) {
     inject: (tabId, origin) => origins.injectOverlay(originsEnv, tabId, origin),
     present: tabId => origins.overlayPresent(originsEnv, tabId),
     store: c.storage.session,
-    capture: (windowId, rect, dpr) => captureClip(chromeCapture, windowId, rect, dpr),
+    capture: (windowId, rect, dpr, areas) => captureClip(chromeCapture, windowId, rect, dpr, areas),
+    measure: (tabId, pickId) => askOverlay(tabId, { t: "measure", pickId }),
     tabActive: async (tabId, windowId) => { const t = await c.tabs.get(tabId); return t.active && t.windowId === windowId; },
     windowOf: async tabId => (await c.tabs.get(tabId)).windowId,
   });

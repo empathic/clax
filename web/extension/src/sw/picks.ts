@@ -17,11 +17,13 @@
 // snapshot has not come SNAPSHOT_WAIT_MS after the person pressed Post.
 import type { Anchor } from "../../../bridge/src/protocol";
 import { bytesDataUrl } from "../data-url";
-import { type ComposerNote, type OverlayToWorker, type PageView, type Rect, type SnapshotError, URL_TOO_LONG, type WorkerToComposer, type WorkerToOverlay, isFromComposer } from "../messages";
+import { type Areas, type ComposerNote, type OverlayToWorker, type PageView, type Rect, type SnapshotError, URL_TOO_LONG, type WorkerToComposer, type WorkerToOverlay, isAreas, isFromComposer } from "../messages";
 import type { Api } from "./api";
 
 /** How long a captured pick waits for its composer page to connect. */
 export const COMPOSER_WAIT_MS = 5000;
+/** How long a screenshot waits for the overlay to measure the page again. */
+export const MEASURE_WAIT_MS = 2000;
 /** How long a pressed Post waits for the page's snapshot before it fails. */
 export const SNAPSHOT_WAIT_MS = 30_000;
 export const NO_SNAPSHOT = "The page did not send its snapshot. Post again.";
@@ -53,7 +55,9 @@ type PickState = {
 
 export type PicksDeps = {
   api: Pick<Api, "postThread" | "postSnapshot">;
-  capture(windowId: number, rect: Rect, dpr: number): Promise<{ png: Blob } | { error: string }>;
+  capture(windowId: number, rect: Rect, dpr: number, areas: Areas): Promise<{ png: Blob } | { error: string }>;
+  /** What the tab's overlay answers `measure` with. */
+  measure(tabId: number, pickId: string): Promise<unknown>;
   toOverlay(tabId: number, m: WorkerToOverlay): void;
   /** The tab's open threads waiting for a snapshot, as the worker knows them now. */
   pendingIds(tabId: number): string[];
@@ -70,6 +74,9 @@ export type PicksDeps = {
 
 /** A `data:image/png` URL of `b` (a service worker cannot make object URLs). */
 const dataUrl = async (b: Blob) => bytesDataUrl(new Uint8Array(await b.arrayBuffer()), "image/png");
+
+const sameAreas = (a: Areas, b: Areas) => a.w === b.w && a.h === b.h && a.boxes.length === b.boxes.length
+  && a.boxes.every((r, i) => { const s = b.boxes[i]; return r.x === s.x && r.y === s.y && r.w === s.w && r.h === s.h; });
 
 const message = (e: unknown) => (e instanceof Error && e.message ? e.message : String(e));
 /** How the composer words a failed post: the side panel's words for a failure to pair, else the failure's own. */
@@ -127,10 +134,19 @@ export class Picks {
     return p && p.pickId === pickId ? p : null;
   }
 
+  /** Whether the tab's overlay, asked now, measures the same `areas`: the
+   * page had not moved under their covers when the screenshot was taken. */
+  private async still(tabId: number, pickId: string, areas: Areas): Promise<boolean> {
+    const late = new Promise<null>(r => this.after(MEASURE_WAIT_MS, () => r(null)));
+    const again = await Promise.race([this.d.measure(tabId, pickId).catch(() => null), late]);
+    return isAreas(again) && sameAreas(areas, again);
+  }
+
   /** Takes the overlay's pick for the tab, replacing any earlier one, and
    * captures its screenshot (nothing unless the tab is its window's active
    * tab both before and after the capture, which is of whatever tab is
-   * active when Chrome takes it); then tells the overlay to open its composer. Answers
+   * active when Chrome takes it, and unless what the page marks is surely
+   * covered in it); then tells the overlay to open its composer. Answers
    * `captured`, or null for a pick ID the tab already has. */
   async capture(tabId: number, windowId: number, m: Capture): Promise<Captured | null> {
     const prev = this.byTab.get(tabId);
@@ -142,8 +158,13 @@ export class Picks {
     };
     this.byTab.set(tabId, p);
     const active = () => this.d.tabActive ? this.d.tabActive(tabId, windowId).catch(() => false) : Promise.resolve(true);
-    let shot: { png: Blob } | { error: string } = await active() ? await this.d.capture(windowId, m.rect, m.dpr) : { error: "capture_failed" };
-    if ("png" in shot && !await active()) shot = { error: "capture_failed" };
+    let shot: { png: Blob } | { error: string };
+    if (!m.areas) shot = { error: "marked_area_unsure" };
+    else {
+      shot = await active() ? await this.d.capture(windowId, m.rect, m.dpr, m.areas) : { error: "capture_failed" };
+      if ("png" in shot && !await active()) shot = { error: "capture_failed" };
+      if ("png" in shot && !await this.still(tabId, m.pickId, m.areas)) shot = { error: "marked_area_unsure" };
+    }
     if (this.byTab.get(tabId) !== p) return null;
     if ("png" in shot) p.clip = shot.png;
     else {

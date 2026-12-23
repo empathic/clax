@@ -4,9 +4,10 @@
 // 5 MiB (the scale halves up to three times to get there). A failure is a
 // code the composer explains: `no_capture_permission` (no activeTab grant),
 // `restricted_page` (Chrome captures no page there), `capture_failed`,
-// `clip_too_large`.
+// `clip_too_large`, `marked_area_unsure` (what the page marks with
+// `data-clax-redact` is covered, or there is no screenshot).
 import { dataUrlBlob } from "../data-url";
-import type { Rect } from "../messages";
+import type { Areas, Rect } from "../messages";
 
 export const MAX_SIDE = 1600;
 export const MAX_CLIP = 5 * 1024 * 1024;
@@ -14,6 +15,10 @@ export const MAX_CLIP = 5 * 1024 * 1024;
 const OUTLINE = "#ed5439";
 /** The outline's width in CSS pixels. */
 const OUTLINE_PX = 3;
+/** The colour over a marked area: told apart from a light page and a dark one. */
+const COVER = "#777777";
+/** How far a cover reaches past its box in the clip's pixels, which scaling blends with their neighbours. */
+const COVER_PX = 2;
 
 export type CaptureEnv = {
   capture(windowId: number): Promise<string>;
@@ -35,8 +40,8 @@ function captureError(e: unknown): string {
 }
 
 /** The clip of window `windowId`'s visible tab with `rect` (viewport CSS
- * pixels, at device pixel ratio `dpr`) outlined. */
-export async function captureClip(env: CaptureEnv, windowId: number, rect: Rect, dpr: number): Promise<{ png: Blob } | { error: string }> {
+ * pixels, at device pixel ratio `dpr`) outlined and `areas` covered. */
+export async function captureClip(env: CaptureEnv, windowId: number, rect: Rect, dpr: number, areas: Areas): Promise<{ png: Blob } | { error: string }> {
   let url: string;
   try {
     url = await env.capture(windowId);
@@ -45,6 +50,8 @@ export async function captureClip(env: CaptureEnv, windowId: number, rect: Rect,
   }
   try {
     const shot = await env.bitmap(url);
+    // Another shape than the viewport the boxes were measured in: they would land elsewhere.
+    if (areas.boxes.length && !(Math.abs((shot.width / areas.w) / (shot.height / areas.h) - 1) < 0.02)) return { error: "marked_area_unsure" };
     let scale = Math.min(1, MAX_SIDE / Math.max(shot.width, shot.height));
     for (let attempt = 0; attempt < 4; attempt++, scale /= 2) {
       const w = Math.max(1, Math.round(shot.width * scale));
@@ -53,6 +60,14 @@ export async function captureClip(env: CaptureEnv, windowId: number, rect: Rect,
       const g = c.getContext("2d");
       if (!g) return { error: "capture_failed" };
       g.drawImage(shot.image, 0, 0, w, h);
+      const kx = w / areas.w;
+      const ky = h / areas.h;
+      g.fillStyle = COVER;
+      for (const b of areas.boxes) {
+        const x = Math.floor(b.x * kx) - COVER_PX;
+        const y = Math.floor(b.y * ky) - COVER_PX;
+        g.fillRect(x, y, Math.ceil((b.x + b.w) * kx) + COVER_PX - x, Math.ceil((b.y + b.h) * ky) + COVER_PX - y);
+      }
       const k = dpr * scale;
       g.strokeStyle = OUTLINE;
       g.lineWidth = Math.max(1, OUTLINE_PX * k);

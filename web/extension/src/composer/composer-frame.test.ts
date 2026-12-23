@@ -194,6 +194,7 @@ describe("clipMessage", () => {
     expect(clipMessage("no_capture_permission", null)).toBe("right-click the page and choose Comment with Clax before your next pick to include one");
     expect(clipMessage("clip_too_large")).toMatch(/5 MiB/);
     expect(clipMessage("restricted_page")).toMatch(/does not capture/);
+    expect(clipMessage("marked_area_unsure")).toMatch(/marks as private/);
     expect(clipMessage("capture_failed")).toMatch(/could not capture/);
     expect(clipMessage("anything_else")).toMatch(/could not capture/);
     expect(clipMessage(null)).toBeUndefined();

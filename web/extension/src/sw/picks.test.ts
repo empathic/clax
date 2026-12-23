@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { WorkerToOverlay } from "../messages";
+import type { Areas, WorkerToOverlay } from "../messages";
 import { ApiFailure } from "./api";
 import { URL_TOO_LONG } from "../messages";
-import { COMPOSER_WAIT_MS, NO_SNAPSHOT, Picks, SNAPSHOT_WAIT_MS } from "./picks";
+import { COMPOSER_WAIT_MS, MEASURE_WAIT_MS, NO_SNAPSHOT, Picks, SNAPSHOT_WAIT_MS } from "./picks";
 import { settled } from "../../../shell/src/test/settled";
 
 // jsdom's Blob has no `arrayBuffer` or `text` (a worker's has both): read through FileReader.
@@ -40,11 +40,13 @@ function port(name: string, tabId: number) {
 }
 /** Lets the turns settle: FileReader (the clip's data URL) answers on a later task. */
 const flush = settled;
-const capture = (pickId: string, rect = RECT) => ({ t: "capture", pickId, anchor: anchor as never, rect, dpr: 1 }) as const;
+const AREAS: Areas = { w: 1200, h: 800, boxes: [{ x: 1, y: 2, w: 3, h: 4 }] };
+const capture = (pickId: string, rect = RECT, areas: Areas | null = AREAS) => ({ t: "capture", pickId, anchor: anchor as never, rect, dpr: 1, areas }) as const;
 const pick = (pickId: string, extra: Record<string, unknown> = {}) =>
   ({ t: "pick", pickId, url: "http://localhost:5173/", title: "Home", snapshot: "<p>", snapshotError: null, ...extra }) as never;
 
-function setup(opts: { clip?: { png: Blob } | { error: string }; fail?: unknown; pending?: string[]; inactive?: boolean; captureMs?: number; switchDuringCapture?: boolean } = {}) {
+function setup(opts: { clip?: { png: Blob } | { error: string }; fail?: unknown; pending?: string[]; inactive?: boolean; captureMs?: number; switchDuringCapture?: boolean; measure?: () => Promise<unknown> } = {}) {
+  const measured: unknown[][] = [];
   const posted: { form: FormData; pending: string[] }[] = [];
   const snapshots: { form: FormData; pending: string[] }[] = [];
   const overlay: { tabId: number; m: WorkerToOverlay }[] = [];
@@ -71,6 +73,7 @@ function setup(opts: { clip?: { png: Blob } | { error: string }; fail?: unknown;
       },
     } as never,
     capture: async (...a) => { captures.push(a); if (opts.switchDuringCapture) active = false; now += opts.captureMs ?? 0; return opts.clip ?? { png: new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }) }; },
+    measure: (...a) => { measured.push(a); return opts.measure ? opts.measure() : Promise.resolve(structuredClone(AREAS)); },
     toOverlay: (tabId, m) => overlay.push({ tabId, m }),
     pendingIds: () => pending,
     posted: (tabId, p) => told.push({ tabId, page: p }),
@@ -80,7 +83,7 @@ function setup(opts: { clip?: { png: Blob } | { error: string }; fail?: unknown;
     after: (ms, fn) => { timers.push({ at: now + ms, fn }); },
   });
   return {
-    picks, posted, snapshots, overlay, told, captures, revoked,
+    picks, posted, snapshots, overlay, told, captures, measured, revoked,
     advance: (ms: number) => {
       now += ms;
       const due = timers.filter(t => t.at <= now);
@@ -98,8 +101,64 @@ describe("Picks", () => {
     const { picks, overlay, captures } = setup();
     const r = await picks.capture(5, 9, capture(ID(1)));
     expect(r).toEqual({ t: "captured", pickId: ID(1), ok: true });
-    expect(captures[0]).toEqual([9, RECT, 1]);
+    expect(captures[0]).toEqual([9, RECT, 1, AREAS]);
     expect(overlay).toEqual([{ tabId: 5, m: { t: "open-composer", pickId: ID(1), rect: RECT } }]);
+  });
+
+  /** What the composer is given for pick 1, and the clip its thread is posted with. */
+  async function outcome(s: ReturnType<typeof setup>) {
+    const p = port(`composer:${ID(1)}`, 5);
+    s.picks.attachComposer(p as never, 5);
+    p.fire({ t: "ready" });
+    await flush();
+    const draft = p.sent.at(-1);
+    p.fire({ t: "post", body: "hi" });
+    s.picks.pick(5, pick(ID(1)));
+    await flush();
+    return { draft, posts: s.posted.length, clip: s.posted[0]?.form.get("clip") ?? null };
+  }
+  const UNSURE = { draft: { t: "draft", anchor, clipUrl: null, clipError: "marked_area_unsure", capturing: false }, posts: 1, clip: null };
+
+  it("takes no screenshot when the overlay is not sure what the page marks is covered", async () => {
+    const s = setup();
+    expect(await s.picks.capture(5, 9, capture(ID(1), RECT, null))).toEqual({ t: "captured", pickId: ID(1), ok: false, error: "marked_area_unsure" });
+    expect(s.captures).toHaveLength(0);
+    expect(await outcome(s)).toEqual(UNSURE);
+  });
+
+  it("measures the page again once the screenshot is taken, and keeps it when nothing moved", async () => {
+    const s = setup();
+    await s.picks.capture(5, 9, capture(ID(1)));
+    expect(s.measured).toEqual([[5, ID(1)]]);
+    const r = await outcome(s);
+    expect(r.draft).toMatchObject({ clipError: null });
+    expect(r.clip).not.toBeNull();
+  });
+
+  it("drops the screenshot when the second measure differs, is not one, or fails", async () => {
+    const answers: (() => Promise<unknown>)[] = [
+      async () => ({ ...AREAS, boxes: [{ ...AREAS.boxes[0], y: 3 }] }),
+      async () => ({ ...AREAS, boxes: [] }),
+      async () => ({ ...AREAS, h: 700 }),
+      async () => null,
+      async () => undefined,
+      async () => ({ ...AREAS, extra: 1 }),
+      async () => { throw new Error("Could not establish connection."); },
+    ];
+    for (const measure of answers) {
+      const s = setup({ measure });
+      expect(await s.picks.capture(5, 9, capture(ID(1)))).toEqual({ t: "captured", pickId: ID(1), ok: false, error: "marked_area_unsure" });
+      expect(await outcome(s)).toEqual(UNSURE);
+    }
+  });
+
+  it("drops the screenshot when the second measure does not come", async () => {
+    const s = setup({ measure: () => new Promise(() => {}) });
+    const taken = s.picks.capture(5, 9, capture(ID(1)));
+    await flush();
+    s.advance(MEASURE_WAIT_MS);
+    expect(await taken).toMatchObject({ ok: false, error: "marked_area_unsure" });
+    expect(await outcome(s)).toEqual(UNSURE);
   });
 
   it("says why there is no screenshot, and still opens the composer", async () => {

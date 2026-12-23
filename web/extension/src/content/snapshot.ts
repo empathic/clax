@@ -3,7 +3,8 @@
 // no comment, no meta but a few harmless ones, and no dangerous URL; styles
 // taken from the CSSOM (so rules CSS-in-JS inserted are kept) with their URLs
 // made absolute; open shadow roots as declarative shadow DOM; embedded content
-// as sized placeholders.
+// as sized placeholders. What the page marks with `data-clax-redact` is a
+// solid block of its size, with none of its content or attributes.
 //
 // The output must parse back to the tree that was checked. So: every check is
 // made on the lowercase name the parser will see; names that would not parse
@@ -14,6 +15,7 @@
 // with child elements; and style text cannot open a tag. The daemon also
 // serves the snapshot with a policy that runs no page script (§8.4).
 import { isOverlayHost } from "../../../bridge/src/anchor";
+import { isMarked, pageTitle, shadowOf, slottedInMarked } from "./marked";
 
 export const MAX_ELEMENTS = 100_000;
 export const MAX_BYTES = 8 * 1024 * 1024;
@@ -34,6 +36,8 @@ const RAW = new Set(["xmp", "plaintext"]);
 const RCDATA = new Set(["title", "textarea"]);
 /** The only `meta` elements kept, by `name`; the snapshot writes its own charset. */
 const META_NAMES = new Set(["viewport", "color-scheme", "description"]);
+/** Elements that draw nothing themselves: nothing is written for a marked one. */
+const UNDRAWN = new Set(["title", "meta", "link", "style", "source", "track", "area", "param"]);
 const URL_ATTRS = new Set(["href", "src", "poster", "background", "xlink:href", "cite", "longdesc"]);
 const DROP_ATTRS = new Set(["srcdoc", "nonce", "integrity", "action", "formaction", "ping", "xml:base", "selected", "checked"]);
 const FORM_VALUE = new Set(["input", "button", "option", "textarea"]);
@@ -81,6 +85,8 @@ class Writer {
   private count = 0;
   private steps = 0;
   private depth = 0;
+  /** What shadow roots written so far draw inside a marked part. */
+  private readonly slotted = new Set<Node>();
   private readonly started: number;
   constructor(private readonly o: Required<Omit<Opts, "skip">> & { skip: Set<Element> }, private readonly base: string) {
     this.started = o.now();
@@ -180,11 +186,37 @@ class Writer {
     for (const s of sheets ?? []) this.style(this.rules(s), this.base);
   }
 
+  /** A marked element: its own tag (so tables, lists and SVG parse back as
+   * they were), empty, with its size and no attribute of the page's. */
+  marked(el: Element, name: string, tag: string) {
+    if (tag === "html") { this.emit(`<html><head><meta charset="utf-8"></head><body style="background:#777"></body></html>`); return; }
+    if (tag === "head") { this.emit(`<head><meta charset="utf-8"></head>`); return; }
+    if (tag === "body") { this.emit(`<body style="background:#777"></body>`); return; }
+    const cs = el.ownerDocument.defaultView?.getComputedStyle(el);
+    if (UNDRAWN.has(tag) || cs?.display === "none") return;
+    const html = el.namespaceURI === HTML_NS;
+    const inSvg = !html && el.parentElement !== null && el.parentElement.namespaceURI !== HTML_NS;
+    if (inSvg) {
+      if (TAG_NAME.test(name)) this.emit(`<${name}></${name}>`);
+      return;
+    }
+    if (tag === "col") { this.emit("<col>"); return; }
+    const out = !html || VOID.has(tag) || RAW.has(tag) || PLACEHOLDER.has(tag) || !TAG_NAME.test(name) ? "span" : name;
+    const r = el.getBoundingClientRect();
+    const display = cs?.display ?? "";
+    const cell = tag === "td" || tag === "th" ? el as HTMLTableCellElement : null;
+    const span = cell ? ` colspan="${cell.colSpan}" rowspan="${cell.rowSpan}"` : "";
+    const layout = /^table|^list-item/.test(display) ? "" : `display:${/^(inline|contents|$)/.test(display) ? "inline-block" : "block"};`;
+    const place = /^(absolute|fixed)$/.test(cs?.position ?? "") ? `position:${cs!.position};left:${parseFloat(cs!.left) || 0}px;top:${parseFloat(cs!.top) || 0}px;` : "";
+    this.emit(`<${out} data-clax-placeholder="redacted"${span} style="${layout}${place}box-sizing:border-box;width:${Math.round(r.width)}px;height:${Math.round(r.height)}px;background:#777"></${out}>`);
+  }
+
   element(el: Element): void {
     this.tick();
     const name = el.localName;
     const tag = name.toLowerCase();
     if (this.o.skip.has(el) || isOverlayHost(el) || DROP.has(tag)) return;
+    if (isMarked(el)) { this.marked(el, name, tag); return; }
     if (tag === "input" && (el as HTMLInputElement).type === "hidden") return;
     if (tag === "meta" && (el.hasAttribute("http-equiv") || !META_NAMES.has((el.getAttribute("name") ?? "").toLowerCase()))) return;
     if ((tag === "set" || tag === "animate") && /(^|:)href$/i.test(el.getAttribute("attributeName") ?? "")) return;
@@ -210,6 +242,8 @@ class Writer {
       return;
     }
     if (++this.depth > MAX_DEPTH) throw TOO_LARGE;
+    const root = shadowOf(el);
+    if (root) for (const n of slottedInMarked(root)) this.slotted.add(n);
     if (!TAG_NAME.test(name)) {
       // A name the parser would read differently: keep what it holds, without it.
       this.children(el);
@@ -255,6 +289,7 @@ class Writer {
 
   children(n: ParentNode): void {
     for (const c of n.childNodes) {
+      if (this.slotted.has(c)) continue;
       if (c.nodeType === Node.TEXT_NODE) this.emit(escText((c as Text).data));
       else if (c.nodeType === Node.ELEMENT_NODE) this.element(c as Element);
     }
@@ -287,7 +322,7 @@ export function serializeSnapshot(doc: Document, opts: Opts = {}): Snapshot {
     w.element(doc.documentElement);
     return { html: w.text(), error: null };
   } catch (e) {
-    if (e === TOO_LARGE) return { html: placeholderPage(doc.title), error: "too_large" };
+    if (e === TOO_LARGE) return { html: placeholderPage(pageTitle(doc)), error: "too_large" };
     throw e;
   }
 }

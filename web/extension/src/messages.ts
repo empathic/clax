@@ -40,6 +40,11 @@ export const MAX_MARK = 500;
 export const MAX_ANSWER = 10_000;
 
 export type Rect = { x: number; y: number; w: number; h: number };
+/** The boxes that cover what the page marks with `data-clax-redact`, in the
+ * CSS pixels of its viewport, which is `w` x `h`. */
+export type Areas = { w: number; h: number; boxes: Rect[] };
+/** The most boxes one `Areas` holds. */
+export const MAX_AREAS = 1000;
 
 /** Whether a thread is open and waits for a snapshot to link its address
  * to (spec L11): what both the overlay and the worker count as pending. */
@@ -90,8 +95,9 @@ export type OverlayToWorker =
   | { t: "route"; url: string | null }
   /** The overlay names the pick (128 random bits); the worker takes it as
    * the tab's pick. The anchor comes with it, so the composer's draft does
-   * not wait for the page's snapshot. */
-  | { t: "capture"; pickId: string; anchor: Anchor; rect: Rect; dpr: number }
+   * not wait for the page's snapshot. `areas`: what the screenshot covers;
+   * null when the overlay cannot be sure, and then none is taken. */
+  | { t: "capture"; pickId: string; anchor: Anchor; rect: Rect; dpr: number; areas: Areas | null }
   /** The page's snapshot for the pick, serialized once its composer is shown. */
   | { t: "pick"; pickId: string; url: string | null; title: string; snapshot: string | null; snapshotError: SnapshotError | null }
   /** `pending`: the threads the overlay's state showed waiting for a snapshot when it serialized the page. */
@@ -107,6 +113,9 @@ export type WorkerToOverlay =
   | { t: "state"; page: PageView | null; route: string | null; threads: OverlayThread[]; commentMode: boolean; pending: boolean }
   /** The answer to `capture`: the screenshot was taken (`ok`), or why not. */
   | { t: "captured"; pickId: string; ok: boolean; error?: string }
+  /** The screenshot was just taken: the overlay answers with the pick's
+   * `Areas` as they are now, or null. */
+  | { t: "measure"; pickId: string }
   /** The worker took the pick: the overlay frames its composer beside `rect`, then serializes the page. */
   | { t: "open-composer"; pickId: string; rect: Rect }
   /** The pick's composer page connected to the worker (after its own load): only now is its frame shown and focused. */
@@ -320,6 +329,9 @@ const MAX_PENDING = 1000;
 const code = (v: unknown) => typeof v === "string" && /^[a-z_]{1,64}$/.test(v);
 const BOX = ["x", "y", "w", "h"];
 const box = (v: unknown): v is Rect => shape(v, BOX) && BOX.every(k => num(v[k])) && (v.w as number) >= 0 && (v.h as number) >= 0;
+/** Whether `v` is `Areas`, as `capture` carries them and `measure` is answered. */
+export const isAreas = (v: unknown): v is Areas => shape(v, ["w", "h", "boxes"]) && num(v.w) && v.w > 0 && num(v.h) && v.h > 0
+  && Array.isArray(v.boxes) && v.boxes.length <= MAX_AREAS && v.boxes.every(box);
 
 const KINDS = new Set(["element", "range", "area"]);
 const ANCHOR = ["kind", "selector", "quote", "prefix", "suffix", "html_hash", "rect", "custom_name", "file"];
@@ -363,7 +375,8 @@ export function isFromOverlay(m: unknown): m is OverlayToWorker {
   const has = (...keys: string[]) => shape(m, ["t", ...keys]);
   switch (m.t) {
     case "route": return has("url") && (m.url === null || url(m.url));
-    case "capture": return has("pickId", "anchor", "rect", "dpr") && pickId(m.pickId) && isAnchor(m.anchor) && box(m.rect) && num(m.dpr) && m.dpr > 0 && m.dpr <= 8;
+    case "capture": return has("pickId", "anchor", "rect", "dpr", "areas") && pickId(m.pickId) && isAnchor(m.anchor) && box(m.rect) && num(m.dpr) && m.dpr > 0 && m.dpr <= 8
+      && (m.areas === null || isAreas(m.areas));
     case "pick": return has("pickId", "url", "title", "snapshot", "snapshotError") && pickId(m.pickId) && (m.url === null || url(m.url))
       && str(m.title, MAX_TITLE) && strOrNull(m.snapshot, MAX_SNAPSHOT_CHARS) && (m.snapshotError === null || m.snapshotError === "too_large" || m.snapshotError === "failed")
       && (m.snapshot !== null || m.snapshotError !== null);
@@ -394,7 +407,7 @@ export function isFromWorker(m: unknown): m is WorkerToOverlay {
       && Array.isArray(m.threads) && m.threads.length <= 1000 && m.threads.every(thread) && bool(m.commentMode) && bool(m.pending);
     case "captured": return shape(m, ["t", "pickId", "ok"], ["error"]) && pickId(m.pickId) && bool(m.ok) && (m.error === undefined || code(m.error));
     case "open-composer": return has("pickId", "rect") && pickId(m.pickId) && box(m.rect);
-    case "composer-ready": return has("pickId") && pickId(m.pickId);
+    case "composer-ready": case "measure": return has("pickId") && pickId(m.pickId);
     case "composer-size": return has("pickId", "height") && pickId(m.pickId) && height(m.height);
     case "close-composer": return shape(m, ["t", "pickId", "posted"], ["reason"]) && pickId(m.pickId) && bool(m.posted)
       && (m.reason === undefined || m.reason === "timeout");

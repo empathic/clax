@@ -7,7 +7,7 @@
 // hub: the old credential's stream cannot be changed or resumed by the new
 // one.
 import { Hub } from "../../../shell/src/stream-hub";
-import type { OverlayToWorker, Rect, WorkerToOverlay } from "../messages";
+import type { Areas, OverlayToWorker, Rect, WorkerToOverlay } from "../messages";
 import { Api } from "./api";
 import { HUB_ID, WorkerInbox } from "./inbox";
 import { QUEUES_HUB_ID, WorkerQueues } from "./queues";
@@ -26,7 +26,9 @@ export type WorkerDeps = {
   /** Where the tabs are kept across worker restarts (chrome.storage.session). */
   store?: { get(k: string): Promise<Record<string, unknown>>; set(v: Record<string, unknown>): Promise<void> };
   /** A pick's screenshot (`captureClip`). */
-  capture(windowId: number, rect: Rect, dpr: number): Promise<{ png: Blob } | { error: string }>;
+  capture(windowId: number, rect: Rect, dpr: number, areas: Areas): Promise<{ png: Blob } | { error: string }>;
+  /** What the tab's overlay answers `measure` with. */
+  measure(tabId: number, pickId: string): Promise<unknown>;
   /** Whether the tab is window `windowId`'s active tab. */
   tabActive?(tabId: number, windowId: number): Promise<boolean>;
   /** The window the tab is in now. */
@@ -88,7 +90,7 @@ export function createWorker(d: WorkerDeps): Worker {
   pairer.onSlow = slow => t.hostSlow(slow);
   pairer.onConfirm = waiting => t.hostConfirm(waiting);
   const picks = new Picks({
-    api, capture: d.capture, toOverlay: d.toOverlay,
+    api, capture: d.capture, measure: d.measure, toOverlay: d.toOverlay,
     pendingIds: tabId => t.pendingIds(tabId),
     posted: (tabId, page) => t.posted(tabId, page),
     revoked: tabId => t.revoke(tabId),

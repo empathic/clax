@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEADLINE_MS, MAX_BYTES, MAX_ELEMENTS, serializeSnapshot } from "./snapshot";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -138,6 +138,74 @@ describe("serializeSnapshot", () => {
     expect(r.html).toContain("Snapshot unavailable");
     let t = 0;
     expect(serializeSnapshot(doc("<i></i><i></i>"), { deadlineMs: 5, now: () => (t += 10) }).error).toBe("too_large");
+  });
+
+  describe("what the page marks with data-clax-redact", () => {
+    const placeholders = (d: Document) => [...d.querySelectorAll('[data-clax-placeholder="redacted"]')];
+
+    it("writes an empty block in its place, with none of its content or attributes", () => {
+      const html = snap(doc(`<p>before</p><div data-clax-redact id="secret-id" title="secret title" style="background: url(secret.png)">secret <b>secret</b></div><p>after</p>`));
+      expect(html).not.toContain("secret");
+      const d = reparse(html);
+      expect([...d.body.children].map(e => e.localName)).toEqual(["p", "div", "p"]);
+      expect(d.body.textContent).toBe("beforeafter");
+      expect(placeholders(d)[0].getAttribute("style")).toMatch(/width:\d+px;height:\d+px;background:#777/);
+    });
+
+    it("keeps the page around it as it was in a table, a list, a paragraph and a drawing", () => {
+      const html = snap(doc(`<table><tbody><tr><td data-clax-redact colspan="2">secret</td><td>ok</td></tr><tr data-clax-redact><td>secret</td></tr></tbody></table>
+        <ul><li data-clax-redact>secret</li><li>ok</li></ul><p>a <span data-clax-redact>secret</span> b</p>
+        <svg viewBox="0 0 9 9"><g data-clax-redact><text>secret</text></g><circle r="1"></circle></svg>`));
+      expect(html).not.toContain("secret");
+      const d = reparse(html);
+      expect(d.querySelectorAll("tr")).toHaveLength(2);
+      expect([...d.querySelectorAll("tr:first-child > td")].map(c => [(c as HTMLTableCellElement).colSpan, c.textContent])).toEqual([[2, ""], [1, "ok"]]);
+      expect([...d.querySelectorAll("ul > li")].map(l => l.textContent)).toEqual(["", "ok"]);
+      expect(d.querySelector("p")!.textContent).toBe("a  b");
+      expect([...d.querySelector("svg")!.children].map(e => e.localName)).toEqual(["g", "circle"]);
+    });
+
+    it("writes a plain block for an element that cannot be written empty", () => {
+      const html = snap(doc(`<img data-clax-redact src="secret.png" alt="secret"><input data-clax-redact placeholder="secret"><iframe data-clax-redact title="secret"></iframe><svg data-clax-redact><title>secret</title></svg>`));
+      expect(html).not.toContain("secret");
+      expect(placeholders(reparse(html)).map(e => e.localName)).toEqual(["span", "span", "span", "span"]);
+    });
+
+    it("writes nothing for a marked title, style or meta", () => {
+      const d = doc(`<p>x</p>`, `<style data-clax-redact>.secret { color: red }</style><meta data-clax-redact name="description" content="secret">`);
+      d.querySelector("title")!.setAttribute("data-clax-redact", "");
+      d.title = "secret";
+      expect(snap(d)).not.toContain("secret");
+      // Nor in the page that stands for a snapshot that is too large.
+      const large = ser(d, { maxElements: 1 });
+      expect(large.error).toBe("too_large");
+      expect(large.html).not.toContain("secret");
+    });
+
+    it("writes an empty head, body or page when that is what is marked", () => {
+      for (const [mark, kept] of [["head", "text"], ["body", ".rule"], ["html", null]] as const) {
+        const d = doc(`<p>text</p>`, `<style>.rule { color: red }</style>`);
+        d.querySelector(mark)!.setAttribute("data-clax-redact", "");
+        const html = snap(d);
+        for (const part of ["text</p>", ".rule"]) expect(html.includes(part), `${mark}: ${part}`).toBe(kept !== null && part.startsWith(kept));
+      }
+    });
+
+    it("leaves out what a marked slot draws, in open and closed shadow roots", () => {
+      const cards = `<b>secret</b>secret<i slot="ok">shown</i>`;
+      const d = doc(`<x-open>${cards}</x-open><x-closed>${cards}</x-closed>`);
+      const inner = `<div data-clax-redact><slot></slot></div><slot name="ok"></slot>`;
+      d.querySelector("x-open")!.attachShadow({ mode: "open" }).innerHTML = inner;
+      const closed = d.querySelector("x-closed")!.attachShadow({ mode: "closed" });
+      closed.innerHTML = inner;
+      vi.stubGlobal("chrome", { dom: { openOrClosedShadowRoot: (el: Element) => (el.localName === "x-closed" ? closed : el.shadowRoot) } });
+      try {
+        const html = snap(d);
+        expect(html).not.toContain("secret");
+        expect(html.match(/shown/g)).toHaveLength(2);
+        expect(html.match(/<template/g)).toHaveLength(1);
+      } finally { vi.unstubAllGlobals(); }
+    });
   });
 
   it("uses the spec's caps by default", () => {

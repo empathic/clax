@@ -14,7 +14,8 @@ import { type AreaRect, buildAreaAnchor } from "../../../bridge/src/area";
 import { CommentMode } from "../../../bridge/src/comment-mode";
 import type { Anchor, AnchorResult } from "../../../bridge/src/protocol";
 import { rectOf } from "../../../bridge/src/target";
-import { isFromWorker, MAX_TITLE, type OverlayThread, type OverlayToWorker, PICK_ID, pageUrl, type Rect, type SnapshotError, URL_TOO_LONG, type WorkerToOverlay, waitsForSnapshot } from "../messages";
+import { type Areas, isFromWorker, MAX_TITLE, type OverlayThread, type OverlayToWorker, PICK_ID, pageUrl, type Rect, type SnapshotError, URL_TOO_LONG, type WorkerToOverlay, waitsForSnapshot } from "../messages";
+import { markedAreas, pageTitle } from "./marked";
 import { PIN_CSS, Pins } from "./pins";
 import { BOOT, RUNNING, liveOverlay, stopStale } from "./presence";
 import { type Placed, realTimers, Resolver, type Timers } from "./resolver";
@@ -49,8 +50,8 @@ export type OverlayRuntime = {
   sendMessage(m: OverlayToWorker): Promise<unknown>;
   getURL(path: string): string;
   onMessage: {
-    addListener(l: (m: unknown, sender: chrome.runtime.MessageSender) => void): void;
-    removeListener(l: (m: unknown, sender: chrome.runtime.MessageSender) => void): void;
+    addListener(l: (m: unknown, sender: chrome.runtime.MessageSender, answer: (r: unknown) => void) => void): void;
+    removeListener(l: (m: unknown, sender: chrome.runtime.MessageSender, answer: (r: unknown) => void) => void): void;
   };
 };
 export type OverlayEnv = {
@@ -265,9 +266,10 @@ function startOverlay(env: OverlayEnv, onStop: () => void): () => void {
   };
 
   /** A pick (spec §3.2, §8.1): Clax's drawing is hidden for two frames, the
-   * worker captures the tab for the pick ID the overlay names, then tells the
-   * overlay to open the pick's composer (`open-composer`), and the anchor and
-   * the page's snapshot follow. */
+   * worker captures the tab for the pick ID the overlay names, covering what
+   * the page marks, asks the overlay where that is once more (`measure`),
+   * then tells it to open the pick's composer (`open-composer`), and the
+   * anchor and the page's snapshot follow. */
   async function pick(anchor: Anchor, rect: Rect): Promise<void> {
     // The daemon takes no address over MAX_URL: the person is told at once,
     // and nothing is captured.
@@ -280,8 +282,12 @@ function startOverlay(env: OverlayEnv, onStop: () => void): () => void {
     picking = { pickId, anchor };
     mode.setVisible(false);
     setHidden(true);
-    await new Promise<void>(r => timers.frame(() => timers.frame(r)));
-    const reply = await send({ t: "capture", pickId, anchor, rect, dpr: Math.min(8, win.devicePixelRatio || 1) });
+    // Measured in both frames: a page that moves between them may still show the first.
+    let first: Areas | null = null;
+    await new Promise<void>(r => timers.frame(() => { first = markedAreas(win); timers.frame(r); }));
+    const second = first === null ? null : markedAreas(win);
+    const areas = JSON.stringify(first) === JSON.stringify(second) ? second : null;
+    const reply = await send({ t: "capture", pickId, anchor, rect, dpr: Math.min(8, win.devicePixelRatio || 1), areas });
     reveal();
     mode.captured();
     // A worker that refused the capture opens no composer for it.
@@ -323,7 +329,7 @@ function startOverlay(env: OverlayEnv, onStop: () => void): () => void {
         // A DOM the serializer cannot take: the thread is posted with no snapshot of it.
         error = "failed";
       }
-      void send({ t: "pick", pickId, url: pageUrl(win.location.href), title: doc.title.slice(0, MAX_TITLE), snapshot: html, snapshotError: error });
+      void send({ t: "pick", pickId, url: pageUrl(win.location.href), title: pageTitle(doc).slice(0, MAX_TITLE), snapshot: html, snapshotError: error });
     }, 0);
   }
 
@@ -403,7 +409,7 @@ function startOverlay(env: OverlayEnv, onStop: () => void): () => void {
     if (url === null) return;
     const pending = waitingIds(state.threads);
     const s = serializeSnapshot(doc);
-    if (!s.error) void send({ t: "quiet", url, title: doc.title.slice(0, MAX_TITLE), snapshot: s.html, pending });
+    if (!s.error) void send({ t: "quiet", url, title: pageTitle(doc).slice(0, MAX_TITLE), snapshot: s.html, pending });
   }
   stops.push(every(maybeSnapshot, SNAPSHOT_CHECK_MS));
   stops.push(every(() => void send({ t: "ping" }), PING_MS));
@@ -417,9 +423,10 @@ function startOverlay(env: OverlayEnv, onStop: () => void): () => void {
   win.addEventListener("pageshow", onShow);
   stops.push(() => win.removeEventListener("pageshow", onShow));
 
-  const onMessage = (m: unknown, sender: chrome.runtime.MessageSender) => {
+  const onMessage = (m: unknown, sender: chrome.runtime.MessageSender, answer?: (r: unknown) => void) => {
     if (!live || sender.id !== runtime.id || sender.tab || !isFromWorker(m)) return;
     switch (m.t) {
+      case "measure": answer?.(picking?.pickId === m.pickId ? markedAreas(win) : null); break;
       case "state": {
         state = m;
         syncMode();

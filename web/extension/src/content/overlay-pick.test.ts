@@ -24,7 +24,7 @@ vi.mock("./snapshot", async orig => {
 const { COMPOSER_CONFIRM_MS, NOTICE_MS, startOnce } = await import("./overlay-app");
 const { MAX_URL, URL_TOO_LONG } = await import("../messages");
 
-type Listener = (m: unknown, sender: chrome.runtime.MessageSender) => void;
+type Listener = (m: unknown, sender: chrome.runtime.MessageSender, answer?: (r: unknown) => void) => void;
 const WORKER = { id: "test-extension" } as chrome.runtime.MessageSender;
 const PICK = "0123456789abcdef0123456789abcdef";
 const PICK2 = "fedcba9876543210fedcba9876543210";
@@ -109,6 +109,59 @@ describe("a pick", () => {
     expect(host().style.visibility).toBe("");
     expect(mode.captured).toBe(1);
     expect(frames()).toHaveLength(0);
+  });
+
+  /** Lays the page out: `data-at="x y w h"` on an element is its box and its text's (jsdom has no layout). */
+  function layOut(html: string) {
+    document.querySelector("main")!.insertAdjacentHTML("beforeend", html);
+    const at = (el: Element | null) => { const [x, y, w, h] = (el?.getAttribute("data-at") ?? "0 0 0 0").split(" ").map(Number); return { x, y, width: w, height: h, left: x, top: y, right: x + w, bottom: y + h } as DOMRect; };
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return at(this); });
+    const range = Range.prototype as { getBoundingClientRect?: () => DOMRect };
+    range.getBoundingClientRect = function (this: Range) { return at(this.startContainer.parentElement); };
+    return () => { delete range.getBoundingClientRect; };
+  }
+
+  it("sends what the page marks with the capture, and measures it again when the worker asks", async () => {
+    const undo = layOut(`<p id="m" data-clax-redact data-at="10 20 30 40">secret</p>`);
+    try {
+      let answer!: (v: unknown) => void;
+      reply = m => (m.t === "capture" ? new Promise(r => { answer = r; }) : null);
+      mode.handlers!.pickElement(save());
+      await run();
+      const areas = { w: innerWidth, h: innerHeight, boxes: [{ x: 8, y: 18, w: 34, h: 44 }] };
+      expect(sent.find(m => m.t === "capture")?.areas).toEqual(areas);
+      const ask = (pickId: string) => { const got = vi.fn(); listeners.forEach(l => l({ t: "measure", pickId }, WORKER, got)); return got; };
+      expect(ask(PICK)).toHaveBeenCalledWith(areas);
+      document.getElementById("m")!.setAttribute("data-at", "10 25 30 40");
+      expect(ask(PICK)).toHaveBeenCalledWith({ ...areas, boxes: [{ x: 8, y: 23, w: 34, h: 44 }] });
+      expect(ask(PICK2)).toHaveBeenCalledWith(null);
+      answer({ t: "captured", pickId: PICK, ok: true });
+      await run();
+    } finally { undo(); }
+  });
+
+  it("is not sure of the capture when what the page marks moves between the two frames", async () => {
+    const undo = layOut(`<p id="m" data-clax-redact data-at="10 20 30 40">secret</p>`);
+    try {
+      mode.handlers!.pickElement(save());
+      const frame = () => { const due = pending.filter(e => e.ms === 0); pending = pending.filter(e => e.ms !== 0); due.forEach(e => e.fn()); };
+      frame();
+      document.getElementById("m")!.setAttribute("data-at", "10 25 30 40");
+      await run();
+      expect(sent.find(m => m.t === "capture")).toMatchObject({ pickId: PICK, areas: null });
+    } finally { undo(); }
+  });
+
+  it("sends no title the page marks", async () => {
+    document.head.insertAdjacentHTML("beforeend", `<title data-clax-redact>secret</title>`);
+    try {
+      await opened();
+      tell({ t: "composer-ready", pickId: PICK });
+      await run();
+      const p = sent.find(m => m.t === "pick");
+      expect(p?.title).toBe("");
+      expect(p?.snapshot).not.toContain("secret");
+    } finally { document.querySelectorAll("title").forEach(t => t.remove()); }
   });
 
   it("keeps the composer's frame hidden and unfocused until the worker confirms its page, then serializes", async () => {

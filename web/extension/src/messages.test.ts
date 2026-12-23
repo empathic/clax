@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { MAX_ANSWER, MAX_BODY, MAX_MARK, MAX_SNAPSHOT_CHARS, MAX_URL, isAnchor, isComposerNote, isFromComposer, isFromOverlay, isFromPanel, isFromWorker, isToComposer, isToPanel } from "./messages";
+import { MAX_ANSWER, MAX_AREAS, MAX_BODY, MAX_MARK, MAX_SNAPSHOT_CHARS, MAX_URL, isAnchor, isComposerNote, isFromComposer, isFromOverlay, isFromPanel, isFromWorker, isToComposer, isToPanel } from "./messages";
 
 const anchor = { kind: "element", selector: "main > button", quote: "Save", prefix: null, suffix: null, html_hash: null, rect: null, custom_name: null, file: "index.html" };
 const ULID = "01J9ZQ3V7K8M2N4P6R8T0V2X4Y";
+const AREAS = { w: 1200, h: 800, boxes: [{ x: -2, y: 5, w: 6, h: 7 }] };
+/** A well-formed `capture`, with `extra` over it. */
+const cap = (extra: Record<string, unknown> = {}) => ({ t: "capture", pickId: "b".repeat(32), anchor, rect: { x: 1, y: 2, w: 3, h: 4 }, dpr: 2, areas: AREAS, ...extra });
 const ot = (extra: Record<string, unknown> = {}) => ({ id: ULID, status: "open", anchor, addressed_pending: false, ...extra });
 
 describe("messages", () => {
   it("takes the overlay's well-formed messages", () => {
     expect(isFromOverlay({ t: "hello", url: "http://localhost:5173/" })).toBe(false);
-    expect(isFromOverlay({ t: "capture", pickId: "b".repeat(32), anchor, rect: { x: 1, y: 2, w: 3, h: 4 }, dpr: 2 })).toBe(true);
+    expect(isFromOverlay(cap())).toBe(true);
+    // The overlay is not sure what the page marks is covered: no screenshot, but still a pick.
+    expect(isFromOverlay(cap({ areas: null }))).toBe(true);
     expect(isFromOverlay({ t: "pick", pickId: "a".repeat(32), url: "http://x/", title: "T", snapshot: "<p>", snapshotError: null })).toBe(true);
     expect(isFromOverlay({ t: "quiet", url: "https://x/", title: "", snapshot: "<p>", pending: [ULID] })).toBe(true);
     expect(isFromOverlay({ t: "resolved", results: [{ id: ULID, found: true, method: null, rect: null }] })).toBe(true);
@@ -27,7 +32,7 @@ describe("messages", () => {
     expect(isFromOverlay(null)).toBe(false);
     expect(isFromOverlay({ t: "route" })).toBe(false);
     expect(isFromOverlay({ t: "route", url: "x".repeat(MAX_URL + 1) })).toBe(false);
-    expect(isFromOverlay({ t: "capture", rect: { x: Number.NaN, y: 0, w: 1, h: 1 }, dpr: 1 })).toBe(false);
+    expect(isFromOverlay(cap({ rect: { x: Number.NaN, y: 0, w: 1, h: 1 } }))).toBe(false);
     expect(isFromOverlay({ t: "pick", pickId: "short", url: "http://x/", title: "T", snapshot: null, snapshotError: "too_large" })).toBe(false);
     expect(isFromOverlay({ t: "steal", url: "http://x/" })).toBe(false);
     expect(isFromComposer({ t: "post", body: "x".repeat(MAX_BODY + 1) })).toBe(false);
@@ -39,10 +44,18 @@ describe("messages", () => {
     expect(isFromOverlay("ping")).toBe(false);
     expect(isFromOverlay({ t: "route", url: "javascript:alert(1)" })).toBe(false);
     expect(isFromOverlay({ t: "route", url: "chrome-extension://abc/x" })).toBe(false);
-    expect(isFromOverlay({ t: "capture", rect: { x: 0, y: 0, w: -1, h: 1 }, dpr: 1 })).toBe(false);
-    expect(isFromOverlay({ t: "capture", rect: { x: 0, y: 0, w: 1, h: 1 }, dpr: 0 })).toBe(false);
-    expect(isFromOverlay({ t: "capture", rect: { x: 0, y: 0, w: 1, h: 1 }, dpr: Infinity })).toBe(false);
-    expect(isFromOverlay({ t: "capture", rect: { x: "0", y: 0, w: 1, h: 1 }, dpr: 1 })).toBe(false);
+    expect(isFromOverlay(cap({ rect: { x: 0, y: 0, w: -1, h: 1 } }))).toBe(false);
+    expect(isFromOverlay(cap({ dpr: 0 }))).toBe(false);
+    expect(isFromOverlay(cap({ dpr: Infinity }))).toBe(false);
+    expect(isFromOverlay(cap({ rect: { x: "0", y: 0, w: 1, h: 1 } }))).toBe(false);
+    // What the screenshot covers is given, whole and well-formed, or there is none.
+    const { areas: _, ...without } = cap();
+    expect(isFromOverlay(without)).toBe(false);
+    const box = { x: 0, y: 0, w: 1, h: 1 };
+    for (const areas of [undefined, [], { boxes: [] }, { ...AREAS, w: 0 }, { ...AREAS, h: Number.NaN }, { ...AREAS, extra: 1 }, { ...AREAS, boxes: null },
+      { ...AREAS, boxes: [{ ...box, w: -1 }] }, { ...AREAS, boxes: [{ ...box, z: 1 }] }, { ...AREAS, boxes: new Array(MAX_AREAS + 1).fill(box) }])
+      expect(isFromOverlay(cap({ areas })), JSON.stringify(areas)?.slice(0, 80)).toBe(false);
+    expect(isFromOverlay(cap({ areas: { ...AREAS, boxes: new Array(MAX_AREAS).fill(box) } }))).toBe(true);
     // A pick needs a snapshot or the reason it has none.
     expect(isFromOverlay({ t: "pick", pickId: "a".repeat(32), url: "http://x/", title: "T", snapshot: null, snapshotError: null })).toBe(false);
     expect(isFromOverlay({ t: "pick", pickId: "A".repeat(32), url: "http://x/", title: "T", snapshot: "<p>", snapshotError: null })).toBe(false);
@@ -347,7 +360,7 @@ describe("messages", () => {
   it("refuses an unknown field on every message", () => {
     const pickId = "a".repeat(32);
     const overlay = [
-      { t: "route", url: "http://x/#/a" }, { t: "capture", pickId, anchor, rect: { x: 0, y: 0, w: 1, h: 1 }, dpr: 1 },
+      { t: "route", url: "http://x/#/a" }, cap(),
       { t: "pick", pickId, url: "http://x/", title: "T", snapshot: "<p>", snapshotError: null },
       { t: "quiet", url: "http://x/", title: "T", snapshot: "<p>", pending: [] }, { t: "resolved", results: [] }, { t: "comment-mode", on: true },
       { t: "cancel", pickId }, { t: "pin", threadId: ULID }, { t: "removed" }, { t: "ping" },
@@ -356,7 +369,7 @@ describe("messages", () => {
       { t: "state", page: null, route: null, threads: [ot()], commentMode: false, pending: false }, { t: "pick-lost", pickId },
       { t: "close-composer", pickId, posted: true }, { t: "scroll-to", threadId: ULID }, { t: "focus", threadId: null },
       { t: "resend" }, { t: "off" }, { t: "captured", pickId, ok: true }, { t: "captured", pickId, ok: false, error: "no_capture_permission" },
-      { t: "open-composer", pickId, rect: { x: 0, y: 0, w: 1, h: 1 } }, { t: "composer-ready", pickId },
+      { t: "open-composer", pickId, rect: { x: 0, y: 0, w: 1, h: 1 } }, { t: "composer-ready", pickId }, { t: "measure", pickId },
     ];
     const composer = [{ t: "ready" }, { t: "post", body: "hi" }, { t: "cancel" }];
     const panel = [
@@ -376,7 +389,7 @@ describe("messages", () => {
         expect(check({ ...m, extra: 1 }), `${JSON.stringify(m)} + extra`).toBe(false);
       }
     }
-    expect(isFromOverlay({ t: "capture", rect: { x: 0, y: 0, w: 1, h: 1, z: 1 }, dpr: 1 })).toBe(false);
+    expect(isFromOverlay(cap({ rect: { x: 0, y: 0, w: 1, h: 1, z: 1 } }))).toBe(false);
     // A required field that is absent is refused, not read as undefined.
     expect(isFromPanel({ t: "send", threadId: ULID })).toBe(false);
     expect(isFromOverlay({ t: "pick", pickId, url: "http://x/", title: "T", snapshot: "<p>" })).toBe(false);
@@ -386,10 +399,11 @@ describe("messages", () => {
     const pickId = "c".repeat(32);
     const rect = { x: 0, y: 0, w: 1, h: 1 };
     // The capture names the pick it is for (spec §9.4).
-    expect(isFromOverlay({ t: "capture", rect, dpr: 1 })).toBe(false);
+    expect(isFromOverlay({ t: "capture", anchor, rect, dpr: 1, areas: null })).toBe(false);
     // The capture carries the pick's anchor, so the draft does not wait for the snapshot.
-    expect(isFromOverlay({ t: "capture", pickId, rect, dpr: 1 })).toBe(false);
-    expect(isFromOverlay({ t: "capture", pickId, anchor: { ...anchor, kind: "script" }, rect, dpr: 1 })).toBe(false);
+    expect(isFromOverlay({ t: "capture", pickId, rect, dpr: 1, areas: null })).toBe(false);
+    expect(isFromOverlay(cap({ anchor: { ...anchor, kind: "script" } }))).toBe(false);
+    expect(isFromWorker({ t: "measure", pickId: "short" })).toBe(false);
     expect(isFromOverlay({ t: "pick", pickId, anchor, url: "http://x/", title: "T", snapshot: "<p>", snapshotError: null })).toBe(false);
     // A serializer that failed sends no snapshot, and says so.
     expect(isFromOverlay({ t: "pick", pickId, url: "http://x/", title: "T", snapshot: null, snapshotError: "failed" })).toBe(true);
@@ -397,7 +411,7 @@ describe("messages", () => {
     expect(isFromWorker({ t: "close-composer", pickId, posted: false, reason: "timeout" })).toBe(true);
     expect(isFromWorker({ t: "close-composer", pickId, posted: false, reason: "other" })).toBe(false);
     expect(isFromWorker({ t: "composer-ready" })).toBe(false);
-    expect(isFromOverlay({ t: "capture", pickId: "C".repeat(32), rect, dpr: 1 })).toBe(false);
+    expect(isFromOverlay(cap({ pickId: "C".repeat(32) }))).toBe(false);
     // A quiet snapshot names the pending threads it covers.
     expect(isFromOverlay({ t: "quiet", url: "http://x/", title: "T", snapshot: "<p>" })).toBe(false);
     expect(isFromOverlay({ t: "quiet", url: "http://x/", title: "T", snapshot: "<p>", pending: ["x"] })).toBe(false);

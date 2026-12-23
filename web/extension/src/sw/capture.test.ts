@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { MAX_CLIP, captureClip, type CaptureEnv } from "./capture";
+import type { Areas, Rect } from "../messages";
+import { MAX_CLIP, captureClip as clipOf, type CaptureEnv } from "./capture";
+
+/** `captureClip` of a page that marks nothing, unless `areas` says so. */
+const captureClip = (e: CaptureEnv, windowId: number, rect: Rect, dpr: number, areas: Areas = { w: 1200, h: 800, boxes: [] }) => clipOf(e, windowId, rect, dpr, areas);
 
 function env(opts: { sizes?: number[]; fail?: string; bitmapFails?: boolean; shot?: [number, number] } = {}) {
+  /** What was done to each canvas, in order. */
+  const ops: unknown[][] = [];
   const strokes: number[][] = [];
   const canvases: number[][] = [];
   const styles: { strokeStyle?: string; lineWidth?: number }[] = [];
@@ -14,11 +20,11 @@ function env(opts: { sizes?: number[]; fail?: string; bitmapFails?: boolean; sho
       canvases.push([w, h]);
       const style: { strokeStyle?: string; lineWidth?: number } = {};
       styles.push(style);
-      const ctx = { drawImage() {}, strokeRect: (...a: number[]) => strokes.push(a), set strokeStyle(v: string) { style.strokeStyle = v; }, set lineWidth(v: number) { style.lineWidth = v; } };
-      return { getContext: () => ctx as unknown as CanvasRenderingContext2D, convertToBlob: async () => new Blob([new Uint8Array(sizes.shift() ?? 10)]) };
+      const ctx = { fillStyle: "", drawImage() { ops.push(["image"]); }, fillRect(...a: number[]): void { ops.push(["cover", this.fillStyle, ...a]); }, strokeRect: (...a: number[]) => { ops.push(["outline"]); strokes.push(a); }, set strokeStyle(v: string) { style.strokeStyle = v; }, set lineWidth(v: number) { style.lineWidth = v; } };
+      return { getContext: () => ctx as unknown as CanvasRenderingContext2D, convertToBlob: async () => { ops.push(["encode"]); return new Blob([new Uint8Array(sizes.shift() ?? 10)]); } };
     },
   };
-  return { e, strokes, canvases, styles };
+  return { e, ops, strokes, canvases, styles };
 }
 
 describe("captureClip", () => {
@@ -45,6 +51,25 @@ describe("captureClip", () => {
     expect(canvases[1]).toEqual([800, 533]);
     ({ e } = env({ sizes: [MAX_CLIP + 1, MAX_CLIP + 1, MAX_CLIP + 1, MAX_CLIP + 1] }));
     expect(await captureClip(e, 1, { x: 0, y: 0, w: 1, h: 1 }, 1)).toEqual({ error: "clip_too_large" });
+  });
+
+  it("covers what the page marks before anything is encoded, at every scale it tries", async () => {
+    const { e, ops } = env({ sizes: [MAX_CLIP + 1, 100], shot: [1200, 800] });
+    const areas = { w: 1200, h: 800, boxes: [{ x: 100, y: 50, w: 200, h: 40 }] };
+    expect("png" in (await captureClip(e, 1, { x: 0, y: 0, w: 1, h: 1 }, 1, areas))).toBe(true);
+    expect(ops).toEqual([
+      ["image"], ["cover", "#777777", 98, 48, 204, 44], ["outline"], ["encode"],
+      ["image"], ["cover", "#777777", 48, 23, 104, 24], ["outline"], ["encode"],
+    ]);
+  });
+
+  it("takes no screenshot of another shape than the page that was measured", async () => {
+    const boxes = [{ x: 100, y: 50, w: 200, h: 40 }];
+    const { e, ops } = env({ shot: [1200, 700] });
+    expect(await captureClip(e, 1, { x: 0, y: 0, w: 1, h: 1 }, 1, { w: 1200, h: 800, boxes })).toEqual({ error: "marked_area_unsure" });
+    expect(ops).toEqual([]);
+    // Nothing to cover, so nothing to misplace.
+    expect("png" in (await captureClip(e, 1, { x: 0, y: 0, w: 1, h: 1 }, 1))).toBe(true);
   });
 
   it("says when the tab holds no activeTab grant", async () => {

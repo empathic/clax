@@ -150,6 +150,7 @@ function boot(): Worker {
     fetch: d.fetch,
     toOverlay: (tabId, m) => toOverlay.push({ tabId, m }),
     capture: async (...a) => { captures.push(a); return { error: "no_capture_permission" }; },
+    measure: async () => null,
     inject: async tabId => { if (docs.has(tabId)) return false; docs.add(tabId); injected.push(tabId); return true; },
     present: async tabId => docs.has(tabId),
     store: area(session),
@@ -412,9 +413,10 @@ describe("the pick flow in the worker", () => {
   });
 
   it("sends capture, pick, quiet and cancel to the picks, and the rest to the tabs", async () => {
-    const r = await w.fromOverlay(4, 9, { t: "capture", pickId: PICK, anchor: ANCHOR, rect: { x: 1, y: 2, w: 3, h: 4 }, dpr: 2 }, URL1);
+    const areas = { w: 1200, h: 800, boxes: [{ x: 5, y: 6, w: 7, h: 8 }] };
+    const r = await w.fromOverlay(4, 9, { t: "capture", pickId: PICK, anchor: ANCHOR, rect: { x: 1, y: 2, w: 3, h: 4 }, dpr: 2, areas }, URL1);
     expect(r).toEqual({ t: "captured", pickId: PICK, ok: false, error: "no_capture_permission" });
-    expect(captures).toEqual([[9, { x: 1, y: 2, w: 3, h: 4 }, 2]]);
+    expect(captures).toEqual([[9, { x: 1, y: 2, w: 3, h: 4 }, 2, areas]]);
     expect(toOverlay.at(-1)).toEqual({ tabId: 4, m: { t: "open-composer", pickId: PICK, rect: { x: 1, y: 2, w: 3, h: 4 } } });
     await w.fromOverlay(4, 9, { t: "cancel", pickId: PICK }, URL1);
     expect(toOverlay.at(-1)).toEqual({ tabId: 4, m: { t: "close-composer", pickId: PICK, posted: false } });
