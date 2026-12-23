@@ -9059,8 +9059,9 @@ show it, so its frame stays blocked. To change that, its maker or their
 agent must publish it with this clax's ID in frame.share:" and this clax's
 ID, as text to copy. It has no control, and the sites can be approved all
 the same. A clax the viewer may not read, or whose read failed, is named by
-its ID and nothing is said of it. Each is read once per view of the page,
-or per opening of the panel, and only for a viewer who may approve. The
+its ID and nothing is said of it. Each is read once when the bar lists it,
+and again at each opening of the dialog or of the panel, and only for a
+viewer who may approve. The
 Permissions panel lists them as one row waiting for approval, with
 **Review**; the approved ones (the active `frame.sites`) as one row,
 "Other claxen (…)", "Approved for v<n>", whose **Revoke** withdraws
