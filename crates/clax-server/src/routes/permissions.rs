@@ -11,7 +11,8 @@
 //!   `pending_capabilities` showed, the version and declaration it names,
 //!   and of its `frame.sites` the waiting ones in `frames`.
 //! - `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes one
-//!   gated name out of the approval.
+//!   gated name out of the approval, or for `frame` its approved
+//!   `frame.sites`.
 //!
 //! Each serves the people who answer for the page, never the page itself
 //! or an agent: 403 `not_for_agents` for the owner's agents and `forbidden`
@@ -258,12 +259,17 @@ pub async fn approve(
     Ok(Json(v))
 }
 
-/// `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes gated
-/// capability `name` out of the approval, so the current version's
-/// declaration of it waits for approval again; `{withdrawn, in_force}`,
-/// `withdrawn` false when it was not approved. Grants made on approval stay
-/// (revoke them on their own routes). 400 `invalid_args` for a name that
-/// needs no approval; 403 `draft` for an app's draft.
+/// `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes `name`
+/// out of the approval, so the current version's declaration of it waits
+/// for approval again. `name` is a gated capability
+/// ([`clax_core::capabilities::GATED`]) or `frame`
+/// ([`clax_core::capabilities::withdrawable`]); for `frame` only its
+/// approved `frame.sites` are taken out, so each site waits again, while
+/// `frame.share`, which never waits, stays. `{withdrawn, in_force}`,
+/// `withdrawn` false when nothing of `name` was approved (for `frame`, no
+/// site), and then nothing changes. Grants made on approval stay (revoke
+/// them on their own routes). 400 `invalid_args` for any other name; 403
+/// `draft` for an app's draft.
 pub async fn withdraw(
     State(s): State<AppState>,
     d: DeniedToGrants,

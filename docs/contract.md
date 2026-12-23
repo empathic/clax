@@ -8917,7 +8917,8 @@ served with are described under "Security model"):
   own origin that posts the code to the frame (to B's origin alone) and
   closes once the frame acknowledges it; the frame redeems it beside its own partitioned state cookie
   and renders signed in, its holder checked on every request as anywhere
-  on the site. **Open in a tab** opens B top-level instead. The
+  on the site. **Open in a tab** opens B in a tab instead: B top-level
+  on a hosted Clax, B in the shell (`/a/<ID>`) on a local daemon. The
   bridge of a page framed by any page but the shell's behaves as it does
   top-level: it posts nothing to its parent, waits for no welcome, and its
   shell capabilities are unavailable at once (`db`, `assets`, `user` and
@@ -8986,11 +8987,13 @@ force as its `capabilities`. The artifact's event topic carries
   the declaration in force and leaves those grants to the owner's answer on
   the page's first use.
 - `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes one gated
-  name, or `frame`, out of the approval, so the current declaration of it
-  (for `frame`, each entry of `frame.sites`) waits again;
-  `{withdrawn, in_force}`, `withdrawn` false when it was not approved.
-  Grants stay until revoked on their own routes. 400 `invalid_args` for a
-  name that needs no approval; 403 `draft`; same origin only.
+  name out of the approval, so the current declaration of it waits again.
+  For `frame` it takes out only the approved `frame.sites`, so each entry
+  waits again, and `frame.share`, which never waits, stays.
+  `{withdrawn, in_force}`, `withdrawn` false when nothing of the name was
+  approved (for `frame`, no site), and then nothing changes. Grants stay
+  until revoked on their own routes. 400 `invalid_args` for any other name;
+  403 `draft`; same origin only.
 - `GET /api/artifacts/<id>/permissions`: `{version, declared, in_force,
   approved, pending, net: {declared, waiting, grants, granted}, sample:
   {granted, granted_at}, db_read: [{source_id, title, granted_at}]}`: what
@@ -9001,8 +9004,9 @@ In the Clax shell, the approval bar and its dialog name what waits in
 `frame.sites` last, as "other claxen", each clax by its ID, after its
 title where the viewer lists it (`GET /api/artifacts?artifact=<ID>`):
 `“Budget” (8r4m0nay3c5v)`. The title is cut to 40 characters, its double
-quotes shown as `'` and its control characters and direction marks as
-spaces, so it never stands in for the ID; the share line below names
+quotes shown as `'`, its brackets, commas, control characters and
+direction marks as spaces and each run shaped as an ID as `…`, so it
+never stands in for the ID nor reads as another entry; the share line below names
 claxen the same way. The
 Permissions panel lists them as one row waiting for approval, with
 **Review**; the approved ones (the active `frame.sites`) as one row,
@@ -9011,9 +9015,11 @@ Permissions panel lists them as one row waiting for approval, with
 rows, one line on who the active `frame.share` lets show this clax inside
 their pages: the claxen it names, or for `"*"` any website, even while the
 viewer is signed in to it. That line states the page's declaration and
-has no control. An approval or a withdrawal of a `frame.sites` entry
-reloads an open view of the current version at once, since what a page
-may frame is in its response's headers; any other change of `frame` is
+has no control. What a page may frame is in its response's headers, so a
+withdrawal of a `frame.sites` entry reloads every open view of the
+current version at once, as does an approval in the view that made it;
+an open view that only gained sites through an approval elsewhere offers
+Reload in its top bar instead. Any other change of `frame` is
 judged as a change of a name that needs no approval.
 
 All three are 404 for an unknown artifact. A change to the declaration
@@ -12844,7 +12850,11 @@ was made; and a run's end, sent until it is acknowledged.
   a clax other than the shell may frame it; never a draft artifact or a
   live page), is answered 200 with a page of the site in place of the
   sign-in redirect: a **Sign in to view** button and an **Open in a tab**
-  link (the same address, `target="_blank"`, `rel="noopener"`). It sets
+  link (`target="_blank"`, `rel="noopener"`; on a hosted Clax the same
+  address, on a local daemon the public origin's `/a/<ID>`, the clax in
+  the shell, as a top-level visit of the site there would end on the
+  refused `/site-signin`). When the browser blocks the tab the button
+  opens, the page says so and points to the link. It sets
   the browser's state in the partitioned state cookie, says nothing of the
   artifact, is `no-store`, and its `Content-Security-Policy` is
   `default-src 'none'; script-src 'nonce-<n>'; style-src 'nonce-<n>';
@@ -12889,9 +12899,13 @@ was made; and a run's end, sent until it is acknowledged.
   `/_clax/session?code=<code>&next=<path>&signin=frame`, which redeems it
   beside the frame's partitioned state cookie and sets the partitioned
   site cookie. A code that does not redeem there (another browser's, a
-  used one, or a browser that keeps even partitioned cookies from the
-  frame) lands back on the sign-in page, never on a redirect, so nothing
-  loops without a click and **Open in a tab** stays. A failed redemption
+  used one) lands back on the sign-in page, never on a redirect, so nothing
+  loops without a click and **Open in a tab** stays. When that redemption
+  sent none of the site's cookies, the browser did not keep the state
+  cookie the sign-in page set (it keeps even partitioned cookies from the
+  frame), so a sign-in in the frame cannot land: the page it lands on
+  instead says that this browser does not keep this frame's sign-in, sets
+  no state, has no button and offers only **Open in a tab**. A failed redemption
   without `signin=frame` (the shell's own handshake) is answered as
   before: the redirect to `/site-signin`, or in a frame that sent none of
   the site's cookies the no-cookie page, so a hosted Clax signs the

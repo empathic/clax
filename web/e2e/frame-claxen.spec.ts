@@ -3,7 +3,7 @@
 // B and B's `frame.share` names A (or `"*"`), now. Only B's live root
 // renders there; the bridge in it behaves as top-level.
 import type { Frame, Page } from "@playwright/test";
-import { test, expect, type Daemon, CONTRACT, api, approve, frameAt, openArtifact, publish, publishAs, registerSession } from "./fixtures";
+import { test, expect, type Daemon, CONTRACT, api, approve, contentFrame, frameAt, openArtifact, publish, publishAs, registerSession, streamLive } from "./fixtures";
 import { ownerCookie } from "./questions-helpers";
 import { walkthroughShot } from "./walkthrough";
 
@@ -75,7 +75,8 @@ async function placeholder(title: string): Promise<string> {
 
 /** The frame named `b` inside the shell's frame of `a`'s version `n`. */
 async function framedIn(page: Page, a: string, n: number): Promise<{ outer: Frame; inner: () => Frame | null }> {
-  // Off the shell first: an open shell reloads itself on a change of approval.
+  // Off the shell first, to a fresh view of A. A test that makes the open
+  // shell reload itself (a withdrawal) waits for that reload before this.
   await page.goto("about:blank");
   const outer = await openArtifact(page, d.base, a, n);
   return { outer, inner: () => outer.childFrames().find(f => f.name() === "b") ?? null };
@@ -151,21 +152,47 @@ test("without the approval, after it is withdrawn, and once the share is dropped
   // Waiting for approval: A's own policy frames nothing of B.
   let at = await framedIn(page, a, 2);
   await refusedBySrc(at.outer);
-  // Approved: it renders.
+  // Approved: it renders. The open shell, which approved nothing, only offers Reload.
   await approve(d.base, d.token, a);
   at = await framedIn(page, a, 2);
   await expect((await frameAt(page, new RegExp(`^${siteOf(b)}/$`))).locator("#ok")).toHaveText(/"db":true/);
-  // Withdrawn: A's page, revalidated, is refused B again.
+  // Withdrawn: the open shell reloads itself at once; once it has, A's
+  // page, opened again, is refused B. (Leaving while that reload is in
+  // flight races it: the reload can win over this test's navigation.)
+  await page.waitForLoadState("load");
+  const reloaded = page.waitForEvent("load");
   await api(d.base, d.token, `/api/artifacts/${a}/capability-approval/frame`, { method: "DELETE" });
+  await reloaded;
   at = await framedIn(page, a, 2);
   await refusedBySrc(at.outer);
-  // Approved again, then B's next version drops the share: refused by B.
+  // Approved again (the open shell, which approved nothing, only offers
+  // Reload), then B's next version drops the share: refused by B.
   await approve(d.base, d.token, a);
   at = await framedIn(page, a, 2);
   await expect((await frameAt(page, new RegExp(`^${siteOf(b)}/$`))).locator("#ok")).toHaveText(/"db":true/);
   await nextVersion("Shared to A", b, 1, FRAMED, FRAMED_DB);
   await navigate(at.outer, `${siteOf(b)}/`);
   await expect.poll(() => at.inner()?.url()).toBe(REFUSED);
+});
+
+test("a withdrawal reaches a shell that is open on the framing page: it reloads itself, and the framed clax is refused", async ({ page }) => {
+  const a = await placeholder("Embedder");
+  const b = await worldClax("Shared to A", FRAMED, { ...FRAMED_DB, frame: { share: [a] } });
+  await nextVersion("Embedder", a, 1, framing(`${siteOf(b)}/`), { frame: { sites: [b] } });
+  await approve(d.base, d.token, a);
+  const { outer } = await framedIn(page, a, 2);
+  await expect((await frameAt(page, new RegExp(`^${siteOf(b)}/$`))).locator("#ok")).toHaveText(/"db":true/);
+  await streamLive(page);
+  await page.waitForLoadState("load");
+  // The shell's own reload, heard as its document loading again: this test navigates nowhere.
+  const reloaded = page.waitForEvent("load");
+  await api(d.base, d.token, `/api/artifacts/${a}/capability-approval/frame`, { method: "DELETE" });
+  await reloaded;
+  expect(new URL(page.url()).pathname).toBe(`/a/${a}`);
+  const again = await contentFrame(page, a, 2);
+  expect(again).not.toBe(outer);
+  // A's page, served again, has B out of its frame-src.
+  await expect.poll(() => again.evaluate(o => (window as unknown as { refused: string[] }).refused.some(r => r.startsWith(`frame-src ${o}`)), siteOf(b))).toBe(true);
 });
 
 /** A private clax's page: it says who its runtime knows the viewer as. */

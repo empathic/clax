@@ -5687,6 +5687,12 @@ fn signin_page(h: &reqwest::header::HeaderMap, html: &str) -> (String, String) {
         html.contains("target=\"_blank\" rel=\"noopener\">Open in a tab</a>"),
         "{html}"
     );
+    // A blocked tab (`open` answers null) is said, pointing to the link.
+    assert!(
+        html.contains("w=open(U,\"_blank\");if(!w)document.getElementById(\"blocked\").hidden=!1")
+            && html.contains("<p id=\"blocked\" hidden>This browser blocked the sign-in tab"),
+        "{html}"
+    );
     // A code taken from the window it opened, at its own origin, is
     // acknowledged to that window alone before the frame redeems it.
     assert!(
@@ -5703,6 +5709,33 @@ e.source.postMessage({type:\"clax:site-code-taken\"},location.origin);location.r
         "{url} {state}"
     );
     (state, url)
+}
+
+/// The framed sign-in page's variant for a browser that did not keep the
+/// frame's state cookie: it says so, sets no state, has no sign-in button,
+/// and offers only **Open in a tab**, to `open`.
+fn cookies_not_kept_page(h: &reqwest::header::HeaderMap, html: &str, open: &str) {
+    assert!(
+        cookies(h)
+            .iter()
+            .all(|c| !c.starts_with("clax_site_state=")),
+        "{:?}",
+        cookies(h)
+    );
+    assert!(
+        html.contains("<p>This browser does not keep this frame's sign-in.</p>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("Sign in to view") && !html.contains("/site-signin"),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "<a href=\"{open}\" target=\"_blank\" rel=\"noopener\">Open in a tab</a>"
+        )),
+        "{html}"
+    );
 }
 
 /// A state of a state's form (43 base64url characters).
@@ -5744,6 +5777,11 @@ async fn a_frame_of_a_private_root_another_clax_may_show_gets_the_sign_in_page()
                     "{}/site-signin?host={host}&next={next}&state={state}&frame=1",
                     site.origin
                 )
+            );
+            // On a hosted Clax, Open in a tab is the site's own address.
+            assert!(
+                html.contains(&format!("<a href=\"{path}\" target=\"_blank\"")),
+                "{html}"
             );
             // Nothing of the artifact.
             assert!(!html.contains("secret") && !html.contains("<h1>"), "{html}");
@@ -6028,8 +6066,11 @@ async fn a_frames_code_signs_in_no_other_browser_and_a_failed_one_lands_on_the_s
     )));
     // Presented in another browser (no state, another state, a top-level
     // visit with no state), a code signs no one in; a frame that fails
-    // lands back on the sign-in page, its button and link still there, with
-    // no redirect to follow.
+    // lands back on the sign-in page, with no redirect to follow: its button
+    // and link still there where the frame kept a state cookie, and where
+    // it sent none of the site's cookies (the browser did not keep the
+    // state cookie the sign-in page set), a page that says so and offers
+    // the link alone.
     for (framed, state) in [(true, None), (true, Some(OTHER_STATE)), (false, None)] {
         let r = tab(&site, &owner, &url).await;
         let code = code_in(r.headers()[LOCATION].to_str().unwrap());
@@ -6048,9 +6089,9 @@ async fn a_frames_code_signs_in_no_other_browser_and_a_failed_one_lands_on_the_s
                 nonce_policy(&p, &format!("frame-ancestors 'self' {} *", site.origin)),
                 "{p}"
             );
-            let (now, _) = signin_page(&h, &html);
-            if let Some(s) = state {
-                assert_eq!(now, s);
+            match state {
+                Some(s) => assert_eq!(signin_page(&h, &html).0, s),
+                None => cookies_not_kept_page(&h, &html, "/"),
             }
         } else {
             assert_eq!(r.status(), 302);
@@ -6152,6 +6193,21 @@ async fn a_local_owners_tab_signs_the_frame_in() {
         url.starts_with(&format!("http://localhost:{port}/site-signin?")),
         "{url}"
     );
+    // Open in a tab leads to the clax in the shell on the public origin,
+    // never to the site top-level, which would be sent to a /site-signin
+    // the local gate refuses.
+    assert!(
+        html.contains(&format!(
+            "<a href=\"http://localhost:{port}/a/{aid}\" target=\"_blank\" rel=\"noopener\">Open in a tab</a>"
+        )),
+        "{html}"
+    );
+    // A failed redemption in a frame that kept no cookie: the variant, its
+    // link to the shell too.
+    let r = redeem_framed(&ts, &aid, "nope", true, None).await;
+    assert_eq!(r.status(), 200);
+    let (h, html) = page_of(r).await;
+    cookies_not_kept_page(&h, &html, &format!("http://localhost:{port}/a/{aid}"));
     let raw = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()

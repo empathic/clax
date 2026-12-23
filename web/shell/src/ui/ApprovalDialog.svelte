@@ -7,8 +7,13 @@
   // the panel closes it, and focus goes back to where it was.
   // It sits at the stage's root, not in the stage's foot, whose pointer
   // events are off. A clax waiting to be framed is named by its ID, after
-  // its title where `titles` has it (`claxName`). Approve hands back the `pending` the
-  // dialog shows, the one declaration and list of claxen to approve.
+  // its title where `titles` has it (`claxName`). The dialog shows the
+  // `pending` it opened with, and Approve hands back that one, the
+  // declaration and list of claxen the person read; should the live
+  // `pending` change while it is open (a withdrawal elsewhere makes more
+  // claxen wait under the same digest), it closes back to the bar, which
+  // shows the new list, so one click never approves what was not shown.
+  import { untrack } from "svelte";
   import type { PendingCapabilities } from "../api";
   import { type ClaxTitles, pendingItems } from "../caps/approval";
   import { inertOutside, trapTab } from "./modal";
@@ -27,7 +32,12 @@
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); return; }
     if (panel) trapTab(e, panel);
   }
-  const items = $derived(pendingItems(pending, owner, titles));
+  const shown = untrack(() => pending);
+  const same = (a: PendingCapabilities, b: PendingCapabilities) =>
+    JSON.stringify([a.version, a.declaration_sha256, a.capabilities, a.hosts, a.frames ?? []]) === JSON.stringify([b.version, b.declaration_sha256, b.capabilities, b.hosts, b.frames ?? []]);
+  const changed = $derived(!same(shown, pending));
+  $effect(() => { if (changed) onClose(); });
+  const items = $derived(pendingItems(shown, owner, titles));
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -36,7 +46,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div class="approval-panel" role="dialog" aria-modal="true" aria-labelledby="approval-title" tabindex="-1" bind:this={panel} onkeydown={keydown}>
     <h2 id="approval-title">Let “{title}” use these?</h2>
-    <p class="sub">Version {pending.version} asks for:</p>
+    <p class="sub">Version {shown.version} asks for:</p>
     <ul>
       {#each items as i (i.name)}
         <li><strong>{i.label}</strong><span>{i.detail}</span></li>
@@ -44,7 +54,7 @@
     </ul>
     <div class="foot">
       <button type="button" {@attach focus} onclick={() => { onClose(); onNotNow(); }}>Not now</button>
-      <button type="button" class="primary" disabled={busy} onclick={() => { const shown = pending; onClose(); onApprove(shown); }}>Approve</button>
+      <button type="button" class="primary" disabled={busy || changed} onclick={() => { if (changed) return; onClose(); onApprove(shown); }}>Approve</button>
     </div>
   </div>
 </div>
