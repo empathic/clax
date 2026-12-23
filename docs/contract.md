@@ -421,27 +421,44 @@ off the legacy runtime). A warning never refuses the publish; a version
 with nothing to warn of carries no `warnings`.
 
 `warnings` also names each other clax the version cannot frame as it
-stands (see "Framing other claxen"), one string each, reading the same
-files whatever the root contract. Of the HTML pages that hold an
-`<iframe>`, `<frame>`, `<embed>` or `<object>`, their text, markup and
-inline scripts alike:
+stands (see "Framing other claxen"), one string each, whatever the root
+contract. It reads the same files, except that a version that stays on the
+legacy root is read only in the files the publish sends. Of the HTML pages
+that hold an `<iframe>` or a `<frame>`, each clax is named by the first of
+these that holds:
 
-- one a page names by its shell address, `<shell>/a/<ID>`, which is for a
-  link and is blocked in a frame;
-- one a page names by its site origin that the version does not list in
-  `frame.sites` (nothing is said at `unrestricted`, which needs no list).
+- a frame's `src` is its shell address, `<shell>/a/<ID>`, or that path
+  alone: the address is for a link and is blocked in a frame;
+- a frame's `src` is on its site, and the version does not list it in
+  `frame.sites`;
+- the page's text, markup and inline scripts alike, holds its shell
+  address, and the version does not list it in `frame.sites` (the shell
+  address of one it lists is taken for a link);
+- the text holds its site origin, and the version does not list it;
+- the text holds its ID as a quoted string, the version does not list it,
+  and it is a clax the publisher may read.
 
-A page's text does not say whether an address is linked or framed, so
-these say what holds if the page frames it: the site root to frame
-instead, the `frame.sites` this version declares and the `frame.share` the
-other clax must declare. The artifact itself is never named, nor a clax
-that is declared and named by its site origin; at most 16 are. Then comes
-each clax in the version's `frame.sites` whose active declaration does not
-let this one frame it, when the publisher may read that clax; one they may
-not read, like one that does not exist, is not mentioned. An address in
-another file, or put together at run time, is not seen. A ClaxBot run
-reads the same of its draft: the addresses as `frame` problems of
-`draft.check()`, and all of it in the `warnings` of `draft.publish()`.
+The first two are blocked as the page stands. The text does not say whether
+the others are framed, so those warnings say what holds if the page shows
+the clax in an `<iframe>`. Each gives the site root to frame, the
+`frame.sites` this version declares and the `frame.share` the other clax
+must declare. At `unrestricted`, which needs no list, nothing is said of a
+clax the version does not list, but of its shell address: in a frame's
+`src`, or in the text of a page that names it in no other way. The artifact
+itself is never named, at most 16 claxen are, and only the first 256 the
+pages name are read. Then comes each clax in the version's `frame.sites`
+whose active declaration does not let this one frame it, when the publisher
+may read that clax. One they may not read, like one that does not exist, is
+not mentioned there or for a quoted ID. A page that makes its iframe in
+script alone, an address in another file, and an ID put together from parts
+are not seen. When the warnings cannot be worked out, the answer goes
+without them.
+
+A ClaxBot run's `draft.check()` reads the same of its draft: the first two
+as `frame` problems, and the shell addresses and site origins in the text as
+`notes`, which do not make the check fail. The quoted IDs, and the claxen
+that do not share yet, are in the `warnings` of `draft.publish()` alone,
+which holds all of these.
 
 With `tags`, the tool first reads the tags there are (`GET /api/tags`): a
 name that is none fails the call with `unknown_tag`, naming the tags there
