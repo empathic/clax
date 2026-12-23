@@ -2,7 +2,7 @@
 //! refuses it, and keeps every tree it is given.
 
 use crate::Store;
-use clax_core::packs::{PackRefused, VersionCheck, VersionTree};
+use clax_core::packs::{Described, PackRefused, VersionCheck, VersionTree};
 use clax_core::{ArtifactId, Result};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +39,7 @@ impl Check {
 
 #[async_trait::async_trait]
 impl VersionCheck for Check {
-    async fn check(&self, tree: &VersionTree<'_>) -> Result<()> {
+    async fn check(&self, tree: &VersionTree<'_>) -> Result<Option<Described>> {
         let mut read = BTreeMap::new();
         for path in tree.files.keys() {
             if (path == "clax.json" || path.starts_with("packs/"))
@@ -69,7 +69,7 @@ impl VersionCheck for Check {
             }
             .into());
         }
-        Ok(())
+        Ok(None)
     }
 }
 

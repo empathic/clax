@@ -83,7 +83,7 @@ impl TreeRead for Files {
     }
 }
 
-async fn check_of(check: &PackCheck, files: &Files) -> Result<()> {
+async fn check_of(check: &PackCheck, files: &Files) -> Result<Option<Described>> {
     let id = ArtifactId::generate();
     let metas = files.metas();
     let manifest = files.bytes.get(CLAX_JSON).cloned().unwrap_or_default();
@@ -185,11 +185,21 @@ async fn a_pack_with_a_refusal_is_refused_naming_each_file_place_and_code() {
 async fn the_same_pack_files_are_passed_again_without_a_read() {
     let check = PackCheck::for_daemon();
     let files = board_with(&[("index.html", "<p>1")]);
-    check_of(&check, &files).await.unwrap();
+    let first = check_of(&check, &files).await.unwrap().unwrap();
     assert_eq!(files.reads.load(Ordering::Relaxed), BOARD.len());
-    // Another page, the same packs: nothing read.
+    // What it passed is described: the board as the page loads it.
+    let packs = described(&first.bytes).unwrap();
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].name, "board");
+    assert_eq!(packs[0].library, ["cards", "move", "columns.list"]);
+    assert!(packs[0].module.is_some());
+    assert_eq!(
+        described(br#"{"format": 0, "packs": []}"#).map(|p| p.len()),
+        None
+    );
+    // Another page, the same packs: nothing read, the same description.
     let again = board_with(&[("index.html", "<p>2")]);
-    check_of(&check, &again).await.unwrap();
+    assert_eq!(check_of(&check, &again).await.unwrap(), Some(first));
     assert_eq!(again.reads.load(Ordering::Relaxed), 0);
     // A module changed: read and checked again.
     let changed = board_with(&[(
@@ -204,11 +214,13 @@ async fn the_same_pack_files_are_passed_again_without_a_read() {
     let mut metas = unknown.metas();
     metas.get_mut("packs/board/lib.js").unwrap().sha256 = None;
     let listed = vec!["board".to_string()];
-    check
+    let none = check
         .check(&VersionTree::new(&id, 3, &listed, &metas, &unknown))
         .await
         .unwrap();
     assert_eq!(unknown.reads.load(Ordering::Relaxed), BOARD.len());
+    // Files with no name of their own have no description to keep.
+    assert_eq!(none, None);
 }
 
 #[tokio::test]

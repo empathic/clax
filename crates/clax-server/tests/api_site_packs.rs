@@ -232,6 +232,87 @@ async fn a_pack_is_read_at_the_version_the_page_is() {
     assert!(new.contains("// The board's documents, again."), "{new}");
 }
 
+/// The file the store keeps `aid`'s packs' description in: the one asset
+/// of its named `packs-<key>.json`.
+fn description_file(ts: &TestServer, aid: &str) -> std::path::PathBuf {
+    let id = clax_core::ArtifactId::parse(aid).unwrap();
+    let mut kept: Vec<_> = std::fs::read_dir(ts.home.assets_dir(&id))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            name.starts_with("packs-") && name.ends_with(".json")
+        })
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    kept.remove(0)
+}
+
+/// The board with a comment of its own in `docs.js`, so that no other
+/// test's packs are the same files.
+fn board_of(mark: &str) -> Value {
+    let docs = board_file("packs/board/docs.js").replace(
+        "// The board's documents as its operations read them.",
+        &format!("// The board's documents, {mark}."),
+    );
+    with_page(
+        board_files(&[("packs/board/docs.js", Some(&docs))]),
+        "<p>board",
+    )
+}
+
+#[tokio::test]
+async fn a_pack_is_served_from_the_description_kept_when_its_version_was_checked() {
+    let ts = TestServer::spawn().await;
+    let aid = publish(&ts, board_of("kept at publish")).await;
+    let cookie = ts.site_cookie(&aid).await;
+    let me = Some(cookie.as_str());
+    // The publish kept the description; what the page is served is what
+    // that file says, so serving it read and checked no pack file.
+    let file = description_file(&ts, &aid);
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept["format"], 1);
+    assert_eq!(kept["packs"][0]["name"], "board");
+    kept["packs"][0]["library"] = json!(["only.this"]);
+    std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+    let (s, v) = json_of(&ts, &aid, me, "packs/board?version=1").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["library"], json!(["only.this"]));
+}
+
+#[tokio::test]
+async fn a_pack_with_no_description_in_this_format_is_described_once_and_kept() {
+    let ts = TestServer::spawn().await;
+    let aid = publish(&ts, board_of("described at the first load")).await;
+    let cookie = ts.site_cookie(&aid).await;
+    let me = Some(cookie.as_str());
+    let file = description_file(&ts, &aid);
+    std::fs::write(&file, br#"{"format": 0, "packs": []}"#).unwrap();
+    let (s, v) = json_of(&ts, &aid, me, "packs/board?version=1").await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["library"], json!(["cards", "move", "columns.list"]));
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept["format"], 1);
+    assert_eq!(kept["packs"][0]["name"], "board");
+}
+
+#[tokio::test]
+async fn a_fork_keeps_the_description_of_the_packs_it_carries() {
+    let ts = TestServer::spawn().await;
+    let aid = publish(&ts, board_of("carried by a fork")).await;
+    let res = ts
+        .post_json(&format!("/api/artifacts/{aid}/fork"), json!({}))
+        .await;
+    let status = res.status().as_u16();
+    let v: Value = res.json().await.unwrap();
+    assert_eq!(status, 201, "{v}");
+    let fork = v["artifact"]["id"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read(description_file(&ts, fork)).unwrap(),
+        std::fs::read(description_file(&ts, &aid)).unwrap()
+    );
+}
+
 /// A visitor's cookie on `aid`'s world-open site.
 async fn visitor(ts: &TestServer, aid: &str) -> String {
     ts.store

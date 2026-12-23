@@ -16,8 +16,10 @@
 //! refuses it ([`CODE_INVALID_PACK`], [`CoreError::PackRefused`]). A store
 //! with no check installed refuses a version that lists packs
 //! ([`CODE_PACKS_UNAVAILABLE`]) instead of recording packs nothing
-//! checked. Nothing is recorded beside the version's files: what a pack
-//! is, the version's files say.
+//! checked. What a pack is, the version's files say. A check may hand the
+//! store what it worked out of them ([`Described`]), which the store keeps
+//! beside the artifact's assets ([`description_asset`]) so that serving a
+//! pack reads it and checks nothing again.
 
 use crate::model::FileMeta;
 use crate::{ArtifactId, CoreError, Result};
@@ -127,12 +129,35 @@ impl<'a> VersionTree<'a> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 pub trait VersionCheck: Send + Sync {
-    /// Passes `tree`, or refuses it.
+    /// Passes `tree`, or refuses it. A pass may carry what the check
+    /// worked out of the version's packs, for the store to keep.
     ///
     /// # Errors
     /// [`CoreError::PackRefused`] naming what refuses the version; the
     /// content store's, for a file that could not be read.
-    async fn check(&self, tree: &VersionTree<'_>) -> Result<()>;
+    async fn check(&self, tree: &VersionTree<'_>) -> Result<Option<Described>>;
+}
+
+/// What a [`VersionCheck`] worked out of the packs of a version it passed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Described {
+    /// Names the files it was made of: lowercase hexadecimal, the same for
+    /// the same files whatever version or artifact holds them.
+    pub key: String,
+    /// The description, in the check's own format.
+    pub bytes: Vec<u8>,
+}
+
+/// The asset of `artifact` that holds the [`Described`] whose key is
+/// `key`: `packs-<key>.json`. No asset row names it, so no asset route
+/// serves it, and it goes when the artifact's assets do.
+#[must_use]
+pub fn description_asset(artifact: &ArtifactId, key: &str) -> crate::content::AssetKey {
+    crate::content::AssetKey {
+        artifact: artifact.clone(),
+        id: format!("packs-{key}"),
+        ext: "json".into(),
+    }
 }
 
 /// Why a version that lists packs is refused: a code a client acts on

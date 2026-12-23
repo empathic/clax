@@ -343,7 +343,7 @@ pub struct Library {
 
 /// Where one module of a pack is in its page module: its first line
 /// there, and how many lines it has.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleLines {
     /// Its path from the pack's directory.
     pub path: String,
@@ -355,7 +355,7 @@ pub struct ModuleLines {
 
 /// The module the clax's page loads of a pack (section 6.1): its text,
 /// and where each of the pack's modules is in it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PageModule {
     pub text: String,
     /// Each module of the library, `lib.js` first, then in the order

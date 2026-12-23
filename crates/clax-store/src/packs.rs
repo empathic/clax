@@ -21,8 +21,14 @@
 //!   version of an artifact with no `packs/` path reads no file for this,
 //!   and every version that lists packs is checked, whatever the versions
 //!   below it were.
-//! - **What is recorded.** Nothing beside the version: its packs are its
-//!   files, and whoever needs a pack reads them.
+//! - **What is kept.** A version's packs are its files. What the check
+//!   worked out of them ([`clax_core::packs::Described`]) is kept as an
+//!   asset of the artifact before the version is written
+//!   ([`Store::keep_pack_description`]), named by the files it was made
+//!   of, so serving a pack reads it ([`Store::pack_description`]) and
+//!   checks nothing. It is written again for the same files, and stays
+//!   when the version is then not recorded: it says nothing of any
+//!   version, only of those files.
 //! - **With no check installed** ([`Store::set_version_check`]), a version
 //!   that lists packs is refused `packs_unavailable`: a store nobody
 //!   configured never records a pack nothing checked.
@@ -32,7 +38,7 @@ use clax_core::content::ContentStore;
 use clax_core::manifest::MANIFEST_PATH;
 use clax_core::model::FileMeta;
 use clax_core::packs::{
-    TreeRead, VersionCheck, VersionTree, is_pack_path, listed, packs_unavailable,
+    TreeRead, VersionCheck, VersionTree, description_asset, is_pack_path, listed, packs_unavailable,
 };
 use clax_core::publish::{DecodedFile, FileChange, ValidatedPublish};
 use clax_core::{ArtifactId, CoreError, Result};
@@ -136,8 +142,37 @@ impl Store {
             below: expected,
             p,
         };
-        check
+        let described = check
             .check(&VersionTree::new(id, expected + 1, &packs, &files, &reader))
+            .await?;
+        if let Some(d) = described {
+            self.keep_pack_description(id, &d.key, &d.bytes).await?;
+        }
+        Ok(())
+    }
+
+    /// The description kept for the pack files `key` names, of artifact
+    /// `id`; `None` when none is kept.
+    ///
+    /// # Errors
+    /// The content store's.
+    pub async fn pack_description(&self, id: &ArtifactId, key: &str) -> Result<Option<Vec<u8>>> {
+        self.content.read_asset(&description_asset(id, key)).await
+    }
+
+    /// Keeps `bytes` as the description of the pack files `key` names, of
+    /// artifact `id`, replacing any kept for them.
+    ///
+    /// # Errors
+    /// The content store's.
+    pub async fn keep_pack_description(
+        &self,
+        id: &ArtifactId,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.content
+            .put_asset(&description_asset(id, key), bytes)
             .await
     }
 
@@ -164,9 +199,13 @@ impl Store {
             id: from,
             n,
         };
-        check
+        let described = check
             .check(&VersionTree::new(to, 1, &packs, files, &reader))
-            .await
+            .await?;
+        if let Some(d) = described {
+            self.keep_pack_description(to, &d.key, &d.bytes).await?;
+        }
+        Ok(())
     }
 
     /// Refuses a copy of version `n` of `id`, whose files are `files`, that

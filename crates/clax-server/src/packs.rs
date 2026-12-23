@@ -19,6 +19,9 @@
 //!   any other. A version whose packs' files are those of a version it
 //!   passed before (by their SHA-256, which the store knows without
 //!   reading them) is passed from a small cache, reading nothing.
+//! - A version it passes is described ([`Described`]): what the clax's
+//!   page needs of each pack ([`PagePack`]), which the store keeps as an
+//!   asset of the artifact named by those files.
 //! - A file over its size limit (`clax_pack::file_limit`, step `B3`), by
 //!   the size the store recorded, is refused `too_large` before any file
 //!   is read; the version's refusal then names those files alone.
@@ -31,12 +34,16 @@
 //!
 //! Every Clax, a native daemon, local or hosted, and the hosted Worker,
 //! installs it ([`install`]); a store with no check refuses a version that
-//! lists packs (`packs_unavailable`). Nothing is recorded beside the
-//! version: a pack is its files, which [`page_pack`] reads and checks
-//! again, once for each set of files.
+//! lists packs (`packs_unavailable`). [`page_pack`] serves a pack from
+//! the description kept when its version was checked, so the server of a
+//! clax's site parses nothing. Only when none is kept in the format this
+//! build writes (a version an earlier build described) does it read and
+//! check the version's files, once, and keep the description.
 
 use clax_core::model::FileMeta;
-use clax_core::packs::{CODE_INVALID_PACK, PackRefused, TreeRead, VersionCheck, VersionTree};
+use clax_core::packs::{
+    CODE_INVALID_PACK, Described, PackRefused, TreeRead, VersionCheck, VersionTree,
+};
 use clax_core::{ArtifactId, CoreError, Result};
 use clax_pack::{
     CLAX_JSON, Code, PACKS_DIR, Place, Refusal, Report, Settings, Step, file_limit, too_large,
@@ -47,8 +54,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-/// How many checked sets of pack files [`PackCheck`] and
-/// [`check_version`] keep: as many checked surface definitions as the
+/// How many described sets of pack files [`PackCheck`] and
+/// [`page_pack`] keep in memory: as many checked surface definitions as the
 /// server keeps ready elsewhere (`clax_bot::bot_surfaces::HubLimits::definitions`),
 /// the same kind of memo.
 #[must_use]
@@ -61,8 +68,9 @@ pub fn cached() -> usize {
 pub struct PackCheck {
     settings: Settings,
     reserved: Reserved,
-    /// The [`files_key`]s of the sets of files it passed, newest last.
-    passed: Mutex<VecDeque<String>>,
+    /// The description of each set of files it passed, by [`files_key`],
+    /// newest last.
+    passed: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
 }
 
 impl PackCheck {
@@ -87,18 +95,21 @@ impl PackCheck {
         )
     }
 
-    fn was_passed(&self, key: &str) -> bool {
+    fn was_passed(&self, key: &str) -> Option<Arc<Vec<u8>>> {
         let passed = self.passed.lock().unwrap_or_else(|e| e.into_inner());
-        passed.iter().any(|k| k == key)
+        passed
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, d)| d.clone())
     }
 
-    fn keep(&self, key: String) {
+    fn keep(&self, key: String, description: Arc<Vec<u8>>) {
         let mut passed = self.passed.lock().unwrap_or_else(|e| e.into_inner());
-        passed.retain(|k| *k != key);
+        passed.retain(|(k, _)| *k != key);
         if passed.len() >= cached() {
             passed.pop_front();
         }
-        passed.push_back(key);
+        passed.push_back((key, description));
     }
 
     /// The static checks' report on the `clax.json` and `packs/` files of
@@ -186,17 +197,29 @@ impl TreeRead for TreeFiles<'_, '_> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl VersionCheck for PackCheck {
-    async fn check(&self, tree: &VersionTree<'_>) -> Result<()> {
+    async fn check(&self, tree: &VersionTree<'_>) -> Result<Option<Described>> {
         let paths: Vec<&String> = tree.files.keys().filter(|p| read_by_check(p)).collect();
         let key = files_key(tree.files, &paths);
-        if key.as_deref().is_some_and(|k| self.was_passed(k)) {
-            return Ok(());
+        if let Some(key) = &key
+            && let Some(kept) = self.was_passed(key)
+        {
+            return Ok(Some(Described {
+                key: key.clone(),
+                bytes: kept.to_vec(),
+            }));
         }
-        self.validate(tree.files, &TreeFiles(tree)).await?;
-        if let Some(key) = key {
-            self.keep(key);
-        }
-        Ok(())
+        let (report, _) = self.validate(tree.files, &TreeFiles(tree)).await?;
+        // Files whose hashes are not all known have no name to keep a
+        // description under: the page's load describes them.
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        let bytes = Arc::new(describe(&page_packs(&report)));
+        self.keep(key.clone(), bytes.clone());
+        Ok(Some(Described {
+            key,
+            bytes: bytes.to_vec(),
+        }))
     }
 }
 
@@ -273,54 +296,107 @@ fn refused(report: &Report) -> CoreError {
 /// A version's check: the check's report and the files it read.
 pub type Checked = (Report, BTreeMap<String, Vec<u8>>);
 
-/// [`Checked`]s by the [`files_key`] of the files they were made of.
-type CheckCache = VecDeque<(String, Arc<Checked>)>;
+/// The format [`describe`] writes; [`described`] reads no other.
+const DESCRIPTION_FORMAT: u32 = 1;
 
-/// The [`Checked`] of a set of pack files, by [`files_key`], newest last:
-/// the same files check the same, whatever artifact or version holds them.
-static CHECKED: std::sync::LazyLock<Mutex<CheckCache>> =
+/// A description as it is kept: its format, and each valid pack.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Description {
+    format: u32,
+    packs: Vec<PagePack>,
+}
+
+/// Each valid pack of `report`, as the clax's page loads it.
+fn page_packs(report: &Report) -> Vec<PagePack> {
+    report.valid.iter().map(PagePack::of).collect()
+}
+
+/// `packs` as a kept description.
+fn describe(packs: &[PagePack]) -> Vec<u8> {
+    let d = Description {
+        format: DESCRIPTION_FORMAT,
+        packs: packs.to_vec(),
+    };
+    serde_json::to_vec(&d).unwrap_or_default()
+}
+
+/// The packs of a kept description; `None` for bytes that are not one in
+/// the format this build writes.
+fn described(bytes: &[u8]) -> Option<Vec<PagePack>> {
+    let d: Description = serde_json::from_slice(bytes).ok()?;
+    (d.format == DESCRIPTION_FORMAT).then_some(d.packs)
+}
+
+/// Described sets of pack files by their [`files_key`].
+type DescribedCache = VecDeque<(String, Arc<Vec<PagePack>>)>;
+
+/// The packs of a set of pack files, by [`files_key`], newest last: the
+/// same files describe the same, whatever artifact or version holds them.
+static DESCRIBED: std::sync::LazyLock<Mutex<DescribedCache>> =
     std::sync::LazyLock::new(|| Mutex::new(VecDeque::new()));
 
-/// The check's report over the `clax.json` and `packs/` files of version
-/// `n` of `id`, and those files by path from the clax's root, refusals
-/// and all. Made once for each set of files (by their SHA-256) among the
-/// last [`cached`], the check run on the runtime's blocking pool.
+/// The packs of version `n` of `id`, whose files are `files`, as its page
+/// loads them: from memory, else from the description kept when the
+/// version was checked, else (none kept in this build's format) from the
+/// version's files, read and checked on the runtime's blocking pool, and
+/// then kept.
 ///
 /// # Errors
-/// `NotFound` for a missing version; the content store's.
-pub async fn check_version(st: &Store, id: &ArtifactId, n: u32) -> Result<Arc<Checked>> {
-    let v = st.get_version(id, n)?.ok_or(CoreError::NotFound)?;
-    let paths: Vec<&String> = v.files.keys().filter(|p| read_by_check(p)).collect();
-    let key = files_key(&v.files, &paths);
-    let cache = |k: &str| {
-        let kept = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
-        kept.iter().find(|(x, _)| x == k).map(|(_, c)| c.clone())
-    };
-    if let Some(hit) = key.as_deref().and_then(cache) {
-        return Ok(hit);
-    }
-    let mut files = BTreeMap::new();
-    for path in paths {
-        if let Some((bytes, _)) = st.read_file_async(id, n, path).await? {
-            files.insert(path.clone(), bytes);
+/// The content store's.
+async fn version_packs(
+    st: &Store,
+    id: &ArtifactId,
+    n: u32,
+    files: &BTreeMap<String, FileMeta>,
+) -> Result<Arc<Vec<PagePack>>> {
+    let paths: Vec<&String> = files.keys().filter(|p| read_by_check(p)).collect();
+    let key = files_key(files, &paths);
+    if let Some(key) = &key {
+        let hit = {
+            let kept = DESCRIBED.lock().unwrap_or_else(|e| e.into_inner());
+            kept.iter().find(|(k, _)| k == key).map(|(_, p)| p.clone())
+        };
+        if let Some(hit) = hit {
+            return Ok(hit);
         }
     }
-    let checked = Arc::new(PackCheck::for_daemon().report_of(files).await?);
+    let kept = match &key {
+        Some(key) => st.pack_description(id, key).await?,
+        None => None,
+    };
+    let packs = match kept.as_deref().and_then(described) {
+        Some(packs) => packs,
+        None => {
+            let mut read = BTreeMap::new();
+            for path in paths {
+                if let Some((bytes, _)) = st.read_file_async(id, n, path).await? {
+                    read.insert(path.clone(), bytes);
+                }
+            }
+            let (report, _) = PackCheck::for_daemon().report_of(read).await?;
+            let packs = page_packs(&report);
+            if let Some(key) = &key {
+                st.keep_pack_description(id, key, &describe(&packs)).await?;
+            }
+            packs
+        }
+    };
+    let packs = Arc::new(packs);
     if let Some(key) = key {
-        let mut kept = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = DESCRIBED.lock().unwrap_or_else(|e| e.into_inner());
         kept.retain(|(k, _)| *k != key);
         if kept.len() >= cached() {
             kept.pop_front();
         }
-        kept.push_back((key, checked.clone()));
+        kept.push_back((key, packs.clone()));
     }
-    Ok(checked)
+    Ok(packs)
 }
 
 /// A valid pack of a version as the clax's own page loads it (the Pack
 /// API reference, section 7; `crate::routes::packs`): what its descriptor
 /// says and its library's page module.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PagePack {
     pub name: String,
     /// The Pack API version it is written against.
@@ -366,10 +442,9 @@ impl PagePack {
 /// The pack `name` version `n` of `id` carries, as its page loads it;
 /// `None` for a name that is no pack of that version: one its `clax.json`
 /// does not list. A version's packs passed the check before it was
-/// recorded, so each pack it lists is valid here (`None` otherwise). The
-/// check's report is [`check_version`]'s, made once for each set of pack
-/// files among the last [`cached`], so a page's loads read and check
-/// nothing again.
+/// recorded, so each pack it lists is valid here (`None` otherwise). It
+/// is read from the description kept at that check ([`version_packs`]),
+/// so a page's loads check nothing.
 ///
 /// # Errors
 /// `NotFound` for a missing version; the content store's.
@@ -387,13 +462,8 @@ pub async fn page_pack(
     if !lists {
         return Ok(None);
     }
-    let checked = check_version(st, id, n).await?;
-    Ok(checked
-        .0
-        .valid
-        .iter()
-        .find(|p| p.name == name)
-        .map(PagePack::of))
+    let packs = version_packs(st, id, n, &v.files).await?;
+    Ok(packs.iter().find(|p| p.name == name).cloned())
 }
 
 #[cfg(test)]
