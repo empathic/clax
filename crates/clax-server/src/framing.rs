@@ -42,7 +42,8 @@ pub(crate) fn put_pages(p: &ValidatedPublish) -> Vec<(String, String)> {
 /// active declaration does not let `own` frame it ([`not_shared`]). Of the
 /// candidates and of the latter, one that `readable` says the publisher may
 /// not read is passed over as one that does not exist is, so nothing here
-/// tells them apart.
+/// tells them apart. A draft among the latter is said to be one: no other
+/// clax frames it, whatever it declares ([`Store::site_policy`]).
 ///
 /// # Errors
 /// The store's, and `readable`'s.
@@ -80,7 +81,14 @@ pub(crate) fn warnings(
         .map(|f| format!("{}: {}", f.path, f.message))
         .collect();
     for other in sites {
-        if !found.iter().any(|f| f.id == other) && reads(&other)? {
+        if found.iter().any(|f| f.id == other) || !reads(&other)? {
+            continue;
+        }
+        if st.is_hidden(other.as_str()) {
+            out.push(format!(
+                "clax {other} is a draft, so a frame of it is blocked, whatever it declares"
+            ));
+        } else {
             out.extend(not_shared(
                 own,
                 &other,

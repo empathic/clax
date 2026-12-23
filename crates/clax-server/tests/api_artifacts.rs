@@ -670,10 +670,11 @@ async fn a_publish_says_which_claxen_it_cannot_frame_and_what_to_change() {
     let sites = format!(
         "declare {{\"frame\":{{\"sites\":[\"{game}\"]}}}} in this clax's clax.json, which its person then approves in Clax"
     );
+    let keep = format!("keep {{\"frame\":{{\"sites\":[\"{game}\"]}}}} declared in clax.json");
     assert_eq!(
         v["warnings"],
         json!([format!(
-            "index.html: this page names clax {game} by its shell address, {shell}, which is for a link and is blocked in a frame. If this page shows it in an <iframe>: frame its site root, {root}; {sites}; and {share}"
+            "index.html: this page names clax {game} by its shell address, {shell}, which is for a link and is blocked in a frame. If this page shows it in an <iframe>: frame its site root, {root}; {sites}; and {share}, if it does not yet"
         )])
     );
     // The game's site root, undeclared.
@@ -686,7 +687,16 @@ async fn a_publish_says_which_claxen_it_cannot_frame_and_what_to_change() {
     );
     // Declared: what is left is the game's to share.
     let declared = json!({"frame": {"sites": [game, "8r4m0nay3c5v"]}});
-    let (s, v) = publish_body(&ts, Some(&a), 2, body(gallery(&root), declared.clone())).await;
+    // Declared, but the script still sets the shell address.
+    let (s, v) = publish_body(&ts, Some(&a), 2, body(gallery(&shell), declared.clone())).await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["warnings"].as_array().map(Vec::len), Some(1), "{v}");
+    let w = v["warnings"][0].as_str().unwrap();
+    assert!(
+        w.contains(&format!("by its shell address, {shell},")) && w.contains(&keep),
+        "{w}"
+    );
+    let (s, v) = publish_body(&ts, Some(&a), 3, body(gallery(&root), declared.clone())).await;
     assert_eq!(s, 201, "{v}");
     let unshared = json!([format!(
         "clax {game} does not yet let this clax show it, so a frame of it is blocked: {share}"
@@ -697,14 +707,14 @@ async fn a_publish_says_which_claxen_it_cannot_frame_and_what_to_change() {
     );
     // A publish that sends no declaration is held to the one it carries.
     let carried = json!({"files": {"index.html": {"content": gallery(&root)}}});
-    let (s, v) = publish_body(&ts, Some(&a), 3, carried).await;
+    let (s, v) = publish_body(&ts, Some(&a), 4, carried).await;
     assert_eq!((s, &v["warnings"]), (201, &unshared), "{v}");
     // Shared: nothing is left to say.
     let shared = body("<p>game".into(), json!({"frame": {"share": [a]}}));
     let (s, v) = publish_body(&ts, Some(&game), 1, shared).await;
     assert_eq!(s, 201, "{v}");
     assert!(v.get("warnings").is_none(), "{v}");
-    let (s, v) = publish_body(&ts, Some(&a), 4, body(gallery(&root), declared)).await;
+    let (s, v) = publish_body(&ts, Some(&a), 5, body(gallery(&root), declared)).await;
     assert_eq!(s, 201, "{v}");
     assert!(v.get("warnings").is_none(), "{v}");
 }

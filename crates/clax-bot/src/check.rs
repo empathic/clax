@@ -555,6 +555,9 @@ mod tests {
         let root = format!("<iframe src=\"https://{B}.clax.run/\"></iframe>");
         let open = format!("<a href=\"https://clax.example/a/{B}\">Open</a>");
         let linked = format!("{open}<iframe srcdoc=\"<p>x\"></iframe>");
+        let set = format!(
+            "<iframe id=f></iframe><script>const g = {{url: \"https://clax.example/a/{B}\"}}; f.src = g.url;</script>"
+        );
         // As the prompt says to frame another clax.
         let made = format!(
             "<iframe id=f></iframe><script>f.src = location.protocol + \"//\" + location.host.replace(/^[^.]+/, \"{B}\") + \"/\";</script>"
@@ -569,6 +572,7 @@ mod tests {
             ("the site, a manifest unread", &root, "not json", 1, 0),
             ("the site, declared", &root, &*sites, 0, 0),
             ("a link beside another frame", &linked, none, 0, 1),
+            ("set by a script, declared", &set, &*sites, 0, 1),
             ("as the prompt says, with a link", &both, &*sites, 0, 0),
             ("the same undeclared", &both, none, 0, 1),
             ("an ID alone, left to the publish", &made, none, 0, 0),

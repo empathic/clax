@@ -316,8 +316,9 @@ impl Framing<'_> {
 
     /// Every way `pages` name other claxen, of the pages that hold a frame
     /// ([`has_frame`]). Addresses are read as written and as JSON may write
-    /// them, each `/` as `\/`. A page is read once for each spelling, so
-    /// the work is in proportion to its length.
+    /// them, each `/` as `\/`. Every frame's `src` is read before any text,
+    /// so what the text names never takes the place of one. A page is read
+    /// once for each spelling, so the work is in proportion to its length.
     fn names<'p>(
         &self,
         pages: impl IntoIterator<Item = (&'p str, &'p str)>,
@@ -326,18 +327,15 @@ impl Framing<'_> {
             own: self.own,
             by_id: HashMap::new(),
         };
-        let mut paths = Vec::new();
-        for (path, text) in pages {
-            if !has_frame(text) {
-                continue;
-            }
-            let page = paths.len();
-            paths.push(path);
+        let pages: Vec<_> = pages.into_iter().filter(|(_, t)| has_frame(t)).collect();
+        for (page, (_, text)) in pages.iter().enumerate() {
             for (at, src) in frame_srcs(text) {
                 if let Some((id, way, address)) = self.framed(src) {
                     names.note(id, way, (page, at), &address);
                 }
             }
+        }
+        for (page, (_, text)) in pages.iter().enumerate() {
             for slash in ["/", "\\/"] {
                 for shell in &self.site.shells {
                     let prefix = format!("{shell}/a/");
@@ -363,30 +361,43 @@ impl Framing<'_> {
                 {
                     names.note(id, Way::Id, (page, at), "");
                 }
+                for path in ["/a/", "\\/a\\/"] {
+                    if let Some(rest) = rest.strip_prefix(path)
+                        && let Some(id) = leading_id(rest)
+                        && rest[id.as_str().len()..].starts_with(quote)
+                    {
+                        let address = format!("/a/{id}");
+                        names.note(id, Way::Shell, (page, at), &address);
+                    }
+                }
             }
         }
-        (paths, names)
+        (pages.into_iter().map(|(path, _)| path).collect(), names)
     }
 
     /// The other claxen the version's `pages` (each a path and its HTML)
     /// name in a way they cannot be framed, of the pages that hold a frame
     /// ([`has_frame`]), each by the first of these that holds:
     ///
-    /// 1. a frame's `src` is its shell address, `<shell>/a/<ID>` or that
-    ///    path alone, which is for a link and refused in a frame;
+    /// 1. a frame's `src` is its shell address, `<shell>/a/<ID>`, which is
+    ///    for a link and refused in a frame, or that path alone, which does
+    ///    not lead to it from the page's own site;
     /// 2. a frame's `src` is on its site, which the version does not
     ///    declare in `frame.sites`;
     /// 3. the text, markup and inline scripts alike, holds its shell
-    ///    address, unless the version declares it: the address is then
-    ///    taken for a link;
+    ///    address, or that path as a quoted string. A clax the version
+    ///    declares, and that the pages also name by its site or by its ID as
+    ///    a quoted string, is passed over: the address is then taken for a
+    ///    link beside the frame;
     /// 4. the text holds its site origin, undeclared;
     /// 5. the text holds its ID as a quoted string, undeclared.
     ///
     /// The first two are certain, the next two conditional, the last a
     /// candidate ([`FrameFindings`]). An [`Framing::unrestricted`] artifact
-    /// declares nothing, so 2, 4 and 5 do not hold for it, nor 3 for a clax
-    /// it names by its site or ID too. The artifact itself is never named.
-    /// The first [`MAX_NAMED`] distinct claxen are read, and at most
+    /// needs to declare nothing, so 2, 4 and 5 do not hold for it, and 3 is
+    /// read as if it declared every clax. The artifact itself is never
+    /// named. The first [`MAX_NAMED`] distinct claxen are read, those of
+    /// every frame's `src` before those of the text, and at most
     /// [`MAX_FINDINGS`] are certain or conditional.
     #[must_use]
     pub fn findings<'p>(
@@ -406,7 +417,7 @@ impl Framing<'_> {
                 .any(|w| n.ways.contains_key(w));
             let Some((way, (page, address))) = n.ways.iter().find(|(way, _)| match way {
                 Way::FramesShell => true,
-                Way::Shell => !(declared || self.unrestricted && elsewhere),
+                Way::Shell => !(needs_none && elsewhere),
                 Way::FramesSite | Way::Site | Way::Id => !needs_none,
             }) else {
                 continue;
@@ -429,16 +440,19 @@ impl Framing<'_> {
 
     fn message(&self, id: &ArtifactId, way: Way, address: &str, declared: bool) -> String {
         let root = format!("{}/", self.site.origin(id));
+        let by = if address.starts_with('/') {
+            format!("by the path {address}, which does not lead to it from a page's own site")
+        } else {
+            format!(
+                "by its shell address, {address}, which is for a link and is blocked in a frame"
+            )
+        };
         let wrong = match way {
-            Way::FramesShell => format!(
-                "this page frames clax {id} by its shell address, {address}, which is for a link and is blocked in a frame"
-            ),
+            Way::FramesShell => format!("this page frames clax {id} {by}"),
             Way::FramesSite => format!(
                 "this page frames clax {id}, which this version does not declare in frame.sites, so the frame is blocked"
             ),
-            Way::Shell => format!(
-                "this page names clax {id} by its shell address, {address}, which is for a link and is blocked in a frame"
-            ),
+            Way::Shell => format!("this page names clax {id} {by}"),
             Way::Site | Way::Id => format!(
                 "this page names clax {id}, which this version does not declare in frame.sites, so a frame of it is blocked"
             ),
@@ -461,7 +475,7 @@ impl Framing<'_> {
             )
         };
         format!(
-            "{wrong}{when}frame its site root, {root}{declare}; and clax {id} must declare {} (or \"*\")",
+            "{wrong}{when}frame its site root, {root}{declare}; and clax {id} must declare {} (or \"*\"), if it does not yet",
             self.share()
         )
     }
@@ -631,6 +645,24 @@ mod tests {
                 ["", "", ""],
             ),
             (
+                "a declared clax's shell address set by a script",
+                hosted(),
+                &sites_b,
+                format!(
+                    "<iframe id=f></iframe><script>const games = [{{url: \"https://clax.example/a/{B}\"}}]; f.src = games[0].url;</script>"
+                ),
+                ["", B, ""],
+            ),
+            (
+                "the shell address's path in a script's string",
+                hosted(),
+                &sites_b,
+                format!(
+                    r#"<iframe id=f></iframe><script>f.src = "/a/{B}"; ["\/a\/{C}", "/a/{A}", "/b/a/{C}", "/a/{C}/x"]</script>"#
+                ),
+                ["", "BC", ""],
+            ),
+            (
                 "an undeclared clax's address made at run time",
                 hosted(),
                 &none,
@@ -734,7 +766,7 @@ mod tests {
         };
         let address = format!("http://localhost:7480/a/{B}");
         let ends = format!(
-            "frame its site root, http://{B}.localhost:7480/; declare {{\"frame\":{{\"sites\":[\"{B}\"]}}}} in this clax's clax.json, which its person then approves in Clax; and clax {B} must declare {{\"frame\":{{\"share\":[\"{A}\"]}}}} (or \"*\")"
+            "frame its site root, http://{B}.localhost:7480/; declare {{\"frame\":{{\"sites\":[\"{B}\"]}}}} in this clax's clax.json, which its person then approves in Clax; and clax {B} must declare {{\"frame\":{{\"share\":[\"{A}\"]}}}} (or \"*\"), if it does not yet"
         );
         let said = |f: Framing<'_>, html: &str| {
             let f = f.findings([("a.html", html)]);
@@ -762,6 +794,18 @@ mod tests {
                 format!("<iframe></iframe>{address}"),
                 format!(
                     "this page names clax {B} by its shell address, {address}, which is for a link and is blocked in a frame. If this page shows it in an <iframe>: "
+                ),
+            ),
+            (
+                format!("<iframe src='/a/{B}'></iframe>"),
+                format!(
+                    "this page frames clax {B} by the path /a/{B}, which does not lead to it from a page's own site: "
+                ),
+            ),
+            (
+                format!("<iframe></iframe>'/a/{B}'"),
+                format!(
+                    "this page names clax {B} by the path /a/{B}, which does not lead to it from a page's own site. If this page shows it in an <iframe>: "
                 ),
             ),
             (
@@ -840,6 +884,12 @@ mod tests {
         assert_eq!([certain.len(), conditional.len()], [MAX_FINDINGS, 0]);
         let html = many(&|i| format!("<iframe></iframe>'{i}'"));
         assert_eq!(found(f, &[("a.html", &html)])[2].len(), MAX_NAMED);
+        // What the text names takes no place from a later page's frame.
+        let last = format!("<iframe src='https://clax.example/a/{B}'></iframe>");
+        assert_eq!(
+            found(f, &[("a.html", &html), ("b.html", &last)])[0],
+            [format!("b.html:{B}")]
+        );
 
         let site = format!("<iframe src=\"https://{B}.clax.run/\"></iframe>");
         let shell = format!("<iframe src=\"https://clax.example/a/{B}\"></iframe>");
