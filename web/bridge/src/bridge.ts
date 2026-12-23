@@ -180,11 +180,11 @@ type PartName = keyof Parts;
     post({ type: "clax:wait", waiting: true });
     void whenDone.then(() => post({ type: "clax:wait", waiting: false }));
   };
-  const onNeed = <T>(name: PartName, load: (attempt: number) => Promise<T>) => {
-    const next = retrying(name, load, failed(name), clock);
+  const onNeed = <T>(name: PartName, request: (attempt: number) => Promise<T>) => {
+    const next = retrying(name, request, failed(name), clock);
     return () => parsed ? next() : (wait(), whenDone.then(next));
   };
-  const parts = Object.fromEntries(Object.entries(loaders).map(([name, load]) => [name, onNeed(name as PartName, load as (attempt: number) => Promise<unknown>)])) as unknown as { [K in PartName]: () => ReturnType<Parts[K]> };
+  const parts = Object.fromEntries(Object.entries(loaders).map(([name, request]) => [name, onNeed(name as PartName, request as (attempt: number) => Promise<unknown>)])) as unknown as { [K in PartName]: () => ReturnType<Parts[K]> };
   const clips = () => parts.clip();
   const rpc = new Rpc(m => post(m));
   // The origin's capabilities load the `origin` part, framed or not; the
