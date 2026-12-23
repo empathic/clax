@@ -275,13 +275,22 @@ impl ClaxShellDo {
     /// Asks the instance who `req`, a live socket's upgrade on the app
     /// host, speaks for ([`LIVE_PATH`]): its answer, `200` with a
     /// [`LiveDecided`], or the refusal it gives such a request.
-    async fn decide(&self, req: &Request, url: &worker::Url, conn: &str) -> Result<Response> {
+    async fn decide(
+        &self,
+        req: &Request,
+        url: &worker::Url,
+        aid: &str,
+        conn: &str,
+    ) -> Result<Response> {
         let headers = crate::clax::decided_by(req.headers())?;
         let host = req.headers().get("host")?.unwrap_or_default();
         headers.set(crate::clax::HANDED_HOST, &host)?;
+        // The path with the ID as this object was named by it, never as
+        // the request spelled it: the instance decides for that artifact.
+        let path = format!("/api/artifacts/{aid}/live");
         let pq = match url.query() {
-            Some(q) => format!("{}?{q}", url.path()),
-            None => url.path().to_string(),
+            Some(q) => format!("{path}?{q}"),
+            None => path,
         };
         headers.set(crate::clax::HANDED_PATH, &pq)?;
         headers.set(LIVE_CONN, conn)?;
@@ -309,7 +318,7 @@ impl ClaxShellDo {
             self.state
                 .wait_until(async move { tell_left(&env, &aid, vec![conn]).await });
         };
-        let mut res = match self.decide(&req, url, &conn).await {
+        let mut res = match self.decide(&req, url, aid, &conn).await {
             Ok(r) => r,
             Err(e) => {
                 worker::console_warn!("{aid}'s live socket's caller was not decided: {e}");
