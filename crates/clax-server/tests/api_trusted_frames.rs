@@ -47,7 +47,7 @@ async fn fold_page(ts: &TestServer) -> String {
     let res = ts
         .post_json(
             "/api/artifacts",
-            json!({"title": "Fleet", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<!doctype html><h1>Fleet</h1><ul id=folds></ul><script src=app.js></script>", "encoding": "utf8"}, "app.js": {"content": "1", "encoding": "utf8"}}}),
+            json!({"contract": "clax@1.0", "title": "Fleet", "capabilities": {"db": {}}, "files": {"index.html": {"content": "<!doctype html><h1>Fleet</h1><ul id=folds></ul><script src=app.js></script>", "encoding": "utf8"}, "app.js": {"content": "1", "encoding": "utf8"}}}),
         )
         .await;
     assert_eq!(res.status(), 201);

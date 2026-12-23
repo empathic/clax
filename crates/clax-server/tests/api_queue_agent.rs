@@ -686,8 +686,7 @@ async fn a_batch_to_claxbot_with_a_report_in_it_leaves_no_run() {
     let before = sent(&db, [&q.tid, &plain]);
     let path = format!("/api/artifacts/{}/threads:send", q.aid);
     let body = json!({"thread_ids": [plain, q.tid], "to": "claxbot"});
-    let browser = q.ts.local_browser();
-    let (s, v) = q.browser(&browser, "POST", &path, body).await;
+    let (s, v) = q.agent(None, "POST", &path, body).await;
     assert_eq!((s, code(&v)), (409, "queue_report"), "{v}");
     assert_eq!(v["error"]["queue_id"], json!(q.qid), "{v}");
     assert_eq!(sent(&db, [&q.tid, &plain]), before);
