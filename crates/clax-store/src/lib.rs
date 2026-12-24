@@ -125,6 +125,7 @@ pub mod credits;
 pub mod device;
 pub mod docs;
 pub mod drafts;
+mod due;
 pub mod elevations;
 pub mod engagement;
 pub mod exec;
@@ -233,6 +234,8 @@ pub struct Store {
     home: Home,
     /// The pool, or one connection.
     exec: Exec,
+    /// The due times kept between commits, on one connection.
+    due: due::DueTimes,
     /// Where version files and assets are kept.
     content: Arc<dyn ContentStore>,
     /// Held across each version write and the transaction recording it.
@@ -454,9 +457,18 @@ impl Store {
             dropped_requests.lock().unwrap().clear();
             dropped_jobs.lock().unwrap().clear();
         }))?;
+        // Counted from before `exec` takes the connection, and of use to one
+        // connection alone: a pool's database has other writers.
+        let count = due::DueTimes::on_one(&conn)?;
+        let exec = exec(conn);
+        let due = match exec {
+            Exec::Single(_) => count,
+            Exec::Pool { .. } => due::DueTimes::default(),
+        };
         Ok(Store {
             home: home.clone(),
-            exec: exec(conn),
+            exec,
+            due,
             content,
             content_locks: ArtifactLocks::default(),
             publish_key_locks: ArtifactLocks::default(),
@@ -1134,6 +1146,13 @@ pub(crate) mod test_util {
     pub fn single_store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let store = open_single(&Home::at(dir.path().join("ax")), Arc::new(SystemClock));
+        (dir, store)
+    }
+
+    /// [`single_store`], reading the time from `clock`.
+    pub fn single_store_with_clock(clock: Arc<dyn Clock>) -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_single(&Home::at(dir.path().join("ax")), clock);
         (dir, store)
     }
 

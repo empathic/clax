@@ -50,6 +50,15 @@ fn seed(c: &Connection) {
         )
         .unwrap();
     }
+    // Ended sessions are kept, and are nearly all of them.
+    for s in 0..400 {
+        c.execute(
+            "INSERT INTO sessions (id, harness, cwd, started_at, last_seen_at, agent_handle, ended_at)
+             VALUES (?1, 'claude', '/w', ?2, ?2, ?3, ?2)",
+            params![format!("e{s}"), ts(s), format!("a_e{s}")],
+        )
+        .unwrap();
+    }
     let mut n = 0;
     for a in 0..ARTIFACTS {
         let aid = format!("art{a:04}");
@@ -1019,6 +1028,12 @@ fn hot_queries() -> Vec<Hot> {
             ADMITTED_MADE_BY.into(),
             vec![pid.clone()],
             &["artifacts_by_person"],
+        ),
+        (
+            "when the next live session goes idle",
+            super::sessions::sessions_next_idle_sql(),
+            vec![Value::Integer(60), Value::Integer(60)],
+            &["sessions_live"],
         ),
     ]
 }

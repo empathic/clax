@@ -8,9 +8,11 @@
 //! until they are reinstated.
 
 use super::Store;
+use clax_core::attribution::rights_person;
 use clax_core::rights::Rights;
 use clax_core::{CoreError, Result};
 use rusqlite::{OptionalExtension, params};
+use std::collections::HashMap;
 
 /// Where an artifact lies relative to a person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +25,20 @@ pub enum Reach {
     Beyond,
 }
 
+/// Where an artifact lies relative to a person, and who made it, read
+/// together ([`Store::places_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// [`Store::reach`] of it.
+    pub reach: Reach,
+    /// Whether the owner made it, a deleted one too
+    /// ([`Store::artifact_created_by`] of `None`).
+    pub owners: bool,
+    /// Whether the person made it, a deleted one too
+    /// ([`Store::artifact_created_by`] of them; the owner's for `None`).
+    pub theirs: bool,
+}
+
 /// The artifacts the history names that are gone from the store, each
 /// with its `artifact.create` step's actor and body (null when the history
 /// holds none).
@@ -32,6 +48,20 @@ const PURGED_MAKERS: &str = "SELECT g.id, e.actor, e.body
        LEFT JOIN audit_events e ON e.artifact_id = g.id AND e.kind = 'artifact.create'
       WHERE NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.id = g.id)
       GROUP BY g.id";
+
+/// Where a live artifact's row (`None`: there is none) lies relative to
+/// `person`: its maker as recorded, and whether they are revoked. `*owner`
+/// (and NULL, from before authors were required) is the owner's.
+fn reach_of(row: Option<(Option<String>, bool)>, person: Option<&str>) -> Reach {
+    match row {
+        None | Some((_, true)) => Reach::Gone,
+        Some((maker, false)) => match rights_person(maker.as_deref()) {
+            None => Reach::Within,
+            Some(maker) if Some(maker) == person => Reach::Within,
+            Some(_) => Reach::Beyond,
+        },
+    }
+}
 
 impl Store {
     /// Where artifact `aid` lies relative to `person` (a viewer's public
@@ -46,20 +76,49 @@ impl Store {
                 )?
                 .query_row(params![aid], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
-            // `*owner` (and NULL, from before authors were required) is
-            // the owner's.
-            let row = row.map(|(maker, gone)| {
-                (
-                    clax_core::attribution::rights_person(maker.as_deref()).map(str::to_string),
-                    gone,
-                )
-            });
-            Ok(match row {
-                None | Some((_, true)) => Reach::Gone,
-                Some((None, false)) => Reach::Within,
-                Some((Some(maker), false)) if Some(maker.as_str()) == person => Reach::Within,
-                Some((Some(_), false)) => Reach::Beyond,
-            })
+            Ok(reach_of(row, person))
+        })
+    }
+
+    /// The [`Place`] of each of `aids` relative to `person`, by ID, in one
+    /// read: what [`Store::reach`] and [`Store::artifact_created_by`] say
+    /// of each, for a caller that asks of many.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn places_of(
+        &self,
+        aids: &[String],
+        person: Option<&str>,
+    ) -> Result<HashMap<String, Place>> {
+        self.with_read(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT j.value, a.id IS NOT NULL, a.deleted_at IS NOT NULL, a.person,
+                        m.person_revoked_at IS NOT NULL
+                   FROM json_each(?1) j
+                   LEFT JOIN artifacts a ON a.id = j.value
+                   LEFT JOIN viewers m ON m.public_id = a.person",
+            )?;
+            let mut rows = st.query(params![super::feedback::id_array(aids)])?;
+            let mut out = HashMap::with_capacity(aids.len());
+            while let Some(r) = rows.next()? {
+                let (held, deleted): (bool, bool) = (r.get(1)?, r.get(2)?);
+                let maker: Option<String> = r.get(3)?;
+                let owners = held && rights_person(maker.as_deref()).is_none();
+                let place = Place {
+                    owners,
+                    theirs: match person {
+                        Some(p) => held && maker.as_deref() == Some(p),
+                        None => owners,
+                    },
+                    reach: match (held && !deleted, r.get(4)?) {
+                        (true, gone) => reach_of(Some((maker, gone)), person),
+                        (false, _) => Reach::Gone,
+                    },
+                };
+                out.insert(r.get(0)?, place);
+            }
+            Ok(out)
         })
     }
 
@@ -287,6 +346,45 @@ mod tests {
                 .iter()
                 .any(|(i, _)| *i == mias)
         );
+    }
+
+    #[test]
+    fn the_places_of_many_are_what_each_is_asked_alone() {
+        let (_d, st, mia, sam, owners, mias) = world();
+        let copy = |of: &str, by: &clax_core::attribution::Attribution| {
+            let of = clax_core::ArtifactId::parse(of).unwrap();
+            st.fork_artifact(DAEMON, &of, None, by, None).unwrap().0.id
+        };
+        let hers = clax_core::attribution::Attribution::of_token(&mia);
+        let gone = [
+            copy(&owners, &hers),
+            copy(&owners, &clax_core::attribution::Attribution::Owner),
+        ];
+        for id in &gone {
+            let id = clax_core::ArtifactId::parse(id).unwrap();
+            st.delete_artifact(DAEMON, &id).unwrap();
+        }
+        let ids: Vec<String> = [owners, mias, "nope".into()]
+            .into_iter()
+            .chain(gone)
+            .collect();
+        let check = || {
+            for person in [None, Some(mia.as_str()), Some(sam.as_str())] {
+                let many = st.places_of(&ids, person).unwrap();
+                assert_eq!(many.len(), ids.len());
+                for id in &ids {
+                    let alone = Place {
+                        reach: st.reach(id, person).unwrap(),
+                        owners: st.artifact_created_by(id, None).unwrap(),
+                        theirs: st.artifact_created_by(id, person).unwrap(),
+                    };
+                    assert_eq!(many[id], alone, "{id} of {person:?}");
+                }
+            }
+        };
+        check();
+        st.revoke_person(DAEMON, &mia).unwrap();
+        check();
     }
 
     #[test]

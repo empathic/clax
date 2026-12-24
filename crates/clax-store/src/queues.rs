@@ -2696,13 +2696,21 @@ impl Store {
     /// Database errors.
     pub fn next_lease_lapse(&self) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
         let now = self.now();
-        let at: Option<String> = self.with_read(|c| {
-            Ok(c.query_row(
-                "SELECT MIN(expires_at) FROM queue_claims WHERE NOT released AND expires_at > ?1",
-                params![now],
-                |r| r.get(0),
-            )?)
-        })?;
+        let read = || {
+            let at = self.with_read(|c| {
+                Ok(c.query_row(
+                    "SELECT MIN(expires_at) FROM queue_claims WHERE NOT released AND expires_at > ?1",
+                    params![now],
+                    |r| r.get(0),
+                )?)
+            })?;
+            Ok((now.clone(), at))
+        };
+        // Once the lease has run out the next one is wanted.
+        let still = |(from, at): &(String, Option<String>)| {
+            *from <= now && at.as_ref().is_none_or(|at| *at > now)
+        };
+        let (_, at) = self.due.get(&self.due.leases, still, read)?;
         Ok(at.and_then(|t| {
             chrono::DateTime::parse_from_rfc3339(&t)
                 .ok()
