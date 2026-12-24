@@ -3,7 +3,10 @@
 //!
 //! Every hop (the first request and each redirect, at most
 //! [`MAX_REDIRECTS`]) is vetted the same way before anything is sent:
-//! - the URL is `https` with no user name or password;
+//! - the URL is `https` or `http` with no user name or password; an `http`
+//!   URL on its default port is asked over `https` first, and over `http`
+//!   only when `https` does not answer ([`UPGRADE_TIMEOUT`]). An `https`
+//!   URL is never asked over `http`;
 //! - its host is one the caller allows (declared by the live version and
 //!   granted by the owner, [`clax_store::net_grants::NetAccess::allows`]);
 //! - the host's every resolved address is a public unicast address
@@ -32,6 +35,9 @@ use url::Url;
 pub const MAX_BODY: usize = 5 * 1024 * 1024;
 /// The whole fetch's deadline, redirects included.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an `http` URL's `https` attempt may take before the hop goes
+/// on over `http`.
+pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Most redirects one fetch follows.
 pub const MAX_REDIRECTS: usize = 3;
 /// The `User-Agent` a fetch carries when the page sets none: tile and API
@@ -48,8 +54,6 @@ pub const USER_AGENT: &str = concat!(
 pub enum NetError {
     /// The request is malformed (URL, method, header). `invalid_argument`.
     Invalid(String),
-    /// The URL is not `https`. `https_only`.
-    NotHttps(String),
     /// The host is not one the app may reach. `not_granted` for the first
     /// hop, `redirect_refused` for a redirect.
     HostRefused { host: String, redirect: bool },
@@ -71,7 +75,6 @@ impl NetError {
     pub fn code(&self) -> &'static str {
         match self {
             NetError::Invalid(_) => "invalid_argument",
-            NetError::NotHttps(_) => "https_only",
             NetError::HostRefused {
                 redirect: false, ..
             } => "not_granted",
@@ -89,7 +92,6 @@ impl std::fmt::Display for NetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NetError::Invalid(m) | NetError::Upstream(m) => f.write_str(m),
-            NetError::NotHttps(u) => write!(f, "{u} is not an https URL"),
             NetError::HostRefused {
                 host,
                 redirect: false,
@@ -235,7 +237,7 @@ impl Resolver for SystemResolver {
 }
 
 /// reqwest, one client per hop pinned to the hop's addresses: no redirects,
-/// no proxy, no cookie store, https only.
+/// no proxy, no cookie store.
 pub struct ReqwestTransport;
 
 impl Transport for ReqwestTransport {
@@ -245,7 +247,6 @@ impl Transport for ReqwestTransport {
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
-                .https_only(true)
                 .resolve_to_addrs(&host, &hop.addrs)
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(hop.deadline)
@@ -391,12 +392,17 @@ fn response_headers(given: &[(String, String)]) -> BTreeMap<String, String> {
     out
 }
 
-/// `raw` as an https URL with a host and no credentials.
-pub fn https_url(raw: &str) -> Result<Url, NetError> {
+/// `raw` as an `https` or `http` URL with a host and no credentials.
+///
+/// # Errors
+/// `Invalid` for anything else.
+pub fn fetch_url(raw: &str) -> Result<Url, NetError> {
     let url =
         Url::parse(raw).map_err(|e| NetError::Invalid(format!("{raw:?} is not a URL: {e}")))?;
-    if url.scheme() != "https" {
-        return Err(NetError::NotHttps(url.to_string()));
+    if !matches!(url.scheme(), "https" | "http") {
+        return Err(NetError::Invalid(format!(
+            "{url} is not an https or http URL"
+        )));
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(NetError::Invalid(
@@ -407,6 +413,18 @@ pub fn https_url(raw: &str) -> Result<Url, NetError> {
         return Err(NetError::Invalid(format!("{raw} names no host")));
     }
     Ok(url)
+}
+
+/// The `https` form of an `http` URL on its default port: what a hop asks
+/// first. `None` for an `https` URL, and for an `http` URL that names a
+/// port, which is asked as written.
+fn upgraded(url: &Url) -> Option<Url> {
+    if url.scheme() != "http" || url.port().is_some() {
+        return None;
+    }
+    let mut secure = url.clone();
+    secure.set_scheme("https").ok()?;
+    Some(secure)
 }
 
 /// The fetcher: a resolver, a transport and, in the daemon, a cache.
@@ -513,7 +531,7 @@ impl Net {
         start: tokio::time::Instant,
         limit: Duration,
     ) -> Result<FetchResponse, NetError> {
-        let url = https_url(&req.url)?;
+        let url = fetch_url(&req.url)?;
         let host = url.host_str().unwrap_or_default();
         if !allows(host) {
             return Err(NetError::HostRefused {
@@ -586,7 +604,7 @@ impl Net {
             return Err(NetError::TooLarge);
         }
         let mut headers = request_headers(&req.headers)?;
-        let mut url = https_url(&req.url)?;
+        let mut url = fetch_url(&req.url)?;
         let mut method = method;
         let mut body = req.body;
         let mut redirects = 0;
@@ -598,29 +616,38 @@ impl Net {
                     redirect: redirects > 0,
                 });
             }
-            let port = url.port_or_known_default().unwrap_or(443);
-            let addrs = self
-                .resolver
-                .resolve(&host, port)
-                .await
-                .map_err(|e| NetError::Upstream(format!("could not resolve {host}: {e}")))?;
-            if addrs.is_empty() {
-                return Err(NetError::Upstream(format!("{host} has no address")));
+            // An `http` URL is asked over `https` first; when that attempt
+            // gets no answer, the hop goes on as written.
+            let mut secure = None;
+            if let Some(https) = upgraded(&url) {
+                let left = limit.saturating_sub(start.elapsed());
+                let hop = self
+                    .hop(
+                        &host,
+                        &https,
+                        &method,
+                        &headers,
+                        &body,
+                        left.min(UPGRADE_TIMEOUT),
+                    )
+                    .await;
+                match hop {
+                    Ok(res) => secure = Some((https, res)),
+                    Err(NetError::Upstream(_) | NetError::Timeout) => {}
+                    Err(e) => return Err(e),
+                }
             }
-            if let Some(bad) = addrs.iter().find(|a| !public_ip(a.ip())) {
-                return Err(NetError::Blocked { host, ip: bad.ip() });
-            }
-            let res = self
-                .transport
-                .send(Hop {
-                    method: method.clone(),
-                    url: url.clone(),
-                    headers: headers.clone(),
-                    body: body.clone(),
-                    addrs,
-                    deadline: limit.saturating_sub(start.elapsed()),
-                })
-                .await?;
+            let res = match secure {
+                Some((https, res)) => {
+                    url = https;
+                    res
+                }
+                None => {
+                    let left = limit.saturating_sub(start.elapsed());
+                    self.hop(&host, &url, &method, &headers, &body, left)
+                        .await?
+                }
+            };
             if res.body.len() > MAX_BODY {
                 return Err(NetError::TooLarge);
             }
@@ -653,7 +680,7 @@ impl Net {
             let next = url.join(&location).map_err(|_| {
                 NetError::Upstream(format!("a redirect to {location:?}, which is not a URL"))
             })?;
-            let next = https_url(next.as_str())?;
+            let next = fetch_url(next.as_str())?;
             // To another origin (host or port), only headers that carry no
             // credential go on.
             if (next.host_str(), next.port_or_known_default())
@@ -671,6 +698,45 @@ impl Net {
             }
             url = next;
         }
+    }
+
+    /// One hop to `url`, whose host is `host`: resolved, refused unless
+    /// every address is public, and sent to those addresses within
+    /// `deadline`.
+    async fn hop(
+        &self,
+        host: &str,
+        url: &Url,
+        method: &str,
+        headers: &[(String, String)],
+        body: &Option<Vec<u8>>,
+        deadline: Duration,
+    ) -> Result<HopResponse, NetError> {
+        let port = url.port_or_known_default().unwrap_or(443);
+        let addrs = self
+            .resolver
+            .resolve(host, port)
+            .await
+            .map_err(|e| NetError::Upstream(format!("could not resolve {host}: {e}")))?;
+        if addrs.is_empty() {
+            return Err(NetError::Upstream(format!("{host} has no address")));
+        }
+        if let Some(bad) = addrs.iter().find(|a| !public_ip(a.ip())) {
+            return Err(NetError::Blocked {
+                host: host.to_string(),
+                ip: bad.ip(),
+            });
+        }
+        self.transport
+            .send(Hop {
+                method: method.to_string(),
+                url: url.clone(),
+                headers: headers.to_vec(),
+                body: body.clone(),
+                addrs,
+                deadline,
+            })
+            .await
     }
 }
 
@@ -729,26 +795,33 @@ mod tests {
     }
 
     #[test]
-    fn urls_must_be_https_without_credentials() {
-        assert!(https_url("https://api.example.com/x?y=1").is_ok());
+    fn urls_are_https_or_http_without_credentials() {
+        assert!(fetch_url("https://api.example.com/x?y=1").is_ok());
+        assert!(fetch_url("http://api.example.com/").is_ok());
+        for bad in [
+            "ftp://api.example.com/",
+            "file:///etc/passwd",
+            "https://u:p@api.example.com/",
+            "http://u@api.example.com/",
+            "not a url",
+        ] {
+            assert_eq!(
+                fetch_url(bad).unwrap_err().code(),
+                "invalid_argument",
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_http_url_on_its_default_port_is_upgraded() {
+        let up = |u: &str| upgraded(&fetch_url(u).unwrap()).map(|u| u.to_string());
         assert_eq!(
-            https_url("http://api.example.com/").unwrap_err().code(),
-            "https_only"
+            up("http://api.example.com/feed?x=1").as_deref(),
+            Some("https://api.example.com/feed?x=1")
         );
-        assert_eq!(
-            https_url("ftp://api.example.com/").unwrap_err().code(),
-            "https_only"
-        );
-        assert_eq!(
-            https_url("https://u:p@api.example.com/")
-                .unwrap_err()
-                .code(),
-            "invalid_argument"
-        );
-        assert_eq!(
-            https_url("not a url").unwrap_err().code(),
-            "invalid_argument"
-        );
+        assert_eq!(up("http://api.example.com:8080/"), None);
+        assert_eq!(up("https://api.example.com/"), None);
     }
 
     /// A resolver answering from a table.
@@ -900,7 +973,9 @@ mod tests {
     #[tokio::test]
     async fn hosts_and_addresses_are_refused_before_anything_is_sent() {
         for (url, code) in [
-            ("http://api.example.com/", "https_only"),
+            ("ftp://api.example.com/", "invalid_argument"),
+            ("http://other.example.com/", "not_granted"),
+            ("http://evil.example.com/", "blocked_address"),
             ("https://other.example.com/", "not_granted"),
             ("https://evil.example.com/", "blocked_address"),
             ("https://meta.example.com/", "blocked_address"),
@@ -978,7 +1053,8 @@ mod tests {
 
         for (to, code) in [
             ("https://other.example.com/", "redirect_refused"),
-            ("http://api.example.com/", "https_only"),
+            ("ftp://api.example.com/", "invalid_argument"),
+            ("http://other.example.com/", "redirect_refused"),
             ("https://evil.example.com/", "blocked_address"),
         ] {
             let (net, script) = setup(vec![
@@ -1028,6 +1104,114 @@ mod tests {
                 .unwrap_err()
                 .code(),
             "too_large"
+        );
+    }
+
+    /// A transport whose `https` side fails with `down` and whose `http`
+    /// side answers 200 with the URL it was asked; it keeps the hops it got.
+    struct Plain {
+        down: NetError,
+        hops: Mutex<Vec<Hop>>,
+    }
+    impl Transport for Plain {
+        fn send(&self, hop: Hop) -> BoxFuture<'_, Result<HopResponse, NetError>> {
+            let res = if hop.url.scheme() == "https" {
+                Err(self.down.clone())
+            } else {
+                Ok(answer(200, &[], hop.url.as_str()))
+            };
+            self.hops.lock().unwrap().push(hop);
+            Box::pin(async move { res })
+        }
+    }
+
+    fn plain(down: NetError) -> (Net, Arc<Plain>) {
+        let t = Arc::new(Plain {
+            down,
+            hops: Mutex::default(),
+        });
+        let table = Table(vec![("api.example.com", vec!["93.184.216.34"])]);
+        (Net::new(Arc::new(table), t.clone()), t)
+    }
+
+    #[tokio::test]
+    async fn an_http_url_is_answered_over_https_when_https_answers() {
+        let (net, script) = setup(vec![answer(200, &[], "secure")]);
+        let res = net
+            .fetch(&allows, get("http://api.example.com/feed"))
+            .await
+            .unwrap();
+        assert_eq!(res.url, "https://api.example.com/feed");
+        assert_eq!(res.body, b"secure");
+        let hops = script.hops.lock().unwrap();
+        assert_eq!(hops.len(), 1, "nothing is asked over http");
+        assert_eq!(hops[0].url.as_str(), "https://api.example.com/feed");
+        assert_eq!(hops[0].addrs, vec!["93.184.216.34:443".parse().unwrap()]);
+        assert!(hops[0].deadline <= UPGRADE_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn an_http_url_falls_back_to_http_when_https_does_not_answer() {
+        for down in [NetError::Upstream("refused".into()), NetError::Timeout] {
+            let (net, t) = plain(down);
+            let res = net
+                .fetch(&allows, get("http://api.example.com/feed"))
+                .await
+                .unwrap();
+            assert_eq!(res.url, "http://api.example.com/feed");
+            assert_eq!(res.body, b"http://api.example.com/feed");
+            let hops = t.hops.lock().unwrap();
+            let asked: Vec<&str> = hops.iter().map(|h| h.url.as_str()).collect();
+            assert_eq!(
+                asked,
+                [
+                    "https://api.example.com/feed",
+                    "http://api.example.com/feed"
+                ]
+            );
+            assert_eq!(hops[1].addrs, vec!["93.184.216.34:80".parse().unwrap()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_http_url_with_a_port_is_asked_as_written() {
+        let (net, t) = plain(NetError::Upstream("refused".into()));
+        let res = net
+            .fetch(&allows, get("http://api.example.com:8080/feed"))
+            .await
+            .unwrap();
+        assert_eq!(res.url, "http://api.example.com:8080/feed");
+        let hops = t.hops.lock().unwrap();
+        assert_eq!(hops.len(), 1);
+        assert_eq!(hops[0].addrs, vec!["93.184.216.34:8080".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn an_https_url_is_never_asked_over_http() {
+        let (net, t) = plain(NetError::Upstream("refused".into()));
+        let e = net
+            .fetch(&allows, get("https://api.example.com/feed"))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), "upstream_error");
+        assert_eq!(t.hops.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_http_is_asked_over_https_first_without_credentials() {
+        let (net, script) = setup(vec![
+            answer(302, &[("location", "http://api.example.com/plain")], ""),
+            answer(200, &[], "ok"),
+        ]);
+        let mut req = get("https://api.example.com/");
+        req.headers = vec![("Authorization".into(), "Bearer k".into())];
+        let res = net.fetch(&allows, req).await.unwrap();
+        assert_eq!(res.url, "https://api.example.com/plain");
+        let hops = script.hops.lock().unwrap();
+        assert_eq!(hops[1].url.as_str(), "https://api.example.com/plain");
+        assert!(
+            !hops[1].headers.iter().any(|(k, _)| k == "authorization"),
+            "a redirect to the http origin carries no credential"
         );
     }
 

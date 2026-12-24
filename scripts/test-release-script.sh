@@ -14,8 +14,11 @@
 # created, which the test's merge_pr merges as GitHub would, with a signed
 # merge commit on prod; and, while $FAKE_STATE/deploy-run exists, a Deploy
 # prod run (https://github.com/<repo>/actions/runs/401) on origin's prod
-# tip, the one `gh run list --workflow deploy-prod.yml` lists. The fake
-# prints what each --jq filter would. Origin refuses merge commits on main,
+# tip, the one `gh run list --workflow deploy-prod.yml --json url` lists.
+# Asked for runs' states (--json event,status,conclusion,url), it answers
+# $FAKE_STATE/deploy-run-state ("STATUS/CONCLUSION URL") for origin's prod
+# tip, nothing without it, and fails while $FAKE_STATE/deploy-run-fail
+# exists. The fake prints what each --jq filter would. Origin refuses merge commits on main,
 # as GitHub does (GH013).
 # A run works on the release branch in a worktree of its own, $WT
 # (target/release/worktree-0.6.0 in the scratch repository), and removes it
@@ -119,8 +122,12 @@ case "$1 $2" in
     "run list")
         case "$(flag --workflow "$@")" in
             deploy-prod.yml)
-                # The --jq filter's answer: the run's URL, or "" with none.
-                if [ -e "$S/deploy-run" ] && [ "$(flag --commit "$@")" = "$(origin rev-parse refs/heads/prod)" ]; then
+                # The --jq filter's answer: the run's URL, or "" with none;
+                # asked for its state, "STATUS/CONCLUSION URL", or nothing.
+                if [ "$(flag --json "$@")" != url ]; then
+                    if [ -e "$S/deploy-run-fail" ]; then echo "HTTP 502 (fake)" >&2; exit 1; fi
+                    if [ "$(flag --commit "$@")" = "$(origin rev-parse refs/heads/prod)" ]; then cat "$S/deploy-run-state" 2>/dev/null || true; fi
+                elif [ -e "$S/deploy-run" ] && [ "$(flag --commit "$@")" = "$(origin rev-parse refs/heads/prod)" ]; then
                     echo "https://github.com/$GH_REPO/actions/runs/401"
                 else
                     echo ""
@@ -377,7 +384,7 @@ case_1() {
         && has "9. [todo] Open the pull request into prod: gh pr create --base prod --head release/0.6.0" \
         && has "10. [todo] Merge the pull request (you, on GitHub): once CI and staging pass, merge it (Create a merge commit)" \
         && has "  Then Deploy prod runs on the merge, each job once those it follows are done:" \
-        && has "candidate, reel     at once" \
+        && has "reel                after candidate" \
         && ! has "11. " && has "starts at step 2" && has "ok: preparing 0.6.0 from origin/prod (at 0.5.0)" && ! has ", clean,"; then
         pass "a dry run checks, prints the plan and changes nothing"
     else fail "a dry run checks, prints the plan and changes nothing (rc=$rc: $(cat "$C/out"))"; fi
@@ -607,10 +614,28 @@ case_3d2() {
         pass "merged by hand as told, the next run goes on"
     else fail "resume after a merge by hand (rc=$rc: $(cat "$C/out"))"; fi
 }
+# prod_at_051 [TAG]: origin/prod moves to 0.5.1, a release merged there
+# (with fix.txt), tagged v0.5.1 on origin when TAG is "tag"; main stays at
+# 0.5.0. $PROD0 follows prod.
+prod_at_051() {
+    git -C "$C/repo" switch -q prod
+    sed -i.bak 's/^CLAX_VERSION=.*/CLAX_VERSION="0.5.1"/' "$C/repo/scripts/ensure-clax.sh" "$C/repo/plugins/pi/scripts/ensure-clax.sh"
+    rm "$C/repo/scripts/ensure-clax.sh.bak" "$C/repo/plugins/pi/scripts/ensure-clax.sh.bak"
+    echo prod > "$C/repo/fix.txt"
+    git -C "$C/repo" add -A
+    git -C "$C/repo" -c commit.gpgsign=false commit -q -m "Release 0.5.1"
+    git -C "$C/repo" push -q origin prod
+    if [ "${1:-}" = tag ]; then o tag v0.5.1 prod; fi
+    git -C "$C/repo" switch -q main
+    PROD0="$(o rev-parse prod)"
+}
 case_3d3() {
     # prod holds a release main was never carried (prod is at 0.5.1, main at
-    # 0.5.0): lines both changed are not taken from main; the run stops.
+    # 0.5.0), whose Deploy prod run failed before tagging it: the cut goes
+    # on top of it, saying so, but lines both changed are not taken from
+    # main; the run stops.
     new_case
+    echo "completed/failure https://github.com/empathic/clax-test/actions/runs/400" > "$FAKE_STATE/deploy-run-state"
     git -C "$C/repo" switch -q prod
     sed -i.bak 's/^CLAX_VERSION=.*/CLAX_VERSION="0.5.1"/' "$C/repo/scripts/ensure-clax.sh" "$C/repo/plugins/pi/scripts/ensure-clax.sh"
     rm "$C/repo/scripts/ensure-clax.sh.bak" "$C/repo/plugins/pi/scripts/ensure-clax.sh.bak"
@@ -627,10 +652,72 @@ case_3d3() {
     act; rc=$?
     if [ "$rc" = 1 ] && has "step 3 (Merge main into it) failed" && has "conflicts in: fix.txt" \
         && has "origin/prod is at 0.5.1 and origin/main at 0.5.0: prod holds a release not carried to main" \
+        && has "note: origin/prod holds 0.5.1, whose Deploy prod run ended failure before tagging it (https://github.com/empathic/clax-test/actions/runs/400): this release is cut on top of it" \
         && [ "$(git -C "$WT" rev-parse HEAD)" = "$PROD0" ] && [ -z "$(git -C "$WT" status --porcelain)" ] \
         && [ "$(count "bump 0.6.0")" = 0 ]; then
         pass "while prod holds a release not carried to main, lines both changed stop step 3 for a merge by hand"
     else fail "a merge over the same lines with an uncarried release on prod (rc=$rc: $(cat "$C/out"))"; fi
+}
+case_43() {
+    # --- the release before, unfinished ----------------------------------------------
+    # prod holds 0.5.1, not tagged: refused while Deploy prod has no run on
+    # it, or one not finished; a run that passed without the tag is refused
+    # too.
+    new_case
+    prod_at_051
+    refuse "prod's release with no Deploy prod run yet" "the release before is not finished: origin/prod holds 0.5.1, which is not tagged yet, and Deploy prod has no run on origin/prod's tip yet: wait for Deploy prod to release 0.5.1 (tag v0.5.1, then carry it to main)"
+    refuse "the same in a dry run" "origin/prod holds 0.5.1, which is not tagged yet" 0.6.0
+    echo "waiting/ https://github.com/empathic/clax-test/actions/runs/400" > "$FAKE_STATE/deploy-run-state"
+    refuse "prod's release whose Deploy prod run waits for its approval" "origin/prod holds 0.5.1, which is not tagged yet: its Deploy prod run is waiting (https://github.com/empathic/clax-test/actions/runs/400); wait for it to tag v0.5.1 and carry it to main"
+    echo "in_progress/ https://github.com/empathic/clax-test/actions/runs/400" > "$FAKE_STATE/deploy-run-state"
+    refuse "prod's release whose Deploy prod run is running" "its Deploy prod run is in_progress"
+    echo "completed/success https://github.com/empathic/clax-test/actions/runs/400" > "$FAKE_STATE/deploy-run-state"
+    refuse "prod's release whose Deploy prod run passed with no tag" "though its Deploy prod run passed (https://github.com/empathic/clax-test/actions/runs/400): run Deploy prod again"
+    : > "$FAKE_STATE/deploy-run-fail"
+    refuse "a cut when Deploy prod's runs cannot be read" "cannot read Deploy prod's runs on origin/prod's tip (gh run list --workflow deploy-prod.yml)"
+}
+case_43b() {
+    # prod's release tagged, its carry not on main (main at 0.5.0, pinned to
+    # 0.5.0): refused; then main at 0.5.1 but still pinned to 0.5.0: refused.
+    new_case
+    prod_at_051 tag
+    refuse "a tagged release whose carry has not reached main" "the release before is not finished: v0.5.1 is tagged, but origin/main is at 0.5.0 with the plugins pinned to 0.5.0: the carry of 0.5.1 (Deploy prod's carry job, the pull request carry/0.5.1 into main) has not reached main"
+    sed -i.bak 's/^CLAX_VERSION=.*/CLAX_VERSION="0.5.1"/' "$C/repo/scripts/ensure-clax.sh"
+    rm "$C/repo/scripts/ensure-clax.sh.bak"
+    git -C "$C/repo" -c commit.gpgsign=false commit -q -am "Version only"
+    git -C "$C/repo" push -q origin main
+    refuse "a main at the tagged version but pinned to the one before" "v0.5.1 is tagged, but origin/main is at 0.5.1 with the plugins pinned to 0.5.0"
+    if ! grep -F "gh run list" "$FAKE_STATE/calls" >/dev/null; then
+        pass "a tagged release on prod asks GitHub for no Deploy prod run"
+    else fail "a tagged release on prod asks GitHub for no Deploy prod run ($(cat "$FAKE_STATE/calls"))"; fi
+}
+case_43c() {
+    # Carried (main at 0.5.1 and pinned to it): the cut goes on.
+    new_case
+    prod_at_051 tag
+    sed -i.bak 's/^CLAX_VERSION=.*/CLAX_VERSION="0.5.1"/; s/^PINNED_VERSION=.*/PINNED_VERSION="0.5.1"/' "$C/repo/scripts/ensure-clax.sh"
+    rm "$C/repo/scripts/ensure-clax.sh.bak"
+    echo prod > "$C/repo/fix.txt"
+    git -C "$C/repo" add -A
+    git -C "$C/repo" -c commit.gpgsign=false commit -q -m "chore(release): 0.5.1, with the plugins pinned to it"
+    git -C "$C/repo" push -q origin main
+    release 0.6.0; rc=$?
+    if [ "$rc" = 0 ] && ! has "FAIL" && ! has "not finished" && has "starts at step 2"; then
+        pass "a release tagged and carried to main lets the next be cut"
+    else fail "a release tagged and carried to main (rc=$rc: $(cat "$C/out"))"; fi
+}
+case_43d() {
+    # prod's release failed before its tag, and merges with main by lines:
+    # the cut prepares the next release on top of it.
+    new_case
+    prod_at_051
+    echo "completed/cancelled https://github.com/empathic/clax-test/actions/runs/400" > "$FAKE_STATE/deploy-run-state"
+    act; rc=$?
+    if [ "$rc" = 0 ] && prepared_ok \
+        && has "note: origin/prod holds 0.5.1, whose Deploy prod run ended cancelled before tagging it" \
+        && [ "$(o show release/0.6.0:fix.txt)" = prod ]; then
+        pass "a release whose Deploy prod run failed before its tag is cut over, and the next release holds it"
+    else fail "a cut over a release that failed before its tag (rc=$rc: $(cat "$C/out"))"; fi
 }
 case_17() {
     # The checkout the script runs from is on main, level with origin's.
@@ -910,7 +997,8 @@ case_42() {
     release; rc=$?
     if [ "$rc" = 0 ] && [ "$before" = "$(snapshot)" ] && [ -z "$(actions)" ] \
         && has "The current release: 0.5.0" && has "origin's newest release tag: v0.5.0" \
-        && has "origin/prod: 0.5.0" && has "origin/main: 0.5.0" && ! has "under way" \
+        && has "origin/prod: 0.5.0" && has "origin/main: 0.5.0" && ! has "under way" && ! has "unfinished" \
+        && has "The next release, one of:" \
         && has "just release 0.5.1    a patch" && has "just release 0.6.0    a minor release" \
         && has "just release 1.0.0    a major release"; then
         pass "with no version, it prints the current release and the next ones"
@@ -923,8 +1011,11 @@ case_42() {
     merge_pr
     release; rc=$?
     if [ "$rc" = 0 ] && has "The current release: 0.6.0" && has "origin/prod: 0.6.0, not tagged yet (Deploy prod tags it)" \
+        && has "origin/main: 0.5.0, the plugins pinned to 0.5.0" \
+        && has "unfinished: origin/prod holds 0.6.0, which is not tagged yet, and Deploy prod has no run on origin/prod's tip yet" \
+        && has "The next release, once the one before is finished (until then a cut is refused), one of:" \
         && has "just release 0.6.1    a patch" && ! has "under way"; then
-        pass "with no version, prod's merged release counts before its tag"
+        pass "with no version, prod's merged release counts before its tag, and it says the release is unfinished"
     else fail "with no version, prod merged before its tag (rc=$rc: $(cat "$C/out"))"; fi
     release --i-know-what-i-am-doing; rc=$?
     if [ "$rc" = 2 ]; then pass "the act flag with no version is a usage error"
@@ -933,7 +1024,7 @@ case_42() {
 
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 [ "$JOBS" -le 8 ] || JOBS=8
-CASES="case_1 case_2 case_2b case_2c case_3 case_3b case_3c case_3d case_3d2 case_3d3 case_3e case_17 case_17b case_17c case_3f case_18 case_18b case_19 case_21 case_22 case_22b case_22c case_23 case_24 case_25 case_26 case_27 case_29 case_30 case_31 case_31b case_31c case_32 case_33 case_36 case_37 case_38 case_39 case_40 case_40b case_41 case_42"
+CASES="case_1 case_2 case_2b case_2c case_3 case_3b case_3c case_3d case_3d2 case_3d3 case_3e case_43 case_43b case_43c case_43d case_17 case_17b case_17c case_3f case_18 case_18b case_19 case_21 case_22 case_22b case_22c case_23 case_24 case_25 case_26 case_27 case_29 case_30 case_31 case_31b case_31c case_32 case_33 case_36 case_37 case_38 case_39 case_40 case_40b case_41 case_42"
 # A case's subshell exits 0 once its last check has run; one that dies on
 # the way (an unbound variable under set -u, say) exits otherwise, and fails
 # the gate whatever it printed before. Each case's status is collected by its

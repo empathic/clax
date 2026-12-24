@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { writable } from "svelte/store";
 import PermissionsPanel from "./PermissionsPanel.svelte";
 import { permissionsOpen } from "./more-menu.svelte";
+import { settled } from "../test/settled";
 
 let token: string | null = "tok";
 vi.mock("../api", async orig => ({ ...(await orig<typeof import("../api")>()), getToken: () => Promise.resolve(token) }));
@@ -19,12 +20,14 @@ const answer = (over: Record<string, unknown> = {}) => ({
 });
 
 const mounted: object[] = [];
-type Policy = { content_security_policy?: "self" | "unrestricted"; may_tag?: boolean; patch?: (body: unknown) => Response };
+type Policy = { content_security_policy?: "self" | "unrestricted"; may_tag?: boolean; patch?: (body: unknown) => Response; titles?: Record<string, string> };
 function setup(a: Record<string, unknown>, policy: Policy = {}) {
   const calls: { method: string; url: string; body?: unknown }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
     const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     calls.push({ method: init.method ?? "GET", url, body });
+    const listed = /^\/api\/artifacts\?artifact=(\w+)$/.exec(url);
+    if (listed) return new Response(JSON.stringify({ artifacts: policy.titles?.[listed[1]] ? [{ id: listed[1], title: policy.titles[listed[1]] }] : [] }), { status: 200 });
     if (init.method === "PATCH") return policy.patch?.(body) ?? new Response(JSON.stringify({ artifact: { content_security_policy: (body as { content_security_policy: string }).content_security_policy } }), { status: 200 });
     return new Response(JSON.stringify(init.method === "DELETE" ? { withdrawn: true } : a), { status: 200 });
   }));
@@ -95,6 +98,87 @@ describe("PermissionsPanel", () => {
     await vi.waitFor(() => expect(calls.filter(c => c.method === "GET" && c.url === `/api/artifacts/${ID}/permissions`)).toHaveLength(2));
     expect(document.querySelector("[role=dialog]")).not.toBeNull();
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it("names the claxen the page frames, waits to frame, and lets frame it by title, else by ID, and withdraws the framed ones", async () => {
+    const [B, C, D] = ["8r4m0nay3c5v", "2b4t7q3k9mzx", "9mzx2b4t7q3k"];
+    const pending = { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) };
+    const { calls } = setup(answer({
+      pending, in_force: { frame: { sites: [B], share: [D] } }, net: { declared: [], waiting: [], grants: [], granted: false },
+      approved: { version: 2, capabilities: { frame: { sites: [B] } }, approved_at: "2026-10-01T00:00:00Z", by: "owner" },
+    }), { titles: { [B]: "Budget", [D]: "Dashboard" } });
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(document.querySelector("[data-permission='approved:frame']")).not.toBeNull());
+    expect(document.querySelector("[data-permission='pending:frame']")!.textContent).toContain(`Other claxen (${C})`);
+    expect(document.querySelector("[data-permission='approved:frame']")!.textContent).toContain(`Other claxen (“Budget” (${B}))Approved for v2`);
+    expect(document.querySelector("[data-testid=frame-share]")!.textContent).toBe(`This clax's declaration lets these claxen show it inside their pages: “Dashboard” (${D}).`);
+    (document.querySelector("[data-permission='approved:frame'] button") as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(calls.some(c => c.method === "DELETE" && c.url === `/api/artifacts/${ID}/capability-approval/frame`)).toBe(true));
+  });
+
+  it("approves the declaration its own dialog shows, never the controller's newer list", async () => {
+    const [B, C] = ["8r4m0nay3c5v", "2b4t7q3k9mzx"];
+    const shown = { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) };
+    const { ctl } = setup(answer({ pending: shown, approved: null, in_force: {} }));
+    // The controller's artifact state has since been read with B waiting too.
+    ctl.state.update(s => ({ ...s, data: { artifact: { ...s.data.artifact, pending_capabilities: { ...shown, frames: [B, C] } } } }));
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(button("Review")).toBeDefined());
+    button("Review")!.click();
+    await vi.waitFor(() => expect(button("Approve")).toBeDefined());
+    expect(document.querySelector(".approval-panel")!.textContent).toContain(`other claxen (${C})`);
+    button("Approve")!.click();
+    expect(ctl.approve).toHaveBeenCalledWith(shown);
+  });
+
+  it("closes its dialog back to the rows when a new read lengthens the list waiting under it, and approves nothing", async () => {
+    const [B, C] = ["8r4m0nay3c5v", "2b4t7q3k9mzx"];
+    const shown = { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) };
+    const a: Record<string, unknown> = answer({ pending: shown, approved: null, in_force: {} });
+    const { ctl } = setup(a);
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(button("Review")).toBeDefined());
+    button("Review")!.click();
+    await vi.waitFor(() => expect(button("Approve")).toBeDefined());
+    // A withdrawal elsewhere: same version and digest, B waits too; the panel reads its answer again.
+    const longer = { ...shown, frames: [B, C] };
+    a.pending = longer;
+    ctl.state.update(s => ({ ...s, data: { artifact: { ...s.data.artifact, pending_capabilities: longer } } }));
+    await vi.waitFor(() => expect(document.querySelector(".approval-panel")).toBeNull());
+    expect(document.querySelector("[data-permission='pending:frame']")!.textContent).toContain(`Other claxen (${B}, ${C})`);
+    expect(ctl.approve).not.toHaveBeenCalled();
+  });
+
+  it("draws only its latest read: an older answer that lands last is dropped", async () => {
+    const [B, C] = ["8r4m0nay3c5v", "2b4t7q3k9mzx"];
+    const older = answer({ pending: { version: 3, capabilities: [], hosts: [], frames: [C], declaration_sha256: "a".repeat(64) }, approved: null, in_force: {} });
+    const newer = answer({ pending: { version: 3, capabilities: [], hosts: [], frames: [B, C], declaration_sha256: "a".repeat(64) }, approved: null, in_force: {} });
+    const { ctl } = setup(older);
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.startsWith("/api/artifacts?artifact=")) return new Response(JSON.stringify({ artifacts: [] }));
+      // The first read of the permissions answers last, with the older list.
+      if (reads++ === 0) { await held; return new Response(JSON.stringify(older)); }
+      return new Response(JSON.stringify(newer));
+    }));
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(reads).toBe(1));
+    ctl.state.update(s => ({ ...s, data: { artifact: { ...s.data.artifact, pending_capabilities: newer.pending } } }));
+    await vi.waitFor(() => expect(document.querySelector("[data-permission='pending:frame']")?.textContent).toContain(`Other claxen (${B}, ${C})`));
+    release();
+    // The older read lands; it must not replace the rows.
+    await settled();
+    expect(document.querySelector("[data-permission='pending:frame']")!.textContent).toContain(`Other claxen (${B}, ${C})`);
+  });
+
+  it("says nothing of framing for a page that declares none", async () => {
+    const { calls } = setup(answer());
+    permissionsOpen.current!();
+    await vi.waitFor(() => expect(document.querySelector("[data-permission=net]")).not.toBeNull());
+    expect(document.querySelector("[data-testid=frame-share]")).toBeNull();
+    expect(calls.some(c => c.url.includes("?artifact="))).toBe(false);
   });
 
   it("gives whoever administers it the Content Security Policy setting, which explains itself before it sends unrestricted, and returns to self at once", async () => {

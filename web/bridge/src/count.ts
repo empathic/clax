@@ -15,7 +15,8 @@ export interface CountWorld {
   /** The bridge tag's dataset. */
   data?: DOMStringMap;
   meta: PageMeta;
-  /** `window.parent !== window` as it was when the bridge ran. */
+  /** Whether the page was the shell's frame when the bridge ran
+   * (`shellFramed`): a frame of any other page counts as top-level. */
   framed: boolean;
   /** `window.name`: the app's inspect and migration frames report nothing. */
   name: string;

@@ -701,6 +701,7 @@ Performance gates nothing in either (`just perf` measures on demand).
 | release command | `//scripts:release_script` |
 | SDK release command | `//scripts:release_sdk` |
 | version bump | `//scripts:version_bump` |
+| release current | `//scripts:release_current` |
 | prod GitHub setup | `//scripts:setup_prod_github` |
 | tool hook gate | `//scripts:tool_hook` |
 | extension signing | `scripts/test-extension-signing.sh`, outside Bazel |

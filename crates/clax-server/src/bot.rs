@@ -554,6 +554,11 @@ impl ServerHost {
                             author_name: ServerHost::author(st, &run),
                             author_public_id: None,
                             via_session_id: st.bot_session(&run.id)?,
+                            // ClaxBot acts for the run's person: the
+                            // reply is theirs, never the owner's by default.
+                            agent_for: Some(clax_core::attribution::Attribution::of_token(
+                                &run.person,
+                            )),
                             body,
                             via_page: false,
                         };
@@ -871,7 +876,7 @@ impl BotHost for ServerHost {
                 }))
                 .map_err(|e| HostError::new("invalid_args", e.to_string()))?;
                 let mut p = clax_core::publish::validate(req).map_err(|e| host_error(&e))?;
-                p.person = (run.person != OWNER).then(|| run.person.clone());
+                p.author = Some(clax_core::attribution::Attribution::of_token(&run.person));
                 let (state, ctx) = (self.state.clone(), cx.audit.clone());
                 Ok(Box::new(move |entry: CallEntry| {
                     Box::pin(async move {
@@ -957,7 +962,9 @@ impl BotHost for ServerHost {
             "addresses": addresses,
         }))
         .map_err(|e| HostError::new("invalid_args", e.to_string()))?;
-        let p = clax_core::publish::validate(req).map_err(|e| host_error(&e))?;
+        let mut p = clax_core::publish::validate(req).map_err(|e| host_error(&e))?;
+        // The version is the run's person's, published by ClaxBot for them.
+        p.author = Some(clax_core::attribution::Attribution::of_token(&run.person));
         // A clax.json the draft changes or removes declares, and a change of
         // the declaration, its capabilities or a move between clax@ roots
         // (a legacy page's first is no change), is its maker's, as a

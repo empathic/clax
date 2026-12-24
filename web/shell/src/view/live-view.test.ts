@@ -51,6 +51,25 @@ describe("LiveView", () => {
     view.dispose();
   });
 
+  it("on a second welcome on one socket drops the others' layers and sends its own pointer again: the hub started over", () => {
+    const { view, sock, sent, state } = setup();
+    const s = sock();
+    s.onmessage!({ data: JSON.stringify({ t: "welcome", person_id: "u_me", color: 1 }) });
+    view.frameCursor(point, null);
+    advance(LIVE_CURSOR_MS);
+    s.onmessage!({ data: JSON.stringify({ t: "live", senders: [{ person_id: "u_mia", color: 2, cursor: { version: 2, file: "index.html", anchor: point, selection: null } }], drop: [], others: 0, present: 2 }) });
+    expect(Object.keys(state().live!.layer.peers)).toEqual(["u_mia"]);
+    const cursors = () => sent.filter(m => (m as { t: string }).t === "cursor").length;
+    const before = cursors();
+    s.onmessage!({ data: JSON.stringify({ t: "welcome", person_id: "u_me", color: 3 }) });
+    expect(state().live!.layer.peers).toEqual({});
+    expect(state().live!.color).toBe(3);
+    advance(LIVE_CURSOR_MS);
+    expect(cursors()).toBe(before + 1);
+    expect(sock()).toBe(s);
+    view.dispose();
+  });
+
   it("sends the frame's pointer and selection on the shown file and version, the open pick's selection in its place", () => {
     const { view, sent, change } = setup();
     view.frameCursor(point, null);

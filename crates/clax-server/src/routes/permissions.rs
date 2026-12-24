@@ -7,10 +7,12 @@
 //!   in force, the approval, what waits, and the `net`, `sample` and
 //!   `db.read` grants.
 //! - `PUT /api/artifacts/<id>/capability-approval` `{version,
-//!   declaration_sha256}`: approves the declaration a `pending_capabilities`
-//!   showed, the version and declaration it names.
+//!   declaration_sha256, frames?}`: approves the declaration a
+//!   `pending_capabilities` showed, the version and declaration it names,
+//!   and of its `frame.sites` the waiting ones in `frames`.
 //! - `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes one
-//!   gated name out of the approval.
+//!   gated name out of the approval, or for `frame` its approved
+//!   `frame.sites`.
 //!
 //! Each serves the people who answer for the page, never the page itself
 //! or an agent: 403 `not_for_agents` for the owner's agents and `forbidden`
@@ -195,19 +197,27 @@ pub async fn permissions(
 }
 
 /// What an approval names: the version and declaration a
-/// `pending_capabilities` showed.
+/// `pending_capabilities` showed, and the waiting `frame.sites` entries
+/// the person was shown.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveBody {
     version: Option<u32>,
     declaration_sha256: Option<String>,
+    frames: Option<Vec<String>>,
 }
 
 /// `PUT /api/artifacts/<id>/capability-approval` `{version,
-/// declaration_sha256}` (both required: 400 `invalid_args`), the
-/// `pending_capabilities` the caller was shown: approves the current
-/// version's declaration ([`clax_store::Store::approve_capabilities`]);
-/// `{approval, in_force}`. The owner's approval also grants the `net` hosts
+/// declaration_sha256, frames?}` (the first two required: 400
+/// `invalid_args`), the `pending_capabilities` the caller was shown:
+/// approves the current version's declaration
+/// ([`clax_store::Store::approve_capabilities`]); `{approval, in_force}`,
+/// `approval.capabilities` being what was recorded. Of `frame.sites` only
+/// the IDs in `frames` (the waiting sites the person was shown) and those
+/// approved before become approved: without `frames`, as a client written
+/// before `frame` sends it, every waiting site waits on, and the rest is
+/// approved. An ID in `frames` the declaration does not list in
+/// `frame.sites` is 400 `invalid_args`. The owner's approval also grants the `net` hosts
 /// and the `sample` that waited; a hosted member's grants nothing, which
 /// leaves those to the owner's answer on the page's first use (the grants
 /// stand for the owner's consent, as their own routes, which take the
@@ -227,6 +237,7 @@ pub async fn approve(
     let id = aid_of(aid)?;
     let caller = approver(&s, &d, &headers, &id).await?;
     let Json(b) = body.map_err(|e| ApiError::bad_request("invalid_args", e.body_text()))?;
+    let frames = b.frames.unwrap_or_default();
     let (Some(version), Some(sha)) = (b.version, b.declaration_sha256) else {
         return Err(ApiError::bad_request(
             "invalid_args",
@@ -237,7 +248,8 @@ pub async fn approve(
     let events = s.events.clone();
     let v = s
         .store_call(move |st| {
-            let approval = st.approve_capabilities(&audit, &id, version, &sha, &by, grant)?;
+            let approval =
+                st.approve_capabilities(&audit, &id, version, &sha, &frames, &by, grant)?;
             events.publish(Event::Permissions {
                 artifact_id: id.as_str().to_string(),
             });
@@ -247,12 +259,17 @@ pub async fn approve(
     Ok(Json(v))
 }
 
-/// `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes gated
-/// capability `name` out of the approval, so the current version's
-/// declaration of it waits for approval again; `{withdrawn, in_force}`,
-/// `withdrawn` false when it was not approved. Grants made on approval stay
-/// (revoke them on their own routes). 400 `invalid_args` for a name that
-/// needs no approval; 403 `draft` for an app's draft.
+/// `DELETE /api/artifacts/<id>/capability-approval/<name>`: takes `name`
+/// out of the approval, so the current version's declaration of it waits
+/// for approval again. `name` is a gated capability
+/// ([`clax_core::capabilities::GATED`]) or `frame`
+/// ([`clax_core::capabilities::withdrawable`]); for `frame` only its
+/// approved `frame.sites` are taken out, so each site waits again, while
+/// `frame.share`, which never waits, stays. `{withdrawn, in_force}`,
+/// `withdrawn` false when nothing of `name` was approved (for `frame`, no
+/// site), and then nothing changes. Grants made on approval stay (revoke
+/// them on their own routes). 400 `invalid_args` for any other name; 403
+/// `draft` for an app's draft.
 pub async fn withdraw(
     State(s): State<AppState>,
     d: DeniedToGrants,

@@ -12,32 +12,28 @@ use clax_core::model::FileMeta;
 use clax_core::publish::INDEX;
 use clax_core::wrap::wrap_page_framed_by;
 use clax_core::{ArtifactId, CoreError};
-use clax_http::content_policy::ContentPolicySet;
+use clax_http::content_policy::{ContentPolicySet, PolicyFor, SiteFraming, site_policy};
 use clax_http::error::ApiError;
 use clax_http::headers::parse_id;
 use clax_http::http_cache;
 use clax_http::state::AppState;
-use clax_store::site_sessions::ContentSecurityPolicy;
+use clax_store::site_sessions::{ContentSecurityPolicy, SitePolicyRow};
 use std::sync::Arc;
 
-/// The framing part of a content response's policy on an artifact's site
-/// host: framed only by the artifact's own pages (`'self'`) and the shell
-/// (`clax_http::site_access::frame_ancestors`): a hosted daemon's at its
-/// public origin, a local daemon's at its loopback names on the same port,
-/// and an embedding app's shell.
-fn framing(s: &AppState, req: &HeaderMap) -> String {
+/// Who frames the site a content request was made to, and where every
+/// artifact's site is served (`clax_http::site_access::site_framing`).
+fn framing(s: &AppState, req: &HeaderMap) -> SiteFraming {
     let host = req
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    clax_http::site_access::frame_ancestors(s, host)
+    clax_http::site_access::site_framing(s, host)
 }
 
-/// The `Content-Security-Policy` of a content response on an artifact's
-/// site host: [`framing`], and while the artifact's
-/// `content_security_policy` is `self` ([`super::content_security_policy`])
-/// the lockdown that keeps the page to its own site
-/// (`clax_http::content_policy::lockdown`).
+/// The `Content-Security-Policy` of content response `kind` on an
+/// artifact's site host, after the artifact's `row` (its
+/// `content_security_policy`, [`super::content_security_policy`], and its
+/// active declaration's `frame`): `clax_http::content_policy::site_policy`.
 ///
 /// The policy is a separate one: a page's own `<meta>` policy still applies
 /// in full beside it, and cannot set `frame-ancestors` itself; on an
@@ -45,20 +41,33 @@ fn framing(s: &AppState, req: &HeaderMap) -> String {
 pub(crate) fn content_policy(
     s: &AppState,
     req: &HeaderMap,
-    csp: ContentSecurityPolicy,
-) -> HeaderValue {
-    HeaderValue::from_str(&policy_of(&framing(s, req), csp))
+    row: &SitePolicyRow,
+    kind: PolicyFor,
+) -> String {
+    site_policy(
+        &framing(s, req),
+        &row.capabilities,
+        row.content_security_policy,
+        kind,
+    )
+}
+
+/// A content policy as a header value.
+fn header_of(policy: &str) -> HeaderValue {
+    HeaderValue::from_str(policy)
         .unwrap_or_else(|_| HeaderValue::from_static("frame-ancestors 'self'; default-src 'none'"))
 }
 
-/// A content response's policy after `frame` (its `frame-ancestors`): the
-/// framing alone for an `unrestricted` artifact, else the lockdown after
-/// it.
-fn policy_of(frame: &str, csp: ContentSecurityPolicy) -> String {
-    match csp {
-        ContentSecurityPolicy::Unrestricted => frame.to_string(),
-        ContentSecurityPolicy::SelfOnly => clax_http::content_policy::lockdown(frame),
-    }
+/// The policy `kind` would have if the artifact declared no `frame`: when
+/// it differs from the one sent, the response's `ETag` names the one sent
+/// ([`tagged_by_policy`]).
+fn without_frame(s: &AppState, req: &HeaderMap, row: &SitePolicyRow, kind: PolicyFor) -> String {
+    site_policy(
+        &framing(s, req),
+        &serde_json::Value::Null,
+        row.content_security_policy,
+        kind,
+    )
 }
 
 /// The host and port in the daemon's browser base URL.
@@ -94,28 +103,24 @@ fn snapshot_policy(scheme: &str, req: &HeaderMap, fallback: &str) -> HeaderValue
     .unwrap_or_else(|_| HeaderValue::from_static("script-src 'none'"))
 }
 
-/// Sets the content policy on `res` ([`content_policy`], after the
-/// artifact's `csp`); for a live page's content (`live`: the daemon's
-/// host, the policy's fallback) only its framing part, with
-/// [`snapshot_policy`] beside it, both applying, so a snapshot still loads
-/// styles, images and fonts from its site, whatever `csp` says: a snapshot
-/// is Clax's rendering of another site. Marked [`ContentPolicySet`], so
-/// the site layer adds no lockdown of its own.
+/// Sets content policy `policy` on `res`; for a live page's content
+/// (`live`: the daemon's host, the policy's fallback; `policy` then its
+/// framing alone, [`PolicyFor::Snapshot`]) with [`snapshot_policy`] beside
+/// it, both applying, so a snapshot still loads styles, images and fonts
+/// from its site, whatever the artifact's setting says: a snapshot is
+/// Clax's rendering of another site. Marked [`ContentPolicySet`], so the
+/// site layer adds no lockdown of its own. A `304` takes it as a `200`
+/// does.
 fn framed_by_shell(
     s: &AppState,
     mut res: Response,
     req: &HeaderMap,
     live: Option<&str>,
-    csp: ContentSecurityPolicy,
+    policy: &str,
 ) -> Response {
     res.extensions_mut().insert(ContentPolicySet);
-    let policy = match live {
-        Some(_) => HeaderValue::from_str(&framing(s, req))
-            .unwrap_or_else(|_| HeaderValue::from_static("frame-ancestors 'self'")),
-        None => content_policy(s, req, csp),
-    };
     res.headers_mut()
-        .insert(header::CONTENT_SECURITY_POLICY, policy);
+        .insert(header::CONTENT_SECURITY_POLICY, header_of(policy));
     if let Some(fallback) = live {
         let scheme = if clax_http::site_access::secure(s) {
             "https"
@@ -146,14 +151,19 @@ enum Served {
     Page(Arc<String>),
     /// Any other file, or an HTML file that is not UTF-8: served as stored.
     Raw(Vec<u8>, FileMeta),
+    /// No such file (or version) of the artifact.
+    Missing,
 }
 
 /// `file` of version `n`, in one store call, its bytes read from the store's
 /// content store. It is wrapped when `always_wrap` is set or its stored
 /// content type is `text/html`, through the wrap cache, which also remembers
 /// a file that is not UTF-8 (served raw); a page the cache holds is not
-/// read again. `NotFound` when the artifact, the version, or the file is
-/// gone. Beside it, the artifact's `content_security_policy`, and whether
+/// read again. `NotFound` when the artifact is gone; a file the version
+/// lacks (or a version it lacks) is [`Served::Missing`].
+/// Beside it, what its content policy is made of (its
+/// `content_security_policy` and active declaration, in the same read:
+/// `clax_store::Store::site_policy`), and whether
 /// its page views are counted: `counting` (a hosted Clax's own page, not a
 /// live page's snapshot nor the Clax app's) and its analytics setting on
 /// (`clax_store::Store::analytics_on`, never for a draft).
@@ -164,7 +174,7 @@ async fn lookup(
     file: String,
     always_wrap: bool,
     counting: bool,
-) -> Result<(Served, ContentSecurityPolicy, bool), ApiError> {
+) -> Result<(Served, SitePolicyRow, bool), ApiError> {
     let cache = s.wrap_cache.clone();
     let bridge = bridge_version(&*s.web);
     // A page wrapped concurrently with a debug rebuild may keep the old
@@ -180,8 +190,10 @@ async fn lookup(
         // A deleted artifact's versions stay behind its row, and its files
         // until its content is removed: neither is served once it is gone.
         st.get_artifact(&id)?.ok_or(CoreError::NotFound)?;
-        let csp = st.content_security_policy(&id)?;
-        let meta = st.file_meta(&id, n, &file)?.ok_or(CoreError::NotFound)?;
+        let csp = st.site_policy(&id)?;
+        let Some(meta) = st.file_meta(&id, n, &file)? else {
+            return Ok((Served::Missing, csp, false));
+        };
         if !always_wrap && !is_html(&meta.content_type) {
             return Ok((
                 Served::Raw(read_bytes(&st, &id, n, &file).await?, meta),
@@ -266,17 +278,23 @@ async fn read_bytes(
         .ok_or(CoreError::NotFound)
 }
 
-/// The `ETag` source of a response that carries an `unrestricted` site's
-/// policy (`unrestricted`): `source` with the policy named after it, so a
-/// copy a browser keeps from while the site was `unrestricted` never
-/// matches the lockdown's tag once the site is `self` again (a `304`
-/// would keep the stored policy: Chromium does not update
-/// `Content-Security-Policy` from one). Any other response's source is
-/// `source` unchanged.
-fn tagged_by_policy(source: &[u8], unrestricted: bool) -> Vec<u8> {
+/// The `ETag` source of a content response: `source`, with the policy
+/// named after it when the response carries an `unrestricted` site's
+/// (`unrestricted`), and the whole policy sent (`frame`) when the
+/// artifact's `frame` makes it other than it would be without
+/// ([`without_frame`]). A copy a browser keeps from while the site was
+/// `unrestricted`, or while a share or an approved site stood, so never
+/// matches the tag once they are gone: a `304` would keep the stored
+/// policy, as Chromium does not update `Content-Security-Policy` from one.
+/// Any other response's source is `source` unchanged.
+fn tagged_by_policy(source: &[u8], unrestricted: bool, frame: Option<&str>) -> Vec<u8> {
     let mut v = source.to_vec();
     if unrestricted {
         v.extend_from_slice(b"\0content_security_policy=unrestricted");
+    }
+    if let Some(policy) = frame {
+        v.extend_from_slice(b"\0content-security-policy=");
+        v.extend_from_slice(policy.as_bytes());
     }
     v
 }
@@ -291,6 +309,14 @@ fn tagged_by_policy(source: &[u8], unrestricted: bool) -> Vec<u8> {
 /// not UTF-8 is revalidated like every page. A file served as stored
 /// answers a byte range ([`http_cache::stored_file`]); a page does not.
 ///
+/// Its policy is the live root's when `current` ([`PolicyFor::LiveRoot`]:
+/// the site root's own paths), a live page's snapshot's on a live page,
+/// and otherwise a version's (`/_clax/v/<n>/`), [`PolicyFor::Immutable`]
+/// for a file served immutable. A file the current version lacks is 404
+/// framed as the live root ([`PolicyFor::RootMissing`]), so a framed
+/// page's link to a page it does not have shows the 404 rather than a
+/// refused frame; anywhere else it is 404 as an error is.
+///
 /// While the artifact's `content_security_policy` is `unrestricted` and
 /// the response carries that policy (not a live page's snapshot), every
 /// file is revalidated, never immutable, and its `ETag` names the policy
@@ -298,7 +324,11 @@ fn tagged_by_policy(source: &[u8], unrestricted: bool) -> Vec<u8> {
 /// the browser's next use of any file it keeps, which is answered `200`
 /// with the lockdown. A `self` site's files are cached as above; one a
 /// browser keeps immutable from while `self` keeps the lockdown until it
-/// expires, after a change to `unrestricted` too.
+/// expires, after a change to `unrestricted` too. Likewise, a revalidated
+/// response whose policy the artifact's `frame` changes names that policy
+/// in its `ETag`, so a share or an approved site withdrawn holds from the
+/// browser's next revalidation, which is answered `200` with the policy
+/// now current.
 ///
 /// A page whose views are counted (a hosted Clax's, its analytics setting
 /// on: [`lookup`]) is served with its bridge tag marked
@@ -319,21 +349,36 @@ pub(crate) async fn serve_version(
     let live = s.live_ids.contains(id.as_str()).then_some(own.as_str());
     let index = rel == INDEX;
     let counting = s.hosted.is_some() && s.embed.is_none() && live.is_none();
-    let (served, csp, count) = lookup(s, id, n, rel, index, counting).await?;
+    let (served, row, count) = lookup(s, id, n, rel, index, counting).await?;
     let served = match served {
         Served::Page(html) if count => Served::Page(Arc::new(clax_core::wrap::with_count(&html))),
         other => other,
     };
+    let kind = match (live, current) {
+        (Some(_), _) => PolicyFor::Snapshot,
+        (None, true) => PolicyFor::LiveRoot,
+        (None, false) => PolicyFor::Content,
+    };
+    let policy = content_policy(s, req, &row, kind);
+    // The policy sent, when the artifact's `frame` makes it what it is.
+    let frame = (policy != without_frame(s, req, &row, kind)).then_some(policy.as_str());
     // Whether the response carries an `unrestricted` site's policy, not the
     // lockdown.
-    let unrestricted = csp == ContentSecurityPolicy::Unrestricted && live.is_none();
+    let unrestricted =
+        row.content_security_policy == ContentSecurityPolicy::Unrestricted && live.is_none();
     let (bytes, meta) = match served {
-        Served::Page(html) if unrestricted => {
-            let etag = http_cache::etag_of(&tagged_by_policy(html.as_bytes(), true));
+        Served::Missing if kind == PolicyFor::LiveRoot => {
+            let res = ApiError::not_found().into_response();
+            let policy = content_policy(s, req, &row, PolicyFor::RootMissing);
+            return Ok(framed_by_shell(s, res, req, live, &policy));
+        }
+        Served::Missing => return Err(ApiError::not_found()),
+        Served::Page(html) if unrestricted || frame.is_some() => {
+            let etag = http_cache::etag_of(&tagged_by_policy(html.as_bytes(), unrestricted, frame));
             let res = http_cache::tagged_as(req, etag, http_cache::REVALIDATE, || {
                 axum::response::Html(html.to_string()).into_response()
             });
-            return Ok(framed_by_shell(s, res, req, live, csp));
+            return Ok(framed_by_shell(s, res, req, live, &policy));
         }
         Served::Page(html) => {
             return Ok(framed_by_shell(
@@ -341,7 +386,7 @@ pub(crate) async fn serve_version(
                 http_cache::html(req, &html),
                 req,
                 live,
-                csp,
+                &policy,
             ));
         }
         Served::Raw(..) if index => {
@@ -354,16 +399,22 @@ pub(crate) async fn serve_version(
     };
     // A version's files never change, so its artifact, version, path and
     // size identify its bytes: the tag of a file that is revalidated. One
-    // served immutable has none. While the site is `unrestricted`, every
-    // file is revalidated and its tag names the policy ([`tagged_by_policy`]).
-    let (etag, cache_control) = if is_html(&meta.content_type) || current || unrestricted {
+    // served immutable has none, and no policy the artifact's `frame`
+    // widens. While the site is `unrestricted`, every file is revalidated
+    // and its tag names the policy ([`tagged_by_policy`]).
+    let (etag, cache_control, policy) = if is_html(&meta.content_type) || current || unrestricted {
         let tag = http_cache::etag_of(&tagged_by_policy(
             format!("{tag_source}\0{}", meta.size).as_bytes(),
             unrestricted,
+            frame,
         ));
-        (Some(tag), http_cache::REVALIDATE)
+        (Some(tag), http_cache::REVALIDATE, policy)
     } else {
-        (None, http_cache::IMMUTABLE)
+        let kept = match kind {
+            PolicyFor::Content => content_policy(s, req, &row, PolicyFor::Immutable),
+            _ => policy,
+        };
+        (None, http_cache::IMMUTABLE, kept)
     };
     let ct = meta.content_type;
     let res = http_cache::stored_file(req, bytes, etag, cache_control, move |status, body| {
@@ -377,7 +428,7 @@ pub(crate) async fn serve_version(
         )
             .into_response()
     });
-    Ok(framed_by_shell(s, res, req, live, csp))
+    Ok(framed_by_shell(s, res, req, live, &policy))
 }
 
 /// `GET /api/artifacts/<id>/versions/<n>/files/<path>`: a file's stored bytes,
@@ -440,16 +491,6 @@ pub async fn raw_file(
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_unrestricted_sites_content_policy_is_its_framing_alone() {
-        let frame = "frame-ancestors 'self' http://localhost:7480 http://127.0.0.1:7480";
-        assert_eq!(policy_of(frame, ContentSecurityPolicy::Unrestricted), frame);
-        let to_self = policy_of(frame, ContentSecurityPolicy::SelfOnly);
-        assert_eq!(to_self, clax_http::content_policy::lockdown(frame));
-        assert!(to_self.starts_with(frame), "{to_self}");
-        assert!(to_self.contains("connect-src 'self';"), "{to_self}");
-    }
 
     #[test]
     fn the_snapshot_policy_names_a_plain_host_and_never_a_crafted_one() {

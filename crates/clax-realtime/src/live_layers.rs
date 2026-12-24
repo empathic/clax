@@ -27,6 +27,20 @@ pub const SOCKET_QUEUE: usize = 16;
 /// unique in the daemon ([`LiveLayers::seat_conn`]).
 pub const SEAT_CONN_PREFIX: &str = "live:";
 
+/// What the seat connection of a live socket another host holds is keyed
+/// by ([`held_seat_conn`]): [`SEAT_CONN_PREFIX`], then this, then that
+/// host's own key of the socket.
+pub const HELD_SEAT_CONN_PREFIX: &str = clax_core::seats::HELD_CONN;
+
+/// The seat connection key of a live socket another host holds under its
+/// own key `sock` (a clax's shell object on the hosted Worker): the server
+/// that decided the socket's caller holds the person's seat under it, and
+/// no socket of this hub's hears of its release ([`LiveLayers::unseat`]
+/// finds none), so that server tells the host.
+pub fn held_seat_conn(sock: &str) -> String {
+    format!("{HELD_SEAT_CONN_PREFIX}{sock}")
+}
+
 struct Socket {
     person: String,
     /// The thread its page has open, once it said.

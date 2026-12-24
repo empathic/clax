@@ -78,6 +78,11 @@ fn shell_pages() -> Router<AppState> {
         .route("/a/{aid}", get(shell::artifact_page))
         .route("/a/{aid}/", get(shell::artifact_page))
         .route("/a/{aid}/v/{n}", get(shell::artifact_page))
+        // The public host's half of the site handshake. On a local daemon a
+        // framed sign-in's tab, refused for want of the session's proof, is
+        // answered with the page that asks for the code with it
+        // (`shell::bare_page`, `site_signin::frame_relay_page`).
+        .route("/site-signin", get(site_signin::page))
         // The Get in Clax page, before the file paths: `get` is reserved.
         .route("/a/{aid}/get", get(get_page::page))
         .route("/a/{aid}/get/", get(get_page::page))
@@ -905,7 +910,6 @@ fn routes(state: AppState, shutdown: Option<tokio::sync::watch::Sender<bool>>) -
         .route("/connect/b/{code}", get(connect::browser_link))
         .route("/login", get(login::redeem))
         .route("/_blob/{aid}/{asset_id}", get(assets::scoped_blob))
-        .route("/site-signin", get(site_signin::page))
         .route(
             "/api/artifacts/{aid}/versions/{n}/files/{*path}",
             get(content::raw_file),
@@ -1218,7 +1222,8 @@ async fn test_slow_publish(
                 "files": {"index.html": {"content": "<p>", "encoding": "utf8"}}
             }))
             .expect("valid publish request"),
-        )?;
+        )?
+        .by(clax_core::attribution::Attribution::Owner);
         let (artifact, version) =
             st.create_artifact(&clax_core::audit::AuditCtx::DAEMON, p, None)?;
         events.publish(clax_core::Event::Version {

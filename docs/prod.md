@@ -15,13 +15,31 @@ the runbook is `docs/usage.md`, "Releasing". The `dev` environment
 
 1. `just release X.Y.Z` cuts `release/X.Y.Z` from `origin/prod`, merges
    `origin/main` into it, bumps the version and opens a pull request into
-   `prod`.
+   `prod`. It refuses while the release before is unfinished: `prod`
+   holds a version not tagged yet (unless that release's Deploy prod run
+   ended without success, so it will never be tagged: the new release is
+   cut on top of it and carries it), or the newest tag's carry has not
+   reached `main` (`main`'s version or pin is older than the tag).
 2. CI runs on the pull request (`.github/workflows/ci.yml`). The ruleset
-   on `prod` requires its `bazel`, `worker` and `version` jobs to pass. The
+   `prod-checks` requires its `bazel`, `worker` and `version` jobs to
+   pass, with no bypass, admins included. The
    `version` job runs only on pull requests into `prod`:
    `scripts/check-version-bump.sh origin/prod` passes when the head's
    version is `X.Y.Z`, every version file agrees
-   (`scripts/check-version.sh`) and the version is greater than `prod`'s.
+   (`scripts/check-version.sh`) and the version is greater than `prod`'s;
+   `scripts/check-release-current.sh origin/main` passes when no release
+   newer than the head's version is tagged, the plugins' pin is the newest
+   release before it, and the head holds that release's carry to `main`.
+   A tag made after the job ran makes its result stale, so Deploy prod
+   runs the `version` job again on every open release pull request once
+   it tags a release (its **recheck** job, below): a pull request cut
+   before the release before it was tagged or carried fails there,
+   before it is merged, and is cut again. And Deploy prod's candidate
+   job refuses to release a version while a release pull request cut on
+   top of it is open, so no tag lands under such a pull request. A
+   release that merged is never patched under its own version (the next
+   pull request must raise it over `prod`'s), so the pull request is the
+   last place a stale release is caught.
 3. The owner merges it (only a repository admin can merge into `prod`)
    with a merge commit (the only method the ruleset allows: the next release branch's merge of `main` needs `main`'s
    commits in `prod`'s history). While it is open, each push to its branch
@@ -55,15 +73,20 @@ differs (the rulesets it writes whole each time). It
   of `https://clax.dev/healthz`, which must be on `main`; `--commit <sha>`
   names another), unless `prod` exists;
 - creates or updates the repository ruleset `prod` on `refs/heads/prod`:
-  pull request required, merge commits only, required checks `bazel`,
-  `worker` and `version` from GitHub Actions, no deletion, no force push,
+  pull request required, merge commits only, no deletion, no force push,
   signed commits (GitHub signs the merge commits it makes), and updates
   restricted (GitHub's "Restrict updates" rule): only the ruleset's bypass
   actors, the repository admin role, update `prod`. Anyone with write
   access can open a pull request into `prod`, but only an admin merges it.
   GitHub cannot narrow a bypass to one person, so the repository's other
-  admin can merge into and push to `prod` too. No approval is required: the owner cannot
+  admin can merge into `prod` too. No approval is required: the owner cannot
   approve the release pull request `just release` opens as them;
+- creates or updates the repository ruleset `prod-checks` on
+  `refs/heads/prod`: the required checks `bazel`, `worker` and `version`
+  from GitHub Actions, with no bypass actor. A ruleset's bypass covers
+  all its rules, so the checks have a ruleset of their own: an admin can
+  merge into `prod` (the `prod` ruleset) but, like anyone, only with all
+  three checks passed, and no one pushes to `prod` directly;
 - creates the environment `production`, deployable from `prod` only, with
   the variables the deploy reads: `PUBLIC_HOST`, `SITE_DOMAIN`, `STORE`,
   and `RETIRED_CONTENT_ORIGIN` when the instance has one. The deploy reads
@@ -135,7 +158,7 @@ route, and makes what is missing, so it needs:
 | Account | Queues: Edit | `wrangler queues create clax-artifacts-events`, the Worker's consumer, and the smoke's `wrangler queues subscription create/delete` |
 | Account | Artifacts (Edit) | the `clax` namespace: deploy.mjs lists namespaces and creates and deletes a probe repository |
 | Account | Account Settings: Read | wrangler reading the account |
-| Account | Stream: Edit | the landing page's reel: `scripts/reel-stream.mjs` lists, uploads and deletes the account's `clax-reel-*` videos and turns on their MP4 download (the account needs a Stream subscription; without either, the deploy goes on and the page shows no player) |
+| Account | Stream: Edit | the landing page's reel: `scripts/reel-stream.mjs` lists, uploads and deletes the account's `clax-reel-*` videos and turns on their MP4 download (the account needs a Stream subscription; without either, the deploy goes on, the page shows no player and the run ends failed) |
 | Zone (`clax.run`) | Workers Routes: Edit | the route `*.clax.run/*` (`POST /zones/{zone}/workers/routes` accepts Workers Routes Write) |
 | Zone (both) | Zone: Read | wrangler finding each zone by name |
 | User | User Details: Read, Memberships: Read | `wrangler whoami`, which deploy.mjs runs to see it is signed in |
@@ -211,13 +234,18 @@ branch (the run finds `<N>` from the branch's open pull request into
 - **the candidate**, built once in jobs with no environment: the release
   binaries with `SHA256SUMS`, `install.sh` and `SOURCE_TREE`
   (`release.yml`, called with `candidate: true`; the workflow artifact
-  `release-dist`), and the Worker with the web UI it embeds (the
-  artifact `worker`, one `worker.tar`). Each file is attested
+  `release-dist`), the Worker with the web UI it embeds (the
+  artifact `worker`, one `worker.tar`) and the landing page's reel
+  (`bazelisk build //web/reel:reel`; the artifact `reel`, one
+  `reel.mp4`). Each file is attested
   (`actions/attest-build-provenance`) as made by this repository's
-  workflow at the pushed commit;
+  workflow at the pushed commit. A reel that does not build fails the
+  run, with an error annotation naming each vignette that did not record
+  (`web/reel/vignettes/<ID>.ts`) and its error line, so a broken reel is
+  caught here, before the merge;
 - **the deploy**, in the `staging` environment: that Worker
   (`cloudflare-setup.sh --env pr-<N> --staging --ci --no-build --smoke`),
-  with the bundled legal pages, Cloudflare Stream's newest reel and
+  with the bundled legal pages, that reel and
   GitHub sign-in through the staging OAuth App, `OWNER_GITHUB` signing
   in as the owner. Each deploy gives the Worker a new owner token, kept in
   the runner's deploy record and never printed; the smoke turns it into
@@ -225,6 +253,17 @@ branch (the run finds `<N>` from the branch's open pull request into
   as that token alone, as the production smoke runs as
   `CLAX_SMOKE_TOKEN` (`smoke-remote.mjs --mint-agent-token`), revoking it
   at the end. The run then comments the address on the pull request.
+  The reel goes on Cloudflare Stream first, as staging's
+  (`scripts/reel-stream.mjs --staging`): named
+  `clax-staging-reel-<first 16 hex of its SHA-256>`, uploaded unless
+  Stream has it (a push that changes no vignette uploads nothing), and
+  each upload deletes all but staging's three newest. clax.dev's reels,
+  `clax-reel-*`, are never touched by staging, and clax.dev never shows
+  one of staging's, so at most three of staging's videos are on Stream at
+  any time; the reaper deletes none. When the upload fails, the deploy
+  goes on with no player and the run ends failed, naming the reel:
+  staging has not shown what prod would ship, so Deploy prod refuses the
+  candidate until the failed job is run again and passes.
 
 A release pull request gets no preview (`preview.yml`); its staging is
 torn down by the reaper's `reap-staging` job (`preview-reaper.yml`, daily
@@ -235,7 +274,12 @@ Its credentials, in the `staging` environment:
 
 - **The Cloudflare API token**, limited to prod's account and the zones
   `clax-staging.dev` and `clax-staging.run`, with prod's permissions
-  (the table above) except Stream: Read in place of Stream: Edit, and
+  (the table above), Stream: Edit among them for uploading each
+  candidate's reel (a token made when staging showed Stream's newest reel
+  has Stream: Read: edit it in the dashboard, My Profile, API Tokens, to
+  Stream: Edit; Cloudflare offers no Stream permission narrower than the
+  account, so it could delete clax.dev's reels too, which
+  `scripts/reel-stream.mjs --staging` never does), and
   with DNS: Edit on `clax-staging.run` for each instance's
   `*.pr-<N>.clax-staging.run` record. Cloudflare scopes Workers Scripts:
   Edit to an account, not a script, so this token can change prod's
@@ -388,10 +432,31 @@ ships; its jobs, in order:
   empathic/clax/.github/workflows/<release.yml or staging.yml>
   --source-digest <head>`, refusing the candidate if one file fails, or
   any file is not one a candidate has. The verified files become this
-  run's artifacts.
-- **reel**, beside it: the landing page's reel, built from the commit
-  with no secret; the deploy puts it on Cloudflare Stream, and a reel
-  that fails to build or upload never fails the deploy.
+  run's artifacts. Before the downloads, it refuses while a release pull
+  request open into `prod` holds the merge commit (one cut on top of this
+  release after an earlier run of it failed: tagging this one now would
+  make that pull request's green `version` check stale; merge it, which
+  releases both, or close it to finish this one); it refuses a merge commit that
+  does not hold the newest release before it, its pin and its carry to
+  `main` (`scripts/check-release-current.sh`, the check the pull
+  request's `version` job made, made again with today's tags), and one
+  whose push to `prod` CI's `bazel` job has not passed on:
+  `scripts/wait-ci.sh` waits for that job (up to an hour) and fails,
+  naming the run, when it fails. The ruleset judged the pull request's
+  head by its checks as they last ran, and the merge commit is a new
+  commit; this is what keeps a commit with CI red from shipping.
+- **reel**, after it, with no environment and no secret: the landing
+  page's reel staging built and showed, never built here. It downloads
+  the candidate's run's `reel` artifact and `scripts/verify-candidate.sh
+  --reel` checks its one `reel.mp4` as made by `staging.yml` at the head;
+  the verified file becomes this run's artifact `reel`. It is apart from
+  the candidate so that a reel never holds up a deploy. When the run has
+  no `reel` artifact (a candidate staged before staging built the reel,
+  or one whose artifacts expired, as for a `redeploy` long after the
+  merge) or the reel fails its attestation, the job fails, naming why,
+  and the deploy shows the newest reel Stream has for clax.dev (`--latest`,
+  never one of staging's): the previous release's. Nothing falls back to
+  building the reel.
 - **deploy**, in the `production` environment, so once the owner
   approves: it refuses unless the commit is still `origin/prod`'s tip
   (GitHub keeps only the newest waiting run, and one deploy runs at a
@@ -406,7 +471,12 @@ ships; its jobs, in order:
   ```
 
   with `CLAX_DEPLOY_HOME` in the runner's temporary directory, the one
-  step given `CLOUDFLARE_API_TOKEN` and `CLAX_SMOKE_TOKEN`. `--no-build`
+  step given `CLOUDFLARE_API_TOKEN` and `CLAX_SMOKE_TOKEN`. Before it,
+  `scripts/reel-stream.mjs` puts the reel job's `reel.mp4` on Cloudflare
+  Stream as `clax-reel-<first 16 hex of its SHA-256>` (uploaded unless
+  Stream has it; all but clax.dev's three newest deleted) and gives its
+  addresses as `--reel-url` and `--reel-poster-url`; when that step
+  fails, the deploy goes on with no player. `--no-build`
   installs and builds nothing and refuses a Worker whose `built-from.json`
   names a commit with another tree than the checkout's (the candidate was
   built from the release branch's head; the checkout is the merge commit,
@@ -423,6 +493,10 @@ ships; its jobs, in order:
   from, the record's build, the Cloudflare Worker version the deploy made
   (the record's `version_id`, from `wrangler deploy`'s "Current Version
   ID") and what `/healthz` answers.
+- **reel-shown**, after the deploy: fails the run, naming the reel, when
+  the deploy's Stream step gave it no reel. Nothing waits on it, so the
+  release goes on; with the reel job, a run that leaves clax.dev with no
+  reel, or with an older one, never ends green.
 - **publish:** the tag `vX.Y.Z` on the merge commit and the GitHub
   release as a draft (a published release is immutable, the repository's
   setting, so every asset is on it before it is published),
@@ -430,6 +504,12 @@ ships; its jobs, in order:
   a release of the version from that tree already is kept, one from
   another tree fails the job (`scripts/release-exists-check.sh --tree`).
   The tag, made with the workflow's token, runs no workflow.
+- **recheck**, after publish: for each release pull request open into
+  `prod`, runs its `ci.yml` run's `version` job again (`gh run rerun
+  <run> --job <ID>`), so its required check reflects the tag just made
+  (`scripts/check-release-current.sh`). It fails, naming the pull
+  request, when that run is still in progress or missing; nothing waits
+  on it.
 - **fleet:** so `fleet-image.yml` is run on the tag here, and waited for,
   unless a run of the tag passed or is running. It adds `clax-fleet.yaml`
   to the draft.
@@ -518,7 +598,11 @@ check keeps failing whenever clax.dev runs something other than `prod`'s
 tip. In an emergency, `wrangler rollback <version ID>` (the Cloudflare
 version a Deploy prod run's summary names) returns the Worker to an
 earlier deploy at once; the drift check then fails until the patch
-release is out.
+release is out. Cloudflare refuses a rollback across a Durable Object
+migration (a new tag in `crates/clax-worker/wrangler.jsonc`'s
+`migrations`): it reaches back only to the last deploy that added one.
+A revert on `main` keeps the migrations already deployed; removing a
+class takes a new tag with `deleted_classes`.
 
 ## Deploying from a laptop
 

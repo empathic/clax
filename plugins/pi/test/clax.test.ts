@@ -2169,6 +2169,9 @@ describe("waitingLine", () => {
     // Only new hosts: `net` comes first, carrying them.
     expect(waitingLine({ capabilities: ["sample"], hosts: ["a.example.com"] })).toBe("Waiting for approval in Clax: the internet (a.example.com), Claude.");
     expect(waitingLine({ capabilities: ["net"], hosts: [] })).toBe("Waiting for approval in Clax: the internet.");
+    expect(waitingLine({ capabilities: ["sample"], hosts: [], frames: ["8r4m0nay3c5v"] }))
+      .toBe("Waiting for approval in Clax: Claude, other claxen (8r4m0nay3c5v).");
+    expect(waitingLine({ capabilities: [], hosts: [], frames: ["8r4m0nay3c5v"] })).toBe("Waiting for approval in Clax: other claxen (8r4m0nay3c5v).");
   });
 });
 

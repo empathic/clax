@@ -7,20 +7,36 @@ name: Deploy prod
 #
 #   candidate  the merge commit's second parent is the tested head
 #              (scripts/find-candidate.sh: the merge brings in nothing else,
-#              and staging.yml passed on that head); downloads that run's
-#              release-dist and worker artifacts and checks every file's
-#              attestation (scripts/verify-candidate.sh)
+#              and staging.yml passed on that head); no release pull
+#              request open into prod holds the merge (one cut on top of
+#              this release after a failed run: tagging this one would
+#              make its checks stale); the merge holds the
+#              newest release before it, its pin and its carry to main
+#              (scripts/check-release-current.sh); CI's bazel job passed on
+#              the push of the merge commit (scripts/wait-ci.sh, which
+#              waits for it); downloads that run's release-dist and worker
+#              artifacts and checks every file's attestation
+#              (scripts/verify-candidate.sh)
+#   reel       after the candidate: the landing page's reel staging built and
+#              showed, that run's reel artifact, its attestation checked
+#              (scripts/verify-candidate.sh --reel)
 #   deploy     in the `production` environment, so once the owner
 #              approves: deploys that Worker to clax.dev
 #              (scripts/cloudflare-setup.sh --no-build, which refuses a
 #              Worker built from another tree), waits for /healthz, checks a
 #              site host and smokes it as an agent token. When clax.dev
 #              already runs this commit (a run again), it uploads nothing
-#              (--unless-live) and only checks and smokes what runs
+#              (--unless-live) and only checks and smokes what runs. The
+#              reel job's reel goes on Cloudflare Stream first
+#   reel-shown fails the run when the deploy was given no reel
 #   publish    tags vX.Y.Z on the merge commit and makes the GitHub release
 #              from the candidate's files, the ones staging's testers had,
 #              as a draft: the repository's releases are immutable once
 #              published, so every asset is on it first
+#   recheck    once the tag exists: runs CI's version job again on every
+#              open release pull request into prod, so one cut before this
+#              release's tag or carry fails its required check before it
+#              is merged (scripts/check-release-current.sh)
 #   fleet      the clax-fleet image of the tag: fleet-image.yml, run on it
 #              (a tag made with a workflow's token starts no workflow),
 #              which adds clax-fleet.yaml to the draft
@@ -42,13 +58,16 @@ name: Deploy prod
 # tag's image built, the release published, the carry merged, the package on npm; so a run that failed
 # after its upload is finished by running it again, and clax.dev is not
 # deployed twice. A run by hand with `redeploy` uploads the Worker even so
-# (to apply a changed variable, say). Beside the deploy, the reel job builds the landing page's reel
-# from the same commit; the deploy puts it on Cloudflare Stream and points
-# the Worker's REEL_URL at it (CLOUDFLARE_API_TOKEN needs Stream: Edit, and
-# the account Stream). A reel that fails to build or upload never fails the
-# deploy, nor skips a job after it: each runs when the job it follows
-# passed, whatever the reel job's result (the run still ends failed, naming
-# the reel).
+# (to apply a changed variable, say). The deploy puts the reel job's
+# verified reel on Cloudflare Stream and points the Worker's REEL_URL at it
+# (CLOUDFLARE_API_TOKEN needs Stream: Edit, and the account Stream); the
+# reel is never built here. When staging's run has no reel, or its reel
+# fails its attestation (a run of an older release's candidate, say, or one
+# whose artifacts expired), the reel job fails and the deploy shows the
+# newest reel Stream has for clax.dev instead. A missing or refused reel,
+# or one that fails to upload, never fails the deploy, nor skips a job
+# after it: each runs when the job it follows passed, whatever the reel
+# job's result (the run still ends failed, naming the reel).
 #
 # Hourly, the drift check compares the tree of the commit /healthz reports
 # with prod's tip's and fails when they differ. It deploys nothing and holds no deploy
@@ -76,7 +95,9 @@ jobs:
   candidate:
     if: ${{ github.event_name != 'schedule' && github.ref == 'refs/heads/prod' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Most of it is the wait for CI's bazel job (scripts/wait-ci.sh: an
+    # hour at most).
+    timeout-minutes: 75
     permissions: { contents: read, actions: read, attestations: read, pull-requests: read }
     outputs:
       head: ${{ steps.find.outputs.head }}
@@ -84,9 +105,12 @@ jobs:
       pr: ${{ steps.find.outputs.pr }}
       version: ${{ steps.find.outputs.version }}
     steps:
-      # The merge commit and both its parents.
+      # The merge commit with its history; then main and the release tags,
+      # which scripts/check-release-current.sh reads.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ github.sha }}", fetch-depth: 2, persist-credentials: false }
+        with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
+      - name: Fetch main and the tags
+        run: git fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/v*:refs/tags/v*'
       - name: Find the candidate (scripts/find-candidate.sh)
         id: find
         env:
@@ -96,6 +120,45 @@ jobs:
           set -euo pipefail
           scripts/find-candidate.sh "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
           echo "version=$(scripts/check-version.sh --print)" | tee -a "$GITHUB_OUTPUT"
+      # No tag while a release cut on top of this commit waits: a release
+      # pull request open into prod whose head holds this merge (cut on top
+      # of it after an earlier run of this release failed, so that release
+      # carries this one) passed its version check against the tags of its
+      # run; tagging this release under it would make that result stale.
+      # Merging that pull request releases this one's changes too; to
+      # finish this one instead, close it first.
+      - name: Refuse while a release cut on top of this one is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          open="$(gh pr list --base prod --state open --json number,headRefName,headRefOid \
+            --jq '.[] | select(.headRefName | startswith("release/")) | "\(.number) \(.headRefName) \(.headRefOid)"')"
+          while read -r n ref head; do
+            [ -n "$n" ] || continue
+            status="$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...$head" --jq .status)"
+            case "$status" in
+              ahead|identical)
+                echo "::error::#$n ($ref) is open into prod and holds $GITHUB_SHA: it was cut on top of this release, which must not be tagged under it. Merge #$n (it releases this one's changes too), or close it to finish this release"
+                exit 1 ;;
+            esac
+          done <<< "$open"
+      # What the release pull request's version job checks, again now: a
+      # release tagged after that job ran makes its result stale.
+      - name: Check the merge holds the newest release, its pin and its carry (scripts/check-release-current.sh)
+        run: scripts/check-release-current.sh origin/main
+      # Nothing ships unless CI passed on what prod now holds: the ruleset
+      # judged the pull request's head, by its checks when they last ran.
+      - name: Wait for CI's bazel job on the merge commit (scripts/wait-ci.sh)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          scripts/wait-ci.sh "$GITHUB_SHA" push || {
+            echo "::error::CI (ci.yml) did not pass on $GITHUB_SHA, prod's merge commit: its bazel check failed or has not finished, and nothing ships until it passes (see the step's log for the run)"
+            exit 1
+          }
       - name: Download the candidate from staging's run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,40 +178,44 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: worker, path: "${{ runner.temp }}/candidate/worker/worker.tar", if-no-files-found: error }
 
-  # The landing page's reel (//web/reel:reel), built from this commit with
-  # no secret and no environment, on a runner of CI's kind with a Bazel
-  # state of its own, so a deploy re-records only the vignettes a change
-  # touched. The deploy job puts it on Cloudflare Stream.
+  # The landing page's reel, as staging built and showed it: the candidate's
+  # staging.yml run's artifact reel, one reel.mp4, whose attestation must
+  # name staging.yml at the tested head. No environment and no secret, and
+  # nothing built: a reel staging did not make is not shipped. Apart from
+  # the candidate job so that a missing or refused reel holds up no deploy;
+  # the verified file becomes this run's artifact reel, which the deploy
+  # job puts on Cloudflare Stream.
   reel:
-    if: ${{ github.event_name != 'schedule' && github.ref == 'refs/heads/prod' }}
-    runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 60
-    permissions: { contents: read }
+    needs: [candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, actions: read, attestations: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ github.sha }}", persist-credentials: false }
-      - uses: ./.github/actions/setup-bazel
-        with:
-          name: reel
-          commit: true
-      # Chromium's system libraries, as CI's bazel job installs them.
-      - name: Install Chromium's system libraries
-        run: bazelisk run //web:playwright -- install-deps chromium
-      - name: Build the reel (bazelisk build //web/reel:reel)
+      - name: Download the reel from staging's run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.candidate.outputs.run }}
         run: |
           set -euo pipefail
-          bazelisk build //web/reel:reel
-          mkdir -p "$RUNNER_TEMP/reel"
-          cp bazel-bin/web/reel/reel.mp4 bazel-bin/web/reel/reel-poster.jpg "$RUNNER_TEMP/reel/"
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name reel --dir "$RUNNER_TEMP/reel-candidate/reel" || {
+            echo "::error::staging's run $RUN has no reel artifact (a candidate staged before staging built the reel, or its artifacts expired): the deploy shows the newest reel Stream has for clax.dev"
+            exit 1
+          }
+      - name: Verify the reel's attestation (scripts/verify-candidate.sh --reel)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_COMMIT: ${{ needs.candidate.outputs.head }}
+        run: scripts/verify-candidate.sh --reel "$HEAD_COMMIT" "$RUNNER_TEMP/reel-candidate"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: reel, path: "${{ runner.temp }}/reel/", retention-days: 7, if-no-files-found: error }
-      - name: Stop Bazel
-        if: ${{ always() }}
-        run: bazelisk shutdown || true
+        with: { name: reel, path: "${{ runner.temp }}/reel-candidate/reel/reel.mp4", if-no-files-found: error }
 
   deploy:
-    # After the reel job, whatever its result: a reel that did not build
-    # never holds up a deploy (the Stream step below falls back).
+    # After the reel job, whatever its result: a reel staging did not make,
+    # or one that fails its attestation, never holds up a deploy (the
+    # Stream step below falls back).
     needs: [candidate, reel]
     if: ${{ !cancelled() && needs.candidate.result == 'success' }}
     # GitHub's runner: the environment's secrets go to no third-party
@@ -160,6 +227,9 @@ jobs:
     # scripts/setup-prod-github.sh sets and docs/prod.md describes.
     environment: production
     permissions: { contents: read }
+    # Whether the Stream step gave the deploy a reel (the reel-shown job).
+    outputs:
+      reel: ${{ steps.reel.outcome }}
     # One deploy at a time, and a running one is never cancelled. GitHub
     # keeps at most one waiting run per group, the newest, which is the tip.
     concurrency: { group: deploy-prod, cancel-in-progress: false }
@@ -215,14 +285,15 @@ jobs:
       - name: Unpack the Worker
         run: tar -xf "$RUNNER_TEMP/worker.tar"
 
-      # The reel job's video, when it built one.
+      # The reel job's verified video, when it found one.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: ${{ needs.reel.result == 'success' }}
         with: { name: reel, path: "${{ runner.temp }}/reel" }
 
       # The reel on Cloudflare Stream (scripts/reel-stream.mjs, which installs
-      # nothing): uploaded unless Stream already has it, or, when the reel
-      # job built none, the newest reel Stream has. Its addresses go to the
+      # nothing): uploaded as clax.dev's unless Stream already has it, or,
+      # when the reel job verified none, the newest reel Stream has for
+      # clax.dev (never one of staging's). Its addresses go to the
       # deploy below as --reel-url and --reel-poster-url; when this step
       # fails, the deploy goes on and the landing page shows no player.
       - name: Put the reel on Cloudflare Stream (scripts/reel-stream.mjs)
@@ -294,6 +365,26 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The Stream step never fails the deploy, so this fails the run instead
+  # when clax.dev was deployed with no reel: nothing waits on it, and the
+  # release goes on.
+  reel-shown:
+    needs: [deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check clax.dev was deployed with a reel
+        env:
+          REEL: ${{ needs.deploy.outputs.reel }}
+        run: |
+          if [ "$REEL" != success ]; then
+            echo "::error::clax.dev was deployed with no reel: its landing page shows no player (see the deploy job's Stream step)"
+            exit 1
+          fi
+          echo "clax.dev shows a reel"
+
   # The tag and the GitHub release, from the candidate's files. A release
   # of this version made from the merge commit's tree already is this one
   # (a run again); one from another tree fails the job.
@@ -342,6 +433,59 @@ jobs:
           [ -z "$have" ] || { echo "::error::v$VERSION is released already, from tree $have, not this one ($tree)"; exit 1; }
           gh release create "v$VERSION" "$RUNNER_TEMP"/dist/* \
             --draft --verify-tag --title "Clax $VERSION" --generate-notes
+
+  # A release pull request cut before this release was tagged, or before
+  # its carry reached main, passed CI's version job when that job ran; the
+  # tag makes the result stale. This runs that job again on each open
+  # release pull request into prod (its pull_request run of ci.yml on the
+  # head), so the required check fails there, before a merge, and stays
+  # failed until the release is cut again. A run that cannot be re-run
+  # (still in progress, or none) fails this job, naming the pull request;
+  # nothing waits on it.
+  recheck:
+    needs: [candidate, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { actions: write, pull-requests: read }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.candidate.outputs.version }}
+    steps:
+      - name: Run CI's version job again on the open release pull requests
+        run: |
+          set -euo pipefail
+          prs="$(gh pr list --base prod --state open --json number,headRefName,headRefOid \
+            --jq '.[] | select(.headRefName | startswith("release/")) | "\(.number) \(.headRefOid)"')"
+          if [ -z "$prs" ]; then
+            echo "no release pull request is open into prod"
+            exit 0
+          fi
+          bad=0
+          while read -r n head; do
+            run="$(gh run list --workflow ci.yml --event pull_request --commit "$head" --limit 1 \
+              --json databaseId,status --jq '.[0] // empty | "\(.databaseId) \(.status)"')"
+            if [ -z "$run" ]; then
+              echo "::error::#$n has no ci.yml run on its head $head to run again: push to it, or close it and cut the release again"
+              bad=1
+              continue
+            fi
+            if [ "${run#* }" != completed ]; then
+              echo "::error::#$n's ci.yml run ${run% *} is still running, so its version job cannot be run again now: once it finishes, run it again (gh run rerun ${run% *} --failed or Re-run all jobs)"
+              bad=1
+              continue
+            fi
+            job="$(gh run view "${run% *}" --json jobs --jq '.jobs[] | select(.name == "version") | .databaseId')"
+            if [ -z "$job" ]; then
+              echo "::error::#$n's ci.yml run ${run% *} has no version job"
+              bad=1
+              continue
+            fi
+            gh run rerun "${run% *}" --job "$job"
+            echo "#$n: its version job (run ${run% *}) runs again, now that $TAG is tagged"
+          done <<< "$prs"
+          exit "$bad"
 
   # The clax-fleet image of the release's tag (fleet-image.yml, which also
   # adds clax-fleet.yaml to the draft release). The tag is made with this

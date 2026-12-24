@@ -151,7 +151,9 @@ pub async fn pull(
     let n = there["artifact"]["current_version"].as_u64().unwrap_or(0) as u32;
     let c = Client::for_agent(s, &remote.origin, Some(token));
     let p = match clax_rt::sendable(version_of(&c, &remote.origin, there, raid, n, None)).await {
-        Ok(p) => p,
+        // The owner's agent pulled it (the watch route is the owner's
+        // alone): the copy here is the owner's write.
+        Ok(p) => p.by(clax_core::attribution::Attribution::Owner),
         Err(f) => return Err(crate::routes::remote_artifacts::failed(s, remote, f).await),
     };
     let url = format!("{}/a/{raid}", remote.origin);
@@ -244,7 +246,8 @@ pub async fn catch_up(s: &AppState, aid: &ArtifactId) {
         ))
         .await;
         let p = match p {
-            Ok(p) => p,
+            // As the pull that made the copy: the owner's write here.
+            Ok(p) => p.by(clax_core::attribution::Attribution::Owner),
             Err(f) => {
                 tracing::warn!(artifact = aid.as_str(), version = n, error = %f.message, "a public version was not taken");
                 public::note_failure(s, &remote, &f).await;

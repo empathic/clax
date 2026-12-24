@@ -439,7 +439,7 @@ impl Store {
             Some(FileChange::Put(f)) => {
                 let m = clax_core::manifest::parse(&f.bytes)?;
                 clax_core::capabilities::validate(&m.capabilities)?;
-                clax_core::db::ReadDecl::from_capabilities(&m.capabilities, id.as_str())?;
+                clax_core::capabilities::check_for(&m.capabilities, id.as_str())?;
                 (m.contract, m.capabilities)
             }
         };
@@ -576,7 +576,9 @@ impl Store {
             note_truncated,
             addresses: Vec::new(),
             working_threads: Vec::new(),
-            person,
+            author: Some(clax_core::attribution::Attribution::of_person(
+                person.as_deref(),
+            )),
             by_page: false,
             hidden: Vec::new(),
             step: None,

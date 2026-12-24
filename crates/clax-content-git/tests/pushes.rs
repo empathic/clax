@@ -90,7 +90,9 @@ fn publish(html: &str, if_version: Option<u32>) -> ValidatedPublish {
         "files": {"index.html": {"content": html}},
     }))
     .unwrap();
-    validate(req).unwrap()
+    validate(req)
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner)
 }
 
 /// A connected person named `name`: their public ID.
@@ -297,7 +299,11 @@ async fn two_pushed_commits_become_versions_published_by_the_pusher() {
     assert_eq!(recorded[1].0.current_version, 3);
     let versions = f.st.list_versions(&f.id).unwrap();
     assert_eq!(versions.len(), 3);
-    assert_eq!(versions[0].authors.person, None, "the owner published v1");
+    assert_eq!(
+        versions[0].authors.person.as_deref(),
+        Some("*owner"),
+        "the owner published v1"
+    );
     for v in &versions[1..] {
         assert_eq!(v.authors.person.as_deref(), Some(rae.as_str()));
     }
@@ -394,7 +400,11 @@ async fn a_path_publish_refuses_is_left_out_of_the_pushed_version_and_named_in_i
     assert!(note.starts_with("2 files were not taken"), "{note}");
     assert!(note.contains("bad name.html, notes.txt."), "{note}");
     assert!(note.ends_with("Odd names"), "{note}");
-    assert_eq!(v.authors.person, None, "an unknown pusher is the owner");
+    assert_eq!(
+        v.authors.person.as_deref(),
+        Some("*owner"),
+        "the daemon token's pusher is the owner, named explicitly"
+    );
     // Still in git.
     let commit = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
     assert_eq!(f.content.pushed_commits(&f.id, 2).await.unwrap().len(), 0);
@@ -657,7 +667,8 @@ async fn every_reconcile_credits_a_pushed_commit_to_whoever_pushed_it() {
         .iter()
         .map(|v| v.authors.person.clone())
         .collect();
-    assert_eq!(by, [None, Some(rae.clone()), None, None]);
+    let owner = Some("*owner".to_string());
+    assert_eq!(by, [owner.clone(), Some(rae.clone()), owner.clone(), owner]);
     let authors = f.versions()[3].authors.files.clone().unwrap();
     assert_eq!(
         authors["index.html"],
@@ -738,7 +749,7 @@ async fn a_push_by_someone_who_may_no_longer_publish_is_not_recorded_and_is_audi
             .unwrap();
     assert_eq!(recorded.len(), 1);
     let v = &recorded[0].1;
-    assert_eq!((v.n, v.authors.person.as_deref()), (2, None));
+    assert_eq!((v.n, v.authors.person.as_deref()), (2, Some("*owner")));
     let note = v.note.as_deref().unwrap();
     assert!(
         note.starts_with("Not versions (pushed by someone who may not publish here;")
@@ -912,7 +923,8 @@ async fn a_publish_revokes_the_agents_tokens_blind_to_its_publisher_before_its_c
         f.st.publish_version_async(
             DAEMON,
             &f.id,
-            publish("<p>rae</p>", Some(1)),
+            publish("<p>rae</p>", Some(1))
+                .by(clax_core::attribution::Attribution::Person(rae.clone())),
             Some(&rae_sid),
         )
         .await
@@ -937,7 +949,7 @@ async fn a_publish_revokes_the_agents_tokens_blind_to_its_publisher_before_its_c
     f.st.publish_version_async(
         DAEMON,
         &f.id,
-        publish("<p>rae</p>", Some(1)),
+        publish("<p>rae</p>", Some(1)).by(clax_core::attribution::Attribution::Person(rae.clone())),
         Some(&rae_sid),
     )
     .await
@@ -987,9 +999,15 @@ async fn a_fork_holds_none_of_the_sources_pushes_beyond_the_forked_version() {
     assert_eq!(f.content.pushed_commits(&f.id, 1).await.unwrap().len(), 1);
 
     let (a, v) =
-        f.st.fork_artifact_async(DAEMON, &f.id, Some(1), None, None)
-            .await
-            .unwrap();
+        f.st.fork_artifact_async(
+            DAEMON,
+            &f.id,
+            Some(1),
+            &clax_core::attribution::Attribution::Owner,
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(v.n, 1);
     let fork = ArtifactId::parse(&a.id).unwrap();
     assert!(f.content.pushed_commits(&fork, 1).await.unwrap().is_empty());
@@ -1290,6 +1308,35 @@ async fn a_pushed_clax_json_declares_the_version_as_a_publish_would() {
         f.read(6, "clax.json").await.as_deref(),
         Some(r#"{"contract": "clax@1.0", "capabilities": {}}"#)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_clax_json_whose_frame_names_its_own_page_is_refused() {
+    let f = fixture().await;
+    for list in ["sites", "share"] {
+        f.write(
+            "clax.json",
+            &format!(
+                r#"{{"contract": "clax@1.0", "capabilities": {{"frame": {{"{list}": ["{}"]}}}}}}"#,
+                f.id.as_str()
+            ),
+        );
+        f.commit(&format!("Frame itself through {list}")).await;
+        f.push_as(Pusher::default()).await;
+        let head = f.git.text(&f.clone, &["rev-parse", "HEAD"]).await;
+        let n =
+            f.st.reconcile_pushes_async(DAEMON, &f.id, &Pusher::default())
+                .await
+                .unwrap()
+                .len();
+        assert_eq!(n, 0, "{list}");
+        assert_eq!(
+            f.refusals().last(),
+            Some(&(head, "invalid_capabilities".to_string())),
+            "{list}"
+        );
+    }
+    assert_eq!(f.versions().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

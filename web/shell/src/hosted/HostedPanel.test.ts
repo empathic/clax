@@ -5,7 +5,7 @@ import HostedPanel from "./HostedPanel.svelte";
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
-const me = { origin: "https://clax.example", setup_open: false, signed_in: true, person: { public_id: "u_sam", display_name: "Sam", owner: false, guest: false } };
+const me = { origin: "https://clax.example", setup_open: false, signed_in: true, member: true, person: { public_id: "u_sam", display_name: "Sam", owner: false, guest: false } };
 
 describe("HostedPanel", () => {
   it("shows a refusal as People's other surfaces do: a sentence, not the daemon's lower-case message", async () => {

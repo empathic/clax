@@ -12,8 +12,10 @@
 #
 # With no version it prints the current release (origin's newest vX.Y.Z
 # tag, or origin/prod's version when that is newer), the versions origin's
-# prod and main are at, any release pull request open into prod, and the
-# next patch, minor and major versions, as the commands that cut them; it
+# prod and main are at (and main's pin), any release pull request open
+# into prod, what is unfinished of the release before (see "The release
+# before" below), and the next patch, minor and major versions, as the
+# commands that cut them; it
 # changes nothing (it fetches origin's main and prod).
 #
 # The dry run, the default, runs the read-only checks and prints every step
@@ -31,7 +33,9 @@
 #
 #    1  preflight: while there are steps to do, the checkout it is run from
 #       is on main, at origin/main's commit; gh signed in; X.Y.Z newer than every v* tag and than
-#       origin/prod's version; commit signing works; the tools present;
+#       origin/prod's version; until the pull request is open, the release
+#       before it finished (see "The release before" below); commit
+#       signing works; the tools present;
 #       release/X.Y.Z, where there is one, ahead of origin/prod only by
 #       merges of origin/main and the release commit, and its worktree
 #       clean. A failure here changes nothing.
@@ -77,6 +81,24 @@
 # steps' output streams to the terminal too, as well as to the log, and
 # there is no heartbeat. The pull request's URL always reaches the
 # terminal.
+#
+# The release before: a release is not cut while the one before it is
+# still on its way, since what the cut takes from origin/main would then
+# lack that release's carry (its version and the plugins' pin), and the
+# new release's CI and its own carry would fail once that release is
+# tagged. Preflight refuses, saying what to wait for, while
+#   - origin/prod holds a version with no vX.Y.Z tag on origin, unless the
+#     newest Deploy prod run on origin/prod's tip ended without success:
+#     that release failed before it was tagged, and the new one, cut on
+#     top of it, carries it to main with its own (scripts/carry-release.sh),
+#     and Deploy prod will not tag that release while the new one's pull
+#     request is open;
+#   - origin's newest vX.Y.Z tag is newer than origin/main's version or
+#     its plugins' pin: that release is published, but its carry has not
+#     reached main (Deploy prod's carry job; run Deploy prod again when it
+#     failed). No release cut before its carry could pass CI.
+# There is no flag that skips this. With no version, the listing names the
+# same reasons.
 #
 # It works from any directory: the checkout is the one holding this script.
 #
@@ -287,6 +309,67 @@ is_signed_commit() { g cat-file commit "$1" | grep -E '^gpgsig(-sha256)? ' >/dev
 pr_state() {
     gh pr list --head "$RB" --base "$PROD" --state all --limit 1 --json state,url --jq '.[] | "\(.state) \(.url)"'
 }
+# The plugins' pin commit $1 carries (its scripts/ensure-clax.sh), or nothing.
+pin_at() { g show "$1:scripts/ensure-clax.sh" 2>/dev/null | sed -n 's/^PINNED_VERSION="\(.*\)"$/\1/p'; }
+# The newest X.Y.Z of the tags in `git ls-remote --tags` output $1, or nothing.
+newest_tag() {
+    local t newest=""
+    while read -r _ t; do
+        t="${t#refs/tags/v}"
+        semver_ok "$t" || continue
+        if [ -z "$newest" ] || [ "$(ver_cmp "$t" "$newest")" = 1 ]; then newest="$t"; fi
+    done <<< "$1"
+    printf '%s' "$newest"
+}
+# The newest Deploy prod run on commit $1 that is not the hourly drift
+# check, as "STATUS/CONCLUSION URL" (the conclusion empty until it ends),
+# or nothing.
+deploy_run() {
+    gh run list --workflow deploy-prod.yml --commit "$1" --limit 10 --json event,status,conclusion,url \
+        --jq '[.[] | select(.event != "schedule")][0] // empty | "\(.status)/\(.conclusion // "") \(.url)"'
+}
+
+# The release before (the header's "The release before"): what is
+# unfinished of it, one reason per entry of UNFINISHED, with what to wait
+# for; and in BUILT_ON, when origin/prod holds a release that failed before
+# it was tagged, the note that the next release carries it. $1 is origin's
+# tags, as `git ls-remote --tags` prints them. Fails, saying why in
+# UNFINISHED_ERR, when GitHub cannot be read.
+UNFINISHED=()
+BUILT_ON=""
+UNFINISHED_ERR=""
+unfinished() {
+    local newest prod_tip prod_v main_v main_pin run state url
+    UNFINISHED=()
+    BUILT_ON=""
+    newest="$(newest_tag "$1")"
+    prod_tip="$(g rev-parse -q --verify "refs/remotes/origin/$PROD^{commit}" 2>/dev/null || true)"
+    prod_v=""
+    if [ -n "$prod_tip" ]; then prod_v="$(version_at "$prod_tip")"; fi
+    main_v="$(version_at origin/main)"
+    main_pin="$(pin_at origin/main)"
+    if [ -n "$prod_v" ] && semver_ok "$prod_v" && { [ -z "$newest" ] || [ "$(ver_cmp "$prod_v" "$newest")" = 1 ]; }; then
+        run="$(deploy_run "$prod_tip")" \
+            || { UNFINISHED_ERR="cannot read Deploy prod's runs on origin/$PROD's tip (gh run list --workflow deploy-prod.yml)"; return 1; }
+        state="${run%% *}"
+        url="${run#* }"
+        case "$state" in
+            "")
+                UNFINISHED+=("origin/$PROD holds $prod_v, which is not tagged yet, and Deploy prod has no run on origin/$PROD's tip yet: wait for Deploy prod to release $prod_v (tag v$prod_v, then carry it to main)") ;;
+            completed/success)
+                UNFINISHED+=("origin/$PROD holds $prod_v, which is not tagged yet, though its Deploy prod run passed ($url): run Deploy prod again on $PROD to tag and carry it") ;;
+            completed/*)
+                BUILT_ON="origin/$PROD holds $prod_v, whose Deploy prod run ended ${state#completed/} before tagging it ($url): this release is cut on top of it, and its carry takes $prod_v's changes to main with its own (Deploy prod refuses to run $prod_v again while this release's pull request is open)" ;;
+            *)
+                UNFINISHED+=("origin/$PROD holds $prod_v, which is not tagged yet: its Deploy prod run is ${state%/*} ($url); wait for it to tag v$prod_v and carry it to main") ;;
+        esac
+    fi
+    if [ -n "$newest" ] && { ! semver_ok "$main_v" || [ "$(ver_cmp "$main_v" "$newest")" = -1 ] \
+        || ! semver_ok "$main_pin" || [ "$(ver_cmp "$main_pin" "$newest")" = -1 ]; }; then
+        UNFINISHED+=("v$newest is tagged, but origin/main is at ${main_v:-no version} with the plugins pinned to ${main_pin:-nothing}: the carry of $newest (Deploy prod's carry job, the pull request carry/$newest into main) has not reached main; wait for it to merge, or run Deploy prod again if its run failed (docs/usage.md, \"Releasing\")")
+    fi
+    return 0
+}
 
 CUR="" WT="" PROD_TIP="" PROD_VERSION="" PHASE=1 REMOTE_RB="" RB_REF="" REL_COMMIT="" PR_STATE="" PR_URL=""
 # Reads the state the steps are judged by; fails, saying why in
@@ -433,6 +516,17 @@ check_prepare() {
     esac
 }
 
+# Until the pull request is open: the release before this one finished
+# (the header's "The release before"). Once it is open, CI's `version`
+# job judges the branch instead (scripts/check-release-current.sh).
+check_before() {
+    local remote r
+    remote="$(g ls-remote --tags --refs origin 'v*')" || { problem "cannot list origin's tags"; return 0; }
+    unfinished "$remote" || { problem "$UNFINISHED_ERR"; return 0; }
+    for r in ${UNFINISHED[@]+"${UNFINISHED[@]}"}; do problem "the release before is not finished: $r"; done
+    if [ -n "$BUILT_ON" ]; then say "  note: $BUILT_ON"; fi
+}
+
 preflight() {
     check_tools
     command -v git >/dev/null 2>&1 || return 0
@@ -451,6 +545,7 @@ preflight() {
     if [ -n "${PROD_TIP:-}" ] && [ "$PHASE" = 1 ]; then
         check_clean
         check_prepare
+        if [ "$PR_STATE" != OPEN ]; then check_before; fi
     fi
     check_version
     if command -v gh >/dev/null 2>&1 && ! gh auth status >/dev/null 2>&1; then
@@ -548,6 +643,8 @@ step_2() {
 # a release whose carry has not reached main, and lines both changed may be
 # prod's alone: that merge, like one git cannot settle by lines (a file
 # one side changed and the other removed), stops the run to be made by hand.
+# Preflight lets a cut reach that state only when prod's release failed
+# before it was tagged (check_before), so the new release carries it.
 step_3() {
     local files prod_v main_v
     w fetch --quiet --no-tags origin main
@@ -626,7 +723,7 @@ Clax $V: \`origin/$PROD\` with \`origin/main\` merged in and the version bumped 
 This pull request is staging (docs/prod.md, "Releasing"):
 
 - [ ] CI passes on it.
-- [ ] Staging (\`staging.yml\`) deployed this pull request's own instance, which it comments here, and the release candidate's binaries; it was tried there.
+- [ ] Staging (\`staging.yml\`) deployed this pull request's own instance, which it comments here, the release candidate's binaries and the landing page's reel built from this commit; it was tried there.
 - [ ] Merge with a merge commit (not squash or rebase). Deploy prod then waits for the owner's approval, deploys clax.dev from the candidate staging tested, publishes $TAG, carries the release and the plugins' pin to \`main\` and publishes the Pi package.
 EOF
 }
@@ -640,18 +737,15 @@ next_versions() {
 }
 # Prints the current release and the versions that may follow it.
 versions() {
-    local remote t url newest="" prod_v main_v cur open patch minor major
+    local remote t url newest prod_v main_v main_pin cur open patch minor major r
     resolve_repo
     if [ "${#PROBLEMS[@]}" -gt 0 ]; then say "release.sh: ${PROBLEMS[0]}"; exit 1; fi
     g fetch --quiet --no-tags origin main "$PROD" || { say "release.sh: cannot fetch main and $PROD from origin"; exit 1; }
     remote="$(g ls-remote --tags --refs origin 'v*')" || { say "release.sh: cannot list origin's tags"; exit 1; }
-    while read -r _ t; do
-        t="${t#refs/tags/v}"
-        semver_ok "$t" || continue
-        if [ -z "$newest" ] || [ "$(ver_cmp "$t" "$newest")" = 1 ]; then newest="$t"; fi
-    done <<< "$remote"
+    newest="$(newest_tag "$remote")"
     prod_v="$(version_at "origin/$PROD")"
     main_v="$(version_at origin/main)"
+    main_pin="$(pin_at origin/main)"
     cur="$newest"
     if [ -n "$prod_v" ] && semver_ok "$prod_v" && { [ -z "$cur" ] || [ "$(ver_cmp "$prod_v" "$cur")" = 1 ]; }; then cur="$prod_v"; fi
     if [ -n "$cur" ]; then say "The current release: $cur"; else say "No release yet."; fi
@@ -662,16 +756,23 @@ versions() {
     else
         say "  origin/$PROD: ${prod_v:-?}"
     fi
-    say "  origin/main: ${main_v:-?}"
+    say "  origin/main: ${main_v:-?}, the plugins pinned to ${main_pin:-nothing}"
     open="$(gh pr list --base "$PROD" --state open --json headRefName,url \
         --jq '.[] | select(.headRefName | startswith("release/")) | "\(.headRefName) \(.url)"' 2>/dev/null)" || open=""
     while read -r t url; do
         [ -n "$t" ] || continue
         say "  under way: $t, $url (just release ${t#release/} says where it is)"
     done <<< "$open"
+    unfinished "$remote" || UNFINISHED=("unknown: $UNFINISHED_ERR")
+    for r in ${UNFINISHED[@]+"${UNFINISHED[@]}"}; do say "  unfinished: $r"; done
+    if [ -n "$BUILT_ON" ]; then say "  note: $BUILT_ON"; fi
     read -r patch minor major <<< "$(next_versions "${cur:-0.0.0}")"
     say ""
-    say "The next release, one of:"
+    if [ "${#UNFINISHED[@]}" -gt 0 ]; then
+        say "The next release, once the one before is finished (until then a cut is refused), one of:"
+    else
+        say "The next release, one of:"
+    fi
     say "  just release $patch    a patch"
     say "  just release $minor    a minor release"
     say "  just release $major    a major release"
@@ -709,8 +810,9 @@ overview() {
         fi
     done
     say "  Then Deploy prod runs on the merge, each job once those it follows are done:"
-    say "     candidate, reel     at once: the candidate staging tested, found and verified; the landing page's reel"
-    say "     deploy              after both, and your approval: clax.dev, from the candidate"
+    say "     candidate           the candidate staging tested, found and verified"
+    say "     reel                after candidate: the landing page's reel staging built and showed, verified"
+    say "     deploy              after both, and your approval: clax.dev, from the candidate, with that reel"
     say "     publish, teardown   at once, after deploy: the tag $TAG and its release, as a draft; the pull request's staging instance"
     say "     fleet               after publish: the clax-fleet image of $TAG, and clax-fleet.yaml on the draft"
     say "     release             after fleet: the GitHub release $TAG, published"

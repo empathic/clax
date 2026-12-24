@@ -2567,6 +2567,7 @@ mod tests {
                 author_name: harness,
                 author_public_id: None,
                 via_session_id: Some(sid.into()),
+                agent_for: None,
                 body: body.into(),
                 via_page: false,
             },
@@ -2597,7 +2598,9 @@ mod tests {
         st.publish_version(
             &clax_core::audit::AuditCtx::DAEMON,
             aid,
-            validate(req).unwrap(),
+            validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner),
             Some(sid),
         )
         .unwrap();
@@ -2802,6 +2805,7 @@ mod tests {
                 author_name: "Alex".into(),
                 author_public_id: Some(owner.clone()),
                 via_session_id: None,
+                agent_for: None,
                 body: "and bolder".into(),
                 via_page: false,
             },
@@ -2916,6 +2920,7 @@ mod tests {
                 author_name: "Alex".into(),
                 author_public_id: Some(owner.public_id.clone()),
                 via_session_id: None,
+                agent_for: None,
                 body: "me too".into(),
                 via_page: false,
             },
@@ -3049,6 +3054,7 @@ mod tests {
                     author_name: "Sam".into(),
                     author_public_id: Some(sam.clone()),
                     via_session_id: None,
+                    agent_for: None,
                     body: "here".into(),
                     via_page: false,
                 },
@@ -3226,6 +3232,7 @@ mod tests {
                 author_name: "claude".into(),
                 author_public_id: None,
                 via_session_id: Some(sid.clone()),
+                agent_for: None,
                 body: "Fixed".into(),
                 via_page: false,
             },

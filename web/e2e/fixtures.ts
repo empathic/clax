@@ -590,15 +590,16 @@ export async function api(base: string, token: string, path: string, init: Reque
 
 /** Approves, as the owner by hand (the token, no session), what artifact
  * `id`'s current version declares that waits for approval: the
- * `pending_capabilities` of `GET /api/artifacts/<id>`, by their version and
- * declaration hash (`PUT /api/artifacts/<id>/capability-approval`).
- * Approving grants the `net` hosts and the `sample` that waited. Sends
- * nothing, and answers null, when nothing waits. */
+ * `pending_capabilities` of `GET /api/artifacts/<id>`, by their version,
+ * declaration hash and waiting frame sites
+ * (`PUT /api/artifacts/<id>/capability-approval`). Approving grants the
+ * `net` hosts and the `sample` that waited. Sends nothing, and answers
+ * null, when nothing waits. */
 export async function approve(base: string, token: string, id: string) {
-  const { artifact } = await api(base, token, `/api/artifacts/${id}`) as { artifact: { pending_capabilities?: { version: number; declaration_sha256: string } | null } };
+  const { artifact } = await api(base, token, `/api/artifacts/${id}`) as { artifact: { pending_capabilities?: { version: number; declaration_sha256: string; frames?: string[] } | null } };
   const p = artifact.pending_capabilities;
   if (!p) return null;
-  return api(base, token, `/api/artifacts/${id}/capability-approval`, { method: "PUT", body: JSON.stringify({ version: p.version, declaration_sha256: p.declaration_sha256 }) });
+  return api(base, token, `/api/artifacts/${id}/capability-approval`, { method: "PUT", body: JSON.stringify({ version: p.version, declaration_sha256: p.declaration_sha256, frames: p.frames ?? [] }) });
 }
 
 /** Sets session `sid`'s working record on artifact `aid` (`PUT /api/sessions/<sid>/working/<aid>`). */

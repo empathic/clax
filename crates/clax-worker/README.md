@@ -43,7 +43,8 @@ changes), then
   asset writes, the draft's file and the page's read of its artifact
   reaching the instance as requests; an app host's room socket and a
   site's sharing one hub; and an object with no copy asking the instance
-  once, and none once every artifact has its copy;
+  once, and none once every artifact has its copy; and an artifact's
+  live sockets held by its shell object (`src/shell.rs`);
 - `node test-repos.mjs`: the repository hosts (`CLAX_TEST_JJ` names a `jj`
   for the jj clone check);
 - `node e2e.mjs`: the instance in two browsers with the owner token;
@@ -387,6 +388,7 @@ account.
 | `REPO` | Durable Object (`RepoDO`, SQLite-backed) | The git stand-in's repositories (`REPO_STORE=memory`) and the repository token ledger in both modes |
 | `APP_DATA` | Durable Object (`AppDataDo`, SQLite-backed) | One artifact's app data (the `db` capability's documents, leases and their audit records), one object per artifact named by its ID (`src/app_data.rs`); only the instance's object calls it |
 | `CLAX_ARTIFACT_DO` | Durable Object (`ClaxArtifactDo`, SQLite-backed) | One artifact's site host served by an object of its own, named by its ID, over a copy of its rows the instance's object hands it (`src/clax.rs`) |
+| `CLAX_SHELL` | Durable Object (`ClaxShellDo`, SQLite-backed, nothing stored) | One artifact's live sockets on the app host (pointers, typing, drafts), held by an object of its own, named by its ID, which asks the instance's object who each socket's caller is (`src/shell.rs`) |
 | `CLAX_DB` | Durable Object (`ClaxDb`) | The VFS spike; reached only with `CLAX_TEST_ROUTES=1` |
 | `ASSETS` | R2 bucket `clax-assets` | Artifact assets, in both `REPO_STORE` modes |
 | `ARTIFACTS` | Cloudflare Artifacts, namespace `clax` | Artifact versions as git repositories, when `REPO_STORE=artifacts` |

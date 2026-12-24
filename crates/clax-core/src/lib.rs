@@ -8,6 +8,7 @@
 pub mod analytics;
 pub mod anchor;
 pub mod antigravity;
+pub mod attribution;
 pub mod audit;
 pub mod brief;
 pub mod capabilities;
@@ -32,6 +33,7 @@ pub mod events;
 pub mod exit;
 pub mod extension;
 pub mod feedback;
+pub mod frame;
 pub mod gitctx;
 pub mod grants;
 pub mod home;

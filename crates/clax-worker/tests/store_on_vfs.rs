@@ -120,7 +120,9 @@ fn the_store_opens_writes_and_reopens_on_the_vfs() {
         let (a, v) = store
             .create_artifact(
                 &ctx,
-                validate(page(&format!("Page {i}"), "one")).unwrap(),
+                validate(page(&format!("Page {i}"), "one"))
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
                 None,
             )
             .unwrap();
@@ -131,7 +133,9 @@ fn the_store_opens_writes_and_reopens_on_the_vfs() {
             .publish_version(
                 &ctx,
                 &ArtifactId::parse(&a.id).unwrap(),
-                validate(next).unwrap(),
+                validate(next)
+                    .unwrap()
+                    .by(clax_core::attribution::Attribution::Owner),
                 None,
             )
             .unwrap();

@@ -1144,6 +1144,7 @@ pub async fn comment(
                     author_kind: AUTHOR_AGENT,
                     author_name: sess.harness.clone(),
                     via_session_id: Some(sess.id.clone()),
+                    agent_for: None,
                     body: b.body,
                     via_page: false,
                 };
@@ -1194,6 +1195,7 @@ pub async fn comment(
                         author_kind: AUTHOR_VIEWER,
                         author_name: name,
                         via_session_id: None,
+                        agent_for: None,
                         body: b.body,
                         via_page: b.via_page,
                     },

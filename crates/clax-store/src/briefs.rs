@@ -134,7 +134,9 @@ mod tests {
             "files": {"index.html": {"content": t, "encoding": "utf8"}}
         }))
         .unwrap();
-        let p = clax_core::publish::validate(req).unwrap();
+        let p = clax_core::publish::validate(req)
+            .unwrap()
+            .by(clax_core::attribution::Attribution::Owner);
         st.create_artifact(&AuditCtx::DAEMON, p, None).unwrap().0.id
     }
 

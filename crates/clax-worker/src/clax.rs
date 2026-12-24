@@ -265,7 +265,10 @@ pub(crate) const INSTANCE_CALL_TIMEOUT: std::time::Duration = std::time::Duratio
 
 /// `call` to the instance, failed when it has not ended within
 /// [`INSTANCE_CALL_TIMEOUT`].
-async fn bounded<T>(what: &str, call: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+pub(crate) async fn bounded<T>(
+    what: &str,
+    call: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
     match clax_rt::time::timeout(INSTANCE_CALL_TIMEOUT, call).await {
         Ok(out) => out,
         Err(_) => Err(worker::Error::RustError(format!(
@@ -309,15 +312,27 @@ async fn pull_from_instance(env: &Env, aid: &str) -> Pull {
     }
 }
 
-/// The headers of an app host's room request the instance decides by
-/// ([`decide_room`]): its own, but for those of the WebSocket's upgrade,
-/// which this call is not, and the internal ones.
-fn decided_by(h: &worker::Headers) -> Result<worker::Headers> {
+/// The `x-clax-` headers a caller says who it is with
+/// (`clax_http::identity`): passed on to the instance with a socket's
+/// decision, where every other `x-clax-` header is the Worker's own.
+const CALLERS_OWN: [&str; 4] = [
+    clax_http::headers::SESSION_HEADER,
+    "x-clax-session-secret",
+    clax_http::identity::CHANNEL_HEADER,
+    "x-clax-owner-proof",
+];
+
+/// The headers of an app host's socket request the instance decides by
+/// ([`decide_room`], and a live socket's, `crate::shell`): its own, but for those of the WebSocket's upgrade,
+/// which this call is not, and every `x-clax-` one that is not the
+/// caller's own account of who it is ([`CALLERS_OWN`]): the instance
+/// refuses the owner's agent by those.
+pub(crate) fn decided_by(h: &worker::Headers) -> Result<worker::Headers> {
     let out = worker::Headers::new();
     for (k, v) in h.entries() {
         let skip = matches!(k.as_str(), "upgrade" | "connection" | "host")
             || k.starts_with("sec-websocket-")
-            || k.starts_with("x-clax-");
+            || (k.starts_with("x-clax-") && !CALLERS_OWN.contains(&k.as_str()));
         if !skip {
             out.append(&k, &v)?;
         }
@@ -378,7 +393,7 @@ pub(crate) async fn room_again(
 
 /// 502 `instance_unreachable`: the instance did not answer a call this
 /// request needed.
-fn instance_unreachable() -> Result<Response> {
+pub(crate) fn instance_unreachable() -> Result<Response> {
     use axum::response::IntoResponse;
     Response::try_from(
         clax_http::error::ApiError::new(
@@ -1033,14 +1048,14 @@ const ROOM_AGAIN_PATH: &str = "/_internal/clax/room-again";
 const SESSION_READS_PATH: &str = "/_internal/clax/session-reads";
 /// The header naming the path and query an app host's room request came
 /// to.
-const HANDED_PATH: &str = "x-clax-handed-path";
+pub(crate) const HANDED_PATH: &str = "x-clax-handed-path";
 /// The instance's prefix of a site request a clax handed over, before the
 /// request's own path.
 const SITE_PATH: &str = "/_internal/clax/site";
 /// The header naming the artifact a handed request is of.
 const HANDED_ARTIFACT: &str = "x-clax-handed-artifact";
 /// The header naming the site host a handed request came to.
-const HANDED_HOST: &str = "x-clax-handed-host";
+pub(crate) const HANDED_HOST: &str = "x-clax-handed-host";
 /// The header carrying a handed request's caller
 /// (`clax_http::clax_link::WireSiteCaller`, as JSON).
 const HANDED_CALLER: &str = "x-clax-handed-caller";

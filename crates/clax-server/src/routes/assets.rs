@@ -77,24 +77,17 @@ pub async fn upload(
             .bytes()
             .await
             .map_err(|e| multipart_error(e.status(), e.body_text()))?;
-        let person = match &a.0.caller {
-            clax_http::auth::Caller::PersonAgent { person, .. } => person.clone(),
-            _ => None,
-        };
+        let author = clax_core::attribution::required(
+            super::artifacts::publisher(&a.0.caller).as_ref(),
+            "an upload",
+        )?;
         let vf = vf.clone();
         let events = s.events.clone();
         let asset = s
             .store_call_async(move |st| async move {
                 let st = &*st;
                 let asset = st
-                    .add_asset_async(
-                        &audit,
-                        &id,
-                        &content_type,
-                        &bytes,
-                        person.as_deref(),
-                        via_page,
-                    )
+                    .add_asset_async(&audit, &id, &content_type, &bytes, &author, via_page)
                     .await?;
                 events.publish(clax_core::Event::SiteRows {
                     artifact_id: id.as_str().to_string(),

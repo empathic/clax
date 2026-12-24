@@ -115,7 +115,8 @@ async fn content_routes_await_a_content_store_that_needs_an_executor() {
         }))
         .unwrap(),
     )
-    .unwrap();
+    .unwrap()
+    .by(clax_core::attribution::Attribution::Owner);
     would_block(ts.store.publish_version(&AuditCtx::DAEMON, &aid, p, None));
     let named = ts.viewer(Some("Sam")).await;
     let res = ts

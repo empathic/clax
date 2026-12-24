@@ -210,7 +210,7 @@ export default {
       await priya.waitForFunction(() => ((window as unknown as { claxStreamLive?: number }).claxStreamLive ?? 0) > 0);
       return frame;
     });
-    await d.until(async () => inShell<boolean>(cast, `!!document.querySelector('.who .tok.p.here[title="Priya"]')`), "Priya's token is in Alex's top bar");
+    await d.until(async () => inShell<boolean>(cast, `!!document.querySelector('.who .tok.p.here[title="Priya · here now"]')`), "Priya's token is in Alex's top bar");
     await d.hold(200);
 
     // Her pointer comes up the ARR chart onto the ARR figure.
