@@ -851,6 +851,8 @@ fn routes_loud(ev: &Event) -> Vec<(Chan, Gate)> {
         Event::Comment { .. } | Event::ThreadResolved { .. } => vec![],
         // The room sockets act on it; no stream carries it.
         Event::SiteAccess { .. } | Event::SiteRows { .. } | Event::Access { .. } => vec![],
+        // Agents' reading alone (`crate::subscribers`).
+        Event::AgentReading { .. } => vec![],
         // Only the recipient's streams hold its channel (checked at
         // subscribe time).
         Event::Question { recipient, .. } => vec![
@@ -981,6 +983,7 @@ fn project(
             Event::Thread {
                 artifact_id,
                 thread,
+                ..
             },
             Chan::Gallery | Chan::GalleryOf(_),
         ) => with_topic(topic, thread_summary(artifact_id, thread)),
@@ -988,6 +991,7 @@ fn project(
             Event::Thread {
                 artifact_id,
                 thread,
+                ..
             },
             _,
         ) => {
@@ -1191,7 +1195,7 @@ impl Hub {
     /// Makes `bus` hand every event to this hub. A bus feeds one hub.
     pub fn listen(self: &Arc<Self>, bus: &clax_core::EventBus) {
         let hub = self.clone();
-        if !bus.set_tap(Box::new(move |e| hub.dispatch(e))) {
+        if !bus.set_tap("stream", Arc::new(move |e| hub.dispatch(e))) {
             tracing::warn!("the event bus already feeds a stream hub");
         }
     }
@@ -2638,6 +2642,7 @@ mod tests {
             artifact_id: A.into(),
             thread: json!({"id": "t1", "status": "open", "sent_to_agent": false,
                 "comments": [{"id": "c1", "body": "secret words", "created_at": "x"}]}),
+            report: false,
         });
         let got = drain(&mut o);
         assert_eq!(got.len(), 2);
@@ -2680,6 +2685,7 @@ mod tests {
             artifact_id: A.into(),
             thread: json!({"id": "t1", "status": "open", "sent_to_agent": false,
                 "comments": [{"id": "c1", "body": "words", "created_at": "x"}]}),
+            report: false,
         };
         hub.update(&o.id, &c, &[Topic::Artifact(A.into())], &[])
             .unwrap();
@@ -2962,6 +2968,7 @@ mod tests {
         hub.dispatch(&Event::Thread {
             artifact_id: B.into(),
             thread: json!({"id": "t1", "comments": [{"body": "secret", "created_at": "x"}]}),
+            report: false,
         });
         let got = drain(&mut mia);
         assert_eq!(got.len(), 1);

@@ -251,6 +251,7 @@ pub async fn decide(
                 &d.touched,
                 d.request.approver.as_deref(),
                 &d.request.author,
+                d.approval.as_ref(),
             );
             let approval = d
                 .approval
@@ -343,7 +344,7 @@ pub async fn create(
             let before = st.live_approvals(me.as_deref())?.len();
             let audit = audit.resolve(st)?;
             let (a, touched) = st.approve_touched(&audit, me.as_deref(), &b.author, scope, via)?;
-            apply_decision(&ctx, st, &touched, me.as_deref(), &a.author);
+            apply_decision(&ctx, st, &touched, me.as_deref(), &a.author, Some(&a));
             let made = st.live_approvals(me.as_deref())?.len() > before;
             Ok((made, json!({"approval": approval_view(st, &a)?})))
         })
@@ -385,6 +386,7 @@ pub async fn revoke(
                 st,
                 &touched,
                 &clax_realtime::feedback::decision_parties(a.approver.as_deref(), &a.author),
+                Some(&a),
             );
             Ok(json!({"approval": approval_view(st, &a)?}))
         })
