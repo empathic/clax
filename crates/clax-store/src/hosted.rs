@@ -134,6 +134,9 @@ pub struct SignedIn {
     pub who: SessionViewer,
     pub session: Secret,
     pub expires_at: String,
+    /// The account this sign-in folded into the owner's
+    /// ([`Store::sign_in_identity`]); `None` for every other sign-in.
+    pub folded: Option<super::identities::Folded>,
 }
 
 /// What an invite says before it is redeemed (the join page).
@@ -400,6 +403,7 @@ impl Store {
             who,
             session,
             expires_at,
+            folded: None,
         })
     }
 

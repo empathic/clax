@@ -262,7 +262,8 @@ pub struct GrantCaller {
     pub rights: Rights,
 }
 
-/// What revoking a person ended.
+/// What revoking a person, or folding their account into the owner's,
+/// ended.
 #[derive(Debug, Default)]
 pub struct RevokedPerson {
     pub grants: Vec<RevokedGrant>,
@@ -757,6 +758,50 @@ fn end_grant(
             .with("by", by.as_str())
             .with("sessions_ended", out.sessions_ended.clone());
         st.record_audit(tx, ctx, rec)?;
+    }
+    Ok(out)
+}
+
+/// Ends what lets others act as viewer row `viewer_id`, in `tx` at `now`:
+/// its pending and approved grants (by the owner), with their tokens and
+/// live sessions, and its unused invites. Records each grant's
+/// `grant.revoke` and each invite's `invite.revoke` under `ctx`.
+pub(super) fn end_access_in(
+    st: &Store,
+    tx: &Transaction<'_>,
+    ctx: &AuditCtx,
+    viewer_id: &str,
+    now: &str,
+) -> Result<RevokedPerson> {
+    let mut out = RevokedPerson::default();
+    let grants: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM grants WHERE viewer_id = ?1 AND status IN ('pending', 'approved')
+             ORDER BY created_at, id",
+        )?;
+        stmt.query_map(params![viewer_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for gid in grants {
+        out.grants
+            .push(end_grant(st, tx, ctx, &gid, EndedBy::Owner, now)?);
+    }
+    {
+        let mut stmt = tx.prepare(
+            "UPDATE invites SET revoked_at = ?2
+             WHERE viewer_id = ?1 AND used_at IS NULL AND revoked_at IS NULL RETURNING id",
+        )?;
+        out.invites = stmt
+            .query_map(params![viewer_id, now], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    for invite in &out.invites {
+        let i = tx.query_row(
+            &format!("{INVITE_SELECT} WHERE i.id = ?1"),
+            params![invite],
+            row_to_invite,
+        )?;
+        record_invite_revoke(st, tx, ctx, &i, now)?;
     }
     Ok(out)
 }
@@ -1704,36 +1749,7 @@ impl Store {
                     "only a connected person can be revoked",
                 ));
             }
-            let mut out = RevokedPerson::default();
-            let grants: Vec<String> = {
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM grants WHERE viewer_id = ?1 AND status IN ('pending', 'approved')
-                     ORDER BY created_at, id",
-                )?;
-                stmt.query_map(params![id], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?
-            };
-            for gid in grants {
-                out.grants
-                    .push(end_grant(self, tx, ctx, &gid, EndedBy::Owner, &now)?);
-            }
-            {
-                let mut stmt = tx.prepare(
-                    "UPDATE invites SET revoked_at = ?2
-                     WHERE viewer_id = ?1 AND used_at IS NULL AND revoked_at IS NULL RETURNING id",
-                )?;
-                out.invites = stmt
-                    .query_map(params![id, now], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-            }
-            for invite in &out.invites {
-                let i = tx.query_row(
-                    &format!("{INVITE_SELECT} WHERE i.id = ?1"),
-                    params![invite],
-                    row_to_invite,
-                )?;
-                record_invite_revoke(self, tx, ctx, &i, &now)?;
-            }
+            let out = end_access_in(self, tx, ctx, &id, &now)?;
             let n = tx.execute(
                 "UPDATE viewers SET person_revoked_at = ?2 WHERE id = ?1 AND person_revoked_at IS NULL",
                 params![id, now],

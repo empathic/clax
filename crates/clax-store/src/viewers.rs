@@ -362,21 +362,22 @@ pub(super) fn name_owner_in(
     Ok(owner_row(tx)?.expect("the owner row exists").0)
 }
 
-/// Moves `from`'s history to `into` and deletes `from`: its comments'
-/// author, its mentions, the threads it resolved, its seen marks (the higher
-/// of the two, pruned to [`clax_core::changelog::MAX_SEEN_PER_VIEWER`]), its
+/// Moves `from`'s history to `into` and deletes `from`: its comments' author,
+/// its mentions, the threads it resolved, its seen marks (the higher of the
+/// two, pruned to [`clax_core::changelog::MAX_SEEN_PER_VIEWER`]), its
 /// looked-at marks (the later), its private documents
 /// (`data/users/<from>/...` move under `data/users/<into>/` with a new
-/// version, their authors with them; one whose destination exists stays
-/// where it is), its authorship as a person (`person` columns, which
-/// become NULL when `into` is the owner; documents' and pages' authors,
-/// batch senders, agents' resolves, versions' file authors and
-/// artifacts' text authors, which become `*owner`), its approvals given and received and its
-/// approval requests (see `fold_authorship`), its invites, grants and
-/// device-code decisions, its hosted rows (see `fold_hosted`) and its
-/// artifact shares ([`super::shares::fold_shares`]). The elevations it gave
-/// as an artifact's creator are dropped. A row of `from` left in any table
-/// with a `viewer_id` or `account_id` column fails the fold (see
+/// version, their authors with them; one whose destination exists stays where
+/// it is), its authorship as a person (`person` columns; documents' and
+/// pages' authors, batch senders, agents' resolves, versions' file authors
+/// and artifacts' text authors), which names the owner as `*owner` when
+/// `into` is the owner (`sessions.person` as NULL), its approvals given and
+/// received and its approval requests (see `fold_authorship`), its invites,
+/// grants and device-code decisions, its hosted rows (see `fold_hosted`) and
+/// its artifact shares ([`super::shares::fold_shares`]). Into the owner, what
+/// a person holds by public ID moves too (see `fold_person`). The elevations
+/// it gave as an artifact's creator are dropped. A row of `from` left in any
+/// table with a `viewer_id` or `account_id` column fails the fold (see
 /// `assert_folded`), so a table added later cannot be missed silently. When
 /// `from` is the owner's row, `into` becomes the owner, as the owner's
 /// credentials move to it.
@@ -404,19 +405,22 @@ fn fold(
         |r| r.get(0),
     )?;
     let person = (!into_owner).then_some(new);
+    let token = if into_owner { OWNER } else { new };
     // The raises `from` gave name artifacts it no longer created: they go
     // (spec §14).
     super::elevations::drop_granted_in(st, tx, ctx, old, "viewer_folded")?;
-    for (table, column) in [
-        ("sessions", "person"),
-        ("artifacts", "person"),
-        ("versions", "person"),
-        ("assets", "person"),
-    ] {
+    tx.execute(
+        "UPDATE sessions SET person = ?2 WHERE person = ?1",
+        params![old, person],
+    )?;
+    for table in ["artifacts", "versions", "assets"] {
         tx.execute(
-            &format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"),
-            params![old, person],
+            &format!("UPDATE {table} SET person = ?2 WHERE person = ?1"),
+            params![old, token],
         )?;
+    }
+    if into_owner {
+        fold_person(st, ctx, tx, old)?;
     }
     for table in ["invites", "grants", "device_codes"] {
         tx.execute(
@@ -530,6 +534,153 @@ fn fold_hosted(
         params![from.id],
     )?;
     Ok(())
+}
+
+/// The columns naming a person that [`fold_person`] sets to `*owner`.
+const PERSON_AS_OWNER: &[(&str, &str)] = &[
+    ("app_bundles", "person"),
+    ("bot_provider_failures", "person"),
+    ("bot_registrations", "registered_by"),
+    ("bot_runs", "person"),
+    ("comments", "agent_person"),
+    ("queue_member_invites", "invited_by"),
+    ("threads", "reopened_by_person"),
+    ("usage_rows", "person"),
+];
+
+/// The columns naming a person that [`fold_person`] sets to NULL, which
+/// names the owner there.
+const PERSON_AS_NULL: &[(&str, &str)] = &[
+    ("questions", "person"),
+    ("queue_fix_tickets", "issuer_person"),
+    ("queue_requests", "person"),
+    ("queues", "person"),
+];
+
+/// The tables of what an instance set for a person, by `person`, which
+/// [`fold_person`] drops: the owner's own hold.
+const PERSON_SETTINGS: &[&str] = &[
+    "bot_person_prefs",
+    "credit_lifts",
+    "person_flags",
+    "person_roles",
+];
+
+/// Moves to the owner what person `old` (a public ID) holds by that ID:
+/// - the queues they made and their queue memberships (the higher role
+///   where the owner is a member too), the queue invites, requests and fix
+///   tickets they made, and the external artifacts named in their
+///   namespace;
+/// - their inbox, questions, briefs and quickstart, each row the owner has
+///   the like of giving way to the owner's;
+/// - their app bundles, ClaxBot's runs, follow-ups, registrations and
+///   replies for them, and their usage.
+///
+/// What was set for them goes ([`PERSON_SETTINGS`]), as do their site
+/// sessions and their own model key, which is sealed to them and opens for
+/// no one else (recorded as `admin.key {op: clear}` under `ctx`).
+fn fold_person(
+    st: &Store,
+    ctx: &AuditCtx,
+    tx: &rusqlite::Transaction<'_>,
+    old: &str,
+) -> Result<()> {
+    for (table, column) in PERSON_AS_OWNER {
+        tx.execute(
+            &format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"),
+            params![old, OWNER],
+        )?;
+    }
+    for (table, column) in PERSON_AS_NULL {
+        tx.execute(
+            &format!("UPDATE {table} SET {column} = NULL WHERE {column} = ?1"),
+            params![old],
+        )?;
+    }
+    for table in PERSON_SETTINGS {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE person = ?1"),
+            params![old],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO queue_members (queue_id, person, role, created_at)
+         SELECT queue_id, ?2, role, created_at FROM queue_members WHERE person = ?1
+         ON CONFLICT (queue_id, person) DO UPDATE SET
+           role = CASE WHEN excluded.role = 'admin' THEN 'admin' ELSE role END",
+        params![old, OWNER],
+    )?;
+    tx.execute("DELETE FROM queue_members WHERE person = ?1", params![old])?;
+    // An ID the owner's namespace has already keeps naming its artifact.
+    tx.execute(
+        "UPDATE OR IGNORE external_artifacts SET namespace = '' WHERE namespace = ?1",
+        params![old],
+    )?;
+    tx.execute(
+        "UPDATE capability_approvals SET by = 'owner' WHERE by = 'person:' || ?1",
+        params![old],
+    )?;
+    super::inbox::fold_recipient_in(tx, old)?;
+    for table in ["bot_follow_ups", "quickstarts"] {
+        tx.execute(
+            &format!("UPDATE OR IGNORE {table} SET person = ?2 WHERE person = ?1"),
+            params![old, OWNER],
+        )?;
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE person = ?1"),
+            params![old],
+        )?;
+    }
+    // A brief whose key the owner used too keeps its starter alone.
+    tx.execute(
+        "UPDATE OR IGNORE briefs SET starter = ?2 WHERE starter = ?1",
+        params![old, OWNER],
+    )?;
+    tx.execute(
+        "UPDATE briefs SET starter = ?2, key = NULL WHERE starter = ?1",
+        params![old, OWNER],
+    )?;
+    for table in ["site_codes", "site_sessions"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE holder_kind = 'person' AND holder = ?1"),
+            params![old],
+        )?;
+    }
+    let slot = super::secrets::SecretSlot::Own(old.to_string());
+    if let Some(meta) = super::secrets::meta_in(tx, &slot)? {
+        tx.execute(
+            "DELETE FROM sealed_secrets WHERE scope = 'own' AND person = ?1",
+            params![old],
+        )?;
+        let rec = super::secrets::key_record(st.now(), &slot, "clear", &meta.last4);
+        st.record_audit(tx, ctx, rec)?;
+    }
+    Ok(())
+}
+
+/// Folds person `from`'s account into the owner's, `owner`, in `tx`: what
+/// [`fold`] moves, recorded as `viewer.claim` under `ctx`. The caller has
+/// ended its grants and moved the identities that follow it; its browser
+/// sessions and sign-in links are forgotten.
+pub(super) fn fold_into_owner(
+    st: &Store,
+    ctx: &AuditCtx,
+    tx: &rusqlite::Transaction<'_>,
+    from: &Viewer,
+    owner: &Viewer,
+) -> Result<()> {
+    fold(st, ctx, tx, from, owner)?;
+    record_claim(st, tx, ctx, from, owner)
+}
+
+/// Viewer row `id`, if any.
+pub(super) fn viewer_in(c: &rusqlite::Connection, id: &str) -> Result<Option<Viewer>> {
+    Ok(c.query_row(
+        &format!("{VIEWER_SELECT} WHERE id = ?1"),
+        params![id],
+        row_to_viewer,
+    )
+    .optional()?)
 }
 
 /// Each table with a column that names a viewer row (`viewer_id`, or
@@ -1516,6 +1667,53 @@ mod tests {
                 "{column}"
             );
         }
+    }
+
+    /// Every column that names a person by public ID is one a fold into
+    /// the owner handles, but for `viewers.person`, a flag. A new one fails
+    /// this until the fold handles it and it is listed here or in the
+    /// lists `fold_person` reads.
+    #[test]
+    fn every_column_naming_a_person_is_folded() {
+        let (_d, st) = store();
+        let found: std::collections::BTreeSet<(String, String)> = st
+            .with_read(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT m.name, p.name FROM sqlite_master m, pragma_table_info(m.name) p
+                      WHERE m.type = 'table'
+                        AND (p.name = 'person' OR p.name GLOB '*_person'
+                          OR p.name IN ('recipient', 'starter', 'registered_by', 'invited_by',
+                                        'namespace'))",
+                )?;
+                Ok(stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+        let handled = [
+            ("artifacts", "person"),
+            ("assets", "person"),
+            ("bot_follow_ups", "person"),
+            ("briefs", "starter"),
+            ("external_artifacts", "namespace"),
+            ("inbox_items", "recipient"),
+            ("queue_members", "person"),
+            ("quickstarts", "person"),
+            ("sealed_secrets", "person"),
+            ("sessions", "person"),
+            ("threads", "resolved_by_person"),
+            ("versions", "person"),
+            ("viewers", "person"),
+        ];
+        let known: std::collections::BTreeSet<(String, String)> = handled
+            .iter()
+            .chain(super::PERSON_AS_OWNER)
+            .chain(super::PERSON_AS_NULL)
+            .copied()
+            .chain(super::PERSON_SETTINGS.iter().map(|t| (*t, "person")))
+            .map(|(t, c)| (t.to_string(), c.to_string()))
+            .collect();
+        assert_eq!(found, known);
     }
 
     #[test]

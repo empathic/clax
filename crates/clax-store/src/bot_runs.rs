@@ -2593,31 +2593,39 @@ impl Store {
     /// # Errors
     /// `NotFound`; the store's.
     pub fn cancel_run(&self, ctx: &AuditCtx, id: &str) -> Result<Run> {
-        self.with_tx(|tx| {
-            let now = self.now();
-            // A parked run is queued again, unclaimed, before it is asked
-            // to stop.
-            unpark_in(tx, id, &now)?;
-            let changed = tx.execute(
-                "UPDATE bot_runs SET status = 'stopping', updated_at = ?2
-                  WHERE id = ?1 AND status IN ('queued', 'running')",
+        self.with_tx(|tx| self.cancel_run_in(tx, ctx, id))
+    }
+
+    /// [`Store::cancel_run`] in `tx`.
+    pub(crate) fn cancel_run_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        ctx: &AuditCtx,
+        id: &str,
+    ) -> Result<Run> {
+        let now = self.now();
+        // A parked run is queued again, unclaimed, before it is asked
+        // to stop.
+        unpark_in(tx, id, &now)?;
+        let changed = tx.execute(
+            "UPDATE bot_runs SET status = 'stopping', updated_at = ?2
+              WHERE id = ?1 AND status IN ('queued', 'running')",
+            params![id, now],
+        )?;
+        let run = run_in(tx, id)?.ok_or(CoreError::NotFound)?;
+        if changed > 0 {
+            tx.execute(
+                "UPDATE bot_pending_calls SET answered_at = ?2
+                  WHERE run_id = ?1 AND answered_at IS NULL",
                 params![id, now],
             )?;
-            let run = run_in(tx, id)?.ok_or(CoreError::NotFound)?;
-            if changed > 0 {
-                tx.execute(
-                    "UPDATE bot_pending_calls SET answered_at = ?2
-                      WHERE run_id = ?1 AND answered_at IS NULL",
-                    params![id, now],
-                )?;
-                let mut rec = AuditRecord::new(AuditKind::BotCancel, now)
-                    .with("run", id)
-                    .with("by", set_by(ctx));
-                rec.ids.artifact = run.artifact().map(str::to_string);
-                self.record_audit(tx, ctx, rec)?;
-            }
-            Ok(run)
-        })
+            let mut rec = AuditRecord::new(AuditKind::BotCancel, now)
+                .with("run", id)
+                .with("by", set_by(ctx));
+            rec.ids.artifact = run.artifact().map(str::to_string);
+            self.record_audit(tx, ctx, rec)?;
+        }
+        Ok(run)
     }
 
     /// Records `entry` as what attempt `attempt` of run `id`'s open step

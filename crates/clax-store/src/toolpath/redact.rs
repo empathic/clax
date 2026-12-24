@@ -291,6 +291,7 @@ fn body_class(kind: &str, field: &str) -> Class {
         // The connection a sign-in went through is Clax's; a handle names
         // the person.
         ("session.start", "connection") => Safe,
+        ("session.start", "folded_account" | "unlinked_connections") => Safe,
         ("session.start", "handle") => Name,
         ("invite.create" | "invite.revoke", "invite_id" | "person" | "expires_at") => Safe,
         ("invite.create", "rights") => Safe,

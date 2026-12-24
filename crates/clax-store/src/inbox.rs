@@ -1114,6 +1114,24 @@ fn keyed(key: &str, recipient: Option<&str>) -> String {
     }
 }
 
+/// Makes the items of person `pid` (a public ID) the owner's, in a fold.
+/// One whose source the owner has an item of already goes, with its index
+/// entry.
+pub(super) fn fold_recipient_in(c: &Connection, pid: &str) -> Result<()> {
+    c.execute(
+        "UPDATE OR IGNORE inbox_items SET recipient = NULL,
+             key = substr(key, 1, length(key) - length(?1) - 1)
+          WHERE recipient = ?1",
+        params![pid],
+    )?;
+    c.execute(
+        "DELETE FROM inbox_fts WHERE rowid IN (SELECT seq FROM inbox_items WHERE recipient = ?1)",
+        params![pid],
+    )?;
+    c.execute("DELETE FROM inbox_items WHERE recipient = ?1", params![pid])?;
+    Ok(())
+}
+
 /// Whether `aid` is a live page, which only the owner's browsers on this
 /// machine see (L10): no connected person gets an item about one.
 pub(super) fn is_live_page(c: &Connection, aid: &str) -> Result<bool> {

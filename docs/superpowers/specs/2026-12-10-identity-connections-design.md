@@ -37,7 +37,9 @@ so everything here is written once.
   it, and stays there. As GitHub's sign-in did before this design, an
   identity the owner designation names moves to the owner's account from
   any account that held it (blocked or not), unless the owner already has
-  another identity on that connection.
+  another identity on that connection. The same person is both, so that
+  account is folded into the owner's in the sign-in's transaction (see
+  "The former account").
 - **P6 · Connections confer no rights.** A new account starts at the
   instance's member rights whatever the connection.
 
@@ -112,7 +114,8 @@ fn decide(id: &VerifiedIdentity, found: Option<&IdentityRow>,
 impl Store {
     fn sign_in_identity(&self, ctx, id: &VerifiedIdentity,
                         owner: Option<&OwnerDesignation>)
-        -> Result<(SignedIn, Decision)>;          // lookup → decide → apply, one transaction
+        -> Result<(SignedIn, Decision)>;          // lookup → decide → apply, one transaction;
+                                                  // SignedIn.folded: the account folded into the owner's
 }
 ```
 
@@ -126,6 +129,27 @@ impl Store {
 | yes | no (or on the owner's account) | – | SignIn(account) |
 | yes | yes (or account revoked) | – | Refuse(blocked) |
 | no | – | – | Create(member) |
+
+**The former account.** When Attach moves an identity from another
+account, that account, blocked or not, is folded into the owner's:
+
+- What the person made and held is the owner's: artifacts, comments,
+  shares, private documents, queues and queue memberships (the higher role
+  where the owner is a member too), inbox and usage.
+- Its credentials do not become the owner's. Its browser sessions and
+  sign-in links are forgotten, its agents' grants and unused invites
+  revoked, its live ClaxBot runs asked to stop, and its own model key,
+  sealed to the account, cleared. The person signs in again, or connects
+  an agent again, as the owner.
+- What was set for it (its admin role, flags, credit lift and web choice)
+  goes: the owner's own hold.
+- Its other identities move with it, unblocked. One of a connection the
+  owner already has an identity on is unlinked, the owner's kept; its next
+  sign-in makes a new member's account, as any unknown identity's does.
+- The account is gone, and its public ID names no one. The fold is
+  recorded as `viewer.claim`, and `session.start` carries
+  `folded_account`, with `unlinked_connections` when an identity was
+  unlinked. The next sign-in finds nothing to fold.
 
 The owner's account is renamed after their identity at each sign-in, as
 GitHub's sign-in did. Refusals keep GitHub's codes on GitHub

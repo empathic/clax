@@ -520,56 +520,295 @@ fn a_designated_identity_another_account_holds_moves_to_the_owner() {
     assert_eq!(identities_of(&st, &sam.who.viewer.id).len(), 1);
 }
 
-/// Moving an unrevoked member's identity to the owner moves the identity
-/// alone: the member's account keeps its artifacts and its open browser
-/// sessions, no identity signs in to it, and the next expiry sweep makes
-/// it a plain viewer again.
+/// Moving a member's identity to the owner folds the member's account into
+/// the owner's: what they made and held is the owner's, their browser
+/// sessions, sign-in links and agents' grants end, their live ClaxBot run
+/// is asked to stop, and the account is gone.
 #[test]
-fn an_unrevoked_members_account_stays_behind_when_its_identity_moves_to_the_owner() {
+fn a_members_account_folds_into_the_owners_when_its_identity_moves() {
+    use crate::bot_runs::RunStatus;
+    use crate::queues::{NewQueue, OWNER_MEMBER};
+    use crate::shares::{ShareAccess, ShareTo};
+    use clax_core::queue::{ReportersSee, Role};
+    use clax_core::visibility::OWNER;
     let (_d, st) = store();
     st.hosted_setup(DAEMON, "Ada").unwrap();
     let (member, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
-    let was = &member.who.viewer;
+    assert!(member.folded.is_none());
+    let was = member.who.viewer.clone();
+    let (sam, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "sam"), false).unwrap();
+    let sam = sam.who.viewer.public_id;
     st.create_artifact(DAEMON, by(&was.public_id), None)
         .unwrap();
-    // The sweep leaves a member with an identity alone.
-    assert!(st.expire_grants_releasing().unwrap().1.is_empty());
+    // Sam's artifact is shared with the member.
+    st.create_artifact(DAEMON, by(&sam), None).unwrap();
+    let id_made_by = |person: &str| -> String {
+        st.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT id FROM artifacts WHERE person = ?1",
+                params![person],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+    };
+    let (mine, sams) = (id_made_by(&was.public_id), id_made_by(&sam));
+    st.share_artifact(
+        DAEMON,
+        &sams,
+        &ShareTo::Person(was.public_id.clone()),
+        ShareAccess::Editor,
+        None,
+    )
+    .unwrap();
+    // A queue the member made, and one of Sam's they administer, where the
+    // owner is a member with less.
+    let queue = |person: &str| {
+        st.create_queue(
+            DAEMON,
+            Some(person),
+            NewQueue {
+                name: "Reports".into(),
+                origins: vec!["https://app.example".into()],
+                reporters_see: ReportersSee::Own,
+            },
+        )
+        .unwrap()
+        .id
+    };
+    let (made, joined) = (queue(&was.public_id), queue(&sam));
+    st.set_member(DAEMON, &joined, OWNER_MEMBER, Some(Role::Triage))
+        .unwrap();
+    st.set_member(DAEMON, &joined, &was.public_id, Some(Role::Admin))
+        .unwrap();
+    // An agent's token, a sign-in link, an inbox the owner has one item of
+    // already, and a run of ClaxBot's.
+    let (token, secret) = st
+        .mint_agent_token(DAEMON, &was.id, "laptop", "127.0.0.1")
+        .unwrap();
+    let (link, _) = st.create_signin_link(&was.id).unwrap();
+    st.with_write(|c| {
+        c.execute_batch(&format!(
+            "INSERT INTO inbox_items (id, kind, key, recipient, created_at) VALUES
+                 ('i1', 'finished', 'finished:a', NULL, 'x'),
+                 ('i2', 'finished', 'finished:a@{p}', '{p}', 'x'),
+                 ('i3', 'finished', 'finished:b@{p}', '{p}', 'x');
+             INSERT INTO bot_runs (id, artifact_id, person, request, thread_ids_json, status,
+                     model, key_source, base_version, created_at, updated_at)
+                 VALUES ('01JC0000000000000000000001', '{mine}', '{p}', 'thread', '[]', 'queued',
+                     'm', 'instance', 1, 'x', 'x');",
+            p = was.public_id
+        ))?;
+        Ok(())
+    })
+    .unwrap();
 
+    let generation = st.visibility_generation();
     let (moved, outcome) =
         crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), true).unwrap();
     assert!(matches!(outcome, Decision::Attach(_)), "{outcome:?}");
     assert!(moved.who.owner);
+    assert!(st.visibility_generation() > generation);
     let owner = st.owner().unwrap().unwrap();
+    assert_eq!(moved.who.viewer.id, owner.id);
+    let folded = moved.folded.expect("the account folded");
+    assert_eq!(folded.public_id, was.public_id);
+    assert_eq!(folded.artifacts, std::slice::from_ref(&mine));
+    assert_eq!(folded.runs, ["01JC0000000000000000000001"]);
+    assert!(folded.unlinked.is_empty());
+    assert_eq!(folded.ended.grants.len(), 1);
+    assert_eq!(folded.ended.grants[0].grant_id, token.id);
+    assert!(folded.ended.grants[0].ended);
+
+    // The account is gone, and its name with it: the owner takes it.
+    assert_eq!(st.viewer_by_public_id(&was.public_id).unwrap(), None);
+    assert!(
+        !st.people()
+            .unwrap()
+            .iter()
+            .any(|p| p.viewer.public_id == was.public_id)
+    );
+    assert_eq!(owner.display_name.as_deref(), Some("octo"));
     assert_eq!(identities_of(&st, &owner.id).len(), 1);
-    assert!(identities_of(&st, &was.id).is_empty());
-    // The artifact stays the former account's, not the owner's.
-    assert_eq!(live_made_by(&st, &was.public_id), 1);
-    assert_eq!(live_made_by(&st, clax_core::visibility::OWNER), 0);
-    // The account is still a person with a member's rights, and the
-    // browser it was open in is still signed in as it.
-    let is_person = || st.people().unwrap().iter().any(|p| p.viewer.id == was.id);
-    assert!(is_person());
-    assert_eq!(st.person_rights(&was.public_id).unwrap(), member_rights());
-    let open = || {
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM identities WHERE account_id = ?1",
+            &was.id
+        ),
+        0
+    );
+    // What it made and held is the owner's.
+    assert_eq!(live_made_by(&st, &was.public_id), 0);
+    assert_eq!(live_made_by(&st, OWNER), 1);
+    assert_eq!(
+        st.artifact_shares(&sams).unwrap()[0].person.as_deref(),
+        Some(owner.public_id.as_str())
+    );
+    assert_eq!(st.queue_role(&made, None).unwrap(), Some(Role::Admin));
+    assert_eq!(
+        st.queue_members(&made).unwrap(),
+        [(OWNER_MEMBER.to_string(), Role::Admin)]
+    );
+    assert_eq!(
+        st.queue_members(&joined).unwrap(),
+        [
+            (sam.clone(), Role::Admin),
+            (OWNER_MEMBER.to_string(), Role::Admin)
+        ],
+        "the higher of the two roles"
+    );
+    let inbox: Vec<(String, String, Option<String>)> = st
+        .with_read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, key, recipient FROM inbox_items WHERE id IN ('i1', 'i2', 'i3')
+                  ORDER BY id",
+            )?;
+            Ok(stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap();
+    assert_eq!(
+        inbox,
+        [
+            ("i1".to_string(), "finished:a".to_string(), None),
+            ("i3".to_string(), "finished:b".to_string(), None)
+        ]
+    );
+    let run = st.run("01JC0000000000000000000001").unwrap().unwrap();
+    assert_eq!(
+        (run.person.as_str(), run.status),
+        (OWNER, RunStatus::Stopping)
+    );
+    // Its credentials act as no one.
+    assert!(
         st.browser_session(member.session.expose())
             .unwrap()
-            .unwrap()
-    };
-    assert_eq!(open().viewer.id, was.id);
-    assert!(open().member() && !open().owner);
-
-    // The sweep releases it; its artifact and its session remain.
-    assert_eq!(
-        st.expire_grants_releasing().unwrap().1,
-        [was.public_id.as_str()]
+            .is_none()
     );
-    assert!(!is_person());
-    assert!(!open().member());
-    assert_eq!(live_made_by(&st, &was.public_id), 1);
-    assert_eq!(open().viewer.id, was.id);
-    // The identity signs in as the owner from then on.
-    let (later, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
-    assert_eq!(later.who.viewer.id, owner.id);
+    assert_eq!(st.bearer_grant(secret.expose()).unwrap(), None);
+    assert!(st.peek_signin_link(link.expose()).unwrap().is_none());
+
+    // The sign-in and the fold are on record, as the owner's.
+    let start = last_start(&st);
+    let fields = start.get("fields").unwrap_or(&start);
+    assert_eq!(fields["folded_account"], was.public_id.as_str(), "{start}");
+    assert!(fields.get("unlinked_connections").is_none(), "{start}");
+    let claims: Vec<(Value, Value)> = st
+        .events_after(0, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "viewer.claim")
+        .map(|e| {
+            (
+                serde_json::from_str(&e.actor).unwrap(),
+                serde_json::from_str(&e.body).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].0["type"], "owner");
+    assert_eq!(claims[0].1["from_public_id"], was.public_id.as_str());
+    assert_eq!(claims[0].1["to_public_id"], owner.public_id.as_str());
+
+    // The next sign-ins find nothing left to fold, designated or not.
+    for designated in [true, false] {
+        let (later, outcome) =
+            crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), designated).unwrap();
+        assert!(matches!(outcome, Decision::SignIn(_)), "{outcome:?}");
+        assert_eq!(later.who.viewer.id, owner.id);
+        assert!(later.folded.is_none());
+        let start = last_start(&st);
+        let fields = start.get("fields").unwrap_or(&start);
+        assert!(fields.get("folded_account").is_none(), "{start}");
+    }
+    assert!(st.expire_grants_releasing().unwrap().1.is_empty());
+}
+
+/// Links identity `subject` of connection `connection` to account
+/// `account`, blocked or not, as if it had signed in with it.
+fn link(st: &Store, account: &str, connection: &str, subject: &str, blocked: bool) {
+    st.with_write(|c| {
+        c.execute(
+            "INSERT INTO identities (id, account_id, connection, protocol, subject, created_at,
+                 blocked_at)
+             VALUES (?1, ?2, ?3, 'atproto', ?4, 'x', CASE WHEN ?5 THEN 'x' END)",
+            params![new_ulid(), account, connection, subject, blocked],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A folded account's other identities move with it, unblocked; one of a
+/// connection the owner has an identity on is unlinked, the owner's kept,
+/// and the sign-in says so. A revoked member's account folds as any does.
+#[test]
+fn a_folded_accounts_other_identities_follow_unless_the_owner_has_one_there() {
+    let (_d, st) = store();
+    let owner = st.hosted_setup(DAEMON, "Ada").unwrap().who.viewer;
+    let (member, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
+    let was = member.who.viewer;
+    st.create_artifact(DAEMON, by(&was.public_id), None)
+        .unwrap();
+    st.revoke_person(DAEMON, &was.public_id).unwrap();
+    link(&st, &owner.id, "bsky", "did:plc:ada", false);
+    link(&st, &was.id, "bsky", "did:plc:octo", true);
+    link(&st, &was.id, "other", "octo-1", true);
+
+    let (moved, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), true).unwrap();
+    let folded = moved.folded.expect("a revoked account folds too");
+    assert_eq!(folded.unlinked, ["bsky"]);
+    assert!(folded.ended.grants.is_empty() && folded.ended.invites.is_empty());
+    let mut held: Vec<(String, String)> = identities_of(&st, &owner.id)
+        .into_iter()
+        .map(|(connection, subject, _)| (connection, subject))
+        .collect();
+    held.sort();
+    let pair = |c: &str, s: &str| (c.to_string(), s.to_string());
+    assert_eq!(
+        held,
+        [
+            pair("bsky", "did:plc:ada"),
+            pair("github", "9"),
+            pair("other", "octo-1")
+        ]
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM identities WHERE account_id = ?1 AND blocked_at IS NOT NULL",
+            &owner.id
+        ),
+        0
+    );
+    assert!(!st.identity_known("bsky", "did:plc:octo").unwrap());
+    assert_eq!(live_made_by(&st, clax_core::visibility::OWNER), 1);
+    let start = last_start(&st);
+    let fields = start.get("fields").unwrap_or(&start);
+    assert_eq!(fields["unlinked_connections"], serde_json::json!(["bsky"]));
+}
+
+/// A sign-in that fails after the fold leaves both accounts as they were.
+#[test]
+fn a_fold_whose_sign_in_fails_changes_nothing() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let (member, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
+    let was = &member.who.viewer;
+    st.with_write(|c| {
+        c.execute_batch(
+            "CREATE TRIGGER no_sessions BEFORE INSERT ON browser_sessions
+             BEGIN SELECT RAISE(ABORT, 'no session'); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), true).is_err());
+    assert_eq!(identities_of(&st, &was.id).len(), 1);
+    let open = st.browser_session(member.session.expose()).unwrap();
+    assert_eq!(open.unwrap().viewer.id, was.id);
 }
 
 /// Revoking a person blocks their identities, of every connection: none

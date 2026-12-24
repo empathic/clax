@@ -22,7 +22,8 @@
 //!   sign-in (made with setup when there is none yet), moving it from any
 //!   account that held it (a member's whose login the designation later
 //!   names, blocked or not), and the owner is named after it at each
-//!   sign-in. An identity on the owner's row signs in as the owner whatever
+//!   sign-in. The account it moves from is folded into the owner's
+//!   ([`Folded`]): the same person is both. An identity on the owner's row signs in as the owner whatever
 //!   its handle. Once the owner has an identity on that connection, no
 //!   other identity of it signs in as the owner, whatever its handle, so a
 //!   login given up and taken by someone else does not inherit the
@@ -49,7 +50,7 @@
 
 use super::Store;
 use super::hosted::{SignInVia, SignedIn};
-use clax_core::audit::AuditCtx;
+use clax_core::audit::{Actor, AuditCtx};
 use clax_core::rights::Rights;
 use clax_core::{CoreError, Result, new_public_id, new_ulid};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -314,14 +315,37 @@ impl Reason {
 pub enum Decision {
     /// Signs in as the account (a viewer row ID) the identity belongs to.
     SignIn(String),
-    /// Attaches the identity to the account (the owner's), moving it from
-    /// any account that held it, and signs in as it.
+    /// Attaches the identity to the account (the owner's) and signs in as
+    /// it. An account that held it until now is folded into the owner's
+    /// ([`Folded`]).
     Attach(String),
     /// Makes a member's account for the new identity, with
     /// [`member_rights`], and signs in as it.
     Create,
     /// Refuses, changing nothing.
     Refuse(Reason),
+}
+
+/// A former account folded into the owner's, when a sign-in moved its
+/// identity there. What the person made and held is the owner's from then
+/// on (the artifacts, shares, comments, queues and memberships the fold in
+/// `crate::viewers` moves), and the account is gone. Its credentials do not
+/// become the owner's: its browser sessions and sign-in links are
+/// forgotten, its agents' grants and unused invites revoked, and its live
+/// ClaxBot runs asked to stop.
+#[derive(Debug)]
+pub struct Folded {
+    /// The account's public ID, which names no one from now on.
+    pub public_id: String,
+    /// The live artifacts it had made, now the owner's.
+    pub artifacts: Vec<String>,
+    /// Its grants and invites that ended.
+    pub ended: super::people::RevokedPerson,
+    /// Its live ClaxBot runs, asked to stop.
+    pub runs: Vec<String>,
+    /// The connections whose identity of the account is linked to no
+    /// account now, as the owner has another one there.
+    pub unlinked: Vec<String>,
 }
 
 /// The sign-in decision for identity `id`, given what the store has of it
@@ -581,6 +605,13 @@ impl Store {
     /// the connection's ID and `connection`, and for GitHub `github_login`
     /// (any other connection: `handle`).
     ///
+    /// An account whose identity moves to the owner's is folded into it in
+    /// the same transaction ([`Folded`], given in [`SignedIn::folded`]),
+    /// recorded as `viewer.claim`; its other identities move with it, but
+    /// for one of a connection the owner has an identity on, which is
+    /// unlinked. That `session.start` also carries `folded_account`, the
+    /// account's public ID, and `unlinked_connections` when there are any.
+    ///
     /// Returns the session and the decision applied (never
     /// [`Decision::Refuse`]).
     ///
@@ -595,37 +626,45 @@ impl Store {
         owner: Option<&OwnerDesignation>,
     ) -> Result<(SignedIn, Decision)> {
         self.with_tx(|tx| {
-            let (account, decision) = self.admit(tx, ctx, id, owner)?;
+            let (account, decision, folded) = self.admit(tx, ctx, id, owner)?;
             let named = if id.connection == GITHUB {
                 "github_login"
             } else {
                 "handle"
             };
-            let extra = [
+            let mut extra = vec![
                 ("connection", json!(id.connection)),
                 (named, json!(id.handle())),
             ];
-            let signed = self.signed_in(
+            if let Some(f) = &folded {
+                extra.push(("folded_account", json!(f.public_id)));
+                if !f.unlinked.is_empty() {
+                    extra.push(("unlinked_connections", json!(f.unlinked)));
+                }
+            }
+            let mut signed = self.signed_in(
                 tx,
                 ctx,
                 &account,
                 SignInVia::Connection(id.connection.clone()),
                 &extra,
             )?;
+            signed.folded = folded;
             Ok((signed, decision))
         })
     }
 
     /// Looks identity `id` up, [`decide`]s and applies the decision in
     /// `tx`, opening no session (see [`Store::sign_in_identity`]): the
-    /// account signed in as, and the decision.
+    /// account signed in as, the decision, and the account it folded into
+    /// the owner's, if any.
     fn admit(
         &self,
         tx: &Transaction<'_>,
         ctx: &AuditCtx,
         id: &VerifiedIdentity,
         owner: Option<&OwnerDesignation>,
-    ) -> Result<(String, Decision)> {
+    ) -> Result<(String, Decision, Option<Folded>)> {
         let now = self.now();
         let found = lookup(tx, &id.connection, &id.subject)?;
         let designated = owner.filter(|d| d.matches(id));
@@ -649,9 +688,17 @@ impl Store {
             Decision::SignIn(a) | Decision::Attach(a) => (a.clone(), false),
             Decision::Create => (self.create_account(tx, id)?, true),
         };
+        // Before the identity's own row is written: the fold leaves no row
+        // naming the former account.
+        let folded = match (&decision, &found) {
+            (Decision::Attach(owner), Some(row)) if row.account != *owner => {
+                self.fold_account(tx, ctx, &row.account, owner)?
+            }
+            _ => None,
+        };
         // The lookup and this write share the transaction: a known identity
         // is refreshed on the account the decision names, which is the one
-        // it already names unless it moved to the owner's (Attach). A
+        // it already names unless it is new to the owner's (Attach). A
         // blocked identity was refused above unless it is the owner's now,
         // so the write clears the block its former account left on it. A
         // handle or a profile the provider could not be asked for keeps
@@ -703,12 +750,71 @@ impl Store {
             public_id.as_str()
         };
         let bound = bind_waiting(self, tx, ctx, id, &account, member)?;
-        if made || bound > 0 {
+        if made || bound > 0 || folded.is_some() {
             // A new person is not `*unconnected` (multi-person M14,
-            // M17); shares given to the login before it signed in.
+            // M17); shares given to the login before it signed in;
+            // authorship a fold moved.
             self.visibility_changed();
         }
-        Ok((account, decision))
+        Ok((account, decision, folded))
+    }
+
+    /// Folds account `from` into the owner's, `owner` (viewer row IDs), in
+    /// `tx`, as [`Folded`] says, recorded as the owner's acts through
+    /// `ctx`'s channel. `None` when `from` has no viewer row.
+    fn fold_account(
+        &self,
+        tx: &Transaction<'_>,
+        ctx: &AuditCtx,
+        from: &str,
+        owner: &str,
+    ) -> Result<Option<Folded>> {
+        let Some(former) = super::viewers::viewer_in(tx, from)? else {
+            return Ok(None);
+        };
+        let owner = super::viewers::viewer_in(tx, owner)?.ok_or(CoreError::NotFound)?;
+        let ctx = &AuditCtx {
+            actor: Actor::Owner {
+                public_id: owner.public_id.clone(),
+            },
+            ..ctx.clone()
+        };
+        let list = |sql: &str, arg: &str| -> Result<Vec<String>> {
+            let mut stmt = tx.prepare(sql)?;
+            let rows = stmt.query_map(params![arg], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let ended = super::people::end_access_in(self, tx, ctx, from, &self.now())?;
+        let runs = list(
+            "SELECT id FROM bot_runs WHERE person = ?1 AND status IN ('queued', 'running', 'parked')
+              ORDER BY created_at, id",
+            &former.public_id,
+        )?;
+        for run in &runs {
+            self.cancel_run_in(tx, ctx, run)?;
+        }
+        let artifacts = list(
+            "SELECT id FROM artifacts WHERE person = ?1 AND deleted_at IS NULL ORDER BY id",
+            &former.public_id,
+        )?;
+        tx.execute(
+            "UPDATE identities SET account_id = ?2, blocked_at = NULL WHERE account_id = ?1
+               AND connection NOT IN (SELECT connection FROM identities WHERE account_id = ?2)",
+            params![from, owner.id],
+        )?;
+        // The fold unlinks what is left.
+        let unlinked = list(
+            "SELECT connection FROM identities WHERE account_id = ?1 ORDER BY connection",
+            from,
+        )?;
+        super::viewers::fold_into_owner(self, ctx, tx, &former, &owner)?;
+        Ok(Some(Folded {
+            public_id: former.public_id,
+            artifacts,
+            ended,
+            runs,
+            unlinked,
+        }))
     }
 
     /// Makes an account for `id` in `tx`, named after it (the first of
