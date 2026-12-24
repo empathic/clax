@@ -28,8 +28,9 @@ pub const CONTRACT_VERSION: &str = "1";
 /// - `sign_in`: how a client obtains a credential here. `invite` (a
 ///   person's invite, redeemed by `clax connect` or, hosted, in the
 ///   browser) and `reporter_token` (minted by a queue's service grant)
-///   everywhere; hosted adds `sign_in_link`, `device` and, when it is
-///   configured, `github`.
+///   everywhere; hosted adds `sign_in_link`, `device` and the ID of each
+///   connection it offers (`github`, `bluesky`), in the order sign-in
+///   offers them.
 /// - `device`: hosted only, the paths of the device sign-in (`code`,
 ///   `approve`, `token`).
 /// - `capabilities`: `queues` (report queues) and `db` (artifacts' app
@@ -57,9 +58,7 @@ pub fn describe(s: &AppState) -> Discovery {
     match &s.hosted {
         Some(h) => {
             let mut sign_in = vec!["invite", "sign_in_link", "device"];
-            if h.connections.get(clax_store::identities::GITHUB).is_some() {
-                sign_in.push("github");
-            }
+            sign_in.extend(h.connections.iter().map(|r| r.connection.id()));
             sign_in.push("reporter_token");
             Discovery {
                 kind: "hosted".into(),

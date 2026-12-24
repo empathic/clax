@@ -46,6 +46,31 @@ impl Site {
         Site { ts, clock, origin }
     }
 
+    /// [`Site::new`] where people sign in with GitHub too. No test here
+    /// signs anyone in through it, so its GitHub is never called.
+    async fn with_github() -> Site {
+        let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
+        let ts = TestServer::spawn_hosted_with(clock.clone(), Some(SECRET), |s| {
+            let github = clax_http::connections::github::GitHub::new(
+                "the-client",
+                "the-client-secret",
+                None,
+                None,
+            )
+            .unwrap();
+            s.hosted = s.hosted.take().map(|h| {
+                Arc::new(
+                    Arc::try_unwrap(h)
+                        .expect("hosted is not shared yet")
+                        .with_connection(Arc::new(github)),
+                )
+            });
+        })
+        .await;
+        let origin = format!("http://localhost:{}", ts.addr.port());
+        Site { ts, clock, origin }
+    }
+
     /// [`Site::new`] whose web build carries the quickstart release `mark`.
     async fn with_quickstart(mark: &str) -> Site {
         let clock = Arc::new(ManualClock::at("2026-10-12T10:00:00Z"));
@@ -6377,7 +6402,7 @@ async fn device_kind_token_manages_sharing_of_own_artifact() {
 
 #[tokio::test]
 async fn device_kind_token_refused_on_others_artifact() {
-    let site = Site::new().await;
+    let site = Site::with_github().await;
     let owner = site.owner().await;
     let plan = site.titled("Plan").await;
     // Sam reads every artifact in his reach; Mia only her own.
@@ -7076,9 +7101,36 @@ impl Site {
     }
 }
 
+/// Where no one signs in with GitHub a share with a GitHub login could
+/// never open, so it is refused and nothing is kept; one with a person here
+/// is taken, and an artifact the caller may not read is still not there.
+#[tokio::test]
+async fn an_artifact_is_shared_by_github_login_only_where_people_sign_in_with_github() {
+    let site = Site::new().await;
+    let owner = site.owner().await;
+    let plan = site.titled("Plan").await;
+    let mia = site.member(&owner, "Mia").await;
+    let shares = format!("/api/hosted/artifacts/{plan}/shares");
+    let login = json!({"github_login": "octo", "access": "viewer"});
+    let (s, v) = site.put(&owner, &shares, login.clone()).await;
+    assert_eq!((s, code(&v)), (409, "github_sign_in_off"), "{v}");
+    assert!(site.ts.store.artifact_shares(&plan).unwrap().is_empty());
+    let (s, v) = site.put(&mia, &shares, login).await;
+    assert_eq!((s, code(&v)), (404, "not_found"), "{v}");
+    let mia_pid = site.pid(&mia).await;
+    let (s, v) = site
+        .put(
+            &owner,
+            &shares,
+            json!({"person": mia_pid, "access": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+}
+
 #[tokio::test]
 async fn an_artifact_shared_with_a_person_opens_to_them_at_its_access_alone() {
-    let site = Site::new().await;
+    let site = Site::with_github().await;
     let owner = site.owner().await;
     let plan = site.titled("Plan").await;
     let budget = site.titled("Budget").await;

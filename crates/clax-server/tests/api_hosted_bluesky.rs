@@ -2,15 +2,17 @@
 //! `clax_http::connections::bluesky`), end to end against a fake AT
 //! Protocol network on a loopback port (`clax_testkit::atproto`): the
 //! daemon's public origin is `http://localhost:<port>`, so it signs in as
-//! atproto's loopback client, whose callback is on `127.0.0.1`; a new
-//! account is a member at once; a callback naming another issuer is
-//! refused before any code exchange; and a client's starts draw on its
-//! sign-in budget.
+//! atproto's loopback client, whose callback is on `127.0.0.1`, and ends
+//! signed in on `localhost`, where the browser may write; a new account is
+//! a member at once; a start another site's page began starts nothing; a
+//! callback naming another issuer is refused before any code exchange; and
+//! a client's starts draw on its sign-in budget.
 
+use crate::common::hop_target;
 use clax_core::working::ManualClock;
 use clax_testkit::TestServer;
 use clax_testkit::atproto::FakeAtproto;
-use reqwest::header::{COOKIE, HOST, LOCATION, SET_COOKIE};
+use reqwest::header::{COOKIE, HOST, LOCATION, ORIGIN, SET_COOKIE};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -71,10 +73,25 @@ impl Site {
         self.ts.addr.port()
     }
 
-    /// `GET path` (a path, or a URL on the daemon) as the browser sends it
-    /// to `host`.
-    async fn get(&self, host: &str, path: &str, cookie: Option<&str>) -> reqwest::Response {
-        let path = path.strip_prefix(&format!("http://{host}")).unwrap_or(path);
+    /// The public host, `localhost:<port>`.
+    fn host(&self) -> String {
+        format!("localhost:{}", self.port())
+    }
+
+    /// The host the provider returns the browser to, `127.0.0.1:<port>`.
+    fn loopback(&self) -> String {
+        format!("127.0.0.1:{}", self.port())
+    }
+
+    /// `GET path` as the browser sends it to `host`, from a page that
+    /// relates to it as `from` (`Sec-Fetch-Site`) says.
+    async fn get_from(
+        &self,
+        host: &str,
+        path: &str,
+        cookie: Option<&str>,
+        from: Option<&str>,
+    ) -> reqwest::Response {
         let mut r = self
             .http
             .get(format!("{}{path}", self.ts.base))
@@ -82,29 +99,26 @@ impl Site {
         if let Some(c) = cookie {
             r = r.header(COOKIE, c);
         }
+        if let Some(f) = from {
+            r = r.header("sec-fetch-site", f);
+        }
         r.send().await.unwrap()
     }
 
-    /// Starts a sign-in for `hint` on the public origin and follows it to
-    /// the callback the fake authorization server sends the browser to:
-    /// the callback's path and query, and the flow cookie.
-    async fn authorized(&self, hint: &str) -> (String, String) {
-        self.authorized_from(&format!("/auth/bluesky?hint={hint}&next=%2Fgallery"))
+    /// [`Site::get_from`] at the public host, from the daemon's own page.
+    async fn get(&self, path: &str, cookie: Option<&str>) -> reqwest::Response {
+        self.get_from(&self.host(), path, cookie, Some("same-origin"))
             .await
     }
 
-    /// [`Site::authorized`] from the start `start` (a path and query).
-    async fn authorized_from(&self, start: &str) -> (String, String) {
+    /// Starts a sign-in for `hint` from the sign-in page and follows it to
+    /// the callback the fake authorization server sends the browser to:
+    /// the callback's path and query, and the flow cookie, which the
+    /// public host holds.
+    async fn authorized(&self, hint: &str) -> (String, String) {
         self.clock.advance(60);
-        let localhost = format!("localhost:{}", self.port());
-        let loopback = format!("127.0.0.1:{}", self.port());
-        // The loopback client returns to 127.0.0.1: the start moves there
-        // first, so the flow cookie is the callback's.
-        let res = self.get(&localhost, start, None).await;
-        assert_eq!(res.status(), 303);
-        assert_eq!(location(&res), format!("http://{loopback}{start}"));
-        assert!(cookie_of(&res, "clax_flow_bluesky").is_none());
-        let res = self.get(&loopback, start, None).await;
+        let start = format!("/auth/bluesky?hint={hint}&next=%2Fgallery");
+        let res = self.get(&start, None).await;
         assert_eq!(res.status(), 303, "{}", res.text().await.unwrap());
         let flow = cookie_of(&res, "clax_flow_bluesky").expect("a flow cookie");
         let authorize = url::Url::parse(&location(&res)).unwrap();
@@ -136,23 +150,33 @@ impl Site {
         )
     }
 
+    /// The callback as the browser follows it from the provider: at
+    /// `127.0.0.1`, which holds no cookie and sends it on to the public
+    /// host, whose answer this is.
+    async fn returned(&self, callback: &str, flow: &str) -> reqwest::Response {
+        let from = Some("cross-site");
+        let res = self.get_from(&self.loopback(), callback, None, from).await;
+        assert_eq!(res.status(), 303, "{}", res.text().await.unwrap());
+        assert!(!res.headers().contains_key(SET_COOKIE));
+        let to = location(&res);
+        assert_eq!(to, format!("http://{}{callback}", self.host()));
+        self.get_from(&self.host(), callback, Some(flow), from)
+            .await
+    }
+
     /// Signs a new browser in as the account `hint` names: the session
-    /// cookie, on 127.0.0.1.
+    /// cookie, on the public host.
     async fn sign_in(&self, hint: &str) -> String {
         let (callback, flow) = self.authorized(hint).await;
-        let loopback = format!("127.0.0.1:{}", self.port());
-        let res = self.get(&loopback, &callback, Some(&flow)).await;
-        assert_eq!(res.status(), 303, "{}", res.text().await.unwrap());
-        assert_eq!(location(&res), "/gallery");
-        format!(
-            "clax_session={}",
-            cookie_of(&res, "clax_session").expect("a session")
-        )
+        let res = self.returned(&callback, &flow).await;
+        assert_eq!(res.status(), 200);
+        let session = cookie_of(&res, "clax_session").expect("a session");
+        assert_eq!(hop_target(res).await, "/gallery");
+        format!("clax_session={session}")
     }
 
     async fn me(&self, session: &str) -> Value {
-        let loopback = format!("127.0.0.1:{}", self.port());
-        self.get(&loopback, "/api/hosted/me", Some(session))
+        self.get("/api/hosted/me", Some(session))
             .await
             .json()
             .await
@@ -165,11 +189,7 @@ async fn a_bluesky_handle_signs_in_and_a_new_account_is_a_member() {
     let site = Site::new().await;
     // The sign-in page offers Bluesky, asking for a handle.
     let me = site
-        .get(
-            &format!("localhost:{}", site.port()),
-            "/api/hosted/me",
-            None,
-        )
+        .get("/api/hosted/me", None)
         .await
         .json::<Value>()
         .await
@@ -200,6 +220,94 @@ async fn a_bluesky_handle_signs_in_and_a_new_account_is_a_member() {
     );
 }
 
+/// The browser ends on the public origin, so its writes pass the gate:
+/// signing out, here.
+#[tokio::test]
+async fn a_browser_signed_in_through_the_loopback_client_may_write() {
+    let site = Site::new().await;
+    let alice = site.sign_in("alice.test").await;
+    let res = site
+        .http
+        .post(format!("{}/api/hosted/signout", site.ts.base))
+        .header(HOST, site.host())
+        .header(ORIGIN, format!("http://{}", site.host()))
+        .header(COOKIE, &alice)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        res.status().is_success(),
+        "{} {}",
+        res.status(),
+        res.text().await.unwrap()
+    );
+    assert_eq!(site.me(&alice).await["signed_in"], false);
+}
+
+/// A start that another site's page began names the page's choice of
+/// account, not the person's: it starts nothing, resolves nothing, and
+/// goes to the sign-in page. One from the daemon's own page, or from the
+/// person, starts.
+#[tokio::test]
+async fn a_start_from_another_site_goes_to_the_sign_in_page_and_starts_nothing() {
+    let site = Site::new().await;
+    let host = site.host();
+    // More than the sign-in budget holds, of a handle no one has: a start
+    // that resolved it would be refused, first for the handle.
+    for n in 0..12 {
+        let from = ["cross-site", "same-site"][n % 2];
+        for (path, to) in [
+            (
+                "/auth/bluesky?hint=nobody.test&next=%2Fdevice%3Fcode%3DX",
+                "/signin?next=%2Fdevice%3Fcode%3DX",
+            ),
+            ("/auth/bluesky?hint=did:plc:mallory", "/signin"),
+            ("/auth/bluesky", "/signin"),
+        ] {
+            let res = site.get_from(&host, path, None, Some(from)).await;
+            assert_eq!(res.status(), 303, "{from} {path}");
+            assert_eq!(location(&res), to, "{from} {path}");
+            assert!(!res.headers().contains_key(SET_COOKIE), "{from} {path}");
+        }
+    }
+    for from in [Some("same-origin"), Some("none"), None] {
+        let res = site
+            .get_from(&host, "/auth/bluesky?hint=alice.test", None, from)
+            .await;
+        assert_eq!(res.status(), 303, "{from:?}");
+        assert!(
+            location(&res).starts_with(&site.fake.base),
+            "{from:?}: {}",
+            location(&res)
+        );
+        assert!(cookie_of(&res, "clax_flow_bluesky").is_some(), "{from:?}");
+    }
+}
+
+/// A start on `127.0.0.1`, whoever began it, starts nothing there: it goes
+/// to the public origin's sign-in page.
+#[tokio::test]
+async fn a_start_off_the_public_origin_goes_to_its_sign_in_page() {
+    let site = Site::new().await;
+    for from in [Some("cross-site"), Some("same-origin"), Some("none"), None] {
+        let res = site
+            .get_from(
+                &site.loopback(),
+                "/auth/bluesky?hint=alice.test&next=%2Fgallery",
+                None,
+                from,
+            )
+            .await;
+        assert_eq!(res.status(), 303, "{from:?}");
+        assert_eq!(
+            location(&res),
+            format!("http://{}/signin?next=%2Fgallery", site.host()),
+            "{from:?}"
+        );
+        assert!(!res.headers().contains_key(SET_COOKIE), "{from:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_callback_from_another_issuer_is_refused() {
     let site = Site::new().await;
@@ -217,13 +325,8 @@ async fn a_callback_from_another_issuer_is_refused() {
         })
         .collect();
     url.query_pairs_mut().clear().extend_pairs(pairs);
-    let loopback = format!("127.0.0.1:{}", site.port());
     let res = site
-        .get(
-            &loopback,
-            &format!("{}?{}", url.path(), url.query().unwrap()),
-            Some(&flow),
-        )
+        .returned(&format!("{}?{}", url.path(), url.query().unwrap()), &flow)
         .await;
     assert_eq!(res.status(), 400);
     assert!(cookie_of(&res, "clax_session").is_none());
@@ -233,8 +336,8 @@ async fn a_callback_from_another_issuer_is_refused() {
     // Refused at the issuer check: the code was never exchanged.
     assert_eq!(site.fake.token_requests(), 0);
     // The same callback with its own issuer is exchanged, and signs in.
-    let res = site.get(&loopback, &callback, Some(&flow)).await;
-    assert_eq!(res.status(), 303, "{}", res.text().await.unwrap());
+    let res = site.returned(&callback, &flow).await;
+    assert_eq!(res.status(), 200);
     assert!(cookie_of(&res, "clax_session").is_some());
     assert_eq!(site.fake.token_requests(), 1);
 }
@@ -244,10 +347,8 @@ async fn a_callback_from_another_issuer_is_refused() {
 #[tokio::test]
 async fn a_failed_start_tries_again_from_the_sign_in_page_toward_next() {
     let site = Site::new().await;
-    let loopback = format!("127.0.0.1:{}", site.port());
     let res = site
         .get(
-            &loopback,
             "/auth/bluesky?hint=nobody.test&next=%2Fdevice%3Fcode%3DX",
             None,
         )
@@ -270,27 +371,20 @@ async fn a_failed_start_tries_again_from_the_sign_in_page_toward_next() {
 #[tokio::test]
 async fn a_clients_starts_draw_on_its_sign_in_budget() {
     let site = Site::new().await;
-    let loopback = format!("127.0.0.1:{}", site.port());
     // Ten starts in a burst resolve the handle; the next is refused before
     // it fetches anything.
     for n in 0..10 {
-        let res = site
-            .get(&loopback, "/auth/bluesky?hint=alice.test", None)
-            .await;
+        let res = site.get("/auth/bluesky?hint=alice.test", None).await;
         assert_eq!(res.status(), 303, "start {n}");
     }
-    let res = site
-        .get(&loopback, "/auth/bluesky?hint=alice.test", None)
-        .await;
+    let res = site.get("/auth/bluesky?hint=alice.test", None).await;
     assert_eq!(res.status(), 429);
     assert!(cookie_of(&res, "clax_flow_bluesky").is_none());
     let page = res.text().await.unwrap();
     assert!(page.contains("Too many sign-ins"), "{page}");
     // The budget comes back with time.
     site.clock.advance(60);
-    let res = site
-        .get(&loopback, "/auth/bluesky?hint=alice.test", None)
-        .await;
+    let res = site.get("/auth/bluesky?hint=alice.test", None).await;
     assert_eq!(res.status(), 303);
 }
 
@@ -298,13 +392,7 @@ async fn a_clients_starts_draw_on_its_sign_in_budget() {
 async fn the_client_metadata_is_served_only_on_an_https_origin_offering_bluesky() {
     // A loopback origin's client has no document.
     let site = Site::new().await;
-    let res = site
-        .get(
-            &format!("localhost:{}", site.port()),
-            "/oauth/client-metadata.json",
-            None,
-        )
-        .await;
+    let res = site.get("/oauth/client-metadata.json", None).await;
     assert_eq!(res.status(), 404);
 
     // An https origin offering Bluesky serves it: only what AT Protocol

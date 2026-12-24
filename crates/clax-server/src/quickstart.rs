@@ -1,7 +1,7 @@
 //! The Clax Quickstart in each hosted gallery (spec
 //! 2026-10-26-quickstart-onboarding-design §9): on a hosted site a person,
 //! the owner included, at their first sign-in, setup or invite accept and
-//! again at every later sign-in (GitHub or a sign-in link). A local core
+//! again at every later sign-in (a connection or a sign-in link). A local core
 //! seeds nothing; at start it only updates a quickstart its owner's gallery
 //! already holds. The store's seed and update
 //! ([`clax_store::Store::seed_quickstart`],

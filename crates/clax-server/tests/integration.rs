@@ -216,6 +216,12 @@ mod api_working_auto;
 mod app_push_pull_e2e;
 #[cfg(any(not(clax_split), clax_split = "bridge_dev"))]
 mod bridge_dev;
+#[cfg(any(
+    not(clax_split),
+    clax_split = "api_hosted_bluesky",
+    clax_split = "api_hosted_github"
+))]
+mod common;
 #[cfg(any(not(clax_split), clax_split = "core_start"))]
 mod core_start;
 #[cfg(any(not(clax_split), clax_split = "daemon"))]

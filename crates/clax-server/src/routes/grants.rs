@@ -250,8 +250,8 @@ fn lan_address(s: &AppState) -> Result<IpAddr, ApiError> {
 
 /// `POST /api/people/invites` (owner, browser) `{name | viewer | me,
 /// rights?}` → 201 `{invite: {id, command, expires_at}}` (spec §6.2).
-/// Without `rights`, a hosted daemon gives the new person the GitHub
-/// members' own space
+/// Without `rights`, a hosted daemon gives the new person the own space
+/// of members who sign up through a connection
 /// ([`clax_store::identities::member_rights`]); a local daemon the
 /// collaborator preset. The
 /// command carries the code, shown this once. 409 `not_on_lan` when the
@@ -291,8 +291,8 @@ pub async fn create_invite(
         }
     };
     let rights = b.rights.as_ref().map(Rights::parse).transpose()?;
-    // A hosted daemon's new person gets their own space, as a GitHub
-    // member does: their own artifacts, and those shared with them one at
+    // A hosted daemon's new person gets their own space, as a member who
+    // signs up through a connection does: their own artifacts, and those shared with them one at
     // a time.
     let own_space = rights.is_none() && s.hosted.is_some();
     // A hosted daemon's invite is redeemed in the browser, at its public

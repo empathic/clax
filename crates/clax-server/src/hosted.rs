@@ -1091,7 +1091,9 @@ struct ShareBody {
 /// GitHub sign-in (`pending`). 400 `invalid_args` for no subject, both, or
 /// another access; 400 `invalid_login` or `unknown_person` (the owner is
 /// someone to share with); 404 for no such artifact or one the caller may not
-/// read; 403 `forbidden` for anyone else who may not share it.
+/// read; 403 `forbidden` for anyone else who may not share it; 409
+/// `github_sign_in_off` for a login where no one signs in with GitHub,
+/// whose share could never open, so nothing is kept.
 async fn put_share(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -1118,6 +1120,16 @@ async fn put_share(
             ));
         }
     };
+    if matches!(to, ShareTo::GitHub(_)) && !crate::routes::queues::github_sign_in(&s) {
+        s.store_call(move |st| sharer(st, &who, &aid))
+            .await
+            .map_err(forbidden_code)?;
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "github_sign_in_off",
+            "no one signs in to this Clax with GitHub, so a GitHub login added here would never open this artifact: share it with a person here instead",
+        ));
+    }
     let page = aid.clone();
     let share = s
         .store_call(move |st| {
