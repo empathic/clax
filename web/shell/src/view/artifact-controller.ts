@@ -48,7 +48,7 @@ import type { AgentView, Working } from "./working-model";
 import { waitingSend } from "./route-model";
 import type { DraftChanged, DraftView } from "./draft-model";
 import type { Drafts } from "./drafts";
-import { decideInbox, decided as known, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
+import { decideInbox, decided as known, draftsKnown, firstInbox, questionsDecided, setUnread } from "./deciders.svelte";
 
 /** `file` is the page the frame opens on, from the shell URL (`index.html` when it names none). */
 /** How long a reopen asked of an unnamed viewer waits for its name. */
@@ -1122,7 +1122,7 @@ export class ArtifactController {
     this.decideChangelog();
     this.writeSeen();
     this.watchDocs();
-    this.loadDrafts();
+    this.firstDrafts();
     // The question surfaces (Inbox's count, the thread list's questions),
     // in a browser with an inbox, asked as the view becomes ready: the
     // thread list shows once they are drawn (`deciders.svelte.ts`).
@@ -1954,6 +1954,16 @@ export class ArtifactController {
       d.changed(this.draftsHeld);
     }, () => { this.draftsLoad = null; });
   }
+
+  /** The live drafts as the view loads: the bootstrap block's, else fetched.
+   * The block's are taken once; a later load of the artifact fetches them. */
+  private firstDrafts(): void {
+    const list = this.draftsBooted ? undefined : draftsKnown();
+    this.draftsBooted = true;
+    if (!list) this.loadDrafts();
+    else if (!this.draftsAt) this.draftsChanged(list);
+  }
+  private draftsBooted = false;
 
   /** Fetches the live drafts; an answer never replaces a later event's list. */
   loadDrafts(): void {

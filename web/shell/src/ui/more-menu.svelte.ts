@@ -13,7 +13,7 @@ import type { Component } from "svelte";
 import type WhoT from "./Who.svelte";
 import { getToken } from "../api";
 import { ownerProof } from "../owner-proof";
-import { botKnown, runsAsked } from "../view/deciders.svelte";
+import { botKnown, hostedKnown, runsAsked } from "../view/deciders.svelte";
 import type { ArtifactController } from "../view/artifact-controller";
 
 /** What the more menu's Publish item says and opens. */
@@ -169,5 +169,5 @@ export function loadMoreMenu(): void {
   // agreed to them. The owner's shell on a local daemon holds a token that
   // is not a hosted owner's (`cxo_`), and asks nothing.
   // The same answer says whether this browser is a hosted member, who may open Inspect.
-  void getToken().then(t => (!t || t.startsWith("cxo_") ? import("../hosted/legal").then(m => m.hostedMe()) : null)).then(me => { legalLinks = me?.legal ?? null; inspectOk = !me || (!!me.person && !me.person.guest); }, () => {});
+  void getToken().then(t => (!t || t.startsWith("cxo_") ? import("../hosted/legal").then(m => m.hostedMe(hostedKnown())) : null)).then(me => { legalLinks = me?.legal ?? null; inspectOk = !me || (!!me.person && !me.person.guest); }, () => {});
 }

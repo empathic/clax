@@ -4,7 +4,7 @@
 // per page load, until they agree. The gallery reads `GET /api/hosted/me`
 // itself and calls `ask` (its entry calls `askWith` when the bootstrap
 // block says so, before the gallery's first paint); the artifact view's
-// more menu asks through `hostedMe`.
+// more menu asks through `hostedMe`, with the block's answer where it has one.
 import { mount, unmount } from "svelte";
 import * as api from "./api";
 
@@ -12,9 +12,11 @@ let asked: Promise<api.HostedMe | null> | null = null;
 let shown = false;
 
 /** The browser's hosted sign-in, asked once per page load, or null on a
- * local daemon (or when asking fails); asks for agreement as `ask` does. */
-export function hostedMe(): Promise<api.HostedMe | null> {
-  asked ??= api.me().then(me => {
+ * local daemon (or when asking fails); asks for agreement as `ask` does.
+ * `known` is the answer the page already holds (undefined: none), which is
+ * not asked for again. */
+export function hostedMe(known?: api.HostedMe | null): Promise<api.HostedMe | null> {
+  asked ??= (known === undefined ? api.me() : Promise.resolve(known)).then(me => {
     if (me?.legal) ask(me.legal);
     return me;
   }, () => null);
