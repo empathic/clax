@@ -4,8 +4,11 @@
 // the daemon makes the request, so the page's content security policy keeps
 // `connect-src 'none'`.
 //
-// - A URL that is not https, or whose host the page's declaration
-//   (`capabilities.net.hosts`) does not list, is refused before any request.
+// - A URL that is not https or http, or whose host the page's declaration
+//   (`capabilities.net.hosts`) does not list by name or with `"*"` (any
+//   host), is refused before any request. The daemon asks an http URL over
+//   https first.
+// - `"*"` is asked for as "any site", and granted as the one entry `"*"`.
 // - The daemon's `not_granted` (the owner has not allowed the app's hosts)
 //   asks the owner once per view, for the whole host list ("Let “A” use the
 //   internet?", naming every host); Allow grants exactly the hosts shown
@@ -16,12 +19,13 @@
 //   page's response object around it (`bridge/src/caps/net.ts`).
 // This module is a lazy chunk (registry.ts), loaded on the page's first call.
 import { inspectQuery } from "../route";
+import { ANY_HOST, hostWords } from "./approval";
 import { CapError } from "./errors";
 import { ALWAYS } from "./grants";
 import type { HandlerFactory } from "./host";
 
 /** The codes a page may see from `net.fetch` (clax-extensions.d.ts `NetErrorCode`). */
-const NET_CODES = new Set(["invalid_argument", "https_only", "not_declared", "not_granted", "redirect_refused", "blocked_address", "too_large", "too_many_redirects", "timeout", "upstream_error", "unavailable", "session_expired"]);
+const NET_CODES = new Set(["invalid_argument", "not_declared", "not_granted", "redirect_refused", "blocked_address", "too_large", "too_many_redirects", "timeout", "upstream_error", "unavailable", "session_expired"]);
 
 /** The daemon's answer: `body` when the response is UTF-8, else `body_base64`. */
 export type NetResponse = { url: string; status: number; headers: Record<string, string>; body?: string; body_base64?: string };
@@ -89,11 +93,11 @@ export const netHandler: HandlerFactory = env => {
     // these are granted: the daemon grants only those the live version still
     // declares.
     const want = hosts();
-    const list = want.join(", ");
+    const to = want.includes(ANY_HOST) ? "any site on the internet" : hostWords(want);
     const answer = await env.prompt({
       kind: "capability",
       title: `Let “${a}” use the internet?`,
-      body: `“${a}” will send requests to ${list}, and read what they answer. You can take this back in the app's inspector.`,
+      body: `“${a}” will send requests to ${to}, and read what they answer. You can take this back in the app's inspector.`,
       allow: "Allow",
       deny: "Don't allow",
       always: ALWAYS,
@@ -127,8 +131,9 @@ export const netHandler: HandlerFactory = env => {
     } catch {
       throw new CapError("invalid_argument", `${req.url} is not an absolute URL`);
     }
-    if (url.protocol !== "https:") throw new CapError("https_only", `${req.url} is not an https URL`);
-    if (!hosts().includes(url.hostname)) throw new CapError("not_declared", `this app does not declare ${url.hostname} (capabilities.net.hosts)`);
+    if (url.protocol !== "https:" && url.protocol !== "http:") throw new CapError("invalid_argument", `${req.url} is not an https or http URL`);
+    const declared = hosts();
+    if (!declared.includes(url.hostname) && !declared.includes(ANY_HOST)) throw new CapError("not_declared", `this app does not declare ${url.hostname} (capabilities.net.hosts)`);
     try {
       return await send(req);
     } catch (e) {

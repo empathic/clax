@@ -208,7 +208,7 @@ daily_call_cap = 200                 # optional: at most this many calls per art
 
 Only your own browser spends the key: the page asks you to allow it once each time it loads, and the top bar counts today's calls. A viewer on another machine never can. Without a key, or with an invalid `[sample]` table, sample is off and pages hide the feature; `clax doctor` reports which on its `sample` line. In a checkout, `just demo-room-sample` publishes a room page and a sample page in a scratch daemon, with the stub provider unless `ANTHROPIC_API_KEY` is set.
 
-A page that declares a capability reaching past itself (the internet, Claude, Clax's controls, notifications, sharing, files, the camera or your location) gets it only once the person who answers for the artifact approves it in Clax: on your own Clax, you as its owner; on a hosted Clax, the page's maker. Never an agent or the page. When a version declares something new, or a new `net` host, the artifact's view shows an approval bar to those who may approve: Review opens a dialog naming what the version asks for and what approving lets the page do, with Approve and Not now. Until it is approved the page's `use()` resolves `null` for it and the version before keeps what was approved. The Permissions panel (More › Permissions…) lists what the page declares and what is in force, with the network hosts, the Claude grant and the reads of other artifacts' documents, each with its revoke, and a Withdraw for an approved capability. Your approval also grants the network hosts and the Claude use that waited; a hosted maker's approval leaves those to your answer the first time the page uses them. The routes are in `docs/contract.md` ("Approving capabilities").
+A page that declares a capability reaching past itself (the internet, Claude, Clax's controls, notifications, sharing, files, the camera or your location) gets it only once the person who answers for the artifact approves it in Clax: on your own Clax, you as its owner; on a hosted Clax, the page's maker. Never an agent or the page. When a version declares something new, or a new `net` host, the artifact's view shows an approval bar to those who may approve: Review opens a dialog naming what the version asks for and what approving lets the page do, with Approve and Not now. Until it is approved the page's `use()` resolves `null` for it and the version before keeps what was approved. The Permissions panel (More › Permissions…) lists what the page declares and what is in force, with the network hosts, the Claude grant and the reads of other artifacts' documents, each with its revoke, and a Withdraw for an approved capability. A page that frames other claxen (`frame.sites`) waits for each the same way: the bar and the panel name each by its ID, after its title where you can list that clax (`“Budget” (8r4m0nay3c5v)`), and the panel's one "Other claxen" row withdraws them all. A page that lets others frame it (`frame.share`) gets one line in its panel saying who may, which is its declaration's to change. Your approval also grants the network hosts and the Claude use that waited; a hosted maker's approval leaves those to your answer the first time the page uses them. The routes are in `docs/contract.md` ("Approving capabilities").
 
 Every setting in `config.toml` can also come from the environment: `CLAX_<TABLE>__<KEY>`, a double underscore for each level (`CLAX_SERVE__PORT=7481`, `CLAX_SAMPLE__MAX_TOKENS=8000`, `CLAX_BOT__MODELS__DEFAULT=claude-opus-5-5`), which overrides the file, which overrides the defaults (`[hosted]` alone is read from the file only). An invalid table turns off only what it configures; `clax doctor` warns about it. The `[bot]` table configures ClaxBot (its provider, models, caps and credits; `docs/contract.md`, "`config.toml`"). The local daemon's `GET /api/settings` lists every setting with the value in effect and where it came from (`default`, `file` or `env:<NAME>`), and the value pending the next start when the file now differs, and `PUT /api/settings` writes the ones the file holds back into `config.toml`, keeping its comments; the owner and the admins the owner names may use either, and a change takes effect when the daemon next starts. ClaxBot runs in the daemon once a model key is set: `[bot] api_key_env` names the variable it reads the instance key from (`ANTHROPIC_API_KEY`), or an admin sets one in Settings, Model provider; its runs, credits and audit are in Settings (Your ClaxBot, the ClaxBot screens and the Audit log) (`docs/contract.md`, "ClaxBot routes"). ClaxBot speaks Anthropic's Messages API by default; `[bot] api = "openai"` (Chat Completions, as Mistral and Subconscious serve it, `base_url = "https://api.mistral.ai/v1"`) or `api = "gemini"` (`base_url = "https://generativelanguage.googleapis.com/v1beta"`) points it at another provider, as does the API picker under Provider. A model a run uses is priced, unit by unit, by its rate card (its four token lines, each at cost plus margin or at fixed credits per million tokens), else by tokenulator.dev's price catalog for the provider in effect (which the daemon fetches once a day from `[bot] price_catalog_url`, tokenulator.dev's by default; `off` turns it off), else by the instance's default rates; a price no admin set is an estimate (with "Require an explicit price" set, a model without a rate card is refused instead). Settings, Pricing shows each model's credits per million tokens and where each rate comes from, flags a rate card whose cost drifted from the catalog's, and edits, adds (by hand or from tokenulator.dev) and removes rate cards, the default rates and the catalog's refresh; the model pickers under Provider show each listed model's price, and say when one is only estimated. A `[bot]` value set in the file or the environment overrides the admin pages' one and shows read-only there.
 
@@ -1737,6 +1737,12 @@ staging; merging it releases it. The only local step is cutting it.
    just release 0.6.0 --i-know-what-i-am-doing     # the release branch and its pull request into prod
    ```
 
+   Cut only once the release before is finished: tagged by its Deploy
+   prod run and carried to `main` (the `carry/<version>` pull request
+   merged). Preflight refuses until then, naming what to wait for
+   ("What `just release` does", below); `just release` with no version
+   lists what is unfinished.
+
 2. **Try staging.** On every push to `release/<version>`, `staging.yml`
    builds the release candidate once (the binaries with `SHA256SUMS`, and
    the Worker, each file attested), deploys that Worker as the pull
@@ -1761,7 +1767,11 @@ staging; merging it releases it. The only local step is cutting it.
      second parent, refuses a merge whose tree is not that head's
      (`prod` moved while the pull request was open: cut the release
      again), and finds the latest successful `staging.yml` run of the
-     head; `scripts/verify-candidate.sh` checks every file of its
+     head; `scripts/check-release-current.sh` refuses a merge that lacks
+     the newest release before it, its pin or its carry to `main`;
+     `scripts/wait-ci.sh` waits for CI's `bazel` job on the push of the
+     merge commit and refuses, naming the run, unless it passes;
+     `scripts/verify-candidate.sh` checks every file of its
      artifacts with `gh attestation verify`, as made by `release.yml` or
      `staging.yml` at that commit, and refuses the whole candidate if one
      fails.
@@ -1773,6 +1783,10 @@ staging; merging it releases it. The only local step is cutting it.
    - **publish:** the tag `v<version>` on the merge commit and the GitHub
      release, from the candidate's files, as a draft (a published release
      is immutable, so every asset is on it first).
+   - **recheck:** once the tag exists, CI's `version` job runs again on
+     every release pull request open into `prod`, so one cut before this
+     release was tagged or carried fails its required check before it is
+     merged.
    - **fleet:** `fleet-image.yml`, run on the tag and waited for (a tag
      made with a workflow's token starts no workflow): the `clax-fleet`
      image of the version, and `clax-fleet.yaml` on the draft.
@@ -1806,8 +1820,13 @@ of `fleet-image.yml` on the tag that passed or is running is this one, a
 merged carry is found and an open one waited for and merged, and a Pi
 version npm has is not published again. A carry that conflicts with
 `main` (`main` changed a line the bump changes) fails, naming the files:
-carry it by hand, as below. A release whose run never got as far as its
-carry is carried by the next release's. A failed deploy rolls nothing
+carry it by hand, as below. A release whose run failed before it was
+tagged (its deploy, say) is carried by the next release's: preflight lets
+the next release be cut on top of it once its newest Deploy prod run has
+ended without success, and says so; while that pull request is open,
+Deploy prod's candidate job refuses to run the release under it again. One tagged whose carry has not
+reached `main` blocks the next cut until the carry is merged: run Deploy
+prod again, or carry it by hand. A failed deploy rolls nothing
 back (`docs/prod.md`, "Rollback").
 
 The smoke's push step passes when the pushed commit becomes a version,
@@ -1821,9 +1840,9 @@ one's push depends on them (`crates/clax-worker/README.md`).
 
 `just release` runs `scripts/release.sh` as it is (no build system in
 between). With no version, it prints the current release, the versions
-`origin/prod` and `origin/main` are at, any release pull request open
-into `prod`, and the next patch, minor and major versions, and changes
-nothing. Given a version, the steps run in order, each once the one before
+`origin/prod` and `origin/main` are at (with `main`'s pin), any release
+pull request open into `prod`, what is unfinished of the release before,
+and the next patch, minor and major versions, and changes nothing. Given a version, the steps run in order, each once the one before
 it is done, and the dry run lists them, with Deploy prod's jobs after the
 merge and which of them run at once. Until `origin/prod`'s version is the
 release's, it prepares the pull request (steps 2-9), in a worktree of its
@@ -1840,8 +1859,10 @@ pushes the branch, then removes the worktree and the local branch it
 made; and opens its pull request into `prod` with `gh pr
 create`, with the release's checklist, printing its URL. It runs no build
 and no tests: CI runs every gate on the pull request, including the check
-that it raises the version and that its head is a `release/X.Y.Z` branch
-of this repository. Then it stops (step 10, the merge, is yours). A run
+that it raises the version, that its head is a `release/X.Y.Z` branch
+of this repository, and that it holds the newest release before it, that
+release's pin and its carry to `main` (`scripts/check-release-current.sh`,
+run again by Deploy prod whenever it tags a release). Then it stops (step 10, the merge, is yours). A run
 while the pull request is open prints its URL again and changes nothing;
 one once `origin/prod` is at the version prints the Deploy prod run of
 `prod`'s tip and changes nothing. The bump lives on the release branch,
@@ -1856,7 +1877,23 @@ refuses to start unless: the version is `X.Y.Z` and newer than every `v*`
 tag here and on origin, with no tag of it yet; `origin/prod` is older
 than it; the checkout is clean (no untracked file); the release branch
 holds `origin/prod`'s tip and adds only merges of `origin/main` and the
-release commit. It also needs `gh` signed in (`gh auth status`); commit
+release commit; and, until its pull request is open, the release before
+is finished. That last check refuses while `origin/prod` holds a version
+with no tag on origin and its newest Deploy prod run (the hourly drift
+check aside) is missing, still running or waiting for approval, or passed
+without the tag; and while origin's newest `v*` tag is newer than
+`origin/main`'s version or its plugins' pin (that release's carry has
+not reached `main`). Each refusal names the release, its run, and what to
+wait for. When that run ended without success, the release on `prod` will
+not be tagged by it: the cut goes on, on top of it, saying so, and its
+carry takes both releases to `main` (step 3's merge of `origin/main`
+then may conflict, below). No flag skips the check: a release cut over an
+unfinished one would hold neither its pin nor its carry, and fail CI (the
+pin check) once that release is tagged, and its own carry would conflict
+with `main` in every version file. A release pull request already open
+when the release before is tagged fails its `version` check; close it,
+delete its branch (`git push origin --delete release/<version>`) and cut
+it again. It also needs `gh` signed in (`gh auth status`); commit
 signing working (a signed commit written to a scratch object directory);
 and `just`, Bazelisk or Bazel, `python3` and `curl` on `PATH`. It signs
 every commit with your signing key, never force-pushes, and checks that
@@ -1917,7 +1954,9 @@ gh workflow run publish-pi.yml --ref main -f dry_run=false -f sha=<main's commit
 an SSH signing key of its own: the dry run, the cut in order and a rerun
 while the pull request is open, a run once `prod` is at the version, and
 resuming after each failure of the preparation, with the preflight's
-refusals. `//scripts:find_candidate`, `//scripts:verify_candidate` and
+refusals, the release before unfinished among them.
+`//scripts:release_current` tests `scripts/check-release-current.sh` on
+release branches cut before and after a tag and its carry. `//scripts:find_candidate`, `//scripts:verify_candidate` and
 `//scripts:carry_release` test Deploy prod's scripts the same way, against
 scratch repositories and a fake `gh`.
 

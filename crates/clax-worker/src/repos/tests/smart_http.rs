@@ -533,6 +533,7 @@ fn a_push_is_its_token_holders_whichever_reconcile_records_it_and_blind_agents_l
             .unwrap(),
         )
         .unwrap()
+        .by(clax_core::attribution::Attribution::Owner)
     };
     let (a, _) = wait(st.create_artifact_async(daemon, publish("<p>one</p>", None), None)).unwrap();
     let id = ArtifactId::parse(&a.id).unwrap();

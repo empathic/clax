@@ -321,6 +321,7 @@ class PendingCapabilities {
     required this.version,
     required this.capabilities,
     required this.hosts,
+    this.frames = const [],
     required this.declarationSha256,
   });
 
@@ -330,12 +331,17 @@ class PendingCapabilities {
       for (final c in j['capabilities'] as List? ?? const []) '$c',
     ],
     hosts: [for (final h in j['hosts'] as List? ?? const []) '$h'],
+    frames: [for (final f in j['frames'] as List? ?? const []) '$f'],
     declarationSha256: j['declaration_sha256'] as String,
   );
 
   final int version;
   final List<String> capabilities;
   final List<String> hosts;
+
+  /// The IDs of the claxen in `frame.sites` that wait for approval (empty
+  /// from a daemon that sends none).
+  final List<String> frames;
 
   /// The hash of the declaration; an approval names it with [version].
   final String declarationSha256;

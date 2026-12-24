@@ -164,23 +164,25 @@ impl Store {
         id: &ArtifactId,
         content_type: &str,
         bytes: &[u8],
+        author: &clax_core::attribution::Attribution,
     ) -> Result<Asset> {
-        self.add_asset_by(ctx, id, content_type, bytes, None, false)
+        self.add_asset_by(ctx, id, content_type, bytes, author, false)
     }
 
-    /// [`Store::add_asset`] for an uploader: `person` is their person's
-    /// public ID, `None` for the owner; `via_page` when a page uploads it,
-    /// which records every author of the page with it (spec §8.2, M11).
+    /// [`Store::add_asset`] for an uploader: `author` names them (the
+    /// owner, or a person by public ID: always explicit); `via_page` when a
+    /// page uploads it, which records every author of the page with it
+    /// (spec §8.2, M11).
     pub fn add_asset_by(
         &self,
         ctx: &AuditCtx,
         id: &ArtifactId,
         content_type: &str,
         bytes: &[u8],
-        person: Option<&str>,
+        author: &clax_core::attribution::Attribution,
         via_page: bool,
     ) -> Result<Asset> {
-        self.block_on(self.add_asset_async(ctx, id, content_type, bytes, person, via_page))
+        self.block_on(self.add_asset_async(ctx, id, content_type, bytes, author, via_page))
     }
 
     /// [`Store::add_asset_by`], awaiting its content store.
@@ -190,7 +192,7 @@ impl Store {
         id: &ArtifactId,
         content_type: &str,
         bytes: &[u8],
-        person: Option<&str>,
+        author: &clax_core::attribution::Attribution,
         via_page: bool,
     ) -> Result<Asset> {
         if !is_supported(content_type) {
@@ -221,7 +223,7 @@ impl Store {
             size: bytes.len() as u64,
             ext: ext_for(content_type),
             created_at: self.now(),
-            person: person.map(str::to_string),
+            person: Some(author.token().to_string()),
             page_authors: Vec::new(),
         };
         let key = AssetKey::of(&asset)?;
@@ -230,7 +232,7 @@ impl Store {
         let inserted = self.with_tx(|c| {
             super::artifacts::live_artifact_in(c, id.as_str())?.ok_or(CoreError::NotFound)?;
             c.execute("INSERT INTO assets (id, artifact_id, content_type, size, ext, created_at, person) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![asset.id, asset.artifact_id, asset.content_type, asset.size as i64, asset.ext, asset.created_at, person])?;
+                params![asset.id, asset.artifact_id, asset.content_type, asset.size as i64, asset.ext, asset.created_at, asset.person])?;
             let page = if via_page {
                 let a = super::artifacts::page_authors_in(c, &asset.artifact_id)?;
                 super::threads::add_page_authors(
@@ -637,7 +639,13 @@ mod tests {
         let (_d, store) = store();
         let id = store.insert_artifact_for_test("A", "2026-01-01T00:00:00.000Z");
         let a = store
-            .add_asset(DAEMON, &id, "image/png", &[1, 2, 3])
+            .add_asset(
+                DAEMON,
+                &id,
+                "image/png",
+                &[1, 2, 3],
+                &clax_core::attribution::Attribution::Owner,
+            )
             .unwrap();
         assert_eq!(a.ext, "png");
         assert_eq!(a.size, 3);
@@ -677,7 +685,13 @@ mod tests {
             .unwrap();
         });
         assert!(matches!(
-            store.add_asset(DAEMON, &id, "image/png", &[1, 2, 3]),
+            store.add_asset(
+                DAEMON,
+                &id,
+                "image/png",
+                &[1, 2, 3],
+                &clax_core::attribution::Attribution::Owner
+            ),
             Err(CoreError::NotFound)
         ));
         assert!(store.list_assets(&id).unwrap().is_empty());
@@ -690,7 +704,13 @@ mod tests {
         let (_d, store) = store();
         let id = crate::test_util::artifact(&store, None);
         let a = store
-            .add_asset(DAEMON, &id, "image/png", &[1, 2, 3])
+            .add_asset(
+                DAEMON,
+                &id,
+                "image/png",
+                &[1, 2, 3],
+                &clax_core::attribution::Attribution::Owner,
+            )
             .unwrap();
         store.delete_artifact(DAEMON, &id).unwrap();
         assert!(store.get_asset(&id, &a.id).unwrap().is_none());
@@ -703,7 +723,13 @@ mod tests {
         let id = store.insert_artifact_for_test("A", "2026-01-01T00:00:00.000Z");
         assert!(matches!(
             store
-                .add_asset(DAEMON, &id, "application/x-msdownload", &[0])
+                .add_asset(
+                    DAEMON,
+                    &id,
+                    "application/x-msdownload",
+                    &[0],
+                    &clax_core::attribution::Attribution::Owner
+                )
                 .unwrap_err(),
             CoreError::Invalid {
                 code: "unsupported_type",
@@ -712,7 +738,15 @@ mod tests {
         ));
         let big = vec![0u8; super::MAX_ASSET_BYTES as usize + 1];
         assert!(matches!(
-            store.add_asset(DAEMON, &id, "image/png", &big).unwrap_err(),
+            store
+                .add_asset(
+                    DAEMON,
+                    &id,
+                    "image/png",
+                    &big,
+                    &clax_core::attribution::Attribution::Owner
+                )
+                .unwrap_err(),
             CoreError::Invalid {
                 code: "asset_too_large",
                 ..
@@ -725,7 +759,15 @@ mod tests {
         let (_d, store) = store();
         let id = clax_core::ArtifactId::generate();
         assert!(matches!(
-            store.add_asset(DAEMON, &id, "image/png", &[0]).unwrap_err(),
+            store
+                .add_asset(
+                    DAEMON,
+                    &id,
+                    "image/png",
+                    &[0],
+                    &clax_core::attribution::Attribution::Owner
+                )
+                .unwrap_err(),
             CoreError::NotFound
         ));
     }
@@ -753,7 +795,15 @@ mod tests {
         let (_d, store) = pool_store();
         let id = store.insert_artifact_for_test("A", "2026-01-01T00:00:00.000Z");
         let bytes = vec![0u8; super::MAX_ASSET_BYTES as usize];
-        store.add_asset(DAEMON, &id, "image/png", &bytes).unwrap();
+        store
+            .add_asset(
+                DAEMON,
+                &id,
+                "image/png",
+                &bytes,
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         let dir = store.home().assets_dir(&id);
         assert!(
             std::fs::read_dir(&dir).unwrap().all(|e| !e
@@ -772,7 +822,15 @@ mod tests {
             .with_write(|c| Ok(c.execute_batch("DROP TABLE assets")?))
             .unwrap();
         assert!(matches!(
-            store.add_asset(DAEMON, &id, "image/png", &[1]).unwrap_err(),
+            store
+                .add_asset(
+                    DAEMON,
+                    &id,
+                    "image/png",
+                    &[1],
+                    &clax_core::attribution::Attribution::Owner
+                )
+                .unwrap_err(),
             CoreError::Db(_)
         ));
         let dir = store.home().assets_dir(&id);
@@ -787,7 +845,15 @@ mod tests {
     fn delete_removes_row_even_if_file_is_already_gone() {
         let (_d, store) = store();
         let id = store.insert_artifact_for_test("A", "2026-01-01T00:00:00.000Z");
-        let a = store.add_asset(DAEMON, &id, "image/png", &[1]).unwrap();
+        let a = store
+            .add_asset(
+                DAEMON,
+                &id,
+                "image/png",
+                &[1],
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         let key = clax_core::content::AssetKey::of(&a).unwrap();
         clax_core::content::wait(store.content().delete_asset(&key)).unwrap();
         assert!(store.read_asset(&id, &a.id).unwrap().is_none());
@@ -801,9 +867,23 @@ mod tests {
         let (_d, store) = pool_store();
         let live = store.insert_artifact_for_test("A", "2026-01-01T00:00:00.000Z");
         let gone = store.insert_artifact_for_test("B", "2026-01-01T00:00:00.000Z");
-        let a = store.add_asset(DAEMON, &live, "image/png", &[1]).unwrap();
+        let a = store
+            .add_asset(
+                DAEMON,
+                &live,
+                "image/png",
+                &[1],
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         let b = store
-            .add_asset(DAEMON, &gone, "image/png", &[1, 2])
+            .add_asset(
+                DAEMON,
+                &gone,
+                "image/png",
+                &[1, 2],
+                &clax_core::attribution::Attribution::Owner,
+            )
             .unwrap();
         store.delete_artifact(DAEMON, &gone).unwrap();
         let rows = store.list_all_asset_rows().unwrap();
@@ -819,7 +899,15 @@ mod tests {
         let (_d, store) = pool_store();
         let id = store.insert_artifact_for_test("A", "2026-01-01T00:00:00.000Z");
         assert!(store.stray_asset_temp_files().unwrap().is_empty());
-        let a = store.add_asset(DAEMON, &id, "image/png", &[1]).unwrap();
+        let a = store
+            .add_asset(
+                DAEMON,
+                &id,
+                "image/png",
+                &[1],
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         let tmp = store.home().assets_dir(&id).join("X.png.tmp");
         std::fs::write(&tmp, b"x").unwrap();
         assert_eq!(store.stray_asset_temp_files().unwrap(), vec![tmp]);
@@ -831,8 +919,24 @@ mod tests {
         let (_d, store) = store();
         let live = store.insert_artifact_for_test("A", "2026-01-01T00:00:00.000Z");
         let gone = store.insert_artifact_for_test("B", "2026-01-01T00:00:00.000Z");
-        let keep = store.add_asset(DAEMON, &live, "image/png", &[1]).unwrap();
-        let drop_row = store.add_asset(DAEMON, &gone, "image/png", &[2]).unwrap();
+        let keep = store
+            .add_asset(
+                DAEMON,
+                &live,
+                "image/png",
+                &[1],
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
+        let drop_row = store
+            .add_asset(
+                DAEMON,
+                &gone,
+                "image/png",
+                &[2],
+                &clax_core::attribution::Attribution::Owner,
+            )
+            .unwrap();
         store.delete_artifact(DAEMON, &gone).unwrap();
         // Simulate a content removal that failed: the bytes are still there.
         let key = clax_core::content::AssetKey::of(&drop_row).unwrap();

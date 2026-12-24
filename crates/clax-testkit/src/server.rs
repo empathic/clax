@@ -1151,7 +1151,8 @@ impl TestServer {
     /// Approves, as the owner by hand (the token, no session), what
     /// artifact `aid`'s current version declares that waits for approval:
     /// reads its `pending_capabilities` (`GET /api/artifacts/<aid>`) and
-    /// sends their `version` and `declaration_sha256` to `PUT
+    /// sends their `version`, `declaration_sha256` and `frames` (every
+    /// waiting `frame.sites` entry, as shown) to `PUT
     /// /api/artifacts/<aid>/capability-approval`. Returns the answer, or
     /// `None` when nothing waits.
     pub async fn approve(&self, aid: &str) -> Option<serde_json::Value> {
@@ -1172,6 +1173,7 @@ impl TestServer {
                     .json(&serde_json::json!({
                         "version": pending["version"],
                         "declaration_sha256": pending["declaration_sha256"],
+                        "frames": pending["frames"],
                     })),
             )
             .send()

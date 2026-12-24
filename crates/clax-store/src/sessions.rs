@@ -1460,6 +1460,8 @@ impl Store {
                     params![w.artifact_id],
                     |r| r.get(0),
                 )?;
+                let creator =
+                    clax_core::attribution::rights_person(creator.as_deref()).map(str::to_string);
                 let own = |x: &str| x == w.artifact_id && creator == person;
                 if !r.allows(
                     clax_core::rights::RightType::Comments,
@@ -3838,6 +3840,7 @@ mod tests {
                         author_kind: crate::threads::AUTHOR_VIEWER,
                         author_name: "Ola".into(),
                         via_session_id: None,
+                        agent_for: None,
                         body: "more".into(),
                         via_page: false,
                     },

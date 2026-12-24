@@ -15,13 +15,31 @@ the runbook is `docs/usage.md`, "Releasing". The `dev` environment
 
 1. `just release X.Y.Z` cuts `release/X.Y.Z` from `origin/prod`, merges
    `origin/main` into it, bumps the version and opens a pull request into
-   `prod`.
+   `prod`. It refuses while the release before is unfinished: `prod`
+   holds a version not tagged yet (unless that release's Deploy prod run
+   ended without success, so it will never be tagged: the new release is
+   cut on top of it and carries it), or the newest tag's carry has not
+   reached `main` (`main`'s version or pin is older than the tag).
 2. CI runs on the pull request (`.github/workflows/ci.yml`). The ruleset
-   on `prod` requires its `bazel`, `worker` and `version` jobs to pass. The
+   `prod-checks` requires its `bazel`, `worker` and `version` jobs to
+   pass, with no bypass, admins included. The
    `version` job runs only on pull requests into `prod`:
    `scripts/check-version-bump.sh origin/prod` passes when the head's
    version is `X.Y.Z`, every version file agrees
-   (`scripts/check-version.sh`) and the version is greater than `prod`'s.
+   (`scripts/check-version.sh`) and the version is greater than `prod`'s;
+   `scripts/check-release-current.sh origin/main` passes when no release
+   newer than the head's version is tagged, the plugins' pin is the newest
+   release before it, and the head holds that release's carry to `main`.
+   A tag made after the job ran makes its result stale, so Deploy prod
+   runs the `version` job again on every open release pull request once
+   it tags a release (its **recheck** job, below): a pull request cut
+   before the release before it was tagged or carried fails there,
+   before it is merged, and is cut again. And Deploy prod's candidate
+   job refuses to release a version while a release pull request cut on
+   top of it is open, so no tag lands under such a pull request. A
+   release that merged is never patched under its own version (the next
+   pull request must raise it over `prod`'s), so the pull request is the
+   last place a stale release is caught.
 3. The owner merges it (only a repository admin can merge into `prod`)
    with a merge commit (the only method the ruleset allows: the next release branch's merge of `main` needs `main`'s
    commits in `prod`'s history). While it is open, each push to its branch
@@ -55,15 +73,20 @@ differs (the rulesets it writes whole each time). It
   of `https://clax.dev/healthz`, which must be on `main`; `--commit <sha>`
   names another), unless `prod` exists;
 - creates or updates the repository ruleset `prod` on `refs/heads/prod`:
-  pull request required, merge commits only, required checks `bazel`,
-  `worker` and `version` from GitHub Actions, no deletion, no force push,
+  pull request required, merge commits only, no deletion, no force push,
   signed commits (GitHub signs the merge commits it makes), and updates
   restricted (GitHub's "Restrict updates" rule): only the ruleset's bypass
   actors, the repository admin role, update `prod`. Anyone with write
   access can open a pull request into `prod`, but only an admin merges it.
   GitHub cannot narrow a bypass to one person, so the repository's other
-  admin can merge into and push to `prod` too. No approval is required: the owner cannot
+  admin can merge into `prod` too. No approval is required: the owner cannot
   approve the release pull request `just release` opens as them;
+- creates or updates the repository ruleset `prod-checks` on
+  `refs/heads/prod`: the required checks `bazel`, `worker` and `version`
+  from GitHub Actions, with no bypass actor. A ruleset's bypass covers
+  all its rules, so the checks have a ruleset of their own: an admin can
+  merge into `prod` (the `prod` ruleset) but, like anyone, only with all
+  three checks passed, and no one pushes to `prod` directly;
 - creates the environment `production`, deployable from `prod` only, with
   the variables the deploy reads: `PUBLIC_HOST`, `SITE_DOMAIN`, `STORE`,
   and `RETIRED_CONTENT_ORIGIN` when the instance has one. The deploy reads
@@ -409,7 +432,19 @@ ships; its jobs, in order:
   empathic/clax/.github/workflows/<release.yml or staging.yml>
   --source-digest <head>`, refusing the candidate if one file fails, or
   any file is not one a candidate has. The verified files become this
-  run's artifacts.
+  run's artifacts. Before the downloads, it refuses while a release pull
+  request open into `prod` holds the merge commit (one cut on top of this
+  release after an earlier run of it failed: tagging this one now would
+  make that pull request's green `version` check stale; merge it, which
+  releases both, or close it to finish this one); it refuses a merge commit that
+  does not hold the newest release before it, its pin and its carry to
+  `main` (`scripts/check-release-current.sh`, the check the pull
+  request's `version` job made, made again with today's tags), and one
+  whose push to `prod` CI's `bazel` job has not passed on:
+  `scripts/wait-ci.sh` waits for that job (up to an hour) and fails,
+  naming the run, when it fails. The ruleset judged the pull request's
+  head by its checks as they last ran, and the merge commit is a new
+  commit; this is what keeps a commit with CI red from shipping.
 - **reel**, after it, with no environment and no secret: the landing
   page's reel staging built and showed, never built here. It downloads
   the candidate's run's `reel` artifact and `scripts/verify-candidate.sh
@@ -469,6 +504,12 @@ ships; its jobs, in order:
   a release of the version from that tree already is kept, one from
   another tree fails the job (`scripts/release-exists-check.sh --tree`).
   The tag, made with the workflow's token, runs no workflow.
+- **recheck**, after publish: for each release pull request open into
+  `prod`, runs its `ci.yml` run's `version` job again (`gh run rerun
+  <run> --job <ID>`), so its required check reflects the tag just made
+  (`scripts/check-release-current.sh`). It fails, naming the pull
+  request, when that run is still in progress or missing; nothing waits
+  on it.
 - **fleet:** so `fleet-image.yml` is run on the tag here, and waited for,
   unless a run of the tag passed or is running. It adds `clax-fleet.yaml`
   to the draft.
@@ -557,7 +598,11 @@ check keeps failing whenever clax.dev runs something other than `prod`'s
 tip. In an emergency, `wrangler rollback <version ID>` (the Cloudflare
 version a Deploy prod run's summary names) returns the Worker to an
 earlier deploy at once; the drift check then fails until the patch
-release is out.
+release is out. Cloudflare refuses a rollback across a Durable Object
+migration (a new tag in `crates/clax-worker/wrangler.jsonc`'s
+`migrations`): it reaches back only to the last deploy that added one.
+A revert on `main` keeps the migrations already deployed; removing a
+class takes a new tag with `deleted_classes`.
 
 ## Deploying from a laptop
 

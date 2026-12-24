@@ -297,7 +297,11 @@ async fn what_is_not_counted_is_answered_204_all_the_same() {
     .unwrap();
     let draft = ts
         .store
-        .create_draft(&AuditCtx::DAEMON, None, p)
+        .create_draft(
+            &AuditCtx::DAEMON,
+            None,
+            p.by(clax_core::attribution::Attribution::Owner),
+        )
         .unwrap()
         .artifact
         .id

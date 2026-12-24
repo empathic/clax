@@ -62,6 +62,38 @@ pub enum ContentSecurityPolicy {
     Unrestricted,
 }
 
+/// What an artifact's content responses take their
+/// `Content-Security-Policy` from ([`Store::site_policy`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SitePolicyRow {
+    /// Its `Content-Security-Policy` setting.
+    pub content_security_policy: ContentSecurityPolicy,
+    /// Its active declaration (`{}` when it has none to read).
+    pub capabilities: serde_json::Value,
+}
+
+/// [`Store::content_security_policy`] on `c`.
+fn content_security_policy_in(
+    c: &rusqlite::Connection,
+    aid: &ArtifactId,
+) -> Result<ContentSecurityPolicy> {
+    let v: Option<String> = c
+        .query_row(
+            "SELECT coalesce(app.content_security_policy, a.content_security_policy)
+               FROM artifacts a
+               LEFT JOIN artifacts app
+                 ON a.hidden = 1 AND a.draft_inherit_net = 1
+                AND app.id = a.draft_of AND app.deleted_at IS NULL
+              WHERE a.id = ?1 AND a.deleted_at IS NULL",
+            params![aid.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(v.as_deref()
+        .and_then(ContentSecurityPolicy::parse)
+        .unwrap_or(ContentSecurityPolicy::SelfOnly))
+}
+
 impl ContentSecurityPolicy {
     /// Its value in `artifacts.content_security_policy` and the API:
     /// `self` or `unrestricted`.
@@ -471,22 +503,53 @@ impl Store {
     /// # Errors
     /// The database's.
     pub fn content_security_policy(&self, aid: &ArtifactId) -> Result<ContentSecurityPolicy> {
+        self.with_read(|c| content_security_policy_in(c, aid))
+    }
+
+    /// What artifact `aid`'s content responses take their
+    /// `Content-Security-Policy` from, in one read: its
+    /// `Content-Security-Policy` setting ([`Store::content_security_policy`])
+    /// and its active declaration ([`Store::capabilities_in_force`], whose
+    /// `frame` says who may frame its live site and what it frames). The
+    /// declaration is `{}` for an artifact that has none to read (missing,
+    /// deleted, without a version, or one whose stored declaration does not
+    /// parse): such an artifact frames nothing and is framed by the shell
+    /// alone. A draft artifact (`hidden`, `POST /api/drafts`) is no live
+    /// site: its declaration comes without `frame.share`, so only the shell
+    /// frames it, whatever it declares; its `frame.sites` stays, held to its
+    /// approval as its other capabilities are.
+    ///
+    /// # Errors
+    /// The database's.
+    pub fn site_policy(&self, aid: &ArtifactId) -> Result<SitePolicyRow> {
         self.with_read(|c| {
-            let v: Option<String> = c
+            let content_security_policy = content_security_policy_in(c, aid)?;
+            let mut capabilities = match super::capability_approvals::in_force_in(c, aid) {
+                Ok(v) => v,
+                Err(clax_core::CoreError::NotFound | clax_core::CoreError::Corrupt { .. }) => {
+                    serde_json::Value::Object(serde_json::Map::new())
+                }
+                Err(e) => return Err(e),
+            };
+            let draft: bool = c
                 .query_row(
-                    "SELECT coalesce(app.content_security_policy, a.content_security_policy)
-                       FROM artifacts a
-                       LEFT JOIN artifacts app
-                         ON a.hidden = 1 AND a.draft_inherit_net = 1
-                        AND app.id = a.draft_of AND app.deleted_at IS NULL
-                      WHERE a.id = ?1 AND a.deleted_at IS NULL",
+                    "SELECT hidden = 1 FROM artifacts WHERE id = ?1",
                     params![aid.as_str()],
                     |r| r.get(0),
                 )
-                .optional()?;
-            Ok(v.as_deref()
-                .and_then(ContentSecurityPolicy::parse)
-                .unwrap_or(ContentSecurityPolicy::SelfOnly))
+                .optional()?
+                .unwrap_or(false);
+            if draft
+                && let Some(frame) = capabilities
+                    .get_mut("frame")
+                    .and_then(serde_json::Value::as_object_mut)
+            {
+                frame.remove("share");
+            }
+            Ok(SitePolicyRow {
+                content_security_policy,
+                capabilities,
+            })
         })
     }
 
@@ -548,7 +611,8 @@ mod tests {
             }))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         let (a, _) = st.create_artifact(DAEMON, p, None).unwrap();
         ArtifactId::parse(&a.id).unwrap()
     }

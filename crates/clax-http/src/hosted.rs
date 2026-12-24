@@ -1303,9 +1303,13 @@ enum MemberNeed {
 
 fn member_need(method: &Method, path: &str, query: Option<&str>) -> MemberNeed {
     use MemberNeed::*;
-    let read = |aid: &str| match clax_core::ArtifactId::parse(aid) {
-        Ok(a) => Read(a.as_str().to_string()),
-        Err(_) => Pass,
+    // Decoded as the router decodes it: an encoded ID names the same
+    // artifact to the route, so it needs the same reading here.
+    let read = |aid: &str| match crate::live_access::percent_decoded(aid)
+        .and_then(|a| clax_core::ArtifactId::parse(&a).ok())
+    {
+        Some(a) => Read(a.as_str().to_string()),
+        None => Pass,
     };
     let query_artifact = || {
         query
@@ -2181,6 +2185,26 @@ pub fn signed_in_response(h: &Hosted, signed: SignedIn, mut shape: Value, key: &
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_encoded_artifact_id_needs_the_reading_its_plain_spelling_needs() {
+        let read = MemberNeed::Read("abcdefghjkmn".into());
+        for path in [
+            "/api/artifacts/abcdefghjkmn/live",
+            "/api/artifacts/%61bcdefghjkmn/live",
+            "/a/%61bcdefghjkmn",
+        ] {
+            assert_eq!(member_need(&Method::GET, path, None), read, "{path}");
+        }
+        assert_eq!(
+            member_need(
+                &Method::GET,
+                "/api/viewers/me/seen",
+                Some("artifact=%61bcdefghjkmn")
+            ),
+            read
+        );
+    }
 
     #[test]
     fn the_configured_name_is_trimmed_and_reaches_hosted_mode() {

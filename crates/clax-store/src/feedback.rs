@@ -3999,6 +3999,7 @@ mod tests {
                 author_kind: AUTHOR_VIEWER,
                 author_name: "Alex".into(),
                 via_session_id: None,
+                agent_for: None,
                 body: "unseen".into(),
                 via_page: false,
             },
@@ -4014,6 +4015,7 @@ mod tests {
                 author_kind: AUTHOR_VIEWER,
                 author_name: "Alex".into(),
                 via_session_id: None,
+                agent_for: None,
                 body: "reopening".into(),
                 via_page: false,
             },
@@ -4045,6 +4047,7 @@ mod tests {
                 author_kind: AUTHOR_AGENT,
                 author_name: "claude".into(),
                 via_session_id: Some(owner.clone()),
+                agent_for: None,
                 body: "on it".into(),
                 via_page: false,
             },
@@ -4064,6 +4067,7 @@ mod tests {
                 author_kind: AUTHOR_VIEWER,
                 author_name: "Alex".into(),
                 via_session_id: None,
+                agent_for: None,
                 body: "second".into(),
                 via_page: false,
             },
@@ -4086,6 +4090,7 @@ mod tests {
                 author_kind: AUTHOR_VIEWER,
                 author_name: "Alex".into(),
                 via_session_id: None,
+                agent_for: None,
                 body: body.into(),
                 via_page: false,
             },
@@ -4362,6 +4367,7 @@ mod tests {
                     author_kind: AUTHOR_VIEWER,
                     author_name: "Alex".into(),
                     via_session_id: None,
+                    agent_for: None,
                     body: "later".into(),
                     via_page: false,
                 },
@@ -4872,8 +4878,10 @@ mod delivery {
                 "files": {"index.html": {"content": format!("<main><h2>{quote}</h2></main>"), "encoding": "utf8"}}
             }))
             .unwrap();
-            let mut p = validate(req).unwrap();
-            p.person = Some(person.to_string());
+            let mut p = validate(req)
+                .unwrap()
+                .by(clax_core::attribution::Attribution::Owner);
+            p.author = Some(clax_core::attribution::Attribution::of_token(person));
             let (a, _) = self.st.create_artifact(DAEMON, p, None).unwrap();
             let aid = ArtifactId::parse(&a.id).unwrap();
             self.st.ensure_watch(DAEMON, &self.sid, &aid).unwrap();
@@ -4913,6 +4921,7 @@ mod delivery {
                             author_name: name.into(),
                             author_public_id: Some(by.to_string()),
                             via_session_id: None,
+                            agent_for: None,
                             body: format!("{body} {i}"),
                             via_page: false,
                         },
@@ -4996,6 +5005,7 @@ mod delivery {
             author_name: "claude".into(),
             author_public_id: None,
             via_session_id: Some(sid.to_string()),
+            agent_for: None,
             body: "on it".into(),
             via_page: false,
         }
@@ -5431,6 +5441,7 @@ mod delivery {
                 author_name: "Sam".into(),
                 author_public_id: Some(w.sam.clone()),
                 via_session_id: None,
+                agent_for: None,
                 body: "Looking at the totals".into(),
                 via_page: false,
             },
@@ -6236,6 +6247,7 @@ mod ownership {
             author_name: "claude".into(),
             author_public_id: None,
             via_session_id: Some(sid.to_string()),
+            agent_for: None,
             body: body.into(),
             via_page: false,
         }
@@ -6320,6 +6332,7 @@ mod ownership {
                 author_name: "Alex".into(),
                 author_public_id: None,
                 via_session_id: None,
+                agent_for: None,
                 body: "and the axis".into(),
                 via_page: false,
             },
@@ -6415,6 +6428,7 @@ mod ownership {
                 author_name: "Alex".into(),
                 author_public_id: None,
                 via_session_id: None,
+                agent_for: None,
                 body: "one more".into(),
                 via_page: false,
             },
@@ -6464,6 +6478,7 @@ mod ownership {
                 author_name: "Alex".into(),
                 author_public_id: None,
                 via_session_id: None,
+                agent_for: None,
                 body: body.into(),
                 via_page: false,
             },

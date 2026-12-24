@@ -903,6 +903,8 @@ async fn a_read_declaration_naming_its_own_artifact_is_refused() {
     for caps in [
         json!({"db": {"read": [bid, aid]}}),
         json!({"db": {"share": {"read": [aid]}}}),
+        json!({"frame": {"sites": [bid, aid]}}),
+        json!({"frame": {"share": [aid]}}),
     ] {
         let res = patch(&ts, &aid, json!({"capabilities": caps})).await;
         assert_eq!(res.status(), 400, "PATCH {caps}");

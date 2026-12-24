@@ -90,11 +90,11 @@ CLAX_VERSION="0.13.2"
 # scripts/pin-release.sh writes them, from the release's SHA256SUMS, into
 # every copy of this script. They are embedded rather than fetched so that a
 # tampered release is caught at download time. Empty: no release is pinned.
-PINNED_VERSION="0.13.0"
-SHA256_AARCH64_APPLE_DARWIN="d02b01c28dc0e895994603d7c9aa24f321544e05548952f702e9d8c54966b15e"
-SHA256_X86_64_APPLE_DARWIN="cbdf0b374955fd5221249f890c745e1d07d5479d5db3c4a70593a9198d424dfe"
-SHA256_X86_64_UNKNOWN_LINUX_MUSL="7f50850eac3bd1493cafa2ba72c3b5e3cab62b07f89d716f01bde0e7b12eb55f"
-SHA256_AARCH64_UNKNOWN_LINUX_MUSL="fac74c4f8872b6f645d2f8eeed3e9b4793553ee77e31dbba0da71bc18bd2d61f"
+PINNED_VERSION="0.13.2"
+SHA256_AARCH64_APPLE_DARWIN="7999a7f1e951d853f2f8adb86a7bf834a155fd4dd11cff04a1b714b9d9308a0e"
+SHA256_X86_64_APPLE_DARWIN="9c0f7c61b8744a7915c4c2c199224f530bc2873bca648d3cea6f6277aac9b41e"
+SHA256_X86_64_UNKNOWN_LINUX_MUSL="aa24d2a1fea951fbbd9dfe9e0962531c6b5c9d32a5564b365e31c45f6e15e0f5"
+SHA256_AARCH64_UNKNOWN_LINUX_MUSL="6c9bdb7ea19da3a78d113f2f6138973f0742b0fb4e5e0e506339eb71206fd700"
 REPO="empathic/clax"
 # What the Claude Code copy's MCP server says when Grok Build runs it; the
 # same text as GROK_STANDDOWN in crates/clax-mcp/src/standdown.rs.

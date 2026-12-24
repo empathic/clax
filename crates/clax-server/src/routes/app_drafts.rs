@@ -94,13 +94,15 @@ pub async fn create(
                 (k, Some(f))
             })
             .collect();
-        let p = validate(PublishRequest {
+        let mut p = validate(PublishRequest {
             title: b.title,
             capabilities: b.capabilities,
             contract: b.contract,
             files,
             ..PublishRequest::default()
         })?;
+        // Only the daemon token makes drafts (`RequireToken`): the owner's.
+        p.author = Some(clax_core::attribution::Attribution::Owner);
         Ok((of, p, inherit_net))
     })
     .await?;

@@ -833,7 +833,13 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let (a, _) = st.create_artifact(&AuditCtx::DAEMON, p, None).unwrap();
+        let (a, _) = st
+            .create_artifact(
+                &AuditCtx::DAEMON,
+                p.by(clax_core::attribution::Attribution::Owner),
+                None,
+            )
+            .unwrap();
         ArtifactId::parse(&a.id).unwrap()
     }
 
@@ -1248,7 +1254,13 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let (a, _) = st.create_artifact(&AuditCtx::DAEMON, p, None).unwrap();
+        let (a, _) = st
+            .create_artifact(
+                &AuditCtx::DAEMON,
+                p.by(clax_core::attribution::Attribution::Owner),
+                None,
+            )
+            .unwrap();
         let a = ArtifactId::parse(&a.id).unwrap();
         let an = Analytics::default();
         for path in ["nope.html", "app.js", "<script>alert(1)</script>", "guide/"] {

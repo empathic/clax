@@ -35,7 +35,14 @@
 //   their framing alone, revalidated under a tag naming the policy, and its
 //   own service worker script, where at `self` it has the lockdown and
 //   Clax's kill switch, and at `self` again a copy kept from while
-//   `unrestricted` is answered whole with the lockdown; an
+//   `unrestricted` is answered whole with the lockdown; a clax that shares
+//   to another (`frame.share`) names it in its live root's
+//   `frame-ancestors`, and the other's approved `frame.sites` is its
+//   content's `frame-src` until the approval is withdrawn, a `304`
+//   carrying it, all as the daemon sends them; the visitor cookie set for
+//   a frame is partitioned; a private clax framed by one it shares to
+//   gets the framed sign-in page, whose tab's code reaches the site's
+//   hand-back page and redeems in the frame beside its own state; an
 //   old keyed asset URL serves no bytes, at most a redirect to its
 //   artifact's site;
 // - a guest with the link of a page shared for comments names themselves
@@ -681,6 +688,136 @@ async function main() {
     const reselfSw = await raw(`${openHost}/sw.js`, { "service-worker": "script" });
     check(reselfSw.status === 200 && reselfSw.text === KILL, "self again, the worker's update check is answered the kill switch", { status: reselfSw.status, text: reselfSw.text.slice(0, 120) });
 
+    // One clax framing another (docs/contract.md, "Framing other claxen"),
+    // with the headers the daemon sends, byte for byte: the framed clax's
+    // live root names the claxen it shares to after the shell, everything
+    // else of it the shell alone; what the framing clax approved is its
+    // content's frame-src, until withdrawn, from the next revalidation on;
+    // the visitor cookie set for a frame is partitioned.
+    const TAIL = "; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+    const SHELL = `frame-ancestors 'self' ${origin}`;
+    const made = async (title, capabilities) => (await api(origin, "/api/artifacts", {
+      method: "POST",
+      body: JSON.stringify({ contract: "clax@1.0", title, capabilities, files: {
+        "index.html": { content: `<title>${title}</title><h1>${title}</h1>`, encoding: "utf8" },
+        "app.js": { content: "export {}", encoding: "utf8" },
+      } }),
+    })).artifact;
+    const toWorld = (aid) => api(origin, `/api/artifacts/${aid}`, { method: "PATCH", body: JSON.stringify({ site_access: "world" }) });
+    const embedder = await made("Tide embedder", {});
+    const framed = await made("Tide framed", { frame: { share: [embedder.id] } });
+    await toWorld(framed.id);
+    await toWorld(embedder.id);
+    const sharedPolicy = `${SHELL} ${siteOf(framed.id).replace(framed.id, embedder.id)}${TAIL}`;
+    for (const [path, status, want] of [
+      ["/", 200, sharedPolicy],
+      ["/app.js", 200, sharedPolicy],
+      ["/missing.html", 404, sharedPolicy],
+      ["/_clax/v/1/", 200, `${SHELL}${TAIL}`],
+      ["/_clax/v/1/app.js", 200, `${SHELL}${TAIL}`],
+    ]) {
+      const r = await raw(`${siteOf(framed.id)}${path}`);
+      check(r.status === status && policyOf(r) === want, `a framed clax's ${path} names ${path.startsWith("/_clax/") ? "the shell alone" : "who it shares to"}`, { status: r.status, csp: policyOf(r), want });
+    }
+    const next = await fetch(`${origin}/api/artifacts/${embedder.id}/versions`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ if_version: 1, capabilities: { frame: { sites: [framed.id] } }, files: { "index.html": { content: "<title>Tide embedder</title><h1>Tide embedder</h1>", encoding: "utf8" } } }),
+    });
+    check(next.status === 201, "the embedder's next version declares the clax it frames", next.status);
+    const waiting = await raw(`${siteOf(embedder.id)}/`);
+    check(policyOf(waiting) === `${SHELL}${TAIL}`, "a site waiting for approval frames nothing more", policyOf(waiting));
+    const pending = (await api(origin, `/api/artifacts/${embedder.id}`)).artifact.pending_capabilities;
+    check(JSON.stringify(pending?.frames) === JSON.stringify([framed.id]), "the site waits for approval", pending);
+    await api(origin, `/api/artifacts/${embedder.id}/capability-approval`, { method: "PUT", body: JSON.stringify({ version: pending.version, declaration_sha256: pending.declaration_sha256, frames: pending.frames }) });
+    const approvedPolicy = `${SHELL}${TAIL}; frame-src 'self' data: blob: ${siteOf(framed.id)}`;
+    const approved = await raw(`${siteOf(embedder.id)}/`);
+    const approvedTag = approved.headers.get("etag");
+    check(approved.status === 200 && policyOf(approved) === approvedPolicy, "an approved site is the frame-src of the embedder's content", policyOf(approved));
+    const notModified = await raw(`${siteOf(embedder.id)}/`, { "if-none-match": approvedTag });
+    check(notModified.status === 304 && policyOf(notModified) === approvedPolicy, "its 304 carries the policy", { status: notModified.status, csp: policyOf(notModified) });
+    await api(origin, `/api/artifacts/${embedder.id}/capability-approval/frame`, { method: "DELETE" });
+    const withdrawn = await raw(`${siteOf(embedder.id)}/`, { "if-none-match": approvedTag });
+    check(withdrawn.status === 200 && policyOf(withdrawn) === `${SHELL}${TAIL}`, "withdrawn, a copy kept from before is answered whole without the frame-src", { status: withdrawn.status, csp: policyOf(withdrawn) });
+    const visitorCookie = (dest) => new Promise((resolve, reject) => {
+      const u = new URL(`${siteOf(framed.id)}/`);
+      const req = request({ host: u.hostname, port: u.port, path: "/", headers: { host: u.host, "sec-fetch-mode": "navigate", "sec-fetch-dest": dest } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve([res.headers["set-cookie"] ?? []].flat().find((c) => c.startsWith("clax_visitor=")) ?? ""));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    const framedCookie = await visitorCookie("iframe");
+    check(framedCookie.endsWith("; HttpOnly; Secure; SameSite=None; Partitioned"), "the visitor cookie set for a frame is partitioned", framedCookie);
+    const topCookie = await visitorCookie("document");
+    check(topCookie.endsWith("; HttpOnly; SameSite=Lax"), "the visitor cookie set top-level is SameSite=Lax", topCookie);
+
+    // A private clax framed by a clax it shares to: its frame gets the
+    // sign-in page (the live root's framing, its state in a partitioned
+    // cookie); the owner's top-level tab gets a code handed to the site's
+    // hand-back page; the frame redeems it beside its own state, and a code
+    // that does not redeem lands back on the sign-in page when the
+    // redemption names it (signin=frame), and is sent to sign in otherwise.
+    const hidden = await made("Tide private", { frame: { share: [embedder.id] } });
+    const nav = (url, headers = {}) => new Promise((resolve, reject) => {
+      const u = new URL(url);
+      const req = request({ host: u.hostname, port: u.port, path: u.pathname + u.search, headers: { host: u.host, "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe", ...headers } }, (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => { text += c; });
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, cookies: [res.headers["set-cookie"] ?? []].flat(), text }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    const NONCE_PAGE = /^default-src 'none'; script-src 'nonce-([^']+)'; style-src 'nonce-\1'; base-uri 'none'; form-action 'none'; /;
+    const signinPage = await nav(`${siteOf(hidden.id)}/`);
+    const signinCsp = signinPage.headers["content-security-policy"] ?? "";
+    check(
+      signinPage.status === 200 && NONCE_PAGE.test(signinCsp) && signinCsp.endsWith(`; ${SHELL} ${siteOf(hidden.id).replace(hidden.id, embedder.id)}`),
+      "a private clax's framed root without a session is the sign-in page, framed as its live root",
+      { status: signinPage.status, csp: signinCsp },
+    );
+    const stateCookie = signinPage.cookies.find((c) => c.startsWith("clax_site_state=")) ?? "";
+    check(stateCookie.endsWith("; Secure; SameSite=None; Partitioned"), "the sign-in page's state cookie is partitioned", signinPage.cookies);
+    const frameState = stateCookie.slice("clax_site_state=".length).split(";")[0];
+    const button = /const U="([^"]+)"/.exec(signinPage.text)?.[1] ?? "";
+    check(
+      signinPage.text.includes(">Sign in to view</button>") && signinPage.text.includes("rel=\"noopener\">Open in a tab</a>") && !signinPage.text.includes("Tide private")
+        && button.startsWith(`${origin}/site-signin?`) && button.endsWith(`&state=${frameState}&frame=1`),
+      "the sign-in page offers the tab and the link, and says nothing of the clax",
+      { button, frameState },
+    );
+    const tabbed = await ada.request.get(button, { maxRedirects: 0 });
+    const handBack = tabbed.headers().location ?? "";
+    check(tabbed.status() === 302 && handBack.startsWith(`${siteOf(hidden.id)}/_clax/session/hand-back?code=`), "the owner's tab gets a code for the site's hand-back page", { status: tabbed.status(), handBack });
+    const frameCode = new URL(handBack).searchParams.get("code");
+    const handed = await nav(handBack, { "sec-fetch-dest": "document" });
+    check(
+      handed.status === 200 && (handed.headers["content-security-policy"] ?? "").endsWith("; frame-ancestors 'none'") && handed.headers["cache-control"] === "no-store"
+        && handed.headers["referrer-policy"] === "no-referrer" && handed.text.includes(`opener.postMessage({"code":"${frameCode}","next":"/","type":"clax:site-code"},location.origin)`)
+        && handed.text.includes(`e.source===opener&&e.origin===location.origin&&e.data&&e.data.type==="clax:site-code-taken")close()`) && handed.text.split("close()").length === 2,
+      "the hand-back page posts the code to its opener at its own origin alone, and closes only on its acknowledgement",
+      { status: handed.status, headers: handed.headers },
+    );
+    check(
+      signinPage.text.includes(`e.source.postMessage({type:"clax:site-code-taken"},location.origin);location.replace(`) && signinPage.text.includes(`signin:"frame"}))`),
+      "the sign-in page acknowledges the code to the tab, then redeems it naming itself",
+    );
+    const redeemed = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F&signin=frame`, { cookie: `clax_site_state=${frameState}` });
+    const frameSession = redeemed.cookies.find((c) => c.startsWith("clax_site=")) ?? "";
+    check(redeemed.status === 302 && frameSession.includes("; Partitioned"), "the frame redeems the code beside its own state", { status: redeemed.status, cookies: redeemed.cookies });
+    const signedIn = await nav(`${siteOf(hidden.id)}/`, { cookie: frameSession.split(";")[0] });
+    check(signedIn.status === 200 && signedIn.text.includes("<h1>Tide private</h1>"), "the framed clax renders signed in", signedIn.status);
+    const reused = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F&signin=frame`, { cookie: `clax_site_state=${frameState}` });
+    check(reused.status === 200 && reused.text.includes(">Sign in to view</button>") && !reused.cookies.some((c) => c.startsWith("clax_site=")), "a code that does not redeem lands back on the sign-in page", reused.status);
+    const unmarked = await nav(`${siteOf(hidden.id)}/_clax/session?code=${frameCode}&next=%2F`, { cookie: `clax_site_state=${frameState}` });
+    check(
+      unmarked.status === 302 && (unmarked.headers.location ?? "").startsWith(`${origin}/site-signin?`) && !unmarked.cookies.some((c) => c.startsWith("clax_site=")),
+      "a failed redemption that does not name the sign-in page (the shell's own) is sent to sign in as before",
+      { status: unmarked.status, location: unmarked.headers.location },
+    );
+
     // Deleting the artifact erases its object.
     await api(origin, `/api/artifacts/${notes.id}`, { method: "DELETE" });
     await until("the deleted artifact's object is erased", async () => (await probe(notes.id)).object_store === false);
@@ -836,14 +973,19 @@ async function main() {
     const presence = await api(origin, `/api/artifacts/${id}/presence`);
     const people = (presence.people ?? presence.presence ?? []).map((p) => p.public_id);
     check(people.includes(miaId) && people.includes(adaId), "after the wake presence still lists the owner and the guest", presence);
-    // Any pointer of the guest's the owner hears from here on came through
-    // the woken sockets.
+    // The live sockets are the artifact's shell object's, which the
+    // instance's wake leaves alone: it loses what they carried here, as its
+    // own wake from hibernation would. Any pointer of the guest's the owner
+    // hears from here on came through sockets it decided and welcomed again.
     const woken = adaLive.frames.length;
+    const forgot = await fetch(`${origin}/_worker/clax-shell/${id}/forget`, { method: "POST" });
+    check(forgot.status === 204, "the artifact's shell object forgets what its live sockets carried", forgot.status);
     await until("the woken live sockets carry pointers again", async () => {
       await wave(mia, mf);
-      return adaLive.frames.slice(woken).some((f) => f.includes(miaId) && f.includes("cursor"));
+      const since = adaLive.frames.slice(woken);
+      return since.some((f) => f.includes('"welcome"')) && since.some((f) => f.includes(miaId) && f.includes("cursor"));
     });
-    check(true, "after the wake the guest's pointer still reaches the owner");
+    check(true, "after the shell object's wake the owner's live socket is welcomed again and the guest's pointer still reaches the owner");
 
     {
       const { board, share, samRoom, adaRoom, welcomes, roomState, joined } = siteRooms;

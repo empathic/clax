@@ -125,9 +125,10 @@ pub struct ValidatedPublish {
     /// Threads the publishing session was marked working on (empty from
     /// [`validate`]; the caller fills it). Ones that no longer exist are skipped.
     pub working_threads: Vec<String>,
-    /// The publisher's person (public ID); `None` for the owner, or to take
-    /// the publishing session's person. The caller fills it.
-    pub person: Option<String>,
+    /// Who publishes it (docs/contract.md "Attribution"): the caller fills
+    /// it, always; the store refuses a publish or create with none
+    /// (`author_required`), and never takes it from an empty field.
+    pub author: Option<crate::attribution::Attribution>,
     /// The page published this version of itself (the caller fills it).
     pub by_page: bool,
     /// Paths of the previous version the publisher's reader may not see
@@ -146,6 +147,15 @@ pub struct ValidatedPublish {
     /// caller fills it): recorded in the transaction that records the
     /// version, so the version and its key are written together.
     pub publish_key: Option<PublishKey>,
+}
+
+impl ValidatedPublish {
+    /// `self`, published as `author` (docs/contract.md "Attribution").
+    #[must_use]
+    pub fn by(mut self, author: crate::attribution::Attribution) -> Self {
+        self.author = Some(author);
+        self
+    }
 }
 
 /// An agent token's idempotency key for a publish.
@@ -920,7 +930,7 @@ pub fn validate(req: PublishRequest) -> Result<ValidatedPublish> {
         note_truncated,
         addresses,
         working_threads: Vec::new(),
-        person: None,
+        author: None,
         by_page: false,
         hidden: Vec::new(),
         step: None,

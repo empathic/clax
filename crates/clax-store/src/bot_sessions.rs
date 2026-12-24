@@ -273,6 +273,7 @@ mod tests {
                 author_name: "Alex".into(),
                 author_public_id: None,
                 via_session_id: None,
+                agent_for: None,
                 body: body.into(),
                 via_page: false,
             },
@@ -426,6 +427,7 @@ mod tests {
                     author_name: BOT_NAME.into(),
                     author_public_id: None,
                     via_session_id: Some(sid.clone()),
+                    agent_for: None,
                     body: "Rounded to cents.".into(),
                     via_page: false,
                 },
@@ -444,7 +446,8 @@ mod tests {
             )
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         st.publish_version(&bot(), &aid, p, Some(&sid)).unwrap();
         let v = st.get_version(&aid, 2).unwrap().unwrap();
         assert_eq!(v.agent_harness.as_deref(), Some(BOT_HARNESS));

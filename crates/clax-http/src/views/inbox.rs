@@ -801,7 +801,8 @@ mod tests {
                 "files": {"index.html": {"content": "<p>x</p>", "encoding": "utf8"}}}))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .by(clax_core::attribution::Attribution::Owner);
         let (a, _) = st.create_artifact(&AuditCtx::DAEMON, p, None).unwrap();
         let link = st
             .record_remote_push(

@@ -916,7 +916,11 @@ mod tests {
         )
         .unwrap();
         let (a, _) = st
-            .create_artifact(&clax_core::audit::AuditCtx::DAEMON, p, None)
+            .create_artifact(
+                &clax_core::audit::AuditCtx::DAEMON,
+                p.by(clax_core::attribution::Attribution::Owner),
+                None,
+            )
             .unwrap();
         let aid = clax_core::ArtifactId::parse(&a.id).unwrap();
         let mut batch = Batch::default();

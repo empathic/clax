@@ -470,6 +470,13 @@ async fn bare_page(
     if let Some(to) = moved_to(req.uri().path(), req.uri().query()) {
         return (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, to)]).into_response();
     }
+    // A framed sign-in's tab on a local daemon: the page that asks for the
+    // code with the session's proof. Any other `/site-signin` keeps its
+    // refusal.
+    if req.uri().path() == "/site-signin" {
+        return crate::routes::site_signin::frame_relay_page(&s, req.uri().query())
+            .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
+    }
     let h = req.headers();
     let res = match route::parse_shell_path(req.uri().path()) {
         route::ShellRoute::Get { .. } => Ok(get_page::bare_page(&s)),
