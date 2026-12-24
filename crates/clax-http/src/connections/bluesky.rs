@@ -4,7 +4,7 @@
 //! secret.
 //!
 //! - [`Connection::start`] starts from the handle or DID the person typed
-//!   (`?hint=`), or from the entryway when they typed none, as the client
+//!   (the sign-in form's `hint`), or from the entryway when they typed none, as the client
 //!   of the public origin ([`Client::for_origin`]); the atproto flow,
 //!   sealed (AES-GCM under a key of the daemon token's, since it holds the
 //!   flow's DPoP key), is the flow cookie's state.

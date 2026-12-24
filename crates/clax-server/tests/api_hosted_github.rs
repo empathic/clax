@@ -857,6 +857,18 @@ async fn sign_in_dispatches_to_the_connections_offered_and_me_lists_them() {
         ]
     );
     assert!(!to.as_str().to_lowercase().contains("someone"), "{to}");
+    // Nor has it a form to start from.
+    let res = site
+        .http
+        .post(format!("{}/auth/github", site.ts.base))
+        .header(HOST, &site.host)
+        .header(ORIGIN, format!("http://{}", site.host))
+        .form(&[("next", "/")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 405);
+    assert!(!res.headers().contains_key(SET_COOKIE));
 }
 
 /// A hosted daemon with no connection lists none, and offers no GitHub.

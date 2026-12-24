@@ -40,7 +40,7 @@
   // per connection the instance lists (`me.connections`, else GitHub where
   // an older server says `github`), in its order: a link to `/auth/{id}`, or,
   // for a connection that starts from a handle (Bluesky), a form whose
-  // handle or DID, optional, goes as `&hint=` (`./connections`). The gallery's entry
+  // handle or DID, optional, it posts there as `hint` (`./connections`). The gallery's entry
   // loads this as a chunk of its own on these paths; the header's mark is
   // written out, as importing the gallery's `Mark` here would move it out
   // of the gallery's entry into a chunk both load.
@@ -66,7 +66,7 @@
   import { nextOfPage, loopbackReturn, safeNext } from "./next";
   import { SIGNIN_SKELETON_HTML } from "../view/gallery-frame";
   import { type SignInBoot, type SignInField, statusOf } from "./signin-boot";
-  import { connectionsOf, labelList, signInHref } from "./connections";
+  import { connectionsOf, labelList, signInFields, signInHref } from "./connections";
 
   type Page = { kind: "setup" } | { kind: "join"; code: string } | { kind: "signin"; code: string } | { kind: "device" } | { kind: "status" };
   const page: Page = (() => {
@@ -112,12 +112,10 @@
   const connections = $derived(connectionsOf(me));
   // What is typed in each handle form, by connection ID.
   let hints = $state<Record<string, string>>({});
-  /** Starts a sign-in with `c` from its handle form, returning to `to`. */
-  function startWith(e: Event, c: api.Connection, to: string | null) {
-    e.preventDefault();
-    if (pressed === via(c)) return;
+  /** `c`'s handle form is submitted, which leaves the page: once a press. */
+  function startWith(e: Event, c: api.Connection) {
+    if (pressed === via(c)) { e.preventDefault(); return; }
     pressed = via(c);
-    nav.assign(signInHref(c, to, hints[c.id]));
   }
 
   const TITLE = { setup: "Set up Clax", join: "Join Clax", signin: "Sign in", device: "Connect a Clax", status: "Sign in" } as const;
@@ -235,7 +233,7 @@
     ready = true;
     await tick();
     // A connection's handle field is one way among others: never focused first.
-    document.querySelector<HTMLElement>(".signin input:not([name=hint]), .signin button.primary:not(.via)")?.focus();
+    document.querySelector<HTMLElement>(".signin .field input:not([autocomplete=username]), .signin button.primary:not(.via)")?.focus();
   });
 </script>
 
@@ -357,9 +355,10 @@
   {#snippet signInWith(to: string | null)}
     {#each connections as c (c.id)}
       {#if c.needs_handle}
-        <form aria-label="Sign in with {c.label}" data-testid="{c.id}-signin-form" onsubmit={e => startWith(e, c, to)}>
+        <form aria-label="Sign in with {c.label}" data-testid="{c.id}-signin-form" method="post" action={signInHref(c, null)} onsubmit={e => startWith(e, c)}>
+          {#each signInFields(hints[c.id], to) as [name, value] (name)}<input type="hidden" {name} {value} />{/each}
           <label class="field">{c.label} handle{c.protocol === "atproto" ? " or DID" : ""} (optional)
-            <input name="hint" type="text" aria-describedby={c.id === "bluesky" ? `signin-hint-${c.id}` : undefined} autocomplete="username" autocapitalize="off" spellcheck="false" placeholder={c.id === "bluesky" ? "you.bsky.social" : ""}
+            <input type="text" aria-describedby={c.id === "bluesky" ? `signin-hint-${c.id}` : undefined} autocomplete="username" autocapitalize="off" spellcheck="false" placeholder={c.id === "bluesky" ? "you.bsky.social" : ""}
               value={hints[c.id] ?? ""} oninput={e => { hints[c.id] = e.currentTarget.value; }} /></label>
           <button class="primary via busy-able" type="submit" data-testid="{c.id}-signin" aria-busy={pressed === via(c)}>Continue with {c.label}</button>
           {#if c.id === "bluesky"}<p class="hint" id="signin-hint-{c.id}">Left empty, you choose your account at bsky.social.</p>{/if}

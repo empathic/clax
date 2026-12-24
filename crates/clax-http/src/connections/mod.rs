@@ -137,8 +137,8 @@ pub trait Connection: Send + Sync + std::fmt::Debug {
     /// The name a person knows it by ("GitHub", "Bluesky").
     fn label(&self) -> &str;
 
-    /// Whether its sign-in starts from a handle the person types (sent as
-    /// `?hint=`).
+    /// Whether its sign-in starts from a handle the person types (the
+    /// `hint` of the sign-in page's form, `POST /auth/{id}`).
     fn needs_handle(&self) -> bool {
         false
     }

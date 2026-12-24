@@ -300,6 +300,22 @@ for (const [form, size] of FORMS) {
         }
       });
 
+      test("the handle form's post is taken as the sign-in page's own", async ({ browser }) => {
+        const s = await site({ bluesky: true });
+        try {
+          const page = await (await context(browser, use)).newPage();
+          for (const path of ["/signin", "/device"]) {
+            await page.goto(`${s.origin}${path}`);
+            // No handle has a space: the start answers without reaching the network.
+            await page.getByTestId("bluesky-signin-form").getByRole("textbox").fill("not a handle");
+            await page.getByTestId("bluesky-signin").click();
+            await expect(page.getByText("That is not a Bluesky handle."), path).toBeVisible();
+          }
+        } finally {
+          await s.stop();
+        }
+      });
+
       test("setup's first frame is its frame, and nothing on it moves or is written twice", async ({ browser }) => {
         const s = await site();
         try {

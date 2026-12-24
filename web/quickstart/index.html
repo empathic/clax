@@ -191,8 +191,8 @@
   const OUT = LANDING ? ' target="_top"' : ' target="_blank" rel="noopener"';
   /** Whether the sign-in is GitHub's own. The landing page's Clax says which connections it offers
    * (`/api/hosted/me`, asked at boot): with any but GitHub alone, the page sends to its sign-in page,
-   * which lists them, and names no provider. */
-  let GITHUB_ALONE = true;
+   * which lists them, and names no provider. A copy opened as an artifact cannot ask, and does the same. */
+  let GITHUB_ALONE = LANDING;
   /** The sign-in's path: from the landing page it returns to the person's own copy of this page. */
   const signinPath = () => `${GITHUB_ALONE ? "/auth/github" : "/signin"}${LANDING ? "?next=/start/" : ""}`;
   /** The sign-in's link, `cls` its classes. */

@@ -1311,8 +1311,11 @@ async fn public_list(State(s): State<AppState>) -> Result<Response, ApiError> {
 
 /// A sign-in page (`/join/<code>`, `/signin[/<code>]`, `/device`): the
 /// gallery's entry, which shows it by its path with its first-load data
-/// ([`crate::shell::auth_page`]), sending no referrer (its URL holds a
-/// code). `/signin?next=<path>` in a browser signed in as a member
+/// ([`crate::shell::auth_page`]), sending no other origin a referrer (its
+/// URL may hold a code). `/signin` and `/device` send their own origin one
+/// (`same-origin`; the others `no-referrer`): their form posts to
+/// `/auth/{connection}`, and a browser posts a form of a `no-referrer` page
+/// with `Origin: null`, which the gate refuses. `/signin?next=<path>` in a browser signed in as a member
 /// redirects there (`303`), where the page would go itself
 /// ([`crate::shell::signin::signed_in_next`]); a guest's is the page, so
 /// its Sign in is not sent back where it came from.
@@ -1343,10 +1346,12 @@ async fn signin_page(
     }
     let i = instance.as_ref().map(|Extension(i)| &**i);
     let mut res = crate::shell::auth_page(&s, i, &uri, &extensions, &req).await?;
-    res.headers_mut().insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    let referrer = match uri.path() {
+        "/signin" | "/signin/" | "/device" => "same-origin",
+        _ => "no-referrer",
+    };
+    res.headers_mut()
+        .insert(header::REFERRER_POLICY, HeaderValue::from_static(referrer));
     Ok(res)
 }
 
@@ -1670,7 +1675,10 @@ pub fn router() -> Router<AppState> {
             "/oauth/client-metadata.json",
             get(crate::connections::client_metadata),
         )
-        .route("/auth/{connection}", get(crate::connections::start))
+        .route(
+            "/auth/{connection}",
+            get(crate::connections::start).post(crate::connections::start_by_form),
+        )
         .route(
             "/auth/{connection}/callback",
             get(crate::connections::callback),
