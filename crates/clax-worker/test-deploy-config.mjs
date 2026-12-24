@@ -62,6 +62,17 @@ try {
     assert.equal(r.config.preview_urls, false);
   });
 
+  check("every invocation is logged and one in ten traced", () => {
+    const r = deploy(["--zone", "example.com", "--site-domain", "example.run"]);
+    assert.equal(r.status, 0, r.text);
+    assert.deepEqual(r.config.observability, {
+      enabled: true,
+      head_sampling_rate: 1,
+      logs: { enabled: true, head_sampling_rate: 1 },
+      traces: { enabled: true, head_sampling_rate: 0.1 },
+    });
+  });
+
   check("SITE_DOMAIN replaces CONTENT_ORIGIN", () => {
     const r = deploy(["--public", "clax.example.com", "--site-domain", "https://Example.run/"]);
     assert.equal(r.status, 0, r.text);

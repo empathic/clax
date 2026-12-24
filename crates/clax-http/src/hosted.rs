@@ -1021,17 +1021,35 @@ impl MemberRights {
     /// named by its ID; one taken down with its revoked maker is no one
     /// else's. No on any error.
     pub fn lists(&self, st: &clax_store::Store, aid: &str) -> bool {
+        self.listed(st, &[aid.to_string()]).contains(aid)
+    }
+
+    /// Those of `aids` a listing of this scope's names
+    /// ([`MemberRights::lists`]), read together; none on any error.
+    pub fn listed(
+        &self,
+        st: &clax_store::Store,
+        aids: &[String],
+    ) -> std::collections::HashSet<String> {
+        let mut places = st
+            .places_of(aids, self.person.as_deref())
+            .unwrap_or_default();
+        places.retain(|aid, at| self.lists_at(aid, *at));
+        places.into_keys().collect()
+    }
+
+    /// [`MemberRights::lists`] of artifact `aid`, which lies `at`.
+    fn lists_at(&self, aid: &str, at: clax_store::reach::Place) -> bool {
         use clax_store::reach::Reach;
         let (kind, action) = (RightType::Artifacts, "read");
-        let person = self.person.as_deref();
-        let made = |x: &str, by: Option<&str>| st.artifact_created_by(x, by).unwrap_or(false);
-        let own = |x: &str| made(x, person);
-        let within = || self.rights.allows(kind, action, Some(aid), &own);
-        match st.reach(aid, person) {
-            Ok(Reach::Within) => within(),
-            Ok(Reach::Beyond) => self.shared.allows(kind, action, Some(aid), &|_| false),
-            Ok(Reach::Gone) => (made(aid, None) || (person.is_some() && own(aid))) && within(),
-            Err(_) => false,
+        let within = || {
+            self.rights
+                .allows(kind, action, Some(aid), &|x| x == aid && at.theirs)
+        };
+        match at.reach {
+            Reach::Within => within(),
+            Reach::Beyond => self.shared.allows(kind, action, Some(aid), &|_| false),
+            Reach::Gone => (at.owners || at.theirs) && within(),
         }
     }
 }

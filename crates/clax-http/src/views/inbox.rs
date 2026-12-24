@@ -171,7 +171,8 @@ pub fn out_of_reach(
         ) => return Ok(all),
         Err(e) => return Err(e),
     };
-    Ok(all.into_iter().filter(|a| !scope.lists(st, a)).collect())
+    let listed = scope.listed(st, &all);
+    Ok(all.into_iter().filter(|a| !listed.contains(a)).collect())
 }
 
 /// Whether `recipient` (`None`: the owner) reaches artifact `aid` as their
