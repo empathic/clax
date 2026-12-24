@@ -467,13 +467,14 @@
     },
     "@@rules_android_ndk+//:extension.bzl%android_ndk_repository_extension": {
       "general": {
-        "bzlTransitiveDigest": "yid+UfXU4vz9EUW8oB7RCNIw3lJHepLNJ77rNawLtCM=",
+        "bzlTransitiveDigest": "jOzsN78VFXzXlTSqsr0xleINtpfLgPmFcnQ6gLCAWDs=",
         "usagesDigest": "3o3sIT2ohseLXYI7jBtIsOyL0v+4kjbl0NvXABp12zM=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
-          "androidndk": {
+          "androidndk_darwin": {
             "repoRuleId": "@@rules_android_ndk+//:rules.bzl%android_ndk_repository",
             "attributes": {
+              "host": "darwin",
               "api_level": 29,
               "path": "",
               "urls": {
@@ -485,6 +486,32 @@
                 "linux": "dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f"
               },
               "strip_prefix": "android-ndk-r28c"
+            }
+          },
+          "androidndk_linux": {
+            "repoRuleId": "@@rules_android_ndk+//:rules.bzl%android_ndk_repository",
+            "attributes": {
+              "host": "linux",
+              "api_level": 29,
+              "path": "",
+              "urls": {
+                "darwin": "https://dl.google.com/android/repository/android-ndk-r28c-darwin.zip",
+                "linux": "https://dl.google.com/android/repository/android-ndk-r28c-linux.zip"
+              },
+              "sha256s": {
+                "darwin": "0d4599e8bbf1a1668a0d51a541729b2246360f350018a2081d0b302dbb594f2a",
+                "linux": "dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f"
+              },
+              "strip_prefix": "android-ndk-r28c"
+            }
+          },
+          "androidndk": {
+            "repoRuleId": "@@rules_android_ndk+//:rules.bzl%android_ndk_toolchains",
+            "attributes": {
+              "repositories": {
+                "darwin": "androidndk_darwin",
+                "linux": "androidndk_linux"
+              }
             }
           }
         }
@@ -10449,8 +10476,8 @@
           "REPO_MAPPING:rules_rust+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
-          "FILE:@@//Cargo.lock 407d92609c8a43358922751b0f30a63e75f5601befe2bbf1e2e66df5b430cdb0",
-          "FILE:@@//Cargo.toml d70f6015b3a129b30f6fa2ee0e32b2a428df8f71966beddd6be2742ca1eb9148",
+          "FILE:@@//Cargo.lock e9849a39d526fa448eab3db4e3113bbf0406f99395f4514cdccbd4a384629d8e",
+          "FILE:@@//Cargo.toml 05464ffab8fb1ea7e286178995c8074caa46aa563ffa4e1e4df0ab89824138b0",
           "FILE:@@//crates/clax-core/Cargo.toml 5d7ecc8f8b15ba5fc42b7fb858a499b72e1c37e8a6d4750a294b7fad154d7d16",
           "FILE:@@//crates/clax-fake-exe/Cargo.toml d9b84359e174089cf720dfc6dedb3920f2fb53253b98dd4ecb9216e5fcfcd1df",
           "FILE:@@//crates/clax-server/Cargo.toml 72b946448e1982827c39b79e83ace2d0925e68bdfee0d9a7689a33e0893d322b",
