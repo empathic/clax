@@ -94,7 +94,8 @@ export default {
     // Alex sets the daemon up in a browser of the setup's own; a daemon
     // where his ID hashes to Priya's colour is left for another.
     for (let tries = 1; ; tries++) {
-      const { d, origin } = await stage.hostedDaemon();
+      // clax.dev offers GitHub, so its dialog takes a login; no one signs in with it here.
+      const { d, origin } = await stage.hostedDaemon('github_client_id = "reel"\ngithub_client_secret_env = "CLAX_REEL_GH_SECRET"\n', { CLAX_REEL_GH_SECRET: "reel" });
       const owner = await ownerOf(stage.browser, origin, "Alex");
       const me = await owner.evaluate(async () => (await (await fetch("/api/viewers/me")).json()).viewer.public_id as string);
       if (preferredColor(me) === PRIYA) {

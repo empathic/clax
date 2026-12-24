@@ -769,6 +769,7 @@ impl HomeConfig {
                 api_base: t.github_api_base,
                 oauth_base: t.github_oauth_base,
             });
+        let bluesky = t.bluesky.is_some_and(|b| b.enabled.unwrap_or(false));
         let legal = Legal::from_settings(
             t.legal.as_deref(),
             t.terms_url.as_deref(),
@@ -809,6 +810,7 @@ impl HomeConfig {
             setup_secret_env,
             behind_cloudflare: t.behind_cloudflare.unwrap_or(false),
             github,
+            bluesky,
             member_max_artifacts: t.member_max_artifacts.unwrap_or(DEFAULT_MAX_ARTIFACTS),
             public_gallery: t.public_gallery.unwrap_or(false),
             legal,
@@ -1447,8 +1449,9 @@ fn bot_web_problem(w: &BotWeb) -> Option<(&'static str, String)> {
     None
 }
 
-/// How many live artifacts one GitHub member may keep by default
-/// (`[hosted] member_max_artifacts`; the store's `MemberCaps`).
+/// How many live artifacts one member (who signed up through a
+/// connection) may keep by default (`[hosted] member_max_artifacts`; the
+/// store's `MemberCaps`).
 pub const DEFAULT_MAX_ARTIFACTS: u64 = 200;
 
 /// `[hosted]`: hosted mode, in which the daemon serves the public internet
@@ -1470,7 +1473,13 @@ pub struct HostedConfig {
     pub behind_cloudflare: bool,
     /// GitHub sign-in (`github_client_id`); `None` keeps it off.
     pub github: Option<GitHubConfig>,
-    /// The most live artifacts a GitHub member keeps
+    /// Bluesky sign-in (`[hosted.bluesky]` with `enabled = true`; off
+    /// when absent): the connection `bluesky`, an AT Protocol public
+    /// client, which needs no secret and reaches atproto's public services
+    /// through the daemon's guarded transport. Offered after GitHub's.
+    pub bluesky: bool,
+    /// The most live artifacts a member (who signed up through a
+    /// connection) keeps
     /// (`member_max_artifacts`, [`DEFAULT_MAX_ARTIFACTS`]
     /// when absent).
     pub member_max_artifacts: u64,
@@ -1703,6 +1712,17 @@ pub struct GitHubConfig {
     pub oauth_base: Option<String>,
 }
 
+/// Whether `id` is a connection ID: 1 to 64 lowercase ASCII letters,
+/// digits and hyphens, not starting with a hyphen.
+pub fn connection_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// [`GitHubConfig::client_secret_env`] when absent.
 pub const GITHUB_CLIENT_SECRET_ENV: &str = "GITHUB_CLIENT_SECRET";
 
@@ -1730,6 +1750,14 @@ struct HostedTable {
     name: Option<String>,
     app_links: Option<AppLinksTable>,
     stores: Option<StoresTable>,
+    bluesky: Option<BlueskyTable>,
+}
+
+/// `[hosted.bluesky]` as written ([`HostedConfig::bluesky`]).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlueskyTable {
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -2667,6 +2695,41 @@ mod tests {
         ] {
             let e = app(&bad).unwrap_err().to_string();
             assert!(e.contains("hosted"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn bluesky_is_off_unless_enabled() {
+        let hosted = |extra: &str| {
+            with(&format!(
+                "[hosted]\npublic_origin = \"https://clax.example\"\n{extra}"
+            ))
+            .hosted()
+            .map(|h| h.unwrap().bluesky)
+        };
+        assert!(!hosted("").unwrap());
+        assert!(!hosted("[hosted.bluesky]\n").unwrap());
+        assert!(!hosted("[hosted.bluesky]\nenabled = false\n").unwrap());
+        assert!(hosted("[hosted.bluesky]\nenabled = true\n").unwrap());
+        // Where the resolver reaches, and whether it may reach `http` or
+        // private hosts, are never configured: each is an unknown key.
+        for bad in [
+            "allowed_pds = [\"bsky.network\"]\n",
+            "allow_insecure = true\n",
+            "plc_base = \"https://plc.example\"\n",
+            "dns_base = \"https://dns.example\"\n",
+            "appview_base = \"https://appview.example\"\n",
+            "entryway = \"https://entryway.example\"\n",
+            "client_id = \"x\"\n",
+        ] {
+            let e = hosted(&format!("[hosted.bluesky]\nenabled = true\n{bad}"))
+                .unwrap_err()
+                .to_string();
+            let key = bad.split(' ').next().unwrap();
+            assert!(
+                e.contains("bluesky") || e.contains(&format!("unknown field: found `{key}`")),
+                "{bad}: {e}"
+            );
         }
     }
 

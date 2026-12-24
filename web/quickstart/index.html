@@ -189,8 +189,14 @@
   const nameOf = (origin) => { const u = new URL(origin); return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) ? `this Clax (${u.host})` : u.host; };
   /** How a link to CLAXDEV opens: in the top window on the landing page, else in a new tab. */
   const OUT = LANDING ? ' target="_top"' : ' target="_blank" rel="noopener"';
+  /** Whether the sign-in is GitHub's own. The landing page's Clax says which connections it offers
+   * (`/api/hosted/me`, asked at boot): with any but GitHub alone, the page sends to its sign-in page,
+   * which lists them, and names no provider. A copy opened as an artifact cannot ask, and does the same. */
+  let GITHUB_ALONE = LANDING;
   /** The sign-in's path: from the landing page it returns to the person's own copy of this page. */
-  const SIGNIN = LANDING ? "/auth/github?next=/start/" : "/auth/github";
+  const signinPath = () => `${GITHUB_ALONE ? "/auth/github" : "/signin"}${LANDING ? "?next=/start/" : ""}`;
+  /** The sign-in's link, `cls` its classes. */
+  const signinLink = (cls) => `<a class="${cls}" href="${claxAt()}${signinPath()}"${OUT}>${GITHUB_ALONE ? `${GH}Sign in with GitHub` : "Sign in"}</a>`;
   // This page's artifact ID: the first label of its own <ID>.localhost site.
   const ARTIFACT = (/^([a-z0-9]{8,})\./.exec(location.hostname) || [])[1] || "this page";
   /** The page's name in prompts: its <title>, else its heading. */
@@ -235,13 +241,14 @@
 
   const NODES = {
     // Getters: a copy on another hosted Clax names that Clax, known once the shell answers.
-    signin: { kind: "terminal", kicker: "Start", sub: "With your GitHub account",
+    signin: { kind: "terminal", kicker: "Start",
+      get sub() { return GITHUB_ALONE ? "With your GitHub account" : "With your account"; },
       get title() { return `Sign in to ${clax()}`; },
-      get cta() { return `<a class="gh" href="${claxAt()}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>`; },
+      get cta() { return signinLink("gh"); },
       get body() { return `<p>Start with your ${new URL(claxAt()).host} account. It's where your pages get public links, where you share them, and where comments come back from.</p>
-        <a class="gh wide" href="${claxAt()}${SIGNIN}"${OUT}>${GH}Sign in with GitHub</a>
+        ${signinLink("gh wide")}
         ${LANDING && LEGAL ? `<p class="muted-note legal">By signing in, you agree to the <a href="${esc(LEGAL.terms_url)}" target="_blank" rel="noopener">Terms of Service</a> and the <a href="${esc(LEGAL.privacy_url)}" target="_blank" rel="noopener">Privacy Policy</a>.</p>` : ""}
-        ${LANDING ? `<p class="muted-note">You go to GitHub to sign in, then land on your own copy of this page.</p>` : `<p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>`}
+        ${LANDING ? `<p class="muted-note">You ${GITHUB_ALONE ? "go to GitHub to sign in" : "choose how to sign in"}, then land on your own copy of this page.</p>` : `<p class="muted-note">Sign-in opens in a new tab; this one stays here. Come back when you're done.</p>`}
         <p class="muted-note">Already signed in? Press its ✓ to mark it done.</p>`; } },
     install: { kicker: "Bring your own agent", title: "Bring your own agent", sub: "Install the Clax plugin",
       body: `<p>Install the Clax plugin in your agent. Pick yours:</p>` },
@@ -828,11 +835,17 @@
   new ResizeObserver(() => drawEdges()).observe(chart);
   countIdeas();
 
-  // The landing page asks the Clax serving it for the documents signing in agrees to.
+  // The landing page asks the Clax serving it which connections it offers and for the documents signing in agrees to.
   if (LANDING) fetch("/api/hosted/me").then((r) => (r.ok ? r.json() : null)).then((m) => {
-    if (!m?.legal || typeof m.legal.terms_url !== "string" || typeof m.legal.privacy_url !== "string") return;
-    LEGAL = m.legal;
-    if (selected === "signin") { const pb = panel.querySelector(".pb"), top = pb ? pb.scrollTop : 0; select(selected, { quiet: true }); if (pb) pb.scrollTop = top; }
+    if (!m) return;
+    // A server older than `connections` says only whether GitHub's is offered (`github`).
+    GITHUB_ALONE = Array.isArray(m.connections) ? m.connections.length === 1 && m.connections[0].id === "github" : m.github !== false;
+    if (!GITHUB_ALONE && els.signin) {
+      els.signin.querySelector(".s").textContent = NODES.signin.sub;
+      els.signin.querySelector(".cta").innerHTML = NODES.signin.cta;
+    }
+    if (typeof m.legal?.terms_url === "string" && typeof m.legal.privacy_url === "string") LEGAL = m.legal;
+    if ((LEGAL || !GITHUB_ALONE) && selected === "signin") { const pb = panel.querySelector(".pb"), top = pb ? pb.scrollTop : 0; select(selected, { quiet: true }); if (pb) pb.scrollTop = top; }
   }, () => {});
 
   (async () => {

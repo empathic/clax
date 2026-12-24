@@ -209,7 +209,7 @@ impl AgentToken {
 }
 
 /// How a browser signed in, as its `session.start` record names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInVia {
     /// The first person's setup ([`Store::hosted_setup`]).
     Setup,
@@ -219,18 +219,21 @@ pub enum SignInVia {
     Link,
     /// A guest naming themselves.
     Guest,
-    /// A GitHub account ([`Store::github_sign_in`]).
-    GitHub,
+    /// An identity of the connection with this ID
+    /// ([`Store::sign_in_identity`]).
+    Connection(String),
 }
 
 impl SignInVia {
-    pub fn as_str(self) -> &'static str {
+    /// What `session.start` records as `how`: `setup`, `invite`, `link`,
+    /// `guest`, or for a connection its ID (`github` for GitHub's).
+    pub fn as_str(&self) -> &str {
         match self {
             SignInVia::Setup => "setup",
             SignInVia::Invite => "invite",
             SignInVia::Link => "link",
             SignInVia::Guest => "guest",
-            SignInVia::GitHub => "github",
+            SignInVia::Connection(id) => id,
         }
     }
 }
@@ -423,18 +426,6 @@ impl Store {
     /// `NotFound` once setup is done; `invalid_name` for an empty or
     /// invalid name, `name_taken` for a live agent's.
     pub fn hosted_setup(&self, ctx: &AuditCtx, name: &str) -> Result<SignedIn> {
-        self.hosted_setup_via(ctx, name, SignInVia::Setup, &[])
-    }
-
-    /// [`Store::hosted_setup`], its `session.start` naming `how` and
-    /// `extra`.
-    pub(super) fn hosted_setup_via(
-        &self,
-        ctx: &AuditCtx,
-        name: &str,
-        how: SignInVia,
-        extra: &[(&str, serde_json::Value)],
-    ) -> Result<SignedIn> {
         let Some(name) = checked_name(name)? else {
             return Err(CoreError::invalid(
                 "invalid_name",
@@ -447,33 +438,88 @@ impl Store {
         #[cfg(test)]
         self.point("hosted.setup.claim");
         let owner = self.owner_viewer(true)?;
-        let signed = self.with_tx(|tx| {
-            if tx.execute(
-                "INSERT OR IGNORE INTO hosted_setup (id, viewer_id, created_at) VALUES (1, ?1, ?2)",
-                params![owner.id, self.now()],
-            )? == 0
-            {
-                return Err(not_found());
+        self.with_tx(|tx| {
+            self.setup_in(tx, &owner.id, &[name.to_string()])?;
+            self.signed_in(tx, ctx, &owner.id, SignInVia::Setup, &[])
+        })
+    }
+
+    /// Whether setup is still open, read in `tx`.
+    pub(super) fn needs_setup_in(tx: &rusqlite::Connection) -> Result<bool> {
+        Ok(
+            !tx.query_row("SELECT EXISTS (SELECT 1 FROM hosted_setup)", [], |r| {
+                r.get::<_, bool>(0)
+            })?,
+        )
+    }
+
+    /// Does setup in `tx` for the owner's row `owner_id`: claims it once,
+    /// names the owner the first of `names` that is free and valid (the
+    /// last one's refusal when none is), and revokes the owner's approval
+    /// of `*unconnected` (see [`Store::hosted_setup`]).
+    ///
+    /// # Errors
+    /// `NotFound` once setup is done; `invalid_name` or `name_taken` when
+    /// no name of `names` may be the owner's.
+    pub(super) fn setup_in(
+        &self,
+        tx: &Transaction<'_>,
+        owner_id: &str,
+        names: &[String],
+    ) -> Result<()> {
+        if tx.execute(
+            "INSERT OR IGNORE INTO hosted_setup (id, viewer_id, created_at) VALUES (1, ?1, ?2)",
+            params![owner_id, self.now()],
+        )? == 0
+        {
+            return Err(not_found());
+        }
+        // Named by the setup that made it, in its transaction: a setup
+        // that loses the race or fails later names no one.
+        let mut refused = CoreError::invalid("invalid_name", "the first person needs a name");
+        let mut named = false;
+        for name in names {
+            let checked = match checked_name(name) {
+                Ok(Some(n)) => n,
+                Ok(None) => continue,
+                Err(e) => {
+                    refused = e;
+                    continue;
+                }
+            };
+            match super::viewers::name_owner_in(tx, owner_id, Some(checked)) {
+                Ok(_) => {
+                    named = true;
+                    break;
+                }
+                Err(
+                    e @ CoreError::Invalid {
+                        code: "name_taken" | "invalid_name",
+                        ..
+                    },
+                ) => {
+                    refused = e;
+                }
+                Err(e) => return Err(e),
             }
-            // Named by the setup that made it, in its transaction: a setup
-            // that loses the race or fails later names no one.
-            super::viewers::name_owner_in(tx, &owner.id, Some(name))?;
-            // In the setup's transaction: setup is never done while the
-            // owner's agents still hear guests.
-            let ids: Vec<String> = tx
-                .prepare(
-                    "SELECT id FROM approvals
-                     WHERE approver IS NULL AND author = ?1 AND revoked_at IS NULL",
-                )?
-                .query_map(params![clax_core::visibility::UNCONNECTED], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            let now = self.now();
-            for id in ids {
-                super::approvals::revoke_in(self, tx, &AuditCtx::DAEMON, &id, &now)?;
-            }
-            self.signed_in(tx, ctx, &owner.id, how, extra)
-        })?;
-        Ok(signed)
+        }
+        if !named {
+            return Err(refused);
+        }
+        // In the setup's transaction: setup is never done while the
+        // owner's agents still hear guests.
+        let ids: Vec<String> = tx
+            .prepare(
+                "SELECT id FROM approvals
+                 WHERE approver IS NULL AND author = ?1 AND revoked_at IS NULL",
+            )?
+            .query_map(params![clax_core::visibility::UNCONNECTED], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let now = self.now();
+        for id in ids {
+            super::approvals::revoke_in(self, tx, &AuditCtx::DAEMON, &id, &now)?;
+        }
+        Ok(())
     }
 
     /// Who the session whose cookie value is `token` signs in as, while it

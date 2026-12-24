@@ -376,9 +376,10 @@ pub(super) fn name_owner_in(
 /// device-code decisions, its hosted rows (see `fold_hosted`) and its
 /// artifact shares ([`super::shares::fold_shares`]). The elevations it gave
 /// as an artifact's creator are dropped. A row of `from` left in any table
-/// with a `viewer_id` column fails the fold (see `assert_folded`), so a
-/// table added later cannot be missed silently. When `from` is the owner's
-/// row, `into` becomes the owner, as the owner's credentials move to it.
+/// with a `viewer_id` or `account_id` column fails the fold (see
+/// `assert_folded`), so a table added later cannot be missed silently. When
+/// `from` is the owner's row, `into` becomes the owner, as the owner's
+/// credentials move to it.
 ///
 /// The documents and their authors are folded here only for artifacts
 /// whose app data has not moved to a store of its own: the fold is logged
@@ -483,9 +484,10 @@ fn fold(
 
 /// Moves `from`'s hosted rows to `into` in a fold. The owner's row keeps
 /// its credentials: when `from` is the owner's (`from_owner`), its browser
-/// sessions, unused sign-in links, setup and GitHub account move to
-/// `into`, which [`fold`] then makes the owner (a GitHub account `into`
-/// already has stays, and `from`'s is unlinked). Any other row's credentials are forgotten, as
+/// sessions, unused sign-in links, setup and identities move to `into`,
+/// which [`fold`] then makes the owner (an identity of a connection
+/// `into` already has one of stays `into`'s, and `from`'s of it is
+/// unlinked). Any other row's credentials are forgotten, as
 /// its cookies are, so a browser that held them does not become `into`.
 /// Its agreements to the legal documents move, `into`'s own kept.
 fn fold_hosted(
@@ -503,21 +505,21 @@ fn fold_hosted(
             )?;
         }
         tx.execute(
-            "UPDATE OR IGNORE github_identities SET viewer_id = ?2 WHERE viewer_id = ?1",
+            "UPDATE identities SET account_id = ?2 WHERE account_id = ?1
+               AND connection NOT IN (SELECT connection FROM identities WHERE account_id = ?2)",
             ids,
         )?;
     }
-    for table in [
-        "browser_sessions",
-        "signin_links",
-        "hosted_setup",
-        "github_identities",
-    ] {
+    for table in ["browser_sessions", "signin_links", "hosted_setup"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE viewer_id = ?1"),
             params![from.id],
         )?;
     }
+    tx.execute(
+        "DELETE FROM identities WHERE account_id = ?1",
+        params![from.id],
+    )?;
     tx.execute(
         "INSERT OR IGNORE INTO legal_agreements (viewer_id, version, agreed_at, via)
          SELECT ?2, version, agreed_at, via FROM legal_agreements WHERE viewer_id = ?1",
@@ -530,20 +532,26 @@ fn fold_hosted(
     Ok(())
 }
 
-/// Fails unless no table with a `viewer_id` column has a row naming
-/// viewer row `id`: what a fold checks before it deletes the row.
+/// Each table with a column that names a viewer row (`viewer_id`, or
+/// `account_id` as `identities` has it), and that column, by table name.
+fn viewer_columns(c: &rusqlite::Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = c.prepare(
+        "SELECT m.name, p.name FROM sqlite_master m, pragma_table_info(m.name) p
+          WHERE m.type = 'table' AND p.name IN ('viewer_id', 'account_id')
+          ORDER BY m.name, p.name",
+    )?;
+    Ok(stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Fails unless no table that names viewer rows ([`viewer_columns`]) has a
+/// row naming viewer row `id`: what a fold checks before it deletes the
+/// row.
 fn assert_folded(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
-    let tables: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) p
-              WHERE m.type = 'table' AND p.name = 'viewer_id' ORDER BY m.name",
-        )?;
-        stmt.query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-    };
-    for table in tables {
+    for (table, column) in viewer_columns(tx)? {
         let left: bool = tx.query_row(
-            &format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" WHERE viewer_id = ?1)"),
+            &format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" WHERE {column} = ?1)"),
             params![id],
             |r| r.get(0),
         )?;
@@ -815,24 +823,31 @@ impl Store {
         {
             return Ok(v);
         }
-        self.with_tx(|tx| {
-            let made = tx.execute(
-                "INSERT INTO viewers (id, public_id, display_name, created_at, owner, claimed)
-                 SELECT ?1, ?2, NULL, ?3, 1, ?4 WHERE NOT EXISTS (SELECT 1 FROM viewers WHERE owner = 1)",
-                params![clax_core::new_ulid(), new_public_id(), self.now(), browser],
-            )?;
-            // A new owner's row changes who is connected (spec §9.6): an
-            // agent's view read before it marks the owner's own words as
-            // an unconnected author's until the generation moves. With no
-            // view read yet, none is stale, and nothing is rechecked.
-            if made > 0 && self.connected_was_read() {
-                self.visibility_changed();
-            }
-            if browser {
-                tx.execute("UPDATE viewers SET claimed = 1 WHERE owner = 1", [])?;
-            }
-            Ok(owner_row(tx)?.expect("the owner row exists").0)
-        })
+        self.with_tx(|tx| self.owner_viewer_in(tx, browser))
+    }
+
+    /// [`Store::owner_viewer`] in `tx`.
+    pub(super) fn owner_viewer_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        browser: bool,
+    ) -> Result<Viewer> {
+        let made = tx.execute(
+            "INSERT INTO viewers (id, public_id, display_name, created_at, owner, claimed)
+             SELECT ?1, ?2, NULL, ?3, 1, ?4 WHERE NOT EXISTS (SELECT 1 FROM viewers WHERE owner = 1)",
+            params![clax_core::new_ulid(), new_public_id(), self.now(), browser],
+        )?;
+        // A new owner's row changes who is connected (spec §9.6): an
+        // agent's view read before it marks the owner's own words as
+        // an unconnected author's until the generation moves. With no
+        // view read yet, none is stale, and nothing is rechecked.
+        if made > 0 && self.connected_was_read() {
+            self.visibility_changed();
+        }
+        if browser {
+            tx.execute("UPDATE viewers SET claimed = 1 WHERE owner = 1", [])?;
+        }
+        Ok(owner_row(tx)?.expect("the owner row exists").0)
     }
 
     /// Sets the owner's display name (made when missing, as for the CLI:
@@ -983,7 +998,7 @@ impl Store {
     /// every connected, unrevoked person, whose name contains `q` (as
     /// [`Store::search_viewers`] matches it) or whose public ID is `q`,
     /// the owner first, then by name and public ID, each with the avatar
-    /// of the GitHub account linked to them, if any. Reads at most
+    /// of their most recently used unblocked identity, if any. Reads at most
     /// [`MAX_SEARCH_SCAN`] people.
     ///
     /// # Errors
@@ -996,8 +1011,10 @@ impl Store {
         self.with_read(|c| {
             let mut stmt = c.prepare(
                 "SELECT v.public_id, v.display_name, v.owner,
-                        (SELECT gi.avatar_url FROM github_identities gi
-                          WHERE gi.viewer_id = v.id AND gi.blocked_at IS NULL)
+                        (SELECT i.avatar_url FROM identities i
+                          WHERE i.account_id = v.id AND i.blocked_at IS NULL
+                            AND i.avatar_url IS NOT NULL
+                          ORDER BY i.last_used_at DESC LIMIT 1)
                  FROM viewers v
                  WHERE v.owner = 1 OR (v.person = 1 AND v.person_revoked_at IS NULL)
                  ORDER BY v.owner DESC, v.display_name COLLATE NOCASE, v.public_id",
@@ -1036,7 +1053,7 @@ pub struct PersonMatch {
     pub name: Option<String>,
     /// The owner of this Clax.
     pub owner: bool,
-    /// The avatar of the GitHub account linked to them.
+    /// The avatar of their most recently used unblocked identity.
     pub avatar_url: Option<String>,
 }
 
@@ -1440,39 +1457,65 @@ mod tests {
         );
     }
 
-    /// Every table with a `viewer_id` column, each of which `fold` handles.
-    /// A new one fails `every_table_holding_a_viewer_row_is_folded` until
-    /// `fold` handles it and it is listed here.
-    const FOLDED_TABLES: &[&str] = &[
-        "artifact_shares",
-        "browser_sessions",
-        "device_codes",
-        "github_identities",
-        "grants",
-        "hosted_setup",
-        "invites",
-        "legal_agreements",
-        "signin_links",
-        "viewer_cookies",
-        "viewer_seen",
-        "viewer_threads",
+    /// Every table that names viewer rows, with the column that does
+    /// (`viewer_columns`), each of which `fold` handles. A new one fails
+    /// `every_table_holding_a_viewer_row_is_folded` until `fold` handles it
+    /// and it is listed here.
+    const FOLDED_TABLES: &[(&str, &str)] = &[
+        ("artifact_shares", "viewer_id"),
+        ("browser_sessions", "viewer_id"),
+        ("device_codes", "viewer_id"),
+        ("grants", "viewer_id"),
+        ("hosted_setup", "viewer_id"),
+        ("identities", "account_id"),
+        ("invites", "viewer_id"),
+        ("legal_agreements", "viewer_id"),
+        ("signin_links", "viewer_id"),
+        ("viewer_cookies", "viewer_id"),
+        ("viewer_seen", "viewer_id"),
+        ("viewer_threads", "viewer_id"),
     ];
 
     #[test]
     fn every_table_holding_a_viewer_row_is_folded() {
         let (_d, st) = store();
-        let tables: Vec<String> = st
-            .with_read(|c| {
-                let mut stmt = c.prepare(
-                    "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) p
-                      WHERE m.type = 'table' AND p.name = 'viewer_id' ORDER BY m.name",
-                )?;
-                Ok(stmt
-                    .query_map([], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?)
+        let found = st.with_read(super::viewer_columns).unwrap();
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|(table, column)| (table.as_str(), column.as_str()))
+            .collect();
+        assert_eq!(found, FOLDED_TABLES);
+    }
+
+    /// The check a fold makes finds a row left in any table that names
+    /// viewer rows, by either column.
+    #[test]
+    fn a_row_left_in_a_table_the_fold_does_not_know_fails_it() {
+        for column in ["viewer_id", "account_id"] {
+            let (_d, st) = store();
+            let cookie = new_ulid();
+            let safari = st.mint_viewer(&cookie, true).unwrap();
+            st.with_write(|c| {
+                c.execute_batch(&format!(
+                    "CREATE TABLE later ({column} TEXT);
+                     INSERT INTO later VALUES ('{}');",
+                    safari.id
+                ))?;
+                Ok(())
             })
             .unwrap();
-        assert_eq!(tables, FOLDED_TABLES);
+            st.owner_viewer(true).unwrap();
+            assert!(
+                matches!(
+                    st.claim_for_owner(Via::Shell, &cookie),
+                    Err(CoreError::Invalid {
+                        code: "fold_incomplete",
+                        ..
+                    })
+                ),
+                "{column}"
+            );
+        }
     }
 
     #[test]
@@ -1489,8 +1532,8 @@ mod tests {
                      VALUES ('s1', '{f}', 'x', 'y');
                  INSERT INTO signin_links (sha256, viewer_id, created_at, expires_at)
                      VALUES ('l1', '{f}', 'x', 'y');
-                 INSERT INTO github_identities (github_id, viewer_id, login, created_at, signed_in_at)
-                     VALUES (5, '{f}', 'safari', 'x', 'x');
+                 INSERT INTO identities (id, account_id, connection, protocol, subject, handle, created_at)
+                     VALUES ('i5', '{f}', 'github', 'github', '5', 'safari', 'x');
                  INSERT INTO legal_agreements (viewer_id, version, agreed_at, via)
                      VALUES ('{f}', 'v1', 'safari', 'prompt'), ('{f}', 'v2', 'safari', 'prompt'),
                             ('{o}', 'v1', 'owner', 'signin');
@@ -1518,10 +1561,10 @@ mod tests {
             st.with_read(|c| Ok(c.query_row(sql, rusqlite::params![id], |r| r.get(0))?))
                 .unwrap()
         };
-        for table in FOLDED_TABLES {
+        for (table, column) in FOLDED_TABLES {
             assert_eq!(
                 count(
-                    &format!("SELECT COUNT(*) FROM {table} WHERE viewer_id = ?1"),
+                    &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
                     &safari.id
                 ),
                 0,
@@ -1529,7 +1572,7 @@ mod tests {
             );
         }
         // Another browser's credentials do not become the owner's.
-        for table in ["browser_sessions", "signin_links", "github_identities"] {
+        for table in ["browser_sessions", "signin_links"] {
             assert_eq!(
                 count(
                     &format!("SELECT COUNT(*) FROM {table} WHERE viewer_id = ?1"),
@@ -1537,6 +1580,16 @@ mod tests {
                 ),
                 0,
                 "{table}"
+            );
+        }
+        for account in [&owner.id, &safari.id] {
+            assert_eq!(
+                count(
+                    "SELECT COUNT(*) FROM identities WHERE account_id = ?1",
+                    account
+                ),
+                0,
+                "identities"
             );
         }
         let text = |sql: &str, id: &str| -> Option<String> {
@@ -1641,8 +1694,8 @@ mod tests {
                 "INSERT INTO browser_sessions (sha256, viewer_id, created_at, expires_at)
                      VALUES ('s1', '{f}', 'x', 'y');
                  INSERT INTO hosted_setup (id, viewer_id, created_at) VALUES (1, '{f}', 'x');
-                 INSERT INTO github_identities (github_id, viewer_id, login, created_at, signed_in_at)
-                     VALUES (5, '{f}', 'alex', 'x', 'x');",
+                 INSERT INTO identities (id, account_id, connection, protocol, subject, handle, created_at)
+                     VALUES ('i5', '{f}', 'github', 'github', '5', 'alex', 'x');",
                 f = cli.id,
             ))?;
             Ok(())
@@ -1657,11 +1710,15 @@ mod tests {
             }
         );
         let owner = st.owner().unwrap().unwrap();
-        for table in ["browser_sessions", "hosted_setup", "github_identities"] {
+        for (table, column) in [
+            ("browser_sessions", "viewer_id"),
+            ("hosted_setup", "viewer_id"),
+            ("identities", "account_id"),
+        ] {
             let n: i64 = st
                 .with_read(|c| {
                     Ok(c.query_row(
-                        &format!("SELECT COUNT(*) FROM {table} WHERE viewer_id = ?1"),
+                        &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
                         rusqlite::params![owner.id],
                         |r| r.get(0),
                     )?)

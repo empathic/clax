@@ -129,7 +129,9 @@ pub async fn assemble(
 /// Where `/signin?next=` sends a browser signed in as a member: `next` when the
 /// page would go there itself (`safeNext`, `web/shell/src/hosted/next.ts`:
 /// a path of at most 2048 printable ASCII characters that starts with one
-/// `/` and holds no backslash), else `None` and the page is served.
+/// `/` and holds no backslash), else `None` and the page is served. A path
+/// that would start a sign-in ([`crate::connections`]) is `/` instead:
+/// whoever wrote the link chooses no account for the person.
 pub fn signed_in_next(query: Option<&str>) -> Option<String> {
     let next = param(query, "next")?;
     let ok = !next.is_empty()
@@ -138,6 +140,9 @@ pub fn signed_in_next(query: Option<&str>) -> Option<String> {
         && !next.starts_with("//")
         && !next.contains('\\')
         && next.bytes().all(|b| (0x20..=0x7e).contains(&b));
+    if ok && crate::connections::starts_sign_in(&next) {
+        return Some("/".into());
+    }
     ok.then_some(next)
 }
 
@@ -219,6 +224,10 @@ mod tests {
             Some("/site-signin?host=x")
         );
         assert_eq!(signed_in_next(Some("next=/")).as_deref(), Some("/"));
+        assert_eq!(
+            signed_in_next(Some("next=%2Fauth%2Fbluesky%3Fhint%3Dmallory.test")).as_deref(),
+            Some("/")
+        );
         for q in [
             "",
             "next=",

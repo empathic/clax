@@ -384,8 +384,9 @@ impl Store {
                     let login = github_login(login)?;
                     let known: Option<String> = tx
                         .query_row(
-                            "SELECT viewer_id FROM github_identities
-                              WHERE lower(login) = ?1 ORDER BY signed_in_at DESC LIMIT 1",
+                            "SELECT account_id FROM identities
+                              WHERE connection = 'github' AND lower(handle) = ?1
+                              ORDER BY last_used_at DESC LIMIT 1",
                             params![login],
                             |r| r.get(0),
                         )
@@ -581,11 +582,11 @@ impl Store {
     pub fn share_candidates(&self) -> Result<Vec<ShareCandidate>> {
         self.with_read(|c| {
             let mut stmt = c.prepare(
-                "SELECT v.public_id, v.display_name, gi.login FROM viewers v
-                   LEFT JOIN github_identities gi ON gi.viewer_id = v.id
+                "SELECT v.public_id, v.display_name, gi.handle FROM viewers v
+                   LEFT JOIN identities gi ON gi.account_id = v.id AND gi.connection = 'github'
                   WHERE v.person = 1 AND v.owner = 0 AND v.person_revoked_at IS NULL
                     AND gi.blocked_at IS NULL
-                  ORDER BY lower(COALESCE(v.display_name, gi.login, '')), v.public_id",
+                  ORDER BY lower(COALESCE(v.display_name, gi.handle, '')), v.public_id",
             )?;
             Ok(stmt
                 .query_map([], |r| {
@@ -604,7 +605,7 @@ impl Store {
 #[warn(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use crate::github::GitHubUser;
+    use crate::identities::GitHubUser;
     use crate::people::InvitePerson;
     use crate::test_util::{DAEMON, artifact, store};
     use clax_core::rights::RightType;
@@ -630,7 +631,8 @@ mod tests {
     fn hosted() -> (tempfile::TempDir, Store, String) {
         let (d, st) = store();
         st.hosted_setup(DAEMON, "Ada").unwrap();
-        let (signed, _) = st.github_sign_in(DAEMON, &gh(7, "sam-lee"), false).unwrap();
+        let (signed, _) =
+            crate::test_util::github_sign_in(&st, DAEMON, &gh(7, "sam-lee"), false).unwrap();
         (d, st, signed.who.viewer.public_id)
     }
 
@@ -696,7 +698,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .find(|p| p.viewer.public_id == sam);
-        assert_eq!(row.unwrap().rights, crate::github::member_rights());
+        assert_eq!(row.unwrap().rights, crate::identities::member_rights());
         let s = st.artifact_shares(a).unwrap().remove(0);
         st.unshare_artifact(DAEMON, a, &s.id).unwrap();
         assert!(
@@ -725,9 +727,8 @@ mod tests {
             (s.person.as_deref(), s.created_by.as_deref()),
             (None, Some("u_x"))
         );
-        let (signed, _) = st
-            .github_sign_in(DAEMON, &gh(42, "octo-cat"), false)
-            .unwrap();
+        let (signed, _) =
+            crate::test_util::github_sign_in(&st, DAEMON, &gh(42, "octo-cat"), false).unwrap();
         let octo = signed.who.viewer.public_id;
         assert!(may(&st, &octo, RightType::Comments, "write", a));
         let s = st.artifact_shares(a).unwrap().remove(0);
@@ -756,11 +757,9 @@ mod tests {
         assert!(may(&st, &octo, RightType::Artifacts, "update", b));
         // The account renames; someone else takes the login and signs up:
         // they inherit nothing.
-        st.github_sign_in(DAEMON, &gh(42, "octo-renamed"), false)
-            .unwrap();
-        let (other, _) = st
-            .github_sign_in(DAEMON, &gh(99, "octo-cat"), false)
-            .unwrap();
+        crate::test_util::github_sign_in(&st, DAEMON, &gh(42, "octo-renamed"), false).unwrap();
+        let (other, _) =
+            crate::test_util::github_sign_in(&st, DAEMON, &gh(99, "octo-cat"), false).unwrap();
         let other = other.who.viewer.public_id;
         assert!(!may(&st, &other, RightType::Artifacts, "read", a));
         assert!(!may(&st, &other, RightType::Artifacts, "read", b));
@@ -782,7 +781,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(s.person, None, "the login is linked to no one yet");
-        st.github_sign_in(DAEMON, &gh(1, "ada-gh"), true).unwrap();
+        crate::test_util::github_sign_in(&st, DAEMON, &gh(1, "ada-gh"), true).unwrap();
         let owner = st.owner().unwrap().unwrap().public_id;
         let shares = st.artifact_shares(a).unwrap();
         assert_eq!(shares.len(), 1);

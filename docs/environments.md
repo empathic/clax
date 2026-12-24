@@ -119,7 +119,7 @@ for (`read:user`) and no other setting beyond these:
 | preview | `https://PREVIEW_HOST_ZONE` | `https://PREVIEW_HOST_ZONE/auth/github/callback` | **on** |
 
 Clax sends `redirect_uri=<public origin>/auth/github/callback`
-(`crates/clax-server/src/github.rs`). With wildcard matching on, GitHub
+(`crates/clax-server/src/connections.rs`). With wildcard matching on, GitHub
 takes any subdomain of the callback URL's host with the same port and a
 path at or under its path, so the one App serves every
 `https://pr-<N>.PREVIEW_HOST_ZONE` and `https://dev.PREVIEW_HOST_ZONE`
@@ -128,6 +128,20 @@ path at or under its path, so the one App serves every
 `OAUTH_CLIENT_ID` (GitHub refuses secret names starting with `GITHUB_`)
 and its client secret the environment's secret `OAUTH_CLIENT_SECRET`, which
 the workflows pass to the deploy as `GITHUB_CLIENT_SECRET`.
+
+## Bluesky sign-in
+
+Bluesky sign-in is off in an environment unless its variable `BLUESKY` is
+`1`; it needs no app and no secret. dev and the previews both read the
+environment `preview`'s, so one variable turns it on for dev and every
+preview:
+
+```sh
+gh variable set BLUESKY --env preview --body 1
+```
+
+`staging` and `production` each have their own (`docs/prod.md`). A change
+takes effect at each Worker's next deploy.
 
 ## Credentials
 
