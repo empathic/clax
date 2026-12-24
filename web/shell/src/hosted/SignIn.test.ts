@@ -318,11 +318,23 @@ describe("sign-in by the server's connections", () => {
   };
   const submitHint = (m: Awaited<ReturnType<typeof signedOutAt>>, typed: string) => {
     const form = m.root.querySelector<HTMLFormElement>("[data-testid=bluesky-signin-form]")!;
-    const input = form.querySelector<HTMLInputElement>("input[name=hint]")!;
+    const input = form.querySelector<HTMLInputElement>("input[type=text]")!;
     input.value = typed;
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
     form.requestSubmit();
   };
+  // What each submitted form the page let go sent: its method, its action and
+  // its fields. Read past the page's own handlers, where jsdom submits nothing.
+  const posted: [method: string, action: string | null, fields: Record<string, FormDataEntryValue>][] = [];
+  const submitted = (e: Event) => {
+    if (e.defaultPrevented) return;
+    e.preventDefault();
+    const f = e.target as HTMLFormElement;
+    posted.push([f.method, f.getAttribute("action"), Object.fromEntries(new FormData(f))]);
+  };
+  beforeEach(() => { posted.length = 0; window.addEventListener("submit", submitted); });
+  afterEach(() => window.removeEventListener("submit", submitted));
 
   it("offers_a_button_per_connection_in_the_servers_order", async () => {
     const m = await signedOutAt("/signin?next=%2Fa%2Fx", { github: true, connections: [GH, { id: "acme", protocol: "atproto", label: "Acme", needs_handle: false }] });
@@ -347,10 +359,9 @@ describe("sign-in by the server's connections", () => {
     expect(m.root.textContent).toContain("You are not signed in. Ask someone here for an invite");
   });
 
-  it("bluesky_form_carries_the_handle_without_its_at_and_the_next", async () => {
-    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
+  it("bluesky_form_posts_the_handle_without_its_at_and_the_next", async () => {
     const m = await signedOutAt("/signin?next=%2Fa%2Fx%3Fy%3D1", { connections: [GH, BSKY] });
-    const input = m.root.querySelector<HTMLInputElement>("[data-testid=bluesky-signin-form] input[name=hint]")!;
+    const input = m.root.querySelector<HTMLInputElement>("[data-testid=bluesky-signin-form] input[type=text]")!;
     expect(input.placeholder).toBe("you.bsky.social");
     expect([input.autocomplete, input.getAttribute("autocapitalize"), input.getAttribute("spellcheck")]).toEqual(["username", "off", "false"]);
     expect(input.labels?.[0]?.textContent).toContain("Bluesky handle or DID");
@@ -358,10 +369,10 @@ describe("sign-in by the server's connections", () => {
     expect(m.root.querySelector("[data-testid=bluesky-signin]")!.textContent).toBe("Continue with Bluesky");
     expect(document.activeElement, "the handle field is not focused first").not.toBe(input);
     submitHint(m, "  @Alice.bsky.social ");
-    expect(assign).toHaveBeenLastCalledWith("/auth/bluesky?next=%2Fa%2Fx%3Fy%3D1&hint=Alice.bsky.social");
+    expect(posted).toEqual([["post", "/auth/bluesky", { hint: "Alice.bsky.social", next: "/a/x?y=1" }]]);
     m.unmount();
     submitHint(await signedOutAt("/signin?next=%2Fa%2Fx%3Fy%3D1", { connections: [GH, BSKY] }), "did:plc:a+b");
-    expect(assign).toHaveBeenLastCalledWith("/auth/bluesky?next=%2Fa%2Fx%3Fy%3D1&hint=did%3Aplc%3Aa%2Bb");
+    expect(posted.at(-1)).toEqual(["post", "/auth/bluesky", { hint: "did:plc:a+b", next: "/a/x?y=1" }]);
   });
 
   /** The connections' controls that are busy, by test ID, and what the page says. */
@@ -373,18 +384,17 @@ describe("sign-in by the server's connections", () => {
   const comeBack = () => { const e = new Event("pageshow"); Object.defineProperty(e, "persisted", { value: true }); window.dispatchEvent(e); };
 
   it("a_pressed_handle_form_is_busy_says_so_and_starts_one_sign_in", async () => {
-    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await signedOutAt("/signin", { connections: [GH, BSKY] });
     expect(pending(m)).toEqual([[], ""]);
     submitHint(m, "alice.bsky.social");
     expect(pending(m)).toEqual([["bluesky-signin"], "Signing in with Bluesky…"]);
     expect(m.root.querySelector("[data-testid=bluesky-signin]")!.classList.contains("busy-able")).toBe(true);
     submitHint(m, "alice.bsky.social");
-    expect(assign).toHaveBeenCalledTimes(1);
+    expect(posted).toHaveLength(1);
     comeBack();
     expect(pending(m)).toEqual([[], ""]);
     submitHint(m, "alice.bsky.social");
-    expect(assign).toHaveBeenCalledTimes(2);
+    expect(posted).toHaveLength(2);
   });
 
   it("a_pressed_connection_link_alone_is_busy_until_the_page_comes_back_from_history", async () => {
@@ -413,26 +423,24 @@ describe("sign-in by the server's connections", () => {
 
   it("another_atproto_connection_gets_no_bluesky_copy", async () => {
     const m = await signedOutAt("/signin", { connections: [{ id: "acme", protocol: "atproto", label: "Acme", needs_handle: true }] });
-    const input = m.root.querySelector<HTMLInputElement>("[data-testid=acme-signin-form] input[name=hint]")!;
+    const input = m.root.querySelector<HTMLInputElement>("[data-testid=acme-signin-form] input[type=text]")!;
     expect(input.placeholder).toBe("");
     expect(input.labels?.[0]?.textContent).toContain("Acme handle or DID");
     expect(m.root.textContent).not.toContain("bsky.social");
   });
 
   it("bluesky_form_omits_an_empty_hint", async () => {
-    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await signedOutAt("/signin", { connections: [BSKY] });
     submitHint(m, "   ");
-    expect(assign).toHaveBeenLastCalledWith("/auth/bluesky");
+    expect(posted).toEqual([["post", "/auth/bluesky", {}]]);
     expect(m.root.textContent).toContain("Left empty, you choose your account at bsky.social.");
   });
 
   it("device_page_offers_each_connection_returning_to_the_code", async () => {
-    const assign = vi.spyOn(nav, "assign").mockImplementation(() => {});
     const m = await signedOutAt("/device?code=WXYZ-4821", { connections: [GH, BSKY] });
     expect(m.root.querySelector("[data-testid=github-signin]")!.getAttribute("href")).toBe("/auth/github?next=%2Fdevice%3Fcode%3DWXYZ-4821");
     submitHint(m, "@alice.bsky.social");
-    expect(assign).toHaveBeenLastCalledWith("/auth/bluesky?next=%2Fdevice%3Fcode%3DWXYZ-4821&hint=alice.bsky.social");
+    expect(posted).toEqual([["post", "/auth/bluesky", { hint: "alice.bsky.social", next: "/device?code=WXYZ-4821" }]]);
   });
 });
 

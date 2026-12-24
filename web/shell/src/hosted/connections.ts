@@ -1,9 +1,11 @@
 // Where a sign-in by a connection starts (crates/clax-server, the
-// connections' routes): `GET /auth/{id}`, with `?next=<path>` for where the
-// sign-in returns to (a path `./next` `safeNext` took) and, for a connection
-// whose sign-in starts from a handle (`needs_handle`: Bluesky's), `&hint=`
-// with the handle or DID typed. The hint is optional: without one, a
-// Bluesky sign-in starts at bsky.social.
+// connections' routes): a link to `GET /auth/{id}`, with `?next=<path>` for
+// where the sign-in returns to (a path `./next` `safeNext` took); or, for a
+// connection whose sign-in starts from a handle (`needs_handle`: Bluesky's),
+// a form posted to `/auth/{id}` with the fields `hint`, the handle or DID
+// typed, and `next`. The server takes a hint from that form alone, never
+// from a link, which would name its author's choice of account. The hint is
+// optional: without one, a Bluesky sign-in starts at bsky.social.
 import type { Connection, HostedMe } from "./api";
 
 /** GitHub, as a server older than connections offers it (`github: true`). */
@@ -22,14 +24,20 @@ export function handleHint(raw: string | null | undefined): string {
   return (raw ?? "").trim().replace(/^@/, "").trim();
 }
 
-/** The address that starts a sign-in with `c`, returning to `next`, with
- * `hint` when `c` takes one and it is not empty. */
-export function signInHref(c: Connection, next: string | null, hint?: string | null): string {
-  const q: string[] = [];
-  if (next !== null) q.push(`next=${encodeURIComponent(next)}`);
-  const h = c.needs_handle ? handleHint(hint) : "";
-  if (h) q.push(`hint=${encodeURIComponent(h)}`);
-  return `/auth/${encodeURIComponent(c.id)}${q.length ? `?${q.join("&")}` : ""}`;
+/** The address that starts a sign-in with `c`, returning to `next`: a link's,
+ * or, with no `next`, the action of `c`'s form (`signInFields`). */
+export function signInHref(c: Connection, next: string | null): string {
+  return `/auth/${encodeURIComponent(c.id)}${next === null ? "" : `?next=${encodeURIComponent(next)}`}`;
+}
+
+/** What the form of a connection that takes a handle posts, by field name:
+ * the handle typed, unless empty, and `next`, unless null. */
+export function signInFields(typed: string | null | undefined, next: string | null): [name: string, value: string][] {
+  const fields: [string, string][] = [];
+  const hint = handleHint(typed);
+  if (hint) fields.push(["hint", hint]);
+  if (next !== null) fields.push(["next", next]);
+  return fields;
 }
 
 /** The connections' labels as a person reads them: "GitHub", "GitHub or Bluesky", "GitHub, Bluesky or Acme". */

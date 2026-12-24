@@ -6,8 +6,8 @@
 // 2048 characters that starts with one `/`, holds no backslash, control
 // character or anything past ASCII, resolves on this origin, and is none
 // of the routes that start or finish a sign-in (`/auth/…`, as that file's
-// `starts_sign_in` reads it: a page that went there itself would pass for
-// the person's choice of account, whoever wrote `next`). Anything else,
+// `starts_sign_in` reads it: a sign-in ends on a page, never in
+// another sign-in, whoever wrote `next`). Anything else,
 // absent included, is null: the page goes where it went before.
 
 const MAX_NEXT = 2048;

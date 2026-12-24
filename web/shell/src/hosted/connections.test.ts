@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Connection, HostedMe } from "./api";
-import { connectionsOf, GITHUB, handleHint, labelList, signInHref } from "./connections";
+import { connectionsOf, GITHUB, handleHint, labelList, signInFields, signInHref } from "./connections";
 
 const base: HostedMe = { origin: "https://clax.example", setup_open: false, signed_in: false, member: false, person: null };
 const bluesky: Connection = { id: "bluesky", protocol: "atproto", label: "Bluesky", needs_handle: true };
@@ -33,16 +33,16 @@ describe("where a sign-in starts", () => {
     expect(signInHref({ ...GITHUB, id: "acme okta" }, null)).toBe("/auth/acme%20okta");
   });
 
-  it("carries a handle connection's hint, trimmed, without a leading @, encoded", () => {
-    expect(signInHref(bluesky, "/device?code=AB", "  @alice.bsky.social ")).toBe("/auth/bluesky?next=%2Fdevice%3Fcode%3DAB&hint=alice.bsky.social");
-    expect(signInHref(bluesky, null, "did:plc:ab&c=d")).toBe("/auth/bluesky?hint=did%3Aplc%3Aab%26c%3Dd");
+  it("is posted the handle, trimmed, without a leading @, and next", () => {
+    expect(signInHref(bluesky, null)).toBe("/auth/bluesky");
+    expect(signInFields("  @alice.bsky.social ", "/device?code=AB")).toEqual([["hint", "alice.bsky.social"], ["next", "/device?code=AB"]]);
+    expect(signInFields("did:plc:ab&c=d", null)).toEqual([["hint", "did:plc:ab&c=d"]]);
   });
 
-  it("omits an empty hint, and any hint for a connection that takes none", () => {
-    expect(signInHref(bluesky, "/x", "")).toBe("/auth/bluesky?next=%2Fx");
-    expect(signInHref(bluesky, null, " @ ")).toBe("/auth/bluesky");
-    expect(signInHref(bluesky, null)).toBe("/auth/bluesky");
-    expect(signInHref(GITHUB, null, "octo")).toBe("/auth/github");
+  it("is posted no empty handle, and no next when there is none", () => {
+    expect(signInFields("", "/x")).toEqual([["next", "/x"]]);
+    expect(signInFields(" @ ", null)).toEqual([]);
+    expect(signInFields(undefined, null)).toEqual([]);
   });
 
   it("takes a hint as typed", () => {

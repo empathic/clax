@@ -4,24 +4,43 @@
 //! daemon's public origin is `http://localhost:<port>`, so it signs in as
 //! atproto's loopback client, whose callback is on `127.0.0.1`, and ends
 //! signed in on `localhost`, where the browser may write; a new account is
-//! a member at once; a start another site's page began starts nothing; a
+//! a member at once; a link that names an account, and a start another
+//! site's page began, start nothing; a
 //! callback naming another issuer is refused before any code exchange; and
 //! a client's starts draw on its sign-in budget.
 
 use crate::common::hop_target;
 use clax_core::working::ManualClock;
+use clax_http::atproto::{Atproto, Config, Fetch, FetchError, Request, ReqwestFetch, Response};
 use clax_testkit::TestServer;
 use clax_testkit::atproto::FakeAtproto;
 use reqwest::header::{COOKIE, HOST, LOCATION, ORIGIN, SET_COOKIE};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ALICE: &str = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
+
+/// The way to the fake network, counting the requests that take it.
+#[derive(Default)]
+struct Counted {
+    fetch: ReqwestFetch,
+    requests: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Fetch for Counted {
+    async fn fetch(&self, req: Request, max_body: usize) -> Result<Response, FetchError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        self.fetch.fetch(req, max_body).await
+    }
+}
 
 struct Site {
     ts: TestServer,
     clock: Arc<ManualClock>,
     fake: FakeAtproto,
+    sent: Arc<Counted>,
     http: reqwest::Client,
 }
 
@@ -47,7 +66,18 @@ impl Site {
         fake.account(ALICE, "alice.test", Some("Alice"));
         let clock = Arc::new(ManualClock::at("2026-12-10T10:00:00Z"));
         let limits: Arc<dyn clax_core::working::Clock> = clock.clone();
-        let bluesky = fake.bluesky();
+        let sent = Arc::new(Counted::default());
+        // As `FakeAtproto::bluesky`, through `sent`.
+        let config = Config {
+            dns_base: format!("{}/dns-query", fake.base),
+            plc_base: format!("{}/plc", fake.base),
+            appview_base: fake.base.clone(),
+            entryway: fake.base.clone(),
+            allow_insecure: true,
+            ..Config::default()
+        };
+        let bluesky =
+            clax_http::connections::bluesky::Bluesky::new(Atproto::new(config, sent.clone()));
         let ts = TestServer::spawn_hosted_with(clock.clone(), Some("the setup secret"), move |s| {
             let origin = format!("http://localhost:{}", s.port);
             let h = clax_http::hosted::Hosted::new(&origin, Some("the setup secret"))
@@ -65,8 +95,14 @@ impl Site {
             ts,
             clock,
             fake,
+            sent,
             http,
         }
+    }
+
+    /// How many requests the daemon sent to the fake network.
+    fn requests(&self) -> usize {
+        self.sent.requests.load(Ordering::SeqCst)
     }
 
     fn port(&self) -> u16 {
@@ -111,14 +147,41 @@ impl Site {
             .await
     }
 
+    /// Submits the sign-in page's form, `fields`, to `host` as a page of
+    /// `origin` that relates to it as `from` (`Sec-Fetch-Site`) says.
+    async fn post_from(
+        &self,
+        host: &str,
+        fields: &[(&str, &str)],
+        origin: &str,
+        from: Option<&str>,
+    ) -> reqwest::Response {
+        let mut r = self
+            .http
+            .post(format!("{}/auth/bluesky", self.ts.base))
+            .header(HOST, host)
+            .header(ORIGIN, origin)
+            .form(fields);
+        if let Some(f) = from {
+            r = r.header("sec-fetch-site", f);
+        }
+        r.send().await.unwrap()
+    }
+
+    /// [`Site::post_from`] the daemon's own sign-in page.
+    async fn start(&self, fields: &[(&str, &str)]) -> reqwest::Response {
+        let origin = format!("http://{}", self.host());
+        self.post_from(&self.host(), fields, &origin, Some("same-origin"))
+            .await
+    }
+
     /// Starts a sign-in for `hint` from the sign-in page and follows it to
     /// the callback the fake authorization server sends the browser to:
     /// the callback's path and query, and the flow cookie, which the
     /// public host holds.
     async fn authorized(&self, hint: &str) -> (String, String) {
         self.clock.advance(60);
-        let start = format!("/auth/bluesky?hint={hint}&next=%2Fgallery");
-        let res = self.get(&start, None).await;
+        let res = self.start(&[("hint", hint), ("next", "/gallery")]).await;
         assert_eq!(res.status(), 303, "{}", res.text().await.unwrap());
         let flow = cookie_of(&res, "clax_flow_bluesky").expect("a flow cookie");
         let authorize = url::Url::parse(&location(&res)).unwrap();
@@ -247,7 +310,8 @@ async fn a_browser_signed_in_through_the_loopback_client_may_write() {
 /// A start that another site's page began names the page's choice of
 /// account, not the person's: it starts nothing, resolves nothing, and
 /// goes to the sign-in page. One from the daemon's own page, or from the
-/// person, starts.
+/// person, starts: the sign-in page's form with the account it names, or a
+/// `GET` that names none.
 #[tokio::test]
 async fn a_start_from_another_site_goes_to_the_sign_in_page_and_starts_nothing() {
     let site = Site::new().await;
@@ -269,19 +333,75 @@ async fn a_start_from_another_site_goes_to_the_sign_in_page_and_starts_nothing()
             assert_eq!(location(&res), to, "{from} {path}");
             assert!(!res.headers().contains_key(SET_COOKIE), "{from} {path}");
         }
+        // The form: refused at the gate by its `Origin`, and by
+        // `Sec-Fetch-Site` where the `Origin` is the daemon's own.
+        let fields = [("hint", "nobody.test"), ("next", "/device?code=X")];
+        for origin in ["https://evil.example", "null"] {
+            let res = site.post_from(&host, &fields, origin, Some(from)).await;
+            assert_eq!(res.status(), 403, "{from} {origin}");
+            assert!(!res.headers().contains_key(SET_COOKIE), "{from} {origin}");
+            let refused: Value = res.json().await.unwrap();
+            assert_eq!(refused["error"]["code"], "forbidden_origin", "{refused}");
+        }
+        let own = format!("http://{host}");
+        let res = site.post_from(&host, &fields, &own, Some(from)).await;
+        assert_eq!(res.status(), 303, "{from}");
+        assert_eq!(location(&res), "/signin?next=%2Fdevice%3Fcode%3DX");
+        assert!(!res.headers().contains_key(SET_COOKIE), "{from}");
+    }
+    assert_eq!(site.requests(), 0);
+    let own = format!("http://{host}");
+    for from in [Some("same-origin"), None] {
+        let res = site
+            .post_from(&host, &[("hint", "alice.test")], &own, from)
+            .await;
+        begun(&site, &res);
+        assert!(site.requests() > 0);
     }
     for from in [Some("same-origin"), Some("none"), None] {
         let res = site
-            .get_from(&host, "/auth/bluesky?hint=alice.test", None, from)
+            .get_from(&host, "/auth/bluesky?next=%2Fgallery", None, from)
             .await;
-        assert_eq!(res.status(), 303, "{from:?}");
-        assert!(
-            location(&res).starts_with(&site.fake.base),
-            "{from:?}: {}",
-            location(&res)
-        );
-        assert!(cookie_of(&res, "clax_flow_bluesky").is_some(), "{from:?}");
+        begun(&site, &res);
     }
+    // An empty hint is none.
+    begun(&site, &site.start(&[("hint", " ")]).await);
+    begun(&site, &site.get("/auth/bluesky?hint=", None).await);
+}
+
+/// `res` started a flow: it goes to the provider, with the flow cookie.
+fn begun(site: &Site, res: &reqwest::Response) {
+    assert_eq!(res.status(), 303);
+    let to = location(res);
+    assert!(to.starts_with(&site.fake.base), "{to}");
+    assert!(cookie_of(res, "clax_flow_bluesky").is_some());
+}
+
+/// A link names its author's choice of account, wherever the daemon's own
+/// pages show it: a `GET` with a hint starts nothing, resolves nothing, and
+/// goes to the sign-in page, which the person's own typed address does too.
+#[tokio::test]
+async fn a_link_that_names_an_account_goes_to_the_sign_in_page_and_starts_nothing() {
+    let site = Site::new().await;
+    let host = site.host();
+    // More than the sign-in budget holds: none of these draws on it.
+    for from in [Some("same-origin"), Some("none"), None].repeat(4) {
+        for (path, to) in [
+            (
+                "/auth/bluesky?hint=alice.test&next=%2Fdevice%3Fcode%3DX",
+                "/signin?next=%2Fdevice%3Fcode%3DX",
+            ),
+            (&*format!("/auth/bluesky?hint={ALICE}"), "/signin"),
+            ("/auth/bluesky?hint=%40", "/signin"),
+        ] {
+            let res = site.get_from(&host, path, None, from).await;
+            assert_eq!(res.status(), 303, "{from:?} {path}");
+            assert_eq!(location(&res), to, "{from:?} {path}");
+            assert!(!res.headers().contains_key(SET_COOKIE), "{from:?} {path}");
+        }
+    }
+    assert_eq!(site.requests(), 0);
+    begun(&site, &site.start(&[("hint", ALICE)]).await);
 }
 
 /// A start on `127.0.0.1`, whoever began it, starts nothing there: it goes
@@ -306,6 +426,15 @@ async fn a_start_off_the_public_origin_goes_to_its_sign_in_page() {
         );
         assert!(!res.headers().contains_key(SET_COOKIE), "{from:?}");
     }
+    let own = format!("http://{}", site.host());
+    let fields = [("hint", "alice.test"), ("next", "/gallery")];
+    let res = site
+        .post_from(&site.loopback(), &fields, &own, Some("cross-site"))
+        .await;
+    assert_eq!(res.status(), 303);
+    assert_eq!(location(&res), format!("{own}/signin?next=%2Fgallery"));
+    assert!(!res.headers().contains_key(SET_COOKIE));
+    assert_eq!(site.requests(), 0);
 }
 
 #[tokio::test]
@@ -348,10 +477,7 @@ async fn a_callback_from_another_issuer_is_refused() {
 async fn a_failed_start_tries_again_from_the_sign_in_page_toward_next() {
     let site = Site::new().await;
     let res = site
-        .get(
-            "/auth/bluesky?hint=nobody.test&next=%2Fdevice%3Fcode%3DX",
-            None,
-        )
+        .start(&[("hint", "nobody.test"), ("next", "/device?code=X")])
         .await;
     assert_eq!(res.status(), 400);
     let page = res.text().await.unwrap();
@@ -374,17 +500,17 @@ async fn a_clients_starts_draw_on_its_sign_in_budget() {
     // Ten starts in a burst resolve the handle; the next is refused before
     // it fetches anything.
     for n in 0..10 {
-        let res = site.get("/auth/bluesky?hint=alice.test", None).await;
+        let res = site.start(&[("hint", "alice.test")]).await;
         assert_eq!(res.status(), 303, "start {n}");
     }
-    let res = site.get("/auth/bluesky?hint=alice.test", None).await;
+    let res = site.start(&[("hint", "alice.test")]).await;
     assert_eq!(res.status(), 429);
     assert!(cookie_of(&res, "clax_flow_bluesky").is_none());
     let page = res.text().await.unwrap();
     assert!(page.contains("Too many sign-ins"), "{page}");
     // The budget comes back with time.
     site.clock.advance(60);
-    let res = site.get("/auth/bluesky?hint=alice.test", None).await;
+    let res = site.start(&[("hint", "alice.test")]).await;
     assert_eq!(res.status(), 303);
 }
 

@@ -1847,19 +1847,29 @@ from a handle, as Bluesky's does); an empty list offers none. `github`
 `connections`. Sign-up is free through every connection: a new
 identity's first sign-in makes a member's account for it.
 
-- `GET /auth/<id>[?next=<path>][&hint=<handle or DID>]` starts connection
+- `GET /auth/<id>[?next=<path>]` starts connection
   `<id>`'s sign-in and redirects (303) to its provider, returning at the
   end to `next` (a path on the public origin, as `/site-signin`'s; else
-  the gallery, and so for a path under `/auth/`). `hint`, read only by a
-  connection that `needs_handle`, is
-  trimmed, a leading `@` dropped, and lowercased unless it is a DID; empty,
-  the sign-in starts at the provider's own page (Bluesky's at
-  `bsky.social`). 404 (JSON) for a connection the daemon does not offer.
-  Such a start resolves the handle, so it draws on the client's sign-in
-  budget; and one that a page of another site or origin began
-  (`Sec-Fetch-Site`) starts no flow, sets no cookie and redirects (303) to
-  `/signin?next=<next>`, where the person starts it themself: that page
-  would else choose the account the browser is signed in as.
+  the gallery, and so for a path under `/auth/`). 404 (JSON) for a
+  connection the daemon does not offer. For one that `needs_handle`, it
+  starts at the provider's own page (Bluesky's at `bsky.social`), where
+  the person chooses their account.
+- `POST /auth/<id>`, a form (`application/x-www-form-urlencoded`) of
+  `hint` (a handle or DID) and `next`, each optional, starts the sign-in of
+  a connection that `needs_handle` as the account `hint` names, and answers
+  as the `GET` does. `hint` is trimmed, a leading `@` dropped, and
+  lowercased unless it is a DID; empty, the sign-in starts as the `GET`'s.
+  As any change, it needs `Origin` equal to the public origin (else 403
+  `forbidden_origin`). 405 for a connection that takes no handle, which
+  ignores a `hint`.
+- Only that form, the sign-in page's, names an account: whoever names it
+  chooses which account the browser is signed in as. For a connection that
+  `needs_handle`, a `GET` with a `hint`, which any link can be, and a start
+  by either method that a page of another site or origin began
+  (`Sec-Fetch-Site`) start no flow, set no cookie and redirect (303) to
+  `/signin?next=<next>`, where the person starts it themself. A start they
+  do not turn away reaches the provider, so it draws on the client's
+  sign-in budget.
 - `GET /auth/<id>/callback` is where the provider returns the browser; it
   signs it in, ending the session it held before, and answers a small HTML
   page (200, no `Location`) that goes on to `next` at once: a redirect
@@ -1872,7 +1882,7 @@ identity's first sign-in makes a member's account for it.
   itself on the public origin, where the browser is signed in. With Bluesky offered on an `https` origin, `GET
   /oauth/client-metadata.json` serves its AT Protocol client metadata (404
   otherwise).
-- Both are browser navigations, so a failure is an HTML page, not JSON,
+- All are browser navigations, so a failure is an HTML page, not JSON,
   naming the connection, with a link to sign in again with it and one to
   the other ways (`/signin`), each returning to `next`: 400 for a hint
   that names no account (or is none), or a callback that is not the

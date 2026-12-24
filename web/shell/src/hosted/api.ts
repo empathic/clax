@@ -22,7 +22,7 @@ export type ConnectionProtocol = "github" | "atproto";
 /** A way to sign in that the instance offers: its stable ID (the path of
  * `GET /auth/{id}`), its protocol, the name a person knows it by, and
  * whether its sign-in starts from a handle the person types
- * (`needs_handle`: Bluesky's, sent as `&hint=`). */
+ * (`needs_handle`: Bluesky's, posted as `hint`). */
 export type Connection = { id: string; protocol: ConnectionProtocol; label: string; needs_handle: boolean };
 /** `GET /api/hosted/me`; `member` is whether the browser is signed in as a
  * member (the owner or a connected person), the only browser `/` opens the

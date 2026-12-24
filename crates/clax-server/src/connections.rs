@@ -1,6 +1,8 @@
 //! Sign-in through a connection on a hosted daemon
-//! ([`clax_http::connections`]): `GET /auth/{connection}[?next=<path>][&hint=<handle>]`
-//! ([`start`]) and `GET /auth/{connection}/callback` ([`callback`]),
+//! ([`clax_http::connections`]): `GET /auth/{connection}[?next=<path>]`
+//! ([`start`]), `POST /auth/{connection}` ([`start_by_form`]), for a
+//! connection whose sign-in starts from a handle, and
+//! `GET /auth/{connection}/callback` ([`callback`]),
 //! dispatched through the daemon's registry
 //! ([`clax_http::hosted::Hosted::connections`]); 404 for a connection it
 //! does not offer. GitHub's are `/auth/github` and
@@ -11,18 +13,24 @@
 //!   minutes, MACed with a key of the daemon token's): `next`, a path on
 //!   the public origin ([`clax_http::site_access::safe_next`]: anything
 //!   else is `/`, and so is a path that would start a sign-in,
-//!   [`starts_sign_in`]) and the connection's own state; and redirects to the provider. `hint`, for a connection whose sign-in
-//!   starts from a handle, is trimmed and lowercased (a DID is kept as it
-//!   is), and ignored by any other.
+//!   [`starts_sign_in`]) and the connection's own state; and redirects to the provider.
 //! - A connection whose sign-in starts from a handle lets the caller name
 //!   the account, and so its provider, which may approve at once with no
-//!   one asked. Its start is therefore the daemon's own pages' or the
-//!   person's (a typed address): one that a page of another site or origin
-//!   began ([`clax_http::caller::Initiator::elsewhere`]) starts no flow,
-//!   sets no cookie and fetches nothing, and goes to `/signin?next=<next>`,
-//!   where the person types the handle and presses the button. Otherwise
-//!   any page could sign its visitor's browser in as the page author's
-//!   account (login CSRF).
+//!   one asked. The account is therefore named only by the sign-in page's
+//!   own form: `POST /auth/{connection}` with the fields `hint` (trimmed
+//!   and lowercased; a DID is kept as it is) and `next`, which the gate
+//!   takes only from the public origin ([`clax_http::hosted::gate`]).
+//!   Empty or absent, `hint` names no one, and the sign-in starts at the
+//!   connection's own provider, where the person chooses their account; so
+//!   does a `GET`. A `GET` with a `hint`, which any link can be, and a
+//!   start by either method that a page of another site or origin began
+//!   ([`clax_http::caller::Initiator::elsewhere`]) start no flow, set no
+//!   cookie and fetch nothing, and go to `/signin?next=<next>`, where the
+//!   person types the handle and presses the button. Otherwise a link or a
+//!   page could sign the person's browser in as its author's account (login
+//!   CSRF).
+//! - Any other connection starts by `GET` alone (`POST` is 405) and
+//!   ignores a `hint`.
 //! - The callback opens the flow cookie, has the connection verify the
 //!   callback ([`clax_http::connections::Connection::finish`]), and signs
 //!   the browser in with the identity ([`clax_store::Store::sign_in_identity`]),
@@ -55,7 +63,8 @@
 //! so it answers an HTML page naming the connection, with a link to try
 //! again, not JSON.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::rejection::{FormRejection, QueryRejection};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use clax_http::connections::{
@@ -71,9 +80,8 @@ use std::sync::Arc;
 /// Whether `next`, a path a sign-in may return to, is one of the routes
 /// that start or finish a sign-in (`/auth/…`), as a browser resolves it
 /// and a proxy may normalize it (dot segments, repeated slashes, percent
-/// escapes). No sign-in returns to one: arriving from the daemon's own
-/// page, it would pass for the person's choice of account, whoever wrote
-/// `next`.
+/// escapes). No sign-in returns to one: a sign-in ends on a page, never in
+/// another sign-in, whoever wrote `next`.
 pub(crate) fn starts_sign_in(next: &str) -> bool {
     let Ok(url) = url::Url::parse("http://localhost").and_then(|u| u.join(next)) else {
         return false;
@@ -145,15 +153,38 @@ fn see_other(to: String) -> Response {
     res
 }
 
-/// `GET /auth/{connection}[?next=<path>][&hint=<handle>]`:
-/// starts a sign-in with that connection (see the module docs); 404 for
-/// one the daemon does not offer.
+/// The answer to a start of connection `c` that may not begin here, if it
+/// may not (see the module docs): on a host that is not the public one,
+/// where the flow cookie does not belong, the public origin's sign-in page;
+/// begun by a page of another site or origin, for a connection that takes a
+/// handle, the sign-in page.
+fn turned_away(
+    h: &Hosted,
+    c: &dyn clax_http::connections::Connection,
+    headers: &HeaderMap,
+    next: &str,
+) -> Option<Response> {
+    if off_public_host(h, c, headers) {
+        return Some(see_other(format!(
+            "{}/signin{}",
+            h.origin,
+            next_query(next)
+        )));
+    }
+    (c.needs_handle() && clax_http::caller::Initiator::of(headers).elsewhere())
+        .then(|| see_other(format!("/signin{}", next_query(next))))
+}
+
+/// `GET /auth/{connection}[?next=<path>]`: starts a sign-in with that
+/// connection (see the module docs); 404 for one the daemon does not offer.
+/// With a `hint`, for a connection that takes a handle, it starts nothing
+/// and goes to the sign-in page.
 pub async fn start(
     State(s): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
-    q: Result<Query<BTreeMap<String, String>>, axum::extract::rejection::QueryRejection>,
+    q: Result<Query<BTreeMap<String, String>>, QueryRejection>,
 ) -> Response {
     let Some((h, r)) = connection_of(&s, &id) else {
         return clax_http::error::ApiError::not_found().into_response();
@@ -161,65 +192,107 @@ pub async fn start(
     let c = r.connection;
     let q = q.map(|Query(q)| q).unwrap_or_default();
     let next = return_path(q.get("next").map_or("/", String::as_str));
-    // The flow cookie belongs on the public origin (see the module docs).
-    if off_public_host(&h, c.as_ref(), &headers) {
-        return see_other(format!("{}/signin{}", h.origin, next_query(&next)));
+    if let Some(res) = turned_away(&h, c.as_ref(), &headers, &next) {
+        return res;
     }
-    // The caller names the account: only the daemon's own page, or the
-    // person, may start it (login CSRF; see the module docs).
-    if c.needs_handle() && clax_http::caller::Initiator::of(&headers).elsewhere() {
+    // A link can name an account; only the sign-in page's form may (login
+    // CSRF; see the module docs).
+    if c.needs_handle() && q.get("hint").is_some_and(|raw| !raw.trim().is_empty()) {
         return see_other(format!("/signin{}", next_query(&next)));
     }
-    let hint = if c.needs_handle() {
-        match q.get("hint").map(String::as_str).map(str::trim) {
-            None | Some("") => None,
-            Some(raw) => match clax_http::connections::hint(raw) {
-                Some(h) => Some(h),
-                None => {
-                    return failed(
-                        &h,
-                        c.as_ref(),
-                        Some(&next),
-                        StatusCode::BAD_REQUEST,
-                        &format!("That is not a {} handle.", c.label()),
-                    );
-                }
-            },
-        }
-    } else {
-        None
+    set_out(&s, &h, c.as_ref(), None, next, &headers, &extensions).await
+}
+
+/// `POST /auth/{connection}`, a form of `hint` and `next`, each optional:
+/// starts a sign-in with a connection that takes a handle, as the account
+/// `hint` names (see the module docs); 404 for a connection the daemon does
+/// not offer, 405 for one that takes no handle.
+pub async fn start_by_form(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    form: Result<Form<BTreeMap<String, String>>, FormRejection>,
+) -> Response {
+    let Some((h, r)) = connection_of(&s, &id) else {
+        return clax_http::error::ApiError::not_found().into_response();
     };
+    let c = r.connection;
+    if !c.needs_handle() {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "GET,HEAD")],
+        )
+            .into_response();
+    }
+    let form = match form {
+        Ok(Form(f)) => f,
+        Err(e) => return e.into_response(),
+    };
+    let next = return_path(form.get("next").map_or("/", String::as_str));
+    if let Some(res) = turned_away(&h, c.as_ref(), &headers, &next) {
+        return res;
+    }
+    let hint = match form.get("hint").map(|raw| raw.trim()) {
+        None | Some("") => None,
+        Some(raw) => match clax_http::connections::hint(raw) {
+            Some(hint) => Some(hint),
+            None => {
+                return failed(
+                    &h,
+                    c.as_ref(),
+                    Some(&next),
+                    StatusCode::BAD_REQUEST,
+                    &format!("That is not a {} handle.", c.label()),
+                );
+            }
+        },
+    };
+    let hint = hint.as_deref();
+    set_out(&s, &h, c.as_ref(), hint, next, &headers, &extensions).await
+}
+
+/// Starts connection `c`'s sign-in from `hint` toward `next`, both taken by
+/// the caller: the redirect to the provider with the flow cookie, or the
+/// failure page.
+async fn set_out(
+    s: &AppState,
+    h: &Hosted,
+    c: &dyn clax_http::connections::Connection,
+    hint: Option<&str>,
+    next: String,
+    headers: &HeaderMap,
+    extensions: &axum::http::Extensions,
+) -> Response {
     // A connection that takes a handle resolves it at the start: requests
     // to hosts the caller names, so its starts draw on the client's
     // sign-in budget ([`Attempt::SignIn`]), as callbacks do.
-    if c.needs_handle() && h.attempt(Attempt::SignIn, &headers, &extensions).is_err() {
+    if c.needs_handle() && h.attempt(Attempt::SignIn, headers, extensions).is_err() {
         return failed(
-            &h,
-            c.as_ref(),
+            h,
+            c,
             Some(&next),
             StatusCode::TOO_MANY_REQUESTS,
             "Too many sign-ins from this address. Wait a minute, then try again.",
         );
     }
-    match begin(&s, &h, c.as_ref(), hint.as_deref(), next.clone()).await {
+    match begin(s, h, c, hint, next.clone()).await {
         Ok(begun) => {
             let mut res = see_other(begun.redirect);
             res.headers_mut().append(header::SET_COOKIE, begun.cookie);
             res
         }
-        Err(BeginError::BadHint(why)) => {
-            failed(&h, c.as_ref(), Some(&next), StatusCode::BAD_REQUEST, &why)
-        }
+        Err(BeginError::BadHint(why)) => failed(h, c, Some(&next), StatusCode::BAD_REQUEST, &why),
         Err(BeginError::Upstream) => failed(
-            &h,
-            c.as_ref(),
+            h,
+            c,
             Some(&next),
             StatusCode::BAD_GATEWAY,
             &format!("{} could not be reached. Try again.", c.label()),
         ),
         Err(BeginError::TooLarge) => failed(
-            &h,
-            c.as_ref(),
+            h,
+            c,
             Some(&next),
             StatusCode::INTERNAL_SERVER_ERROR,
             "This sign-in could not start. Try again.",
@@ -299,7 +372,7 @@ pub async fn callback(
     extensions: axum::http::Extensions,
     audit: clax_http::audit::DeferredAudit,
     uri: axum::http::Uri,
-    q: Result<Query<BTreeMap<String, String>>, axum::extract::rejection::QueryRejection>,
+    q: Result<Query<BTreeMap<String, String>>, QueryRejection>,
 ) -> Response {
     let Some((h, r)) = connection_of(&s, &id) else {
         return clax_http::error::ApiError::not_found().into_response();
