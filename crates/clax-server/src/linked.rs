@@ -8,9 +8,16 @@
 //!   watches the linked public artifacts and long-polls the session's
 //!   feedback (`wait_for_feedback`'s route) for liveness. Each wake-up (a
 //!   feedback answer, or a local write on a linked artifact) reads the
-//!   threads changed since the link's cursor; every [`BACKSTOP`] it reads
-//!   them all, which also catches reopenings and approvals that let more
-//!   through.
+//!   threads of the artifact it names, those changed since the link's
+//!   cursor. A feedback poll that times out reads none. [`BACKSTOP`] after
+//!   the last whole read, whatever woke the task between, it reads every
+//!   link whole: that brings what wakes nothing here (a comment sent to no
+//!   agent, a reopening, an approval that lets more through).
+//! - **An idle remote** is thus asked, a minute, for one thread list per
+//!   link and the feedback polls. A link not read yet in the session there
+//!   (new, or the session replaced), one whose read ran out of pages, and
+//!   one with a hand-over waiting to be read are read in the next cycle,
+//!   whatever started it.
 //! - **Each cycle** queues the local writes not queued yet
 //!   ([`clax_store::linked`]), sends the outbox in order (each thread's
 //!   rows in turn; a thread whose row is held or refused waits, others go
@@ -82,14 +89,15 @@ use clax_store::approvals::Route;
 use clax_store::linked::{LinkedQuestion, MirrorComment, MirrorThread, OutboxRow, RemoteAuthor};
 use clax_store::questions::Close;
 use clax_store::remotes::RemoteLink;
+use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tokio::sync::Notify;
 
-/// How often each remote's threads are read whole, whatever wakes it.
+/// How long after each remote's threads were read whole they are again,
+/// whatever wakes it meanwhile.
 pub const BACKSTOP: Duration = Duration::from_secs(60);
 /// The first wait after the remote could not be reached.
 pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
@@ -105,6 +113,9 @@ const MAX_PAGES: usize = 50;
 /// task waits (for the feedback poll, a kick or the backstop) as after
 /// any other cycle.
 const MAX_RESUMED: usize = 8;
+/// The cursor of a link read to its end with no thread there: the next
+/// read asks `since` it, and no thread is older.
+const NO_THREADS_YET: &str = "1970-01-01T00:00:00.000Z";
 /// How long one feedback long-poll waits there, in seconds.
 pub const WAIT_S: u64 = 25;
 /// How often the supervisor drops the mirrors of followed links no local
@@ -124,7 +135,7 @@ const SYNC_NAME: &str = "clax-sync";
 /// by hand uses.
 const SYNC_HARNESS: &str = crate::routes::sessions::BY_HAND_HARNESS;
 
-pub use clax_realtime::linked::{Linked, SyncStatus, Task};
+pub use clax_realtime::linked::{Due, Linked, Reads, Signals, SyncStatus, Task};
 
 /// Starts the sync on a local daemon: a supervisor that keeps one task per
 /// remote with a linked artifact, and a listener that wakes a remote's task
@@ -152,13 +163,14 @@ pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
             let ev = match rx.recv().await {
                 Ok(e) => e,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    st.linked.kick(None);
+                    st.linked.kick(None, Reads::All);
                     continue;
                 }
                 Err(_) => return,
             };
             // An agent starting, ending or watching a linked artifact
-            // changes whom its watch there names (`local_relay`).
+            // changes whom its watch there names (`local_relay`), and no
+            // thread there.
             if let Event::Agents { artifacts } = &ev.event {
                 let rids: HashSet<String> = {
                     let linked = st
@@ -174,7 +186,7 @@ pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
                         .collect()
                 };
                 for r in rids {
-                    st.linked.kick(Some(&r));
+                    st.linked.kick(Some(&r), Reads::Nothing);
                 }
                 continue;
             }
@@ -202,7 +214,7 @@ pub fn listen(s: &AppState) -> Vec<clax_rt::JoinHandle<()>> {
                 if scan(&st, &r).await {
                     publish_outbox(&st, &r).await;
                 }
-                st.linked.kick(Some(&r));
+                st.linked.kick(Some(&r), Reads::Artifact(&aid));
             }
         }
     });
@@ -312,16 +324,9 @@ async fn supervise(s: &AppState) {
         if tasks.contains_key(&rid) {
             continue;
         }
-        let (kick, retry) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        let handle = clax_rt::spawn(run(s.clone(), rid.clone(), kick.clone(), retry.clone()));
-        tasks.insert(
-            rid,
-            Task {
-                kick,
-                retry,
-                handle,
-            },
-        );
+        let signals = Arc::new(Signals::default());
+        let handle = clax_rt::spawn(run(s.clone(), rid.clone(), signals.clone()));
+        tasks.insert(rid, Task { signals, handle });
     }
 }
 
@@ -418,13 +423,19 @@ fn heartbeat(answer: &Result<Value, RemoteFail>) -> Heartbeat {
 }
 
 /// One remote's task.
-async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
+async fn run(s: AppState, rid: String, signals: Arc<Signals>) {
+    let (kick, retry) = (&signals.kick, &signals.retry);
     let mut sync = Sync {
         s: s.clone(),
         rid: rid.clone(),
         client: None,
         stale: false,
         watched: HashMap::new(),
+        unwatchable: HashSet::new(),
+        signals: signals.clone(),
+        polling: None,
+        woken: Due::default(),
+        read_there: HashSet::new(),
         acks: Vec::new(),
         agents: HashMap::new(),
         asked_in: HashMap::new(),
@@ -437,6 +448,9 @@ async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
         to_route: Vec::new(),
     };
     let mut full = true;
+    // Runs from the end of a whole read to the next, across the cycles
+    // between.
+    let mut backstop: Option<BoxFuture<'static, ()>> = None;
     let mut backoff = Duration::ZERO;
     let mut resumed = 0;
     loop {
@@ -506,7 +520,11 @@ async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
                         }
                     }
                 }
+                // The whole read after the backoff brings what an answer
+                // dropped here named.
+                sync.drop_poll();
                 full = true;
+                backstop = None;
                 continue;
             }
         }
@@ -519,10 +537,12 @@ async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
             }
         }
         resumed = 0;
-        let poll = sync.poll();
+        full = false;
+        let due_whole = backstop.get_or_insert_with(|| s.linked.sleeper.sleep(BACKSTOP));
+        signals.resting.store(true, Ordering::SeqCst);
         tokio::select! {
-            r = poll => {
-                full = false;
+            r = sync.poll() => {
+                signals.resting.store(false, Ordering::SeqCst);
                 if let Err(why) = r {
                     // The next cycle meets the outage itself.
                     tracing::debug!(remote = rid.as_str(), error = why.as_str(), "feedback poll failed");
@@ -533,9 +553,13 @@ async fn run(s: AppState, rid: String, kick: Arc<Notify>, retry: Arc<Notify>) {
                     }
                 }
             }
-            _ = kick.notified() => { full = false; }
-            _ = s.linked.sleeper.sleep(BACKSTOP) => { full = true; }
+            _ = kick.notified() => {}
+            _ = due_whole => {
+                full = true;
+                backstop = None;
+            }
         }
+        signals.resting.store(false, Ordering::SeqCst);
     }
 }
 
@@ -607,6 +631,17 @@ struct Sync {
     /// its watch names as the one it relays for (`None`: none, the sync's
     /// own name shows).
     watched: HashMap<String, Option<(String, String)>>,
+    /// The public artifacts whose watch there was refused (gone, or not
+    /// this person's to watch): asked for again with the next whole read.
+    unwatchable: HashSet<String>,
+    signals: Arc<Signals>,
+    /// The session's feedback long-poll there under way ([`Sync::poll`]).
+    polling: Option<clax_rt::JoinHandle<Result<Value, String>>>,
+    /// The reads the last feedback poll asked for, by public artifact ID.
+    woken: Due,
+    /// The links (local and public artifact IDs) read since the session
+    /// there was opened: one not here is read whatever starts a cycle.
+    read_there: HashSet<(String, String)>,
     /// The public threads a feedback poll handed over, acknowledged after
     /// the next cycle wrote them here.
     acks: Vec<String>,
@@ -635,11 +670,23 @@ struct Sync {
     /// when it is tried again and the wait it last had: a refusal there
     /// holds back that follower alone, doubling to [`BACKOFF_CAP`].
     held: HashMap<String, Held>,
-    /// The threads (by ID there) the followers' sessions there were handed,
-    /// each with the local session it goes to: their polls add to it.
-    routed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
-    /// Those not read here yet, with the cycles each has waited.
-    to_route: Vec<(String, String, u8)>,
+    /// The threads the followers' sessions there were handed: their polls
+    /// add to it.
+    routed: Arc<std::sync::Mutex<Vec<Handed>>>,
+    /// Those not read here yet.
+    to_route: Vec<Handed>,
+}
+
+/// A thread a follower's session there was handed.
+struct Handed {
+    /// The local session it goes to.
+    session: String,
+    /// Its ID there.
+    thread: String,
+    /// Its artifact's ID there, `None` when the remote named none.
+    artifact: Option<String>,
+    /// The cycles it has waited to be read here.
+    waited: u8,
 }
 
 /// A task stopped by the supervisor (its remote's links gone or no longer
@@ -649,6 +696,7 @@ struct Sync {
 /// daemon's stop waits for them ([`end_followers`]).
 impl Drop for Sync {
     fn drop(&mut self) {
+        self.drop_poll();
         for (sid, mut f) in std::mem::take(&mut self.followers) {
             f.poll.abort();
             self.s.linked.set_session_there(&self.rid, &sid, None);
@@ -669,6 +717,9 @@ struct Follower {
     harness: String,
     /// The artifacts there its session watches.
     watched: HashSet<String>,
+    /// Those whose watch there was refused (gone, or not the token's
+    /// person's to watch): asked for again with the next whole read.
+    unwatchable: HashSet<String>,
     poll: clax_rt::JoinHandle<()>,
     /// How its poll stands, which the poll task writes before it wakes a
     /// cycle.
@@ -779,8 +830,16 @@ impl Sync {
         &self.s
     }
 
+    /// Ends the feedback long-poll under way, its answer unread.
+    fn drop_poll(&mut self) {
+        if let Some(p) = self.polling.take() {
+            p.abort();
+        }
+    }
+
     /// Ends the sync's sessions there, and its followers'.
     async fn end(&mut self) {
+        self.drop_poll();
         if let Some(mut c) = self.client.take() {
             clax_rt::sendable(c.end_session()).await;
         }
@@ -838,15 +897,16 @@ impl Sync {
                         _ => break,
                     }
                 }
-                s.linked.kick(Some(&rid));
+                s.linked.kick(Some(&rid), Reads::Nothing);
             });
             self.copy_waits.insert(q, w);
         }
     }
 
     /// The client, signed in and in the sync's session, watching every
-    /// linked public artifact.
-    async fn connect(&mut self, links: &[RemoteLink]) -> Result<(), Stop> {
+    /// linked public artifact. A watch refused before is asked for again
+    /// only when `full`.
+    async fn connect(&mut self, links: &[RemoteLink], full: bool) -> Result<(), Stop> {
         if self.s.linked.offline.load(Ordering::SeqCst) {
             return Err(Stop::Unreachable("offline".into()));
         }
@@ -869,6 +929,10 @@ impl Sync {
                 Heartbeat::Replace => {
                     self.client = None;
                     self.watched.clear();
+                    self.drop_poll();
+                    // What the old session was to be told of is not told
+                    // to the new one: every link is read.
+                    self.read_there.clear();
                 }
             }
             self.stale = false;
@@ -931,7 +995,13 @@ impl Sync {
                     .collect::<clax_core::Result<Vec<_>>>()
             })
             .await?;
+        if full {
+            self.unwatchable.clear();
+        }
         for (l, relay) in links.iter().zip(relays) {
+            if self.unwatchable.contains(&l.remote_artifact_id) {
+                continue;
+            }
             if self.watched.get(&l.remote_artifact_id) == Some(&relay) {
                 continue;
             }
@@ -958,6 +1028,7 @@ impl Sync {
                         code = f.code.as_str(),
                         "a linked public copy cannot be watched"
                     );
+                    self.unwatchable.insert(l.remote_artifact_id.clone());
                 }
                 Err(f) => return Err(stop_of(&f)),
             }
@@ -965,8 +1036,12 @@ impl Sync {
         Ok(())
     }
 
-    /// Long-polls the session's feedback there; the threads it handed over
-    /// are acknowledged after the next cycle.
+    /// The answer of the session's feedback long-poll there, begun when
+    /// none is under way. Dropped, it leaves the poll waiting for the next
+    /// call: an answer on its way (which the remote counts as handed over)
+    /// is not lost to a cycle something else starts. The threads it handed
+    /// over are acknowledged after the next cycle, which reads the
+    /// artifacts it named (every one, should it name none for a thread).
     async fn poll(&mut self) -> Result<(), String> {
         let Some(c) = self.client.as_ref() else {
             return Err("not connected".into());
@@ -974,27 +1049,49 @@ impl Sync {
         if self.s.linked.offline.load(Ordering::SeqCst) {
             return Err("offline".into());
         }
-        let sid = c.session().map(|s| s.0.clone()).unwrap_or_default();
+        if self.polling.is_none() {
+            let (c, sid) = (
+                c.clone(),
+                c.session().map(|s| s.0.clone()).unwrap_or_default(),
+            );
+            self.polling = Some(clax_rt::spawn(async move {
+                clax_rt::sendable(c.get(&format!(
+                    "/api/sessions/{sid}/feedback?tier=wait&wait={WAIT_S}"
+                )))
+                .await
+                .map_err(|f| f.message)
+            }));
+        }
         // An answer to a copy asked in a local agent's session there wakes
         // that session, not the sync's: each open copy has a wait of its
         // own, which starts a cycle once the copy is no longer open there.
         self.wait_on_copies().await;
-        let c = self.client.as_ref().expect("connected");
-        let v = clax_rt::sendable(c.get(&format!(
-            "/api/sessions/{sid}/feedback?tier=wait&wait={WAIT_S}"
-        )))
-        .await
-        .map_err(|f| f.message)?;
+        let answer = self.polling.as_mut().expect("begun").await;
+        self.polling = None;
+        let v = answer.map_err(|e| e.to_string())??;
         for i in v["feedback"].as_array().into_iter().flatten() {
             if let Some(t) = i["thread_id"].as_str() {
                 self.acks.push(t.to_string());
             }
         }
+        for i in ["feedback", "withheld"]
+            .iter()
+            .filter_map(|k| v[*k].as_array())
+            .flatten()
+        {
+            self.woken.add(match i["artifact_id"].as_str() {
+                Some(a) => Reads::Artifact(a),
+                None => Reads::All,
+            });
+        }
         Ok(())
     }
 
-    /// One cycle: queue, send, read.
+    /// One cycle: queue, send, read ([`Sync::links_due`]; every link, whole,
+    /// when `full`).
     async fn cycle(&mut self, full: bool) -> Result<(), Stop> {
+        let named =
+            std::mem::take(&mut *self.signals.due.lock().unwrap_or_else(|e| e.into_inner()));
         let rid = self.rid.clone();
         let links = self
             .s
@@ -1008,17 +1105,16 @@ impl Sync {
             publish_outbox(&self.s, &self.rid).await;
         }
         // A read to go on of a link that ended or moved starts over.
-        self.reading.retain(|(aid, raid), _| {
-            links
-                .iter()
-                .any(|l| &l.artifact_id == aid && &l.remote_artifact_id == raid)
-        });
-        self.connect(&links).await?;
-        self.follow(&links).await?;
+        let linked: HashSet<(String, String)> = links.iter().map(link_key).collect();
+        self.reading.retain(|k, _| linked.contains(k));
+        self.read_there.retain(|k| linked.contains(k));
+        self.connect(&links, full).await?;
+        self.follow(&links, full).await?;
         self.drain(&links).await?;
         self.questions(&links).await?;
-        for l in &links {
+        for l in self.links_due(&links, full, &named) {
             self.read(l, full).await?;
+            self.read_there.insert(link_key(l));
         }
         self.route().await?;
         if !self.acks.is_empty() {
@@ -1036,13 +1132,41 @@ impl Sync {
         Ok(())
     }
 
+    /// The links of `links` this cycle reads: every one when `full`; else
+    /// those `named` by a wake-up here, by the last feedback poll or by a
+    /// follower's hand-over, those not read yet in this session there and
+    /// those whose read goes on.
+    fn links_due<'a>(
+        &mut self,
+        links: &'a [RemoteLink],
+        full: bool,
+        named: &Due,
+    ) -> Vec<&'a RemoteLink> {
+        let mut there = std::mem::take(&mut self.woken);
+        let routed = self.routed.lock().unwrap_or_else(|e| e.into_inner());
+        for h in self.to_route.iter().chain(routed.iter()) {
+            there.add(h.artifact.as_deref().map_or(Reads::All, Reads::Artifact));
+        }
+        links
+            .iter()
+            .filter(|l| {
+                let key = link_key(l);
+                full || named.names(&l.artifact_id)
+                    || there.names(&l.remote_artifact_id)
+                    || self.reading.contains_key(&key)
+                    || !self.read_there.contains(&key)
+            })
+            .collect()
+    }
+
     /// Brings the followers in step with the live local sessions watching
     /// this remote's followed artifacts: opens a session there for each
     /// new one, ends those of sessions ended or no longer watching (or
     /// renamed, or whose poll ended: opened again), and watches there the
     /// followed artifacts each watches here. A followed link no live
-    /// session watches is left alone from now (`unfollow_remote`).
-    async fn follow(&mut self, links: &[RemoteLink]) -> Result<(), Stop> {
+    /// session watches is left alone from now (`unfollow_remote`). A watch
+    /// there refused before is asked for again only when `full`.
+    async fn follow(&mut self, links: &[RemoteLink], full: bool) -> Result<(), Stop> {
         let rid = self.rid.clone();
         let watchers = self
             .s
@@ -1124,7 +1248,14 @@ impl Sync {
             }
             let f = self.followers.get_mut(&sid).expect("opened");
             let rsid = f.client.session().map(|x| x.0.clone()).unwrap_or_default();
-            let add: Vec<String> = raids.difference(&f.watched).cloned().collect();
+            if full {
+                f.unwatchable.clear();
+            }
+            let add: Vec<String> = raids
+                .difference(&f.watched)
+                .filter(|raid| !f.unwatchable.contains(*raid))
+                .cloned()
+                .collect();
             let mut refused = None;
             for raid in add {
                 let path = format!("/api/sessions/{rsid}/watches/{raid}");
@@ -1152,6 +1283,7 @@ impl Sync {
                             code = e.code.as_str(),
                             "a followed artifact cannot be watched there"
                         );
+                        f.unwatchable.insert(raid);
                     }
                     Err(e) => match FollowFail::of(&e) {
                         FollowFail::Stop(stop) => return Err(stop),
@@ -1223,6 +1355,7 @@ impl Sync {
             name: name.to_string(),
             harness: harness.to_string(),
             watched: HashSet::new(),
+            unwatchable: HashSet::new(),
             poll,
             polled,
         })
@@ -1270,23 +1403,30 @@ impl Sync {
                 };
                 (fails, wait) = (0, None);
                 polled.answered.store(true, Ordering::SeqCst);
-                let handed: Vec<(String, String)> = v["feedback"]
+                let handed: Vec<Handed> = v["feedback"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|i| i["thread_id"].as_str().filter(|t| safe_id(t)))
-                    .map(|t| (sid.clone(), t.to_string()))
+                    .filter_map(|i| {
+                        Some(Handed {
+                            session: sid.clone(),
+                            thread: i["thread_id"].as_str().filter(|t| safe_id(t))?.into(),
+                            artifact: i["artifact_id"].as_str().map(str::to_string),
+                            waited: 0,
+                        })
+                    })
                     .collect();
                 if !handed.is_empty() {
                     routed
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .extend(handed);
-                    s.linked.kick(Some(&rid));
+                    // The hand-over names what the cycle reads.
+                    s.linked.kick(Some(&rid), Reads::Nothing);
                 }
             }
             polled.ended.store(true, Ordering::SeqCst);
-            s.linked.kick(Some(&rid));
+            s.linked.kick(Some(&rid), Reads::Nothing);
         })
     }
 
@@ -1302,8 +1442,7 @@ impl Sync {
             self.routed
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .drain(..)
-                .map(|(sid, rtid)| (sid, rtid, 0)),
+                .drain(..),
         );
         if items.is_empty() || self.s.linked.hold_routes.load(Ordering::SeqCst) {
             self.s
@@ -1318,10 +1457,11 @@ impl Sync {
             .s
             .store_call(move |st| {
                 let mut wait = Vec::new();
-                for (sid, rtid, tries) in items {
-                    let Some(lt) = st.linked_thread_by_remote(&rid, &rtid)? else {
-                        if tries + 1 < ROUTE_TRIES {
-                            wait.push((sid, rtid, tries + 1));
+                for mut h in items {
+                    let Some(lt) = st.linked_thread_by_remote(&rid, &h.thread)? else {
+                        h.waited += 1;
+                        if h.waited < ROUTE_TRIES {
+                            wait.push(h);
                         }
                         continue;
                     };
@@ -1333,7 +1473,7 @@ impl Sync {
                     let sent = st.send_routed(
                         &AuditCtx::DAEMON,
                         &lt.thread_id,
-                        SendTarget::Agent(&sid),
+                        SendTarget::Agent(&h.session),
                         Route::Send,
                         false,
                     );
@@ -2086,9 +2226,12 @@ impl Sync {
     /// here, the cursor stays, and the link's read error says why
     /// ([`clax_realtime::linked::Linked::read_error`]) while the remote's
     /// other links go on. A read to the end clears it.
+    ///
+    /// A read to the end always leaves the link a cursor, with no thread
+    /// there [`NO_THREADS_YET`].
     async fn read(&mut self, l: &RemoteLink, full: bool) -> Result<(), Stop> {
         let c = self.client.as_ref().expect("connected");
-        let key = (l.artifact_id.clone(), l.remote_artifact_id.clone());
+        let key = link_key(l);
         let (page, max_pages) = (
             self.s.linked.read_limit(0, PAGE),
             self.s.linked.read_limit(1, MAX_PAGES),
@@ -2198,7 +2341,10 @@ impl Sync {
             return Ok(());
         }
         self.reading.remove(&key);
-        if !newest.is_empty() && Some(&newest) != l.sync_cursor.as_ref() {
+        if newest.is_empty() {
+            newest = NO_THREADS_YET.into();
+        }
+        if Some(&newest) != l.sync_cursor.as_ref() {
             let (aid, rid) = (l.artifact_id.clone(), self.rid.clone());
             self.s
                 .store_call(move |st| st.set_sync_cursor(&aid, &rid, &newest))
@@ -2459,6 +2605,11 @@ impl Sync {
             Err(f) => tracing::debug!(thread = tid, error = f.message.as_str(), "no remote clip"),
         }
     }
+}
+
+/// Link `l` among its remote's: its local and public artifact IDs.
+fn link_key(l: &RemoteLink) -> (String, String) {
+    (l.artifact_id.clone(), l.remote_artifact_id.clone())
 }
 
 /// Whether a try of outbox row `row` may have made its thread or comment

@@ -471,7 +471,8 @@ pub async fn remote_put(
         })
         .await?;
     s.linked.links_changed();
-    s.linked.kick(Some(&r.remote.id));
+    s.linked
+        .kick(Some(&r.remote.id), crate::linked::Reads::Artifact(&mirror));
     let mut v = remote_view(&r.remote, &raid);
     v["watch"] = json!(watch);
     v["mirror"] = json!(mirror);
@@ -516,6 +517,7 @@ pub async fn remote_delete(
     })
     .await?;
     s.linked.links_changed();
-    s.linked.kick(Some(&remote.id));
+    s.linked
+        .kick(Some(&remote.id), crate::linked::Reads::Nothing);
     Ok(StatusCode::NO_CONTENT)
 }

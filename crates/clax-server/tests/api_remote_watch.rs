@@ -5,7 +5,7 @@
 //! local session is an agent of its own there.
 
 use clax_core::working::ManualClock;
-use clax_server::linked::{BACKSTOP, Linked, MIRROR_SWEEP};
+use clax_server::linked::{BACKSTOP, Linked, MIRROR_SWEEP, Reads};
 use clax_testkit::remotes::{PAGE, Public, connect, enc, json_of, local_req, post};
 use clax_testkit::{ManualSleeper, TestServer, until};
 use reqwest::Method;
@@ -189,10 +189,11 @@ impl There {
         .await;
     }
 
-    /// Returns once the sync waits out its backstop: its cycle ended.
+    /// Returns once the sync waits between cycles: its cycle ended.
     async fn settled(&self) {
         until("the sync's cycle ends", || async {
-            (self.sleeper.waiting(BACKSTOP) == 1).then_some(())
+            (self.local.state.linked.resting(&self.rid) && self.sleeper.waiting(BACKSTOP) == 1)
+                .then_some(())
         })
         .await;
     }
@@ -651,7 +652,7 @@ async fn a_late_hand_over_to_a_session_no_longer_watching_is_dropped() {
     })
     .await;
     t.local.state.linked.hold_routes(false);
-    t.local.state.linked.kick(Some(&t.rid));
+    t.local.state.linked.kick(Some(&t.rid), Reads::Nothing);
     until("the late hand-over is dropped", || async {
         (t.local
             .state

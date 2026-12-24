@@ -439,7 +439,7 @@ pub fn sessions_ended(
     sessions_stop(ctx, st, audit, touched, sessions);
     // The linked threads' sync ends the sessions it holds on remotes for
     // them (followed remote artifacts' followers).
-    s.linked.kick(None);
+    s.linked.kick(None, clax_realtime::linked::Reads::Nothing);
 }
 
 /// What a host decides about the state it serves from; [`AppState::assemble`]
