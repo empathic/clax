@@ -1351,7 +1351,9 @@ the same routes):
   hosted Clax that has one. A hosted Clax adds `"device"` to `sign_in` and
   `device: {code: "/api/hosted/device/code", approve: "/device", token:
   "/api/hosted/device/token"}`, the paths of this sign-in; a local daemon
-  offers neither. Every Clax adds `setup: {feedback: "/setup/feedback"}`,
+  offers neither. A hosted Clax's `sign_in` also holds the ID of each
+  connection it offers, in the order it offers them (`"github"`,
+  `"bluesky"`: the `id` of `GET /api/hosted/me`'s `connections`). Every Clax adds `setup: {feedback: "/setup/feedback"}`,
   the paths of its setup instructions for agents (below); a reader of an
   older Clax's answer finds no `setup`, and an older reader ignores it.
 - `GET /setup/feedback` (any caller, no credential; a local daemon's
@@ -1835,8 +1837,10 @@ the threads changed since the link's cursor (`since`, below), and every
 
 **Ways to sign in** (a hosted daemon; the Worker serves the same
 routes). `GET /api/hosted/me` → `{origin, setup_open, connections, github,
-signed_in, person, legal}`: `connections` lists the connections offered,
-in the order to offer them, as `[{id, protocol, label, needs_handle}]`
+signed_in, member, person, legal}`: `member` is whether the browser is
+signed in as a member, the owner or a connected person (false for a
+guest, whose `signed_in` is true, and signed out); `connections` lists
+the connections offered, in the order to offer them, as `[{id, protocol, label, needs_handle}]`
 (`protocol` `github` or `atproto`; `needs_handle` when the sign-in starts
 from a handle, as Bluesky's does); an empty list offers none. `github`
 (whether GitHub's is among them) is kept for clients older than
@@ -1846,15 +1850,26 @@ identity's first sign-in makes a member's account for it.
 - `GET /auth/<id>[?next=<path>][&hint=<handle or DID>]` starts connection
   `<id>`'s sign-in and redirects (303) to its provider, returning at the
   end to `next` (a path on the public origin, as `/site-signin`'s; else
-  the gallery). `hint`, read only by a connection that `needs_handle`, is
+  the gallery, and so for a path under `/auth/`). `hint`, read only by a
+  connection that `needs_handle`, is
   trimmed, a leading `@` dropped, and lowercased unless it is a DID; empty,
   the sign-in starts at the provider's own page (Bluesky's at
   `bsky.social`). 404 (JSON) for a connection the daemon does not offer.
   Such a start resolves the handle, so it draws on the client's sign-in
-  budget.
+  budget; and one that a page of another site or origin began
+  (`Sec-Fetch-Site`) starts no flow, sets no cookie and redirects (303) to
+  `/signin?next=<next>`, where the person starts it themself: that page
+  would else choose the account the browser is signed in as.
 - `GET /auth/<id>/callback` is where the provider returns the browser; it
-  signs it in and redirects (303) to `next`, ending the session it held
-  before. With Bluesky offered on an `https` origin, `GET
+  signs it in, ending the session it held before, and answers a small HTML
+  page (200, no `Location`) that goes on to `next` at once: a redirect
+  would leave the load of `next` cross-site, coming from the provider, and
+  without its bootstrap block; the page's own navigation is same-origin. A
+  `next` of `/start/`, the landing page, goes to the quickstart when this
+  sign-in made it (a new person's first), else to the gallery. With
+  Bluesky on an `http://localhost` origin, whose provider returns the
+  browser to `127.0.0.1`, the callback there first redirects (303) to
+  itself on the public origin, where the browser is signed in. With Bluesky offered on an `https` origin, `GET
   /oauth/client-metadata.json` serves its AT Protocol client metadata (404
   otherwise).
 - Both are browser navigations, so a failure is an HTML page, not JSON,
@@ -1891,7 +1906,9 @@ app's versions with the bundle each carries.
   `DELETE …/shares/<share ID>`, `PUT …/comments` and `GET
   /api/hosted/apps`. Who may change an artifact's sharing is as in a
   browser: its owner, or the person who made it; editors publish but do
-  not share.
+  not share. `PUT …/shares` by `github_login` is 409 `github_sign_in_off`,
+  keeping nothing, where no one signs in with GitHub (`connections` above
+  lists none of its), from a browser too.
 - **Reads from a device.** On `GET /api/artifacts/<id>/head`, `GET
   …/versions/<n>`, `GET …/versions/<n>/bundle`, `GET
   …/versions/<n>/files/<path>`, `GET …/threads` (`since` included), `GET
@@ -7078,7 +7095,11 @@ browser on a same-origin request. `GET /api/people` (the owner) and `GET
 each person in `GET /api/people`, revoked ones included, carries `made:
 {artifacts, asset_bytes}`, their live artifacts and the summed size of
 those artifacts' assets, which names none of them (on a hosted Clax the
-owner never sees the titles or IDs of what another person made). On a
+owner never sees the titles or IDs of what another person made);
+`identities: [{connection, handle, blocked_at}]`, every identity they sign
+in with, GitHub's first (`handle` null when the provider vouches for none;
+`blocked_at` null unless it may not sign in); and `github: {id, login,
+avatar_url, blocked_at}`, their GitHub identity, or null. On a
 hosted Clax, what People shows the owner (`GET /api/people`, `GET
 /api/people/me`, `GET /api/grants`, the answers of the routes that change
 rights, narrowings and raises, and the `people` stream events) names no
@@ -12865,7 +12886,7 @@ was made; and a run's end, sent until it is acknowledged.
   which keeps it through the connection's flow, return to a `next` that is a path on the public origin, ASCII,
   starting with one `/` and holding no backslash or control character,
   and else to the gallery, and `/signin?next=` in a browser signed in as a
-  member goes on there; `/auth/github?next=/start/`, the landing page's,
+  member goes on there; `/auth/<connection>?next=/start/`, the landing page's,
   returns a new person's first sign-in to the quickstart it made,
   `/a/<ID>`, and every other sign-in to the gallery), sends one without
   the right to the artifact's page, and else to the same address; a frame
