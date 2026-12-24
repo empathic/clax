@@ -453,6 +453,8 @@ async fn run(s: AppState, rid: String, signals: Arc<Signals>) {
     let mut backstop: Option<BoxFuture<'static, ()>> = None;
     let mut backoff = Duration::ZERO;
     let mut resumed = 0;
+    // Whether the last feedback poll failed and no cycle has ended since.
+    let mut poll_failed = false;
     loop {
         match sync.cycle(full).await {
             Ok(()) => {
@@ -525,6 +527,7 @@ async fn run(s: AppState, rid: String, signals: Arc<Signals>) {
                 sync.drop_poll();
                 full = true;
                 backstop = None;
+                poll_failed = false;
                 continue;
             }
         }
@@ -538,19 +541,26 @@ async fn run(s: AppState, rid: String, signals: Arc<Signals>) {
         }
         resumed = 0;
         full = false;
+        if std::mem::take(&mut poll_failed) {
+            // The remote answered the cycle though not the poll: the poll
+            // is not asked again at once.
+            tokio::select! {
+                _ = retry.notified() => {}
+                _ = s.linked.sleeper.sleep(BACKOFF_FIRST) => {}
+            }
+        }
         let due_whole = backstop.get_or_insert_with(|| s.linked.sleeper.sleep(BACKSTOP));
         signals.resting.store(true, Ordering::SeqCst);
         tokio::select! {
             r = sync.poll() => {
                 signals.resting.store(false, Ordering::SeqCst);
                 if let Err(why) = r {
-                    // The next cycle meets the outage itself.
+                    // The next cycle asks the session there at once, and
+                    // so meets an outage itself: a cycle with no link due
+                    // asks the remote nothing else.
                     tracing::debug!(remote = rid.as_str(), error = why.as_str(), "feedback poll failed");
                     sync.stale = true;
-                    tokio::select! {
-                        _ = retry.notified() => {}
-                        _ = s.linked.sleeper.sleep(BACKOFF_FIRST) => {}
-                    }
+                    poll_failed = true;
                 }
             }
             _ = kick.notified() => {}
