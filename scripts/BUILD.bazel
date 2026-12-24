@@ -157,6 +157,14 @@ sh_test(
     data = [":all"],
 )
 
+# scripts/release-changelog.sh (the release pull request's and the GitHub
+# release's text) in a scratch repository.
+sh_test(
+    name = "release_changelog",
+    srcs = ["test-release-changelog.sh"],
+    data = [":all"],
+)
+
 # scripts/release-sdk.sh against fakes of gh, npm and pnpm.
 sh_test(
     name = "release_sdk",

@@ -52,7 +52,8 @@
 #    8  git push origin release/X.Y.Z; then the worktree and the local
 #       branch it made go
 #    9  gh pr create --base prod --head release/X.Y.Z, with the release's
-#       checklist; the run stops here
+#       checklist, then its changelog since origin/prod
+#       (scripts/release-changelog.sh notes); the run stops here
 #   10  the owner merges the pull request on GitHub, with a merge commit,
 #       once CI and staging pass, and approves Deploy prod's deploy.
 #
@@ -726,6 +727,19 @@ This pull request is staging (docs/prod.md, "Releasing"):
 - [ ] Staging (\`staging.yml\`) deployed this pull request's own instance, which it comments here, the release candidate's binaries and the landing page's reel built from this commit; it was tried there.
 - [ ] Merge with a merge commit (not squash or rebase). Deploy prod then waits for the owner's approval, deploys clax.dev from the candidate staging tested, publishes $TAG, carries the release and the plugins' pin to \`main\` and publishes the Pi package.
 EOF
+    changelog
+}
+# The release's changelog, for the pull request's body: what origin's
+# release branch holds that origin/prod, the release before, does not. A
+# changelog that cannot be made is left out, and said: the pull request
+# is opened without it.
+changelog() {
+    local text
+    if text="$(cd "$ROOT" && bash scripts/release-changelog.sh notes "origin/$PROD" "origin/$RB" 2>&1)"; then
+        printf '\n# Changes\n\n%s\n' "$text"
+    else
+        tell "  no changelog could be made, so the pull request's body has none: $text" >&2
+    fi
 }
 # --- no version: the current release and the next ones ------------------------------
 

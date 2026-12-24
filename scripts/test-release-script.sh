@@ -178,6 +178,7 @@ new_case() {
     git -C "$r" config user.signingkey "$T/key"
     git -C "$r" config gpg.ssh.allowedSignersFile "$T/allowed_signers"
     cp "$HERE/scripts/release.sh" "$r/scripts/release.sh"
+    cp "$HERE/scripts/release-changelog.sh" "$r/scripts/release-changelog.sh"
     cp "$HERE/scripts/lib/release-common.sh" "$r/scripts/lib/release-common.sh"
     printf 'target/\n' > "$r/.gitignore"
     printf 'CLAX_VERSION="0.5.0"\nPINNED_VERSION="0.5.0"\n' > "$r/scripts/ensure-clax.sh"
@@ -422,6 +423,14 @@ case_2() {
         && grep -F -- "publishes v0.6.0, carries the release and the plugins' pin to \`main\` and publishes the Pi package." "$FAKE_STATE/calls" >/dev/null; then
         pass "the pull request's body is the release's checklist: CI, staging, a merge commit, then Deploy prod"
     else fail "the pull request's body ($(sed -n '/^gh pr create/,$p' "$FAKE_STATE/calls"))"; fi
+    # Then its changelog: main's commit, and neither the merge nor the
+    # release commit.
+    if grep -x -F "# Changes" "$FAKE_STATE/calls" >/dev/null \
+        && grep -x -E -- '- Main work \([0-9a-f]{7}\)' "$FAKE_STATE/calls" >/dev/null \
+        && grep -x -F "Commits: 1" "$FAKE_STATE/calls" >/dev/null \
+        && ! grep -E -- '^- (Release 0\.6\.0|Merge origin/main)' "$FAKE_STATE/calls" >/dev/null; then
+        pass "the pull request's body ends with the changelog since prod: main's commits, without the release's own"
+    else fail "the pull request's changelog ($(sed -n '/^gh pr create/,$p' "$FAKE_STATE/calls"))"; fi
 
     # Again before the merge, on main, the release branch or prod: the run
     # says where the pull request is, and changes nothing.
