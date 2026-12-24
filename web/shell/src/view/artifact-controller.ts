@@ -1183,8 +1183,7 @@ export class ArtifactController {
       const r = new m.PresenceReporter(this.id, () => this.s, s => !!s.me && viewReady(s) && !s.deleted, (p, t) => this.presenceFetched(t, p), () => ++this.clock);
       this.reporter = r;
       this.life.defer(() => r.dispose());
-      r.fetch();
-      r.report(true);
+      r.start();
     }
   }
 
