@@ -31,6 +31,7 @@ export function noticeFor(t: Trouble, host = location.hostname): { text: string;
 
 const held = new Map<string, { text: string; rank: number }>();
 const kept = new Set<string>();
+const keptHeard = new Set<(on: boolean) => void>();
 let el: HTMLElement | null = null;
 let lastDoc: Document | null = null;
 
@@ -67,8 +68,20 @@ export function connTrouble(reason: string, on: boolean, text: string, doc: Docu
 /** Box `key` holds text the person has not sent (`on`), or no longer does. */
 export function connKept(key: string, on: boolean): void {
   if (on === kept.has(key)) return;
+  const before = textKept();
   if (on) kept.add(key); else kept.delete(key);
   if (el && !el.hidden) render();
+  if (textKept() !== before) for (const f of keptHeard) f(!before);
+}
+
+/** Whether any box holds text the person has not sent, which a reload would lose. */
+export const textKept = (): boolean => kept.size > 0;
+
+/** Tells `f` whether any does, now and as it changes, until the function returned is called. */
+export function onTextKept(f: (on: boolean) => void): () => void {
+  keptHeard.add(f);
+  f(textKept());
+  return () => { keptHeard.delete(f); };
 }
 
 /** A part the person asked for could not load: the notice says to reload

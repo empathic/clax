@@ -20,6 +20,7 @@
   import type { SidebarView } from "./sidebar-view.svelte";
   import type { WholeHost } from "../view/whole-comment";
   import { relativeTime } from "../format";
+  import { connKept } from "../conn-notice";
   import { type Thread, type Viewer, resolvedByLabel } from "../threads";
   import { type Selection, selectable, sendLabel, unsent, unsentLabel } from "../view/batch-model";
   import { guardedAction, keyboardTrail } from "../view/trail";
@@ -222,17 +223,22 @@
   // the thread's box is here and empty, as the viewer emptied it. Who else
   // sees it typed is the live layers' alone.
   const replyBox = (id: string) => [...(aside?.querySelectorAll<HTMLElement>(".thread-card") ?? [])].find(c => c.dataset.thread === id)?.querySelector<HTMLInputElement>('input[aria-label="Reply"]');
+  // A draft kept without its card still counts as unsent text (conn-notice.ts).
+  const keepDraft = (id: string, text: string) => {
+    if (text) drafts.set(id, text); else drafts.delete(id);
+    connKept(`draft:${id}`, !!text);
+  };
   const replyText = (t: Thread, text: string) => {
     if (p.view) {
-      if (text.trim()) drafts.set(t.id, text);
-      else if (replyBox(t.id)?.value.trim() === "") drafts.delete(t.id);
+      if (text.trim()) keepDraft(t.id, text);
+      else if (replyBox(t.id)?.value.trim() === "") keepDraft(t.id, "");
     }
     p.live?.onText(t.id, text);
   };
   const replied = (t: Thread, body: string) => {
     const r = p.onReply(t, body);
-    if (!(r instanceof Promise)) { drafts.delete(t.id); return; }
-    return r.then(() => { drafts.delete(t.id); });
+    if (!(r instanceof Promise)) { keepDraft(t.id, ""); return; }
+    return r.then(() => { keepDraft(t.id, ""); });
   };
   // The question module (loaded apart, owner only) fills the slot: it hears
   // where the slot is now, each time the sidebar mounts.

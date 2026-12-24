@@ -26,8 +26,8 @@ const partsLoaded = (frame: import("@playwright/test").Frame) =>
     const strict = await openArtifact(page, d.base, blocked.artifact.id, 1);
     const alert = page.getByRole("alert");
     await expect(alert).toContainText("Comment mode could not load in this page");
-    // Pressing Comment there keeps comment mode off and says why again, even
-    // once the notice was dismissed.
+    // Pressing Comment there tries again, and says why again when that fails
+    // too, comment mode off, even once the notice was dismissed.
     await alert.getByRole("button", { name: "Dismiss" }).click();
     await expect(alert).toHaveCount(0);
     const comment = page.getByRole("button", { name: "Comment", exact: true });
@@ -37,17 +37,36 @@ const partsLoaded = (frame: import("@playwright/test").Frame) =>
     expect(await strict.evaluate(() => document.documentElement.style.cursor)).not.toBe("crosshair");
   });
 
-  test(`recovers from a comment part that failed once: capabilities load, and a later need loads comment mode again`, async ({ page }) => {
+  test(`a press of Comment loads a comment part that failed again, and the notice goes`, async ({ page }) => {
+    const { artifact } = await publish(d.base, d.token, "Again", { "index.html": "<h1>Again</h1>" });
+    // Every try of the first attempt fails; the press's loads.
+    let tries = 0;
+    await page.route(/\/_clax\/bridge\/comment[-.][^/]*\.js/, async route => {
+      if (++tries <= 3) await route.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, body: "gone" });
+      else await route.continue();
+    });
+    const frame = await openArtifact(page, d.base, artifact.id, 1);
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("Comment mode could not load in this page");
+    const comment = page.getByRole("button", { name: "Comment", exact: true });
+    await comment.click();
+    await expect.poll(() => frame.evaluate(() => document.documentElement.style.cursor)).toBe("crosshair");
+    await expect(comment).toHaveAttribute("aria-pressed", "true");
+    await expect(alert).toHaveCount(0);
+    expect(tries).toBe(4);
+  });
+
+  test(`recovers from a comment part that failed: capabilities load, and a later need loads comment mode again`, async ({ page }) => {
     const html = `<!doctype html><html><head><title>Flaky</title></head><body><h1 id="t">Flaky</h1><button id="use">Use</button><p id="out">waiting</p>
 <script>document.getElementById("use").onclick = async () => { const ok = await clax.comments.available; document.getElementById("out").textContent = ok ? "ready" : "unavailable"; };</script></body></html>`;
     const { artifact } = await publishWith(d.base, d.token, "Flaky", html, { comments: {} }, CONTRACT);
-    // The comment part's first request fails (a daemon restarted under the
-    // tab, say); its retry, and every other part, load.
+    // Every try of the comment part's first attempt fails (a daemon restarted
+    // under the tab, say); a later one, and every other part, load.
     const seen: string[] = [];
     await page.route(/\/_clax\/bridge\/[^/]+\.js/, async route => {
       const u = new URL(route.request().url());
       seen.push(u.pathname.replace(/^.*\//, "").replace(/-[^.]+\.js$/, ".js") + u.search);
-      if (/\/comment[-.]/.test(u.pathname) && !u.search && seen.filter(s => s === "comment.js").length === 1) {
+      if (/\/comment[-.]/.test(u.pathname) && seen.filter(s => s.startsWith("comment.js")).length <= 3) {
         await route.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, body: "gone" });
       } else await route.continue();
     });
@@ -56,7 +75,7 @@ const partsLoaded = (frame: import("@playwright/test").Frame) =>
     // The capability members load on their own, with no request for the comment part's file.
     await frame.locator("#use").click();
     await expect(frame.locator("#out")).toHaveText("ready");
-    expect(seen).toEqual(["comment.js", "caps.js"]);
+    expect(seen).toEqual(["comment.js", "comment.js?retry=1", "comment.js?retry=2", "caps.js"]);
     // After the backoff, a thread arriving makes the shell resolve anchors:
     // the comment part loads again under a retry query, and the pin shows.
     await frame.evaluate(ms => (globalThis as unknown as { claxTestClock: { advance(ms: number): void } }).claxTestClock.advance(ms), 2_200);
@@ -65,7 +84,7 @@ const partsLoaded = (frame: import("@playwright/test").Frame) =>
     form.set("body", "Retry me"); form.set("version", "1");
     expect((await fetch(`${d.base}/api/artifacts/${artifact.id}/threads`, { method: "POST", body: form })).status).toBe(201);
     await expect(page.locator(".thread-pin")).toHaveCount(1);
-    expect(seen).toContain("comment.js?retry=1");
+    expect(seen).toContain("comment.js?retry=3");
   });
 
   test(`a capability loads only its own part: db the origin part, room the origin part and its own, and never caps`, async ({ page }) => {

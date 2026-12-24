@@ -124,7 +124,10 @@ export type ShellToBridge =
   /** The viewer pressed the shell's light/dark switch: the page's root gets
    * `data-theme` (`null`: the system again, so the attribute is removed). */
   | { type: "clax:theme"; theme: "light" | "dark" | null }
-  | { type: "clax:comment-mode"; on: boolean }
+  /** Turns comment mode on or off. `press`: the viewer pressed Comment, so a
+   * comment part that failed loads again at once; without it (an older
+   * shell, or the page's own ask) it waits out the backoff. */
+  | { type: "clax:comment-mode"; on: boolean; press?: boolean }
   /** Moves the page to the fragment `hash` (`#…`, or `""` for none) in
    * place, replacing its history entry (the page's own `clax:hash` reports
    * where it moved by itself): the page navigates itself, since in

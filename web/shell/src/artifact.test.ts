@@ -272,6 +272,30 @@ describe("ArtifactView", { timeout: MOUNT_TIMEOUT_MS }, () => {
     expect(banner.textContent).not.toContain("500");
   });
 
+  it("offers a reload beside the notice that comment mode could not load, and beside no other", async () => {
+    const view = await mountView(async () => new Response(JSON.stringify(artifact(1))));
+    const ctl = view.controller();
+    const buttons = () => [...view.root.querySelectorAll<HTMLButtonElement>(".banner.notice button")];
+    const assign = vi.fn();
+    (await import("./nav")).nav.assign = assign;
+    ctl.setNotice("Could not post: no");
+    await waitFor(() => buttons().length > 0, "a notice");
+    expect(buttons().map(b => b.textContent)).toEqual(["Dismiss"]);
+    ctl.setNotice("Comment mode could not load in this page.");
+    await waitFor(() => buttons().length > 1, "the reload");
+    expect(buttons().map(b => b.textContent)).toEqual(["Reload", "Dismiss"]);
+    expect(assign).not.toHaveBeenCalled();
+    // Text typed and not sent would go with a reload: the notice stays without it.
+    ctl.composerInput("half a thought");
+    await waitFor(() => buttons().length === 1, "no reload");
+    expect(buttons()[0].textContent).toBe("Dismiss");
+    expect(view.root.querySelector(".banner.notice")!.textContent).toContain("Comment mode could not load in this page.");
+    ctl.composerInput("");
+    await waitFor(() => buttons().length > 1, "the reload again");
+    buttons()[0].click();
+    expect(assign.mock.calls).toEqual([[`/a/${ID}`]]);
+  });
+
   it("says a failed name lookup could not load the name", async () => {
     const view = await mountView(async () => new Response(JSON.stringify(artifact(1))),
       async url => url.includes("/threads")

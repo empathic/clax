@@ -13,8 +13,10 @@
 //   or the view is unloading.
 // - `notice` (`notice` named): each shell notice as `{text, tone, action?}`;
 //   every shell notice says something failed (`tone: "error"`). A failed
-//   follow of the latest version carries Try again, which `noticeAction`
-//   runs.
+//   follow of the latest version carries Try again, and the notice that
+//   comment mode could not load carries Reload, while no box holds unsent
+//   text; `noticeAction` runs them. A Reload pressed once a box does posts
+//   the notice again without it.
 // - `draft` (`draft` named): what the drafts' banner would say, as
 //   `{kind: "drafting", by, note?}` or `{kind: "showing", by, base,
 //   detail}`, or null; `showDraft(by?)` and `hideDraft()` are its Show
@@ -25,6 +27,8 @@
 // Questions (`questions` named) stay in `host.ts`, which tracks the open
 // IDs for the `questions` message.
 import type { PromptAnswer } from "../caps/grants";
+import { textKept } from "../conn-notice";
+import { COMMENT_UNLOADED } from "../failure";
 import type { ArtifactController, ViewState } from "../view/artifact-controller";
 import { bannerText } from "../view/draft-model";
 import { ALLOW_DELAY_MS, type Ask } from "../view/prompt-queue";
@@ -55,6 +59,8 @@ export type NativeOverlays = {
 const ANSWERS: Record<string, PromptAnswer> = { allow: "allow", always: "allow", deny: "deny", dismiss: "dismiss" };
 /** The ID of the follow notice's Try again. */
 const RETRY = "retry";
+/** The ID of the comment part's notice's Reload. */
+const RELOAD = "reload";
 
 export function nativeOverlays(h: NativeHost): NativeOverlays {
   const { ctl, post } = h;
@@ -84,6 +90,12 @@ export function nativeOverlays(h: NativeHost): NativeOverlays {
     return { kind: "drafting", by: t.who, ...(t.note ? { note: t.note } : {}) };
   };
 
+  const postNotice = (text: string) => {
+    const action = text.startsWith(h.followFailed) ? { id: RETRY, label: "Try again" }
+      : text === COMMENT_UNLOADED && !textKept() ? { id: RELOAD, label: "Reload" } : null;
+    post({ type: "notice", text, tone: "error", ...(action ? { action } : {}) });
+  };
+
   const onState = (v: ViewState) => {
     if (on("ask") && v.ask !== asked) {
       cancelAsk();
@@ -95,7 +107,7 @@ export function nativeOverlays(h: NativeHost): NativeOverlays {
     }
     if (on("notice") && v.notice !== lastNotice) {
       lastNotice = v.notice;
-      if (v.notice) post({ type: "notice", text: v.notice, tone: "error", ...(v.notice.startsWith(h.followFailed) ? { action: { id: RETRY, label: "Try again" } } : {}) });
+      if (v.notice) postNotice(v.notice);
     }
     if (on("draft")) {
       const state = draftOf(v);
@@ -124,7 +136,11 @@ export function nativeOverlays(h: NativeHost): NativeOverlays {
       ask.answer(a);
     },
     noticeAction: id => {
-      if (id === RETRY && ctl.state.get().notice?.startsWith(h.followFailed)) h.retry();
+      const notice = ctl.state.get().notice;
+      if (id === RETRY && notice?.startsWith(h.followFailed)) h.retry();
+      if (id === RELOAD && notice === COMMENT_UNLOADED) {
+        if (textKept()) postNotice(notice); else ctl.reloadHere();
+      }
     },
     showDraft: by => {
       const s = ctl.state.get();

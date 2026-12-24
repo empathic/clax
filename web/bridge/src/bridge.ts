@@ -90,7 +90,7 @@ import { type ErrorRing, installErrorRing } from "./inspect";
 import { hashFor, helloFor, isFirstBridge, parseContract, readMeta, takeLoad } from "./meta";
 import { followInPlace, linkOutside, linkToHandOver } from "./nav";
 import type { CommentPart, Parts } from "./parts/types";
-import { type Clock, retrying } from "./part-loader";
+import { type Clock, PART_TIMEOUT_MS, type Showing, TRY_AGAIN_MS, afterShowing, retrying } from "./part-loader";
 import { PickFlow } from "./pick";
 import { type Anchor, type AnchorResult, type Box, type BridgeToShell, type CallRequest, INSPECT_FRAME, MIGRATE_FRAME } from "./protocol";
 import { Rpc } from "./rpc";
@@ -172,7 +172,18 @@ type PartName = keyof Parts;
   // before the page's own import maps), within a time limit, and again on a
   // later need after a failure (part-loader.ts). The shell hears of the
   // first need that waits for the parse, and of the parse's end
-  // (`clax:wait`).
+  // (`clax:wait`). The Clax app's WebView may treat the page as hidden while
+  // the app shows it, so there it always counts as showing, also while the
+  // app is covered or in the background: a load's limit may run out there.
+  const onShowing = new Set<() => void>();
+  const showing: Showing = {
+    now: () => appShell || document.visibilityState !== "hidden",
+    onChange: f => {
+      onShowing.add(f);
+      document.addEventListener("visibilitychange", f);
+      return () => { onShowing.delete(f); document.removeEventListener("visibilitychange", f); };
+    },
+  };
   let waited = false;
   const wait = () => {
     if (waited || shellOrigin === null) return;
@@ -181,10 +192,11 @@ type PartName = keyof Parts;
     void whenDone.then(() => post({ type: "clax:wait", waiting: false }));
   };
   const onNeed = <T>(name: PartName, request: (attempt: number) => Promise<T>) => {
-    const next = retrying(name, request, failed(name), clock);
-    return () => parsed ? next() : (wait(), whenDone.then(next));
+    // Only comment mode tries again by itself: a capability's caller hears at once.
+    const next = retrying(name, request, failed(name), clock, showing, name === "comment" ? TRY_AGAIN_MS : []);
+    return (press?: boolean) => parsed ? next(press) : (wait(), whenDone.then(() => next(press)));
   };
-  const parts = Object.fromEntries(Object.entries(loaders).map(([name, request]) => [name, onNeed(name as PartName, request as (attempt: number) => Promise<unknown>)])) as unknown as { [K in PartName]: () => ReturnType<Parts[K]> };
+  const parts = Object.fromEntries(Object.entries(loaders).map(([name, request]) => [name, onNeed(name as PartName, request as (attempt: number) => Promise<unknown>)])) as unknown as { [K in PartName]: (press?: boolean) => ReturnType<Parts[K]> };
   const clips = () => parts.clip();
   const rpc = new Rpc(m => post(m));
   // The origin's capabilities load the `origin` part, framed or not; the
@@ -302,10 +314,11 @@ type PartName = keyof Parts;
 
   let live: Promise<Live> | null = null;
   /** Runs `f` with comment mode once its part has loaded; calls run in the
-   * order they were made. */
-  const withComment = (f: (l: Live) => void) => {
+   * order they were made. With `press`, a part that failed is loaded again
+   * at once (part-loader.ts). */
+  const withComment = (f: (l: Live) => void, press = false) => {
     if (!live) {
-      const loading: Promise<Live> = parts.comment().then(part => {
+      const loading: Promise<Live> = parts.comment(press).then(part => {
         // One cache for resolving and focusing. A detached thread is retried
         // when the page changes (content rendered late), not only on scroll or resize.
         let resolutions: Cache | null = null;
@@ -381,12 +394,22 @@ type PartName = keyof Parts;
   /** Turns the bridge's comment mode to follow the shell's. The clip part
    * starts loading once comment mode is on, so a pick's screenshot does not
    * wait for it, and a page whose comment part cannot load reports that, not
-   * the clip part. Comment mode that never loaded is off already. */
-  const followMode = () => {
+   * the clip part. Comment mode that never loaded is off already. `press`:
+   * the shell says the viewer pressed Comment, or welcomes the page with
+   * comment mode on, having heard of no failure. The part waits for the
+   * page's parse, which has no end of its own: comment mode that has waited
+   * for it as long as a load may take is reported as one that failed. The
+   * shell then turns it off, and turning it on again waits anew. */
+  let stopParseLimit = () => {};
+  const followMode = (press: boolean) => {
+    stopParseLimit();
+    if (shellMode && !parsed) stopParseLimit = afterShowing(clock, showing, PART_TIMEOUT_MS, () => {
+      if (!parsed) failed("comment")(new Error(`the page was not parsed within ${PART_TIMEOUT_MS / 1000} s`));
+    });
     if (shellMode || live) withComment(l => {
       l.mode.set(shellMode && !commentsContext.live);
       if (shellMode) void clips().catch(() => {});
-    });
+    }, press);
   };
 
   /** Once the page has parsed after the shell's welcome, comment mode loads
@@ -443,14 +466,17 @@ type PartName = keyof Parts;
     switch (m.type) {
       case "clax:welcome":
         theme(m.theme ?? null);
-        welcomed = true; appShell = m.app === true; shellMode = m.mode === "comment"; followMode(); rpc.connect(); post(hashFor(location.hash));
+        // The app's word makes a page the document calls hidden count as
+        // showing: the loads under way hear it, as no event says so.
+        if (m.app === true && !appShell) { appShell = true; for (const f of [...onShowing]) f(); }
+        welcomed = true; appShell = m.app === true; shellMode = m.mode === "comment"; followMode(shellMode); rpc.connect(); post(hashFor(location.hash));
         for (const b of blocked.all) tell(b);
         prefetch();
         if (m.app) void parts.caps().then(c => { routes = c.app(window, post, meta.file, m.restoreScroll); }, () => {});
         break;
       case "clax:use-result": case "clax:call-result": case "clax:event": rpc.accept(m); break;
       case "clax:available": grants.delete(m.name); changed(m.name, m.available === true); break;
-      case "clax:comment-mode": shellMode = m.on; followMode(); break;
+      case "clax:comment-mode": shellMode = m.on; followMode(m.press === true); break;
       case "clax:theme": theme(m.theme); break;
       // In place, with no entry of its own, and only ever its fragment: the
       // URL up to `#` is the page's own (absolute, so no <base> moves it).

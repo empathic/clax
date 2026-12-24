@@ -19,8 +19,9 @@
   import { fromStore } from "svelte/store";
   import { INDEX_FILE } from "../../../bridge/src/protocol";
   import { getToken } from "../api";
-  import { partFailed } from "../conn-notice";
+  import { onTextKept, partFailed, textKept } from "../conn-notice";
   import { registerShield } from "../caps/gesture";
+  import { COMMENT_UNLOADED } from "../failure";
   import { shellPath } from "../route";
   import { type ArtifactController, policyOf, viewReady } from "../view/artifact-controller";
   import { permissionsOpen } from "./more-menu.svelte";
@@ -41,6 +42,9 @@
   const pending = $derived(ctl.pending(s));
   let reviewing = $state(false);
   $effect(() => { if (!pending) reviewing = false; });
+  // Whether a box holds unsent text: the notice then offers no Reload, which would lose it.
+  let unsent = $state(textKept());
+  $effect(() => onTextKept(on => { unsent = on; }));
   // Whether this viewer is the owner (holds the token): the owner's approval also lets the page reach its hosts and Claude.
   let owner = $state(false);
   $effect(() => { if (pending) getToken().then(t => { owner = t !== null; }); });
@@ -121,7 +125,7 @@
     {/key}
   {/if}
   {#if s.notice && !s.native?.includes("notice")}
-    <div class="banner notice" role="alert"><span>{s.notice}</span><button onclick={() => ctl.dismissNotice()}>Dismiss</button></div>
+    <div class="banner notice" role="alert"><span>{s.notice}</span>{#if s.notice === COMMENT_UNLOADED && !unsent}<button onclick={() => ctl.reloadHere()}>Reload</button>{/if}<button onclick={() => ctl.dismissNotice()}>Dismiss</button></div>
   {/if}
   {#if reviewing && pending}
     <ApprovalDialog {pending} title={s.data?.artifact.title ?? ""} busy={s.approving} {owner} onNotNow={() => ctl.notNow()} onApprove={() => { void ctl.approve(); }} onClose={() => { reviewing = false; }} />

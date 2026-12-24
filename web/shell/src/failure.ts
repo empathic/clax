@@ -27,6 +27,8 @@ export const PART_FAILED: Record<"comment" | "clip" | "caps" | "origin" | "room"
   sample: "This page's Claude calls could not load",
   test: "This page's tests could not load",
 };
+/** The comment part's notice, which comes with a Reload button (StageIsland). */
+export const COMMENT_UNLOADED = `${PART_FAILED.comment}.`;
 
 /** Awaits `p`. On success clears the notice and returns the value; on failure
  * shows `failureText(prefix, e)` and returns `undefined`. Nothing is swallowed. */

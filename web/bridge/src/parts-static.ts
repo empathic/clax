@@ -13,8 +13,17 @@ export function failParts(names: string[]): void {
   for (const n of names) failing.add(n);
 }
 
+const hanging = new Set<string>();
+/** Makes every later load of `names` never end (an empty list ends that);
+ * `settle` does not wait for one. */
+export function hangParts(names: string[]): void {
+  hanging.clear();
+  for (const n of names) hanging.add(n);
+}
+
 const loader = <T>(name: string, f: () => Promise<unknown>) => (_attempt = 0): Promise<T> => {
   requests.push(name);
+  if (hanging.has(name)) return new Promise(() => {});
   const p = (failing.has(name) ? Promise.reject(new Error(`the ${name} part is blocked`)) : f()) as Promise<T>;
   loads.push(p);
   return p;

@@ -2279,6 +2279,32 @@ describe("native overlays", { timeout: MOUNT_TIMEOUT_MS }, () => {
     host.noticeAction("unknown");
   });
 
+  it("offers Reload when comment mode could not load, which noticeAction runs, and none while text is unsent", async () => {
+    const { ctl, frame, host } = await nativeView(ALL);
+    hello(frame, 1);
+    const reload = vi.spyOn(ctl, "reloadHere").mockImplementation(() => {});
+    const text = "Comment mode could not load in this page.";
+    const plain = { type: "notice", text, tone: "error" };
+    ctl.setNotice(text);
+    await waitFor(() => ofType("notice").length === 1, "the notice");
+    expect(ofType("notice")).toEqual([{ ...plain, action: { id: expect.any(String), label: "Reload" } }]);
+    const { id } = (ofType("notice")[0] as unknown as { action: { id: string } }).action;
+    // Text typed since: the press says it again without the Reload.
+    ctl.composerInput("half a thought");
+    host.noticeAction(id);
+    expect(reload).not.toHaveBeenCalled();
+    expect(ofType("notice").slice(1)).toEqual([plain]);
+    // A notice that comes while there is some offers none.
+    ctl.dismissNotice();
+    await settle();
+    ctl.setNotice(text);
+    await waitFor(() => ofType("notice").length === 3, "the notice again");
+    expect(ofType("notice")[2]).toEqual(plain);
+    ctl.composerInput("");
+    host.noticeAction(id);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
   it("posts the draft banner's state as draft, draws no banner, and showDraft and hideDraft act as its buttons", async () => {
     const { ctl, frame, host } = await nativeView(ALL);
     hello(frame, 1);

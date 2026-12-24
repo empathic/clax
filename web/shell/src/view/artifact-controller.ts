@@ -14,7 +14,7 @@ import { REQUEST_STUCK, connKept, connTrouble } from "../conn-notice";
 import { Lifecycle, onPageCache, retrying } from "../lifecycle";
 import { readJson, unreached } from "../trouble";
 import { loadWait, onBack } from "../reach";
-import { APPROVE_FAILED, ARTIFACT_FAILED, COPY_FAILED, LOAD_FAILED, OPEN_FAILED, PART_FAILED, POST_FAILED, REOPEN_FAILED, RESOLVE_FAILED, SEND_FAILED, SHEET_FAILED, failureText, report, scopedNotice } from "../failure";
+import { APPROVE_FAILED, ARTIFACT_FAILED, COMMENT_UNLOADED, COPY_FAILED, LOAD_FAILED, OPEN_FAILED, PART_FAILED, POST_FAILED, REOPEN_FAILED, RESOLVE_FAILED, SEND_FAILED, SHEET_FAILED, failureText, report, scopedNotice } from "../failure";
 import { nav } from "../nav";
 import { type SiteHosts, artifactOrigin, frameOrigin, isPathFrame, pageSrc, startSrc } from "../origin";
 import { appQuery, inspectQuery, parseShellPath, shellPath } from "../route";
@@ -26,6 +26,7 @@ import { AnchorHandles } from "./anchor-handles";
 import { BlockedSites } from "./blocked";
 import type { Decided } from "./changelog-model";
 import { rallyOnce } from "./rally";
+import { afterShown } from "./while-shown";
 import type { Boot } from "./boot";
 import { CAPTURE_LATE, type Draft, MAX_CLIP_BYTES, captureWait, nextDraft, respaced, withClip } from "./composer-model";
 import type { ArtifactStream } from "./artifact-stream";
@@ -341,7 +342,7 @@ export class ArtifactController {
   /** The bridge's lazy parts the greeted page reported it could not load
    * (`clax:degraded`); forgotten whenever the gate closes (another page,
    * version or origin, or a document that loaded without greeting) and at
-   * the next greeting. */
+   * the next greeting, and the comment part when the viewer presses Comment. */
   private failedParts = new Set<keyof typeof PART_FAILED>();
   /** What the lockdown blocked the greeted page from (`clax:blocked`);
    * forgotten with the document, as `failedParts` is. */
@@ -616,8 +617,9 @@ export class ArtifactController {
     if (!!prev.ask !== !!this.s.ask || !!prev.draft !== !!this.s.draft) this.keysOwned = false;
     if (!!prev.ask !== !!this.s.ask) this.pageKeysHeld = true;
     // Comment mode cannot come on in a page whose comment part did not load,
-    // however it was asked for: the viewer is told again instead.
-    if (this.s.commenting && this.failedParts.has("comment")) this.state.set({ commenting: false, notice: `${PART_FAILED.comment}.` });
+    // unless the viewer presses Comment (`toggleComment`): they are told
+    // again instead.
+    if (this.s.commenting && this.failedParts.has("comment")) this.state.set({ commenting: false, notice: COMMENT_UNLOADED });
     // A ticked thread that was deleted or resolved, or whose artifact went, leaves the selection.
     if (prev.threads !== this.s.threads || prev.deleted !== this.s.deleted) {
       const sel = prune(this.s.selection, this.s.threads, this.s.deleted);
@@ -674,7 +676,9 @@ export class ArtifactController {
       if (t) { this.wantThread = null; this.openPin(t); this.reveal(t.id); }
     }
     if (threadIds(prev.threads) !== threadIds(next.threads) || this.shown(prev) !== this.shown(next) || prev.origin !== next.origin) this.resolveAll();
-    if (prev.commenting !== next.commenting) this.send({ type: "clax:comment-mode", on: next.commenting });
+    if (prev.commenting !== next.commenting) this.send({ type: "clax:comment-mode", on: next.commenting, ...next.commenting && this.pressed && { press: true } });
+    // Told, or already off again: the press is over.
+    if (next.commenting || !this.s.commenting) this.pressed = false;
     // The app's thread view does not outlast comment mode's end.
     if (prev.commenting && !next.commenting && this.appFocus !== null) { this.appFocus = null; this.sendFocus(); }
     if (prev.draft !== next.draft) this.draftChanged(next.draft, next.deleted);
@@ -1481,6 +1485,7 @@ export class ArtifactController {
     this.set({ resolved: {} });
     this.anchorIds.forget();
     if (!this.gate.open) { this.leaveDocument(); this.set({ file: null }); return; }
+    this.stopGreetLimit();
     const file = this.fileOf(m);
     this.host?.reset();
     this.set({ file });
@@ -1888,8 +1893,30 @@ export class ArtifactController {
    * with Comments off, or while an agent's draft is shown. */
   mayComment(s: ViewState = this.s): boolean { return !s.data?.artifact.live && !s.spectator && !commentsOff(s) && s.showDraft === null; }
 
-  /** The Comment button and C; nothing where `mayComment` is false. */
-  toggleComment(): void { if (this.mayComment()) { this.resumeAfter = null; this.set(s => ({ commenting: !s.commenting })); } }
+  /** Whether the viewer's press turned comment mode on and the page has yet
+   * to be told (`clax:comment-mode`'s `press`). */
+  private pressed = false;
+  /** Ends the wait for the page to greet that a press began. */
+  private stopGreetLimit = (): void => {};
+  /** The Comment button and C; nothing where `mayComment` is false. Turning
+   * comment mode on has the page load a comment part that failed again: its
+   * notice goes, and comes back if that fails too. Before the page has
+   * greeted nothing can be sent to it; if it has not in the time a part may
+   * take, comment mode goes off with that same notice. */
+  toggleComment(): void {
+    if (!this.mayComment()) return;
+    this.resumeAfter = null;
+    this.pressed = !this.s.commenting;
+    this.failedParts.delete("comment");
+    this.set(s => ({ commenting: !s.commenting, ...s.notice === COMMENT_UNLOADED && { notice: null } }));
+    this.stopGreetLimit();
+    if (!this.s.commenting || this.gate.open) return;
+    const stop = afterShown(!!this.app, () => {
+      if (this.s.commenting && !this.gate.open) this.set({ commenting: false, notice: COMMENT_UNLOADED });
+    });
+    const forget = this.life.defer(stop);
+    this.stopGreetLimit = () => { stop(); forget(); };
+  }
 
   /** A page's `shell.commentMode(on)`: enters comment mode, or leaves it
    * unless the composer holds typed text, and says whether comment mode is

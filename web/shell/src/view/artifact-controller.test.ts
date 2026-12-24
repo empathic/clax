@@ -424,18 +424,49 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     // The comment notice outranks the clip notice.
     degraded("clip");
     expect(ctl.state.get().notice).toBe("Comment mode could not load in this page.");
-    // While the comment part has failed, pressing Comment keeps comment mode
-    // off and says so again, even after the notice was dismissed.
+    // While the comment part has failed, the page cannot turn comment mode on,
+    // and the viewer is told again, even after the notice was dismissed.
     ctl.dismissNotice();
-    ctl.toggleComment();
-    expect(ctl.state.get().commenting).toBe(false);
+    expect(ctl.pageCommenting(true)).toBe(false);
     expect(ctl.state.get().notice).toBe("Comment mode could not load in this page.");
     // The page's next greeting forgets it.
     hello(frame.contentWindow!);
     ctl.dismissNotice();
-    ctl.toggleComment();
+    expect(ctl.pageCommenting(true)).toBe(true);
     expect(ctl.state.get().commenting).toBe(true);
     expect(ctl.state.get().notice).toBeNull();
+    ctl.dispose();
+  });
+
+  it("a press of Comment after the comment part failed asks the page again, each time, and says so if it fails again", async () => {
+    const { ctl, frame } = await started();
+    const modes: boolean[] = [];
+    const pressed: unknown[] = [];
+    frame.contentWindow!.postMessage = ((m: { type: string; on?: boolean; press?: boolean }) => { if (m.type === "clax:comment-mode") { modes.push(m.on!); pressed.push(m.press); } }) as Window["postMessage"];
+    hello(frame.contentWindow!);
+    const fail = () => fromFrame(frame.contentWindow!, { type: "clax:degraded", part: "comment", message: "x" });
+    // The page's own ask is no press, nor is turning comment mode off.
+    ctl.pageCommenting(true);
+    await vi.waitFor(() => expect(modes).toEqual([true]));
+    ctl.pageCommenting(false);
+    await vi.waitFor(() => expect(modes).toEqual([true, false]));
+    expect(pressed).toEqual([undefined, undefined]);
+    modes.length = 0;
+    fail();
+    for (const asked of [[true], [true, false, true]]) {
+      expect(ctl.state.get()).toMatchObject({ commenting: false, notice: "Comment mode could not load in this page." });
+      ctl.toggleComment();
+      expect(ctl.state.get()).toMatchObject({ commenting: true, notice: null });
+      await vi.waitFor(() => expect(modes).toEqual(asked));
+      fail();
+      await vi.waitFor(() => expect(modes.at(-1)).toBe(false));
+    }
+    expect(ctl.state.get()).toMatchObject({ commenting: false, notice: "Comment mode could not load in this page." });
+    expect(pressed.slice(2)).toEqual([true, undefined, true, undefined]);
+    // Another failure's notice is not the press's to clear.
+    ctl.setNotice("Could not post: no");
+    ctl.toggleComment();
+    expect(ctl.state.get()).toMatchObject({ commenting: true, notice: "Could not post: no" });
     ctl.dispose();
   });
 
@@ -527,14 +558,13 @@ describe("ArtifactController", { timeout: MOUNT_TIMEOUT_MS }, () => {
     // The greeted document's own load keeps what it reported.
     ctl.frameLoaded();
     ctl.dismissNotice();
-    ctl.toggleComment();
-    expect(ctl.state.get().commenting).toBe(false);
+    expect(ctl.pageCommenting(true)).toBe(false);
     expect(ctl.state.get().notice).toBe("Comment mode could not load in this page.");
     // A document that loaded without greeting: the gate closed, and the
     // failure belonged to the page before it.
     ctl.frameLoaded();
     ctl.dismissNotice();
-    ctl.toggleComment();
+    expect(ctl.pageCommenting(true)).toBe(true);
     expect(ctl.state.get().commenting).toBe(true);
     expect(ctl.state.get().notice).toBeNull();
     ctl.dispose();

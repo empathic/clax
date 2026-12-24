@@ -24,7 +24,7 @@ export function loadParts(bridgeSrc: string): Parts {
       if (file) u = new URL(file, new URL("/_clax/bridge/", bridgeSrc)).href;
     } catch { /* no URL to load from: the part fails */ }
     // A browser keeps a failed module load for its URL, so a retry asks for
-    // the same file under a query naming the attempt.
+    // the same file under a query naming the try.
     parts[name] = (attempt = 0) => u ? import(/* @vite-ignore */ attempt ? `${u}?retry=${attempt}` : u) : Promise.reject(new Error(`no URL for the ${name} part`));
   }
   return parts as Parts;
