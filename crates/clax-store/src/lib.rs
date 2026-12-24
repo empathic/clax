@@ -634,8 +634,8 @@ impl Store {
     }
 
     /// The reads and writes a store on one connection ([`Store::open_on`])
-    /// has run since it was opened, for a host that watches what a request
-    /// costs it; 0 on a pool, which keeps no count.
+    /// has run since it was opened, for a check of how many a piece of work
+    /// asks for; 0 on a pool, which keeps no count.
     pub fn jobs_run(&self) -> u64 {
         self.exec.jobs_run()
     }

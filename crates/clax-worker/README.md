@@ -32,11 +32,6 @@ changes), then
 - `node test-feedback.mjs`: clax.dev's own feedback path over HTTP on a
   hosted instance, from the config and token routes to the overlay's
   same-origin reporter reads (`docs/feedback.md`, "What is clax.dev's own");
-- `node perf-requests.mjs`, on demand (`bazelisk test
-  //crates/clax-worker:perf_requests --test_output=all`): what one request
-  costs the instance's object, by stage: store jobs, and database chunks
-  read past the page cache, which follow from the data and not from the
-  machine, beside local milliseconds;
 - `node test-per-clax.mjs`: each clax's own site server (`src/clax.rs`)
   over HTTP on a hosted instance: the frame handshake and
   version files answered by the artifact's own object, a share removed, a

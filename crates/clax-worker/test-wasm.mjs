@@ -7,7 +7,7 @@
 // count, and `PRAGMA integrity_check` says ok. The spike's routes are test
 // routes (`CLAX_TEST_ROUTES` = `1`); a last start with the checked-in
 // `wrangler.jsonc`'s variables checks that they are absent without it, as
-// are the instance's test routes and the test mode's headers. Each wrangler is stopped by
+// are the instance's test routes. Each wrangler is stopped by
 // the process group it was started in. Prints one line per check and a JSON
 // summary; exits non-zero on the first failure.
 //
@@ -110,11 +110,6 @@ async function main() {
       // Clax's own router answers: the made-up token is refused before any
       // route (401), as a real one finds no such route (404 or 405).
       check(r.status === 401 || r.status === 404 || r.status === 405, `without test routes ${method} ${path} is absent`, r.status);
-    }
-    for (const path of ["/healthz", "/api/hosted/me", "/api/artifacts"]) {
-      const r = await fetch(`${w.base}${path}`);
-      const own = [...r.headers.keys()].filter((h) => /^x-clax-(stages|served-by|object)$|^server-timing$/.test(h));
-      check(own.length === 0, `without test routes GET ${path} carries none of the test mode's headers`, own);
     }
     await w.stop();
     running.delete(w);

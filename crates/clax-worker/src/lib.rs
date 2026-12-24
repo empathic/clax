@@ -138,7 +138,6 @@ pub mod repos;
 pub mod sandbox;
 mod shell;
 mod store;
-mod timing;
 mod web;
 pub mod web_source;
 

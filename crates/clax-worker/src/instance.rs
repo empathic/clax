@@ -42,9 +42,7 @@
 //! `crate::INSTANCE_INTERNAL` answers where the copies stand
 //! ([`Host::site_copies`]). With `CLAX_TEST_ROUTES` = `1` every answer
 //! names the role that served it (`x-clax-served-by`) and the object
-//! (`x-clax-object`), and each of the instance's what it cost
-//! (`x-clax-stages`, `crate::timing`); without it no answer carries any of
-//! them.
+//! (`x-clax-object`).
 //!
 //! # Hosted mode
 //!
@@ -215,7 +213,6 @@ use worker::{
 };
 
 use crate::store::{DoPageStore, run};
-use crate::timing::{Stages, Work};
 
 /// The instance's content store (see the module docs).
 #[cfg(target_arch = "wasm32")]
@@ -2421,44 +2418,8 @@ impl Host {
         Ok(res)
     }
 
-    /// A request to the instance's object; in the test mode its answer
-    /// carries what it cost (`crate::timing`), which nothing counts
-    /// otherwise.
-    async fn serve(&self, req: Request) -> Result<Response> {
-        let test_mode = var(&self.env, "CLAX_TEST_ROUTES") == "1";
-        let stages = Stages::start(test_mode, now_ms, || self.work());
-        let mut served = std::pin::pin!(self.serve_staged(req, &stages));
-        let mut out = std::future::poll_fn(|cx| stages.polled(|| served.as_mut().poll(cx))).await;
-        if let Some(cost) = stages.header()
-            && let Ok(res) = &mut out
-            && res.status_code() != 101
-        {
-            let _ = res.headers_mut().set(crate::timing::HEADER, &cost);
-        }
-        out
-    }
-
-    /// What the object asked of its store and its storage so far.
-    fn work(&self) -> Work {
-        let file = clax_do_vfs::stats(DB_FILE).unwrap_or_default();
-        Work {
-            jobs: self
-                .inner
-                .borrow()
-                .as_ref()
-                .map_or(0, |i| i.app.store.jobs_run()),
-            reads: file.chunk_reads,
-            writes: file.chunk_writes,
-            commits: file.commits,
-        }
-    }
-
-    /// [`Host::serve`], each stage ended as it passes.
-    async fn serve_staged(
-        &self,
-        mut req: Request,
-        stages: &Stages<impl Fn() -> f64, impl Fn() -> Work>,
-    ) -> Result<Response> {
+    /// A request to the instance's object.
+    async fn serve(&self, mut req: Request) -> Result<Response> {
         let inst = match self.instance() {
             Ok(i) => i,
             Err(e) => return Response::error(format!("the instance could not start: {e}"), 500),
@@ -2519,9 +2480,7 @@ impl Host {
         if let Some(res) = self.test_route(&inst, &req).await {
             return res;
         }
-        stages.end("body");
         self.revive(&inst).await;
-        stages.end("revive");
         if !matches!(
             *req.method(),
             axum::http::Method::GET | axum::http::Method::HEAD
@@ -2536,13 +2495,11 @@ impl Host {
         if let Some(bot) = &inst.bot {
             bot.take_wakes(now_ms());
         }
-        stages.end("route");
         // Before the answer leaves: the claxen's own servers take what this
         // request changed, so the next site request after it sees it.
         if let (Some(sync), Some(mark)) = (&inst.sync, mark) {
             sync.flush_since(&inst.app, mark).await;
         }
-        stages.end("sync");
         let out = match Self::opened(&mut res) {
             Some((carried, att)) => self.accept(&inst, carried, att),
             None => {
@@ -2550,9 +2507,7 @@ impl Host {
                 Response::try_from(res)
             }
         };
-        stages.end("settle");
         self.schedule(&inst).await;
-        stages.end("schedule");
         out
     }
 
