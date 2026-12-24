@@ -480,10 +480,21 @@ pub async fn callback(
         .into_iter()
         .collect();
     let legal = h.legal.as_ref().map(|l| l.version().to_string());
+    let (state, feedback) = (s.clone(), s.feedback_ctx());
     let signed = s
         .store_call(move |st| {
             let ctx = audit.resolve(st)?;
             let signed = st.sign_in_identity(&ctx, &identity, owner.as_ref())?;
+            if let Some(f) = &signed.0.folded {
+                // The folded account's agents' grants ended with it.
+                crate::routes::grants::announce_ended(
+                    &state,
+                    &feedback,
+                    st,
+                    &f.ended.grants,
+                    "owner",
+                );
+            }
             crate::hosted::agree_at_sign_in(st, &signed.0, legal.as_deref())?;
             if let Some(t) = old {
                 st.end_browser_session(&ctx, &t, "replaced")?;
@@ -516,6 +527,9 @@ pub async fn callback(
         // The session it replaced ended, and its site sessions with it.
         crate::hosted::access_changed_of(&s, ended);
     }
+    if let Some(f) = &signed.folded {
+        folded(&s, f).await;
+    }
     if decision == Decision::Create {
         crate::routes::grants::announce(
             &s,
@@ -547,6 +561,35 @@ pub async fn callback(
         HeaderValue::from_static("no-referrer"),
     );
     res
+}
+
+/// Tells the rest of the daemon that a sign-in folded a former account
+/// into the owner's ([`clax_store::identities::Folded`]): the account's site
+/// sockets check again, each clax it made takes its rows again (its maker
+/// is the owner now), its stopped ClaxBot runs are told, its repository
+/// tokens and its agents' are revoked, and `person_folded` goes out on the
+/// `people` topic. A repository host that fails is logged; the sign-in
+/// stands.
+async fn folded(s: &AppState, f: &clax_store::identities::Folded) {
+    crate::hosted::access_changed_of(
+        s,
+        vec![clax_core::events::AccessOf::Person(f.public_id.clone())],
+    );
+    for artifact_id in &f.artifacts {
+        s.events.publish(clax_core::Event::SiteRows {
+            artifact_id: artifact_id.clone(),
+        });
+    }
+    for run in &f.runs {
+        s.bot.runs.cancelled(run);
+    }
+    if let Err(e) = clax_http::git_remotes::rights_changed(s, &f.public_id, None, None).await {
+        tracing::warn!(code = e.code, error = %e.message, "a folded account's repository tokens could not be revoked");
+    }
+    crate::routes::grants::announce(
+        s,
+        serde_json::json!({"what": "person_folded", "person": f.public_id}),
+    );
 }
 
 /// The page a successful sign-in answers in place of a redirect to `next`

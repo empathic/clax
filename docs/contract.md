@@ -10813,7 +10813,7 @@ the body below.
 | `asset.delete` | `asset_id, path, size, content_type` | asset deletes |
 | `doc.write` | `collection, doc_id, version, op (set\|update\|delete\|str_replace\|acquire), sha256` (`null` for a delete; never content) | `db_*` writes |
 | `doc.move` | `from, to, collection, doc_id, version, sha256` | a private document following a viewer claimed for the owner |
-| `viewer.claim` | `from_public_id, to_public_id` | a claim that retires a public ID; a record naming `from_public_id` resolves to `to_public_id` |
+| `viewer.claim` | `from_public_id, to_public_id` | a claim that retires a public ID, or a sign-in that folds a member's former account into the owner's; a record naming `from_public_id` resolves to `to_public_id` |
 | `thread.open` | `version_n, anchor{kind, selector, quote, prefix, suffix, html_hash, file, route}, live_path, has_clip, first_comment_id` | a new thread, followed by its first `comment.add`; a thread on the whole artifact has `anchor.kind` `artifact` and `anchor.file` `""`, and its step's description reads `Opened thread <ID> about the whole artifact on version <n> of …` |
 | `comment.add` | `comment_id, body, author_kind, author_name, via_harness, via_page` | every comment; a viewer comment that reopens a resolved thread records `comment.add` then `thread.reopen` (a comment never reopens a queue's report: its reopen does, recording `comment.add`, `thread.reopen` and `queue.reopen`) |
 | `thread.resolve` | `resolved_by, addressed_version (n\|null)`, and for a queue's report `reason` (`fixed\|duplicate\|wontfix\|cannot_reproduce\|other`) | a resolve of an open thread |
@@ -10852,7 +10852,7 @@ the body below.
 | `remote_request.close` | `request_id, origin, status (connected\|dismissed\|expired), remote_id?` | a connection request settled without the owner: connected, its Connect's sign-in denied or expired, or its day past (`system:daemon`) |
 | `tool.call` | `call_id, tool, harness_tool?, args_sha256, started_at, ended_at, outcome (ok\|error), harness_call_id?, produced[seq]` | each Clax tool call's report (below) |
 | `tool.call_id` | `call_id (or null), harness_call_id, harness_tool, args_sha256` | Claude Code's PostToolUse report (below) |
-| `session.start` | `harness, harness_session_id, cwd, transcript_path, pid` (+ `git`); a hosted browser's sign-in through a connection adds `connection` and GitHub's `github_login` or another connection's `handle` | a session's registration, or a browser's sign-in |
+| `session.start` | `harness, harness_session_id, cwd, transcript_path, pid` (+ `git`); a hosted browser's sign-in through a connection adds `connection` and GitHub's `github_login` or another connection's `handle`; one that moved its identity from a member's account to the owner's adds `folded_account` (that account's public ID) and, when the owner already had an identity there, `unlinked_connections` (the connections whose identity of that account is linked to no account now) | a session's registration, or a browser's sign-in |
 | `session.join` | the same | a hook join or re-registration that changes one of them |
 | `session.end` | `reason (explicit\|ttl)` | an end (the reaper as `system:ttl`) |
 | `confirmation.answer` | `confirmation_id, decision` (the decision's kind), `answer (approve\|decline)` | the owner's browser answering a browser confirmation |

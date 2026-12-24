@@ -995,6 +995,59 @@ async fn a_sign_in_ends_the_session_the_browser_held() {
     assert!(announced, "the ended session was announced");
 }
 
+/// A member whose GitHub login becomes the one `owner_github` names is the
+/// owner from their next sign-in, and the account they had is folded into
+/// the owner's: what it made is the owner's, its open session and its
+/// agent's token end, and the daemon announces each.
+#[tokio::test]
+async fn a_members_account_folds_into_the_owners_when_its_login_is_designated() {
+    let site = Site::new(200).await;
+    site.account(5, "sam", None);
+    let member = site.sign_in(5).await.unwrap();
+    assert_eq!(site.me(&member).await["person"]["owner"], json!(false));
+    let former = pid_of(&site, &member).await;
+    let token = site.token(&member).await;
+    let made = site.publish(&token, "Sam's page").await.unwrap();
+    let mut events = site.ts.events.subscribe();
+
+    site.account(5, "TheOwner", None);
+    let owner = site.sign_in(5).await.unwrap();
+    let me = site.me(&owner).await;
+    assert_eq!(me["person"]["owner"], json!(true), "{me}");
+    assert_ne!(pid_of(&site, &owner).await, former);
+    assert_eq!(site.me(&member).await["signed_in"], false);
+    assert!(
+        site.listing(&owner)
+            .await
+            .iter()
+            .any(|a| a["id"] == json!(made)),
+        "what the account made is the owner's"
+    );
+    let res = site
+        .http
+        .get(format!("{}/api/artifacts", site.ts.base))
+        .header(HOST, &site.host)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(res.status(), 200, "the account's agent token ended");
+    let gone = clax_core::events::AccessOf::Person(former.clone());
+    let (mut access, mut rows) = (false, false);
+    while let Ok(e) = events.try_recv() {
+        match e.event {
+            clax_core::Event::Access {
+                artifact_id: None,
+                of,
+            } => access |= of.contains(&gone),
+            clax_core::Event::SiteRows { artifact_id } => rows |= artifact_id == made,
+            _ => {}
+        }
+    }
+    assert!(access, "the former account's access was announced as changed");
+    assert!(rows, "the clax it made takes its rows again");
+}
+
 /// A sign-in the store cannot finish, whether it fails looking the identity
 /// up or writing it, answers the failure page with a way to try again.
 #[tokio::test]
