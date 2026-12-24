@@ -3,7 +3,7 @@
 //! [`holder_reads`], [`session_reads`]) on a store with real rows.
 //!
 //! The cast is by role ([`Who`]): the owner; three people ([`Person`]), a
-//! `Maker` with the default rights who makes claxen of their own, a
+//! `Maker` whose rights reach only the claxen they make, a
 //! `Collaborator` with the collaborator preset, which reads every clax
 //! within their reach, and a `Bare` person with no rights at all; a guest;
 //! and someone who holds only a clax's link. Their public IDs stay inside
@@ -16,8 +16,8 @@ use clax_core::audit::AuditCtx;
 use clax_core::rights::{RightType, Rights};
 use clax_core::{ArtifactId, Home};
 use clax_store::Store;
-use clax_store::github::GitHubUser;
 use clax_store::hosted::{LinkAccess, SessionViewer};
+use clax_store::people::InvitePerson;
 use clax_store::reach::Reach;
 use clax_store::shares::{ShareAccess, ShareTo};
 use clax_store::site_sessions::Holder;
@@ -30,7 +30,7 @@ const COMMENT: (RightType, &str) = (RightType::Comments, "write");
 /// A person of the cast.
 #[derive(Clone, Copy, Debug)]
 enum Person {
-    /// Has the default rights, and makes claxen of their own.
+    /// Makes claxen of their own; their rights reach only those.
     Maker,
     /// Has the collaborator preset: reads every clax within their reach.
     Collaborator,
@@ -96,16 +96,15 @@ struct World {
     guest: String,
 }
 
-fn person(st: &Store, n: i64, login: &str) -> String {
-    let user = GitHubUser {
-        id: n,
-        login: login.into(),
-        name: None,
-        avatar_url: None,
-    };
-    st.github_sign_in(DAEMON, &user, false)
+/// A new connected person named `name` with `rights`, by public ID: the
+/// owner invites them, and they redeem the invite in a browser.
+fn person(st: &Store, name: &str, rights: serde_json::Value) -> String {
+    let rights = Rights::parse(&rights).unwrap();
+    let (_, code) = st
+        .create_invite(DAEMON, InvitePerson::New(name.into()), Some(rights))
+        .unwrap();
+    st.redeem_invite_in_browser(DAEMON, code.expose())
         .unwrap()
-        .0
         .who
         .viewer
         .public_id
@@ -116,21 +115,26 @@ fn world() -> World {
     let st = Store::open(&Home::at(dir.path().join("ax"))).unwrap();
     st.hosted_setup(DAEMON, "Owner").unwrap();
     let owner = st.owner_public_id().unwrap().unwrap();
-    let maker = person(&st, 7, "maker");
-    let collaborator = person(&st, 8, "collaborator");
-    let bare = person(&st, 9, "bare");
+    let maker = person(
+        &st,
+        "Maker",
+        serde_json::json!([
+            {"type": "clax-artifacts", "actions": ["create"], "locations": ["*"]},
+            {"type": "clax-artifacts", "actions": ["read", "update", "delete"], "locations": ["own"]},
+        ]),
+    );
+    let collaborator = person(
+        &st,
+        "Collaborator",
+        serde_json::json!(["clax:collaborator"]),
+    );
+    let bare = person(&st, "Bare", serde_json::json!([]));
     let guest = st
         .create_guest(DAEMON, "Guest")
         .unwrap()
         .who
         .viewer
         .public_id;
-    let set = |pid: &str, rights: serde_json::Value| {
-        st.set_person_rights(DAEMON, pid, Some(Rights::parse(&rights).unwrap()))
-            .unwrap();
-    };
-    set(&collaborator, serde_json::json!(["clax:collaborator"]));
-    set(&bare, serde_json::json!([]));
     let p = clax_core::publish::validate(
         serde_json::from_value(serde_json::json!({
             "contract": "clax@1.0", "title": "Doc",
@@ -306,7 +310,7 @@ fn the_owner_has_every_right_at_what_the_owner_made() {
 fn a_person_within_their_reach_has_the_rights_granted_to_them() {
     let w = world();
     // What the owner made is within everyone's reach: the member's preset
-    // reads it; the maker's default rights and no rights do not.
+    // reads it; the maker's rights at their own, and no rights, do not.
     let own = w.clax(Named::Owner);
     for p in [Maker, Collaborator, Bare] {
         assert_eq!(w.reach(p, &own), Reach::Within);
@@ -315,8 +319,8 @@ fn a_person_within_their_reach_has_the_rights_granted_to_them() {
     assert!(!w.may(Collaborator, UPDATE, &own));
     assert!(!w.reads(Maker, &own));
     assert!(!w.reads(Bare, &own));
-    // What a person made is within their own reach, and their default
-    // rights hold everything there.
+    // What a person made is within their own reach, and the maker's
+    // rights hold there.
     let theirs = w.clax(Maker);
     assert!(w.reads(Maker, &theirs));
     assert!(w.may(Maker, UPDATE, &theirs));
