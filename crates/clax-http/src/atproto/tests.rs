@@ -61,8 +61,8 @@ pub(crate) fn prm(pds: &str, server: &str) -> Value {
 }
 
 pub(crate) type Form = HashMap<String, String>;
-/// An edit to a server's metadata.
-type Change = Box<dyn Fn(&mut Value)>;
+/// An edit to a server's JSON answer.
+type Change = Box<dyn Fn(&mut Value) + Send>;
 
 /// The fake network's state.
 pub(crate) struct World {
@@ -87,6 +87,12 @@ pub(crate) struct World {
     codes: HashMap<String, (Form, String)>,
     /// The `sub` token answers carry.
     pub(crate) token_sub: String,
+    /// An edit to every token answer.
+    token_change: Option<Change>,
+    /// Whether token answers lack their `DPoP-Nonce`.
+    token_without_nonce: bool,
+    /// The body of every DNS-over-HTTPS answer, in place of `doh`'s.
+    dns_answer: Option<Value>,
     jtis: HashSet<String>,
     /// Every request: method and URL.
     log: Vec<(String, String)>,
@@ -96,6 +102,8 @@ pub(crate) struct World {
     /// Hosts that answer nothing: a fetch of one fails as a connection
     /// does.
     pub(crate) down: HashSet<String>,
+    /// Hosts that take a request and never answer it.
+    silent: HashSet<String>,
 }
 
 impl World {
@@ -112,7 +120,11 @@ impl World {
             pars: HashMap::new(),
             codes: HashMap::new(),
             down: HashSet::new(),
+            silent: HashSet::new(),
             token_sub: ALICE.into(),
+            token_change: None,
+            token_without_nonce: false,
+            dns_answer: None,
             jtis: HashSet::new(),
             log: Vec::new(),
             bad_proofs: Vec::new(),
@@ -211,6 +223,9 @@ impl World {
         };
         match (req.method, host.as_str(), url.path()) {
             (Method::Get, "cloudflare-dns.com", "/dns-query") => {
+                if let Some(v) = &self.dns_answer {
+                    return Self::json(200, v);
+                }
                 let name = query.get("name").cloned().unwrap_or_default();
                 match self.doh.get(&name) {
                     Some(records) => {
@@ -309,17 +324,21 @@ impl World {
         if jkt != par_jkt {
             return self.with_nonce(Self::json(400, &json!({"error": "invalid_dpop_proof"})));
         }
-        let r = Self::json(
-            200,
-            &json!({
-                "access_token": SECRET_TOKENS[0],
-                "refresh_token": SECRET_TOKENS[1],
-                "token_type": "DPoP",
-                "scope": "atproto",
-                "expires_in": 3600,
-                "sub": self.token_sub,
-            }),
-        );
+        let mut answer = json!({
+            "access_token": SECRET_TOKENS[0],
+            "refresh_token": SECRET_TOKENS[1],
+            "token_type": "DPoP",
+            "scope": "atproto",
+            "expires_in": 3600,
+            "sub": self.token_sub,
+        });
+        if let Some(change) = &self.token_change {
+            change(&mut answer);
+        }
+        let r = Self::json(200, &answer);
+        if self.token_without_nonce {
+            return r;
+        }
         self.with_nonce(r)
     }
 
@@ -342,8 +361,12 @@ pub(crate) struct Fake(pub(crate) Mutex<World>);
 #[async_trait::async_trait]
 impl Fetch for Fake {
     async fn fetch(&self, req: Request, max_body: usize) -> Result<Response, FetchError> {
+        let host = req.url.host_str().unwrap_or_default().to_string();
+        if self.0.lock().unwrap().silent.contains(&host) {
+            return std::future::pending().await;
+        }
         let mut w = self.0.lock().unwrap();
-        if w.down.contains(req.url.host_str().unwrap_or_default()) {
+        if w.down.contains(&host) {
             return Err(FetchError::Upstream("no answer".into()));
         }
         let res = w.route(&req);
@@ -425,10 +448,12 @@ async fn a_handle_signs_in_end_to_end() {
         VerifiedAtproto {
             did: ALICE.into(),
             handle: Some("alice.example.com".into()),
+            handle_unchecked: false,
             issuer: AUTH.into(),
             pds: PDS.into(),
             display_name: Some("Alice".into()),
             avatar_url: Some("https://cdn.example.com/alice.jpg".into()),
+            profile_unchecked: false,
             extra: "next=/gallery".into(),
         }
     );
@@ -546,6 +571,7 @@ async fn a_handle_the_did_document_does_not_claim_is_not_shown() {
     let (at, fake) = setup(w);
     let (started, cb, _) = approved(&at, &fake, Some("alice.example.com")).await;
     let v = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap();
+    assert!(!v.handle_unchecked);
     assert_eq!((v.did.as_str(), v.handle), (ALICE, None));
 
     // The document claims a handle that resolves to another DID.
@@ -557,6 +583,7 @@ async fn a_handle_the_did_document_does_not_claim_is_not_shown() {
     let (at, fake) = setup(w);
     let (started, cb, _) = approved(&at, &fake, Some("alice.example.com")).await;
     let v = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap();
+    assert!(!v.handle_unchecked);
     assert_eq!((v.did.as_str(), v.handle), (ALICE, None));
 }
 
@@ -733,7 +760,7 @@ async fn a_handle_resolving_to_a_private_address_is_refused_natively() {
         .start(&client(), Some("alice.example.com"), TOKEN, NOW, "")
         .await
         .unwrap_err();
-    assert_eq!(e.code(), "refused_host", "{e}");
+    assert_eq!(e.code(), "fetch_failed", "{e}");
     assert_eq!(*transport.0.lock().unwrap(), 0, "nothing was sent");
 }
 
@@ -824,6 +851,26 @@ async fn server_metadata_that_breaks_the_specification_is_refused() {
             Box::new(|m| m["token_endpoint_auth_methods_supported"] = json!(["private_key_jwt"])),
         ),
         (
+            "no client ID metadata documents",
+            Box::new(|m| m["client_id_metadata_document_supported"] = json!(false)),
+        ),
+        (
+            "no PKCE S256",
+            Box::new(|m| m["code_challenge_methods_supported"] = json!(["plain"])),
+        ),
+        (
+            "no code response",
+            Box::new(|m| m["response_types_supported"] = json!(["token"])),
+        ),
+        (
+            "no authorization_code grant",
+            Box::new(|m| m["grant_types_supported"] = json!(["refresh_token"])),
+        ),
+        (
+            "no atproto scope",
+            Box::new(|m| m["scopes_supported"] = json!(["transition:generic"])),
+        ),
+        (
             "no PAR endpoint",
             Box::new(|m| {
                 m.as_object_mut()
@@ -842,18 +889,26 @@ async fn server_metadata_that_breaks_the_specification_is_refused() {
             .unwrap_err();
         assert_eq!(e.code(), "bad_metadata", "{what}: {e}");
     }
-    // Two authorization servers for one PDS.
-    let mut w = World::standard();
-    w.prm.insert(
-        PDS.into(),
-        json!({"resource": PDS, "authorization_servers": [AUTH, AUTH2]}),
-    );
-    let (at, _) = setup(w);
-    let e = at
-        .start(&client(), Some(ALICE), TOKEN, NOW, "")
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), "bad_metadata", "{e}");
+    // A PDS's own metadata: two authorization servers, and a `resource`
+    // that is not the PDS's origin exactly, or missing.
+    for (what, v) in [
+        (
+            "two servers",
+            json!({"resource": PDS, "authorization_servers": [AUTH, AUTH2]}),
+        ),
+        ("another resource", prm(PDS2, AUTH)),
+        ("a trailing slash", prm(&format!("{PDS}/"), AUTH)),
+        ("no resource", json!({"authorization_servers": [AUTH]})),
+    ] {
+        let mut w = World::standard();
+        w.prm.insert(PDS.into(), v);
+        let (at, _) = setup(w);
+        let e = at
+            .start(&client(), Some(ALICE), TOKEN, NOW, "")
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), "bad_metadata", "{what}: {e}");
+    }
 }
 
 #[tokio::test]
@@ -864,6 +919,10 @@ async fn a_missing_profile_does_not_fail_the_sign_in() {
     let (started, cb, _) = approved(&at, &fake, Some("alice.example.com")).await;
     let v = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap();
     assert_eq!((v.display_name, v.avatar_url), (None, None));
+    assert!(
+        !v.profile_unchecked,
+        "the AppView answered that there is none"
+    );
     assert_eq!(v.handle.as_deref(), Some("alice.example.com"));
 }
 
@@ -1125,4 +1184,279 @@ async fn a_handle_with_no_record_and_no_host_does_not_resolve() {
         at.resolver().resolve_handle("nobody.example.com").await,
         Err(AtprotoError::Fetch { .. })
     ));
+}
+
+/// DNS-over-HTTPS answers HTTP 200 for a lookup that failed (SERVFAIL,
+/// REFUSED): no answer about the handle, so HTTPS decides when it names a
+/// DID, and else the failure is the fetch's.
+#[tokio::test]
+async fn a_failed_dns_lookup_is_not_a_missing_record() {
+    for answer in [json!({"Status": 2}), json!({"Status": 5}), json!({})] {
+        let mut w = World::standard();
+        w.dns_answer = Some(answer.clone());
+        // The first host answers 404, the second not at all.
+        w.down.insert("nobody.example.com".into());
+        w.well_known_did
+            .insert("web.example.com".into(), ALICE.into());
+        let (at, _) = setup(w);
+        let r = at.resolver();
+        for handle in ["alice.example.com", "nobody.example.com"] {
+            let got = r.resolve_handle(handle).await;
+            assert!(
+                matches!(got, Err(AtprotoError::Fetch { .. })),
+                "{answer} {handle}: {got:?}"
+            );
+        }
+        assert_eq!(
+            r.resolve_handle("web.example.com").await.as_deref(),
+            Ok(ALICE),
+            "{answer}"
+        );
+    }
+}
+
+/// Each token answer the specification rules out fails the token step,
+/// before any account is answered.
+#[tokio::test]
+async fn a_token_answer_that_breaks_the_specification_is_refused() {
+    let remove = |key: &'static str| -> Change {
+        Box::new(move |v| {
+            v.as_object_mut().unwrap().remove(key);
+        })
+    };
+    let not_bound = "the token is not DPoP-bound";
+    let no_scope = "the scope lacks atproto";
+    let bad_sub = "the sub is not a supported DID";
+    let cases: Vec<(&str, Change)> = vec![
+        (not_bound, Box::new(|v| v["token_type"] = json!("Bearer"))),
+        (not_bound, remove("token_type")),
+        (
+            no_scope,
+            Box::new(|v| v["scope"] = json!("transition:generic atproto2")),
+        ),
+        (no_scope, remove("scope")),
+        ("no sub", remove("sub")),
+        (bad_sub, Box::new(|v| v["sub"] = json!("did:key:z6Mk"))),
+        (bad_sub, Box::new(|v| v["sub"] = json!("alice.example.com"))),
+    ];
+    for (why, change) in cases {
+        let mut w = World::standard();
+        w.token_change = Some(change);
+        let (at, fake) = setup(w);
+        // Without a hint: no DID to compare the sub with.
+        let (started, cb, _) = approved(&at, &fake, None).await;
+        let e = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap_err();
+        assert_eq!(
+            e,
+            AtprotoError::OAuth {
+                step: "token",
+                error: "invalid_token_response".into(),
+                description: Some(why.into()),
+            }
+        );
+    }
+
+    let mut w = World::standard();
+    w.token_without_nonce = true;
+    let (at, fake) = setup(w);
+    let (started, cb, _) = approved(&at, &fake, None).await;
+    let e = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap_err();
+    assert!(
+        matches!(&e, AtprotoError::OAuth { step: "token", error, .. } if error == "no_dpop_nonce"),
+        "{e:?}"
+    );
+}
+
+/// What a server sends reaches an error's text cut short and on one line.
+#[tokio::test]
+async fn a_servers_text_is_bounded_and_on_one_line_in_an_error() {
+    let long = format!(
+        "no\r\n\u{1b}[31mERROR forged\u{2028}{}",
+        "x".repeat(100_000)
+    );
+    let answer = |error: &str| {
+        World::json(
+            400,
+            &json!({"error": error, "error_description": long.as_str()}),
+        )
+    };
+    let (error, description) = oauth::oauth_error(&answer("invalid_grant"));
+    assert_eq!(error, "invalid_grant");
+    let description = description.unwrap();
+    assert_eq!(description.chars().count(), MAX_QUOTE + 1);
+    assert!(description.starts_with("no\u{fffd}\u{fffd}\u{fffd}[31mERROR forged\u{fffd}x"));
+    for bad in ["", "two\nlines", "a\"quote", "é", &"e".repeat(65)] {
+        assert_eq!(oauth::oauth_error(&answer(bad)).0, "HTTP 400", "{bad:?}");
+    }
+
+    // The URLs a DID document and a PDS name.
+    let url = format!(
+        "https://pds.example.com/{}\nERROR forged",
+        "x".repeat(100_000)
+    );
+    for (pds, server) in [(url.as_str(), AUTH), (PDS, url.as_str())] {
+        let mut w = World::standard();
+        w.docs.insert(
+            format!("https://plc.directory/{ALICE}"),
+            doc(ALICE, &[], pds),
+        );
+        w.prm.insert(PDS.into(), prm(PDS, server));
+        let (at, _) = setup(w);
+        let e = at
+            .start(&client(), Some(ALICE), TOKEN, NOW, "")
+            .await
+            .unwrap_err();
+        let shown = e.to_string();
+        assert_eq!(e.code(), "bad_metadata", "{shown}");
+        assert!(shown.ends_with("is not a bare origin"), "{shown}");
+    }
+    let shown = AtprotoError::Fetch {
+        url: url.clone(),
+        why: long.clone(),
+    }
+    .to_string();
+    assert!(shown.chars().count() < 3 * MAX_QUOTE, "{shown}");
+    assert!(!shown.contains(char::is_control), "{shown:?}");
+}
+
+/// While DNS, the handle's host or the AppView does not answer, the
+/// account still signs in, and what could not be read says so rather than
+/// reading as absent.
+#[tokio::test]
+async fn an_outage_leaves_the_handle_and_the_profile_unchecked() {
+    let (at, fake) = setup(World::standard());
+    for host in ["cloudflare-dns.com", "public.api.bsky.app"] {
+        fake.0.lock().unwrap().down.insert(host.into());
+    }
+    let (started, cb, _) = approved(&at, &fake, Some(ALICE)).await;
+    let v = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap();
+    assert_eq!((v.did.as_str(), v.handle), (ALICE, None));
+    assert_eq!((v.display_name, v.avatar_url), (None, None));
+    assert!(v.handle_unchecked && v.profile_unchecked);
+
+    // A handle that only its HTTPS host vouches for, while that is down.
+    let mut w = World::standard();
+    w.doh.clear();
+    w.down.insert("alice.example.com".into());
+    let (at, fake) = setup(w);
+    let (started, cb, _) = approved(&at, &fake, Some(ALICE)).await;
+    let v = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap();
+    assert_eq!((v.handle, v.handle_unchecked), (None, true));
+    assert_eq!(v.display_name.as_deref(), Some("Alice"));
+    assert!(!v.profile_unchecked);
+}
+
+/// Each step has a deadline over all its requests. The deadline under test
+/// is zero, which passes at the first request that does not answer at
+/// once; each request's own is far off.
+#[tokio::test]
+async fn a_step_ends_at_its_deadline_whatever_host_is_silent() {
+    let zero = |f: fn(&mut Config)| {
+        let (mut at, fake) = setup(World::standard());
+        f(&mut at.config);
+        (at, fake)
+    };
+    let silence = |fake: &Fake, host: &str| {
+        fake.0.lock().unwrap().silent.insert(host.into());
+    };
+
+    let (at, fake) = zero(|c| c.step_timeout = Duration::ZERO);
+    let (started, cb, _) = approved(&at, &fake, Some(ALICE)).await;
+    silence(&fake, "pds.example.com");
+    let e = at
+        .start(&client(), Some(ALICE), TOKEN, NOW, "")
+        .await
+        .unwrap_err();
+    assert_eq!(e, AtprotoError::TimedOut("start"));
+    let e = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap_err();
+    assert_eq!(e, AtprotoError::TimedOut("finish"));
+
+    // The profile's service is silent: the sign-in goes on without it, and
+    // keeps the handle read beside it.
+    let (at, fake) = zero(|c| c.display_timeout = Duration::ZERO);
+    let (started, cb, _) = approved(&at, &fake, Some(ALICE)).await;
+    silence(&fake, "public.api.bsky.app");
+    let v = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap();
+    assert_eq!(v.handle.as_deref(), Some("alice.example.com"));
+    assert!(!v.handle_unchecked && v.profile_unchecked);
+
+    // So is DNS: the handle is unchecked.
+    let (at, fake) = zero(|c| c.display_timeout = Duration::ZERO);
+    let (started, cb, _) = approved(&at, &fake, Some(ALICE)).await;
+    silence(&fake, "cloudflare-dns.com");
+    let v = at.finish(&started.flow, TOKEN, NOW, &cb).await.unwrap();
+    assert_eq!((v.handle, v.handle_unchecked), (None, true));
+    assert_eq!(v.display_name.as_deref(), Some("Alice"));
+}
+
+/// A host name that resolves to a private address and one that does not
+/// resolve fail a start with the same code, wherever the caller names it:
+/// in a handle, a `did:web`, or a DID document's PDS.
+#[tokio::test]
+async fn an_internal_host_name_answers_as_one_that_does_not_exist() {
+    use crate::net::{Hop, HopResponse, Net, NetError, Resolver, Transport};
+    use futures::future::BoxFuture;
+    use std::net::SocketAddr;
+
+    /// `internal.*` is private, `absent.*` does not resolve, and any other
+    /// name is public.
+    struct SplitHorizon;
+    impl Resolver for SplitHorizon {
+        fn resolve<'a>(
+            &'a self,
+            host: &'a str,
+            port: u16,
+        ) -> BoxFuture<'a, std::io::Result<Vec<SocketAddr>>> {
+            Box::pin(async move {
+                if host.starts_with("absent.") {
+                    return Err(std::io::Error::other("no such host"));
+                }
+                let ip = if host.starts_with("internal.") {
+                    [10, 0, 0, 7]
+                } else {
+                    [93, 184, 216, 34]
+                };
+                Ok(vec![SocketAddr::from((ip, port))])
+            })
+        }
+    }
+    /// DNS-over-HTTPS without records, and a DID document for each
+    /// `<name>-pds.example.net`, whose PDS is `<name>.corp.example.com`.
+    struct Public;
+    impl Transport for Public {
+        fn send(&self, hop: Hop) -> BoxFuture<'_, Result<HopResponse, NetError>> {
+            let host = hop.url.host_str().unwrap_or_default().to_string();
+            let body = match host.strip_suffix("-pds.example.net") {
+                Some(name) => doc(
+                    &format!("did:web:{host}"),
+                    &[],
+                    &format!("https://{name}.corp.example.com"),
+                ),
+                None => json!({"Status": 3}),
+            };
+            Box::pin(async move {
+                Ok(HopResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: body.to_string().into_bytes(),
+                })
+            })
+        }
+    }
+    let fetch = NetFetch::new(Net::new(Arc::new(SplitHorizon), Arc::new(Public)));
+    let at = Atproto::new(Config::default(), Arc::new(fetch));
+    for (hint, code) in [
+        ("NAME.corp.example.com", "resolve_failed"),
+        ("did:web:NAME.corp.example.com", "fetch_failed"),
+        ("did:web:NAME-pds.example.net", "fetch_failed"),
+    ] {
+        for name in ["internal", "absent"] {
+            let hint = hint.replace("NAME", name);
+            let e = at
+                .start(&client(), Some(&hint), TOKEN, NOW, "")
+                .await
+                .unwrap_err();
+            assert_eq!(e.code(), code, "{hint}: {e}");
+        }
+    }
 }

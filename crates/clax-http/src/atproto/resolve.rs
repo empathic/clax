@@ -5,7 +5,7 @@
 //! authorization server metadata, each checked against the specification.
 
 use super::fetch::{Method, Request, Response, check_url};
-use super::{AtprotoError, Config, Fetch};
+use super::{AtprotoError, Config, Fetch, MAX_QUOTE, quoted};
 use serde_json::Value;
 use url::Url;
 
@@ -105,8 +105,9 @@ pub(crate) fn origin(url: &Url) -> String {
 /// `raw` as a bare origin URL (no credentials, path, query or fragment),
 /// or why not.
 fn origin_url(raw: &str, what: &str) -> Result<Url, AtprotoError> {
+    let shown = quoted(raw, MAX_QUOTE);
     let url = Url::parse(raw)
-        .map_err(|_| AtprotoError::Metadata(format!("{what} {raw:?} is not a URL")))?;
+        .map_err(|_| AtprotoError::Metadata(format!("{what} {shown:?} is not a URL")))?;
     let bare = url.username().is_empty()
         && url.password().is_none()
         && matches!(url.path(), "" | "/")
@@ -115,7 +116,7 @@ fn origin_url(raw: &str, what: &str) -> Result<Url, AtprotoError> {
         && url.host().is_some();
     if !bare {
         return Err(AtprotoError::Metadata(format!(
-            "{what} {raw:?} is not a bare origin"
+            "{what} {shown:?} is not a bare origin"
         )));
     }
     Ok(url)
@@ -130,6 +131,30 @@ pub(crate) struct DidDoc {
     pub handle: Option<String>,
     /// Its `#atproto_pds` service's endpoint.
     pub pds: Url,
+}
+
+/// What looking a handle up came to.
+enum Lookup {
+    /// It names this DID.
+    Did(String),
+    /// It names none, or its records contradict each other: the
+    /// [`AtprotoError::Resolve`] that says so.
+    Nothing(AtprotoError),
+    /// DNS has no record for it, and its HTTPS host did not answer.
+    HostSilent,
+    /// It could not be looked up.
+    Failed(AtprotoError),
+}
+
+/// What checking the handle a DID document claims came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HandleCheck {
+    /// It resolves back to the DID.
+    Verified(String),
+    /// The document claims none, or it resolves to nothing or elsewhere.
+    Refuted,
+    /// DNS, or the handle's host, did not answer.
+    Unchecked,
 }
 
 /// An authorization server's metadata, checked.
@@ -148,7 +173,9 @@ pub(crate) struct Resolver<'a> {
 
 impl Resolver<'_> {
     /// Sends `req` once its URL passes the guard, within the deadline and
-    /// the size cap; a redirect is an error.
+    /// the size cap; a redirect is an error. A host the transport blocks
+    /// (its name resolves to a non-public address) is
+    /// [`AtprotoError::Fetch`], as one that cannot be reached.
     pub(crate) async fn send(&self, req: Request) -> Result<Response, AtprotoError> {
         check_url(&req.url, self.cfg.allow_insecure)?;
         let url = req.url.to_string();
@@ -159,15 +186,9 @@ impl Resolver<'_> {
                     url: url.clone(),
                     why: "timed out".into(),
                 })?
-                .map_err(|e| match e {
-                    super::FetchError::Blocked(why) => AtprotoError::Refused {
-                        url: url.clone(),
-                        why,
-                    },
-                    other => AtprotoError::Fetch {
-                        url: url.clone(),
-                        why: other.to_string(),
-                    },
+                .map_err(|e| AtprotoError::Fetch {
+                    url: url.clone(),
+                    why: e.to_string(),
                 })?;
         if res.body.len() > self.cfg.max_body {
             return Err(AtprotoError::Fetch {
@@ -211,15 +232,44 @@ impl Resolver<'_> {
     /// naming different DIDs are an error, as is a value that is not a
     /// supported DID. Once DNS has answered that there is no record, a
     /// handle whose HTTPS host cannot be reached does not resolve; with no
-    /// DNS answer, that failure is the fetch's.
+    /// DNS answer, a handle HTTPS names no DID for is the fetch's failure.
     pub(crate) async fn resolve_handle(&self, handle: &str) -> Result<String, AtprotoError> {
-        let dns_answered = match self.dns_txt(handle).await {
-            Ok(Some(did)) => return check_did(&did).map_err(|_| unresolved(handle)),
-            Ok(None) => true,
-            Err(e @ AtprotoError::Resolve(_)) => return Err(e),
+        match self.look_up(handle).await {
+            Lookup::Did(did) => Ok(did),
+            Lookup::HostSilent => Err(unresolved(handle)),
+            Lookup::Nothing(e) | Lookup::Failed(e) => Err(e),
+        }
+    }
+
+    /// What `handle` (already normalized) resolves to, telling a handle
+    /// that names no DID from one that could not be checked.
+    async fn look_up(&self, handle: &str) -> Lookup {
+        let dns = match self.dns_txt(handle).await {
+            Ok(Some(did)) => {
+                return match check_did(&did) {
+                    Ok(did) => Lookup::Did(did),
+                    Err(_) => Lookup::Nothing(unresolved(handle)),
+                };
+            }
+            Ok(None) => Ok(()),
+            Err(e @ AtprotoError::Resolve(_)) => return Lookup::Nothing(e),
             // DNS-over-HTTPS failing is not an answer: try HTTPS.
-            Err(_) => false,
+            Err(e) => Err(e),
         };
+        match (self.well_known_did(handle).await, dns) {
+            (Ok(did), _) => Lookup::Did(did),
+            // A record DNS did not answer for may still name one.
+            (Err(AtprotoError::Resolve(_)), Err(e)) => Lookup::Failed(e),
+            (Err(e @ AtprotoError::Resolve(_)), Ok(())) => Lookup::Nothing(e),
+            (Err(AtprotoError::Fetch { .. }), Ok(())) => Lookup::HostSilent,
+            (Err(e), _) => Lookup::Failed(e),
+        }
+    }
+
+    /// The DID `https://<handle>/.well-known/atproto-did` names (trimmed);
+    /// [`AtprotoError::Resolve`] when the host answers without one, and
+    /// the fetch's error when it does not answer or fails (5xx).
+    async fn well_known_did(&self, handle: &str) -> Result<String, AtprotoError> {
         let scheme = if self.cfg.allow_insecure && handle.ends_with(".test") {
             "http"
         } else {
@@ -227,11 +277,13 @@ impl Resolver<'_> {
         };
         let url = Url::parse(&format!("{scheme}://{handle}/.well-known/atproto-did"))
             .map_err(|_| unresolved(handle))?;
-        let res = match self.get(url, "text/plain").await {
-            Ok(res) => res,
-            Err(AtprotoError::Fetch { .. }) if dns_answered => return Err(unresolved(handle)),
-            Err(e) => return Err(e),
-        };
+        let res = self.get(url.clone(), "text/plain").await?;
+        if res.status >= 500 {
+            return Err(AtprotoError::Fetch {
+                url: url.to_string(),
+                why: format!("answered {}", res.status),
+            });
+        }
         if res.status != 200 {
             return Err(unresolved(handle));
         }
@@ -241,7 +293,9 @@ impl Resolver<'_> {
 
     /// The `did=` value of `_atproto.<handle>`'s TXT records, `None` when
     /// there is none; `Err(Resolve)` when they name different DIDs (the
-    /// same DID in several records counts once).
+    /// same DID in several records counts once). Only the DNS response
+    /// codes NOERROR and NXDOMAIN (`Status`) are an answer: the service
+    /// gives HTTP 200 for a lookup that failed too.
     async fn dns_txt(&self, handle: &str) -> Result<Option<String>, AtprotoError> {
         let mut url = self.base(&self.cfg.dns_base, "DNS-over-HTTPS base")?;
         url.query_pairs_mut()
@@ -258,6 +312,19 @@ impl Resolver<'_> {
             url: url.to_string(),
             why: "the answer is not JSON".into(),
         })?;
+        match v["Status"].as_u64() {
+            Some(0 | 3) => {}
+            status => {
+                let why = status.map_or_else(
+                    || "the answer has no DNS status".to_string(),
+                    |s| format!("the DNS lookup failed (status {s})"),
+                );
+                return Err(AtprotoError::Fetch {
+                    url: url.to_string(),
+                    why,
+                });
+            }
+        }
         let mut dids: Vec<String> = v["Answer"]
             .as_array()
             .into_iter()
@@ -330,23 +397,33 @@ impl Resolver<'_> {
         Ok(DidDoc { did, handle, pds })
     }
 
-    /// The handle `doc` claims, when that handle resolves back to its DID.
-    pub(crate) async fn verified_handle(&self, doc: &DidDoc) -> Option<String> {
-        let h = doc.handle.as_deref()?;
-        match self.resolve_handle(h).await {
-            Ok(did) if did == doc.did => Some(h.to_string()),
-            _ => None,
+    /// Whether the handle `doc` claims resolves back to its DID.
+    pub(crate) async fn verified_handle(&self, doc: &DidDoc) -> HandleCheck {
+        let Some(h) = doc.handle.as_deref() else {
+            return HandleCheck::Refuted;
+        };
+        match self.look_up(h).await {
+            Lookup::Did(did) if did == doc.did => HandleCheck::Verified(h.to_string()),
+            Lookup::Did(_) | Lookup::Nothing(_) => HandleCheck::Refuted,
+            Lookup::HostSilent | Lookup::Failed(_) => HandleCheck::Unchecked,
         }
     }
 
     /// The authorization server of the PDS `pds`: the single entry of its
     /// protected resource metadata's `authorization_servers`, whose
-    /// metadata is then read and checked.
+    /// metadata is then read and checked. The metadata's `resource` must be
+    /// the PDS's origin exactly (RFC 9728, section 3.3).
     pub(crate) async fn authorization_server(&self, pds: &Url) -> Result<AuthServer, AtprotoError> {
         let url = pds
             .join("/.well-known/oauth-protected-resource")
             .map_err(|_| AtprotoError::Metadata(format!("{pds} is not a base URL")))?;
         let v = self.get_json(url).await?;
+        if v["resource"].as_str() != Some(origin(pds).as_str()) {
+            return Err(AtprotoError::Metadata(format!(
+                "{}: its metadata names another resource",
+                origin(pds)
+            )));
+        }
         let servers = v["authorization_servers"].as_array().ok_or_else(|| {
             AtprotoError::Metadata(format!("{} names no authorization server", origin(pds)))
         })?;
@@ -441,13 +518,18 @@ impl Resolver<'_> {
     }
 
     /// The AppView's public profile of `did`: its display name and avatar
-    /// URL (`https` only), each when present; `None` when the request
-    /// fails.
+    /// URL (`https` only), each when present (neither when the AppView
+    /// answers 400 or 404: it knows no such profile); `None` when the
+    /// profile could not be read.
     pub(crate) async fn profile(&self, did: &str) -> Option<(Option<String>, Option<String>)> {
         let base = self.cfg.appview_base.trim_end_matches('/');
         let mut url = Url::parse(&format!("{base}/xrpc/app.bsky.actor.getProfile")).ok()?;
         url.query_pairs_mut().append_pair("actor", did);
-        let v = self.get_json(url).await.ok()?;
+        let res = self.get(url.clone(), "application/json").await.ok()?;
+        if matches!(res.status, 400 | 404) {
+            return Some((None, None));
+        }
+        let v = json_of(&url, &res).ok()?;
         if v["did"].as_str().is_some_and(|d| d != did) {
             return None;
         }

@@ -24,7 +24,9 @@ changes), then
   with Bazel when it is installed, else worker-build);
 - `cargo test -p clax-worker -p clax-do-vfs`: the VFS's tests and the
   crate's unit tests, natively;
-- `node test-wasm.mjs`: the SQLite-on-Durable-Object spike across a restart;
+- `node test-wasm.mjs`: the SQLite-on-Durable-Object spike across a restart,
+  and Bluesky sign-in's transport (`src/atproto_fetch.rs`) against a local
+  server;
 - `node test-sandbox.mjs`: ClaxBot's sandbox conformance suite against the
   Worker Loader sandbox (below), on the instance's object;
 - `node test-bot.mjs`: a ClaxBot run driven by the instance's alarm

@@ -23,7 +23,10 @@
 //! [`Config::allow_insecure`]), no credentials in URLs, no `localhost`, no
 //! literal loopback, private, link-local or unique-local address, a
 //! timeout and a size cap, read no further than the cap, and no redirects
-//! (a [`Fetch`] never follows one, and a 3xx is an error). The transport is
+//! (a [`Fetch`] never follows one, and a 3xx is an error). A whole
+//! [`Atproto::start`], and what [`Atproto::finish`] needs to prove who
+//! signed in, have a deadline of their own ([`Config::step_timeout`]),
+//! however many requests they make. The transport is
 //! a [`Fetch`]: natively [`default_fetch`], [`NetFetch`] (which also
 //! refuses host names resolving to non-public addresses, and pins the
 //! connection to the vetted ones); on the Worker its own, over the global
@@ -62,6 +65,12 @@ pub const ENTRYWAY: &str = "https://bsky.social";
 pub const MAX_BODY: usize = 256 * 1024;
 /// Longest any one request may take.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest a start may take, or a finish until the account is proved,
+/// whatever hosts it asks.
+pub const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest a finish then waits for what is only shown: the handle's check
+/// and the public profile, read side by side.
+pub const DISPLAY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The `User-Agent` every request carries.
 pub const USER_AGENT: &str = concat!(
@@ -87,6 +96,12 @@ pub struct Config {
     pub allow_insecure: bool,
     /// Each request's deadline ([`TIMEOUT`]).
     pub timeout: Duration,
+    /// A start's deadline, and a finish's to prove the account
+    /// ([`STEP_TIMEOUT`]).
+    pub step_timeout: Duration,
+    /// A finish's deadline for the handle and the profile, once the
+    /// account is proved ([`DISPLAY_TIMEOUT`]).
+    pub display_timeout: Duration,
     /// Each request's body cap ([`MAX_BODY`]).
     pub max_body: usize,
 }
@@ -100,6 +115,8 @@ impl Default for Config {
             entryway: ENTRYWAY.into(),
             allow_insecure: false,
             timeout: TIMEOUT,
+            step_timeout: STEP_TIMEOUT,
+            display_timeout: DISPLAY_TIMEOUT,
             max_body: MAX_BODY,
         }
     }
@@ -136,7 +153,8 @@ impl Atproto {
 }
 
 /// Why a sign-in step failed. [`AtprotoError::code`] is a stable code for
-/// logs and pages; the text says what happened, and never holds a token.
+/// logs and pages; the text says what happened, never holds a token, and
+/// is one line of bounded length whatever a remote server sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AtprotoError {
     /// What the person typed is neither a handle nor a supported DID.
@@ -144,10 +162,15 @@ pub enum AtprotoError {
     /// The public origin cannot be a client (not `https`, nor a loopback
     /// `http` origin).
     InvalidOrigin(String),
-    /// A URL the guard refuses (scheme, credentials, host, address).
+    /// A URL the guard refuses as written (scheme, credentials, host,
+    /// literal address), before any request.
     Refused { url: String, why: String },
-    /// A request failed, or answered something unusable.
+    /// A request failed, or answered something unusable. A host name that
+    /// resolves to a non-public address fails so too, as one that does not
+    /// resolve: which internal names exist is for the log's `why` alone.
     Fetch { url: String, why: String },
+    /// The step named took longer than [`Config::step_timeout`].
+    TimedOut(&'static str),
     /// A handle or DID did not resolve.
     Resolve(String),
     /// A server's metadata breaks the specification.
@@ -187,6 +210,7 @@ impl AtprotoError {
             AtprotoError::InvalidOrigin(_) => "invalid_origin",
             AtprotoError::Refused { .. } => "refused_host",
             AtprotoError::Fetch { .. } => "fetch_failed",
+            AtprotoError::TimedOut(_) => "timed_out",
             AtprotoError::Resolve(_) => "resolve_failed",
             AtprotoError::Metadata(_) => "bad_metadata",
             AtprotoError::OAuth { .. } => "oauth_error",
@@ -201,28 +225,61 @@ impl AtprotoError {
     }
 }
 
+/// Longest quotation of a remote server's text or URL in an error, in
+/// characters.
+const MAX_QUOTE: usize = 200;
+/// Longest message of our own around such quotations, in characters.
+const MAX_MESSAGE: usize = 600;
+
+/// `text` as an error may quote it: on one line (each control character
+/// and line separator is U+FFFD), cut to `max` characters and an ellipsis.
+fn quoted(text: &str, max: usize) -> String {
+    let mut chars = text.chars().map(|c| {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            char::REPLACEMENT_CHARACTER
+        } else {
+            c
+        }
+    });
+    let mut out: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 impl std::fmt::Display for AtprotoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let quote = |t: &str| quoted(t, MAX_QUOTE);
         match self {
-            AtprotoError::InvalidIdentifier(m) => write!(f, "not a handle or DID: {m}"),
+            AtprotoError::InvalidIdentifier(m) => {
+                write!(f, "not a handle or DID: {}", quote(m))
+            }
             AtprotoError::InvalidOrigin(m) => write!(f, "not a client origin: {m}"),
-            AtprotoError::Refused { url, why } => write!(f, "refused {url}: {why}"),
-            AtprotoError::Fetch { url, why } => write!(f, "fetching {url}: {why}"),
+            AtprotoError::Refused { url, why } => {
+                write!(f, "refused {}: {}", quote(url), quote(why))
+            }
+            AtprotoError::Fetch { url, why } => {
+                write!(f, "fetching {}: {}", quote(url), quote(why))
+            }
+            AtprotoError::TimedOut(step) => write!(f, "the {step} took too long"),
             AtprotoError::Resolve(m) | AtprotoError::Metadata(m) | AtprotoError::Authority(m) => {
-                f.write_str(m)
+                f.write_str(&quoted(m, MAX_MESSAGE))
             }
             AtprotoError::OAuth {
                 step,
                 error,
                 description,
             } => {
-                write!(f, "{step} refused: {error}")?;
+                write!(f, "{step} refused: {}", quote(error))?;
                 if let Some(d) = description {
-                    write!(f, " ({d})")?;
+                    write!(f, " ({})", quote(d))?;
                 }
                 Ok(())
             }
-            AtprotoError::Denied(e) => write!(f, "the authorization server answered {e}"),
+            AtprotoError::Denied(e) => {
+                write!(f, "the authorization server answered {}", quote(e))
+            }
             AtprotoError::ExtraTooLong => {
                 write!(f, "the flow's extra is over {MAX_EXTRA} bytes")
             }

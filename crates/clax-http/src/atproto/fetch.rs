@@ -211,7 +211,7 @@ impl Fetch for NetFetch {
                 NetError::Blocked { host, ip } => {
                     FetchError::Blocked(format!("{host} resolves to {ip}"))
                 }
-                NetError::NotHttps(u) => FetchError::Blocked(format!("{u} is not https")),
+                NetError::Invalid(why) if req.url.scheme() != "https" => FetchError::Blocked(why),
                 NetError::TooLarge => FetchError::TooLarge,
                 NetError::Timeout => FetchError::Timeout,
                 other => FetchError::Upstream(other.to_string()),

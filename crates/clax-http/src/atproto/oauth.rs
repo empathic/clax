@@ -4,8 +4,8 @@
 
 use super::dpop::DpopKey;
 use super::fetch::{Method, Request, Response};
-use super::resolve::{check_did, normalize_handle};
-use super::{Atproto, AtprotoError, seal};
+use super::resolve::{DidDoc, HandleCheck, check_did, normalize_handle};
+use super::{Atproto, AtprotoError, MAX_QUOTE, quoted, seal};
 use clax_core::secret::{base64url, constant_time_eq, random_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -140,6 +140,11 @@ pub struct VerifiedAtproto {
     /// The handle, only when the DID document claims it and it resolves
     /// back to the DID.
     pub handle: Option<String>,
+    /// Whether the handle the DID document claims could not be checked
+    /// (DNS or its host did not answer in time). [`Self::handle`] is then
+    /// `None` without meaning the account has none: a handle verified
+    /// earlier still stands.
+    pub handle_unchecked: bool,
     /// The authorization server that answered (its issuer).
     pub issuer: String,
     /// The account's PDS (an origin).
@@ -147,6 +152,9 @@ pub struct VerifiedAtproto {
     /// From the public profile, when it could be read.
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
+    /// Whether the public profile could not be read. The two fields above
+    /// are then `None` without meaning the profile has neither.
+    pub profile_unchecked: bool,
     /// What the caller gave [`Atproto::start`] to carry through the flow.
     pub extra: String,
 }
@@ -188,15 +196,31 @@ pub(crate) fn challenge(verifier: &str) -> String {
     base64url(&Sha256::digest(verifier.as_bytes()))
 }
 
+/// Longest `error` code taken from a server, in bytes.
+const MAX_ERROR_CODE: usize = 64;
+
+/// Whether `code` is an OAuth `error` value (RFC 6749, section 5.2: ASCII
+/// without control characters, `"` and `\`) of a length worth keeping.
+fn is_error_code(code: &str) -> bool {
+    (1..=MAX_ERROR_CODE).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| matches!(b, 0x20..=0x21 | 0x23..=0x5b | 0x5d..=0x7e))
+}
+
 /// The `error` (and `error_description`) of an authorization server's
-/// JSON answer.
-fn oauth_error(res: &Response) -> (String, Option<String>) {
+/// JSON answer: the code when it is one ([`is_error_code`]), else the HTTP
+/// status, and the description on one line, cut to [`MAX_QUOTE`].
+pub(super) fn oauth_error(res: &Response) -> (String, Option<String>) {
     let v: Value = serde_json::from_slice(&res.body).unwrap_or(Value::Null);
     (
         v["error"]
             .as_str()
+            .filter(|e| is_error_code(e))
             .map_or_else(|| format!("HTTP {}", res.status), str::to_string),
-        v["error_description"].as_str().map(str::to_string),
+        v["error_description"]
+            .as_str()
+            .map(|d| quoted(d, MAX_QUOTE)),
     )
 }
 
@@ -289,11 +313,12 @@ impl Atproto {
     /// with a fresh key, one nonce retry), and seals the flow (with
     /// `extra`, which [`Atproto::finish`] gives back) under the daemon
     /// token `token`, to expire [`FLOW_TTL_SECS`] after `now` (Unix
-    /// seconds, which also dates the DPoP proofs).
+    /// seconds, which also dates the DPoP proofs). All of it takes at most
+    /// [`super::Config::step_timeout`].
     ///
     /// # Errors
     /// [`AtprotoError::ExtraTooLong`] for an `extra` over [`MAX_EXTRA`]
-    /// bytes; else an [`AtprotoError`] naming the step that failed.
+    /// bytes; [`AtprotoError::TimedOut`] past the deadline; else an [`AtprotoError`] naming the step that failed.
     pub async fn start(
         &self,
         client: &Client,
@@ -305,6 +330,23 @@ impl Atproto {
         if extra.len() > MAX_EXTRA {
             return Err(AtprotoError::ExtraTooLong);
         }
+        clax_rt::time::timeout(
+            self.config.step_timeout,
+            self.push(client, hint, token, now, extra),
+        )
+        .await
+        .map_err(|_| AtprotoError::TimedOut("start"))?
+    }
+
+    /// [`Atproto::start`], without its deadline.
+    async fn push(
+        &self,
+        client: &Client,
+        hint: Option<&str>,
+        token: &str,
+        now: i64,
+        extra: &str,
+    ) -> Result<Started, AtprotoError> {
         let r = self.resolver();
         let hint = hint.map(str::trim).filter(|h| !h.is_empty());
         let (did, login_hint, server) = match hint {
@@ -380,7 +422,11 @@ impl Atproto {
     /// daemon token `token` (not expired), checks `state` and `iss`
     /// against it, exchanges the code (PKCE verifier, DPoP, one nonce
     /// retry), and verifies authority (see the module docs) before
-    /// answering the account. The tokens are dropped here.
+    /// answering the account. The tokens are dropped here. Proving the
+    /// account takes at most [`super::Config::step_timeout`]; its handle
+    /// and profile, which prove nothing, are then read side by side for at
+    /// most [`super::Config::display_timeout`], and one that does not come
+    /// is answered as unchecked.
     ///
     /// The flow state is not single-use by itself: the caller clears its
     /// cookie, and the authorization server refuses a code twice.
@@ -394,6 +440,48 @@ impl Atproto {
         now: i64,
         cb: &Callback,
     ) -> Result<VerifiedAtproto, AtprotoError> {
+        let (flow, doc) =
+            clax_rt::time::timeout(self.config.step_timeout, self.prove(flow, token, now, cb))
+                .await
+                .map_err(|_| AtprotoError::TimedOut("finish"))??;
+        let r = self.resolver();
+        let limit = self.config.display_timeout;
+        let (handle, profile) = futures::future::join(
+            clax_rt::time::timeout(limit, r.verified_handle(&doc)),
+            clax_rt::time::timeout(limit, r.profile(&doc.did)),
+        )
+        .await;
+        let (handle, handle_unchecked) = match handle {
+            Ok(HandleCheck::Verified(h)) => (Some(h), false),
+            Ok(HandleCheck::Refuted) => (None, false),
+            Ok(HandleCheck::Unchecked) | Err(_) => (None, true),
+        };
+        let profile = profile.ok().flatten();
+        let profile_unchecked = profile.is_none();
+        let (display_name, avatar_url) = profile.unwrap_or_default();
+        Ok(VerifiedAtproto {
+            did: doc.did,
+            handle,
+            handle_unchecked,
+            issuer: flow.issuer,
+            pds: super::resolve::origin(&doc.pds),
+            display_name,
+            avatar_url,
+            profile_unchecked,
+            extra: flow.extra,
+        })
+    }
+
+    /// Checks the callback `cb` against the sealed `flow`, exchanges the
+    /// code and verifies authority ([`Atproto::finish`]): the flow, and
+    /// the DID document of the account it proved.
+    async fn prove(
+        &self,
+        flow: &str,
+        token: &str,
+        now: i64,
+        cb: &Callback,
+    ) -> Result<(Flow, DidDoc), AtprotoError> {
         let plain = seal::open(token, flow)?;
         let flow: Flow = serde_json::from_slice(&plain).map_err(|_| AtprotoError::FlowInvalid)?;
         if now >= flow.expires {
@@ -480,16 +568,6 @@ impl Atproto {
                 server.issuer, flow.issuer
             )));
         }
-        let handle = r.verified_handle(&doc).await;
-        let (display_name, avatar_url) = r.profile(&sub).await.unwrap_or_default();
-        Ok(VerifiedAtproto {
-            did: sub,
-            handle,
-            issuer: flow.issuer,
-            pds: super::resolve::origin(&doc.pds),
-            display_name,
-            avatar_url,
-            extra: flow.extra,
-        })
+        Ok((flow, doc))
     }
 }

@@ -188,10 +188,6 @@ impl Connection for GitHub {
         "GitHub"
     }
 
-    fn callback_path(&self) -> String {
-        CALLBACK_PATH.to_string()
-    }
-
     async fn start(&self, req: StartRequest<'_>) -> Result<Started, ConnectionError> {
         let state = clax_core::secret::browser_code();
         let verifier = clax_core::secret::browser_code();
@@ -258,8 +254,8 @@ mod tests {
             (GITHUB_OAUTH_BASE, "http://127.0.0.1:9")
         );
         assert_eq!(
-            (g.id(), g.label(), g.needs_handle(), g.callback_path()),
-            ("github", "GitHub", false, CALLBACK_PATH.to_string())
+            (g.id(), g.label(), g.needs_handle()),
+            ("github", "GitHub", false)
         );
         assert!(!format!("{g:?}").contains("secret"));
     }
