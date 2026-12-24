@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::test_util::{DAEMON, artifact, store, store_with_clock};
+use clax_core::attribution::Attribution;
 use clax_core::publish::{PublishRequest, ValidatedPublish, validate};
 use clax_core::working::ManualClock;
 use serde_json::Value;
@@ -327,6 +328,104 @@ fn a_new_identity_of_any_connection_makes_a_member() {
     );
 }
 
+/// A handle longer than a display name may be still makes an account: its
+/// name is the handle cut to fit, then numbered within the limit.
+#[test]
+fn a_handle_longer_than_a_name_makes_an_account_named_by_its_start() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let handle = format!("{}.bsky.social", "m".repeat(49));
+    assert_eq!(handle.len(), crate::viewers::MAX_NAME_CHARS + 1);
+    let name_of = |did: &str| {
+        let (signed, outcome) =
+            crate::test_util::sign_in_identity(&st, &bsky(did, &handle)).unwrap();
+        assert_eq!(outcome, Decision::Create);
+        signed.who.viewer.display_name.unwrap()
+    };
+    assert_eq!(name_of("did:plc:1"), handle[..60]);
+    assert_eq!(name_of("did:plc:2"), format!("{} 2", &handle[..58]));
+}
+
+/// Any number of identities that share a name, or have none, or one no
+/// display name may be, each make an account with a name of its own.
+#[test]
+fn identities_without_a_handle_never_run_out_of_names() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let long = "Mia ".repeat(20);
+    for (kind, display, base) in [
+        ("none", "", "Member"),
+        ("shared", "Sam", "Sam"),
+        ("long", long.as_str(), "Mia Mia"),
+        ("bidi", "\u{202E}aiM", "Member"),
+    ] {
+        let mut names = std::collections::HashSet::new();
+        for n in 0..12 {
+            let id = VerifiedIdentity::from_provider_verification(
+                "bsky",
+                Protocol::Atproto,
+                &format!("did:plc:{kind}{n}"),
+            )
+            .with_display_name(display);
+            let (signed, outcome) = crate::test_util::sign_in_identity(&st, &id).unwrap();
+            assert_eq!(outcome, Decision::Create, "{kind} {n}");
+            let name = signed.who.viewer.display_name.unwrap();
+            assert!(name.starts_with(base), "{kind} {n}: {name}");
+            assert!(name.chars().count() <= crate::viewers::MAX_NAME_CHARS);
+            assert!(names.insert(name), "{kind} {n}");
+        }
+    }
+}
+
+/// A sign-in whose handle or profile could not be checked keeps what the
+/// last sign-in left; one that was checked and has none clears it.
+#[test]
+fn what_a_sign_in_could_not_check_keeps_what_the_last_one_left() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let did = "did:plc:mia";
+    let stored = |st: &Store| -> (Option<String>, Option<String>, Option<String>) {
+        st.with_read(|c| {
+            Ok(c.query_row(
+                "SELECT handle, display_name, avatar_url FROM identities WHERE subject = ?1",
+                params![did],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        })
+        .unwrap()
+    };
+    let some = |s: &str| Some(s.to_string());
+    let full = bsky(did, "mia.example")
+        .with_display_name("Mia")
+        .with_avatar_url("https://cdn.example/mia");
+    crate::test_util::sign_in_identity(&st, &full).unwrap();
+    let bare = || VerifiedIdentity::from_provider_verification("bsky", Protocol::Atproto, did);
+
+    // Neither could be checked: all three stay.
+    let outage = bare().with_handle_unchecked().with_profile_unchecked();
+    crate::test_util::sign_in_identity(&st, &outage).unwrap();
+    assert_eq!(
+        stored(&st),
+        (
+            some("mia.example"),
+            some("Mia"),
+            some("https://cdn.example/mia")
+        )
+    );
+
+    // The handle was checked and does not hold; the profile was not read.
+    crate::test_util::sign_in_identity(&st, &bare().with_profile_unchecked()).unwrap();
+    assert_eq!(
+        stored(&st),
+        (None, some("Mia"), some("https://cdn.example/mia"))
+    );
+
+    // The profile was read and has neither; the handle was not checked.
+    crate::test_util::sign_in_identity(&st, &full).unwrap();
+    crate::test_util::sign_in_identity(&st, &bare().with_handle_unchecked()).unwrap();
+    assert_eq!(stored(&st), (some("mia.example"), None, None));
+}
+
 /// The owner is named after their identity at each sign-in, when the name
 /// is free.
 #[test]
@@ -391,6 +490,15 @@ fn a_designated_identity_another_account_holds_moves_to_the_owner() {
     assert_eq!(again.who.viewer.id, owner.id);
     assert_eq!(identities_of(&st, &owner.id).len(), 1);
     assert!(identities_of(&st, &member.who.viewer.id).is_empty());
+    // The former account's block does not follow it.
+    assert_eq!(
+        st.github_links().unwrap()[&owner.public_id].blocked_at,
+        None
+    );
+    assert_eq!(
+        st.identity_links().unwrap()[&owner.public_id][0].blocked_at,
+        None
+    );
     // On the owner's row, it signs in as the owner without the designation.
     let (later, outcome) =
         crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
@@ -410,6 +518,58 @@ fn a_designated_identity_another_account_holds_moves_to_the_owner() {
         "github_not_owner"
     );
     assert_eq!(identities_of(&st, &sam.who.viewer.id).len(), 1);
+}
+
+/// Moving an unrevoked member's identity to the owner moves the identity
+/// alone: the member's account keeps its artifacts and its open browser
+/// sessions, no identity signs in to it, and the next expiry sweep makes
+/// it a plain viewer again.
+#[test]
+fn an_unrevoked_members_account_stays_behind_when_its_identity_moves_to_the_owner() {
+    let (_d, st) = store();
+    st.hosted_setup(DAEMON, "Ada").unwrap();
+    let (member, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
+    let was = &member.who.viewer;
+    st.create_artifact(DAEMON, by(&was.public_id), None)
+        .unwrap();
+    // The sweep leaves a member with an identity alone.
+    assert!(st.expire_grants_releasing().unwrap().1.is_empty());
+
+    let (moved, outcome) =
+        crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), true).unwrap();
+    assert!(matches!(outcome, Decision::Attach(_)), "{outcome:?}");
+    assert!(moved.who.owner);
+    let owner = st.owner().unwrap().unwrap();
+    assert_eq!(identities_of(&st, &owner.id).len(), 1);
+    assert!(identities_of(&st, &was.id).is_empty());
+    // The artifact stays the former account's, not the owner's.
+    assert_eq!(live_made_by(&st, &was.public_id), 1);
+    assert_eq!(live_made_by(&st, clax_core::visibility::OWNER), 0);
+    // The account is still a person with a member's rights, and the
+    // browser it was open in is still signed in as it.
+    let is_person = || st.people().unwrap().iter().any(|p| p.viewer.id == was.id);
+    assert!(is_person());
+    assert_eq!(st.person_rights(&was.public_id).unwrap(), member_rights());
+    let open = || {
+        st.browser_session(member.session.expose())
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(open().viewer.id, was.id);
+    assert!(open().member() && !open().owner);
+
+    // The sweep releases it; its artifact and its session remain.
+    assert_eq!(
+        st.expire_grants_releasing().unwrap().1,
+        [was.public_id.as_str()]
+    );
+    assert!(!is_person());
+    assert!(!open().member());
+    assert_eq!(live_made_by(&st, &was.public_id), 1);
+    assert_eq!(open().viewer.id, was.id);
+    // The identity signs in as the owner from then on.
+    let (later, _) = crate::test_util::github_sign_in(&st, DAEMON, &gh(9, "octo"), false).unwrap();
+    assert_eq!(later.who.viewer.id, owner.id);
 }
 
 /// Revoking a person blocks their identities, of every connection: none
@@ -498,9 +658,7 @@ fn by(person: &str) -> ValidatedPublish {
         "files": {"index.html": {"content": "<main></main>", "encoding": "utf8"}}
     }))
     .unwrap();
-    let mut p = validate(req).unwrap();
-    p.person = Some(person.to_string());
-    p
+    validate(req).unwrap().by(Attribution::of_token(person))
 }
 
 fn live_made_by(st: &Store, person: &str) -> i64 {
@@ -574,7 +732,7 @@ fn a_fork_racing_a_create_never_takes_a_member_past_the_cap() {
         st.create_artifact(DAEMON, other, None).unwrap();
     });
     assert_eq!(
-        quota_code(st.fork_artifact(DAEMON, &source, None, Some(&sam), None)),
+        quota_code(st.fork_artifact(DAEMON, &source, None, &Attribution::of_token(&sam), None)),
         "quota_exceeded"
     );
     assert_eq!(live_made_by(&st, &sam), 1);

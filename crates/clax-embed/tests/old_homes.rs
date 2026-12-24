@@ -36,7 +36,7 @@ fn load_dump(path: &Path, sql: &str) -> Connection {
 }
 
 /// A GitHub identity of the fixture's owner row, which a local home never
-/// writes: there for the identities migration (74) to copy.
+/// writes: there for the identities migration (82) to copy.
 const GITHUB_IDENTITY: &str = "INSERT INTO github_identities VALUES (7,
     '01M5CEQFQTAJ7P5TCRDVFTQA2J', 'Sam-Lee', 'Sam', 'https://a/7', '2026-11-01',
     '2026-11-05', NULL)";

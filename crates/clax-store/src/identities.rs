@@ -3,7 +3,7 @@
 //!
 //! An **account** is a viewer row: Clax's own. Rights, roles, shares,
 //! sessions and audit name it. An **identity** is a row of `identities`
-//! (migration 74), keyed by `(connection, subject)`: the connection is a
+//! (migration 82), keyed by `(connection, subject)`: the connection is a
 //! configured way to sign in (`github`, `bluesky`), the subject the opaque,
 //! stable key its protocol gives (GitHub's numeric user ID, AT Protocol's
 //! DID). Handles, names and avatars are display text, refreshed at each
@@ -124,6 +124,8 @@ pub struct VerifiedIdentity {
     handle: Option<String>,
     display_name: Option<String>,
     avatar_url: Option<String>,
+    handle_unchecked: bool,
+    profile_unchecked: bool,
 }
 
 /// `s` trimmed, `None` when empty.
@@ -150,7 +152,28 @@ impl VerifiedIdentity {
             handle: None,
             display_name: None,
             avatar_url: None,
+            handle_unchecked: false,
+            profile_unchecked: false,
         }
+    }
+
+    /// Its handle could not be checked at this sign-in (the provider did
+    /// not answer): it carries none, and the handle its last sign-in left
+    /// is kept. Without this, an identity with no handle has none, and a
+    /// stored one is cleared.
+    pub fn with_handle_unchecked(mut self) -> Self {
+        self.handle = None;
+        self.handle_unchecked = true;
+        self
+    }
+
+    /// Its profile could not be read at this sign-in: it carries no name
+    /// and no avatar, and those its last sign-in left are kept.
+    pub fn with_profile_unchecked(mut self) -> Self {
+        self.display_name = None;
+        self.avatar_url = None;
+        self.profile_unchecked = true;
+        self
     }
 
     /// Its handle, as the provider cases it (trimmed, a leading `@`
@@ -402,8 +425,9 @@ pub struct GitHubLink {
 
 /// The identity `(connection, subject)`, if any: its ID, account and
 /// whether it is blocked (or its account's person revoked). An identity
-/// on the owner's row is never blocked: one moved there from a blocked
-/// account keeps its `blocked_at`, which the owner's sign-in ignores.
+/// on the owner's row is never blocked, whatever its `blocked_at`: a row
+/// moved there by a build that kept the mark is cleared at its next
+/// sign-in.
 fn lookup(tx: &Transaction<'_>, connection: &str, subject: &str) -> Result<Option<IdentityRow>> {
     Ok(tx
         .query_row(
@@ -424,21 +448,38 @@ fn lookup(tx: &Transaction<'_>, connection: &str, subject: &str) -> Result<Optio
         .optional()?)
 }
 
-/// The names a new account for `id` may take, in order: the profile's
-/// name, the handle, both, and the handle numbered (as the provider cases
-/// it; an identity with neither is `Member`).
-fn name_candidates(id: &VerifiedIdentity) -> Vec<String> {
+/// `base` followed by `suffix`, `base` cut so that both fit
+/// [`MAX_NAME_CHARS`](super::viewers::MAX_NAME_CHARS).
+fn fitted(base: &str, suffix: &str) -> String {
+    let room = super::viewers::MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
+    let head: String = base.chars().take(room).collect();
+    format!("{}{suffix}", head.trim_end())
+}
+
+/// The names a new account for `id`, whose public ID is `public_id`, may
+/// take, in order: the profile's name, the handle, both, and the handle
+/// numbered, then followed by the start of `public_id` (the handle as the
+/// provider cases it; with none, the profile's name, and `Member` with
+/// neither); last, `Member` followed by the start of `public_id`, for an
+/// identity whose own names hold characters no display name may. The
+/// public ID makes the last two names no other account has. A name too
+/// long is cut to fit, but for the profile's name and handle together,
+/// which is then no valid name.
+fn name_candidates(id: &VerifiedIdentity, public_id: &str) -> Vec<String> {
     let handle = id.handle();
-    let first = id.display_name().or(handle).unwrap_or("Member").to_string();
-    let mut out = vec![first.clone()];
+    let first = id.display_name().or(handle).unwrap_or("Member");
+    let mut out = vec![fitted(first, "")];
     if let Some(h) = handle
         && first != h
     {
-        out.push(h.to_string());
+        out.push(fitted(h, ""));
         out.push(format!("{first} ({h})"));
     }
-    let base = handle.unwrap_or(&first).to_string();
-    out.extend((2..=9).map(|n| format!("{base} {n}")));
+    let base = handle.unwrap_or(first);
+    out.extend((2..=9).map(|n| fitted(base, &format!(" {n}"))));
+    let unique: String = public_id.trim_start_matches("u_").chars().take(8).collect();
+    out.push(fitted(base, &format!(" {unique}")));
+    out.push(format!("Member {unique}"));
     out
 }
 
@@ -610,14 +651,24 @@ impl Store {
         };
         // The lookup and this write share the transaction: a known identity
         // is refreshed on the account the decision names, which is the one
-        // it already names unless it moved to the owner's (Attach).
+        // it already names unless it moved to the owner's (Attach). A
+        // blocked identity was refused above unless it is the owner's now,
+        // so the write clears the block its former account left on it. A
+        // handle or a profile the provider could not be asked for keeps
+        // what the last sign-in left; one it was asked for replaces it,
+        // with nothing when there is none.
         tx.execute(
             "INSERT INTO identities (id, account_id, connection, protocol, subject,
                  handle, display_name, avatar_url, created_at, last_used_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
              ON CONFLICT (connection, subject) DO UPDATE SET account_id = excluded.account_id,
-                 handle = excluded.handle, display_name = excluded.display_name,
-                 avatar_url = excluded.avatar_url, last_used_at = excluded.last_used_at",
+                 handle = CASE WHEN ?10 THEN identities.handle ELSE excluded.handle END,
+                 display_name = CASE WHEN ?11 THEN identities.display_name
+                                     ELSE excluded.display_name END,
+                 avatar_url = CASE WHEN ?11 THEN identities.avatar_url
+                                   ELSE excluded.avatar_url END,
+                 last_used_at = excluded.last_used_at,
+                 blocked_at = NULL",
             params![
                 new_ulid(),
                 account,
@@ -628,6 +679,8 @@ impl Store {
                 id.display_name,
                 id.avatar_url,
                 now,
+                id.handle_unchecked,
+                id.profile_unchecked,
             ],
         )?;
         let (owner_row, public_id): (bool, String) = tx.query_row(
@@ -662,8 +715,9 @@ impl Store {
     /// [`name_candidates`] that is free): a person with [`member_rights`].
     /// Returns its viewer row ID.
     fn create_account(&self, tx: &Transaction<'_>, id: &VerifiedIdentity) -> Result<String> {
+        let public_id = new_public_id();
         let mut name = None;
-        for candidate in name_candidates(id) {
+        for candidate in name_candidates(id, &public_id) {
             match super::people::check_person_name(tx, &candidate, None) {
                 Ok(n) => {
                     name = Some(n);
@@ -692,7 +746,7 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, 1, ?5)",
             params![
                 account,
-                new_public_id(),
+                public_id,
                 name,
                 now,
                 super::people::write_rights(&member_rights()),
